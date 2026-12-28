@@ -19,12 +19,22 @@ pub struct OwnerStatus {
     pub error: Option<str> = .None
 }
 
-pub fn home_folder() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME")
-    if home.is_some() { home ?? "" } else { std.sys.Env.var("USERPROFILE") ?? "." }
+pub fn known_home() -> Option<str> needs { Os, std.sys.Env } {
+    let home = path_variable("HOME")
+    if home.is_some() { home } else { path_variable("USERPROFILE") }
+}
+pub fn home_folder() -> str needs { Os, std.sys.Env } { known_home() ?? "." }
+
+// The folder for local data of a Windows account.
+pub fn local_app_data(home: Option<str>) -> Option<str> needs { std.sys.Env } {
+    let given = setting("LOCALAPPDATA")
+    if given.is_some() { given } else { .Some(join_all(home.clone()?, ["AppData", "Local"])) }
 }
 
-pub fn default_host_root() -> str needs { std.sys.Env } {
+// The profile that a host root belongs to.
+pub fn profile_namespace(root: str) -> str { if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() } }
+
+pub fn default_host_root() -> str needs { Os, std.sys.Env } {
     if setting("PORACODE_BASE_DIR") is .Some(base) { return if base.ends_with(".host-v1") { base } else { "$base.host-v1" } }
     join(home_folder(), ".poracode.host-v1")
 }
@@ -51,7 +61,7 @@ pub fn owner_generation(root: str, pid: u32) -> str needs { Os } fails { Failure
 
 // Whether a process exists. Tests answer without one.
 pub service Liveness { fn alive(pid: u32) -> bool }
-pub layer SystemLiveness: Liveness needs { Os } { fn alive(pid: u32) -> bool { Os.alive(pid) == 1 } }
+pub layer SystemLiveness: Liveness needs { Os } { fn alive(pid: u32) -> bool { pid_is_alive(pid) } }
 
 pub fn inspect(root: str) -> OwnerStatus needs { Os, oscrypto.Native } {
     provide { SystemLiveness } { inspect_with(root) }

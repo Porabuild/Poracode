@@ -1,7 +1,7 @@
 // Programs on macOS and Linux. See system.h.
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
-#include "system.h"
+#include "posix.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -10,16 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
-
-static int64_t now_ms(void) {
-    struct timespec at;
-    clock_gettime(CLOCK_MONOTONIC, &at);
-    return (int64_t)at.tv_sec * 1000 + at.tv_nsec / 1000000;
-}
 
 static char *block(const uint8_t *data, size_t len) {
     char *copy = malloc(len + 1);

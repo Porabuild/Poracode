@@ -9,7 +9,7 @@
 
 enum { KIND_FILE, KIND_FOLDER, KIND_LINK, KIND_OTHER };
 enum { FACT_KIND, FACT_SIZE, FACT_MODE, FACT_OWNER, FACT_LINKS, FACT_DEVICE, FACT_INODE, FACT_ATTRIBUTES, FACT_COUNT };
-enum { OPEN_READ, OPEN_READ_OWN, OPEN_NEW, OPEN_FOLDER, OPEN_PINNED, OPEN_PINNED_FOLDER, OPEN_NEW_PINNED };
+enum { OPEN_READ, OPEN_READ_OWN, OPEN_NEW, OPEN_PINNED, OPEN_PINNED_FOLDER, OPEN_NEW_PINNED };
 enum { STREAM_INHERIT, STREAM_NULL, STREAM_PIPE };
 
 int64_t pc_cli_start(void);
@@ -42,6 +42,9 @@ int64_t pc_cli_read_line(uint8_t *out, size_t size);
 int64_t pc_cli_host_name(uint8_t *out, size_t size);
 int64_t pc_cli_user(void);
 void pc_cli_exit(uint32_t code);
+int64_t pc_cli_keep(const uint8_t *path, size_t len, const uint8_t *record, size_t record_len);
+void pc_cli_forget(const uint8_t *path, size_t len);
+void pc_cli_abandon(uint32_t code);
 
 int64_t pc_cli_spawn(const uint8_t *program, size_t program_len, const uint8_t *args, size_t args_len,
                      const uint8_t *env, size_t env_len, uint8_t clear, const uint8_t *folder, size_t folder_len,

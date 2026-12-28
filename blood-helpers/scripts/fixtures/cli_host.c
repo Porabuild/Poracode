@@ -4,7 +4,8 @@
 //   fail-<verb>   refuse this request
 //   <verb>        the exact reply to it
 //   previous      a part of the path of a host that gives its usual replies
-//   files/<name>  what a download finds
+//   files/<name>  what a download finds, with its digest in <name>.sha256
+//   show          only print the arguments and the variables of Poracode
 #include <errno.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -134,10 +135,26 @@ static int serve(int argc, char **argv) {
     return 0;
 }
 
+extern char **environ;
+static int by_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static int show(int argc, char **argv) {
+    static char *found[1024];
+    size_t count = 0;
+    for (int i = 1; i < argc; ++i) printf("%s\n", argv[i]);
+    for (char **at = environ; *at && count < 1024; ++at) if (!strncmp(*at, "PORACODE_", 9)) found[count++] = *at;
+    qsort(found, count, sizeof *found, by_text);
+    for (size_t i = 0; i < count; ++i) printf("%s\n", found[i]);
+    return 0;
+}
+
 static int download(void) {
     char url[4096], to[4096], digest[128];
     size_t count = fread(text, 1, sizeof text - 1, stdin);
     text[count] = 0;
+    FILE *log = fopen(in(folder, "calls"), "ab");
+    fprintf(log, "%s\n", text);
+    fclose(log);
     field(text, "url", url, sizeof url);
     field(text, "destPath", to, sizeof to);
     field(text, "sha256", digest, sizeof digest);
@@ -145,7 +162,9 @@ static int download(void) {
     printf("{\"kind\":\"progress\"}\n");
     FILE *from = fopen(in(in(folder, "files"), name), "rb");
     if (!from) { printf("{\"kind\":\"error\",\"code\":\"http-error\",\"status\":404}\n"); return 1; }
-    if (exists(in(folder, "wrong-digest")) && *digest) { printf("{\"kind\":\"error\",\"code\":\"sha256-mismatch\"}\n"); return 1; }
+    char actual[128], extra[300];
+    snprintf(extra, sizeof extra, "%s.sha256", name);
+    if (*digest && load(in(in(folder, "files"), extra), actual, sizeof actual) && strcmp(actual, digest)) { printf("{\"kind\":\"error\",\"code\":\"sha256-mismatch\"}\n"); return 1; }
     FILE *file = fopen(to, "wb");
     while ((count = fread(reply, 1, sizeof reply, from)) > 0) fwrite(reply, 1, count, file);
     fclose(file);
@@ -156,6 +175,7 @@ static int download(void) {
 
 int main(int argc, char **argv) {
     folder = getenv("CLI_FIXTURE");
+    if (folder && exists(in(folder, "show"))) return show(argc, argv);
     if (argc < 2 || !folder) return 64;
     const char *verb = argv[1] + 2, *root = option(argc, argv, "--root");
     FILE *log = fopen(in(folder, "calls"), "ab");

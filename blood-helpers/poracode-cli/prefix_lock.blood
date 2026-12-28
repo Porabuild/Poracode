@@ -47,6 +47,7 @@ pub fn PrefixLock.claim(prefix: str, operation: str) -> PrefixLock needs { Sys }
         if (try read_metadata(path, record.len())) is .Ok(text) && record.starts_with(text) { drop_file(path) }
         fail Failure { text: "Cannot write upgrade.lock: ${e.show()}" }
     }
+    let _ = Os.keep(path, record)
     PrefixLock { path, record }
 }
 
@@ -83,4 +84,4 @@ pub fn PrefixLock.check(lock: PrefixLock) needs { Os } fails { Failure } {
     if !lock.held() { fail Failure { text: "Install prefix lock changed; operation refused." } }
 }
 
-pub fn PrefixLock.release(lock: PrefixLock) needs { Os } { if lock.held() { drop_file(lock.path) } }
+pub fn PrefixLock.release(lock: PrefixLock) needs { Os } { if lock.held() { drop_file(lock.path) }; Os.forget(lock.path) }

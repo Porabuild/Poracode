@@ -18,10 +18,10 @@ priv fn Agent.record(a: Agent) -> Json needs { oscrypto.Native } {
 priv fn agent_record(root: str) -> Json needs { Os } fails { Failure } {
     let invalid = "Invalid login agent registration."
     let record = need(parse_record(read_custody(join(root, SERVICE_RECORD))?), invalid)?
-    let values = need(record_values(record, ["version", "root", "executable", "uid", "nonce", "digest"]), invalid)?
-    if (values[0].as_u64() ?? 4294967296) > 4294967295 || (values[3].as_u64() ?? 4294967296) > 4294967295 { fail Failure { text: invalid } }
-    for i in [1u64, 2, 4, 5] { if values[i].as_str().is_none() { fail Failure { text: invalid } } }
-    object([("version", values[0].clone()), ("root", values[1].clone()), ("executable", values[2].clone()), ("uid", values[3].clone()), ("nonce", values[4].clone()), ("digest", values[5].clone())])
+    let found = need(strict_record(record, ["version", "root", "executable", "uid", "nonce", "digest"]), invalid)?
+    for name in ["version", "uid"] { if (found.count(name) ?? 4294967296) > 4294967295 { fail Failure { text: invalid } } }
+    for name in ["root", "executable", "nonce", "digest"] { if found.text(name).is_none() { fail Failure { text: invalid } } }
+    found
 }
 
 pub fn agent_registered_root(prefix: str) -> str needs { Os } fails { Failure } {
@@ -46,13 +46,12 @@ priv fn Agent.folder(a: Agent) -> str needs { Os } fails { Failure } {
 priv fn Agent.verify(a: Agent) needs { Os, oscrypto.Native } fails { Failure } {
     let _ = a.folder()?
     let prefix = need(parent(a.marker), "Invalid login agent marker.")?
-    let plist = read_registered(a.plist, prefix)?
-    if !same_path(plist.0, a.root) || !agent_record(a.root)?.same(a.record()) || !std.bytes.eq(plist.1, a.job.plist) {
+    let registered = agent_registered_root(prefix)?
+    let plist = read_custody(a.plist)?
+    if !same_path(registered, a.root) || !agent_record(a.root)?.same(a.record()) || !std.bytes.eq(plist, a.job.plist) {
         fail Failure { text: "Login agent registration or definition changed." }
     }
 }
-
-priv fn read_registered(plist: str, prefix: str) -> (str, std.bytes.Bytes) needs { Os } fails { Failure } { (agent_registered_root(prefix)?, read_custody(plist)?) }
 
 priv fn Agent.loaded(a: Agent) -> Option<u32> needs { Launchd } fails { Failure } { a.job.loaded(Launchd.query(a.job.label)?)? }
 
@@ -118,7 +117,7 @@ priv fn agent_host(executable: str) -> str needs { Os } fails { Failure } {
     let release = need(above(executable, 2), "Missing current release.")?
     let physical = told(try canonical(release))?
     let prefix = need(parent(release), "Missing prefix.")?
-    if !same_path(parent(physical) ?? "", join(prefix, "releases")) || !same_path(told(try canonical(executable))?, join(physical, "bin/poracode")) {
+    if !release_in(prefix, physical) || !same_path(told(try canonical(executable))?, join(physical, "bin/poracode")) {
         fail Failure { text: "The login agent must use the current installed release." }
     }
     release_hostd(physical)?
@@ -130,7 +129,7 @@ pub fn agent_prepare(given: str) -> Service needs { Sys } fails { Failure } {
     if within(root, prefix) || within(prefix, root) || present(join(prefix, NODE_REGISTRATION))? { fail Failure { text: "Resolve the conflicting service or profile before activation." } }
     let executable = join(prefix, "current/bin/poracode")
     let _ = agent_host(executable)?
-    if !same_path(told(try canonical(executable))?, told(try canonical(told(try program_path())?))?) { fail Failure { text: "The CLI is outside the current service release." } }
+    if !runs_from(executable)? { fail Failure { text: "The CLI is outside the current service release." } }
     let (_, home) = account()?
     let service = Service { root, executable, definitions: home }
     if present(join(prefix, SERVICE_MARKER))? || present(join(service.root, SERVICE_RECORD))? { let _ = existing_agent(service)? }
@@ -195,8 +194,7 @@ pub fn agent_install_and_start(s: Service, lock: PrefixLock) needs { Sys } fails
     let agent = if present(join(s.root, SERVICE_RECORD))? { existing_agent(s)? } else {
         let (uid, home) = account()?
         if !same_path(home, s.definitions) { fail Failure { text: "The selected account changed." } }
-        let nonce = "${plain_uuid()}${plain_uuid()}"
-        Agent.create(s.root, s.executable, home, uid, nonce[0..48].clone())?
+        Agent.create(s.root, s.executable, home, uid, registration_nonce())?
     }
     let _ = agent_host(s.executable)?
     provide { SystemLaunchd(agent.uid) } { agent.install(lock)?; agent.start(lock)? }

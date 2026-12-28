@@ -10,13 +10,19 @@ pub struct Previous {
     generation: str,
     service: Option<Service>,
     root: str,
-    // The open database. No other file can take over its identity.
     database: (i64, i64)
 }
 
+// The file stays open, so that no other file can take over its identity
+// while this process remembers it.
 priv fn database_identity(root: str) -> (i64, i64) needs { Os } fails { Failure } {
     let file = told(try open(join(root, "state.sqlite"), .Read, 0))?
     let facts = told(try file_facts(file))?
+    (facts.device, facts.inode)
+}
+
+priv fn database_file(root: str) -> (i64, i64) needs { Os } fails { Fault } {
+    let facts = target(join(root, "state.sqlite"))?
     (facts.device, facts.inode)
 }
 
@@ -70,7 +76,7 @@ pub fn Previous.capture(prefix: str, previous: str, c: Candidate, staged: str, r
 pub fn Previous.check_evidence(p: Previous, lock: PrefixLock, prefix: str, journal: Json, schema: Option<u64>) needs { Sys } fails { Failure } {
     check_recovery_state(lock, prefix, .Some(p.release.clone()), journal)?
     if !confirmed_stopped(p.root) { fail Failure { text: "The previous owner is not confirmed stopped." } }
-    if !same_path(canonical_install_path(p.root)?, p.root) || database_identity(p.root)? != p.database || file_digest(p.host.hostd)? != p.host.digest ||
+    if !same_path(canonical_install_path(p.root)?, p.root) || told(try database_file(p.root))? != p.database || file_digest(p.host.hostd)? != p.host.digest ||
         file_digest(staged_launcher(p.release)?)? != p.launcher || schema != p.schema { fail Failure { text: "The previous release or profile schema changed." } }
 }
 
@@ -123,7 +129,7 @@ pub fn upgrade_profile(prefix: str) -> str needs { Os, std.sys.Env } fails { Fai
 }
 
 pub fn upgrade_service(prefix: str, staged: str, root: str) -> Option<Service> needs { Sys } fails { Failure } {
-    if !present(join(prefix, SERVICE_MARKER))? && !present(join(prefix, NODE_REGISTRATION))? && !present(join(root, SERVICE_RECORD))? { return .None }
+    if !service_registered(prefix, root)? { return .None }
     let service = service_prepare(root)?
     if !same_path(above(service.executable, 3) ?? "", prefix) { fail Failure { text: "The registered service belongs to another prefix." } }
     service_qualify_existing(service)?
@@ -206,9 +212,7 @@ priv fn recovered(prefix: str, id: str, release: str, upgraded: bool) -> Json {
 // The arguments that hold the host of an unfinished upgrade back, so that a
 // service start cannot finish it. Empty for every other release.
 pub fn installed_staging_args(release: str, root: str) -> Vec<str> needs { Sys } fails { Failure } {
-    let releases = parent(release) ?? ""
-    if !named(releases, "releases") { return [] }
-    let prefix = need(parent(releases), "Invalid installed prefix.")?
+    let .Some(prefix) = installed_prefix(release) else { return [] }
     let .Some(journal) = read_upgrade_journal(prefix)? else { return [] }
     if journal_ended(journal) { return [] }
     let phase = journal_phase(journal)

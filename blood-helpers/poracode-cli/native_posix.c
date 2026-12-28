@@ -1,7 +1,7 @@
 // Processes, accounts and notifications of macOS and Linux. See system.h.
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
-#include "system.h"
+#include "posix.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,7 +14,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -93,12 +92,6 @@ int64_t pc_cli_image(uint32_t pid, uint8_t *out, size_t size) {
 #endif
 }
 
-static int64_t now_ms(void) {
-    struct timespec at;
-    clock_gettime(CLOCK_MONOTONIC, &at);
-    return (int64_t)at.tv_sec * 1000 + at.tv_nsec / 1000000;
-}
-
 // 0 after the process ended, 1 when the time was up, 2 when it cannot be observed.
 int64_t pc_cli_retired(uint32_t pid, uint64_t wait_ms) {
     int64_t deadline = now_ms() + (int64_t)wait_ms;
@@ -175,15 +168,15 @@ int64_t pc_cli_account(uint8_t *out, size_t size) {
 
 // The own address on the way to this one. Nothing is sent.
 int64_t pc_cli_route(uint32_t address, uint16_t port, uint8_t *out, size_t size) {
-    struct sockaddr_in own = {.sin_family = AF_INET}, far = {.sin_family = AF_INET};
+    struct sockaddr_in own = {.sin_family = AF_INET}, remote = {.sin_family = AF_INET};
     socklen_t len = sizeof own;
     char shown[INET_ADDRSTRLEN];
-    far.sin_addr.s_addr = htonl(address);
-    far.sin_port = htons(port);
+    remote.sin_addr.s_addr = htonl(address);
+    remote.sin_port = htons(port);
     int item = socket(AF_INET, SOCK_DGRAM, 0);
     if (item < 0) return -(int64_t)errno;
     int64_t code = 0;
-    if (bind(item, (struct sockaddr *)&own, sizeof own) || connect(item, (struct sockaddr *)&far, sizeof far) ||
+    if (bind(item, (struct sockaddr *)&own, sizeof own) || connect(item, (struct sockaddr *)&remote, sizeof remote) ||
         getsockname(item, (struct sockaddr *)&own, &len) || !inet_ntop(AF_INET, &own.sin_addr, shown, sizeof shown))
         code = -(int64_t)errno;
     close(item);

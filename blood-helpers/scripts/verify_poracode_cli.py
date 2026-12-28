@@ -8,26 +8,12 @@ import signal
 import subprocess as sp
 import time
 
-from cli_lab import EXT, OWN, SHARED, laboratory, script, steady, tree, write
-from lab import NATIVE, ROOT, WINDOWS, Pair, compact, digest, identical, require
+from cli_lab import EXT, OWN, SHARED, difference, laboratory, script, steady, tree, write
+from cli_units import internals, units
+from cli_upgrades import archives, interruptions, journals, update, upgrades
+from lab import SYSTEM, WINDOWS, Pair, digest, require
 
 HOSTD = "PORACODE_HOSTD_BIN"
-
-
-def difference(left, right, path=""):
-    """The first place where two observations differ."""
-    if type(left) is type(right) and isinstance(left, (list, tuple)) and len(left) == len(right):
-        for i, (a, b) in enumerate(zip(left, right)):
-            if a != b:
-                shown = left[0] if isinstance(left[0], tuple) and all(isinstance(x, str) for x in left[0]) else i
-                return difference(a, b, f"{path}[{i}: {shown}]" if shown != i else f"{path}[{i}]")
-    if isinstance(left, dict) and isinstance(right, dict) and left.keys() == right.keys():
-        key = next(k for k in left if left[k] != right[k])
-        return difference(left[key], right[key], f"{path}[{key!r}]")
-    if isinstance(left, str) and isinstance(right, str):
-        at = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
-        left, right = left[max(0, at - 80):at + 300], right[max(0, at - 80):at + 300]
-    return f"{path}\nRust  {left!r:.1500}\nBlood {right!r:.1500}"
 
 
 class Suite:
@@ -51,11 +37,6 @@ WORDS = ["--json", "--json=1", "--root", "--root=", "--root=x", "--lines", "--li
          "--lan", "--bind-mode", "--bind-mode=local", "--bind-mode=lan", "--bind-mode=public", "--no-service", "--no-pair", "--relay-host=wss://r", "--relay-url", "--relay-url=http://r",
          "--channel", "--channel=beta", "--channel=stable", "1.2.3", "2.0.0", "-x", "--yes", "--bin-dir", "--bin-dir=b", "--from", "--from=f", "--resume", "--abandon-journal", "--confirm",
          "--bogus", "", "é", "--root=é", "=", "--=x"]
-
-
-def refused(line):
-    """Lines that end in the parser. What the others do has its own cases."""
-    return not (line[:1] in (["--hello"], ["--version"], ["--help"], ["-h"], ["help"]))
 
 
 def arguments(suite):
@@ -92,7 +73,7 @@ def arguments(suite):
     urls = ["wss://relay.example/host", "https://relay.example", "http://relay.example", "WSS://Relay.Example", "wss:relay", "wss:/relay", "wss:///relay", "wss:\\\\relay", "wss://", "wss://?x", "relay",
             "ftp://x", "wss://u:p@relay", "wss://@relay", "wss://u@", "wss://relay:99999", "wss://relay:80a", "wss://relay:", "wss://[::1]", "wss://[::1", "wss://[1::2::3]", "wss://1.2.3.256", "wss://1.2.3",
             "wss://0x7f.1", "wss://a b", "wss://a%20b", "wss://a%2eb", "wss://a%zz", "wss://<x>", " wss://relay ", "w\tss://relay", "wss://relay#f", "wss://relay?q", "wss://bücher.example", "wss://xn--bcher-kva.example",
-            "wss://999999999999", "wss://4294967295", "wss://4294967296", "wss://09", "wss://a.09", "wss://.", "wss://a..b", "1wss://x", "wss//x", "wss://a|b", "wss://a^b", "mailto:x", "wss://a_b", "wss://a!b"]
+            "wss://999999999999", "wss://4294967295", "wss://4294967296", "wss://09", "wss://a.09", "wss://.", "wss://a..b", "1wss://x", "wss//x", "wss://a|b", "wss://a^b", "mailto:x", "wss://a_b", "wss://a!b", "wss://xn--", "wss://xn--a", "wss://xn--Ü", "wss://xn--%C3%BC.x", "wss://xn--1ug", "wss://a.xn--bcher-kva"]
 
     def relay_urls(stage):
         for url in urls:
@@ -100,6 +81,23 @@ def arguments(suite):
         return tree(stage.root)
 
     suite.case("relay-url", relay_urls)
+    if WINDOWS:
+        return
+
+    def undecodable(stage):
+        """The messages differ on purpose. Neither program may go on with another text."""
+        for line in (["status", "--root", b"q\xff"], ["up", "--no-service", "--host", b"\xff"], [b"\xff"]):
+            done = sp.run([stage.tool, *line], env=stage.env, cwd=stage.base, capture_output=True, timeout=60)
+            stage.seen.append((repr(line), done.returncode, done.stdout))
+        # Only a command that uses a variable refuses it. Rust goes on with such a path, so only the choice is compared.
+        bad = {**{k.encode(): v.encode() for k, v in stage.env.items()}}
+        host = stage.fake_host(stage.base / "resources/hostd" / OWN / "poracode-hostd")
+        for line, change in ((["--version"], {b"HOME": b"\xff", b"USERPROFILE": b"\xff"}), (["status"], {b"HOME": b"\xff"}), (["pair"], {b"PORACODE_HOSTD_BIN": b"/q\xff"})):
+            done = sp.run([stage.tool, *line], env={**bad, **change}, cwd=stage.base, capture_output=True, timeout=60)
+            stage.seen.append((repr(line), done.returncode == 0, done.stdout))
+        return tree(stage.root), host.is_file()
+
+    suite.case("undecodable-arguments", undecodable)
 
 
 DOCUMENTS = ["", " ", "{", "{}", "[]", "null", "7", '"x"', "{invalid", '{"a":1,}', '{"a" 1}', '{"a":tru}', '{"a":"\x01"}', '{"a":"\\ud800"}', '{"a":"\\x"}', '{"a":01}', '{"a":1e999}', '{"a":-}', "[1 2]", "[1,]",
@@ -191,7 +189,7 @@ def service(suite):
             stage.call(*command)
         own = {"version": 1, "root": str(stage.root), "executable": str(stage.prefix / "current/bin/poracode"), "uid": 501, "nonce": "a" * 48, "digest": "0" * 64,
                "definition": str(stage.base / "x.service")}
-        platform = [k for k in own if k not in (("definition",) if suite.pair.arch and SHARED != OWN else ("uid", "nonce"))]
+        platform = [k for k in own if k not in (("definition",) if SYSTEM == "darwin" else ("uid", "nonce"))]
         write(stage.prefix / ".native-service-profile-v1.json", json.dumps(str(stage.root)), 0o600)
         stage.root.mkdir(exist_ok=True)
         for change in ({}, {"version": 2}, {"root": "/other"}, {"executable": "/other"}, {"extra": 1}, {"digest": None}, {"version": "1"}):
@@ -242,7 +240,7 @@ def backup(suite):
         stage.root.mkdir()
         stage.call("backup", "--out", out)
         for name in names[:1] + names[3:]:
-            write(stage.root / name, os.urandom(0) + name.encode() * 40000)
+            write(stage.root / name, name.encode() * 40000)
         write(stage.root / "unrelated", "x")
         stage.call("backup", "--out", out)
         stage.call("backup", "--out", stage.base / "a/b/c", "--json")
@@ -334,7 +332,7 @@ def logs(suite):
                     until(b"part")
                 with log.open("ab") as stream:
                     stream.write(b"ial\nnext\r\n\xff\nopen")
-                until("�".encode() if not json_lines else "�".encode())
+                until("�".encode())
                 log.rename(log.with_name("server.log.1"))
                 time.sleep(0.6)
                 write(log, "rotated\n")
@@ -458,12 +456,9 @@ CONFIGS = ["x", "[]", {}, {"nope": 1}, {"no\"pe\u00e9\n": 1}, {"port": "secret"}
 
 
 def serve(suite):
-    if WINDOWS:
-        return
-
     def matrix(rows, place):
         def options(stage):
-            host = script(stage.base / "host", SHOW)
+            host = stage.shown_host()
             for body in rows:
                 target = {"settings": stage.root / "settings.json", "beside": stage.base / "profile.server.json", "inside": stage.profile / "poracode-server.json"}[place]
                 if body is not None:
@@ -480,7 +475,7 @@ def serve(suite):
             suite.case("serve-config", matrix(CONFIGS[at:at + 15], place))
 
     def environment(stage):
-        host = script(stage.base / "host", SHOW)
+        host = stage.shown_host()
         write(stage.root / "settings.json", {"remoteAccess": {"bindMode": "lan", "host": "0.0.0.0", "port": 5, "tlsCert": "/c", "tlsKey": "/k", "relayUrl": "https://r"}})
         write(stage.base / "profile.server.json", {"trustedProxies": ["1.1.1.1"], "logLevel": "warn", "logMaxFiles": 9, "shutdownDrainDeadlineMs": 600})
         rows = [dict(PORACODE_REMOTE_ACCESS_HOST="127.0.0.4"), dict(PORACODE_REMOTE_ACCESS_HOST=" "), dict(PORACODE_REMOTE_ACCESS_PORT="+70"), dict(PORACODE_REMOTE_ACCESS_PORT="70000"), dict(PORACODE_REMOTE_BIND_MODE="LoopBack"),
@@ -500,6 +495,8 @@ def serve(suite):
             stage.call("serve", "--framed-ipc", *line, PORACODE_HOSTD_BIN=host)
 
     suite.case("serve-environment", environment)
+    if WINDOWS:
+        return
 
     def ends(stage):
         for body in ("exit 0", "exit 7", "exit 255", "kill -9 $$", "kill -TERM $$", "exec >&-; exit 4", "cat; echo end"):
@@ -522,11 +519,19 @@ def serve(suite):
             for name, number in (("INT", signal.SIGINT), ("TERM", signal.SIGTERM)):
                 helper = script(stage.base / "helper", body.replace("SIGNAL", name).replace("GOT", name))
                 with sp.Popen([stage.tool, command], env={**stage.env, variable: str(helper)}, cwd=stage.base, stdout=sp.PIPE, stderr=sp.PIPE) as child:
-                    deadline = time.monotonic() + 10
-                    while not (stage.fixture / "up").exists() and time.monotonic() < deadline:
-                        time.sleep(0.005)
-                    child.send_signal(number)
-                    stage.seen.append((command, name, child.wait(timeout=10), child.stdout.read(), child.stderr.read(), (stage.fixture / "got").read_text()))
+                    try:
+                        deadline = time.monotonic() + 10
+                        while not (stage.fixture / "up").exists() and time.monotonic() < deadline:
+                            time.sleep(0.005)
+                        # A signal that comes before the CLI knows its child is lost, so repeat it.
+                        while child.poll() is None and time.monotonic() < deadline:
+                            child.send_signal(number)
+                            time.sleep(0.25)
+                        require(child.poll() is not None, f"{command} did not end after SIG{name}")
+                    finally:
+                        # Leaving the block waits without a limit.
+                        child.kill()
+                    stage.seen.append((command, name, child.returncode, child.stdout.read(), child.stderr.read(), (stage.fixture / "got").read_text()))
                 (stage.fixture / "up").unlink()
                 (stage.fixture / "got").unlink()
 
@@ -583,7 +588,7 @@ def backends(suite, fallbacks=False):
                     spec[key] = {**spec[key], **value} if isinstance(value, dict) and spec.get(key) else value
         return change
 
-    def choices(change=None, after=None, name="Resources"):
+    def choices(change=None, after=None):
         def selection(stage):
             resources = stage.base / "resources"
             host = script(resources / "hostd" / OWN / "poracode-hostd", SHOW)
@@ -822,7 +827,11 @@ def uninstall(suite):
         stage.root.mkdir()
         stage.call("uninstall", program=command)
         stage.call("uninstall", "--yes", program=command)
-        return tree(stage.base / "prefix"), tree(bin_dir), sorted(p.name for p in stage.base.iterdir())
+        # Windows removes a program that runs only after its end.
+        deadline = time.monotonic() + 40
+        while WINDOWS and any(p.name.startswith(".poracode-uninstall-") for p in stage.base.iterdir()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return tree(stage.base / "prefix"), tree(bin_dir), sorted(steady(p.name) for p in stage.base.iterdir())
 
     suite.case("uninstall", removals)
 
@@ -897,596 +906,6 @@ def uninstall(suite):
     suite.case("uninstall-commands", commands)
 
 
-def published(stage, version, target=OWN, *, name=None, sums=None, **options):
-    """A release on the fixture's download server."""
-    import hashlib
-    folder = stage.release(stage.base / "build" / version, version, target=target, **options)
-    name = name or f"poracode-{version}-{target}.{'zip' if WINDOWS else 'tar.gz'}"
-    archive = stage.pack(folder, name)
-    data = archive.read_bytes()
-    write(stage.fixture / "files" / name, data)
-    write(stage.fixture / "files/SHA256SUMS", sums if sums is not None else f"{'0' * 64}  other\n{hashlib.sha256(data).hexdigest().upper()} *{name}\r\n")
-    return archive
-
-
-def update(suite):
-    if WINDOWS:
-        return
-
-    def newest(stage):
-        command = stage.install("2.0.0-nightly.7")
-        host = stage.fake_host(stage.base / "host")
-        env = dict(program=command, PORACODE_HOSTD_BIN=host)
-        for old in ("2.0.0-nightly.5", "2.0.0-nightly.6"):
-            stage.release(stage.prefix / "releases" / old, old, cli=False, host=False)
-            write(stage.home / "tui" / old / "x", "")
-        write(stage.prefix / "releases/notes/x", "")
-        write(stage.prefix / "releases/.hidden/standalone.json", '{"kind":"poracode-standalone-runtime","version":"1.0.0"}')
-        write(stage.home / "tui/2.0.0-nightly.7/x", "")
-        for body in ("x", "[]", [{"tag_name": "v1.0.0"}, {"tag_name": 5}, {"tag_name": "2.0.0-nightly.9"}, {"tag_name": "v2.0.0-nightly.x"}]):
-            write(stage.fixture / "files/nightly", body)
-            stage.call("update", **env)
-        write(stage.fixture / "files/nightly", [{"tag_name": "v2.0.0"}, {"tag_name": "v2.0.0-nightly.8"}, {"tag_name": "v2.0.0-nightly.9"}])
-        stage.call("update", **env)
-        published(stage, "2.0.0-nightly.8")
-        stage.call("update", **env, PORACODE_TUI_CACHE_DIR=stage.home / "tui")
-        stage.call("update", "--json", program=command, PORACODE_HOSTD_BIN=host)
-        stage.call("version", program=command)
-        return tree(stage.prefix), tree(stage.home / "tui"), stage.calls()
-
-    suite.case("update-newest", newest)
-
-    def named(stage):
-        command = stage.install("1.4.0", target="custom-target")
-        env = dict(program=command, PORACODE_HOSTD_BIN=stage.fake_host(stage.base / "host"))
-        write(stage.fixture / "files/stable", {"tag_name": "v1.4.0"})
-        for line in ([], ["--json"], ["1.4.0"], ["v1.4.0", "--json"], ["1.4"], ["1.4.0-"], ["v1.4.0-nightly.1"], ["--channel", "stable"], ["--channel=nightly"], ["01.4.0"], ["1.5.0", "--json"], ["1.5.0-rc.1"]):
-            stage.call("update", *line, **env)
-        for base in ("https://mirror.example/x///", "http://plain"):
-            stage.call("update", "1.5.0", **env, PORACODE_RELEASE_BASE_URL=base)
-        published(stage, "1.5.0", sums="nothing\n")
-        stage.call("update", "1.5.0", **env)
-        write(stage.fixture / "files/SHA256SUMS", b"\xff\xfe")
-        stage.call("update", "1.5.0", **env)
-        published(stage, "1.5.0", "custom-target")
-        write(stage.fixture / "wrong-digest")
-        stage.call("update", "1.5.0", **env)
-        (stage.fixture / "wrong-digest").unlink()
-        write(stage.fixture / "fail-runtime-download-stdio")
-        stage.call("update", "1.5.0", **env)
-        (stage.fixture / "fail-runtime-download-stdio").unlink()
-        stage.call("update", "1.5.0", program=command, PORACODE_HOSTD_BIN="/missing")
-        stage.call("update", "1.5.0", "--json", **env)
-        stage.call("update", "1.5.0", "--json", **env)
-        return tree(stage.prefix), stage.calls()
-
-    suite.case("update-named", named)
-
-    def rejected(stage):
-        stage.install("1.0.0")
-        env = dict(PORACODE_HOSTD_BIN=stage.fake_host(stage.base / "host"))
-        line = ("update", "1.1.0", "--prefix", stage.prefix, "--json")
-        stage.call("update")
-        stage.call("update", "--prefix", stage.base / "missing")
-        stage.call("update", "--prefix", stage.base)
-        for options in (dict(cli=False, host=False), dict(host=False), dict(kind="other"), dict(version="9.9.9")):
-            fixed = {k: v for k, v in options.items() if k in ("cli", "host")}
-            folder = stage.release(stage.base / "build/1.1.0", "1.1.0", **fixed)
-            write(folder / "standalone.json", {"formatVersion": 2, "kind": "poracode-standalone-runtime", "version": "1.1.0", "target": OWN, **{k: v for k, v in options.items() if k not in fixed}})
-            import hashlib
-            archive = stage.pack(folder, "x.tar.gz").read_bytes()
-            name = f"poracode-1.1.0-{OWN}.tar.gz"
-            write(stage.fixture / "files" / name, archive)
-            write(stage.fixture / "files/SHA256SUMS", f"{hashlib.sha256(archive).hexdigest()}  {name}\n")
-            stage.call(*line, **env)
-            sp.run(["rm", "-rf", folder], check=True)
-        published(stage, "1.1.0")
-        for name in ("upgrade.lock", "legacy-install-migration.json", "upgrade-journal.json"):
-            path = write(stage.prefix / name, "{}")
-            stage.call(*line, **env)
-            path.unlink()
-        write(stage.prefix / "releases/1.1.0/stale", "x")
-        stage.call(*line, **env)
-        write(stage.prefix / "releases/1.1.0/standalone.json", "x")
-        stage.call("update", "1.2.0", "--prefix", stage.prefix)
-        (stage.prefix / "current").unlink()
-        stage.call(*line, **env)
-        return tree(stage.prefix)
-
-    suite.case("update-rejected", rejected)
-
-    def running(stage):
-        command = stage.install("1.0.0")
-        published(stage, "1.1.0")
-        with stage.served(command):
-            stage.call("update", "1.1.0", program=command)
-            stage.wait_owner()
-            stage.call("status", "--json", program=command)
-            stage.seen = [tuple(str(part).replace(str(stage.owner()), "PID") for part in row) for row in stage.seen]
-        return tree(stage.prefix), tree(stage.root)
-
-    suite.case("update-running", running)
-
-    def shared(stage):
-        """A release from a package cache first installs itself into the shared prefix."""
-        cache = stage.release(stage.base / "cache/node_modules/poracode", "1.2.0")
-        command = cache / "bin/poracode"
-        archive = published(stage, "1.2.0")
-        env = dict(program=command, PORACODE_INSTALL_DIR=stage.prefix)
-        # The installed release refuses this relay before it touches a service.
-        line = ("up", "--relay-url", "wss://u:p@relay.example")
-        stage.prefix.mkdir()
-        write(stage.prefix / "foreign", "x")
-        stage.call(*line, **env)
-        (stage.prefix / "foreign").unlink()
-        stage.call(*line, **env, PORACODE_SERVER_TARBALL=archive)
-        stage.call(*line, **env, PORACODE_SERVER_TARBALL=archive, PORACODE_SERVER_TARBALL_SHA256="0" * 64)
-        stage.call(*line, **env, PORACODE_SERVER_TARBALL=archive, PORACODE_SERVER_TARBALL_SHA256=digest(archive))
-        stage.seen.append(tree(stage.prefix))
-        stage.call(*line, **env)
-        for version in ("1.1.9", "1.10.0", "1.10.0-nightly.1", "x"):
-            write(cache / "standalone.json", {"kind": "poracode-standalone-runtime", "version": version, "target": OWN})
-            write(cache / "package.json", {"version": version})
-            if version == "1.10.0":
-                stage.call(*line, **env)
-                published(stage, version)
-            stage.call(*line, **env)
-        (stage.prefix / "current").unlink()
-        stage.call(*line, **env)
-        return tree(stage.prefix), stage.calls()
-
-    suite.case("update-shared", shared)
-
-    def installs(stage):
-        cache = stage.release(stage.base / "cache/poracode", "1.2.0")
-        published(stage, "1.2.0")
-        stage.call("up", "--relay-url", "wss://u:p@relay.example", program=cache / "bin/poracode")
-        return tree(stage.home)
-
-    suite.case("update-shared", installs)
-
-
-JOURNAL = {"formatVersion": 1, "releaseId": "candidate", "updatedAt": "2026-01-01T00:00:00Z", "detail": None, "backupPath": None, "expectedVersion": None, "expectedEntrypointSha256": None, "forwardOnlyMigration": False}
-PHASES = ("staging", "staged", "draining", "drained", "backup-captured", "swapped", "candidate-started", "qualified", "complete", "failed", "recovery-required")
-
-
-def upgrades(suite, broken=False):
-    if WINDOWS:
-        return
-
-    def archive(stage, version="2.0.0", **options):
-        return stage.pack(stage.release(stage.base / "build" / version, version, **options), version + ".tar.gz")
-
-    def ending(stage):
-        return tree(stage.prefix), tree(stage.root)
-
-    def fresh(stage):
-        command = stage.install()
-        stage.call("upgrade", "--from", archive(stage), "--json", program=command)
-        stage.wait_owner()
-        return ending(stage)
-
-    def empty(stage):
-        stage.call("upgrade", "--from", archive(stage), "--prefix", stage.prefix)
-        stage.wait_owner()
-        return ending(stage)
-
-    def settle(stage, old):
-        """Wait for the host that follows `old`, and hide its number."""
-        new = stage.wait_owner(old)
-        stage.seen = [tuple(steady(str(part)).replace(str(old), "OLD").replace(str(new), "NEW") for part in row) for row in stage.seen]
-        return ending(stage)
-
-    def live(plan=None, fail=None, after=None, args=(), settings=None, keep=None):
-        def replaces(stage):
-            command = stage.install()
-            write(stage.root / "state.sqlite", "database")
-            if settings:
-                write(stage.root / "settings.json", settings)
-            source = archive(stage)
-            with stage.served(command, *args):
-                old = stage.owner()
-                if plan:
-                    write(stage.fixture / "upgrade-plan", plan)
-                    write(stage.fixture / "previous", "/releases/1.0.0/")
-                if fail:
-                    write(stage.fixture / ("fail-" + fail))
-                if keep:
-                    write(stage.fixture / keep)
-                stage.call("upgrade", "--from", source, "--json", program=command)
-                for name in (*(["fail-" + fail] if fail else []), *([keep] if keep else [])):
-                    (stage.fixture / name).unlink()
-                if after:
-                    after(stage, command, source)
-                if stage.owner() in (None, old):
-                    result = ending(stage), "unchanged" if stage.owner() else "stopped"
-                    stage.seen = [tuple(steady(str(part)).replace(str(old), "OLD") for part in row) for row in stage.seen]
-                else:
-                    result = settle(stage, old), "replaced"
-            return result
-        return replaces
-
-    backup_plan = {"schemaVersion": 84, "latestSchemaVersion": 85, "backupRequired": True}
-    if not broken:
-        suite.case("upgrade-fresh", fresh)
-        suite.case("upgrade-fresh", empty)
-        suite.case("upgrade-live", live())
-        suite.case("upgrade-live", live(settings={"remoteAccess": {"host": "127.0.0.1", "port": 49200}}))
-        suite.case("upgrade-live", live(args=("--port", "5")))
-        suite.case("upgrade-backup", live(plan=backup_plan))
-    def twice(stage):
-        """The second upgrade replaces a host that the first one started. A live host without a database is refused."""
-        command = stage.install()
-        stage.call("upgrade", "--from", archive(stage), program=command)
-        old = stage.wait_owner()
-        source = archive(stage, "3.0.0")
-        stage.call("upgrade", "--from", source, program=command)
-        write(stage.root / "state.sqlite", "database")
-        stage.call("upgrade", "--from", source, program=command)
-        result = settle(stage, old)
-        stage.call("version", program=command)
-        return result
-
-    if not broken:
-        suite.case("upgrade-live", twice)
-        return
-    for verb in ("hello", "upgrade-plan", "upgrade-config", "upgrade-status", "host-stop"):
-        suite.case("upgrade-refused", live(fail=verb))
-    for plan in ({"schemaVersion": 86, "latestSchemaVersion": 85, "backupRequired": False}, {"schemaVersion": "x"}, "x"):
-        suite.case("upgrade-refused", live(plan=plan))
-    # The old host has stopped here, so it must come back.
-    suite.case("upgrade-restart", live(plan=backup_plan, fail="upgrade-backup"))
-
-    def resume(*line):
-        def finish(stage, command, source):
-            for args in line:
-                stage.call("upgrade", *[str(source) if arg == "FROM" else arg for arg in args], "--json", "--prefix", stage.prefix)
-        return finish
-
-    suite.case("upgrade-resume", live(fail="upgrade-admit", after=resume(["--resume"], ["--abandon-journal", "--confirm"], ["--resume", "--confirm"], ["--resume", "--confirm"])))
-    suite.case("upgrade-resume", live(plan=backup_plan, fail="upgrade-admit", after=resume(["--from", "FROM"], ["--resume", "--confirm", "--from", "FROM"])))
-
-
-def interruptions(suite):
-    upgrades(suite, True)
-
-
-def archives(suite):
-    if WINDOWS:
-        return
-
-    def sources(stage):
-        import io
-        import tarfile
-        command = stage.install()
-        line = ("upgrade", "--json", "--from")
-        good = stage.release(stage.base / "good", "2.0.0")
-        for change in ("host", "cli", "version", "mode", "launcher", "hello", "capability", "long version", "no version"):
-            folder = stage.release(stage.base / change, "2.0.0", host=change != "host", cli=change != "cli")
-            image = folder / "resources/hostd" / OWN / "poracode-hostd"
-            if change == "version":
-                write(folder / "package.json", {"version": "2\u0007"})
-            if change == "mode":
-                image.chmod(0o644)
-            if change == "launcher":
-                (folder / "bin/poracode").chmod(0o644)
-            if change == "hello":
-                script(image, "echo x")
-            if change == "capability":
-                script(image, "echo '{\"helper\":\"poracode-hostd\",\"helperVersion\":\"1\",\"capabilities\":[]}'")
-            if change == "long version":
-                write(folder / "package.json", {"version": "v" * 129})
-            if change == "no version":
-                (folder / "package.json").unlink()
-                (folder / "standalone.json").unlink()
-                write(stage.fixture / "fail-serve")
-            if change in ("cli", "no version"):
-                continue
-            stage.call(*line, stage.pack(folder, change + ".tar.gz"), program=command)
-        write(stage.base / "text.tar.gz", "x")
-        for name in ("text.tar.gz", "missing.tar.gz", "good"):
-            stage.call(*line, stage.base / name, program=command)
-
-        def member(name, kind=tarfile.REGTYPE, link=""):
-            buffer = io.BytesIO()
-            with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-                info = tarfile.TarInfo(name)
-                info.type, info.linkname = kind, link
-                tar.addfile(info)
-            return write(stage.base / "member.tar.gz", buffer.getvalue())
-        for name, kind, link in (("../up", tarfile.REGTYPE, ""), ("/abs", tarfile.REGTYPE, ""), ("a/../../b", tarfile.REGTYPE, ""), ("C:x", tarfile.REGTYPE, ""), ("a\\b", tarfile.REGTYPE, ""), ("link", tarfile.SYMTYPE, "/etc/passwd"),
-                                 ("hard", tarfile.LNKTYPE, "bin"), ("pipe", tarfile.FIFOTYPE, ""), ("./", tarfile.DIRTYPE, ""), ("lonely", tarfile.REGTYPE, "")):
-            stage.call(*line, member(name, kind, link), program=command)
-        for name in ("legacy-install-migration.json", "service-profile-migration.json", ".legacy-migration", "service-registration.json"):
-            path = write(stage.prefix / name, "{}")
-            stage.call(*line, stage.pack(good), program=command)
-            path.unlink()
-        write(stage.root / "state.sqlite-wal", "x")
-        stage.call(*line, stage.pack(good), program=command)
-        (stage.root / "state.sqlite-wal").unlink()
-        for owner in ("x", {"formatVersion": 1, "pid": 1000000000}, {"formatVersion": 1, "pid": os.getpid(), "ownerGeneration": "g"}):
-            write(stage.root / ".host-owner.json", owner)
-            stage.call(*line, stage.pack(good), program=command)
-        return tree(stage.prefix), tree(stage.root)
-
-    suite.case("upgrade-archives", sources)
-
-
-def journals(suite):
-    if WINDOWS:
-        return
-
-    def recoveries(active):
-        def phases(stage):
-            stage.install("1.0.0")
-            candidate = stage.release(stage.prefix / "releases/candidate", "2.0.0")
-            hostd = candidate / "resources/hostd" / OWN / "poracode-hostd"
-            source = stage.pack(candidate)
-            stage.root.mkdir()
-            path = stage.prefix / "upgrade-journal.json"
-            if active:
-                (stage.prefix / "current").unlink()
-                (stage.prefix / "current").symlink_to("releases/candidate")
-            write(stage.fixture / "fail-serve")
-            for phase in PHASES:
-                journal = {**JOURNAL, "phase": phase, "prefix": str(stage.prefix), "releaseDir": str(candidate), "previousTarget": str(stage.prefix / "releases/1.0.0"), "nativeProfileRoot": str(stage.root),
-                           "nativeHostSha256": digest(hostd), "expectedVersion": "2.0.0", "expectedEntrypointSha256": digest(candidate / "bin/poracode")}
-                for line in (["--resume"], ["--abandon-journal", "--confirm"], ["--from", source], *([["--resume", "--confirm"]] if phase in ("draining", "qualified", "staged") else [])):
-                    write(path, journal)
-                    # A new staging ends at the handshake, long before a host would have to start.
-                    if "--from" in line:
-                        write(stage.fixture / "fail-hello")
-                    stage.call("upgrade", *line, "--prefix", stage.prefix, "--json")
-                    (stage.fixture / "fail-hello").unlink(missing_ok=True)
-                    stage.seen.append(steady(path.read_bytes()) if path.exists() else None)
-                write(path, journal)
-                stage.call("serve", program=stage.prefix / "current/bin/poracode")
-            return tree(stage.prefix)
-        return phases
-
-    suite.case("journal-phases", recoveries(False))
-    suite.case("journal-phases", recoveries(True))
-
-    def damaged(stage):
-        stage.install("1.0.0")
-        stage.root.mkdir()
-        path = stage.prefix / "upgrade-journal.json"
-        good = {**JOURNAL, "phase": "staged", "prefix": str(stage.prefix), "releaseDir": str(stage.prefix / "releases/candidate"), "previousTarget": str(stage.prefix / "releases/1.0.0"), "nativeProfileRoot": str(stage.root)}
-        changes = [{key: value} for key in good for value in (None, 7, "x", True)] + [{"releaseId": name, "releaseDir": str(stage.prefix / "releases" / name)} for name in ("..", ".", "a/b", "é", "", "ok-1_2.3")]
-        for change in changes:
-            write(path, {**good, **change})
-            stage.call("upgrade", "--abandon-journal", "--confirm", "--prefix", stage.prefix)
-            stage.seen.append(path.exists())
-        for key in good:
-            write(path, {k: v for k, v in good.items() if k != key})
-            stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        for body in ("x", "[]", "", " " * 262145):
-            write(path, body)
-            stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-            stage.call("service", "status", "--prefix", stage.prefix)
-        path.unlink()
-        stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        path.symlink_to(stage.tool)
-        stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        return tree(stage.prefix)
-
-    suite.case("journal-records", damaged)
-
-    def locks(stage):
-        import socket
-        stage.install("1.0.0")
-        path = stage.prefix / "upgrade.lock"
-        good = {"formatVersion": 1, "token": "t" * 16, "pid": 1000000000, "processIdentity": None, "hostname": socket.gethostname(), "acquiredAt": "x", "releaseId": "y"}
-        rows = [{}, {"pid": os.getpid()}, {"pid": 0}, {"pid": 2147483648}, {"pid": "1"}, {"token": "short"}, {"token": 5}, {"processIdentity": "id"}, {"processIdentity": 5}, {"hostname": socket.gethostname().upper()},
-                {"hostname": "other"}, {"hostname": ""}, {"acquiredAt": 5}, {"releaseId": None}, {"formatVersion": 2}, {"extra": 1}]
-        for change in rows:
-            write(path, {**good, **change})
-            stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-            stage.seen.append((path.exists(), sorted(steady(p.name) for p in stage.prefix.iterdir())))
-            path.unlink(missing_ok=True)
-        write(path, {k: v for k, v in good.items() if k != "processIdentity"})
-        stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        for body in ("", "{", "held", " " * 16385):
-            write(path, body)
-            stage.call("uninstall", "--yes", "--prefix", stage.prefix)
-        path.unlink()
-        path.mkdir()
-        stage.call("uninstall", "--yes", "--prefix", stage.prefix)
-        path.rmdir()
-        stage.prefix.chmod(0o500)
-        stage.call("uninstall", "--yes", "--prefix", stage.prefix)
-        stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        stage.prefix.chmod(0o755)
-
-    suite.case("install-lock", locks)
-
-
-def units(suite):
-    """The systemd service and the launchd definition, on every POSIX system."""
-    if WINDOWS:
-        return
-    import shutil
-
-    from cli_lab import service_drivers
-
-    def scripted(drivers, name, lines):
-        rust, blood = drivers
-        base = rust.parent / "machine"
-
-        def exercise(driver):
-            shutil.rmtree(base, ignore_errors=True)
-            for folder in ("script", "profile", "prefix"):
-                (base / folder).mkdir(parents=True)
-            text = "".join("\t".join(map(str, line)) + "\n" for line in lines(base))
-            shown = []
-            # A step can also be a change of the files between two parts of the script.
-            for part in text.split("change\t"):
-                change, _, rest = part.partition("\n") if shown else ("", "", part)
-                if change:
-                    eval(compile(change, "change", "eval"), {"base": base, "write": write, "json": json})
-                done = sp.run([driver], input=rest.encode(), capture_output=True, env={**os.environ, "CLI_SCRIPT": str(base / "script")}, timeout=30)
-                require(done.returncode == 0, f"driver failed: {done.stderr.decode()[-2000:]}")
-                shown.append(done.stdout.decode())
-            return shown, tree(base / "profile"), tree(base / "units"), tree(base / "prefix")
-        left, right = exercise(rust), exercise(blood)
-        if left != right:
-            raise AssertionError(f"{name} differs at {difference(left, right)}")
-        suite.pair.record(name, len(lines(base)))
-
-    with service_drivers() as drivers:
-        def unit(base, root="profile", executable="prefix/current/bin/poracode"):
-            return ("unit", base / root, base / executable, base / "units")
-
-        def loaded(base, *, additions="", reload="no", fragment=None):
-            import hashlib
-            name = "poracode-" + hashlib.sha256(str(base / "profile").encode()).hexdigest()[:32]
-            return f"FragmentPath={base / 'units' / name if fragment is None else fragment}{'.service' if fragment is None else ''}|DropInPaths={additions}|NeedDaemonReload={reload}|"
-
-        idle, busy = "ActiveState=inactive|MainPID=0", "ActiveState=active|MainPID=77|"
-
-        def lifecycle(base):
-            return [unit(base), ("start",), ("install",), ("reply", "loaded", loaded(base)), ("reply", "state", idle), ("install",), ("start",), ("uninstall", "no"), ("reply", "state", busy), ("uninstall", "yes"),
-                    ("owner", 5, "yes"), ("owner", 5, "no"), ("restart", 5, "no"), ("restart", 5, "yes"), ("reply", "state", idle), ("owner", 5, "yes"), ("restart", 5, "yes"), ("reply", "disable", "!systemctl failed: x"),
-                    ("uninstall", "yes"), ("reply", "disable", ""), ("uninstall", "yes"), ("uninstall", "yes"), ("install",)]
-
-        scripted(drivers, "systemd-lifecycle", lifecycle)
-
-        def answers(base):
-            own = loaded(base)
-            lines = [unit(base), ("reply", "loaded", own), ("reply", "state", idle), ("install",)]
-            for reply in ("", "x", own + "FragmentPath=/x", own.replace("DropInPaths=|", ""), loaded(base, reload="maybe"), loaded(base, reload="yes"), loaded(base, additions="/etc/x.conf"), loaded(base, fragment=""),
-                          loaded(base, fragment="", reload="yes"), loaded(base, fragment="/other"), "!systemctl timed out", own + "|"):
-                lines += [("reply", "loaded", reply), ("start",), ("install",), ("uninstall", "yes")] if reply != "" else [("reply", "loaded", "x"), ("start",)]
-            lines += [("reply", "loaded", own)]
-            for state in ("x", "ActiveState=active", "MainPID=3", "ActiveState=|MainPID=0", "ActiveState=active|MainPID=x", "ActiveState=active|MainPID=-1", "ActiveState=active|MainPID=0", "ActiveState=failed|MainPID=9",
-                          "ActiveState=active|MainPID=3|ActiveState=active", "MainPID=3|ActiveState=active", "ActiveState=active|MainPID=3|Other=1"):
-                lines += [("reply", "state", state), ("owner", 3, "yes"), ("uninstall", "yes")]
-            return [*lines, ("reply", "loaded", loaded(base, reload="yes"), own), ("reply", "state", idle), ("install",), ("reply", "enable", "!denied"), ("install",)]
-
-        scripted(drivers, "systemd-answers", answers)
-
-        def custody(base):
-            record, first = base / "profile/.native-service-v1.json", [unit(base), ("reply", "loaded", loaded(base)), ("reply", "state", idle)]
-            lines = [*first, ("install",)]
-            for change in ("write(base / 'profile/.native-service-v1.json', '{}')", "next((base / 'units').iterdir()).write_text('foreign')", "(base / 'profile/.native-service-v1.json').unlink()",
-                           "next((base / 'units').iterdir()).unlink()"):
-                lines += [("change", change), *first, ("start",), ("install",), ("uninstall", "yes")]
-            require(record.parent.is_dir(), "missing profile")
-            return lines
-
-        scripted(drivers, "systemd-custody", custody)
-
-        def names(base):
-            lines = []
-            for root, executable in (("profile", 'a "quoted" $HOME 100% \\ path'), ("missing", "x"), ("pro\u0001file", "x"), ("profile", "tab\u007f"), ("profile/../profile", "x"), ("\u00fc \u4e2d", "x")):
-                lines += [("unit", base / root, base / executable, base / "units"), ("install",)]
-            return [*lines, ("unit", "relative", "/x", base / "units"), ("install",), ("unit", base / "profile", "relative", base / "units"), ("install",)]
-
-        scripted(drivers, "systemd-names", names)
-
-        def roots(base):
-            marker = "write(base / 'prefix/.native-service-profile-v1.json', json.dumps(str(base / 'profile')), 0o600)"
-            return [unit(base), ("root", base / "prefix"), ("install",), ("change", marker), unit(base), ("root", base / "prefix"), ("root", base), ("change", "(base / 'prefix/.native-service-profile-v1.json').chmod(0o666)"), ("root", base / "prefix")]
-
-        scripted(drivers, "systemd-roots", roots)
-
-        def jobs(base):
-            nonce, exe, home = "a" * 48, "/Users/alice/prefix/current/bin/poracode", "/Users/alice"
-            rows = [("/Users/alice/profile.host-v1", exe, home, 501, nonce), ("/Users/alice/profile", exe, home, 501, nonce), ("/Users/a&b/<p>.host-v1", "/Users/a&b/x/current/bin/poracode", "/Users/a&b", 4294967295, "0123456789abcdef" * 3),
-                    ("/Users/\u00fc \"q\"/p\\x.host-v1", exe, home, 501, nonce), *((root, exe, home, 501, nonce) for root in ("/", "/.host-v1", "/a/", "/a/..", "/a/.", "relative", "/a/b.host-v1/")),
-                    ("/a/b", "/x", home, 501, nonce), ("/a/b", "/x/y/z", home, 501, nonce), ("/a/b", exe, "/h\u0001", 501, nonce), ("/a/b\ufffe", exe, home, 501, nonce), ("/a/b", exe, home, 0, nonce),
-                    ("/a/b", exe, home, 501, "A" * 48), ("/a/b", exe, home, 501, "a" * 47)]
-            lines = [("job", *row) for row in rows]
-            job = {"label": "poracode-f60ac81a27ac84321bb1ae079c25c974", "program": "/usr/bin/env", "arguments": ["/usr/bin/env", "-i", "-C", "/Users/alice/prefix", "HOME=/Users/alice",
-                   "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin", "PORACODE_BASE_DIR=/Users/alice/profile", "PORACODE_SERVICE_REGISTRATION_NONCE=" + nonce, exe, "serve", "--root",
-                   "/Users/alice/profile.host-v1"], "pid": 0, "lastExitStatus": 0, "onDemand": True, "session": "Aqua"}
-            answers = [{"version": 1, "job": None}, {"version": 2, "job": None}, {"version": 1}, {"job": None}, {"version": 1, "job": None, "x": 1}, [1, None], {"version": 1.0, "job": None}, {"version": -1, "job": None}, 5, None]
-            answers += [{"version": 1, "job": {**job, **change}} for change in ({}, {"pid": 77}, {"pid": 4294967295}, {"pid": 4294967296}, {"pid": -1}, {"pid": "7"}, {"label": "x"}, {"program": "/bin/sh"}, {"arguments": []},
-                        {"arguments": [*job["arguments"], "x"]}, {"arguments": [1]}, {"arguments": "x"}, {"onDemand": False}, {"onDemand": None}, {"session": "Background"}, {"session": None}, {"lastExitStatus": -9}, {"lastExitStatus": "0"},
-                        {"lastExitStatus": 1.5}, {"extra": 1})]
-            answers += [{"version": 1, "job": {k: v for k, v in job.items() if k != key}} for key in job] + [{"version": 2, "job": job}, {"version": 1, "job": list(job.values())}, {"version": 1, "job": {}}]
-            return [*lines, lines[0], *(("loaded", json.dumps(answer)) for answer in answers)]
-
-        scripted(drivers, "launchd-jobs", jobs)
-
-
-# Behavior that no command shows: a failure between two writes, a race for a
-# lock, a scheduler that loses its answer. The unmodified Rust unit test and the
-# Blood test of the same scenario must both pass on this system.
-PAIRS = {
-    "the end of a process is observed and its lock is taken over": {
-        "": ["install_lock_recovers_after_holder_exit", "the_parent_of_a_child_process_is_this_process"],
-        "darwin": ["waits_for_owned_process_exit_and_rejects_timeout"],
-        "linux": ["retirement_requires_process_exit", "retirement_wait_survives_an_unrelated_signal"],
-        "windows": ["retirement_requires_process_exit", "windows_pid_probe_observes_process_exit"]},
-    "a prefix has one lock and only a dead holder loses it": {
-        "": ["install_lock_excludes_competitors_and_preserves_a_replacement", "stale_reclamation_restores_a_racing_live_successor"]},
-    "a failed write never changes what the journal says": {
-        "": ["failed_journal_replace_preserves_the_previous_checkpoint", "interrupted_journal_writes_never_override_the_checkpoint",
-             "directory_sync_failure_preserves_the_replaced_checkpoint"]},
-    "the journal is replaced at once and only under the lock": {"": ["upgrade_journal_is_atomic_and_compatible_with_shared_schema"]},
-    "the current link moves whole and comes back": {"": ["restore_only_repairs_a_missing_link_to_a_verified_previous_release"]},
-    "the previous host returns only with unchanged evidence": {
-        "": ["pre_swap_recovery_requires_unchanged_stopped_owner_build_journal_and_schema", "recovery_refuses_replaced_journal_or_changed_release"]},
-    "the build of a direct launch is its own folder without a digest": {"": ["direct_build_requires_the_verified_helper_directory_and_no_claimed_digest"]},
-    "a changed host is refused before it runs": {"": ["recovery_checks_host_digest_before_invoking_staged_binary"]},
-    "a new owner is seen when its record appears": {"": ["owner_watch_observes_atomic_publication_and_removal"]},
-    "only the image of the selected release counts as its host": {
-        "darwin": ["rejects_unrelated_or_invalid_processes", "running_image_must_match_the_selected_release"], "windows": ["running_image_must_match_the_selected_release"]},
-    "programs are bounded in time and output": {"linux": ["systemctl_transport_bounds_process_time_and_output"]},
-    "the login agent has the identity of the Node installer": {"darwin": ["rejects_invalid_labels", "node_identity_and_plist_arguments", "rejects_invalid_account_nonce_and_paths"]},
-    "a loaded job must match in every detail": {"darwin": ["loaded_requires_exact_identity"]},
-    "a login agent is installed, started and removed with full custody": {
-        "darwin": ["install_is_separate_from_start_and_uninstall_refuses_a_live_job", "foreign_loaded_job_modified_plist_and_lost_lock_prevent_effects"]},
-    "POSIX paths split and compare by components": {"": ["strip_windows_verbatim_prefix_handles_drive_and_unc_paths"]},
-    "Windows paths keep drives, shares and verbatim prefixes": {"windows": ["strip_windows_verbatim_prefix_handles_drive_and_unc_paths"]},
-    "staged programs are held and the launcher is installed once": {"windows": ["staged_images_are_pinned_and_launcher_is_installed_once"]},
-    "an installed Blood launcher stays selected and a damaged one never is": {"windows": ["an_installed_blood_launcher_stays_selected_and_a_damaged_one_never_is"]},
-    "an interrupted installation recovers only with matching ownership": {"windows": ["interrupted_service_files_recover_only_with_matching_ownership"]},
-    "an upgrade rebinds only the exact inactive task": {"windows": ["scheduled_upgrade_only_rebinds_the_exact_inactive_task_and_recovers_partial_replacement"]},
-    "an upgrade continues after each failure without a second replacement": {"windows": ["scheduled_upgrade_retries_controller_failures_without_duplicate_replacement"]},
-    "records are bounded and have one name": {"windows": ["records_are_bounded_and_reject_hardlinks"]},
-    "PowerShell answers through UTF-8 with a byte order mark": {"windows": ["static_transport_fixture_accepts_utf8_and_bom"]},
-    "an interrupted junction switch is repaired from its journal": {"windows": ["interrupted_junction_requires_both_verified_links_before_repair"]},
-    "a junction switch keeps releases under any name": {"windows": ["junction_switch_preserves_releases_and_literal_paths"]},
-    "a retired prefix loses its dangling junction only": {"windows": ["remove_retired_junctions_clears_dangling_current_junction_without_touching_releases"]},
-    "a background program gets no console": {"windows": ["background_host_command_does_not_create_a_console", "background_host_console_child"]},
-}
-
-
-def internals(suite):
-    import re
-    from pathlib import Path
-
-    from build import compiler, compiler_env
-    from cli_lab import disposable
-    from lab import RUST, SYSTEM
-
-    source = (ROOT / "poracode-cli/windows_task.blood").read_text(encoding="utf-8")
-    copy = source.split('r##"', 1)[1].rsplit('"##', 1)[0]
-    identical("the task script", (NATIVE / "poracode-cli/src/windows_task.ps1").read_text(encoding="utf-8"), copy)
-    suite.pair.record("task-script")
-    triple = RUST.parent.name if RUST.parent.name.count("-") > 1 else None
-    # A build of this crate alone has dependencies with fewer features. Keep them away from the reference.
-    env = {**os.environ, "CARGO_TARGET_DIR": str((RUST.parents[1] if triple else RUST.parent) / "cli-unit-tests")}
-    env.pop("CARGO_BUILD_BUILD_DIR", None)
-    rust = sp.run(["cargo", "test", "--locked", "--profile", RUST.name, *(["--target", triple] if triple else []), "-p", "poracode-cli", "--lib"], cwd=NATIVE, env=env, capture_output=True, text=True, encoding="utf-8")
-    require(rust.returncode == 0, "Rust unit tests failed: " + (rust.stdout + rust.stderr)[-3000:])
-    with disposable(None if WINDOWS else "/tmp", "bh-tests-") as folder:
-        blood = sp.run([compiler(), "test", "--guard", "poracode-cli"], cwd=ROOT, env=compiler_env(Path(folder).resolve(), fresh=False), capture_output=True, text=True, encoding="utf-8")
-    require(blood.returncode == 0, "Blood unit tests failed: " + (blood.stdout + blood.stderr)[-3000:])
-    passed = {name.rsplit("::", 1)[-1] for name in re.findall(r"^test (\S+) \.\.\. ok$", rust.stdout, re.M)}
-    # Every test that ran passed. Only the ones for other systems are named as skipped.
-    skipped = set(re.findall(r"^skipped poracode_cli\.(.*): target os mismatch", blood.stdout, re.M))
-    declared = {name for path in (ROOT / "poracode-cli").glob("*_tests.blood") for name in re.findall(r'^test "(.*)"', path.read_text(encoding="utf-8"), re.M)}
-    count = re.search(r"picked=(\d+) executed=(\d+) passed=(\d+) failed=0 skipped=(\d+)", blood.stdout)
-    require(count and count[1] == count[2] == count[3] and int(count[3]) == len(declared - skipped) and int(count[4]) == len(skipped), "unexpected set of Blood tests")
-    for title, systems in PAIRS.items():
-        for name in (*systems.get("", ()), *systems.get(SYSTEM, ())):
-            require(name in passed and title in declared - skipped, f"{name} has no counterpart that passed")
-            suite.pair.record("unit." + name)
-
-
 def benchmark(binary, root, env):
     """Commands that a person or a script runs: a status, the end of a large log and a backup with digests."""
     import shutil
@@ -1511,21 +930,37 @@ def benchmark(binary, root, env):
 GROUPS = (internals, units, arguments, status, service, backup, logs, doctor, serve, backends, fallbacks, server_cli, requests, up, uninstall, update, upgrades, interruptions, archives, journals)
 
 
+def measured(name, alone):
+    """One group in a process of its own. Threads would share their open files with every
+    program that starts, and Linux refuses to start a file that is still open for writing."""
+    import faulthandler
+    # A group takes less than a minute. Show where one hangs instead of waiting for the job to end.
+    faulthandler.dump_traceback_later(600, exit=True)
+    started = time.monotonic()
+    pair = Pair("poracode-cli", alone)
+    with laboratory(pair) as lab:
+        next(group for group in GROUPS if group.__name__ == name)(Suite(pair, lab))
+    faulthandler.cancel_dump_traceback_later()
+    return pair.cases, time.monotonic() - started
+
+
 def run(pair, only=()):
-    from concurrent.futures import ThreadPoolExecutor
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor, as_completed
 
     from lab import join
     require(pair.identity["helper"] == "poracode-cli", "unexpected helper")
-
-    def measured(group):
-        started = time.monotonic()
-        with laboratory(pair) as lab:
-            group(Suite(pair, lab))
-        print(f"poracode-cli: {group.__name__} in {time.monotonic() - started:.1f} s", flush=True)
-
-    # Each group has machines of its own. The programs mostly wait.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = [pool.submit(measured, group) for group in GROUPS if not only or group.__name__ in only]
+    # The programs mostly wait.
+    with ProcessPoolExecutor(max_workers=4, mp_context=multiprocessing.get_context("spawn")) as pool:
+        jobs = {pool.submit(measured, group.__name__, pair.alone): group.__name__ for group in GROUPS if not only or group.__name__ in only}
+        for job in as_completed(jobs):
+            if job.exception():
+                print(f"poracode-cli: {jobs[job]} FAILED: {str(job.exception())[:6000]}", flush=True)
+                continue
+            cases, seconds = job.result()
+            for name, count in cases.items():
+                pair.record(name, count)
+            print(f"poracode-cli: {jobs[job]} in {seconds:.1f} s", flush=True)
     join("poracode-cli", jobs)
 
 

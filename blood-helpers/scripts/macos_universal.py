@@ -32,12 +32,15 @@ def main():
             sp.run(["lipo", matches[0], "-verify_arch", "x86_64"], check=True)
             # UPSTREAM(blood/workspace-symlinks): the workspace needs its own copy of every C input.
             shutil.copyfile(matches[0], stage / package / "vendor/lib" / lib)
+        # A program can have the same name as the folder of its package.
+        built = stage / "intel-programs"
+        built.mkdir()
         # Keep Blood's store outside the staged source tree as well.
         with tempfile.TemporaryDirectory(prefix="bh-intel-store-") as cache:
             env = compiler_env(Path(cache))
             for helper in supported():
                 native = executable(BIN, helper)
-                foreign = executable(stage, helper)
+                foreign = executable(built, helper)
                 require(native.is_file(), f"build {helper} for arm64 first")
                 blood(env, "build", ENTRIES[helper], "--target", "x86_64-apple-darwin",
                       "--release", "-o", foreign, cwd=stage)
@@ -45,7 +48,7 @@ def main():
                 sp.run(["lipo", "-create", native, foreign, "-output", merged], check=True)
                 merged.chmod(0o755)
                 for arch, reference in [("arm64", native), ("x86_64", executable(intel, helper))]:
-                    extract = stage / f"{helper}-{arch}"
+                    extract = built / f"{helper}-{arch}"
                     sp.run(["lipo", merged, "-thin", arch, "-output", extract], check=True)
                     identical("extracted " + arch + " " + helper, digest(native if arch == "arm64" else foreign),
                               digest(extract))

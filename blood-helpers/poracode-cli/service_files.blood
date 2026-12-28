@@ -34,24 +34,28 @@ pub fn marked_profile(prefix: str) -> str needs { Os } fails { Failure } {
     root
 }
 
-pub fn create_custody(path: str, contents: [u8], private: bool) needs { Os } fails { Failure } {
-    let file = told(try open(path, .Create, if private { 0o600 } else { 0o644 }))?
-    defer close(file)
-    told(try write_all(file, contents))?
-    told(try sync(file))?
+// Whether any service, also one of the Node installer, belongs to this installation.
+pub fn service_registered(prefix: str, root: str) -> bool needs { Os } fails { Failure } {
+    present(join(prefix, SERVICE_MARKER))? || present(join(prefix, NODE_REGISTRATION))? || present(join(root, SERVICE_RECORD))?
 }
 
-// The values of a strict record, in the order of the names. Any other member
-// refuses the record. An array of the values counts as the record itself.
-pub fn record_values(value: Json, names: [str]) -> Option<Vec<Json>> {
+pub fn registration_nonce() -> str needs { Os, oscrypto.Native } { "${plain_uuid()}${plain_uuid()}"[0..48].clone() }
+
+pub fn create_custody(path: str, contents: [u8], private: bool) needs { Os } fails { Failure } {
+    told(try write_new(path, contents, if private { 0o600 } else { 0o644 }))?
+}
+
+// A strict record with its members in the order of the names. Any other member
+// refuses it. An array of the values counts as the record itself.
+pub fn strict_record(value: Json, names: [str]) -> Option<Json> {
+    let found: Vec<(str, Json)> = []
     match value {
-        .List(items) => if items.len() == names.len() { .Some(items.clone()) } else { .None },
+        .List(items) => { if items.len() != names.len() { return .None }; for i in 0..names.len() { found.push((names[i].clone(), items[i].clone())) } },
         .Object(members) => {
             if members.len() != names.len() { return .None }
-            let found: Vec<Json> = []
-            for name in names { if !value.has(name) { return .None }; found.push(value.at(name)) }
-            .Some(found)
+            for name in names { if !value.has(name) { return .None }; found.push((name.clone(), value.at(name))) }
         },
-        _ => .None
+        _ => return .None
     }
+    .Some(object(found))
 }

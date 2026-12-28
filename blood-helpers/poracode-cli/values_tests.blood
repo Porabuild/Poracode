@@ -17,7 +17,7 @@ test "Windows paths keep drives, shares and verbatim prefixes" {
     assert join_in("C:\\a", "b\\c", true) == "C:\\a\\b\\c" && join_in("C:\\a", "\\b", true) == "C:\\b" && join_in("C:\\a", "D:b", true) == "D:b" && join_in("C:", "b", true) == "C:b"
     assert absolute_in("C:\\a", true) && absolute_in("\\\\srv\\share", true) && absolute_in("\\\\?\\C:\\a", true) && !absolute_in("C:a", true) && !absolute_in("\\a", true)
     assert file_name_in("C:/a/poracode.exe", true) == .Some("poracode.exe") && file_name_in("C:\\", true).is_none()
-    assert plain_path("\\\\?\\D:\\a\\b") == "D:\\a\\b" && plain_path("\\\\?\\UNC\\srv\\share\\dir") == "\\\\srv\\share\\dir" && plain_path("/tmp/x") == "/tmp/x"
+    assert wire.plain_path("\\\\?\\D:\\a\\b") == "D:\\a\\b" && wire.plain_path("\\\\?\\UNC\\srv\\share\\dir") == "\\\\srv\\share\\dir" && wire.plain_path("/tmp/x") == "/tmp/x"
 }
 
 test "JSON prints as serde_json does" {
@@ -30,7 +30,7 @@ test "JSON prints as serde_json does" {
     value.put("b", number(2))
     value.remove("a")
     assert value.compact() == "{\"b\":2,\"e\":[],\"f\":{}}" && value.at("missing").is_null() && !value.has("missing")
-    assert record_values(parse("{\"a\":1,\"b\":2}")?, ["b", "a"]).is_some() && record_values(parse("{\"a\":1}")?, ["a", "b"]).is_none() && record_values(parse("[1,2]")?, ["a", "b"]).is_some()
+    assert strict_record(parse("{\"a\":1,\"b\":2}")?, ["b", "a"]).is_some() && strict_record(parse("{\"a\":1}")?, ["a", "b"]).is_none() && strict_record(parse("[1,2]")?, ["a", "b"]).is_some()
 }
 
 test "JSON survives printing and reading" (seed: u64) {
@@ -44,6 +44,9 @@ test "relay URLs are secure and carry nothing else" {
     for good in ["wss://relay.example/host", "https://relay.example", "WSS:\\\\Relay:443", " https://[::1]:9/ "] { assert secure_url(good) && valid_relay_url(good) }
     for bad in ["http://relay", "wss://", "relay", "wss://a b", "wss://x:99999", "wss://[::1", "wss://1.2.3.256", "ftp://x"] { assert !secure_url(bad) && !valid_relay_url(bad) }
     for bad in ["wss://u:p@relay", "wss://u@relay", "wss://relay?q", "wss://relay#f"] { assert secure_url(bad) && !valid_relay_url(bad) }
+    // An encoded label must be the one form of letters outside ASCII.
+    for bad in ["wss://xn--", "wss://xn--a", "wss://xn--abc", "wss://xn--bcher-kv", "wss://a.xn--9999999999", "wss://xn--\u{fc}", "wss://xn--1ug"] { assert !valid_relay_url(bad) }
+    assert encoded("bcher-kva") && decoded("bcher-kva") == .Some("b\u{fc}cher") && !encoded("abc-")
     let url = parse_url("https://B\u{fc}cher.example:443/x") ?? Address { scheme: "", credentials: false, host: .None, port: .None, query: false, fragment: false }
     assert url.host == .Some("xn--bcher-kva.example") && url.port.is_none()
     assert seen_host("wss://0x7f.1:80") == .Some("127.0.0.1") && seen_host("http://[2001:db8:0:0:1:0:0:1]") == .Some("[2001:db8::1:0:0:1]")
@@ -84,7 +87,7 @@ test "usage and version identify the program" {
 }
 
 test "Windows command lines quote for the C runtime and for cmd.exe" {
-    assert windows_line("C:\\a b\\x.exe", ["plain", "", "two words", "q\"uote", "end\\", "sp ace\\"]) == "\"C:\\a b\\x.exe\" plain \"\" \"two words\" q\\\"uote end\\ \"sp ace\\\\\""
+    assert wire.windows_line("C:\\a b\\x.exe", ["plain", "", "two words", "q\"uote", "end\\", "sp ace\\"]) == "\"C:\\a b\\x.exe\" plain \"\" \"two words\" q\\\"uote end\\ \"sp ace\\\\\""
     assert batch_line("C:\\x.cmd", ["--version", "a&b", "50%", "q\"x", ""])? == "cmd.exe /e:ON /v:OFF /d /c \"\"C:\\x.cmd\" --version \"a&b\" \"50%%cd:~,%\" \"q\"\"x\" \"\"\""
     assert (try batch_line("C:\\x.cmd", ["a\nb"])).is_err() && (try batch_line("C:\\x\".cmd", [])).is_err()
 }

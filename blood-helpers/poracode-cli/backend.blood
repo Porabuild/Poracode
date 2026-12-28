@@ -39,9 +39,9 @@ pub fn overrides() -> Vec<(str, str)> {
 
 // One file of the set. `foreign` names the target of a Linux program that a
 // Windows host only hands to WSL and cannot run itself.
-priv struct Image { spec: Spec, foreign: str = "" }
+pub struct Image { spec: Spec, foreign: str = "" }
 
-priv fn Image.target(i: Image) -> str {
+pub fn Image.target(i: Image) -> str {
     if !i.foreign.is_empty() { return i.foreign.clone() }
     if macos() && i.spec.slot != "execd" { "darwin-universal" } else { "${wire.platform()}-${wire.arch()}" }
 }
@@ -51,8 +51,8 @@ priv fn Image.file(i: Image) -> str {
     if i.foreign.is_empty() { binary_name(stem) } else { stem }
 }
 
-priv fn Image.path(i: Image, root: str) -> str { join_all(root, [i.spec.folder.clone(), i.target(), i.file()]) }
-priv fn Spec.manifest(s: Spec, root: str) -> str { join(join(root, s.folder), "manifest.json") }
+pub fn Image.path(i: Image, root: str) -> str { join_all(root, [i.spec.folder.clone(), i.target(), i.file()]) }
+pub fn Spec.manifest(s: Spec, root: str) -> str { join(join(root, s.folder), "manifest.json") }
 // These manifests name a file for each target instead of a helper.
 priv fn Spec.pinned(s: Spec) -> bool { s.slot == "execd" || s.probe == .Version }
 priv fn Spec.protocol_key(s: Spec) -> str { if s.slot == "mcp-relay" { "relayConfigVersion" } else { "protocolVersion" } }
@@ -66,7 +66,7 @@ priv fn bounded_json(path: str, limit: u64) -> Option<Json> needs { Os } {
 }
 
 // Every part of the path must be a real folder inside the package.
-priv fn Image.complete(i: Image, root: str) -> bool needs { Os } {
+pub fn Image.complete(i: Image, root: str) -> bool needs { Os } {
     for path in [i.spec.manifest(root), i.path(root)] {
         let found = entry(path) catch { Fault { .. } => return false }
         if found.kind != .File || found.size == 0 { return false }
@@ -80,7 +80,7 @@ priv fn Image.complete(i: Image, root: str) -> bool needs { Os } {
     true
 }
 
-priv fn Image.valid_bytes(i: Image, root: str) -> bool needs { Os, oscrypto.Native } {
+pub fn Image.valid_bytes(i: Image, root: str) -> bool needs { Os, oscrypto.Native } {
     let spec = i.spec
     let .Some(manifest) = bounded_json(spec.manifest(root), 65536) else { return false }
     if !manifest.is("helperVersion", spec.version) || !manifest.counts(spec.protocol_key(), spec.protocol) { return false }
@@ -102,7 +102,7 @@ priv fn Image.valid_bytes(i: Image, root: str) -> bool needs { Os, oscrypto.Nati
     facts.size == size && record.is("sha256", hash_open(file) ?? "")
 }
 
-priv fn Spec.valid_hello(s: Spec, hello: Json, inventory: bool) -> bool {
+pub fn Spec.valid_hello(s: Spec, hello: Json, inventory: bool) -> bool {
     if !hello.is("helper", "poracode-${s.slot}") || !hello.is("helperVersion", s.version) || !hello.is("platform", wire.platform()) ||
         !hello.is("arch", wire.arch()) || !hello.counts(s.protocol_key(), if inventory { 6 } else { s.protocol }) { return false }
     if hello.has("capabilities") {
@@ -191,29 +191,27 @@ priv fn probe_program(path: str, flag: str) -> Program needs { std.sys.Env } {
 // All programs answer together within three seconds, the executor twice. The
 // first problem in the order of the set is the one that counts.
 priv fn verify(images: Vec<Image>, root: str) -> Option<str> needs { Sys } {
-    let deadline = ticks() + 3000
+    let deadline = wire.milliseconds() + 3000
     let reasons: Vec<str> = []
-    for image in images { reasons.push(if image.valid_bytes(root) { "" } else { "invalid" }) }
-    let asked: Vec<Question> = []
-    for i in 0..images.len() {
-        if !reasons[i].is_empty() || !images[i].foreign.is_empty() { continue }
-        asked.push(Question { image: i, inventory: false })
-        if images[i].spec.slot == "execd" { asked.push(Question { image: i, inventory: true }) }
-    }
     let runs: Vec<Running> = []
-    let owners: Vec<u64> = []
-    for at in 0..asked.len() {
-        let image = images[asked[at].image].clone()
-        let flag = if image.spec.probe == .Version { "--version" } else if asked[at].inventory { "--hello-v6" } else { "--hello" }
-        match try start(probe_program(image.path(root), flag)) {
-            .Ok(child) => { runs.push(follow(child, 65536)); owners.push(at) },
-            .Err(_) => { reasons[asked[at].image] = "invalid" }
+    let asked: Vec<Question> = []
+    // A program starts as soon as its own digest is right, and answers while the next one is read.
+    for i in 0..images.len() {
+        let image = images[i].clone()
+        reasons.push(if image.valid_bytes(root) { "" } else { "invalid" })
+        if !reasons[i].is_empty() || !image.foreign.is_empty() { continue }
+        let flags: Vec<str> = if image.spec.probe == .Version { ["--version"] } else if image.spec.slot == "execd" { ["--hello", "--hello-v6"] } else { ["--hello"] }
+        for flag in flags {
+            match try start(probe_program(image.path(root), flag)) {
+                .Ok(child) => { runs.push(follow(child, 65536)); asked.push(Question { image: i, inventory: flag == "--hello-v6" }) },
+                .Err(_) => { reasons[i] = "invalid" }
+            }
         }
     }
     drive(mut runs, .Some(deadline))
     let at: u64 = 0
     for run in move runs {
-        let question = asked[owners[at]]
+        let question = asked[at]
         at += 1
         if !reasons[question.image].is_empty() { continue }
         let spec = images[question.image].spec.clone()

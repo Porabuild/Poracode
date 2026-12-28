@@ -138,6 +138,26 @@ test "the current link moves whole and comes back" {
 // one of the user.
 priv fn own_cache(base: str) -> std.sys.EnvPatch { std.sys.EnvPatch.new().set("PORACODE_TUI_CACHE_DIR", join(base, "tui")) ?? std.sys.EnvPatch.new() }
 
+test "a staged launcher is an executable file inside its release" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if windows() { return }
+        let base = sandbox()?
+        defer discard(base)
+        let release = join(base, "release")
+        let launcher = join(release, "bin/poracode")
+        make_folders(join(release, "bin"), 0o755)?
+        assert (try staged_launcher(release)).is_err()
+        store(launcher, "fixture")?
+        set_mode(launcher, 0o644)?
+        assert refusal(try staged_launcher(release)).contains("not executable")
+        set_mode(launcher, 0o755)?
+        assert staged_launcher(release)? == launcher
+        rename(launcher, join(base, "external"))?
+        release_link(join(base, "external"), launcher)?
+        assert refusal(try staged_launcher(release)).contains("not a regular file within")
+    }
+}
+
 // `web` holds what the network would answer, by the last part of a URL.
 priv layer OutsideFixture(move web: str, used: bool): Outside needs { Os, oscrypto.Native } {
     fn fetch(item: Download) fails { Failure } {

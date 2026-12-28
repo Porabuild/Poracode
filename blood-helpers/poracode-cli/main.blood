@@ -35,9 +35,16 @@ pub fn run(args: Vec<str>) -> i64 needs { Sys } {
     run_command(command)
 }
 
+// An argument that is not Unicode would silently become another one.
+priv fn undecodable() -> bool needs { std.sys.Env } {
+    for arg in std.os.args_bytes() { if (try arg.to_str()).is_err() { return true } }
+    false
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Clock } {
     provide { Os, oscrypto.Native } {
         let _ = Os.begin()
+        if undecodable() { warn("an argument is not valid UTF-8"); Os.exit(101) }
         // The code of a Windows program can be larger than one byte.
         Os.exit(run(std.os.args()).to_u32())
     }

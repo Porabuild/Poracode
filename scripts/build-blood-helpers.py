@@ -51,7 +51,7 @@ def compiler(install):
     if install:
         directory.mkdir(parents=True, exist_ok=True)
         extract(f"https://github.com/anomalyco/blood/releases/download/v{VERSION}/blood-{VERSION}-{archive}", digest, directory)
-    if install or directory.is_dir():
+    if install or (directory.is_dir() and not os.environ.get("BLOOD")):
         binary, = [p for p in directory.rglob("blood.exe" if os.name == "nt" else "blood") if p.is_file()]
     else:
         binary = os.environ.get("BLOOD") or shutil.which("blood") or str(Path.home() / ".blood/bin/blood")
@@ -159,7 +159,8 @@ def verify_cli():
     """Compare the CLI that was just built with the Rust one of this system, command by command."""
     triple, env = {
         "darwin": ("aarch64-apple-darwin", {"MACOSX_DEPLOYMENT_TARGET": "15.0"}),
-        "linux": (CPU + "-unknown-linux-gnu", {}),
+        # The released program of Linux uses musl, whose error texts differ from the ones of glibc.
+        "linux": (CPU + "-unknown-linux-musl", {f"CC_{CPU}_unknown_linux_musl": "musl-gcc", "BLOOD_MUSL_PREFIX": str(CACHE / "musl"), "BLOOD_MUSL_CC": "clang"}),
         "win32": ("x86_64-pc-windows-msvc", {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+crt-static"}),
     }[sys.platform]
     # The MCP relay turns on `preserve_order` of serde_json, as the host does for the released CLI.

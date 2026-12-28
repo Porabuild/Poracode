@@ -15,13 +15,13 @@ pub fn task_answer(bytes: [u8]) -> TaskAnswer fails { Failure } {
     let answer = need(parse_record(text), invalid)?
     // An absent task can also be left out.
     if answer.is_object() && !answer.has("task") { answer.put("task", .Null) }
-    let values = need(record_values(answer, ["accountSid", "task"]), invalid)?
-    let account = need(values[0].as_str(), invalid)?
-    if values[1].is_null() { return TaskAnswer { account, task: .None } }
-    let fields = need(record_values(values[1], ["enabled", "instances", "wrapperPid", "hostPid"]), invalid)?
-    let counts: Vec<u64> = []
-    for i in 1..4u64 { let n = need(fields[i].as_u64(), invalid)?; if n > 4294967295 { fail Failure { text: invalid } }; counts.push(n) }
-    TaskAnswer { account, task: .Some(Task { enabled: need(fields[0].as_bool(), invalid)?, instances: counts[0], wrapper: counts[1].to_u32(), host: counts[2].to_u32() }) }
+    let values = need(strict_record(answer, ["accountSid", "task"]), invalid)?
+    let account = need(values.text("accountSid"), invalid)?
+    if values.at("task").is_null() { return TaskAnswer { account, task: .None } }
+    let task = need(strict_record(values.at("task"), ["enabled", "instances", "wrapperPid", "hostPid"]), invalid)?
+    for name in ["instances", "wrapperPid", "hostPid"] { if (task.count(name) ?? 4294967296) > 4294967295 { fail Failure { text: invalid } } }
+    TaskAnswer { account, task: .Some(Task { enabled: need(task.at("enabled").as_bool(), invalid)?, instances: task.count("instances") ?? 0,
+        wrapper: (task.count("wrapperPid") ?? 0).to_u32(), host: (task.count("hostPid") ?? 0).to_u32() }) }
 }
 
 priv fn utf16_len(text: str) -> u64 {
@@ -40,11 +40,11 @@ pub fn run_script(script: str, request: str) -> std.bytes.Bytes needs { Sys } fa
     if utf16_len(command) + utf16_len(path) + 128 >= 32767 { fail Failure { text: "Windows scheduler script exceeds the command limit." } }
     let program = Program { path, args: ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command], env: ["PSModulePath=${join(folder, "Modules")}"],
         input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
-    let result = exchange(program, request, 30000, 65536) catch { Fault { .. } => fail Failure { text: "Cannot start Windows PowerShell." } }
+    let result = exchange(program, request, .Some(30000), 65536) catch { Fault { .. } => fail Failure { text: "Cannot start Windows PowerShell." } }
     match move result {
         .Ok(output) => { if !output.exit.ok() { fail Failure { text: "Windows scheduler operation failed." } }; output.out.clone() },
         .Err(.Late) => fail Failure { text: "Windows scheduler operation timed out." },
-        .Err(.TooMuch) => fail Failure { text: "Windows scheduler response is too large." },
+        .Err(.TooMuch | .TooMuchError) => fail Failure { text: "Windows scheduler response is too large." },
         .Err(.Lost) => fail Failure { text: "Cannot read scheduler response." }
     }
 }

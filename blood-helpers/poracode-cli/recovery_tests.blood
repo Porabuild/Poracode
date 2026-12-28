@@ -52,10 +52,10 @@ test "programs are bounded in time and output" {
     provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
         let late = brief()
         late.output = .Pipe
-        assert exchange(late, "", 40, 1000)? is .Err(.Late)
+        assert exchange(late, "", .Some(40), 1000)? is .Err(.Late)
         if windows() { return }
-        assert exchange(Program { path: "/usr/bin/head", args: ["-c", "70000", "/dev/zero"], input: .Null, output: .Pipe, errors: .Pipe }, "", 5000, 65536)? is .Err(.TooMuch)
-        let .Ok(echoed) = exchange(Program { path: "/bin/cat", input: .Pipe, output: .Pipe, errors: .Pipe }, "fixture\n", 5000, 65536)? else { assert false; return }
+        assert exchange(Program { path: "/usr/bin/head", args: ["-c", "70000", "/dev/zero"], input: .Null, output: .Pipe, errors: .Pipe }, "", .Some(5000), 65536)? is .Err(.TooMuch)
+        let .Ok(echoed) = exchange(Program { path: "/bin/cat", input: .Pipe, output: .Pipe, errors: .Pipe }, "fixture\n", .Some(5000), 65536)? else { assert false; return }
         assert echoed.text() == "fixture\n" && echoed.exit.ok()
         let output = capture(background("/bin/sh", ["-c", "echo out; echo err >&2; exit 7"]))?
         assert output.text() == "out\n" && output.error_text() == "err\n" && output.exit.code == 7

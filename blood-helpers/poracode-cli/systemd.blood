@@ -8,7 +8,7 @@ priv fn run_systemctl(args: Vec<str>) -> str needs { Sys } fails { Failure } {
     let line: Vec<str> = ["--user"]
     for arg in args { line.push(arg.clone()) }
     let program = Program { path: "/usr/bin/systemctl", args: line, input: .Null, output: .Pipe, errors: .Pipe }
-    let result = told_as(try exchange(program, "", 30000, 65536), "could not run systemctl")?
+    let result = told_as(try exchange(program, "", .Some(30000), 65536), "could not run systemctl")?
     match move result {
         .Ok(output) => {
             if !output.exit.ok() { fail Failure { text: "systemctl failed: ${wire.trim(output.error_text())}" } }
@@ -16,6 +16,7 @@ priv fn run_systemctl(args: Vec<str>) -> str needs { Sys } fails { Failure } {
         },
         .Err(.Late) => fail Failure { text: "systemctl timed out" },
         .Err(.TooMuch) => fail Failure { text: "systemctl output exceeded the limit" },
+        .Err(.TooMuchError) => fail Failure { text: "systemctl error output exceeded the limit" },
         .Err(.Lost) => fail Failure { text: "systemctl transport failed" }
     }
 }
@@ -38,19 +39,19 @@ pub fn Unit.create(s: Service) -> Unit needs { oscrypto.Native } fails { Failure
 
 priv fn Unit.name(u: Unit) -> str { "${u.id}.service" }
 
-priv fn unit_record(root: str) -> Vec<Json> needs { Os } fails { Failure } {
+priv fn unit_record(root: str) -> Json needs { Os } fails { Failure } {
     let invalid = "invalid service registration"
     let record = need(parse_record(read_custody(join(root, SERVICE_RECORD))?), invalid)?
-    let values = need(record_values(record, ["version", "root", "executable", "definition", "digest"]), invalid)?
-    if (values[0].as_u64() ?? 4294967296) > 4294967295 { fail Failure { text: invalid } }
-    for i in 1..5u64 { if values[i].as_str().is_none() { fail Failure { text: invalid } } }
-    values
+    let found = need(strict_record(record, ["version", "root", "executable", "definition", "digest"]), invalid)?
+    if (found.count("version") ?? 4294967296) > 4294967295 { fail Failure { text: invalid } }
+    for name in ["root", "executable", "definition", "digest"] { if found.text(name).is_none() { fail Failure { text: invalid } } }
+    found
 }
 
 priv fn Unit.verify(u: Unit) needs { Os, oscrypto.Native } fails { Failure } {
-    let values = unit_record(u.root)?
-    let own = values[0].as_u64() == Option.Some(1) && same_path(values[1].as_str() ?? "", u.root) && same_path(values[2].as_str() ?? "", u.executable) &&
-        same_path(values[3].as_str() ?? "", u.definition) && values[4].as_str() == Option.Some(hash(u.contents))
+    let record = unit_record(u.root)?
+    let own = record.counts("version", 1) && same_path(record.text("root") ?? "", u.root) && same_path(record.text("executable") ?? "", u.executable) &&
+        same_path(record.text("definition") ?? "", u.definition) && record.is("digest", hash(u.contents))
     if !own || !std.bytes.eq(read_custody(u.definition)?, u.contents) { fail Failure { text: "service registration or definition changed; refusing to alter it" } }
 }
 
@@ -151,13 +152,13 @@ pub fn Unit.qualify_owner(u: Unit, pid: u32) needs { Os, oscrypto.Native, System
 }
 
 pub fn Unit.wait_stopped(u: Unit) needs { Os, std.sys.Clock, Systemctl } fails { Failure } {
-    let deadline = ticks() + 10000
+    let deadline = wire.milliseconds() + 10000
     let retired: u32 = 0
     let pause: u64 = 50
     loop {
         let (state, pid) = u.state()?
         if state == "inactive" && pid == 0 { return }
-        let left = deadline.saturating_sub(ticks())
+        let left = deadline.saturating_sub(wire.milliseconds())
         if left == 0 { fail Failure { text: "service did not stop after authenticated shutdown" } }
         if pid != 0 && pid != retired { wait_for_retirement(pid, left)?; retired = pid }
         else {
@@ -193,8 +194,8 @@ pub fn unit_prepare(given: str) -> Service needs { Sys } fails { Failure } {
     let prefix = service_prefix()?
     if exists(join(prefix, NODE_REGISTRATION)) { fail Failure { text: "an existing service registration requires a compatible service manager" } }
     let executable = join_all(prefix, ["current", "bin", "poracode"])
-    if !same_path(told(try canonical(executable))?, told(try canonical(told(try program_path())?))?) { fail Failure { text: "the current release does not match the installed service launcher" } }
-    let home = need(std.sys.Env.var("HOME"), "HOME is required for user services")?
+    if !runs_from(executable)? { fail Failure { text: "the current release does not match the installed service launcher" } }
+    let home = need(path_variable("HOME"), "HOME is required for user services")?
     let definitions = join(raw_setting("XDG_CONFIG_HOME") ?? join(home, ".config"), "systemd/user")
     let root = told(try absolute_path(given))?
     checked_unit_path(root)?
@@ -206,8 +207,8 @@ priv fn unit_marker(executable: str) -> str fails { Failure } { join(need(above(
 
 pub fn unit_registered_root(prefix: str) -> str needs { Os } fails { Failure } {
     let root = marked_profile(prefix)?
-    let values = unit_record(root)?
-    if values[0].as_u64() != Option.Some(1) || !same_path(values[1].as_str() ?? "", root) || !same_path(values[2].as_str() ?? "", join(prefix, "current/bin/poracode")) {
+    let record = unit_record(root)?
+    if !record.counts("version", 1) || !same_path(record.text("root") ?? "", root) || !same_path(record.text("executable") ?? "", join(prefix, "current/bin/poracode")) {
         fail Failure { text: "service registration does not match the installation" }
     }
     root

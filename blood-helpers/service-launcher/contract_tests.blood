@@ -6,11 +6,11 @@ test "only complete paths are absolute" {
 }
 
 test "arguments survive the quoting of the C runtime" {
-    for (arg, line) in [("a", "a"), ("", "\"\""), ("a b", "\"a b\""), ("a\tb\\", "\"a\tb\\\\\""), ("a\\\\b", "a\\\\b"), ("a\"b", "a\\\"b"), ("a\\\"b c\\", "\"a\\\\\\\"b c\\\\\"")] { assert quoted(arg) == line }
+    for (arg, line) in [("a", "a"), ("", "\"\""), ("a b", "\"a b\""), ("a\tb\\", "\"a\tb\\\\\""), ("a\\\\b", "a\\\\b"), ("a\"b", "a\\\"b"), ("a\\\"b c\\", "\"a\\\\\\\"b c\\\\\"")] { assert wire.windows_argument(arg) == line }
 }
 
 test "the upgrade journal keeps ordinary paths" {
-    assert ordinary("\\\\?\\C:\\a") == "C:\\a" && ordinary("\\\\?\\UNC\\server\\share") == "\\\\server\\share" && ordinary("C:\\a") == "C:\\a"
+    assert wire.plain_path("\\\\?\\C:\\a") == "C:\\a" && wire.plain_path("\\\\?\\UNC\\server\\share") == "\\\\server\\share" && wire.plain_path("C:\\a") == "C:\\a"
     assert folder_of("\\\\?\\C:\\a\\b") == "\\\\?\\C:\\a" && below("C:\\", "a") == "C:\\a" && below("C:\\a", "b") == "C:\\a\\b"
 }
 

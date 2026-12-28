@@ -6,7 +6,7 @@ int64_t pc_cli_start(void) { return 0; }
 
 int64_t pc_cli_error_text(int64_t code, uint8_t *out, size_t size) {
     wchar_t text[2048];
-    DWORD count = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)code, 0, text, 2048, NULL);
+    DWORD count = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)code, LANG_SYSTEM_DEFAULT, text, 2048, NULL);
     while (count && (text[count - 1] <= L' ')) --count;
     return give(text, count, out, size);
 }
@@ -58,10 +58,9 @@ int64_t pc_cli_file_stat(int64_t file, int64_t *facts, size_t count) {
 int64_t pc_cli_open(const uint8_t *path, size_t len, uint32_t how, uint32_t mode) {
     (void)mode;
     switch (how) {
-    case OPEN_NEW: return handle(open_path(path, len, GENERIC_WRITE, SHARE_ALL, CREATE_NEW, 0));
+    case OPEN_NEW: return handle(open_path(path, len, GENERIC_WRITE, SHARE_ALL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT));
     case OPEN_NEW_PINNED: return handle(open_path(path, len, GENERIC_WRITE, FILE_SHARE_READ, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT));
     case OPEN_PINNED: return handle(open_path(path, len, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT));
-    case OPEN_FOLDER: return handle(open_path(path, len, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS));
     case OPEN_PINNED_FOLDER: return handle(open_path(path, len, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT));
     default: return handle(open_path(path, len, GENERIC_READ, SHARE_ALL, OPEN_EXISTING, 0));
@@ -157,8 +156,9 @@ int64_t pc_cli_make_folder(const uint8_t *path, size_t len, uint32_t mode) {
 }
 
 // Removes the name at once, also while another program still reads the file.
-static int remove_open(const wchar_t *name) {
-    HANDLE file = CreateFileW(name, DELETE, SHARE_ALL, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+// `folders` lets it open a folder as well.
+static int remove_open(const wchar_t *name, int folders) {
+    HANDLE file = CreateFileW(name, DELETE, SHARE_ALL, NULL, OPEN_EXISTING, (folders ? FILE_FLAG_BACKUP_SEMANTICS : 0) | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE) return 0;
     FILE_DISPOSITION_INFO_EX how = {FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
         FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE};
@@ -173,7 +173,7 @@ static int remove_name(const wchar_t *name, int folder) {
     if (folder ? RemoveDirectoryW(name) : DeleteFileW(name)) return 1;
     DWORD code = GetLastError();
     if (code != ERROR_ACCESS_DENIED || folder) return 0;
-    if (remove_open(name)) return 1;
+    if (remove_open(name, 0)) return 1;
     SetLastError(code);
     return 0;
 }
@@ -199,7 +199,7 @@ static int remove_below(const wchar_t *folder) {
             int nested = entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
             int linked = entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT;
             // A junction is removed itself and never followed.
-            if (!(nested && !linked ? remove_below(name) : nested ? RemoveDirectoryW(name) : remove_open(name) || remove_name(name, 0))) {
+            if (!(nested && !linked ? remove_below(name) : nested ? RemoveDirectoryW(name) : remove_open(name, 0) || remove_name(name, 0))) {
                 code = GetLastError();
                 break;
             }
@@ -209,7 +209,7 @@ static int remove_below(const wchar_t *folder) {
     if (list != INVALID_HANDLE_VALUE) FindClose(list);
     free(name);
     if (code != ERROR_NO_MORE_FILES) { SetLastError(code); return 0; }
-    return remove_open(folder) || RemoveDirectoryW(folder);
+    return remove_open(folder, 1) || RemoveDirectoryW(folder);
 }
 
 int64_t pc_cli_remove_tree(const uint8_t *path, size_t len) {

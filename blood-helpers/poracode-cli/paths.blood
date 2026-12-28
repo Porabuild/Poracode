@@ -143,12 +143,6 @@ pub fn extension(path: str) -> Option<str> {
     if at == 0 { .None } else { .Some(name[at + 1..name.len()].clone()) }
 }
 
-// The usual form of a verbatim Windows path. Other text stays as it is.
-pub fn plain_path(path: str) -> str {
-    if path.starts_with("\\\\?\\UNC\\") { return "\\\\${path[8..path.len()]}" }
-    if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
-}
-
 pub fn against_current(path: str) -> str needs { Os } {
     if absolute(path) { return path.clone() }
     let base = current_folder() catch { Fault { .. } => return path.clone() }
@@ -171,7 +165,7 @@ pub fn absolute_path(path: str) -> str needs { Os } fails { Fault } {
     if path.ends_with("/") || (win && path.ends_with("\\")) { join(out, "") } else { out }
 }
 
-pub fn canonical_plain(path: str) -> str needs { Os } fails { Fault } { plain_path(canonical(path)?) }
+pub fn canonical_plain(path: str) -> str needs { Os } fails { Fault } { wire.plain_path(canonical(path)?) }
 
 // The physical form of a path whose last parts may not exist yet.
 pub fn canonical_install_path(path: str) -> str needs { Os } fails { Failure } {
@@ -181,7 +175,7 @@ pub fn canonical_install_path(path: str) -> str needs { Os } fails { Failure } {
         let found = try canonical(existing)
         match move found {
             .Ok(whole) => {
-                let resolved = plain_path(whole)
+                let resolved = wire.plain_path(whole)
                 while !tail.is_empty() {
                     let part = tail.pop() ?? ""
                     if part == ".." { resolved = parent(resolved) ?? resolved } else if part != "." { resolved = join(resolved, part) }

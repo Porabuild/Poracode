@@ -16,7 +16,7 @@ priv layer Scripted(move folder: str): Systemctl needs { Sys } {
         let lines = text.split("\t")
         if lines.len() > 1 {
             let _ = try remove_file(path)
-            write_new(path, std.text.join(lines.slice(1, lines.len()), "\t")) catch { Fault { .. } => fail Failure { text: "script" } }
+            write_new(path, std.text.join(lines.slice(1, lines.len()), "\t"), 0o600) catch { Fault { .. } => fail Failure { text: "script" } }
         }
         if lines[0].starts_with("!") { fail Failure { text: lines[0][1..lines[0].len()].clone() } }
         lines[0].replace("|", "\n")
@@ -27,7 +27,8 @@ priv layer Announced(answer: bool): Shutdown needs { Os } { fn request() fails {
 
 priv fn show(result: Result<(), Failure>) needs { Os } { match result { .Ok(_) => say_line("= ok"), .Err(e) => say_line("= ${e.text}") } }
 
-// `restart` without the wait, which the reference also leaves to its caller.
+// `restart` without the wait, which the reference also leaves to its caller. The
+// unit tests "a restart waits for the process of the service" cover the whole.
 priv fn restarted(u: Unit, pid: u32) needs { Sys, Systemctl, Ancestry, Shutdown } fails { Failure } {
     u.qualify_owner(pid)?
     Shutdown.request()?
@@ -48,7 +49,7 @@ priv fn step(words: Vec<str>, folder: str, mut service: Service, mut agent: Opti
             "unit" => { service = Service { root: words[1].clone(), executable: words[2].clone(), definitions: words[3].clone() } },
             "reply" => {
                 let _ = try remove_file(join(folder, words[1]))
-                let _ = try write_new(join(folder, words[1]), std.text.join(words.slice(2, words.len()), "\t"))
+                let _ = try write_new(join(folder, words[1]), std.text.join(words.slice(2, words.len()), "\t"), 0o600)
             },
             "install" => show(try { Unit.create(service)?.install()? }),
             "start" => show(try { Unit.create(service)?.start()? }),

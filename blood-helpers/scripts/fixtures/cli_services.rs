@@ -113,7 +113,7 @@ fn main() {
                     if retires == "yes" { Ok(()) } else { Err("refused".into()) }
                 },
                 |id, _| {
-                    // The wait itself is private to its module and has its own comparison below.
+                    // The wait itself is private to its module and has unit tests on both sides.
                     println!("  waited {id}");
                     Ok(())
                 },

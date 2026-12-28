@@ -59,15 +59,15 @@ int64_t pc_cli_route(uint32_t address, uint16_t port, uint8_t *out, size_t size)
     WSADATA data;
     int code = WSAStartup(MAKEWORD(2, 2), &data);
     if (code) return -code;
-    struct sockaddr_in own = {.sin_family = AF_INET}, far = {.sin_family = AF_INET};
+    struct sockaddr_in own = {.sin_family = AF_INET}, remote = {.sin_family = AF_INET};
     int len = sizeof own;
     char shown[INET_ADDRSTRLEN];
-    far.sin_addr.s_addr = htonl(address);
-    far.sin_port = htons(port);
+    remote.sin_addr.s_addr = htonl(address);
+    remote.sin_port = htons(port);
     SOCKET item = socket(AF_INET, SOCK_DGRAM, 0);
     int64_t result = -WSAENOTSOCK;
     if (item != INVALID_SOCKET) {
-        if (!bind(item, (struct sockaddr *)&own, sizeof own) && !connect(item, (struct sockaddr *)&far, sizeof far) &&
+        if (!bind(item, (struct sockaddr *)&own, sizeof own) && !connect(item, (struct sockaddr *)&remote, sizeof remote) &&
             !getsockname(item, (struct sockaddr *)&own, &len) && inet_ntop(AF_INET, &own.sin_addr, shown, sizeof shown)) {
             size_t count = strlen(shown);
             if (count <= size) { memcpy(out, shown, count); result = (int64_t)count; }

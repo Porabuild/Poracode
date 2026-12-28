@@ -44,12 +44,12 @@ priv fn owner_ready(root: str, control: bool) -> Option<OwnerStatus> needs { Os,
 // folder is watched before the first look, so that no change is missed. A
 // look four times a second covers file systems without notifications.
 pub fn wait_for_owner(root: str, wait_ms: u64, control: bool) -> Option<OwnerStatus> needs { Os, oscrypto.Native, std.sys.Clock } {
-    let deadline = ticks() + wait_ms
+    let deadline = wire.milliseconds() + wait_ms
     let watch = Os.watch_open(root)
     let found: Option<OwnerStatus> = .None
     loop {
         found = owner_ready(root, control)
-        let left = deadline.saturating_sub(ticks())
+        let left = deadline.saturating_sub(wire.milliseconds())
         if found.is_some() || left == 0 { break }
         let pause = std.num.min(left, 250)
         if watch >= 0 { let _ = Os.watch_wait(watch, pause.to_u32()) } else { sleep_ms(pause) }
@@ -58,11 +58,17 @@ pub fn wait_for_owner(root: str, wait_ms: u64, control: bool) -> Option<OwnerSta
     found
 }
 
-pub fn wait_for_started_host(root: str, hostd: str) needs { Sys } fails { Failure } {
-    let deadline = ticks() + 15000
+// The process of a host that has just started, which must run this program.
+pub fn started_owner(root: str, hostd: str) -> u32 needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
     let owner = need(wait_for_owner(root, 15000, true), "Upgraded host did not publish its control endpoint.")?
     let pid = need(owner.pid, "Missing upgraded host PID.")?
     if !owner_runs(pid, hostd) { fail Failure { text: "The replacement host is outside the staged release." } }
+    pid
+}
+
+pub fn wait_for_started_host(root: str, hostd: str) needs { Sys } fails { Failure } {
+    let deadline = wire.milliseconds() + 15000
+    let pid = started_owner(root, hostd)?
     let generation = owner_generation(root, pid)?
     // The endpoint is published just before it listens. Ask for this
     // generation, and never try an arbitrary open port.
@@ -78,7 +84,7 @@ pub fn wait_for_started_host(root: str, hostd: str) needs { Sys } fails { Failur
         if reply.exit.ok() && same && listens { return }
         let now = owner_generation(root, pid) ?? ""
         if now != generation { fail Failure { text: "The replacement host exited or changed during startup." } }
-        let left = deadline.saturating_sub(ticks())
+        let left = deadline.saturating_sub(wire.milliseconds())
         if left == 0 { fail Failure { text: "The upgraded host did not become ready." } }
         sleep_ms(std.num.min(left, pause))
         pause = std.num.min(pause * 2, 1000)

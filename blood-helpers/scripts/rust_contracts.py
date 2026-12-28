@@ -34,7 +34,9 @@ def optimized():
 
 
 def target_flags():
-    return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"] if WINDOWS else []
+    if WINDOWS:
+        return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"]
+    return ["--target", RUST.parent.name] if RUST.parent.name.endswith("-musl") else []
 
 
 def link_dir(directory):

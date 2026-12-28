@@ -43,9 +43,9 @@ pub fn update(o: UpdateOptions) -> Json needs { Sys, Outside } fails { Failure }
     let install = installed_release(o.prefix)?
     refuse_pending_migration(install.prefix)?
     let work = join(install.prefix, ".update-${uuid()}")
-    told_as(try make_folder(work), "could not create $work")?
+    make_work_folder(work)?
     let result = try update_in(o, install, work)
-    drop_tree(work)
+    drop_work_folder(work)
     result?
 }
 
@@ -82,9 +82,8 @@ pub fn release_marker(release: str) -> Option<(str, str)> needs { Os } {
 priv fn own_prefix() -> Option<str> needs { Os } {
     let release = release_root()?
     let _ = release_marker(release)?
-    let releases = parent(release)?
-    let prefix = parent(releases)?
-    if named(releases, "releases") && exists(join(prefix, "current")) { .Some(prefix) } else { .None }
+    let prefix = installed_prefix(release)?
+    if exists(join(prefix, "current")) { .Some(prefix) } else { .None }
 }
 
 priv fn installed_release(explicit: Option<str>) -> Install needs { Os } fails { Failure } {
@@ -149,7 +148,7 @@ pub fn download_archive(version: str, target: str, work: str) -> str needs { Os,
 // An owner that is uncertain counts as a use: `upgrade` then refuses and says why.
 priv fn prefix_in_use(prefix: str) -> bool needs { Sys } fails { Failure } {
     let root = upgrade_profile(prefix)?
-    if present(join(prefix, SERVICE_MARKER))? || present(join(prefix, NODE_REGISTRATION))? || present(join(root, SERVICE_RECORD))? { return true }
+    if service_registered(prefix, root)? { return true }
     !confirmed_stopped(root)
 }
 
@@ -218,7 +217,7 @@ priv fn own_home() -> Option<str> needs { std.sys.Env } { setting(if windows() {
 priv fn tui_cache() -> Option<str> needs { Os, std.sys.Env } {
     if setting("PORACODE_TUI_CACHE_DIR") is .Some(path) { return .Some(against_current(path)) }
     let cache = match std.os.target() {
-        .Windows => setting("LOCALAPPDATA") ?? join_all(own_home()?, ["AppData", "Local"]),
+        .Windows => local_app_data(own_home())?,
         .MacOs => join_all(own_home()?, ["Library", "Caches"]),
         _ => setting("XDG_CACHE_HOME") ?? join(own_home()?, ".cache")
     }
@@ -230,14 +229,7 @@ priv fn download(item: Download) needs { Sys } fails { Failure } {
     let request = object([("url", quoted(item.url)), ("json", .Bool(item.json)), ("destPath", quoted(item.to)), ("tempPath", .Str(beside(item.to, ".poracode-download-${uuid()}.tmp"))),
         ("sha256", maybe(item.sha256)), ("maxBytes", number(item.most))]).compact()
     let program = Program { path: resolve_hostd()?, args: ["--runtime-download-stdio"], input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
-    let child = told_as(try start(program), "cannot start the downloader")?
-    // A helper that ended early says why in its output.
-    let _ = Os.write(child.input, request)
-    close(child.input)
-    let runs: Vec<Running> = [follow(child, std.u64.MAX)]
-    drive(mut runs, .None)
-    let .Ok(run) = (try runs.pop()) else { fail Failure { text: "download-failed" } }
-    let output = match move run.result() { .Ok(output) => output, .Err(_) => fail Failure { text: "download-failed" } }
+    let .Ok(output) = told_as(try exchange(program, request, .None, std.u64.MAX), "cannot start the downloader")? else { fail Failure { text: "download-failed" } }
     let lines = output.text().lines()
     let last = if lines.is_empty() { Json.Null } else { parse(lines[lines.len() - 1]) ?? .Null }
     if last.is("kind", "done") && output.exit.ok() { return }
@@ -249,7 +241,7 @@ priv fn download(item: Download) needs { Sys } fails { Failure } {
 // a service itself, and install it there first. None when it can.
 pub fn run_shared(interactive: bool) -> Option<i64> needs { Sys } fails { Failure } {
     let .Some(release) = release_root() else { return .None }
-    if named(parent(release) ?? "", "releases") { return .None }
+    if installed_prefix(release).is_some() { return .None }
     let (version, target) = release_marker(release) ?? (release_version() ?? "", "")
     if !is_version(version) { fail Failure { text: "The running release has no valid version." } }
     if target.is_empty() { target = "${wire.platform()}-${wire.arch()}" }
@@ -274,7 +266,7 @@ pub fn confirm_restart() -> bool needs { Os } {
 priv fn shared_prefix() -> str needs { Os, std.sys.Env } fails { Failure } {
     if setting("PORACODE_INSTALL_DIR") is .Some(path) { return against_current(path) }
     let home = need(own_home(), "The home directory is unavailable; set PORACODE_INSTALL_DIR.")?
-    if windows() { return join_all(setting("LOCALAPPDATA") ?? join_all(home, ["AppData", "Local"]), ["Poracode", "server"]) }
+    if windows() { return join_all(local_app_data(.Some(home.clone())) ?? "", ["Poracode", "server"]) }
     join_all(home, [".local", "share", "poracode", "server"])
 }
 
@@ -288,9 +280,9 @@ pub fn share_release(given: str, version: str, target: str) -> str needs { Sys, 
         if foreign { fail Failure { text: "$prefix is not empty and has no active release; it was not changed." } }
         warn_text("Installing Poracode $version in $prefix...\n")
         let work = join(prefix, ".update-${uuid()}")
-        told_as(try make_folder(work), "could not create $work")?
+        make_work_folder(work)?
         let result = try first_install(prefix, work, Wanted { version: version.clone(), target: target.clone() })
-        drop_tree(work)
+        drop_work_folder(work)
         result?
         return need(current_release(prefix)?, "The install did not finish.")?
     }

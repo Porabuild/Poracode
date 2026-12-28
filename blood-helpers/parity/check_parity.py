@@ -238,6 +238,7 @@ def check(helper, spec, platforms, evidence, *, live=True):
         receipts[platform] = receipt["cases"]
 
     total = wired = verified = 0
+    elsewhere = {}
     used = set()
     for group in ("modes", "commands", "errors", "edges", "rustTests"):
         # Two small programs have no test of their own upstream.
@@ -254,6 +255,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
             targets = [(p, c) for c in cases for p in platforms
                        if p in spec["platforms"].get(c, own)]
             if not targets:
+                if group in ("modes", "commands"):
+                    elsewhere.setdefault(group, []).append(label)
                 continue
             total += 1
             wired += 1
@@ -278,6 +281,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
             missing.append(f"{p} has cases excluded by the ledger {wrong}")
     print(f"{helper}: {len(tests)} Rust tests, {wired}/{total} wired, "
           f"{verified}/{total} differentially verified on applicable targets")
+    for group, labels in elsewhere.items():
+        print(f"  not compared on {', '.join(platforms)}, {group}: {' '.join(labels) if group == 'modes' else ', '.join(labels)}")
     for problem in missing[:8]:
         print("  " + problem)
     return not missing and total == wired == verified

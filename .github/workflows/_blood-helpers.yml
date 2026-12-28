@@ -111,6 +111,7 @@ jobs:
           node --test scripts/prepare-blood-helpers.test.mjs
       - name: Compare the CLI with its Rust reference
         if: ${{ !inputs.release }}
+        timeout-minutes: 20
         run: python scripts/build-blood-helpers.py --verify-cli
       - name: Sign and notarize the universal binaries and both executor slices
         if: inputs.release && runner.os == 'macOS'

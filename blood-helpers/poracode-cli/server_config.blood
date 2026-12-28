@@ -55,7 +55,7 @@ priv fn validate_config(name: str, value: Json) fails { Failure } {
     let (valid, expected) = match name {
         "host" | "relayUrl" | "tlsCert" | "tlsKey" => (filled(value), "a non-empty string"),
         "port" => (between(value, 0, 65535), "a port number"),
-        "bindMode" => (word == "loopback" || word == "tailnet" || word == "lan", "loopback, tailnet or lan"),
+        "bindMode" => (is_bind_mode(word), "loopback, tailnet or lan"),
         "trustedProxies" => {
             let items = value.items()
             let good = !items.is_empty()
@@ -71,10 +71,12 @@ priv fn validate_config(name: str, value: Json) fails { Failure } {
     if !valid { fail Failure { text: "$name must be $expected" } }
 }
 
+pub fn is_bind_mode(word: str) -> bool { word == "loopback" || word == "tailnet" || word == "lan" }
+
 pub fn environment_bind_mode(raw: Option<str>) -> Option<str> needs { Os } {
     let given = raw.clone()?
     let mode = std.text.ascii_lower_str(given)
-    if mode == "loopback" || mode == "tailnet" || mode == "lan" { return .Some(mode) }
+    if is_bind_mode(mode) { return .Some(mode) }
     warn("unknown PORACODE_REMOTE_BIND_MODE value ${wire.debug_text(given)} (expected loopback, tailnet or lan); ignoring it")
     .None
 }

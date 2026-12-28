@@ -19,7 +19,7 @@ pub fn Job.create(root: str, executable: str, home: str, uid: u64, nonce: str) -
     let _ = xml_path(root)?
     let _ = xml_path(executable)?
     let _ = xml_path(home)?
-    let namespace_path = if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() }
+    let namespace_path = profile_namespace(root)
     let at = namespace_path.rfind("/") catch { NotFound { .. } => 0 }
     let name = namespace_path[at + 1..namespace_path.len()].clone()
     if name.is_empty() || name == "." || name == ".." { fail Failure { text: "Service root must have a profile namespace." } }
@@ -44,23 +44,22 @@ pub fn Job.create(root: str, executable: str, home: str, uid: u64, nonce: str) -
 pub fn Job.loaded(job: Job, answer: Json) -> Option<u32> fails { Failure } {
     let invalid = "Invalid launchd identity response."
     if !answer.has("job") { fail Failure { text: invalid } }
-    let values = need(record_values(answer, ["version", "job"]), invalid)?
-    let version = need(values[0].as_u64(), invalid)?
-    let fields = if values[1].is_null() { [] } else {
-        need(record_values(values[1], ["label", "program", "arguments", "pid", "lastExitStatus", "onDemand", "session"]), invalid)?
+    let values = need(strict_record(answer, ["version", "job"]), invalid)?
+    let version = need(values.count("version"), invalid)?
+    let absent = values.at("job").is_null()
+    let found = if absent { object([]) } else {
+        need(strict_record(values.at("job"), ["label", "program", "arguments", "pid", "lastExitStatus", "onDemand", "session"]), invalid)?
     }
-    if !fields.is_empty() {
-        let whole = fields[3].as_u64() ?? 4294967296
-        for item in fields[2].items() { if item.as_str().is_none() { fail Failure { text: invalid } } }
-        let status: Option<i64> = if fields[4] is .Num(text) { try std.num.parse_i64(text) } else { .None }
-        if fields[0].as_str().is_none() || fields[1].as_str().is_none() || !(fields[2] is .List(_)) || whole > 4294967295 || status.is_none() ||
-            fields[5].as_bool().is_none() || fields[6].as_str().is_none() { fail Failure { text: invalid } }
+    if !absent {
+        for item in found.at("arguments").items() { if item.as_str().is_none() { fail Failure { text: invalid } } }
+        let status: Option<i64> = if found.at("lastExitStatus") is .Num(text) { try std.num.parse_i64(text) } else { .None }
+        if found.text("label").is_none() || found.text("program").is_none() || !(found.at("arguments") is .List(_)) || (found.count("pid") ?? 4294967296) > 4294967295 ||
+            status.is_none() || found.at("onDemand").as_bool().is_none() || found.text("session").is_none() { fail Failure { text: invalid } }
     }
     if version != 1 { fail Failure { text: "Unsupported launchd identity response." } }
-    if fields.is_empty() { return .None }
+    if absent { return .None }
     let arguments: Vec<str> = []
-    for item in fields[2].items() { arguments.push(item.as_str() ?? "") }
-    if fields[0].as_str() != Option.Some(job.label.clone()) || fields[1].as_str() != Option.Some("/usr/bin/env") || arguments != job.arguments ||
-        fields[5].as_bool() != Option.Some(true) || fields[6].as_str() != Option.Some("Aqua") { fail Failure { text: "Loaded launchd job differs from the registered service." } }
-    .Some((fields[3].as_u64() ?? 0).to_u32())
+    for item in found.at("arguments").items() { arguments.push(item.as_str() ?? "") }
+    if !found.is("label", job.label) || !found.is("program", "/usr/bin/env") || arguments != job.arguments || !found.is_true("onDemand") || !found.is("session", "Aqua") { fail Failure { text: "Loaded launchd job differs from the registered service." } }
+    .Some((found.count("pid") ?? 0).to_u32())
 }

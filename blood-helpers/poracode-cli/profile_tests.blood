@@ -29,7 +29,7 @@ test "owner records decide only with a live process" {
             assert inspect_with(root).owner == .Stale && (inspect_with(root).error ?? "").contains(reason)
         }
         assert host_root_id(root).len() == 64 && hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        assert pid_is_alive(Os.own_pid().to_u32()) && !pid_is_alive(0) && parent_pid(0).is_none() || true
+        assert pid_is_alive(Os.own_pid().to_u32()) && !pid_is_alive(0)
     }
 }
 
@@ -69,8 +69,6 @@ test "logs end with whole lines and follow a rotation" {
         let follow = Follow.at_end(path)
         let idle = follow.poll()?
         assert !idle.replaced && idle.lines.is_empty()
-        let file = open(path, .Folder, 0)?
-        close(file)
         rename(path, "$path.1")?
         assert !follow.poll()?.replaced
         store(path, "fresh\n")?

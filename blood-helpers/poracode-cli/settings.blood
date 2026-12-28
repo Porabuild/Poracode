@@ -24,8 +24,8 @@ pub fn ensure_private_folder(path: str) needs { Os } fails { Failure } {
     told_as(try set_mode(path, 0o700), "could not restrict $path")?
 }
 
-priv fn write_new(path: str, data: [u8]) needs { Os } fails { Fault } {
-    let file = open(path, .Create, 0o600)?
+pub fn write_new(path: str, data: [u8], mode: u32) needs { Os } fails { Fault } {
+    let file = open(path, .Create, mode)?
     defer close(file)
     write_all(file, data)?
     sync(file)?
@@ -35,15 +35,13 @@ priv fn write_new(path: str, data: [u8]) needs { Os } fails { Fault } {
 pub fn write_private_atomic(path: str, data: [u8]) needs { Os, std.sys.Clock } fails { Failure } {
     let folder = need(parent(path), "$path has no parent directory")?
     let temporary = join(folder, ".${file_name(path) ?? "settings.json"}.${Os.own_pid()}.${wall_ns()}.tmp")
-    let result = try write_new(temporary, data)
-    if result is .Err(_) { drop_file(temporary) }
-    told_as(move result, "could not write $path")?
-    let limited = try set_mode(temporary, 0o600)
-    if limited is .Err(_) { drop_file(temporary) }
-    told_as(move limited, "could not restrict $path")?
-    let renamed = try rename(temporary, path)
-    if renamed is .Err(_) { drop_file(temporary) }
-    told_as(move renamed, "could not replace $path")?
+    let replaced = try {
+        told_as(try write_new(temporary, data, 0o600), "could not write $path")?
+        told_as(try set_mode(temporary, 0o600), "could not restrict $path")?
+        told_as(try rename(temporary, path), "could not replace $path")?
+    }
+    if replaced is .Err(_) { drop_file(temporary) }
+    replaced?
 }
 
 // What `serve` will read from this profile.

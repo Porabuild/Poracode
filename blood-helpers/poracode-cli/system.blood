@@ -32,6 +32,9 @@ pub extern service Os {
     fn host_name(mut out: [u8]) -> i64 = "pc_cli_host_name"
     fn user() -> i64 = "pc_cli_user"
     fn exit(code: u32) = "pc_cli_exit"
+    fn keep(path: [u8], record: [u8]) -> i64 = "pc_cli_keep"
+    fn forget(path: [u8]) = "pc_cli_forget"
+    fn abandon(code: u32) = "pc_cli_abandon"
     fn spawn(program: [u8], args: [u8], env: [u8], clear: u8, folder: [u8], streams: [u8], group: u8, creation: u32, mut handles: [i64]) -> i64 = "pc_cli_spawn"
     fn replace(program: [u8], args: [u8], env: [u8]) -> i64 = "pc_cli_replace"
     fn ready(files: [i64], wait_ms: u32) -> i64 = "pc_cli_ready"
@@ -144,10 +147,10 @@ pub fn is_folder(path: str) -> bool needs { Os } { let found = target(path) catc
 
 // Pinned files cannot be written or removed on Windows while they are open.
 @derive(Copy)
-pub enum Access { Read, ReadOwn, Create, Folder, Pinned, PinnedFolder, CreatePinned }
+pub enum Access { Read, ReadOwn, Create, Pinned, PinnedFolder, CreatePinned }
 
 pub fn open(path: str, access: Access, mode: u32) -> i64 needs { Os } fails { Fault } {
-    let how: u32 = match access { .Read => 0, .ReadOwn => 1, .Create => 2, .Folder => 3, .Pinned => 4, .PinnedFolder => 5, .CreatePinned => 6 }
+    let how: u32 = match access { .Read => 0, .ReadOwn => 1, .Create => 2, .Pinned => 3, .PinnedFolder => 4, .CreatePinned => 5 }
     checked(Os.open(path, how, mode))?
 }
 
@@ -222,6 +225,13 @@ pub fn drop_file(path: str) needs { Os } { remove_file(path) catch { Fault { .. 
 pub fn drop_folder(path: str) needs { Os } { remove_folder(path) catch { Fault { .. } => return } }
 pub fn drop_tree(path: str) needs { Os } { remove_tree(path) catch { Fault { .. } => return } }
 
+// A folder for the steps of one operation, which never outlives it.
+pub fn make_work_folder(path: str) needs { Os } fails { Failure } {
+    told_as(try make_folder(path), "could not create $path")?
+    let _ = Os.keep(path, "")
+}
+pub fn drop_work_folder(path: str) needs { Os } { drop_tree(path); Os.forget(path) }
+
 pub fn rename(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.rename(from, to, 1))? }
 // Fails when the target exists, unlike rename.
 pub fn publish(from: str, to: str) needs { Os } fails { Fault } { let _ = checked(Os.rename(from, to, 0))? }
@@ -230,7 +240,7 @@ pub fn set_mode(path: str, mode: u32) needs { Os } fails { Fault } { let _ = che
 
 // A symbolic link, or a junction on Windows.
 pub fn release_link(target_path: str, link: str) needs { Os } fails { Fault } {
-    let to = if windows() { plain_path(canonical(target_path)?) } else { target_path.clone() }
+    let to = if windows() { wire.plain_path(canonical(target_path)?) } else { target_path.clone() }
     let _ = checked(Os.release_link(to, link))?
 }
 
@@ -251,16 +261,16 @@ priv fn close_list(handle: i64) needs { Os } { let _ = Os.list_close(handle) }
 
 pub fn sync_folder(path: str) needs { Os } fails { Fault } {
     if windows() { return }
-    let folder = open(path, .Folder, 0)?
+    let folder = open(path, .Read, 0)?
     defer close(folder)
     sync(folder)?
 }
 
 // Text for the user. The reference panics when nobody reads its output any
-// more, so end with the same code.
-pub fn say(text: str) needs { Os } { if Os.print(1, text) < 0 { Os.exit(101) } }
+// more. End with the same code and the same cleanup.
+pub fn say(text: str) needs { Os } { if Os.print(1, text) < 0 { Os.abandon(101) } }
 pub fn say_line(text: str) needs { Os } { say("$text\n") }
-pub fn warn_text(text: str) needs { Os } { if Os.print(2, text) < 0 { Os.exit(101) } }
+pub fn warn_text(text: str) needs { Os } { if Os.print(2, text) < 0 { Os.abandon(101) } }
 pub fn warn(text: str) needs { Os } { warn_text("poracode-cli: $text\n") }
 
 pub fn terminal(stream: u32) -> bool needs { Os } { Os.terminal(stream) == 1 }
@@ -278,23 +288,30 @@ pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
     if trimmed.is_empty() { .None } else { .Some(trimmed) }
 }
 
-// The same without trimming, as a path is used.
-pub fn raw_setting(name: str) -> Option<str> needs { std.sys.Env } {
-    let value = std.sys.Env.var(name)?
+// A variable that names a path, as it is. One that is not Unicode would
+// silently count as unset, and the command would use another path.
+pub fn path_variable(name: str) -> Option<str> needs { Os, std.sys.Env } {
+    if std.os.env_bytes(name) is .Some(value) && (try value.to_str()).is_err() {
+        warn("$name is not valid UTF-8")
+        Os.abandon(101)
+    }
+    std.sys.Env.var(name)
+}
+
+// The same, where an empty one counts as unset.
+pub fn raw_setting(name: str) -> Option<str> needs { Os, std.sys.Env } {
+    let value = path_variable(name)?
     if value.is_empty() { .None } else { .Some(value) }
 }
 
 pub fn sleep_ms(count: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(count.to_i64())) }
-
-// Milliseconds of a clock that never goes back.
-pub fn ticks() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
 
 pub fn wall_ns() -> i64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0) }
 
 pub fn uuid() -> str needs { Os, oscrypto.Native } {
     let .Some(id) = oscrypto.uuid() else {
         // Without randomness no name is certain to be new.
-        Os.exit(101)
+        Os.abandon(101)
         return ""
     }
     id

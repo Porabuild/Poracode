@@ -27,11 +27,11 @@ pub fn valid_label(label: str) -> bool { label.len() == 41 && label.starts_with(
 
 priv fn run_launchd(path: str, move args: Vec<str>) -> std.bytes.Bytes needs { Sys } fails { Failure } {
     let program = Program { path: path.clone(), args, env: ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"], clear: true, input: .Null, output: .Pipe, errors: .Null }
-    let result = exchange(program, "", 30000, 1048576) catch { Fault { .. } => fail Failure { text: "Could not start the selected launchd operation." } }
+    let result = exchange(program, "", .Some(30000), 1048576) catch { Fault { .. } => fail Failure { text: "Could not start the selected launchd operation." } }
     match move result {
         .Ok(output) => { if !output.exit.ok() { fail Failure { text: "The selected launchd operation failed." } }; output.out.clone() },
         .Err(.Late) => fail Failure { text: "The selected launchd operation timed out." },
-        .Err(.TooMuch) => fail Failure { text: "Launchd output exceeded the limit." },
+        .Err(.TooMuch | .TooMuchError) => fail Failure { text: "Launchd output exceeded the limit." },
         .Err(.Lost) => fail Failure { text: "The selected launchd operation failed." }
     }
 }

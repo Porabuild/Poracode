@@ -33,8 +33,10 @@ VOLATILE = [
 ]
 
 
-# The digests of the two programs, which releases and journals record.
+# The digests of the two programs, which releases and journals record, and of
+# the archives with them. Any other digest stays visible.
 IMAGES = set()
+ARCHIVES = set()
 
 
 def steady(text):
@@ -45,6 +47,8 @@ def steady(text):
         text = pattern.sub(name, text)
     for image in IMAGES:
         text = text.replace(image, "CLI-DIGEST")
+    for archive in ARCHIVES:
+        text = text.replace(archive, "ARCHIVE-DIGEST")
     return text
 
 
@@ -69,10 +73,14 @@ def tree(folder):
     if not os.path.lexists(folder):
         return None
     for base, folders, files in os.walk(folder):
-        for name in folders + files:
+        folders.sort()
+        for name in folders + sorted(files):
             path = Path(base, name)
             info = path.lstat()
             key = steady(path.relative_to(folder).as_posix())
+            # Two upgrades have the same steady name. Keep both, in the order of their times.
+            while key in found:
+                key += "+"
             if key.endswith("poracode-server.pid"):
                 found[key] = "PID"
             elif stat.S_ISLNK(info.st_mode):
@@ -84,6 +92,22 @@ def tree(folder):
                 shown = steady(data if len(data) < 65536 and b"\0" not in data else hashlib.sha256(data).hexdigest())
                 found[key] = ("file", oct(info.st_mode & 0o777), shown)
     return found
+
+
+def difference(left, right, path=""):
+    """The first place where two observations differ."""
+    if type(left) is type(right) and isinstance(left, (list, tuple)) and len(left) == len(right):
+        for i, (a, b) in enumerate(zip(left, right)):
+            if a != b:
+                shown = left[0] if isinstance(left[0], tuple) and all(isinstance(x, str) for x in left[0]) else i
+                return difference(a, b, f"{path}[{i}: {shown}]" if shown != i else f"{path}[{i}]")
+    if isinstance(left, dict) and isinstance(right, dict) and left.keys() == right.keys():
+        key = next(k for k in left if left[k] != right[k])
+        return difference(left[key], right[key], f"{path}[{key!r}]")
+    if isinstance(left, str) and isinstance(right, str):
+        at = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+        left, right = left[max(0, at - 80):at + 300], right[max(0, at - 80):at + 300]
+    return f"{path}\nRust  {left!r:.1500}\nBlood {right!r:.1500}"
 
 
 def compile_host(folder):
@@ -123,6 +147,21 @@ class Stage:
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.host, path)
         return path
+
+    def shown_host(self):
+        """A host that only shows how it was started."""
+        write(self.fixture / "show")
+        return self.fake_host(self.base / ("host" + EXT))
+
+    def unheard(self, *args, program=None, **env):
+        """Run the CLI with nobody left to read its messages."""
+        ours, theirs = os.pipe()
+        os.close(ours)
+        try:
+            done = sp.run([program or self.tool, *map(str, args)], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=theirs, cwd=self.base, env={**self.env, **{k: str(v) for k, v in env.items()}}, timeout=60)
+        finally:
+            os.close(theirs)
+        self.seen.append((tuple(map(str, args)), done.returncode, steady(done.stdout)))
 
     def calls(self):
         path = self.fixture / "calls"
@@ -269,7 +308,16 @@ class Laboratory:
             # A test can leave a folder that nobody may enter.
             for folder, _, _ in os.walk(base):
                 os.chmod(folder, 0o755)
-            shutil.rmtree(base)
+            # Windows releases a program that has just ended a little later.
+            deadline = time.monotonic() + (20 if WINDOWS else 0)
+            while True:
+                try:
+                    shutil.rmtree(base)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.1)
 
 
 @contextlib.contextmanager
@@ -290,5 +338,10 @@ def service_drivers():
         stage = folder / "workspace"
         copy_workspace(stage)
         shutil.copyfile(fixtures / "cli_services.blood", stage / "poracode-cli/main.blood")
-        blood(compiler_env(folder / "stores"), "build", "poracode_cli.main", "--release", "-o", own, cwd=stage)
+        env, target = compiler_env(folder / "stores"), []
+        if os.environ.get("BLOOD_MUSL_PREFIX"):
+            # The released programs of Linux use musl, whose error texts are its own.
+            import linux_release
+            target = ["--target", linux_release.prepare(stage, Path(os.environ["BLOOD_MUSL_PREFIX"]), env)]
+        blood(env, "build", "poracode_cli.main", *target, "--release", "-o", own, cwd=stage)
         yield rust, own

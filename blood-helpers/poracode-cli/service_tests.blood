@@ -94,10 +94,47 @@ test "a login agent is installed, started and removed with full custody" {
 priv layer SystemctlFixture(move folder: str): Systemctl needs { Os } {
     fn run(args: Vec<str>) -> str fails { Failure } {
         if args[0] != "show" { note_call(folder, args[0]); return "" }
-        load(join(folder, if args[2].contains("MainPID") { "state" } else { "loaded" }))
+        if !args[2].contains("MainPID") { return load(join(folder, "loaded")) }
+        // A second state follows once the first one was read.
+        let state = load(join(folder, "state"))
+        if is_file(join(folder, "state-next")) { told(try rename(join(folder, "state-next"), join(folder, "state")))? }
+        state
     }
 }
 priv layer Descends(answer: bool): Ancestry { fn belongs(_pid: u32, _above: u32) -> bool { answer } }
+
+// Stops the unit, whose process ends a little later.
+priv layer Retiring(move folder: str, pid: u32): Shutdown needs { Os } {
+    fn request() fails { Failure } {
+        note_call(folder, "shutdown")
+        told(try store(join(folder, "state"), "ActiveState=deactivating\nMainPID=$pid\n"))?
+        told(try store(join(folder, "state-next"), "ActiveState=inactive\nMainPID=0\n"))?
+    }
+}
+
+test "a restart waits for the process of the service" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        if windows() { return }
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile")
+        make_folder(root)?
+        let unit = Unit.create(Service { root: root.clone(), executable: "/opt/p/current/bin/poracode", definitions: join(base, "units") })?
+        store(join(base, "loaded"), "FragmentPath=${unit.definition}\nDropInPaths=\nNeedDaemonReload=no\n")?
+        store(join(base, "state"), "ActiveState=active\nMainPID=123\n")?
+        let child = start(brief())?
+        provide { SystemctlFixture(base.clone()), Retiring(base.clone(), child.pid) } {
+            unit.install()?
+            store(join(base, "calls"), "")?
+            provide { Descends(false) } { assert (try unit.restart(42)).is_err() && load(join(base, "calls")).is_empty() }
+            let before = wire.milliseconds()
+            provide { Descends(true) } { unit.restart(42)? }
+            // The start comes only after the end of the process, which takes a while.
+            assert load(join(base, "calls")) == "shutdown start " && wire.milliseconds() - before >= 200 && !is_file(join(base, "state-next"))
+        }
+        assert wait(child)?.ok()
+    }
+}
 
 test "a systemd unit is changed only while it is inactive and unaltered" {
     provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {

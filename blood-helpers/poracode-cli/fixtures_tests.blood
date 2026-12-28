@@ -14,7 +14,7 @@ priv fn discard(folder: str) needs { Os } { let _ = try remove_tree(folder) }
 priv fn store(path: str, data: [u8]) needs { Os } fails { Fault } {
     make_folders(parent(path) ?? "", 0o700)?
     let _ = try remove_file(path)
-    write_new(path, data)?
+    write_new(path, data, 0o600)?
 }
 
 priv fn load(path: str) -> str needs { Os } { (read_file(path) ?? std.bytes.Bytes.new()).to_str() ?? "" }

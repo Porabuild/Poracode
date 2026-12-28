@@ -1,15 +1,21 @@
 namespace poracode_cli
 
+// The prefix above an installed release, `<prefix>/releases/<id>`.
+pub fn installed_prefix(release: str) -> Option<str> {
+    let releases = parent(release)?
+    if named(releases, "releases") { parent(releases) } else { .None }
+}
+
+// Whether a folder is directly among the releases of a prefix.
+pub fn release_in(prefix: str, release: str) -> bool { same_path(parent(release) ?? "", join(prefix, "releases")) }
+
 pub fn resolve_install_prefix(explicit: Option<str>) -> str needs { Os } fails { Failure } {
     if explicit is .Some(prefix) { return against_current(prefix) }
-    if release_root() is .Some(release) {
-        if parent(release) is .Some(releases) && named(releases, "releases") && parent(releases) is .Some(prefix) { return prefix }
-        return release
-    }
+    if release_root() is .Some(release) { return installed_prefix(release) ?? release }
     let folder = need(program_folder(), "Could not determine the install prefix; pass --prefix <dir>.")?
     let release = need(parent(folder), "Could not determine the install prefix; pass --prefix <dir>.")?
+    if installed_prefix(release) is .Some(prefix) { return prefix }
     if parent(release) is .Some(above) {
-        if named(above, "releases") && parent(above) is .Some(prefix) { return prefix }
         if exists(join(above, "current")) || is_folder(join(above, "releases")) { return above }
     }
     release
@@ -19,7 +25,7 @@ pub fn current_release(prefix: str) -> Option<str> needs { Os } fails { Failure 
     let link = join(prefix, "current")
     let _ = entry(link) catch { e => { if e.missing() { return .None }; fail Failure { text: "Cannot inspect current release: ${e.show()}" } } }
     let current = told(try canonical_plain(link))?
-    if !is_folder(current) || !same_path(parent(current) ?? "", join(prefix, "releases")) { fail Failure { text: "The current release is outside the selected prefix." } }
+    if !is_folder(current) || !release_in(prefix, current) { fail Failure { text: "The current release is outside the selected prefix." } }
     .Some(current)
 }
 
@@ -30,12 +36,7 @@ pub fn same_release(a: Option<str>, b: Option<str>) -> bool {
 priv fn executable(facts: Facts) -> bool { windows() || facts.mode & 0o111 != 0 }
 
 pub fn release_hostd(release: str) -> str needs { Os } fails { Failure } {
-    let found: Option<str> = .None
-    for target in target_ids() {
-        let path = join_all(release, ["resources", "hostd", target.clone(), binary_name("poracode-hostd")])
-        if found.is_none() && is_file(path) { found = .Some(path) }
-    }
-    let hostd = need(found, "The release has no hostd helper.")?
+    let hostd = need(find_staged(hostd_spec(), [join(release, "resources")]), "The release has no hostd helper.")?
     let outer = told(try canonical(release))?
     let inner = told(try canonical(hostd))?
     if !within(inner, outer) || told(try entry(hostd))?.kind == .Link { fail Failure { text: "The hostd helper is outside the release or aliased." } }
@@ -110,7 +111,7 @@ pub fn restore_previous_link(lock: PrefixLock, prefix: str, link: str, previous:
     if !gone { return }
     let physical = try canonical_plain(release)
     let kept = if physical is .Ok(path) { same_path(path, release) } else { false }
-    if !kept || !same_path(parent(release) ?? "", join(prefix, "releases")) { fail Failure { text: "The previous release is no longer within this prefix." } }
+    if !kept || !release_in(prefix, release) { fail Failure { text: "The previous release is no longer within this prefix." } }
     told(try release_link(release, link))?
 }
 
@@ -119,7 +120,7 @@ pub fn restore_previous_link(lock: PrefixLock, prefix: str, link: str, previous:
 pub fn repair_interrupted_junction(lock: PrefixLock, prefix: str, id: str, journal: Json, previous: str, release: str) needs { Os } fails { Failure } {
     let saved = join(prefix, ".current.previous-$id")
     let next = join(prefix, ".current.next-$id")
-    if !same_path(parent(previous) ?? "", join(prefix, "releases")) || same_path(previous, release) { fail Failure { text: "Invalid previous release in interrupted junction switch." } }
+    if !release_in(prefix, previous) || same_path(previous, release) { fail Failure { text: "Invalid previous release in interrupted junction switch." } }
     for (link, wanted) in [(saved.clone(), previous.clone()), (next.clone(), release.clone())] {
         if !junction(told(try entry(link))?) || !is_folder(wanted) || !same_path(canonical_install_path(link)?, wanted) {
             fail Failure { text: "The interrupted release junctions no longer match the journal." }

@@ -1,60 +1,6 @@
 namespace poracode_cli
 
-// What binds a service to one release: its CLI, its host and the digests of
-// the five programs that the launcher starts or passes on.
-pub struct Binding { pub cli: str, pub hostd: str, pub hashes: Vec<str> }
-
-pub struct TaskRecord { pub version: u64 = 2, pub account: str, pub nonce: str, pub root: str, pub prefix: str, pub launcher: str, pub binding: Binding }
-
-pub fn Images.binding(images: Images) -> Binding { Binding { cli: images.cli.clone(), hostd: images.hostd.clone(), hashes: images.hashes.clone() } }
-pub fn Binding.same(a: Binding, b: Binding) -> bool { same_path(a.cli, b.cli) && same_path(a.hostd, b.hostd) && a.hashes == b.hashes }
-
-pub fn TaskRecord.json(r: TaskRecord) -> Json {
-    let hashes: Vec<Json> = []
-    for hash in r.binding.hashes { hashes.push(quoted(hash)) }
-    object([("version", number(r.version)), ("accountSid", quoted(r.account)), ("nonce", quoted(r.nonce)), ("root", quoted(r.root)), ("prefix", quoted(r.prefix)), ("launcherHash", quoted(r.launcher)),
-        ("binding", object([("cli", quoted(r.binding.cli)), ("hostd", quoted(r.binding.hostd)), ("hashes", .List(hashes))]))])
-}
-
-pub fn TaskRecord.same(a: TaskRecord, b: TaskRecord) -> bool {
-    a.version == b.version && a.account == b.account && a.nonce == b.nonce && same_path(a.root, b.root) && same_path(a.prefix, b.prefix) && a.launcher == b.launcher && a.binding.same(b.binding)
-}
-
-pub fn TaskRecord.from_json(value: Json) -> Option<TaskRecord> {
-    let f = record_values(value, ["version", "accountSid", "nonce", "root", "prefix", "launcherHash", "binding"])?
-    let b = record_values(f[6], ["cli", "hostd", "hashes"])?
-    let hashes: Vec<str> = []
-    for item in b[2].items() { hashes.push(item.as_str()?) }
-    let version = f[0].as_u64()?
-    if version > 255 || hashes.len() != 5 { return .None }
-    .Some(TaskRecord { version, account: f[1].as_str()?, nonce: f[2].as_str()?, root: f[3].as_str()?, prefix: f[4].as_str()?, launcher: f[5].as_str()?,
-        binding: Binding { cli: b[0].as_str()?, hostd: b[1].as_str()?, hashes } })
-}
-
-// A path that needs no escape on the command line of a task.
-pub fn checked_task_path(path: str) -> str fails { Failure } {
-    let text = path.replace("/", "\\")
-    let good = absolute_in(path, true) && file_name_in(path, true).is_some() && !text.starts_with("\\\\") && !text.contains("\"") && !text.contains("%") && !text.contains("$$(") && control_free(text)
-    let parts = text.split("\\")
-    for i in 1..parts.len() { if parts[i].is_empty() || parts[i].ends_with(".") || parts[i].ends_with(" ") || parts[i].contains(":") { good = false } }
-    if !good { fail Failure { text: "Unsafe Windows service path." } }
-    text
-}
-
-pub fn TaskRecord.definition(r: TaskRecord) -> Json fails { Failure } {
-    let root = checked_task_path(r.root)?
-    let profile = if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() }
-    let _ = checked_task_path(profile)?
-    let prefix = checked_task_path(r.prefix)?
-    let words: Vec<str> = ["--run-native-v2", r.nonce.clone(), prefix.clone(), profile]
-    for hash in r.binding.hashes { words.push(hash.clone()) }
-    words.push(root.clone())
-    let line: Vec<str> = []
-    for word in words { line.push("\"$word\"") }
-    object([("accountSid", quoted(r.account)), ("nonce", quoted(r.nonce)), ("executable", .Str(checked_task_path(join_in(r.prefix, TASK_LAUNCHER, true))?)), ("arguments", .Str(std.text.join(line, " "))),
-        ("prefix", .Str(prefix)), ("cli", .Str(checked_task_path(r.binding.cli)?)), ("hostd", .Str(checked_task_path(r.binding.hostd)?)), ("root", .Str(root))])
-}
-
+// The background service of Windows, a scheduled task that starts the launcher.
 priv fn task_id(root: str) -> str needs { Os, oscrypto.Native } { "poracode-${host_root_id(root)[0..32]}" }
 
 pub fn task_request(operation: str, id: Json, definition: Json, previous: Json) -> Json {
@@ -108,7 +54,7 @@ pub fn task_prepare(given: str) -> Service needs { Sys } fails { Failure } {
         if present(join(prefix, name))? { fail Failure { text: "Resolve the legacy Windows service before installing." } }
     }
     let executable = join_all(prefix, ["current", "bin", "poracode.exe"])
-    if !same_path(told(try canonical(executable))?, told(try canonical(told(try program_path())?))?) { fail Failure { text: "The CLI is outside the current service release." } }
+    if !runs_from(executable)? { fail Failure { text: "The CLI is outside the current service release." } }
     if present(join(root, SERVICE_RECORD))? { let _ = pending_record(root, prefix)? }
     else if present(join(prefix, SERVICE_MARKER))? { check_task_marker(root, prefix)? }
     else if present(join(prefix, TASK_LAUNCHER))? { fail Failure { text: "Unowned Windows service launcher." } }
@@ -153,7 +99,7 @@ pub fn task_record(root: str, prefix: str) -> TaskRecord needs { Os } fails { Fa
 
 priv fn create_task_file(path: str, value: Json) needs { Os, oscrypto.Native } fails { Failure } {
     let temporary = temporary_path(path)
-    let written = try write_new(temporary, value.compact())
+    let written = try write_new(temporary, value.compact(), 0o600)
     if written is .Err(e) && !e.occupied() { drop_file(temporary) }
     told(move written)?
     publish_new(temporary, path)?
@@ -263,13 +209,12 @@ pub fn install_task(root: str, prefix: str, images: Images) -> TaskRecord needs 
     if present(join(root, SERVICE_RECORD))? { fail Failure { text: "Windows service registration already exists." } }
     if present(join(prefix, SERVICE_MARKER))? {
         check_task_marker(root, prefix)?
-        if present(join(prefix, TASK_LAUNCHER))? { close(images.verify_launcher(prefix)?) }
+        let _ = images.check_installed(prefix)?
     } else if present(join(prefix, TASK_LAUNCHER))? { fail Failure { text: "Unowned Windows service launcher." } }
     let account = Scheduler.run(task_request("context", .Null, .Null, .Null))?.account
     let answer = Scheduler.run(task_request("inspect", .Str(task_id(root)), .Null, .Null))?
     if answer.account != account || answer.task.is_some() { fail Failure { text: "The Windows service task is already owned." } }
-    let nonce = "${plain_uuid()}${plain_uuid()}"
-    let record = TaskRecord { account, nonce: nonce[0..48].clone(), root: root.clone(), prefix: prefix.clone(), launcher: images.launcher.hash.clone(), binding: images.binding() }
+    let record = TaskRecord { account, nonce: registration_nonce(), root: root.clone(), prefix: prefix.clone(), launcher: images.launcher.hash.clone(), binding: images.binding() }
     let _ = record.definition()?
     create_task_file(join(root, SERVICE_RECORD), record.json())?
     complete_task(record, images)?
@@ -277,34 +222,41 @@ pub fn install_task(root: str, prefix: str, images: Images) -> TaskRecord needs 
 }
 
 pub fn complete_task(r: TaskRecord, images: Images) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
-    if !pending_record(r.root, r.prefix)?.same(r) || !r.binding.same(images.binding()) || r.launcher != images.launcher.hash { fail Failure { text: "Service installation ownership changed." } }
+    if !pending_record(r.root, r.prefix)?.same(r) || !r.matches(images) { fail Failure { text: "Service installation ownership changed." } }
     // An existing task is checked against exactly this registration.
     if r.call("inspect", .None)? is .Some(task) && task.instances != 0 { fail Failure { text: "Service task is still running." } }
-    if present(join(r.prefix, TASK_LAUNCHER))? { close(images.verify_launcher(r.prefix)?) } else { images.install_launcher(r.prefix)? }
+    if !images.check_installed(r.prefix)? { images.install_launcher(r.prefix)? }
     if !present(join(r.prefix, SERVICE_MARKER))? { create_task_file(join(r.prefix, SERVICE_MARKER), quoted(r.root))? }
     if !task_record(r.root, r.prefix)?.same(r) { fail Failure { text: "Service registration changed during installation." } }
 }
 
-pub fn task_install_and_start(service: Service) needs { Sys } fails { Failure } {
-    let root = service.root.clone()
-    let prefix = service.definitions.clone()
-    task_stopped(root)?
-    provide { SystemScheduler } {
-        let images = inspect_images(prefix)?
-        let installed = try {
-            if present(join(root, SERVICE_RECORD))? {
-                let record = pending_record(root, prefix)?
-                images.select_launcher(record.launcher)
-                complete_task(record, images)?
-            } else {
-                images.prefer_blood_launcher(root)
-                let record = install_task(root, prefix, images)?
-                if !task_record(root, prefix)?.same(record) { fail Failure { text: "Service registration changed during installation." } }
-            }
+// The registration of a new or an interrupted installation, with its programs
+// held in place from the first check to the start.
+priv fn installed_task(root: str, prefix: str) -> TaskService needs { Sys, Scheduler } fails { Failure } {
+    let images = inspect_images(prefix)?
+    let pending = present(join(root, SERVICE_RECORD)) catch { e => { images.release(); fail e } }
+    if pending {
+        let completed = try {
+            let record = pending_record(root, prefix)?
+            images.select_launcher(record.launcher)
+            complete_task(record, images)?
         }
         images.release()
-        installed?
-        let s = open_task(root, prefix, false)?
+        completed?
+        return open_task(root, prefix, false)?
+    }
+    let opened = try {
+        images.prefer_blood_launcher(root)
+        let record = install_task(root, prefix, images)?
+        (record, images.verify_launcher(prefix)?)
+    }
+    match move opened { .Ok((record, launcher)) => TaskService { record, images, launcher }, .Err(e) => { images.release(); fail e } }
+}
+
+pub fn task_install_and_start(service: Service) needs { Sys } fails { Failure } {
+    task_stopped(service.root)?
+    provide { SystemScheduler } {
+        let s = installed_task(service.root, service.definitions)?
         defer s.release()
         let task = enabled(s.record.call("register", .None)?, "Windows task is unavailable.")?
         if task.instances != 0 { fail Failure { text: "Windows task is unavailable." } }
@@ -334,76 +286,26 @@ priv fn remove_unfinished_task(root: str, prefix: str, images: Images, lock: Pre
     check_task_marker(root, prefix)?
     if Scheduler.run(task_request("inspect", .Str(task_id(root)), .Null, .Null))?.task.is_some() { fail Failure { text: "The Windows service task is already owned." } }
     let launcher = join(prefix, TASK_LAUNCHER)
-    if present(launcher)? { close(images.verify_launcher(prefix)?) }
+    let _ = images.check_installed(prefix)?
     lock.check()?
     task_stopped(root)?
     check_task_marker(root, prefix)?
-    if present(launcher)? { close(images.verify_launcher(prefix)?); told(try remove_file(launcher))? }
+    if images.check_installed(prefix)? { told(try remove_file(launcher))? }
     told(try remove_file(join(prefix, SERVICE_MARKER)))?
 }
 
 pub fn remove_registered_task(root: str, prefix: str, mut images: Images, lock: PrefixLock) needs { Os, oscrypto.Native, Scheduler } fails { Failure } {
     let record = pending_record(root, prefix)?
     images.select_launcher(record.launcher)
-    if !record.binding.same(images.binding()) || record.launcher != images.launcher.hash { fail Failure { text: "Windows service release changed." } }
-    if present(join(prefix, TASK_LAUNCHER))? { close(images.verify_launcher(prefix)?) }
+    if !record.matches(images) { fail Failure { text: "Windows service release changed." } }
+    let _ = images.check_installed(prefix)?
     lock.check()?
     if record.call("remove", .None)?.is_some() || record.call("inspect", .None)?.is_some() { fail Failure { text: "Windows task removal was not confirmed." } }
     lock.check()?
     task_stopped(root)?
     if !pending_record(root, prefix)?.same(record) { fail Failure { text: "Service registration changed." } }
-    if present(join(prefix, TASK_LAUNCHER))? { close(images.verify_launcher(prefix)?) }
+    let _ = images.check_installed(prefix)?
     // The record that proves the ownership goes last.
     for path in [join(prefix, SERVICE_MARKER), join(prefix, TASK_LAUNCHER)] { if present(path)? { told(try remove_file(path))? } }
     told(try remove_file(join(root, SERVICE_RECORD)))?
-}
-
-priv fn check_task_images(r: TaskRecord, images: Images) needs { Os, oscrypto.Native } fails { Failure } {
-    if !r.binding.same(images.binding()) || r.launcher != images.launcher.hash { fail Failure { text: "The Windows service image binding differs from the release." } }
-    close(images.verify_launcher(r.prefix)?)
-}
-
-// What the journal must hold, so that the service can move to a new release.
-pub fn stage_windows_upgrade(prefix: str, root: str, release: str) -> Json needs { Os, oscrypto.Native } fails { Failure } {
-    let previous = task_record(root, prefix)?
-    let installed = inspect_images(prefix)?
-    let valid = try check_task_images(previous, installed)
-    installed.release()
-    valid?
-    let staged = inspect_release_images(prefix, release)?
-    let binding = staged.binding()
-    let launcher = staged.launcher.hash.clone()
-    staged.release()
-    if same_path(binding.cli, previous.binding.cli) { fail Failure { text: "The staged Windows service release is already current." } }
-    if launcher != previous.launcher { fail Failure { text: "The staged service launcher differs from the installed launcher. Uninstall the service, upgrade, then install the service again." } }
-    object([("previous", previous.json()), ("candidate", TaskRecord { binding, ..previous.clone() }.json())])
-}
-
-// The registration that the journal lets this one follow.
-pub fn previous_record(current: TaskRecord) -> TaskRecord needs { Os, oscrypto.Native } fails { Failure } {
-    let invalid = "The upgrade journal does not authorize this Windows service binding."
-    let journal = need(read_upgrade_journal(current.prefix)?, "No Windows service upgrade journal exists.")?
-    let phase = journal_phase(journal)
-    if !journal.is("prefix", current.prefix) || !journal.is("nativeProfileRoot", current.root) ||
-        !(phase == "drained" || phase == "backup-captured" || phase == "swapped" || phase == "candidate-started" || phase == "qualified") { fail Failure { text: invalid } }
-    let value = journal.at("nativeWindowsService")
-    let old = need(TaskRecord.from_json(value.at("previous")), invalid)?
-    let candidate = need(TaskRecord.from_json(value.at("candidate")), invalid)?
-    let expected = TaskRecord { binding: candidate.binding.clone(), ..old.clone() }
-    if !value.same(object([("previous", old.json()), ("candidate", candidate.json())])) || !candidate.same(current) || !expected.same(candidate) { fail Failure { text: invalid } }
-    let old_release = need(above(old.binding.cli, 2), "Invalid Windows service CLI path.")?
-    let new_release = need(above(candidate.binding.cli, 2), "Invalid Windows service CLI path.")?
-    if same_path(old_release, new_release) || !journal.is("previousTarget", old_release) || !journal.is("releaseDir", new_release) || !journal.is("releaseId", file_name(new_release) ?? "") ||
-        !journal.is("expectedEntrypointSha256", candidate.binding.hashes[0]) || !journal.is("nativeHostSha256", candidate.binding.hashes[1]) { fail Failure { text: invalid } }
-    let active = inspect_images(current.prefix)?
-    let valid = try check_task_images(candidate, active)
-    active.release()
-    valid?
-    let before = inspect_release_images(current.prefix, old_release)?
-    let old_valid = try check_task_images(old, before)
-    before.release()
-    old_valid?
-    let registered = task_record(current.root, current.prefix)?
-    if !registered.same(old) && !registered.same(candidate) { fail Failure { text: "The Windows service registration changed during upgrade recovery." } }
-    old
 }

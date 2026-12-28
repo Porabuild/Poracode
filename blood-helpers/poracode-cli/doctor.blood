@@ -2,7 +2,7 @@ namespace poracode_cli
 
 priv const REMOTE_PROTOCOL: u64 = 17
 
-priv struct Report {
+pub struct Report {
     name: str,
     available: bool = false,
     path: Option<str> = .None,
@@ -12,7 +12,7 @@ priv struct Report {
     error: Option<str> = .None
 }
 
-priv fn Report.json(r: Report) -> Json {
+pub fn Report.json(r: Report) -> Json {
     let fields: Vec<(str, Json)> = [("name", quoted(r.name)), ("available", .Bool(r.available))]
     if r.path is .Some(path) { fields.push(("path", quoted(path))) }
     if r.version is .Some(version) { fields.push(("version", quoted(version))) }
@@ -44,15 +44,19 @@ priv fn computer_use(roots: Vec<str>) -> (bool, str) needs { Os, std.sys.Env } {
 // Ask a program who it is, with limits for its time and its output.
 pub fn hello_output(path: str) -> Output needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
     let program = Program { path: path.clone(), args: ["--hello"], input: .Null, output: .Pipe, errors: .Null, creation: DETACHED }
-    let result = told(try exchange(program, "", 5000, 65536))?
+    let result = told(try exchange(program, "", .Some(5000), 65536))?
     match move result {
         .Ok(output) => output,
-        .Err(trouble) => fail Failure { text: match trouble { .Late => "timed out", .TooMuch => "exceeded the output limit", .Lost => "helper stdout unavailable" } }
+        .Err(trouble) => fail Failure { text: match trouble { .Late => "timed out", .TooMuch | .TooMuchError => "exceeded the output limit", .Lost => "helper stdout unavailable" } }
     }
 }
 
 priv fn read_hello(path: str) -> Json needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
-    let output = hello_output(path) catch { Failure { text } => fail Failure { text: "--hello failed: $text" } }
+    hello_of(hello_output(path) catch { Failure { text } => fail Failure { text: "--hello failed: $text" } })?
+}
+
+// The first line that is not blank introduces the program.
+priv fn hello_of(output: Output) -> Json fails { Failure } {
     if !output.exit.ok() { fail Failure { text: "--hello exited with ${output.exit.show()}" } }
     let line = ""
     for candidate in output.text().lines() { if line.is_empty() && !wire.trim(candidate).is_empty() { line = candidate.clone() } }
@@ -95,7 +99,7 @@ pub fn run_doctor(options: DoctorOptions) -> i64 needs { Sys } {
         let fields: Vec<(str, Json)> = [("root", quoted(root)), ("hostRootId", quoted(host_root_id(root)))]
         if resources is .Some(path) { fields.push(("resources", quoted(path))) }
         fields.push(("versions", object([("appVersion", quoted(version)), ("remoteProtocolVersion", number(remote))])))
-        fields.push(("profile", object([("profileNamespace", quoted(if root.ends_with(".host-v1") { root[0..root.len() - 8].clone() } else { root.clone() }))])))
+        fields.push(("profile", object([("profileNamespace", quoted(profile_namespace(root)))])))
         let items: Vec<Json> = []
         for report in reports { items.push(report.json()) }
         fields.push(("helpers", .List(items)))

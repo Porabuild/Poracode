@@ -9,8 +9,7 @@ pub fn version_json() -> Json {
         ("platform", .Str(wire.platform())), ("arch", .Str(wire.arch()))])
 }
 
-priv const USAGE: str = r#"@ 0.1.0
-Portable Poracode host CLI.
+priv const USAGE: str = r#"Portable Poracode host CLI.
 
 Usage:
   @ --hello
@@ -47,4 +46,4 @@ Environment:
   PORACODE_NODE_PATH       Node.js executable for the server CLI commands.
 "#
 
-pub fn usage() -> str { USAGE.replace("@", HELPER_NAME) }
+pub fn usage() -> str { "$HELPER_NAME $HELPER_VERSION\n${USAGE.replace("@", HELPER_NAME)}" }

@@ -61,28 +61,6 @@ pub struct Output { pub exit: Exit, pub out: std.bytes.Bytes, pub err: std.bytes
 pub fn Output.text(o: Output) -> str { std.text.from_utf8_lossy(o.out) }
 pub fn Output.error_text(o: Output) -> str { std.text.from_utf8_lossy(o.err) }
 
-// The quoting that the C runtime of a Windows program undoes.
-pub fn windows_argument(arg: str) -> str {
-    let spaced = arg.is_empty() || arg.contains(" ") || arg.contains("\t")
-    let out = if spaced { "\"" } else { "" }
-    let slashes: u64 = 0
-    for c in arg.chars() {
-        if c == '\\' { slashes += 1 } else {
-            if c == '"' { for _ in 0..slashes + 1 { out.push("\\") } }
-            slashes = 0
-        }
-        out.push_char(c)
-    }
-    if spaced { for _ in 0..slashes { out.push("\\") }; out.push("\"") }
-    out
-}
-
-pub fn windows_line(path: str, args: Vec<str>) -> str {
-    let line = "\"$path\""
-    for arg in args { line.push(" "); line.push(windows_argument(arg)) }
-    line
-}
-
 // An argument of a batch file passes through cmd.exe, which expands variables
 // and has quoting rules of its own.
 priv fn batch_argument(arg: str) -> str {
@@ -118,13 +96,16 @@ pub fn batch_line(script: str, args: Vec<str>) -> str fails { Fault } {
     line
 }
 
+// An execution alias of the Store cannot be opened, only started.
+priv fn startable(path: str) -> bool needs { Os } { (try entry(path)).is_ok() }
+
 // Find a program as the reference does: a path as it is, and a plain name in
 // the folder of this program, the system folders and PATH.
 priv fn windows_program(path: str) -> str needs { Os, std.sys.Env } fails { Fault } {
     if path.is_empty() || path.ends_with("\\") || path.ends_with("/") { fail Fault { code: 0, note: "program path has no file name" } }
     let suffixed = std.text.ascii_lower_str(path).ends_with(".exe")
     if path.contains("\\") || path.contains("/") || path.contains(":") {
-        if !suffixed && exists("$path.exe") { return "$path.exe" }
+        if !suffixed && startable("$path.exe") { return "$path.exe" }
         return path.clone()
     }
     let folders: Vec<str> = []
@@ -134,7 +115,7 @@ priv fn windows_program(path: str) -> str needs { Os, std.sys.Env } fails { Faul
     let name = if path.contains(".") { path.clone() } else { "$path.exe" }
     for folder in folders {
         let candidate = join(folder, name)
-        if exists(candidate) { return candidate }
+        if startable(candidate) { return candidate }
     }
     fail Fault { code: 0, note: "program not found" }
 }
@@ -165,7 +146,7 @@ pub fn start(p: Program) -> Child needs { Os, std.sys.Env } fails { Fault } {
             let script = path.clone()
             path = join(system_folder()?, "cmd.exe")
             batch_line(script, p.args)?
-        } else { windows_line(p.path, p.args) }
+        } else { wire.windows_line(p.path, p.args) }
         args = block([line])
     }
     let streams = [stream_code(p.input), stream_code(p.output), stream_code(p.errors)]
@@ -183,7 +164,7 @@ priv fn ended(handle: i64, wait_ms: i64) -> Option<Exit> needs { Os } fails { Fa
 }
 
 @derive(Copy, Eq)
-pub enum Trouble { Late, TooMuch, Lost }
+pub enum Trouble { Late, TooMuch, TooMuchError, Lost }
 
 // A program whose streams are read next to those of others.
 pub struct Running {
@@ -212,7 +193,7 @@ priv fn Running.take(mut r: Running, i: u64, mut chunk: Vec<u8>) needs { Os } {
     let count = read_some(r.files[i], mut chunk) catch { Fault { .. } => { r.give_up(.Lost); return } }
     if count == 0 { close(r.files[i]); r.files[i] = -1; return }
     r.data[i].push_bytes(chunk[0..count])
-    if r.data[i].len() > r.most { r.give_up(.TooMuch) }
+    if r.data[i].len() > r.most { r.give_up(if i == 0 { .TooMuch } else { .TooMuchError }) }
 }
 
 // Read every stream to its end and wait for every program, together. The
@@ -227,8 +208,8 @@ pub fn drive(mut runs: Vec<Running>, deadline: Option<u64>) needs { Os, std.sys.
         for i in 0..runs.len() {
             if runs[i].finished() { continue }
             if runs[i].files[0] < 0 && runs[i].files[1] < 0 {
-                let alone = deadline.is_none() && runs.len() == 1
-                let result = try ended(runs[i].handle, if alone { -1 } else { 0 })
+                let patience: i64 = if runs.len() > 1 { 0 } else if deadline is .Some(end) { end.saturating_sub(wire.milliseconds()).to_i64() } else { -1 }
+                let result = try ended(runs[i].handle, patience)
                 match result { .Ok(exit) => { runs[i].exit = exit }, .Err(_) => { runs[i].trouble = .Some(.Lost) } }
                 if runs[i].finished() { continue }
                 leaving = true
@@ -239,7 +220,7 @@ pub fn drive(mut runs: Vec<Running>, deadline: Option<u64>) needs { Os, std.sys.
         if !pending { return }
         let left: u64 = 1000
         if deadline is .Some(end) {
-            left = std.num.min(end.saturating_sub(ticks()), 1000)
+            left = std.num.min(end.saturating_sub(wire.milliseconds()), 1000)
             if left == 0 {
                 for i in 0..runs.len() { if !runs[i].finished() { runs[i].give_up(.Late) } }
                 return
@@ -266,15 +247,12 @@ pub fn Running.result(move r: Running) -> Result<Output, Trouble> {
 pub fn capture(p: Program) -> Output needs { Os, std.sys.Env, std.sys.Clock } fails { Fault } {
     let quiet = p.clone()
     if quiet.input is .Inherit { quiet.input = .Null }
-    let runs: Vec<Running> = [follow(start(quiet)?, std.u64.MAX)]
-    drive(mut runs, .None)
-    let .Ok(done) = (try runs.pop()) else { fail Fault { code: 0, note: "program was lost" } }
-    match move done.result() { .Ok(output) => output, .Err(_) => fail Fault { code: 0, note: "program output was lost" } }
+    match move exchange(quiet, "", .None, std.u64.MAX)? { .Ok(output) => output, .Err(_) => fail Fault { code: 0, note: "program output was lost" } }
 }
 
 // The same with a request on the input, a limit in time and one in size.
-pub fn exchange(p: Program, request: [u8], wait_ms: u64, most: u64) -> Result<Output, Trouble> from {} needs { Os, std.sys.Env, std.sys.Clock } fails { Fault } {
-    let deadline = ticks() + wait_ms
+pub fn exchange(p: Program, request: [u8], wait_ms: Option<u64>, most: u64) -> Result<Output, Trouble> from {} needs { Os, std.sys.Env, std.sys.Clock } fails { Fault } {
+    let deadline: Option<u64> = if wait_ms is .Some(limit) { .Some(wire.milliseconds() + limit) } else { .None }
     let child = start(p)?
     if child.input >= 0 {
         // A program that ended early says why in its output.
@@ -282,7 +260,7 @@ pub fn exchange(p: Program, request: [u8], wait_ms: u64, most: u64) -> Result<Ou
         close(child.input)
     }
     let runs: Vec<Running> = [follow(child, most)]
-    drive(mut runs, .Some(deadline))
+    drive(mut runs, deadline)
     let .Ok(done) = (try runs.pop()) else { fail Fault { code: 0, note: "program was lost" } }
     done.result()
 }

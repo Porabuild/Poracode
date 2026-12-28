@@ -1,0 +1,56 @@
+namespace poracode_cli
+
+// Notes what `up` asks of the background service.
+priv layer BackgroundFixture(move base: str): Background needs { Os } {
+    fn prefix() -> str fails { Failure } { join(base, "prefix") }
+    fn prepare(root: str) -> Service fails { Failure } { note_call(base, "prepare"); Service { root: root.clone(), executable: join(base, "prefix/current/bin/poracode"), definitions: base.clone() } }
+    fn qualify(_s: Service, pid: u32) fails { Failure } { note_call(base, "qualify"); if is_file(join(base, "foreign")) { fail Failure { text: "process $pid belongs to someone else" } } }
+    fn restart(_s: Service, _pid: u32, lock: PrefixLock) fails { Failure } { lock.check()?; note_call(base, "restart") }
+    fn install(_s: Service, lock: PrefixLock) fails { Failure } { lock.check()?; note_call(base, "install"); if is_file(join(base, "refuse")) { fail Failure { text: "denied" } } }
+}
+
+priv fn plan_for(root: str, options: UpOptions) -> Plan { Plan { options: options.clone(), needs_tls: false, managed: true, interactive: false, addresses: Addresses {}, root: root.clone() } }
+
+test "up restarts a running service only for changed settings" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        let lock = join(base, "prefix/upgrade.lock")
+        let owner = join(root, OWNER_FILE)
+        make_folder(join(base, "prefix"))?
+        let local = UpOptions { bind_mode: .Some("loopback"), port: .Some(49200) }
+        provide { BackgroundFixture(base.clone()) } {
+            assert up_with_service(plan_for(root, local))? == 0 && load(join(base, "calls")) == "prepare install " && !exists(lock)
+            store(owner, "{\"formatVersion\":1,\"pid\":${Os.own_pid()}}")?
+            store(join(base, "calls"), "")?
+            assert up_with_service(plan_for(root, local))? == 0 && load(join(base, "calls")) == "prepare qualify " && !exists(lock)
+            store(join(base, "calls"), "")?
+            assert up_with_service(plan_for(root, UpOptions { port: .Some(49201) }))? == 0 && load(join(base, "calls")) == "prepare qualify restart " && !exists(lock)
+            assert saved_remote(root)?.counts("port", 49201)
+            // A foreign or uncertain owner leaves the settings and the service alone.
+            store(join(base, "foreign"), "")?
+            assert refusal(try up_with_service(plan_for(root, UpOptions { port: .Some(1) }))).contains("someone else")
+            store(join(base, "calls"), "")?
+            store(owner, "broken")?
+            assert refusal(try up_with_service(plan_for(root, UpOptions { port: .Some(1) }))).contains("uncertain") && load(join(base, "calls")) == "prepare "
+            assert saved_remote(root)?.counts("port", 49201) && !exists(lock)
+            remove_file(owner)?
+            store(join(base, "refuse"), "")?
+            assert refusal(try up_with_service(plan_for(root, UpOptions { port: .Some(2) }))) == "settings saved, but service activation failed: denied" && !exists(lock)
+        }
+    }
+}
+
+test "pairing after up is optional and needs a reachable server" {
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = sandbox()?
+        defer discard(base)
+        let root = join(base, "profile.host-v1")
+        // An unreadable profile shows whether it was looked at.
+        store(join(root, "settings.json"), "broken")?
+        assert pair_after_up(UpOptions { no_pair: true }, root, true) == 0 && pair_after_up(UpOptions {}, root, false) == 0 && pair_after_up(UpOptions {}, root, true) == 1
+        store(join(root, "settings.json"), "{\"remoteAccess\":{\"bindMode\":\"loopback\"}}")?
+        assert pair_after_up(UpOptions {}, root, true) == 0
+    }
+}

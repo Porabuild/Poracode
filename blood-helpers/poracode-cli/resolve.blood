@@ -4,7 +4,7 @@ namespace poracode_cli
 pub struct HelperSpec { pub name: str, pub resource: str, pub env: str }
 
 pub fn helpers() -> Vec<HelperSpec> {
-    [HelperSpec { name: "poracode-hostd", resource: "hostd", env: "PORACODE_HOSTD_BIN" },
+    [hostd_spec(),
         HelperSpec { name: "poracode-execd", resource: "execd", env: "PORACODE_EXECD_BIN" },
         HelperSpec { name: "poracode-hostdb-writer", resource: "hostdb-writer", env: "PORACODE_HOSTDB_WRITER_BIN" },
         HelperSpec { name: "poracode-git-helper", resource: "wsl-helpers/git-helper", env: "PORACODE_GIT_HELPER_BIN" },
@@ -12,7 +12,7 @@ pub fn helpers() -> Vec<HelperSpec> {
         HelperSpec { name: "poracode-hook", resource: "wsl-helpers/hook", env: "PORACODE_HOOK_BIN" },
         HelperSpec { name: "poracode-usage-scanner", resource: "wsl-helpers/usage-scanner", env: "PORACODE_USAGE_SCANNER_BIN" },
         HelperSpec { name: "poracode-chrome-native-host", resource: "chrome-native-host", env: "PORACODE_CHROME_NATIVE_HOST_BIN" },
-        HelperSpec { name: "poracode-relay", resource: "relay", env: "PORACODE_RELAY_BIN" }]
+        relay_spec()]
 }
 
 pub fn hostd_spec() -> HelperSpec { HelperSpec { name: "poracode-hostd", resource: "hostd", env: "PORACODE_HOSTD_BIN" } }
@@ -34,7 +34,7 @@ pub fn binary_name(name: str) -> str { if windows() { "$name.exe" } else { name.
 // The physical folder of the running program.
 pub fn program_folder() -> Option<str> needs { Os } {
     let own = program_path() catch { Fault { .. } => return .None }
-    parent(plain_path(canonical(own) ?? own))
+    parent(wire.plain_path(canonical(own) ?? own))
 }
 
 pub fn release_root() -> Option<str> needs { Os } { release_above(program_folder()?) }
@@ -86,7 +86,11 @@ pub fn resource_roots(explicit: Option<str>) -> Vec<str> needs { Os } {
 
 pub fn resolve_helper(spec: HelperSpec, roots: Vec<str>) -> Option<str> needs { Os, std.sys.Env } {
     let given = raw_setting(spec.env)
-    if given.is_some() { return given }
+    if given.is_some() { given } else { find_staged(spec, roots) }
+}
+
+// The staged program itself, whatever the environment names.
+pub fn find_staged(spec: HelperSpec, roots: Vec<str>) -> Option<str> needs { Os } {
     for root in roots {
         for target in target_ids() {
             let folder = join(join(root, spec.resource), target)

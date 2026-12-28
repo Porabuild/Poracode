@@ -10,8 +10,7 @@ pub fn Service.same(a: Service, b: Service) -> bool { same_path(a.root, b.root) 
 
 priv fn printable(text: str) -> bool {
     if text.is_empty() || text.len() > 128 { return false }
-    for c in text.chars() { let code: u32 = c; if code < 32 || (code >= 127 && code < 160) { return false } }
-    true
+    control_free(text)
 }
 
 pub fn Candidate.inspect(release: str, journal: Option<Json>) -> Candidate needs { Sys } fails { Failure } {
@@ -108,9 +107,7 @@ pub fn Candidate.built(c: Candidate, build: Json, release: str) -> bool {
 pub fn Candidate.qualify(c: Candidate, lock: PrefixLock, prefix: str, journal: Json, service: Option<Service>, allow_admit: bool) needs { Sys } fails { Failure } {
     let release = need(journal.text("releaseDir"), "Missing staged directory.")?
     let root = if service is .Some(s) { s.root.clone() } else { canonical_install_path(default_host_root())? }
-    let owner = need(wait_for_owner(root, 15000, true), "Upgraded host did not publish its control endpoint.")?
-    let pid = need(owner.pid, "Missing upgraded host PID.")?
-    if !owner_runs(pid, c.hostd) { fail Failure { text: "The replacement host is outside the staged release." } }
+    let pid = started_owner(root, c.hostd)?
     if service is .Some(s) { service_qualify_running(s, pid)? }
     let generation = owner_generation(root, pid)?
     let status = c.probe(root, release, generation, false)?

@@ -3383,7 +3383,6 @@
         "--port": ["serve-settings", "up-settings"],
         "--prefix": ["service-prefix", "uninstall-refusals"],
         "--profile-namespace": ["serve-environment"],
-        "--qr": ["up-questions"],
         "--relay-addr": ["serve-environment"],
         "--relay-host": ["up-settings", "argument-storm"],
         "--relay-url": ["relay-url", "up-settings"],
@@ -3468,7 +3467,7 @@
         "uncertain owner": ["owner-records", "uninstall-refusals"],
         "refused backup": ["backup-refusals"],
         "unsafe archive": ["upgrade-archives"],
-        "checksum mismatch": ["update-rejected"],
+        "checksum mismatch": ["update-named"],
         "failed upgrade": ["upgrade-refused", "upgrade-restart"],
         "invalid journal": ["journal-records"],
         "held install lock": ["install-lock"],
@@ -3476,6 +3475,8 @@
         "altered service files": ["service-custody", "systemd-custody"]
       },
       "edges": {
+        "text that is not Unicode": ["undecodable-arguments"],
+        "nobody reads the messages": ["closed-output"],
         "terminal questions": ["up-questions"],
         "signal forwarding": ["delegate-signals"],
         "log rotation": ["log-follow"],
@@ -3489,9 +3490,8 @@
         "doctor-replies": ["darwin", "linux"],
         "doctor-layouts": ["darwin", "linux"],
         "release-identity": ["darwin", "linux"],
-        "serve-settings": ["darwin", "linux"],
-        "serve-config": ["darwin", "linux"],
-        "serve-environment": ["darwin", "linux"],
+        "undecodable-arguments": ["darwin", "linux"],
+        "closed-output": ["darwin", "linux"],
         "delegate-exits": ["darwin", "linux"],
         "delegate-signals": ["darwin", "linux"],
         "backend-selection": ["darwin", "linux"],
@@ -3532,6 +3532,8 @@
         "unit.install_is_separate_from_start_and_uninstall_refuses_a_live_job": ["darwin"],
         "unit.foreign_loaded_job_modified_plist_and_lost_lock_prevent_effects": ["darwin"],
         "unit.systemctl_transport_bounds_process_time_and_output": ["linux"],
+        "unit.service_retirement_waits_for_process_exit_before_rechecking_systemd": ["linux"],
+        "unit.restart_requires_matching_owner_and_waits_for_retirement": ["linux"],
         "unit.background_host_command_does_not_create_a_console": ["windows"],
         "unit.background_host_console_child": ["windows"],
         "unit.retirement_wait_survives_an_unrelated_signal": ["linux"],
@@ -3539,6 +3541,7 @@
         "unit.interrupted_junction_requires_both_verified_links_before_repair": ["windows"],
         "unit.running_image_must_match_the_selected_release": ["darwin", "windows"],
         "unit.junction_switch_preserves_releases_and_literal_paths": ["windows"],
+        "unit.staged_launcher_must_be_executable_and_inside_release": ["darwin", "linux"],
         "unit.remove_retired_junctions_clears_dangling_current_junction_without_touching_releases": [
           "windows"
         ],
@@ -3597,6 +3600,7 @@
         "--public-base-url": "forwarded relay argument in Rust test fixtures",
         "--desktop-ipc": "argument of a desktop host that the Linux process check refuses",
         "--user": "fixed argument of systemctl",
+        "--qr": "argument of the bundled server CLI after a managed `up`, which no test starts",
         "--run-native-v2": "first argument of the service launcher, inside the task definition"
       },
       "rustTests": {
@@ -3721,10 +3725,11 @@
           "systemd-answers"
         ],
         "src/service_native.rs::service_retirement_waits_for_process_exit_before_rechecking_systemd": [
-          "systemd-lifecycle"
+          "unit.service_retirement_waits_for_process_exit_before_rechecking_systemd"
         ],
         "src/service_native.rs::restart_requires_matching_owner_and_waits_for_retirement": [
-          "systemd-lifecycle"
+          "systemd-lifecycle",
+          "unit.restart_requires_matching_owner_and_waits_for_retirement"
         ],
         "src/service_native.rs::uninstall_requires_stopped_owner_and_matching_definition": [
           "systemd-lifecycle",
@@ -3744,7 +3749,8 @@
           "update-running"
         ],
         "src/standalone/self_update/tests.rs::a_bad_archive_leaves_the_install_as_it_was": [
-          "update-rejected"
+          "update-rejected",
+          "update-named"
         ],
         "src/standalone/self_update/tests.rs::up_from_a_cache_shares_one_install_and_never_downgrades_it": [
           "update-shared"
@@ -3757,7 +3763,7 @@
           "update-named"
         ],
         "src/standalone/self_update/tests.rs::an_install_made_another_way_is_not_touched": [
-          "update-named"
+          "update-rejected"
         ],
         "src/standalone/self_update/tests.rs::a_stable_install_follows_the_latest_plain_release": [
           "update-named"
@@ -3781,12 +3787,18 @@
           "upgrade-live",
           "unit.owner_watch_observes_atomic_publication_and_removal"
         ],
-        "src/standalone.rs::up_no_pair_does_not_read_profile_or_create_a_grant": ["up-settings"],
+        "src/standalone.rs::up_no_pair_does_not_read_profile_or_create_a_grant": [
+          "unit.up_no_pair_does_not_read_profile_or_create_a_grant"
+        ],
         "src/standalone.rs::up_asks_only_an_interactive_run_and_saves_into_the_config_file": [
           "up-questions",
           "up-existing"
         ],
-        "src/standalone.rs::unchanged_settings_do_not_restart": ["up-existing", "up-settings"],
+        "src/standalone.rs::unchanged_settings_do_not_restart": [
+          "up-existing",
+          "up-settings",
+          "unit.unchanged_settings_do_not_restart"
+        ],
         "src/standalone.rs::saved_tls_pair_and_environment_precedence": ["serve-environment"],
         "src/standalone.rs::server_config_file_drives_serve_and_yields_to_environment_and_flags": [
           "serve-config",
@@ -3852,7 +3864,8 @@
           "unit.junction_switch_preserves_releases_and_literal_paths"
         ],
         "src/standalone.rs::staged_launcher_must_be_executable_and_inside_release": [
-          "upgrade-archives"
+          "upgrade-archives",
+          "unit.staged_launcher_must_be_executable_and_inside_release"
         ],
         "src/standalone.rs::validate_tar_listing_accepts_clean_entries_and_rejects_traversal_and_links": [
           "upgrade-archives"
@@ -4025,8 +4038,10 @@
       "protocol": 1,
       "minimumComparisons": {
         "arguments": 39,
+        "undecodable-arguments": 6,
+        "closed-output": 4,
         "argument-storm": 480,
-        "relay-url": 49,
+        "relay-url": 55,
         "owner-records": 90,
         "owner-states": 10,
         "service-prefix": 30,

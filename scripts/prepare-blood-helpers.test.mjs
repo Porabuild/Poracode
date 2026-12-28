@@ -378,6 +378,7 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     "scripts/prepare-chrome-native-host.mjs",
     "src/shared/contracts/ptyJobOwner.ts",
     "src/shared/serverServiceLauncherArtifact.ts",
+    "native/poracode-cli/src/args.rs",
   ])
     assert(affectsBloodHelpers([path]));
   assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));

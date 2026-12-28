@@ -8,8 +8,8 @@ Package {
     caps: [.Env, .Clock, .Scheduler]
     ffi: Ffi {
         symbols: ["pc_cli_*"]
-        macos: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c"] }
-        linux: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c"] }
-        windows: Link { c_sources: ["files_windows.c", "children_windows.c", "native_windows.c"], libs: ["ws2_32"] }
+        macos: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c", "leftovers.c"] }
+        linux: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c", "leftovers.c"] }
+        windows: Link { c_sources: ["files_windows.c", "children_windows.c", "native_windows.c", "leftovers.c"], libs: ["ws2_32"] }
     }
 }

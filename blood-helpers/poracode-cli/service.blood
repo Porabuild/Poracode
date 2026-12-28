@@ -21,6 +21,9 @@ pub fn service_prefix() -> str needs { Os } fails { Failure } {
     if std.os.target() is .Linux { prefix } else { canonical_install_path(prefix)? }
 }
 
+// Whether this program is the one behind a launcher.
+pub fn runs_from(executable: str) -> bool needs { Os } fails { Failure } { same_path(told(try canonical(executable))?, told(try canonical(told(try program_path())?))?) }
+
 pub fn service_prepare(root: str) -> Service needs { Sys } fails { Failure } {
     match std.os.target() { .MacOs => agent_prepare(root)?, .Windows => task_prepare(root)?, _ => unit_prepare(root)? }
 }

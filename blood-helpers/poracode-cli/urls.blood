@@ -133,6 +133,7 @@ priv fn domain(text: str) -> Option<str> {
     for label in lower.split(".") {
         let plain = true
         for i in 0..label.len() { if label.byte(i) >= 128 { plain = false } }
+        if label.starts_with("xn--") && (!plain || !encoded(label[4..label.len()])) { return .None }
         labels.push(if plain { label.clone() } else { "xn--${punycode(label)?}" })
     }
     .Some(std.text.join(labels, "."))
@@ -164,18 +165,14 @@ priv fn punycode(label: str) -> Option<str> {
             let q = delta
             let k: u64 = 36
             loop {
-                let t = if k <= bias { 1u64 } else if k >= bias + 26 { 26 } else { k - bias }
+                let t = threshold(k, bias)
                 if q < t { break }
                 push_digit(mut out, t + (q - t) % (36 - t))
                 q = (q - t) / (36 - t)
                 k += 36
             }
             push_digit(mut out, q)
-            delta = if handled == basic { delta / 700 } else { delta / 2 }
-            delta += delta / (handled + 1)
-            k = 0
-            while delta > 455 { delta = delta / 35; k += 36 }
-            bias = k + 36 * delta / (delta + 38)
+            bias = adapted(delta, handled + 1, handled == basic)
             delta = 0
             handled += 1
         }
@@ -185,11 +182,77 @@ priv fn punycode(label: str) -> Option<str> {
     if out.len() > 59 { .None } else { .Some(out) }
 }
 
+priv fn threshold(k: u64, bias: u64) -> u64 { if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias } }
+
+priv fn adapted(change: u64, count: u64, first: bool) -> u64 {
+    let delta = if first { change / 700 } else { change / 2 }
+    delta += delta / count
+    let k: u64 = 0
+    while delta > 455 { delta = delta / 35; k += 36 }
+    k + 36 * delta / (delta + 38)
+}
+
+// Whether the text after `xn--` stands for letters outside ASCII and is the
+// one form that they have.
+priv fn encoded(text: str) -> bool {
+    let found = decoded(text) ?? ""
+    let foreign = false
+    for c in found.chars() { let code: u32 = c; if code >= 128 { foreign = true }; if (code >= 128 && code < 160) || code == 0x200c || code == 0x200d { return false } }
+    foreign && punycode(found) == .Some(text.clone())
+}
+
+priv fn decoded(text: str) -> Option<str> {
+    let points: Vec<u32> = []
+    let at: u64 = 0
+    if (try text.rfind("-")) is .Ok(mark) {
+        for i in 0..mark { points.push(text.byte(i).to_u32()) }
+        at = mark + 1
+    }
+    let n: u64 = 128
+    let place: u64 = 0
+    let bias: u64 = 72
+    while at < text.len() {
+        let before = place
+        let weight: u64 = 1
+        let k: u64 = 36
+        loop {
+            if at >= text.len() { return .None }
+            let c = text.byte(at)
+            at += 1
+            let digit: u64 = if std.text.is_ascii_digit(c) { c.to_u64() - 22 } else if c >= 97 && c <= 122 { c.to_u64() - 97 } else { return .None }
+            place += digit * weight
+            if place > 4294967295 { return .None }
+            let t = threshold(k, bias)
+            if digit < t { break }
+            weight *= 36 - t
+            if weight > 4294967295 { return .None }
+            k += 36
+        }
+        let count = points.len() + 1
+        bias = adapted(place - before, count, before == 0)
+        n += place / count
+        place = place % count
+        if n > 1114111 || (n >= 55296 && n < 57344) { return .None }
+        points.insert(place, n.to_u32()) catch { NotFound { .. } => return .None }
+        place += 1
+    }
+    let out = ""
+    for point in points { out.push_scalar(point) }
+    .Some(out)
+}
+
 priv fn push_digit(mut out: str, digit: u64) { let at = digit % 36; out.push("abcdefghijklmnopqrstuvwxyz0123456789"[at..at + 1]) }
 
-priv fn ends_in_number(name: str) -> bool {
-    let labels = name.split(".")
+// The labels of a name. The dot after the last one is optional.
+priv fn labels_of(name: str) -> Vec<str> {
+    let labels: Vec<str> = []
+    for label in name.split(".") { labels.push(label.clone()) }
     if labels.len() > 1 && labels[labels.len() - 1].is_empty() { labels.truncate(labels.len() - 1) }
+    labels
+}
+
+priv fn ends_in_number(name: str) -> bool {
+    let labels = labels_of(name)
     if labels.is_empty() { return false }
     let last = labels[labels.len() - 1].clone()
     if !last.is_empty() && digits_only(last) { return true }
@@ -217,8 +280,7 @@ priv fn ipv4_number(text: str) -> Option<u64> {
 }
 
 priv fn ipv4_text(name: str) -> Option<str> {
-    let labels = name.split(".")
-    if labels.len() > 1 && labels[labels.len() - 1].is_empty() { labels.truncate(labels.len() - 1) }
+    let labels = labels_of(name)
     if labels.len() > 4 { return .None }
     let address: u64 = 0
     for i in 0..labels.len() {
@@ -257,15 +319,17 @@ priv fn ipv6_text(address: std.sys.Ipv6Addr) -> str {
     out
 }
 
+priv fn Address.secure(url: Address) -> bool { (url.scheme == "wss" || url.scheme == "https") && url.host.is_some() }
+
 // A relay must be reached over an encrypted connection.
 pub fn secure_url(text: str) -> bool {
     let .Some(url) = parse_url(text) else { return false }
-    (url.scheme == "wss" || url.scheme == "https") && url.host.is_some()
+    url.secure()
 }
 
 pub fn valid_relay_url(text: str) -> bool {
     let .Some(url) = parse_url(text) else { return false }
-    secure_url(text) && !url.credentials && !url.query && !url.fragment
+    url.secure() && !url.credentials && !url.query && !url.fragment
 }
 
 pub fn valid_endpoint(text: str) -> bool {

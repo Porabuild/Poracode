@@ -40,7 +40,7 @@ priv fn qualify_uninstall(prefix: str) needs { Os } fails { Failure } {
 priv fn default_bin_folder(explicit: Option<str>) -> str needs { Os, std.sys.Env } {
     if explicit is .Some(folder) { return against_current(folder) }
     if setting("PORACODE_BIN_DIR") is .Some(folder) { return against_current(folder) }
-    if windows() { return join_all(setting("LOCALAPPDATA") ?? join_all(home_folder(), ["AppData", "Local"]), ["Poracode", "bin"]) }
+    if windows() { return join_all(local_app_data(.Some(home_folder())) ?? "", ["Poracode", "bin"]) }
     join_all(home_folder(), [".local", "bin"])
 }
 
@@ -94,7 +94,7 @@ priv fn uninstall_prefix(options: UninstallOptions) -> Json needs { Sys } fails 
     let root = default_host_root()
     let protected: Vec<str> = [root.clone()]
     if setting("PORACODE_BASE_DIR") is .Some(base) { protected.push(base) }
-    if std.sys.Env.var("HOME").is_some() || std.sys.Env.var("USERPROFILE").is_some() { protected.push(home_folder()) }
+    if known_home() is .Some(home) { protected.push(home) }
     for path in protected { if within(canonical_install_path(path)?, prefix) { fail Failure { text: "Refusing to remove a prefix containing profile or home data." } } }
     if !confirmed_stopped(root) { fail Failure { text: "The host owner is active or uncertain; stop it before uninstalling." } }
     let bin = default_bin_folder(options.bin_dir)
@@ -154,7 +154,7 @@ priv const RETIRE_SCRIPT: str = r#"$owner = Get-Process -Id $env:PORACODE_RETIRI
 // Windows keeps the image of a running program. PowerShell waits for this
 // process and gets the retired path as data, outside of the script.
 priv fn schedule_removal(retired: str) -> str needs { Os, std.sys.Env } fails { Failure } {
-    let system = need(std.sys.Env.var("SystemRoot"), "Missing Windows system root")?
+    let system = need(path_variable("SystemRoot"), "Missing Windows system root")?
     let program = Program {
         path: join(system, "System32/WindowsPowerShell/v1.0/powershell.exe"), args: ["-NoProfile", "-NonInteractive", "-Command", RETIRE_SCRIPT],
         env: ["PORACODE_RETIRING_PID=${Os.own_pid()}", "PORACODE_RETIRED_INSTALL=$retired"], folder: need(parent(retired), "Missing install parent")?,

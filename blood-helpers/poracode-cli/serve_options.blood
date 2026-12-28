@@ -22,7 +22,7 @@ pub fn resolve_serve_options(options: ServeOptions, root: str, config: Json) -> 
     apply_config(mut remote, config, env_host.is_some(), environment_bind_mode(setting("PORACODE_REMOTE_BIND_MODE")))
     let o = options.clone()
     let mode = remote.text("bindMode") ?? "loopback"
-    if mode != "loopback" && mode != "lan" && mode != "tailnet" { fail Failure { text: "saved bind mode is invalid" } }
+    if !is_bind_mode(mode) { fail Failure { text: "saved bind mode is invalid" } }
     let tls = resolve_saved_tls(mut o, remote)?
     let acknowledged = setting("PORACODE_ALLOW_PLAINTEXT_LAN") == Option.Some("1")
     if mode == "lan" && !tls && !acknowledged { fail Failure { text: "saved LAN binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1" } }

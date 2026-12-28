@@ -23,7 +23,7 @@ pub fn Images.release(images: Images) needs { Os } {
     if images.blood is .Some(launcher) { close(launcher.file) }
 }
 
-priv fn usual(path: str) -> str { plain_path(path.replace("/", "\\")) }
+priv fn usual(path: str) -> str { wire.plain_path(path.replace("/", "\\")) }
 
 priv fn physical(path: str) -> str needs { Os } fails { Failure } { usual(told_as(try canonical(path), path)?) }
 
@@ -100,7 +100,7 @@ pub fn inspect_release_images(given: str, folder: str) -> Images needs { Os, osc
 priv fn pin_release(prefix: str, release: str, mut guards: Vec<i64>) -> Images needs { Os, oscrypto.Native } fails { Failure } {
     guards.push(pin_folder(prefix)?)
     guards.push(pin_folder(join(prefix, "releases"))?)
-    if !same_path(parent(release) ?? "", join(prefix, "releases")) { fail Failure { text: "The release is outside this prefix." } }
+    if !release_in(prefix, release) { fail Failure { text: "The release is outside this prefix." } }
     let arch = "win32-${wire.arch()}"
     let resources = join(release, "resources")
     for name in ["bin", "resources", "resources\\hostd", "resources\\hostdb-writer", "resources\\execd", "resources\\wsl-helpers", "resources\\wsl-helpers\\mcp-relay", "resources\\service-launcher"] {
@@ -137,24 +137,23 @@ priv struct LauncherImage { path: str, bytes: u64, sha256: str }
 // Every artifact in the manifest must be valid, not only the one in use.
 pub fn launcher_image(manifest: Json, arch: str) -> LauncherImage fails { Failure } {
     let invalid = "Invalid service launcher manifest."
-    let values = need(record_values(manifest, ["formatVersion", "protocolVersion", "helperVersion", "sourceSha256", "targets"]), invalid)?
-    if values[0].as_u64().is_none() || values[1].as_u64().is_none() || values[2].as_str().is_none() || values[3].as_str().is_none() || !values[4].is_object() { fail Failure { text: invalid } }
-    let artifacts: Vec<(str, Vec<Json>)> = []
-    for member in values[4].members() {
-        let fields = need(record_values(member.value, ["relativePath", "bytes", "sha256"]), invalid)?
-        if fields[0].as_str().is_none() || fields[1].as_u64().is_none() || fields[2].as_str().is_none() { fail Failure { text: invalid } }
-        artifacts.push((member.key.clone(), fields))
+    let head = need(strict_record(manifest, ["formatVersion", "protocolVersion", "helperVersion", "sourceSha256", "targets"]), invalid)?
+    if head.count("formatVersion").is_none() || head.count("protocolVersion").is_none() || head.text("helperVersion").is_none() || head.text("sourceSha256").is_none() ||
+        !head.at("targets").is_object() { fail Failure { text: invalid } }
+    let artifacts: Vec<(str, LauncherImage)> = []
+    for member in head.at("targets").members() {
+        let entry = need(strict_record(member.value, ["relativePath", "bytes", "sha256"]), invalid)?
+        artifacts.push((member.key.clone(), LauncherImage { path: need(entry.text("relativePath"), invalid)?, bytes: need(entry.count("bytes"), invalid)?, sha256: need(entry.text("sha256"), invalid)? }))
     }
-    if values[0].as_u64() != Option.Some(1) || values[1].as_u64() != Option.Some(1) || values[2].as_str() != Option.Some("1.0.0") || !digest_text(values[3].as_str() ?? "") || artifacts.is_empty() {
+    if !head.counts("formatVersion", 1) || !head.counts("protocolVersion", 1) || !head.is("helperVersion", "1.0.0") || !digest_text(head.text("sourceSha256") ?? "") || artifacts.is_empty() {
         fail Failure { text: "Unsupported service launcher manifest." }
     }
     let found: Option<LauncherImage> = .None
-    for (name, fields) in artifacts {
-        let image = LauncherImage { path: fields[0].as_str() ?? "", bytes: fields[1].as_u64() ?? 0, sha256: fields[2].as_str() ?? "" }
+    for (name, image) in artifacts {
         if (name != "win32-x64" && name != "win32-arm64") || image.path != "$name/service-launcher-v1.exe" || image.bytes == 0 || image.bytes > 8388608 || !digest_text(image.sha256) {
             fail Failure { text: "Invalid service launcher artifact." }
         }
-        if name == arch { found = .Some(image) }
+        if name == arch { found = .Some(image.clone()) }
     }
     need(found, "Missing service launcher for this architecture.")?
 }
@@ -220,6 +219,13 @@ pub fn Images.install_launcher(images: Images, prefix: str) needs { Os, oscrypto
     told(move copied)?
     publish_new(temporary, installed)?
     close(images.verify_launcher(prefix)?)
+}
+
+// Whether a launcher is installed, which must then be the staged one.
+pub fn Images.check_installed(images: Images, prefix: str) -> bool needs { Os, oscrypto.Native } fails { Failure } {
+    if !present(join(prefix, TASK_LAUNCHER))? { return false }
+    close(images.verify_launcher(prefix)?)
+    true
 }
 
 // The installed launcher, held open.

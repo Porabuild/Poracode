@@ -53,6 +53,23 @@ priv fn reach_line(root: str, addresses: Addresses) -> str needs { Os } {
     describe_reach(saved, addresses)
 }
 
+// The background service as `up` needs it, so that a test never reaches the
+// one of this machine.
+pub service Background {
+    fn prefix() -> str fails { Failure }
+    fn prepare(root: str) -> Service fails { Failure }
+    fn qualify(s: Service, pid: u32) fails { Failure }
+    fn restart(s: Service, pid: u32, lock: PrefixLock) fails { Failure }
+    fn install(s: Service, lock: PrefixLock) fails { Failure }
+}
+pub layer OwnBackground: Background needs { Sys } {
+    fn prefix() -> str fails { Failure } { service_prefix()? }
+    fn prepare(root: str) -> Service fails { Failure } { service_prepare(root)? }
+    fn qualify(s: Service, pid: u32) fails { Failure } { service_qualify_running(s, pid)? }
+    fn restart(s: Service, pid: u32, lock: PrefixLock) fails { Failure } { service_restart(s, pid, lock)? }
+    fn install(s: Service, lock: PrefixLock) fails { Failure } { service_install_and_start(s, lock)? }
+}
+
 priv struct Plan { options: UpOptions, needs_tls: bool, managed: bool, interactive: bool, addresses: Addresses, root: str }
 
 priv fn plan_up(given: UpOptions) -> Plan needs { Sys } fails { Failure } {
@@ -67,7 +84,9 @@ priv fn plan_up(given: UpOptions) -> Plan needs { Sys } fails { Failure } {
     Plan { managed: !options.no_service && release_root().is_some(), options, needs_tls, interactive, addresses, root }
 }
 
-pub fn run_up(given: UpOptions) -> i64 needs { Sys } {
+pub fn run_up(given: UpOptions) -> i64 needs { Sys } { provide { OwnBackground } { up(given) } }
+
+priv fn up(given: UpOptions) -> i64 needs { Sys, Background } {
     let plan = plan_up(given) catch { Failure { text } => { warn(text); return 1 } }
     if !plan.managed { return finish_up(plan, .None, 0) catch { Failure { text } => { warn(text); 1 } } }
     let shared = run_shared(plan.interactive) catch { Failure { text } => { warn(text); return 1 } }
@@ -76,19 +95,19 @@ pub fn run_up(given: UpOptions) -> i64 needs { Sys } {
     up_with_service(plan) catch { Failure { text } => { warn(text); 1 } }
 }
 
-priv fn up_with_service(plan: Plan) -> i64 needs { Sys } fails { Failure } {
-    let lock = PrefixLock.acquire(service_prefix()?, "service-up")?
+priv fn up_with_service(plan: Plan) -> i64 needs { Sys, Background } fails { Failure } {
+    let lock = PrefixLock.acquire(Background.prefix()?, "service-up")?
     defer lock.release()
-    let service = service_prepare(plan.root)?
+    let service = Background.prepare(plan.root)?
     let owner = inspect(plan.root)
     let running: u32 = 0
     if owner.owner == .Live && owner.pid is .Some(pid) {
-        service_qualify_running(service, pid)?
+        Background.qualify(service, pid)?
         if !up_settings_changed(plan.root, plan.options)? && !plan.needs_tls {
             lock.release()
             say_line("The background service is already running.")
             say_line(reach_line(plan.root, plan.addresses))
-            return pair_after_up(plan.options, plan.root)
+            return pair_after_up(plan.options, plan.root, terminal(0) && terminal(1))
         }
         if terminal(0) && terminal(1) && !confirm_restart() { fail Failure { text: "service was left unchanged" } }
         running = pid
@@ -96,7 +115,7 @@ priv fn up_with_service(plan: Plan) -> i64 needs { Sys } fails { Failure } {
     finish_up(plan, .Some((service, lock.clone())), running)?
 }
 
-priv fn finish_up(plan: Plan, service: Option<(Service, PrefixLock)>, running: u32) -> i64 needs { Sys } fails { Failure } {
+priv fn finish_up(plan: Plan, service: Option<(Service, PrefixLock)>, running: u32) -> i64 needs { Sys, Background } fails { Failure } {
     let root = plan.root.clone()
     // After the question about a restart, so that a refusal leaves nothing behind.
     if plan.needs_tls { save_profile_tls(root)? }
@@ -112,15 +131,15 @@ priv fn finish_up(plan: Plan, service: Option<(Service, PrefixLock)>, running: u
     }
     lock.check()?
     let _ = saved_serve_options(ServeOptions {}, s.root) catch { Failure { text } => fail Failure { text: "settings saved, but service activation refused: $text" } }
-    let activated = if running != 0 { try service_restart(s, running, lock) } else { try service_install_and_start(s, lock) }
+    let activated = if running != 0 { try Background.restart(s, running, lock) } else { try Background.install(s, lock) }
     if activated is .Err(e) { fail Failure { text: "settings saved, but service activation failed: ${e.text}" } }
     lock.release()
     say_line("Background service started.")
-    pair_after_up(plan.options, s.root)
+    pair_after_up(plan.options, s.root, terminal(0) && terminal(1))
 }
 
-priv fn pair_after_up(o: UpOptions, root: str) -> i64 needs { Sys } {
-    if o.no_pair || !terminal(0) || !terminal(1) { return 0 }
+priv fn pair_after_up(o: UpOptions, root: str, interactive: bool) -> i64 needs { Sys } {
+    if o.no_pair || !interactive { return 0 }
     let saved = saved_remote(root) catch { Failure { .. } => return 1 }
     if !reachable(saved, Addresses.detect()) { return 0 }
     say_line("Waiting for the service to answer...")
