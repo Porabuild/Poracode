@@ -369,10 +369,16 @@ test "Git review follows the registered Mac and PC chords, active project and sa
         assert model.project_index().is_some()
         assert model.prefs.accept_local(r#"{"gitReviewMode":"panel"}"#)
         let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
-        let mods = ui.Mods { cmd: os == "darwin", ctrl: os != "darwin", shift: true }
+        let primary=if os=="darwin" {"meta+shift+g"} else {"ctrl+shift+g"}
+        let other=if os=="darwin" {"ctrl+shift+g"} else {"meta+shift+g"}
+        assert h.model.key_action(primary,ui.Id.none(),false) is .Some(.Git(.OpenReview))
+        assert h.model.key_action(other,ui.Id.none(),false).is_none()
+        // The same WindowHost bits represent Cmd on macOS and Ctrl on
+        // PC. The logical binding assertions above stay OS-specific.
+        let mods=ui.engine.mac_mods(1u32|2u32)
         h.redraw()
         assert !h.model.git.visible
-        h.input(.Key { key: .Char(103), mods: ui.Mods { cmd: os != "darwin", ctrl: os == "darwin", shift: true } })
+        h.input(.Key { key: .Char(103), mods: ui.engine.mac_mods(8u32|2u32) })
         h.redraw()
         assert !h.model.git.visible
         h.input(.Key { key: .Char(103), mods })

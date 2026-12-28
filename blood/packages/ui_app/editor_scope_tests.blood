@@ -8,7 +8,13 @@ test "Files command retains the focused editor, its unsaved text and the previou
     h.redraw()
     assert h.model.project_index().is_some()
     assert !h.model.git.visible
-    h.input(.Key {key:.Char(112),mods:ui.Mods {ctrl:true}})
+    assert h.model.key_action("ctrl+p",ui.Id.none(),false) is .Some(.ToggleFiles)
+    assert h.model.key_action("meta+p",ui.Id.none(),false).is_none()
+    // On Linux the window sends Ctrl in bit 0 and Super in bit 3.
+    h.input(.Key {key:.Char(112),mods:ui.engine.mac_mods(8)})
+    h.redraw()
+    assert !h.model.git.visible && h.model.connection.take().is_none()
+    h.input(.Key {key:.Char(112),mods:ui.engine.mac_mods(1)})
     h.redraw()
     assert h.model.git.visible && h.model.git.files
     let .Some(list)=h.model.connection.take() else {assert false;return}
@@ -28,7 +34,11 @@ test "Files command retains the focused editor, its unsaved text and the previou
     h.input(.Focus(id))
     h.redraw()
     h.model.track_controls(h.scene)
-    h.input(.Key {key:.Char(112),mods:ui.Mods {ctrl:true}})
+    assert h.model.key_action("ctrl+p",id,true) is .Some(.ToggleFiles)
+    h.input(.Key {key:.Char(112),mods:ui.engine.mac_mods(8)})
+    h.redraw()
+    assert h.model.git.visible && h.model.git.files && h.model.explorer.editor.value()=="Draft Two"
+    h.input(.Key {key:.Char(112),mods:ui.engine.mac_mods(1)})
     h.redraw()
     assert !h.model.git.visible && h.model.explorer.session.active()
     assert h.model.explorer.editor.value()=="Draft Two"

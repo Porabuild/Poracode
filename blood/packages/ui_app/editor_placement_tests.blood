@@ -95,7 +95,12 @@ test "the preview button, shortcut, tab navigation and close commands share the 
     h.redraw()
     h.model.track_controls(h.scene)
     assert h.model.keys.focus==first
-    h.input(.Key {key:.Char(118),mods:ui.Mods {ctrl:true,shift:true}})
+    assert h.model.key_action("ctrl+shift+v",first,true) is .Some(.Files(.Editor(.TogglePreview)))
+    assert h.model.key_action("meta+shift+v",first,true).is_none()
+    h.input(.Key {key:.Char(118),mods:ui.engine.mac_mods(8u32|2u32)})
+    h.redraw()
+    assert !h.model.explorer.session.preview()
+    h.input(.Key {key:.Char(118),mods:ui.engine.mac_mods(1u32|2u32)})
     h.redraw()
     assert h.model.explorer.session.preview()
     assert h.speak("$source/toolbar/preview/action").contains("Show source")
@@ -115,13 +120,21 @@ test "the preview button, shortcut, tab navigation and close commands share the 
     h.redraw()
     h.model.track_controls(h.scene)
     assert h.model.keys.focus==second
-    h.input(.Key {key:.PageUp,mods:ui.Mods {ctrl:true}})
+    assert h.model.key_action("ctrl+pageup",second,true) is .Some(.Files(.Editor(.Cycle {next:false})))
+    h.input(.Key {key:.PageUp,mods:ui.engine.mac_mods(8)})
+    h.redraw()
+    assert h.model.explorer.active=="note.txt"
+    h.input(.Key {key:.PageUp,mods:ui.engine.mac_mods(1)})
     h.redraw()
     assert h.model.explorer.active=="README.md" && h.model.explorer.editor.value()=="Line # Hello"
     h.input(.Focus(editor_id(h.model.explorer.generation)))
     h.redraw()
     h.model.track_controls(h.scene)
-    h.input(.Key {key:.PageDown,mods:ui.Mods {ctrl:true}})
+    assert h.model.key_action("ctrl+pagedown",h.model.keys.focus,true) is .Some(.Files(.Editor(.Cycle {next:true})))
+    h.input(.Key {key:.PageDown,mods:ui.engine.mac_mods(8)})
+    h.redraw()
+    assert h.model.explorer.active=="README.md"
+    h.input(.Key {key:.PageDown,mods:ui.engine.mac_mods(1)})
     h.redraw()
     assert h.model.explorer.active=="note.txt"
     h.input(.Key {key:.Char(119),mods:ui.Mods {ctrl:true}})
