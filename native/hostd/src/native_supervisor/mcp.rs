@@ -2062,17 +2062,7 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
     String::from_utf8_lossy(&final_out).into_owned()
 }
 
-pub(super) fn resolve_wsl_home(distro: &str) -> Option<String> {
-    let out = super::binary_exec::hidden_command("wsl.exe")
-        .args(["-d", distro, "--exec", "sh", "-c", "printf %s \"$HOME\""])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!s.is_empty()).then_some(s)
-}
+pub(super) use super::wsl::resolve_wsl_home;
 
 fn user_home_dir() -> Option<PathBuf> {
     env::var_os("HOME")

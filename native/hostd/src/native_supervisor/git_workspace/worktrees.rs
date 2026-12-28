@@ -364,7 +364,14 @@ impl GitWorkspaceService {
                 timeout: GIT_WORKTREE_ADD_TIMEOUT,
                 ..GitExecOptions::default()
             };
-            if let Err(err) = exec_git_opts(location, &args, &add_opts) {
+            let mut add_result = exec_git_opts(location, &args, &add_opts);
+            if let Err(ref err) = add_result
+                && is_stale_worktree_registration_error(err)
+                && exec_git(location, &["worktree", "prune"]).is_ok()
+            {
+                add_result = exec_git_opts(location, &args, &add_opts);
+            }
+            if let Err(err) = add_result {
                 if let Some(ref sha) = stash_sha {
                     self.restore_source_stash(location, sha);
                 }
@@ -1185,6 +1192,16 @@ impl GitWorkspaceService {
     }
 }
 
+/// Whether Git refused `worktree add` because of a worktree registration that
+/// may belong to a folder already deleted on disk (for example after a deferred
+/// Windows cleanup).
+fn is_stale_worktree_registration_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("already registered worktree")
+        || lower.contains("is already used by worktree")
+        || lower.contains("is already checked out at")
+}
+
 /// The names processes running inside a worktree are matched by. A distro's
 /// checkout is named by its share path, and also by its drive path when it is
 /// a mounted Windows folder.
@@ -1270,9 +1287,13 @@ pub(super) fn ensure_worktree_parent_exists(
         #[cfg(windows)]
         {
             if let ProjectLocation::Wsl { distro, .. } = location {
-                let _ = run_command_bounded(
+                let (status, _stdout, stderr) = run_command_bounded(
                     super::super::binary_exec::hidden_command("wsl.exe"),
-                    &super::super::wsl::exec_args(distro, None, ["mkdir", "-p", &parent_str]),
+                    &super::super::wsl::exec_args(
+                        distro,
+                        Some("/"),
+                        ["mkdir", "-p", "--", &parent_str],
+                    ),
                     Path::new("."),
                     &[],
                     None,
@@ -1280,6 +1301,14 @@ pub(super) fn ensure_worktree_parent_exists(
                     64 * 1024,
                 )
                 .map_err(|err| err.message)?;
+                if !status.success() {
+                    let detail = stderr.trim();
+                    return Err(if detail.is_empty() {
+                        format!("Failed to create worktree directory {parent_str}")
+                    } else {
+                        format!("Failed to create worktree directory {parent_str}: {detail}")
+                    });
+                }
             }
         }
         return Ok(());
