@@ -1,0 +1,165 @@
+namespace wslexec
+
+@repr(C)
+@derive(Copy)
+priv struct Process { pid: i32 = 0, parent: i32 = 0, group: i32 = 0, session: i32 = 0, started: u64 = 0 }
+
+@repr(C)
+@derive(Copy)
+priv struct Watch { fd: i64, wanted: i32, ready: i32 = 0 }
+
+priv extern service Kernel {
+    fn process(pid: i32, mut out: Process) -> i32 = "pc_wx_process"
+    fn table(mut out: [Process]) -> i64 = "pc_wx_table"
+    fn children(mut out: [i32]) -> i64 = "pc_wx_children"
+    fn holds(pid: i32, terminal: u32) -> i32 = "pc_wx_holds"
+    fn pidfd(pid: i32) -> i64 = "pc_wx_pidfd"
+    fn signal(pidfd: i64, pid: i32, started: u64, number: i32) -> i64 = "pc_wx_signal"
+    fn group(group: i32, started: u64, number: i32) -> i64 = "pc_wx_group"
+    fn end_group(pid: i32) = "pc_wx_end_group"
+    fn exited(pid: i32) -> i64 = "pc_wx_exited"
+    fn wait(pid: i32) -> i32 = "pc_wx_wait"
+    fn reap(mut status: i32) -> i32 = "pc_wx_reap"
+    fn discard(pid: i32) -> i32 = "pc_wx_discard"
+    fn pid() -> i32 = "pc_wx_pid"
+    fn random(mut out: [u8]) -> i64 = "pc_wx_random"
+    fn ignore_hangup() = "pc_wx_ignore_hangup"
+    fn adopt_orphans() -> i64 = "pc_wx_adopt_orphans"
+    fn session(leader_allowed: u8) -> i64 = "pc_wx_session"
+    fn anchor() -> i64 = "pc_wx_anchor"
+    fn notices() -> i64 = "pc_wx_notices"
+    fn exit(status: i32) = "pc_wx_exit"
+    fn terminal(mut number: u32) -> i64 = "pc_wx_terminal"
+    fn resize(fd: i64, cols: u16, rows: u16) -> i64 = "pc_wx_resize"
+    fn start_terminal(data: [u8], argc: u64, envc: u64, number: u32) -> i64 = "pc_wx_start_terminal"
+    fn start_piped(data: [u8], argc: u64, envc: u64, @ptr mut pipes: [i64]) -> i64 = "pc_wx_start_piped"
+    fn poll(mut items: [Watch], timeout: i32) -> i64 = "pc_wx_poll"
+    fn read(fd: i64, mut out: [u8]) -> i64 = "pc_wx_read"
+    fn write(fd: i64, data: [u8]) -> i64 = "pc_wx_write"
+    fn close(fd: i64) = "pc_wx_close"
+    fn stdout() -> i64 = "pc_wx_stdout"
+    fn error(code: i32, mut out: [u8]) -> i64 = "pc_wx_error"
+    fn local_listen(path: [u8]) -> i64 = "pc_wx_local_listen"
+    fn local_connect(path: [u8]) -> i64 = "pc_wx_local_connect"
+    fn local_accept(listener: i64) -> i64 = "pc_wx_local_accept"
+    fn finish_writing(fd: i64) = "pc_wx_finish_writing"
+    fn loopback_listen(mut port: u16) -> i64 = "pc_wx_loopback_listen"
+    fn accept(listener: i64) -> i64 = "pc_wx_accept"
+    fn dial(host: [u8], port: u16) -> i64 = "pc_wx_dial"
+    fn connected(fd: i64) -> i64 = "pc_wx_connected"
+    fn lock(path: std.ffi.CStr) -> i64 = "pc_wx_lock"
+    fn private(path: std.ffi.CStr) -> i64 = "pc_wx_private"
+    fn detach() -> i64 = "pc_wx_detach"
+    fn date(mut out: [u8]) -> i64 = "pc_wx_date"
+    fn watches() -> i64 = "pc_wx_watches"
+    fn watch(watches: i64, path: [u8]) -> i64 = "pc_wx_watch"
+    fn unwatch(watches: i64, watch: i32) = "pc_wx_unwatch"
+    fn kind(path: [u8], follow: u8) -> i64 = "pc_wx_kind"
+    fn folders(path: [u8], mut out: [u8]) -> i64 = "pc_wx_folders"
+    fn resolve(path: [u8], mut out: [u8]) -> i64 = "pc_wx_resolve"
+    fn small_file(path: [u8], mut out: [u8]) -> i64 = "pc_wx_small_file"
+}
+
+priv const EAGAIN: i64 = -11
+priv const ENFILE: i64 = -23
+priv const EMFILE: i64 = -24
+priv const ENOSPC: i64 = -28
+priv const EPIPE: i64 = -32
+priv const SIGHUP: i32 = 1
+priv const SIGKILL: i32 = 9
+priv const SIGTERM: i32 = 15
+
+priv fn os_error(result: i64) -> str needs { Kernel } {
+    let code = (0 - result).to_i32()
+    let buffer = [0u8; 256]
+    let n = Kernel.error(code, mut buffer)
+    "${std.text.from_utf8_lossy(buffer[0..n.to_u64()])} (os error $code)"
+}
+
+priv fn log(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[poracode-wslexec] $message") }
+
+// Bytes waiting for one descriptor. The front is dropped in large steps, so a
+// slow reader costs neither a copy per write nor the whole history.
+priv struct Outbox { fd: i64, data: std.bytes.Bytes = std.bytes.Bytes.new(), at: u64 = 0, total: u64 = 0, dead: bool = false }
+
+priv fn waiting(out: Outbox) -> u64 { out.data.len() - out.at }
+
+priv fn send(mut out: Outbox, line: str) {
+    if out.dead { return }
+    out.data.push_str(line)
+    out.data.push_byte(10)
+}
+
+// Take over a large message instead of copying it.
+priv fn send_bytes(mut out: Outbox, move line: std.bytes.Bytes) {
+    if out.dead { return }
+    line.push_byte(10)
+    if waiting(out) == 0 { out.data = line; out.at = 0 } else { out.data.push_bytes(line) }
+}
+
+priv fn drain(mut out: Outbox, step: u64) needs { Kernel } {
+    while waiting(out) > 0 && !out.dead {
+        let end = std.num.min(out.data.len(), out.at + step)
+        let n = Kernel.write(out.fd, out.data.view_range(out.at, end))
+        if n == EAGAIN { break }
+        if n < 0 { out.dead = true; out.data.clear(); out.at = 0; return }
+        out.at += n.to_u64()
+        out.total += n.to_u64()
+        if step <= 4096 { break }
+    }
+    if waiting(out) == 0 {
+        if out.data.len() > 1048576 { out.data = std.bytes.Bytes.new() } else { out.data.clear() }
+        out.at = 0
+    } else if out.at >= 1048576 && out.at >= out.data.len() / 2 {
+        out.data.consume(out.at)
+        out.at = 0
+    }
+}
+
+// One writer for standard output. Without a private description, a write of
+// one pipe buffer after a positive poll is the most that cannot block.
+priv struct Terminal { out: Outbox, step: u64 }
+
+priv fn standard_output() -> Terminal needs { Kernel } {
+    let fd = Kernel.stdout()
+    if fd < 0 { Terminal { out: Outbox { fd: 1 }, step: 4096 } } else { Terminal { out: Outbox { fd }, step: 65536 } }
+}
+
+priv struct Launch { cwd: str, program: str, args: Vec<str>, env: Vec<str> }
+
+// None means a value holds a NUL, which no process argument can carry.
+priv fn packed(launch: Launch) -> Option<std.bytes.Bytes> {
+    let data = std.bytes.Bytes.new()
+    let texts: Vec<str> = [launch.cwd.clone(), launch.program.clone()]
+    for arg in launch.args { texts.push(arg.clone()) }
+    for entry in launch.env { texts.push(entry.clone()) }
+    for text in texts {
+        if text.contains("\0") { return .None }
+        data.push_str(text)
+        data.push_byte(0)
+    }
+    .Some(data)
+}
+
+// Identities come from the kernel's own generator.
+priv fn random_hex() -> Option<str> needs { Kernel } {
+    let data = [0u8; 16]
+    if Kernel.random(mut data) != 16 { return .None }
+    .Some(std.enc.hex_str(data))
+}
+
+priv fn uuid() -> Option<str> needs { Kernel } {
+    let data = [0u8; 16]
+    if Kernel.random(mut data) != 16 { return .None }
+    data[6] = (data[6] & 15) | 64
+    data[8] = (data[8] & 63) | 128
+    let hex = std.enc.hex_str(data)
+    .Some("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
+}
+
+// No table of the owner relies on its order. Signalling sorts by pid first.
+priv fn discard_at<T>(mut list: Vec<T>, i: u64) {
+    let last = list.len() - 1
+    list.swap(i, last)
+    list.truncate(last)
+}

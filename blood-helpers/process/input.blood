@@ -27,6 +27,9 @@ pub fn LineReader.new() -> LineReader {
         raw: std.bytes.Bytes.new(), oversized: false, eof: false }
 }
 
+// Whether the input ended. The last line returned then had no delimiter.
+pub fn LineReader.ended(r: LineReader) -> bool { r.eof }
+
 // Drain preserves a bounded ID prefix and leaves the next request intact.
 // Reject stops at the first excess byte, even when the writer never sends LF.
 @derive(Copy)

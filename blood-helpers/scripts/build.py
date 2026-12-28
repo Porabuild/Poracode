@@ -8,7 +8,7 @@ import subprocess as sp
 import tempfile
 from pathlib import Path
 
-from lab import BIN, ENTRIES, HELPERS, ROOT, WINDOWS, executable, require
+from lab import BIN, ENTRIES, HELPERS, ROOT, WINDOWS, executable, require, supported
 
 
 def compiler():
@@ -39,6 +39,14 @@ def blood(env, *args, cwd=ROOT, lint=False):
         sp.run(argv, check=True, env=env, cwd=cwd)
 
 
+def testable():
+    """Packages with tests whose C sources exist on this system. Checks and lints cover the others."""
+    absent = set(HELPERS) - set(supported())
+    folders = {p.parent.name for p in ROOT.glob("*/package.blood")} - absent
+    return sorted(f for f in folders if any(line.startswith("test ") for p in (ROOT / f).glob("*.blood")
+                                            for line in p.read_text(encoding="utf-8").splitlines()))
+
+
 def copy_workspace(stage):
     require(not stage.resolve().is_relative_to(ROOT.parent), "build directories must be outside the checkout")
     stage.mkdir(exist_ok=True)
@@ -57,6 +65,8 @@ def fuzz(scratch, cases):
     for driver in sorted((ROOT / "fuzz").glob("*.blood")):
         path = stage / driver.stem / "fuzz_tests.blood"
         shutil.copy2(driver, path)
+        if driver.stem not in testable():
+            continue
         targets.append(path.relative_to(stage).as_posix())
     require(targets, "no VM fuzz tests found")
     isolated = compiler_env(scratch / "fuzz-stores")
@@ -91,8 +101,8 @@ def main():
         if args.verify:
             blood(env, "check")
             blood(env, "lint", lint=True)
-            blood(env, "test", "--guard")
-            blood(env, "test", "--guard", "--seeds", str(args.seeds))
+            blood(env, "test", "--guard", *testable())
+            blood(env, "test", "--guard", "--seeds", str(args.seeds), *testable())
             fuzz(scratch, args.fuzz)
         if args.linux_musl_prefix:
             import linux_release
@@ -100,9 +110,9 @@ def main():
             copy_workspace(portable)
             static_env = compiler_env(scratch / "musl-stores")
             triple = linux_release.prepare(portable, args.linux_musl_prefix, static_env)
-        for helper in args.helpers or HELPERS:
-            if helper not in HELPERS:
-                parser.error(f"unknown helper {helper}")
+        for helper in args.helpers or supported():
+            if helper not in supported():
+                parser.error(f"unknown helper {helper} for this system")
             target = executable(BIN, helper)
             if args.linux_musl_prefix and helper != "execd":
                 blood(static_env, "build", ENTRIES[helper], "--target", triple, "--release", "-o", target,

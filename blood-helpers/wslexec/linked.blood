@@ -1,0 +1,42 @@
+namespace wslexec
+
+// The Git directories of each project root, and whether one is shared by
+// several worktrees. A linked worktree stores `.git` as a small pointer file,
+// and its changes happen in folders outside the project.
+priv fn git_paths(roots: Vec<str>) -> Map<str, bool> needs { Kernel } {
+    let found: Map<str, bool> = Map.new()
+    for root in roots {
+        let dot_git = joined(root, ".git")
+        let kind = Kernel.kind(name_argument(dot_git), 0)
+        if kind == 2 {
+            if real_path(dot_git) is .Ok(folder) && within(folder, root) && is_folder(folder, true) { found.insert(folder, false) }
+        } else if kind == 1 && linked_worktree(root, dot_git) is .Some((folder, common)) {
+            found.insert(folder, false)
+            found.insert(common, true)
+        }
+    }
+    found
+}
+
+priv fn pointed(base: str, target: str) -> Option<str> needs { Kernel } {
+    if target.contains("\0") { return .None }
+    let path = if target.starts_with("/") { target.clone() } else { joined(base, target) }
+    let .Ok(folder) = real_path(path) else { return .None }
+    if is_folder(folder, true) { .Some(folder) } else { .None }
+}
+
+// A folder outside the project is eligible only when Git's own metadata
+// proves a linked worktree: the common directory's `worktrees/<id>` layout and
+// a pointer back to this root's regular `.git` file.
+priv fn linked_worktree(root: str, dot_git: str) -> Option<(str, str)> needs { Kernel } {
+    let pointer = small_file(dot_git)?
+    if !pointer.starts_with("gitdir:") { return .None }
+    let folder = pointed(root, wire.trim(pointer[7..pointer.len()]).to_owned())?
+    let common = pointed(folder, small_file(joined(folder, "commondir"))?)?
+    let worktrees = joined(common, "worktrees")
+    if !is_folder(worktrees, false) || !(real_path(worktrees) is .Ok(real) && real == worktrees) { return .None }
+    if parent_of(folder) != .Some(worktrees) { return .None }
+    let back = small_file(joined(folder, "gitdir"))?
+    let target = absolute(if back.starts_with("/") { back.clone() } else { joined(name_shown(root), back) })?
+    if target == dot_git { .Some((folder, common)) } else { .None }
+}

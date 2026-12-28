@@ -10,18 +10,20 @@ import contextlib
 import os
 import shutil
 import subprocess as sp
-import tempfile
 import time
 import tomllib
 from pathlib import Path
 
-from lab import BIN, EXT, NATIVE, NAMES, RUST, SYSTEM, WINDOWS, executable, isolated, require
+from lab import BIN, EXT, NATIVE, NAMES, RUST, SYSTEM, WINDOWS, crate as crate_path, disposable, executable, isolated, require
 
 DEPS = {
     "credstore": ("poracode_credstore", "tempfile", "base64"),
     "usage-scanner": ("poracode_usage_scanner", "tempfile"),
     "git-helper": ("poracode_git_helper", "git2", "mimalloc"),
     "mcp-relay": ("poracode_mcp_relay", "base64"),
+    "hook": ("poracode_hook",),
+    "chrome-native-host": ("poracode_chrome_native_host", "tempfile"),
+    "wslexec": ("base64", "libc"),
     "execd": ("base64", "uuid", "windows", "rusqlite") if WINDOWS else ("base64", "libc", "rusqlite"),
 }
 
@@ -63,26 +65,6 @@ def locate(deps, name):
     choices = list(deps.glob(f"lib{name}-*.rlib"))
     require(choices, f"build the {name} dependency before running integration tests")
     return max(choices, key=lambda item: item.stat().st_size)
-
-
-@contextlib.contextmanager
-def run_directory(parent):
-    # The Linux store-failure fixture appends over 60 bytes to TMPDIR.
-    # Keep both directory components short enough for the 100-byte UDS limit.
-    target = Path(tempfile.mkdtemp(prefix="bh-", dir=parent))
-    try:
-        yield target
-    finally:
-        # Windows can keep both an image section and its current directory
-        # open while an exiting fixture is being released. Only poll unlink.
-        deadline = time.monotonic() + 5
-        while target.exists():
-            try:
-                shutil.rmtree(target)
-            except PermissionError:
-                if not WINDOWS or time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.05)
 
 
 def run_tests(argv, root, env):
@@ -138,9 +120,9 @@ def main():
     parser.add_argument("--extended", action="store_true", help="also run the opt-in executor reconnect test")
     args = parser.parse_args()
     helper = args.helper
-    crate = NATIVE / helper
+    crate = crate_path(helper)
     version = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    with run_directory(None if WINDOWS else "/tmp") as scratch:
+    with disposable(None if WINDOWS else "/tmp", "bh-") as scratch:
         deps = link_dir(scratch)
         modules = sorted((crate / "tests").glob("*.rs"))
         if args.suite:
@@ -164,7 +146,7 @@ def main():
                 build["CARGO_BIN_EXE_" + NAMES[helper]] = str(binary)
                 print(f"{helper} {source.name} -> {arm}", flush=True)
                 sp.run(flags, cwd=NATIVE, env=build, check=True)
-                with run_directory(scratch) as root, contextlib.ExitStack() as stack:
+                with disposable(scratch, "bh-") as root, contextlib.ExitStack() as stack:
                     env = isolated(Path(root))
                     env.pop("PORACODE_CREDSTORE_TEST_VAULT_DIR")
                     env.pop("GIT_CONFIG_GLOBAL")

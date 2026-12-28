@@ -1,0 +1,42 @@
+namespace chrome_native_host
+
+test "development extension IDs are validated and deduplicated" {
+    let id = std.text.repeat("b", 32)
+    let ids = trusted_ids(.Some(" $id,nebjdbpljbmgchnecchddbiondbcdbbd,$id,BAD,${std.text.repeat("q", 32)}"))
+    assert ids.len() == 3 && ids[2] == id
+    assert trusted_ids(.None).len() == 2
+}
+
+test "only an exact extension origin is trusted" {
+    let ids = trusted_ids(.None)
+    let origin = "chrome-extension://${ids[0]}/"
+    assert trusted_caller(["--parent-window=0", origin.clone()], ids)
+    for other in ["$origin/", "chrome-extension://${ids[0]}", " $origin", "chrome-extension://${std.text.repeat("a", 32)}/"] {
+        assert !trusted_caller([other.clone()], ids)
+    }
+    assert !trusted_caller([], ids)
+}
+
+test "requests name the message and its numeric version" {
+    for good in [r#"{"type":"getBridges","version":1}"#, r#"{"version":1.0,"type":"getBridges","x":[]}"#, r#"{"type":"x","type":"getBridges","version":10e-1}"#] {
+        assert bridge_request(good)
+    }
+    for bad in ["", "{", "[]", "null", r#"{"type":"getBridges","version":2}"#, r#"{"type":"getBridges","version":"1"}"#,
+        r#"{"type":"other","version":1}"#, r#"{"type":"getBridges"}"#, r#"["getBridges",1]"#] { assert !bridge_request(bad) }
+}
+
+test "bridge entries need every typed field" {
+    let .Some(found) = entry(r#"{"version":1,"port":47820,"token":"t\u0001","pid":9,"extra":null}"#) else { assert false; return }
+    assert found.port == 47820 && found.token == "t\u{1}" && found.pid == 9
+    assert entry(r#"[1,2,"t",3]"#).is_some()
+    for bad in [r#"{"version":2,"port":1,"token":"t","pid":1}"#, r#"{"version":1,"port":"1","token":"t","pid":1}"#,
+        r#"{"version":1,"port":4294967296,"token":"t","pid":1}"#, r#"{"version":1,"port":1,"token":"","pid":1}"#,
+        r#"{"version":1,"port":1,"token":"t","pid":0}"#, r#"{"version":1,"port":1,"token":"t"}"#, r#"[1,2,"t"]"#,
+        r#"{"version":1,"port":1,"port":1,"token":"t","pid":1}"#] { assert entry(bad).is_none() }
+}
+
+test "replies keep the declared field order" (seed: u64) {
+    assert reply([]) == r#"{"type":"bridges","version":1,"bridges":[]}"#
+    let text = reply([Bridge { modified: 0, port: seed, token: "a\"$seed" }, Bridge { modified: 0, port: 2, token: "é" }])
+    assert text == "{\"type\":\"bridges\",\"version\":1,\"bridges\":[{\"port\":$seed,\"token\":\"a\\\"$seed\"},{\"port\":2,\"token\":\"é\"}]}"
+}

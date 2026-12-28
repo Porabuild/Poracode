@@ -1,0 +1,129 @@
+namespace wslexec
+
+test "names of any bytes survive as text" (seed: u64) {
+    let bytes: Vec<u8> = []
+    let state = seed + 1
+    for _ in 0..40 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        bytes.push([65u8, 0x80, 0xc3, 0xa9, 0xf4, 0x8f, 0xbe, 0xbf, 0xff, 47][(state >> 16) % 10])
+    }
+    let text = name_text(bytes)
+    assert std.bytes.eq(name_bytes(text), bytes)
+    assert name_shown(text) == std.text.from_utf8_lossy(bytes)
+}
+
+test "a path is within a root only at a separator" {
+    assert within("/a/b", "/a") && within("/a", "/a") && within("/a", "/") && !within("/ab", "/a") && !within("/", "/a")
+    assert below_root("/a/b/c", "/a") == "b/c" && below_root("/a", "/") == "a" && below_root("/a", "/a") == ""
+    assert parent_of("/a/b") == .Some("/a") && parent_of("/a") == .Some("/") && parent_of("/").is_none()
+}
+
+test "absolute paths are normalised and cannot leave the root" {
+    assert absolute("/home/demo/project/src/../src") == .Some("/home/demo/project/src") && absolute("//a/./b/") == .Some("/a/b")
+    for path in ["relative/path", "", "/..", "/a/../..", "/a\0"] { assert absolute(path).is_none() }
+}
+
+test "a folder is ignored only when every root around it agrees" {
+    let tree = Tree { fd: -1 }
+    tree.roots.insert("/p", false)
+    tree.roots.insert("/p/.poracode/worktrees/one", false)
+    tree.roots.insert("/p/.git", true)
+    assert ignores(tree, "/p/node_modules", true) && !ignores(tree, "/p/node_modules", false) && !ignores(tree, "/elsewhere", true)
+    assert !ignores(tree, "/p/.poracode/worktrees", true) && ignores(tree, "/p/.poracode/worktrees/two", true)
+    assert !ignores(tree, "/p/.poracode/worktrees/one/src", true) && ignores(tree, "/p/.git/objects", true) && !ignores(tree, "/p/.git/refs", true)
+    assert unwanted(tree, .Modified, "/p/.git/worktrees/x") && !unwanted(tree, .AddedFolder, "/p/.git/worktrees/x")
+}
+
+test "a subtree does not contain its neighbours" {
+    let tree = Tree { fd: -1 }
+    for path in ["/a", "/a/b", "/a/b-c", "/a/b/c", "/a/b.d", "/a/b0"] { tree.folders.insert(path.clone(), 1) }
+    assert watched_below(tree, "/a/b") == ["/a/b", "/a/b/c"] && watched_below(tree, "/").len() == 6
+}
+
+test "refresh samples are bounded and end in a full refresh" {
+    let w = Watching { tree: Tree { fd: -1 } }
+    queue_refresh(mut w, "s", false, ["a"], false, 1000)
+    queue_refresh(mut w, "s", false, ["a", "b"], false, 1100)
+    assert w.deadline == 1150 && w.pending.len() == 1 && sample(w.pending[0]) == ["a", "b"]
+    queue_refresh(mut w, "s", true, ["c", "d", "e", "f", "g", "h"], false, 1100)
+    assert sample(w.pending[1]) == ["HEAD"]
+    queue_refresh(mut w, "s", false, ["c", "d", "e", "f"], false, 1100)
+    assert sample(w.pending[0]).is_empty() && w.pending[0].full
+    provide { Kernel } { assert unsubscribe(mut w, "s") }
+    assert w.pending.is_empty() && w.deadline == 0
+}
+
+test "project noise keeps the events that recover Git" {
+    let ignore: Set<str> = Set.new()
+    let _ = ignore.insert("generated")
+    for name in ["src/node_modules/pkg/index.js", ".git/index.lock", "generated/output.rs", "generated"] { assert ignored_worktree(name, ignore) }
+    for name in [".git", ".git/index", ".git/HEAD", "src/generated/x", "src/target/config.toml"] { assert !ignored_worktree(name, ignore) }
+    assert ignored_git("worktrees/x", .Modified) && !ignored_git("worktrees/x", .RemovedFolder)
+}
+
+test "a request head is complete, partial or refused" {
+    let text = "POST /mcp?x HTTP/1.1\r\nHost: x\r\nAuthorization:  Bearer s \t\r\n\r\nrest"
+    let head = request_head(text)?
+    assert head.method == "POST" && head.target == "/mcp?x" && head.minor == 1 && head.size == text.len() - 4 && secret_matches(head.headers, "s")
+    for at in 0..head.size { assert (try request_head(text[0..at])) is .Err(.Partial) }
+    for bad in ["GET\0", "GET  / HTTP/1.1\r\n\r\n", "GET / HTTP/1.2\r\n\r\n", "GET / HTTP/1.1\r\nA : b\r\n\r\n", "GET / HTTP/1.1\r\n a: b\r\n\r\n", "\rx"] { assert (try request_head(bad)) is .Err(.Malformed) }
+    let many = "GET / HTTP/1.1\r\n"
+    for _ in 0..65 { many.push("a: b\r\n") }
+    assert (try request_head("$many\r\n")) is .Err(.Large)
+}
+
+test "a secret needs one exact authorization header" {
+    let one: Vec<Header> = [header("authorization", "Bearer token")]
+    assert secret_matches(one, "token") && !secret_matches(one, "other") && !secret_matches(one, "toke") && !secret_matches([], "token")
+    one.push(header("authorization", "Bearer token"))
+    assert !secret_matches(one, "token")
+}
+
+test "conflicting body framing is refused" {
+    for (lines, valid) in [("content-length: 5", true), ("content-length: 5\ncontent-length: 5", true), ("content-length: 5\ncontent-length: 6", false), ("content-length: +5", false),
+        ("transfer-encoding: gzip, chunked", true), ("transfer-encoding: chunked, gzip", false), ("content-length: 18446744073709551616", false)] {
+        let keep = true
+        assert (try request_body(request_head("POST / HTTP/1.1\n$lines\n\n")?, mut keep)).is_ok() == valid
+    }
+    let keep = true
+    let body = request_body(request_head("POST / HTTP/1.1\ntransfer-encoding: chunked\ncontent-length: 5\n\n")?, mut keep)?
+    assert body.framing is .Chunked && !keep
+}
+
+test "only loopback origins are allowed" {
+    for origin in ["http://localhost:3000", "https://127.0.0.1", "HTTP://[::1]:1"] { assert local_origin(origin) }
+    for origin in ["http://localhost.attacker.test", "http://user@localhost", "http://LOCALHOST", "localhost", "ftp://localhost", "", "null"] { assert !local_origin(origin) }
+}
+
+test "the upstream stays on this machine" {
+    let s = Settings { secret: "s", protocol: 1, upstream: "http://localhost:80/a/?q=1#f", token: "t" }
+    assert configured(s) is .Some(uri) && uri.path == "/a/mcp?q=1"
+    for url in ["", "http://localhost", "https://localhost:1", "http://example.com:1", "http://u@localhost:1", "http://127.0.0.2:1", "http://localhost:65536"] {
+        assert configured(Settings { secret: "s", protocol: 1, upstream: url.clone(), token: "t" }).is_none()
+    }
+    assert configured(Settings { secret: "s", protocol: 1, upstream: "http://localhost:1", token: " " }).is_none()
+    assert gateway_of("x\ndefault via fe80::1\ndefault via 8.8.8.8\n default via 172.31.0.1 dev eth0") == .Some("172.31.0.1")
+    for address in ["127.0.0.1", "010.0.0.1", "10.0.0", "172.32.0.1", "10.0.0.256", "10.0.0.1.1"] { assert !private_address(address) }
+}
+
+test "hook envelopes keep the shared contract" {
+    let good = r#"{"protocolVersion":1,"agentKind":"codex","pluginVersion":"1.2.3","ts":0,"intent":"session.started","threadId":"thread-1"}"#
+    assert hook_verdict(good, 1).status == 202 && hook_verdict(good.replace("Version\":1", "Version\":2"), 1).status == 200
+    assert hook_verdict(good.replace("Version\":1", "Version\":0"), 1).status == 426 && hook_verdict("{", 1).body == "{\"error\":\"invalid_json\"}"
+    for (from, to) in [("session.started", "unknown"), ("thread-1", ""), ("\"ts\":0", "\"ts\":-1"), ("\"ts\":0", "\"ts\":0.5"), ("\"codex\"", "null"), ("threadId", "other")] { assert hook_verdict(good.replace(from, to), 1).status == 400 }
+}
+
+test "the advertised protocol falls back to one" {
+    for (text, value) in [("3.0", 3u64), ("+4", 4), ("5.e0", 5), ("1e1", 10), ("4294967295", 4294967295), ("0", 1), ("bad", 1), ("", 1), ("1.5", 1), ("4294967296", 1), ("1e", 1), ("e1", 1), (" 2", 1)] { assert protocol_number(text) == value }
+}
+
+test "the array form of a request equals its usual form" {
+    let known = FRONT_OPERATIONS.split(",")
+    let doc = std.json.Doc.parse(r#"["resize","e",80,24]"#)?
+    assert keyed_request(doc.root(), known)? == r#"{"op":"resize","executionId":"e","cols":80,"rows":24}"#
+    for (text, reason) in [("[]", "missing field `op`"), (r#"["resize","e",80]"#, "invalid length 2, expected struct ResizeFields with 3 elements"),
+        (r#"["shutdown",1]"#, "invalid length 1, expected 0 elements in sequence"), (r#"["close",5,"x"]"#, "invalid type: integer `5`, expected a string")] {
+        let bad = std.json.Doc.parse(text)?
+        assert (try keyed_request(bad.root(), known)) is .Err(error) && error.reason == reason
+    }
+}

@@ -1,0 +1,253 @@
+namespace wslfs
+
+priv struct VerbError { status: u64, code: str, message: str }
+
+priv fn refused(status: u64, code: str, message: str) -> VerbError { VerbError { status, code: code.clone(), message: message.clone() } }
+
+priv fn mapped(refusal: Refusal) -> VerbError needs { Handles } {
+    let (status, code) = match refusal {
+        .Escapes | .NotRelative => (403u64, "ESCAPE"),
+        .Link => (403u64, "ELOOP"),
+        .WrongKind => (400u64, "EKIND"),
+        .InvalidComponent | .Unsupported => (400u64, "EINVAL"),
+        .Os(2) => (404u64, "ENOENT"), .Os(17) => (409u64, "EEXIST"), .Os(20) => (400u64, "ENOTDIR"), .Os(21) => (400u64, "EISDIR"),
+        .Os(39) => (409u64, "ENOTEMPTY"), .Os(40) => (403u64, "ELOOP"), .Os(_) => (500u64, "EIO")
+    }
+    refused(status, code, describe(refusal))
+}
+
+priv fn milliseconds(meta: Metadata) -> f64 {
+    if meta.seconds < 0 { 0.0 } else { meta.seconds.to_f64() * 1000.0 + meta.nanoseconds.to_f64() / 1000000.0 }
+}
+
+priv fn stamp(meta: Metadata) -> str { "\"mtimeMs\":${wire.float_text(milliseconds(meta))}" }
+
+priv struct Verb { root: Root, req: Request }
+
+priv fn path_of(v: Verb) -> str fails { VerbError } {
+    let .Some(path) = v.req.path else { fail refused(400, "EINVAL", "missing path") }
+    path.clone()
+}
+
+priv fn content(v: Verb) -> Vec<u8> fails { VerbError } {
+    let .Some(text) = v.req.content else { fail refused(400, "EINVAL", "missing contentBase64") }
+    wire.base64_decode(text) catch { wire.Invalid { reason } => fail refused(400, "EINVAL", "invalid base64: $reason") }
+}
+
+priv fn read_file(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let path = path_of(v)?
+    try {
+        let file = open_followed(v.root, [], components(path)?, false)?
+        defer Handles.close(file.fd)
+        let meta = metadata(file.fd)?
+        let size = meta.size.to_u64()
+        let limit = v.req.max_bytes ?? std.u64.MAX
+        if size > limit { return "{${stamp(meta)},\"size\":$size,\"tooLarge\":true}" }
+        let bytes = std.bytes.Bytes.with_capacity(std.num.min(size, 67108864))
+        let chunk = Vec.filled<u8>(65536, 0)
+        loop {
+            let room = std.num.min(65536, limit.saturating_add(1) - bytes.len())
+            if room == 0 { break }
+            let n = io(Handles.read(file.fd, mut chunk.slice_mut(0, room)))?
+            if n == 0 { break }
+            bytes.push_bytes(chunk[0..n.to_u64()])
+        }
+        if bytes.len() > limit { return "{${stamp(meta)},\"size\":${bytes.len()},\"tooLarge\":true}" }
+        "{\"contentBase64\":\"${std.enc.base64_str(bytes, .Standard)}\",${stamp(meta)},\"size\":${bytes.len()}}"
+    } catch { refusal => fail mapped(refusal) }
+}
+
+priv fn written(fd: i64) -> str needs { Handles } fails { Refusal } {
+    let meta = metadata(fd)?
+    "{${stamp(meta)},\"size\":${meta.size}}"
+}
+
+// The file is not truncated on open. A failed fence leaves it unchanged.
+priv fn write_file(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let data = content(v)?
+    let path = path_of(v)?
+    let fd = try { open_strict(v.root.fd, components(path)?, WRITE)? } catch {
+        Refusal.Link => fail refused(403, "ESCAPE", "write follows a symbolic link"),
+        refusal => fail mapped(refusal)
+    }
+    defer Handles.close(fd)
+    let before = metadata(fd) catch { refusal => fail mapped(refusal) }
+    if v.req.expected is .Some(expected) {
+        let actual = milliseconds(before)
+        let gap = if actual > expected { actual - expected } else { expected - actual }
+        if gap > 1.0 {
+            fail refused(409, "EMTIME", "mtime mismatch: expected ${wire.float_display(expected)}, actual ${wire.float_display(actual)}")
+        }
+    }
+    try {
+        let _ = io(Handles.write(fd, data))?
+        let _ = io(Handles.truncate(fd, data.len()))?
+        written(fd)?
+    } catch { refusal => fail mapped(refusal) }
+}
+
+priv fn write_new(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let data = content(v)?
+    let path = path_of(v)?
+    try {
+        let fd = io(in_parent(v.root, path) { parent, name => Handles.open(parent, name, CREATE) }?)?
+        defer Handles.close(fd)
+        let _ = io(Handles.write(fd, data))?
+        written(fd)?
+    } catch { refusal => fail mapped(refusal) }
+}
+
+priv fn remove_directory(v: Verb, path: str, fd: i64) needs { Handles } fails { Refusal } {
+    if v.req.recursive ?? false { remove_tree(fd)? }
+    let _ = io(in_parent(v.root, path) { parent, name => Handles.change(parent, name, 2) }?)?
+}
+
+priv fn remove(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let path = path_of(v)?
+    if path.is_empty() { fail refused(400, "EINVAL", "refusing to remove the project root") }
+    let probe: Result<i64, Refusal> = try { open_strict(v.root.fd, components(path)?, DIRECTORY)? }
+    try {
+        if probe is .Ok(fd) {
+            defer Handles.close(fd)
+            remove_directory(v, path, fd)?
+        } else {
+            let n = in_parent(v.root, path) { parent, name => Handles.change(parent, name, 1) } catch {
+                Refusal.Os(2) => -2,
+                refusal => fail refusal
+            }
+            if n != -2 || !(v.req.force ?? false) { let _ = io(n)? }
+        }
+        "{}"
+    } catch { refusal => fail mapped(refusal) }
+}
+
+priv fn rename(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let .Some(from) = v.req.from else { fail refused(400, "EINVAL", "missing from") }
+    let .Some(to) = v.req.to else { fail refused(400, "EINVAL", "missing to") }
+    if from.is_empty() || to.is_empty() { fail refused(400, "EINVAL", "rename endpoints cannot be the root") }
+    let exclusive: u8 = if v.req.kind == "moveNoReplace" { 1 } else { 0 }
+    try {
+        let old = components(from)?
+        let new = components(to)?
+        let old_name = old.pop() ?? ""
+        let new_name = new.pop() ?? ""
+        let source = open_strict(v.root.fd, old, DIRECTORY)?
+        defer Handles.close(source)
+        let target = open_strict(v.root.fd, new, DIRECTORY)?
+        defer Handles.close(target)
+        // renameat never follows links. This only refuses to move one.
+        let found = Metadata {}
+        if Handles.stat_at(source, old_name, mut found) == 0 && found.kind == 2 { fail Refusal.Link }
+        if exclusive == 0 && Handles.stat_at(target, new_name, mut found) == 0 && found.kind == 2 { fail Refusal.Link }
+        let _ = io(Handles.rename(source, old_name, target, new_name, exclusive))?
+        "{}"
+    } catch { refusal => fail mapped(refusal) }
+}
+
+priv fn stat_text(meta: Metadata, link: bool) -> str {
+    let kind = if meta.kind == 1 { "directory" } else if meta.kind == 2 { "symlink" } else if meta.kind == 0 { "file" } else { "other" }
+    "{\"exists\":true,\"isSymlink\":$link,\"kind\":\"$kind\",${stamp(meta)},\"size\":${meta.size}}"
+}
+
+priv fn stat_fd(fd: i64) -> str needs { Handles } fails { Refusal } {
+    defer Handles.close(fd)
+    stat_text(metadata(fd)?, false)
+}
+
+priv fn stat(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let path = path_of(v)?
+    let follow = v.req.follow ?? true
+    try {
+        if path.is_empty() { return stat_text(metadata(v.root.fd)?, false) }
+        let parts = components(path)?
+        if follow {
+            if (try open_followed(v.root, [], parts, false)) is .Ok(file) { return stat_fd(file.fd)? }
+            return stat_fd(open_followed(v.root, [], parts, true)?.fd)?
+        }
+        let fd = io(in_parent(v.root, path) { parent, name => Handles.open(parent, name, 4) }?)?
+        defer Handles.close(fd)
+        let meta = metadata(fd)?
+        stat_text(meta, meta.kind == 2)
+    } catch {
+        Refusal.Os(2) => "{\"code\":\"ENOENT\",\"exists\":false}",
+        Refusal.Escapes if follow => "{\"code\":\"ESCAPE\",\"exists\":false}",
+        refusal => fail mapped(refusal)
+    }
+}
+
+priv fn open_listed(root: Root, path: str) -> Pinned needs { Handles } fails { Refusal } {
+    if path.is_empty() { Pinned { fd: io(Handles.dup(root.fd))?, names: [] } } else { open_followed(root, [], components(path)?, true)? }
+}
+
+priv fn has_children(root: Root, dir: Pinned, name: str) -> bool needs { Handles } {
+    let .Ok(child) = try open_followed(root, dir.names, [name.clone()], true) else { return false }
+    defer Handles.close(child.fd)
+    for item in entries(child.fd) ?? [] { if item.name != ".git" { return true } }
+    false
+}
+
+priv fn links_directory(root: Root, dir: Pinned, name: str) -> bool needs { Handles } {
+    let .Ok(child) = try open_followed(root, dir.names, [name.clone()], true) else { return false }
+    Handles.close(child.fd)
+    true
+}
+
+priv fn kind_name(kind: u8) -> str {
+    if kind == 1 { "directory" } else if kind == 0 { "file" } else if kind == 2 { "symlink" } else { "other" }
+}
+
+// Links are listed as links. A target outside the root is never entered.
+priv fn read_directory(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let path = path_of(v)?
+    try {
+        let dir = open_listed(v.root, path)?
+        defer Handles.close(dir.fd)
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"entries\":[")
+        let first = true
+        for item in entries(dir.fd)? {
+            if item.name == ".git" { continue }
+            if !first { out.push_byte(44) }
+            first = false
+            let linked = item.kind == 2 && links_directory(v.root, dir, item.name)
+            out.push_byte(123)
+            if (v.req.children ?? false) && (item.kind == 1 || linked) { out.push_str("\"hasChildren\":${has_children(v.root, dir, item.name)},") }
+            if item.kind == 2 { out.push_str("\"isDirectoryLink\":$linked,") }
+            out.push_str("\"name\":")
+            std.json.push_str(mut out, item.name)
+            out.push_str(",\"type\":\"${kind_name(item.kind)}\"}")
+        }
+        out.push_str("]}")
+        out.to_str() ?? "{}"
+    } catch { refusal => fail mapped(refusal) }
+}
+
+priv fn handle(move req: Request, home: str) -> str needs { Handles } fails { VerbError } {
+    if req.kind == "home" { return "{\"home\":${std.json.encode(home)}}" }
+    let known: Vec<str> = ["read", "write", "writeNew", "mkdir", "rm", "rename", "moveNoReplace", "find", "stat", "readdir"]
+    if !known.contains(req.kind) { fail refused(400, "EUNIMPLEMENTED", "unsupported verb: ${req.kind}") }
+    let .Some(path) = req.project_root else { fail refused(400, "EINVAL", "missing projectRoot") }
+    if !path.starts_with("/") { fail refused(400, "EINVAL", "projectRoot must be absolute") }
+    let root = open_root(path) catch {
+        Refusal.Os(code) => fail refused(400, "EINVAL", "cannot open project root: ${os_text(code)}"),
+        refusal => fail mapped(refusal)
+    }
+    let fd = root.fd
+    defer Handles.close(fd)
+    let v = Verb { root, req }
+    match v.req.kind {
+        "read" => read_file(v)?,
+        "write" => write_file(v)?,
+        "writeNew" => write_new(v)?,
+        "rm" => remove(v)?,
+        "rename" | "moveNoReplace" => rename(v)?,
+        "find" => find(v)?,
+        "stat" => stat(v)?,
+        "readdir" => read_directory(v)?,
+        _ => {
+            let target = path_of(v)?
+            make_directory(v.root, target, v.req.recursive ?? false) catch { refusal => fail mapped(refusal) }
+            "{}"
+        }
+    }
+}

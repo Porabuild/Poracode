@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess as sp
 
-from lab import require, windows_subsystem
+from lab import GUI, require, windows_subsystem
 
 
 def configure(env):
@@ -29,7 +29,7 @@ def configure(env):
 
 def finish(env, helper, target):
     subsystem = windows_subsystem(target)
-    if helper in ("usage-scanner", "execd"):
+    if helper in GUI:
         # Keep the CRT entry point and the inherited standard handles, but
         # prevent console creation when launched by a GUI owner.
         if subsystem == 3:

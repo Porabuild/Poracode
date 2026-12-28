@@ -1,0 +1,116 @@
+namespace wslfs
+
+priv const FIND_LIMIT: u64 = 50000
+
+priv struct Match { seconds: i64, nanoseconds: i64, path: str, name: str }
+
+// Newest first. The path breaks ties.
+priv fn newer(a: Match, b: Match) -> bool {
+    if a.seconds != b.seconds { return a.seconds > b.seconds }
+    if a.nanoseconds != b.nanoseconds { return a.nanoseconds > b.nanoseconds }
+    if a.path != b.path { a.path > b.path } else { a.name > b.name }
+}
+
+// A binary heap with the oldest retained match on top.
+priv fn retain(mut heap: Vec<Match>, move item: Match, limit: u64) {
+    heap.push(move item)
+    let i = heap.len() - 1
+    while i > 0 && newer(heap[(i - 1) / 2], heap[i]) {
+        heap.swap(i, (i - 1) / 2)
+        i = (i - 1) / 2
+    }
+    if heap.len() <= limit { return }
+    let last = heap.len() - 1
+    heap.swap(0, last)
+    heap.truncate(last)
+    i = 0
+    loop {
+        let child = 2 * i + 1
+        if child >= heap.len() { return }
+        if child + 1 < heap.len() && newer(heap[child], heap[child + 1]) { child += 1 }
+        if !newer(heap[i], heap[child]) { return }
+        heap.swap(i, child)
+        i = child
+    }
+}
+
+priv struct Found { out: std.bytes.Bytes, count: u64 = 0 }
+
+priv fn report(mut found: Found, path: str, name: str, kind: u8, time: Option<f64>) {
+    if found.count > 0 { found.out.push_byte(44) }
+    found.count += 1
+    found.out.push_byte(123)
+    if time is .Some(value) { found.out.push_str("\"mtimeMs\":${wire.float_text(value)},") }
+    found.out.push_str("\"name\":")
+    std.json.push_str(mut found.out, name)
+    found.out.push_str(",\"path\":")
+    std.json.push_str(mut found.out, path)
+    found.out.push_str(",\"type\":\"${kind_name(kind)}\"}")
+}
+
+priv fn finished(move found: Found, truncated: bool) -> str {
+    found.out.push_str("],\"truncated\":$truncated}")
+    found.out.to_str() ?? "{}"
+}
+
+priv fn below_base(base: str, path: str) -> str {
+    if base.is_empty() { path.clone() } else if path.is_empty() { base.clone() } else { "$base/$path" }
+}
+
+// Stop ordinary walks at the entry limit. Newest-first scans keep only the
+// best matches. Links are never entered in either mode.
+priv fn find(v: Verb) -> str needs { Handles } fails { VerbError } {
+    let base = path_of(v)?
+    let requested = v.req.max_entries ?? 0
+    let limit = if requested == 0 { FIND_LIMIT } else { std.num.min(requested, FIND_LIMIT) }
+    let newest = v.req.newest ?? false
+    let exact = v.req.file_name ?? ""
+    let ignored: Set<str> = Set.new()
+    for name in v.req.ignore { let _ = ignored.insert(name.clone()) }
+    let heap: Vec<Match> = []
+    let matched: u64 = 0
+    let found = Found { out: std.bytes.Bytes.new() }
+    found.out.push_str("{\"entries\":[")
+    let pending: Vec<str> = [""]
+    while !pending.is_empty() {
+        let prefix = pending.pop() ?? ""
+        let dir = open_listed(v.root, below_base(base, prefix)) catch {
+            refusal => {
+                if prefix.is_empty() && (refusal == .Escapes || refusal == .NotRelative) { fail mapped(refusal) }
+                continue
+            }
+        }
+        let listed = try entries(dir.fd)
+        Handles.close(dir.fd)
+        let items = listed.ok() ?? []
+        items.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+        for item in items {
+            if ignored.contains(item.name) { continue }
+            let path = below_base(prefix, item.name)
+            if item.kind == 1 {
+                pending.push(path.clone())
+                if newest { continue }
+                report(mut found, path, item.name, 1, .None)
+            } else if item.kind == 0 && (exact.is_empty() || exact == item.name) {
+                if newest {
+                    let .Ok(meta) = try file_time(v.root, below_base(base, path)) else { continue }
+                    matched += 1
+                    retain(mut heap, Match { seconds: meta.seconds, nanoseconds: meta.nanoseconds, path, name: item.name.clone() }, limit)
+                } else { report(mut found, path, item.name, 0, .None) }
+            } else { continue }
+            if found.count == limit { return finished(move found, true) }
+        }
+    }
+    heap.sort_by { a, b => if newer(a, b) { .Less } else if newer(b, a) { .Greater } else { .Equal } }
+    for item in heap {
+        let time = if item.seconds < 0 { 0.0 } else { (item.seconds.to_f64() + item.nanoseconds.to_f64() / 1000000000.0) * 1000.0 }
+        report(mut found, item.path, item.name, 0, .Some(time))
+    }
+    finished(move found, matched > limit)
+}
+
+priv fn file_time(root: Root, path: str) -> Metadata needs { Handles } fails { Refusal } {
+    let file = open_followed(root, [], components(path)?, false)?
+    defer Handles.close(file.fd)
+    metadata(file.fd)?
+}

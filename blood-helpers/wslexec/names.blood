@@ -1,0 +1,108 @@
+namespace wslexec
+
+// Linux names are bytes. A path travels as text, and each byte that is not
+// UTF-8 travels as one of the last 128 code points. Those code points
+// themselves travel byte by byte, so every name comes back unchanged.
+priv fn reserved(bytes: [u8], i: u64) -> bool {
+    i + 3 < bytes.len() && bytes[i] == 0xf4 && bytes[i + 1] == 0x8f && bytes[i + 2] >= 0xbe
+}
+
+priv fn plain(bytes: [u8]) -> bool { std.bytes.find_byte(bytes, 0, bytes.len(), 0xf4) == bytes.len() }
+
+priv fn scalar_at(bytes: [u8], i: u64) -> u64 {
+    if reserved(bytes, i) { return 0 }
+    let first = bytes[i]
+    let size: u64 = if first < 0x80 { 1 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
+    if i + size > bytes.len() || (try std.bytes.validate_utf8(bytes[i..i + size])).is_err() { 0 } else { size }
+}
+
+priv fn name_text(bytes: [u8]) -> str {
+    if plain(bytes) && (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return text }
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    let i: u64 = 0
+    while i < bytes.len() {
+        let size = scalar_at(bytes, i)
+        if size > 0 { out.push_bytes(bytes[i..i + size]); i += size; continue }
+        out.push_bytes([0xf4u8, 0x8f, if bytes[i] < 0xc0 { 0xbe } else { 0xbf }, 0x80 | (bytes[i] & 0x3f)])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn name_bytes(text: str) -> std.bytes.Bytes {
+    raw_name(text)
+}
+
+priv fn raw_name(bytes: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 1)
+    let from: u64 = 0
+    let i: u64 = 0
+    while !plain(bytes) && i < bytes.len() {
+        if !reserved(bytes, i) { i += 1; continue }
+        out.push_bytes(bytes[from..i])
+        out.push_byte((bytes[i + 3] & 0x3f) | if bytes[i + 2] == 0xbe { 0x80 } else { 0xc0 })
+        i += 4
+        from = i
+    }
+    out.push_bytes(bytes[from..bytes.len()])
+    out
+}
+
+// The bytes a system call reads. No caller passes a name that holds a NUL.
+priv fn name_argument(text: str) -> std.bytes.Bytes {
+    let out = name_bytes(text)
+    out.push_byte(0)
+    out
+}
+
+// What a client is told, with a replacement character for other bytes.
+priv fn name_shown(text: str) -> str { if plain(text) { text.clone() } else { std.text.from_utf8_lossy(name_bytes(text)) } }
+
+priv fn within(path: str, root: str) -> bool {
+    root == "/" || path == root || (path.len() > root.len() && path.byte(root.len()) == 47 && path.starts_with(root))
+}
+
+// Only for a path within the root.
+priv fn below_root(path: str, root: str) -> str {
+    if path.len() <= root.len() { return "" }
+    path[if root == "/" { 1 } else { root.len() + 1 }..path.len()].clone()
+}
+
+priv fn joined(folder: str, name: str) -> str { if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" } }
+
+priv fn parent_of(path: str) -> Option<str> {
+    if path == "/" { return .None }
+    let .Ok(at) = try path.rfind("/") else { return .None }
+    .Some(if at == 0 { "/" } else { path[0..at].clone() })
+}
+
+priv fn real_path(path: str) -> Result<str, i64> needs { Kernel } {
+    let out = [0u8; 4096]
+    let n = Kernel.resolve(name_argument(path), mut out)
+    if n < 0 { .Err(n) } else { .Ok(name_text(out[0..n.to_u64()])) }
+}
+
+priv fn is_folder(path: str, follow: bool) -> bool needs { Kernel } { Kernel.kind(name_argument(path), if follow { 1 } else { 0 }) == 2 }
+priv fn is_file(path: str) -> bool needs { Kernel } { Kernel.kind(name_argument(path), 1) == 1 }
+
+priv fn small_file(path: str) -> Option<str> needs { Kernel } {
+    let out = [0u8; 4096]
+    let n = Kernel.small_file(name_argument(path), mut out)
+    if n < 0 { return .None }
+    let text = std.text.from_utf8_slice(out[0..n.to_u64()]) catch { std.Malformed { .. } => return .None }
+    .Some(wire.trim(text).to_owned())
+}
+
+// None for a relative path, a NUL, or a step above the root.
+priv fn absolute(raw: str) -> Option<str> {
+    if !raw.starts_with("/") || raw.contains("\0") { return .None }
+    let parts: Vec<str> = []
+    for part in raw.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if parts.is_empty() { return .None }
+            parts.truncate(parts.len() - 1)
+        } else { parts.push(part.clone()) }
+    }
+    .Some("/${std.text.join(parts, "/")}")
+}

@@ -1,0 +1,394 @@
+namespace wslexec
+
+// Private pipe mode. The end of the input revokes every command, and a
+// request is never repeated after its reply was lost.
+priv const STANDARD_FRAME: u64 = 2098176
+priv const LARGE_FRAME: u64 = 104857600
+priv const MAX_REPLY: u64 = 134217728
+priv const WORKERS: u64 = 4
+priv const QUEUE: u64 = 32
+priv const BATCH_BUDGET: u64 = 104857600
+
+priv enum Work { Single, Batch, Environment, Snapshot(Checkpoint) }
+
+priv struct Request { id: str, op: str, body: std.bytes.Bytes }
+
+priv struct Task {
+    serial: u64,
+    id: str,
+    work: Work,
+    commands: Vec<Command> = [],
+    results: Vec<std.bytes.Bytes> = [],
+    next: u64 = 0,
+    active: u64 = 0,
+    budget: u64 = std.u64.MAX,
+    // The complete reply, once there is one.
+    done: Option<std.bytes.Bytes> = .None
+}
+
+@derive(Copy, Eq)
+priv enum LoginStep { Unused, Shell, Capture, Ready }
+
+priv struct Commands {
+    notices: i64,
+    output: Terminal,
+    base: Map<str, str>,
+    login: Map<str, str> = Map.new(),
+    login_step: LoginStep = .Unused,
+    queue: std.VecDeque<Request> = std.VecDeque.new<Request>(),
+    tasks: Vec<Task> = [],
+    runs: Vec<Run> = [],
+    next: u64 = 1,
+    scratch: Vec<u8> = Vec.filled<u8>(65536, 0)
+}
+
+priv fn reply_end(id: str) -> str { ",\"id\":${std.json.encode(id)},\"ok\":true}" }
+
+priv fn plain_reply(id: str, data: str) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.new()
+    text.push_str("{\"data\":$data${reply_end(id)}")
+    text
+}
+
+priv fn reply_error(id: str, code: str, message: str) -> str {
+    "{\"code\":\"$code\",\"id\":${std.json.encode(id)},\"message\":${std.json.encode(message)},\"ok\":false}"
+}
+
+priv fn rejection(id: str, message: str) -> str {
+    for code in ["EGIT", "EINVAL", "ESCAPE", "EIO"] {
+        if message.starts_with("$code: ") { return reply_error(id, code, message[code.len() + 2..message.len()].clone()) }
+    }
+    reply_error(id, "EINVAL", message)
+}
+
+priv fn text_bytes(text: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bytes
+}
+
+priv fn send_reply(mut s: Commands, id: str, move line: std.bytes.Bytes) {
+    if line.len() > MAX_REPLY { send(mut s.output.out, overflow_reply(id)) } else { send_bytes(mut s.output.out, move line) }
+}
+
+priv fn overflow_reply(id: str) -> str { reply_error(id, "EOVERFLOW", "WSL command response exceeds wire limit") }
+
+// Only the forge helper's own contract may use a frame above the standard
+// size. Its input can grow twelvefold through nested escaping.
+priv fn frame_limit(op: str, body: std.json.DocNode) -> u64 {
+    if op != "/v1/process/exec" || !body.is_object() { return STANDARD_FRAME }
+    let args: Vec<str> = []
+    if body.get("args") is .Some(list) && list.is_array() {
+        let it = list.elems()
+        while it.next(list) is .Some(item) { args.push(item.as_str() ?? "") }
+    }
+    let input: Option<str> = if body.get("input") is .Some(node) { node.as_str() } else { .None }
+    let .Some(text) = input else { return STANDARD_FRAME }
+    if !forge_helper(wire_text(body.get("command")), args) || number_of(body, "maxInputBytes") != MAX_FORGE_INPUT ||
+        number_of(body, "maxOutputBytes") != MAX_FORGE_OUTPUT || text.len() > MAX_FORGE_INPUT { return STANDARD_FRAME }
+    std.num.min(LARGE_FRAME, STANDARD_FRAME + text.len() * 12)
+}
+
+priv fn frame(line: [u8]) -> Option<Request> {
+    let doc = wire.document(line, .LastWins) catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    if root.is_object() && !wire.unique(root, ["id", "op", "body"]) { return .None }
+    if root.is_array() && root.len() != 3 { return .None }
+    let id = (if root.is_array() { root.at(0) } else { root.get("id") })?.as_str()?
+    let op = (if root.is_array() { root.at(1) } else { root.get("op") })?.as_str()?
+    let body = if root.is_array() { root.at(2)? } else { root.get("body")? }
+    if line.len() > frame_limit(op, body) || id.is_empty() || id.len() > 128 || op.len() > 128 { return .None }
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(body.raw_bytes())
+    .Some(Request { id, op, body: raw })
+}
+
+priv fn accept(mut s: Commands, move request: Request) {
+    if s.queue.len() >= QUEUE {
+        let line = reply_error(request.id, "EBUSY", "WSL command queue is full")
+        send(mut s.output.out, line)
+        return
+    }
+    s.queue.push_back(move request)
+}
+
+priv fn task_of(request: Request, serial: u64) -> Task fails { Rejected } {
+    let doc = std.json.Doc.parse_bytes(request.body) catch { std.json.Bad { .. } => fail reject("body object required") }
+    let body = doc.root()
+    let task = Task { serial, id: request.id.clone(), work: .Single }
+    match request.op {
+        "/v1/forge/environment" => { task.work = .Environment },
+        "/v1/git/exec" => { task.commands.push(command_of(body, "git", false, .None)?) },
+        "/v1/process/exec" => { task.commands.push(named_command(body, true, .None)?) },
+        "/v1/gh/version" => { task.commands.push(version_command(body)?) },
+        "/v1/git/batch" | "/v1/process/batch" => {
+            task.commands = batch_of(body, request.op == "/v1/git/batch")?
+            task.work = .Batch
+            task.budget = BATCH_BUDGET
+        },
+        "/v1/git/checkpoint-snapshot" => {
+            let checkpoint = checkpoint_of(body)?
+            task.commands.push(git_command(checkpoint))
+            task.work = .Snapshot(checkpoint)
+        },
+        _ => fail reject("unsupported WSL command operation: ${request.op}")
+    }
+    for _ in task.commands { task.results.push(std.bytes.Bytes.new()) }
+    task
+}
+
+priv fn begin_tasks(mut s: Commands) {
+    while s.tasks.len() < WORKERS {
+        let .Some(request) = s.queue.pop_front() else { return }
+        let task = task_of(request, s.next) catch { Rejected { message } => {
+            send_reply(mut s, request.id, text_bytes(rejection(request.id, message)))
+            continue
+        } }
+        s.next += 1
+        s.tasks.push(move task)
+    }
+}
+
+priv fn begin_login(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    if s.login_step != .Unused { return }
+    let shell = s.base.lookup("SHELL") ?? ""
+    if shell.starts_with("/") { capture_login(mut s, shell); return }
+    s.login_step = .Shell
+    let command = Command { program: "sh", cwd: "/", args: ["-lc", "getent passwd \"\u{24}(id -un)\" | cut -d: -f7"], timeout: 3000, max_output: 1048576 }
+    let run = start_run(command, login_base(s), 0, 0) catch { Rejected { .. } => { login_shell(mut s, false, ""); return } }
+    s.runs.push(move run)
+}
+
+priv fn login_base(s: Commands) -> Vec<str> {
+    let env = s.base.clone()
+    sanitize(mut env)
+    entries_of(env)
+}
+
+priv fn login_shell(mut s: Commands, ok: bool, stdout: str) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    let shell = stdout.trim()
+    if !ok || !shell.starts_with("/") { shell = if std.sys.Fs.exists("/bin/bash") ?? false { "/bin/bash" } else { "/bin/sh" } }
+    capture_login(mut s, shell)
+}
+
+priv fn capture_login(mut s: Commands, shell: str) needs { Kernel, std.sys.Clock } {
+    s.login_step = .Capture
+    let command = Command { program: shell.clone(), cwd: "/", args: ["-l", "-i", "-c", "env -0"], timeout: 10000, max_output: MAX_ENV_OUTPUT }
+    let run = start_run(command, login_base(s), 0, 0) catch { Rejected { .. } => { finish_login(mut s, false, ""); return } }
+    run.err.limit = MAX_ENV_OUTPUT
+    s.runs.push(move run)
+}
+
+priv fn finish_login(mut s: Commands, ok: bool, stdout: str) {
+    s.login = if ok { parse_environment(stdout) } else { s.base.clone() }
+    if s.login.is_empty() { s.login = s.base.clone() }
+    if ok { sanitize(mut s.login) }
+    s.login_step = .Ready
+}
+
+// Start whatever each request may run now. A login environment is captured
+// once, and only the commands that need it wait.
+priv fn begin_runs(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    for t in 0..s.tasks.len() {
+        if s.tasks[t].work is .Environment {
+            if s.login_step == .Ready { s.tasks[t].done = .Some(plain_reply(s.tasks[t].id, forge_environment(s.login))) } else { begin_login(mut s) }
+            continue
+        }
+        while s.tasks[t].next < s.tasks[t].commands.len() && s.tasks[t].active < WORKERS {
+            let slot = s.tasks[t].next
+            if s.tasks[t].commands[slot].login && s.login_step != .Ready { begin_login(mut s); break }
+            s.tasks[t].next += 1
+            let started: Result<Run, Rejected> = try {
+                let base = if s.tasks[t].commands[slot].login { s.login.clone() } else { s.base.clone() }
+                let env = command_environment(base, s.tasks[t].commands[slot])?
+                start_run(s.tasks[t].commands[slot], env, s.tasks[t].serial, slot)?
+            }
+            if started is .Err(error) {
+                complete(mut s, t, slot, not_started(), .Some(error.message.clone()))
+                continue
+            }
+            if (move started).ok() is .Some(run) {
+                s.runs.push(run)
+                s.tasks[t].active += 1
+            }
+        }
+        if s.tasks[t].work is .Batch && s.tasks[t].commands.is_empty() { s.tasks[t].done = .Some(plain_reply(s.tasks[t].id, "{\"results\":[]}")) }
+    }
+}
+
+priv fn complete(mut s: Commands, t: u64, slot: u64, run: Run, error: Option<str>) needs { Kernel, std.sys.Fs } {
+    if s.tasks[t].work is .Snapshot(_) { complete_snapshot(mut s, t, run, error); return }
+    let id = s.tasks[t].id.clone()
+    if s.tasks[t].work is .Single {
+        let size = escaped_size(run.out.data) + escaped_size(run.err.data)
+        s.tasks[t].done = .Some(if size > MAX_REPLY { text_bytes(overflow_reply(id)) } else { process_result(error, run, "{\"data\":", reply_end(id)) })
+        return
+    }
+    s.tasks[t].results[slot] = process_result(error, run, "", "")
+    if s.tasks[t].next < s.tasks[t].commands.len() || s.tasks[t].active > 0 { return }
+    let size: u64 = 64 + id.len() * 6
+    for item in s.tasks[t].results { size += item.len() + 1 }
+    let text = std.bytes.Bytes.with_capacity(size)
+    text.push_str("{\"data\":{\"results\":[")
+    for i in 0..s.tasks[t].results.len() {
+        if i > 0 { text.push_byte(44) }
+        text.push_bytes(s.tasks[t].results[i])
+        s.tasks[t].results[i] = std.bytes.Bytes.new()
+    }
+    text.push_str("]}${reply_end(id)}")
+    s.tasks[t].done = .Some(text)
+}
+
+priv fn complete_snapshot(mut s: Commands, t: u64, run: Run, error: Option<str>) needs { Kernel, std.sys.Fs } {
+    let work = std.mem.replace(mut s.tasks[t].work, Work.Single)
+    let .Snapshot(checkpoint) = move work else { return }
+    let stderr = std.text.from_utf8_lossy(run.err.data).trim()
+    let details = if stderr.is_empty() { error ?? "" } else { "$stderr ${error ?? ""}" }
+    let outcome = try advance_checkpoint(mut checkpoint, error.is_none(), std.text.from_utf8_lossy(run.out.data), details)
+    if outcome is .Ok(false) {
+        s.tasks[t].commands[0] = git_command(checkpoint)
+        s.tasks[t].next = 0
+        s.tasks[t].work = .Snapshot(checkpoint)
+        return
+    }
+    if !checkpoint.index.is_empty() { clear_stale(checkpoint.index) }
+    let id = s.tasks[t].id.clone()
+    s.tasks[t].done = .Some(if outcome is .Err(failure) { text_bytes(rejection(id, failure.message)) }
+        else { plain_reply(id, "{\"commit\":${std.json.encode(checkpoint.commit)}}") })
+}
+
+priv fn send_done(mut s: Commands) {
+    let t = s.tasks.len()
+    while t > 0 {
+        t -= 1
+        if s.tasks[t].done.is_none() { continue }
+        let task = s.tasks.swap_remove(t) catch { NotFound { .. } => continue }
+        let Task { id, done, .. } = move task
+        if (move done) is .Some(line) { send_reply(mut s, id, line) }
+    }
+}
+
+priv fn finish_run(mut s: Commands, move run: Run) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    let error = run_error(run)
+    if run.task == 0 {
+        let stdout = std.text.from_utf8_lossy(run.out.data)
+        if s.login_step == .Shell { login_shell(mut s, error.is_none(), stdout) } else { finish_login(mut s, error.is_none(), stdout) }
+        return
+    }
+    for t in 0..s.tasks.len() {
+        if s.tasks[t].serial != run.task { continue }
+        s.tasks[t].active -= 1
+        complete(mut s, t, run.slot, run, error)
+        return
+    }
+}
+
+// Move one run forward. True when its reply can be built.
+priv fn advance_run(mut s: Commands, r: u64, now: u64) -> bool needs { Kernel, std.sys.Clock } {
+    let budget = std.u64.MAX
+    let owner: Option<u64> = .None
+    for t in 0..s.tasks.len() { if s.tasks[t].serial == s.runs[r].task { owner = .Some(t); budget = s.tasks[t].budget } }
+    capture(mut s.runs[r].out, mut budget, mut s.scratch)
+    capture(mut s.runs[r].err, mut budget, mut s.scratch)
+    if owner is .Some(t) { s.tasks[t].budget = budget }
+    if s.runs[r].status < 0 {
+        feed(mut s.runs[r])
+        if s.runs[r].out.exceeded || s.runs[r].err.exceeded { end_run(mut s.runs[r], .Overflow) }
+        else if now >= s.runs[r].deadline { end_run(mut s.runs[r], .TimedOut) }
+        else if Kernel.exited(s.runs[r].pid) != 0 { end_run(mut s.runs[r], .Natural) }
+        else { return false }
+        capture(mut s.runs[r].out, mut budget, mut s.scratch)
+        capture(mut s.runs[r].err, mut budget, mut s.scratch)
+        if owner is .Some(t) { s.tasks[t].budget = budget }
+    }
+    if s.runs[r].sweep_until == 0 {
+        if (s.runs[r].out.fd >= 0 || s.runs[r].err.fd >= 0) && now < s.runs[r].drain_until { return false }
+        close_run(mut s.runs[r])
+        s.runs[r].sweep_until = now + SWEEP_MS
+    }
+    let active: Vec<i32> = []
+    for run in s.runs { if run.status < 0 { active.push(run.pid) } }
+    !sweep_orphans(active) || now >= s.runs[r].sweep_until
+}
+
+priv fn advance_runs(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    let r = s.runs.len()
+    while r > 0 {
+        r -= 1
+        if !advance_run(mut s, r, wire.milliseconds()) { continue }
+        let run = s.runs.swap_remove(r) catch { NotFound { .. } => continue }
+        finish_run(mut s, move run)
+    }
+}
+
+priv fn next_wait(s: Commands, now: u64) -> i32 {
+    let until = now + 1000
+    for run in s.runs {
+        let at = if run.sweep_until > 0 { now + 2 } else if run.status >= 0 { run.drain_until } else { run.deadline }
+        until = std.num.min(until, at)
+    }
+    if s.runs.is_empty() { -1 } else { until.saturating_sub(now).to_i32() }
+}
+
+priv fn wait_commands(mut s: Commands) -> bool needs { Kernel, std.sys.Clock } {
+    let items: Vec<Watch> = [Watch { fd: s.notices, wanted: 1 }, Watch { fd: 0, wanted: 1 },
+        Watch { fd: if waiting(s.output.out) > 0 { s.output.out.fd } else { -1 }, wanted: 2 }]
+    for run in s.runs {
+        items.push(Watch { fd: run.out.fd, wanted: 1 })
+        items.push(Watch { fd: run.err.fd, wanted: 1 })
+        items.push(Watch { fd: if run.status < 0 { run.stdin } else { -1 }, wanted: 2 })
+    }
+    let _ = Kernel.poll(mut items.slice_mut(0, items.len()), next_wait(s, wire.milliseconds()))
+    if items[0].ready != 0 { while Kernel.read(s.notices, mut s.scratch.slice_mut(0, 64)) > 0 {} }
+    if waiting(s.output.out) > 0 {
+        let step = s.output.step
+        drain(mut s.output.out, step)
+    }
+    items[1].ready != 0
+}
+
+priv fn cancel_commands(mut s: Commands) needs { Kernel, std.sys.Clock, std.sys.Fs } {
+    for run in mut s.runs {
+        if run.status < 0 { end_run(mut run, .Cancelled) }
+        close_run(mut run)
+    }
+    let until = wire.milliseconds() + SWEEP_MS
+    while sweep_orphans([]) && wire.milliseconds() < until { std.sys.Clock.sleep(std.time.millis(2)) }
+    for task in s.tasks { if task.work is .Snapshot(checkpoint) && !checkpoint.index.is_empty() { clear_stale(checkpoint.index) } }
+}
+
+priv fn serve_commands() -> u8 needs { Kernel, childio.Input, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if Kernel.adopt_orphans() < 0 { return 1 }
+    let notices = Kernel.notices()
+    if notices < 0 { return 1 }
+    if wire.emit("{\"helper\":\"poracode-wslexec\",\"mode\":\"commands\",\"protocolVersion\":1}") != 0 { return 1 }
+    let s = Commands { notices, output: standard_output(), base: current_environment() }
+    let reader = childio.LineReader.new()
+    loop {
+        let readable = wait_commands(mut s)
+        while readable {
+            match reader.read(LARGE_FRAME + 1, 0, .Reject) {
+                .Idle => { readable = false },
+                .Eof => { cancel_commands(mut s); return 0 },
+                .Error | .Large(_) => { cancel_commands(mut s); return 1 },
+                .Line { bytes, terminated } => {
+                    let request: Option<Request> = if terminated && !s.output.out.dead { frame(bytes) } else { .None }
+                    let .Some(found) = request else { cancel_commands(mut s); return 1 }
+                    begin_tasks(mut s)
+                    accept(mut s, move found)
+                }
+            }
+        }
+        advance_runs(mut s)
+        begin_tasks(mut s)
+        begin_runs(mut s)
+        send_done(mut s)
+        begin_tasks(mut s)
+        begin_runs(mut s)
+        if s.output.out.dead { cancel_commands(mut s); s.runs.clear(); s.tasks.clear(); s.queue.clear() }
+        if waiting(s.output.out) > 0 {
+            let step = s.output.step
+            drain(mut s.output.out, step)
+        }
+    }
+}

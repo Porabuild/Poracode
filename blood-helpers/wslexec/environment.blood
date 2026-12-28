@@ -1,0 +1,69 @@
+namespace wslexec
+
+priv const MAX_ENV_OUTPUT: u64 = 2097152
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || std.text.is_ascii_digit(name.byte(0)) { return false }
+    for i in 0..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != 95 { return false } }
+    true
+}
+
+priv fn assign(mut env: Map<str, str>, name: str, value: str) { env.insert(name.clone(), value.clone()) }
+
+priv fn current_environment() -> Map<str, str> needs { std.sys.Env } {
+    let env: Map<str, str> = Map.new()
+    for (name, value) in std.sys.Env.vars() { if valid_name(name) { assign(mut env, name, value) } }
+    env
+}
+
+// A repository chosen by the owner's own environment, and its secrets, never
+// reach a command.
+priv fn sanitize(mut env: Map<str, str>) {
+    for name in ["PORACODE_HOOK_SECRET", "PORACODE_HOOK_PROTOCOL_VERSION", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"] { let _ = env.remove(name) }
+}
+
+// NUL-separated entries. A login shell can print anything before the first.
+priv fn parse_environment(text: str) -> Map<str, str> {
+    let env: Map<str, str> = Map.new()
+    for entry in text.split("\0") {
+        let equals = std.bytes.find_byte(entry, 0, entry.len(), 61)
+        if equals == entry.len() { continue }
+        let start = equals
+        while start > 0 && entry.byte(start - 1) != 10 { start -= 1 }
+        let name = entry[start..equals].clone()
+        if valid_name(name) { env.insert(name, entry[equals + 1..entry.len()].clone()) }
+    }
+    env
+}
+
+priv fn command_environment(base: Map<str, str>, command: Command) -> Vec<str> fails { Rejected } {
+    let env = base.clone()
+    sanitize(mut env)
+    assign(mut env, "GIT_OPTIONAL_LOCKS", "0")
+    for item in command.env {
+        if item.name.len() > 256 || item.value.len() > 262144 { fail reject("env entry exceeds its limit") }
+        assign(mut env, item.name, item.value)
+    }
+    entries_of(env)
+}
+
+priv fn entries_of(env: Map<str, str>) -> Vec<str> {
+    let entries: Vec<str> = []
+    for name in env.keys_view() { entries.push("$name=${env.lookup(name) ?? ""}") }
+    entries
+}
+
+priv const FORGE_NAMES: str = "GIT_SSH,GIT_SSH_COMMAND,GIT_SSH_VARIANT,HOME,APPDATA,XDG_CONFIG_HOME,GLAB_CONFIG_DIR,TEA_CONFIG,GITLAB_HOST,GITLAB_URI,GITLAB_SUBFOLDER,GITLAB_TOKEN,GITLAB_ACCESS_TOKEN,GLAB_TOKEN,GITEA_HOST,GITEA_TOKEN,FORGEJO_HOST,FORGEJO_TOKEN,BITBUCKET_ACCESS_TOKEN,BITBUCKET_EMAIL,BITBUCKET_API_TOKEN,AZURE_DEVOPS_EXT_PAT,AZURE_DEVOPS_ORG_SERVICE_URL,CAFE_HOST,CAFE_TOKEN,CAFE_AUTH_FILE"
+
+// Only these configuration names may cross the private pipe.
+priv fn forge_environment(env: Map<str, str>) -> str {
+    let names = FORGE_NAMES.split(",")
+    names.sort()
+    let parts: Vec<str> = []
+    for name in names {
+        let value = env.lookup(name) ?? ""
+        if !value.is_empty() { parts.push("${std.json.encode(name)}:${std.json.encode(value)}") }
+    }
+    "{${std.text.join(parts, ",")}}"
+}

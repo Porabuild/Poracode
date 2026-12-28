@@ -1,4 +1,4 @@
-"""Run one Rust host, switching all six helper binaries as a single unit."""
+"""Run one Rust host, switching the six helpers it starts as a single unit."""
 import argparse
 import json
 import secrets
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import hostd
 import rpc
-from lab import (BIN, EXT, HELPERS, NAMES, RUST, SYSTEM, WINDOWS, compact, digest, executable,
+from lab import (BIN, EXT, NAMES, RUST, STACK, SYSTEM, WINDOWS, compact, digest, executable,
                  alive, helper_pid, identical, require, sandbox, stack_images)
 from verify_git_helper import repo
 from verify_mcp_relay import normalize_result, server, stdio
@@ -49,14 +49,14 @@ def terminal(client, location):
 
 
 def exercise(folder):
-    return exercise_paths({helper: executable(folder, helper) for helper in HELPERS})
+    return exercise_paths({helper: executable(folder, helper) for helper in STACK})
 
 
 def packaged(base, target):
     """Use the app's resource names, including the renamed executor."""
     paths = {}
     resources = base / "resources"
-    for helper in HELPERS:
+    for helper in STACK:
         filename = NAMES[helper] + EXT
         if helper == "execd":
             parent = resources / "execd"

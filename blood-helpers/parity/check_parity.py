@@ -10,13 +10,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
-from lab import BIN, HELPERS, NATIVE, RUST, SYSTEM, TMP, digest, executable, sandbox, sources
+from lab import (BIN, HELPERS, NAMES, NATIVE, RUST, STACK, SYSTEM, TARGETS, TMP, VERSIONED, crate, digest, executable,
+                 sandbox, sources)
 from original_cases import executable_case
 
-TEST = re.compile(r"#\[test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub )?(?:async )?fn (\w+)")
+TEST = re.compile(r"#\[(?:tokio::)?test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub )?(?:async )?fn (\w+)")
 FLAGS = re.compile(r'"(--[a-z][a-z0-9-]+)"')
 LEDGER = HERE / "ledger.json"
 PLATFORMS = ("darwin", "linux", "windows")
+# Workspace crates that a leaf helper is made of. Their tests describe its
+# behavior as much as its own do.
+SHARED = {
+    "wslfs": ("poracode-paths/src/lib.rs", "poracode-paths/tests"),
+    "wslexec": ("poracode-watch", "poracode-paths/src/watch.rs", "poracode-hook-contract"),
+}
 # Do not let a removed wire command disappear just because another command
 # shares its black-box scenario. These names represent requests and replies.
 WIRE = {
@@ -33,6 +40,16 @@ WIRE = {
               "start started readopt readopted renew renewed stderr-take stderr output output-ack input resize "
               "pause resume clear close terminal-osc terminal-status terminal-auto-response exited retired shutdown "
               "shutdown-complete error"),
+    "hook": "protocolVersion agentKind pluginVersion sessionId threadId ts intent extra",
+    "chrome-native-host": "getBridges bridges version port token pid",
+    "wslfs": "home read write writeNew mkdir rm rename moveNoReplace stat readdir find",
+    "wslexec": ("spawn input resize close shutdown attach output-ack readopt collect-final renew output exited retired "
+                "retirement-unresolved /v1/git/exec /v1/process/exec /v1/gh/version /v1/git/batch /v1/process/batch "
+                "/v1/git/checkpoint-snapshot /v1/forge/environment /v1/watch/subscribe /v1/watch/unsubscribe watch boot event "
+                "error /v1/agent-event /mcp"),
+    "service-launcher": "PORACODE_PINNED_SERVICE_V2 PORACODE_BASE_DIR service-startup.log",
+    "pty-job-owner": ("bind-v1 prepare-v1 assign-v1 cancel-prepared-v1 close-v1 ready-v1 bound-v1 prepared-v1 assigned-v1 "
+                      "cancelled-v1 retired-v1 error-v1"),
 }
 QUALIFIED = {
     "execd": {"v5 barrier", "v5 open", "v5 opened", "v6 inventory-commit", "v6 inventory-fenced", "v6 open", "v6 opened",
@@ -55,20 +72,30 @@ def read_json(path):
 
 
 def inventory(helper):
-    folder = NATIVE / helper
+    folder = crate(helper)
     tests, flags = {}, set()
-    for path in sorted(folder.rglob("*.rs")):
-        text = path.read_text(encoding="utf-8")
-        found = TEST.findall(text)
-        if len(found) != text.count("#[test]"):
-            raise ValueError(f"unrecognized Rust test attribute in {path}")
-        for test in found:
-            key = path.relative_to(folder).as_posix() + "::" + test
-            if key in tests:
-                raise ValueError("ambiguous test " + key)
-            tests[key] = []
-        if "test" not in path.relative_to(folder).as_posix():
-            flags.update(FLAGS.findall(text))
+    for base in (folder, *(NATIVE / "crates" / name for name in SHARED.get(helper, ()))):
+        paths = [base] if base.is_file() else sorted(base.rglob("*.rs"))
+        if not paths:
+            raise ValueError(f"no Rust source in {base}")
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            if "windows" not in TARGETS[helper]:
+                # A shared crate also has tests for systems without this helper.
+                if "#![cfg(windows)]" in text:
+                    continue
+                text = re.sub(r"#\[cfg\(windows\)\]\s*#\[test\]\s*fn \w+", "", text)
+            found = TEST.findall(text)
+            if len(found) != text.count("#[test]") + text.count("#[tokio::test"):
+                raise ValueError(f"unrecognized Rust test attribute in {path}")
+            name = path.relative_to(folder if base == folder else NATIVE).as_posix()
+            for test in found:
+                key = name + "::" + test
+                if key in tests:
+                    raise ValueError("ambiguous test " + key)
+                tests[key] = []
+            if "test" not in name:
+                flags.update(FLAGS.findall(text))
     return tests, flags
 
 
@@ -87,7 +114,7 @@ def update(ledger):
 def matches_wire(helper, receipt):
     # The fixture recovers a fresh, isolated HOME. Check the exact release
     # bytes in addition to the structured capability checks in the ledger.
-    modes = [("--hello", "hello")]
+    modes = [("--version" if helper in VERSIONED else "--hello", "hello")]
     if helper == "execd":
         modes.append(("--hello-v6", "inventoryHello"))
     with sandbox("wire") as (root, env):
@@ -99,7 +126,13 @@ def matches_wire(helper, receipt):
                 if run.returncode or run.stderr or not run.stdout.endswith(b"\n") or run.stdout.count(b"\n") != 1:
                     return False
                 frames.append(run.stdout)
-            if frames[0] != frames[1] or json.loads(frames[0]) != receipt.get(key):
+            if frames[0] != frames[1]:
+                return False
+            if helper in VERSIONED:
+                known = receipt.get(key) or {}
+                if frames[0].decode() != f"{known.get('helper')} {known.get('helperVersion')}\n":
+                    return False
+            elif json.loads(frames[0]) != receipt.get(key):
                 return False
     return True
 
@@ -109,9 +142,9 @@ def matches_stack(receipt, platform, evidence):
     stack = receipt.get("stack")
     if not isinstance(stack, dict) or set(stack) != {"rust", "blood"}:
         return False
-    if any(not isinstance(arm, dict) or set(arm) != set(HELPERS) for arm in stack.values()):
+    if any(not isinstance(arm, dict) or set(arm) != set(STACK) for arm in stack.values()):
         return False
-    for name in HELPERS:
+    for name in STACK:
         path = evidence / platform / (name + ".json")
         if not path.is_file():
             return False
@@ -125,6 +158,9 @@ def matches_stack(receipt, platform, evidence):
 
 def check(helper, spec, platforms, evidence, *, live=True):
     missing = []
+    # Some helpers exist on some systems only.
+    own = TARGETS[helper]
+    platforms = [platform for platform in platforms if platform in own]
     tests, flags = inventory(helper)
     minimum = spec.get("minimumComparisons", {})
     if not minimum or any(type(n) is not int or n < 2 for n in minimum.values()):
@@ -202,7 +238,8 @@ def check(helper, spec, platforms, evidence, *, live=True):
     total = wired = verified = 0
     used = set()
     for group in ("modes", "commands", "errors", "edges", "rustTests"):
-        if not spec[group]:
+        # Two small programs have no test of their own upstream.
+        if not spec[group] and (group != "rustTests" or tests):
             missing.append(f"empty {group}")
         for label, cases in spec[group].items():
             if not isinstance(cases, list) or not cases:
@@ -213,7 +250,7 @@ def check(helper, spec, platforms, evidence, *, live=True):
                 missing.append(f"{group}.{label} has invalid scenario names")
             used.update(cases)
             targets = [(p, c) for c in cases for p in platforms
-                       if p in spec["platforms"].get(c, PLATFORMS)]
+                       if p in spec["platforms"].get(c, own)]
             if not targets:
                 continue
             total += 1
@@ -228,13 +265,13 @@ def check(helper, spec, platforms, evidence, *, live=True):
     if set(minimum) - used:
         missing.append("unmapped repeated cases")
     for case, targets in spec["platforms"].items():
-        if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(PLATFORMS) or case not in used:
+        if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(own) or case not in used:
             missing.append(f"bad platform binding for {case}")
     for p, cases in receipts.items():
         unused = set(cases) - used
         if unused:
             missing.append(f"{p} has untracked cases {unused}")
-        wrong = [c for c in cases if p not in spec["platforms"].get(c, PLATFORMS)]
+        wrong = [c for c in cases if p not in spec["platforms"].get(c, own)]
         if wrong:
             missing.append(f"{p} has cases excluded by the ledger {wrong}")
     print(f"{helper}: {len(tests)} Rust tests, {wired}/{total} wired, "
@@ -261,11 +298,12 @@ def main():
     recorded = args.recorded or (not args.evidence and not (TMP / "evidence").exists())
     evidence = args.evidence or (HERE / "evidence" if recorded else TMP / "evidence")
     print("Checking archived receipts against source" if recorded else "Checking run receipts and local binaries")
-    results = [check(h, ledger["helpers"][h], args.platform or PLATFORMS, evidence, live=not recorded)
-               for h in args.helpers or HELPERS]
+    platforms = args.platform or PLATFORMS
+    results = [check(h, ledger["helpers"][h], platforms, evidence, live=not recorded)
+               for h in args.helpers or HELPERS if set(platforms) & set(TARGETS[h])]
     if not all(results):
         raise SystemExit("parity incomplete")
-    print("100% of mapped obligations wired, tested and differentially verified on " + ", ".join(args.platform or PLATFORMS))
+    print("100% of mapped obligations wired, tested and differentially verified on " + ", ".join(platforms))
 
 
 if __name__ == "__main__":

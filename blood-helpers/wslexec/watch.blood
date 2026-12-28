@@ -1,0 +1,420 @@
+namespace wslexec
+
+// Watch subscriptions over the private pipe. One loop reads requests and
+// kernel events, so nothing is queued between them.
+priv const WATCH_LINE: u64 = 65537
+priv const WATCH_PATHS: u64 = 16
+priv const IGNORE_ENTRIES: u64 = 512
+priv const WATCH_DEBOUNCE_MS: u64 = 150
+priv const SAMPLE_PATHS: u64 = 5
+
+priv struct WatchedPath { path: str, git: bool, common: bool = false }
+
+priv struct Subscription {
+    id: str,
+    paths: Vec<WatchedPath>,
+    // Where a Git directory can appear, and the ones found so far.
+    projects: Vec<str>,
+    found: Map<str, bool>,
+    ignore: Set<str>
+}
+
+// Changes not reported yet. A client needs only a few examples.
+priv struct Refresh { id: str, git: bool, paths: Vec<str> = [], full: bool = false }
+
+priv struct Watching {
+    tree: Tree,
+    subscriptions: Vec<Subscription> = [],
+    refs: Map<str, u64> = Map.new(),
+    pending: Vec<Refresh> = [],
+    deadline: u64 = 0
+}
+
+// The service cannot continue.
+priv struct Lost { message: str }
+
+priv fn scope_name(git: bool) -> str { if git { "git" } else { "worktree" } }
+
+priv fn put_line(line: str) needs { Kernel } fails { Lost } {
+    let data = std.bytes.Bytes.with_capacity(line.len() + 1)
+    data.push_str(line)
+    data.push_byte(10)
+    let at: u64 = 0
+    while at < data.len() {
+        let n = Kernel.write(1, data.view_range(at, data.len()))
+        if n < 0 { fail Lost { message: os_error(n) } }
+        at += n.to_u64()
+    }
+}
+
+priv fn refresh_line(id: str, git: bool, paths: Vec<str>) -> str {
+    let texts: Vec<str> = []
+    for path in paths { texts.push(std.json.encode(path)) }
+    "{\"paths\":[${std.text.join(texts, ",")}],\"scope\":\"${scope_name(git)}\",\"subscriptionId\":${std.json.encode(id)},\"type\":\"watch\"}"
+}
+
+priv fn merge(mut refresh: Refresh, paths: Vec<str>, full: bool) {
+    refresh.full = refresh.full || full
+    for path in paths {
+        if refresh.paths.contains(path) { continue }
+        if refresh.paths.len() == SAMPLE_PATHS { refresh.full = true; break }
+        refresh.paths.push(path.clone())
+    }
+    if refresh.full { refresh.paths.clear() }
+}
+
+// An empty worktree list and HEAD are the client's signals for a full refresh.
+priv fn sample(refresh: Refresh) -> Vec<str> {
+    if !refresh.full { refresh.paths.clone() } else if refresh.git { ["HEAD"] } else { [] }
+}
+
+priv fn queue_refresh(mut w: Watching, id: str, git: bool, paths: Vec<str>, full: bool, now: u64) {
+    if w.deadline == 0 { w.deadline = now + WATCH_DEBOUNCE_MS }
+    for refresh in mut w.pending { if refresh.git == git && refresh.id == id { merge(mut refresh, paths, full); return } }
+    let refresh = Refresh { id: id.clone(), git }
+    merge(mut refresh, paths, full)
+    w.pending.push(refresh)
+}
+
+priv fn flush_due(mut w: Watching) needs { Kernel, std.sys.Clock } fails { Lost } {
+    if w.deadline == 0 || wire.milliseconds() < w.deadline { return }
+    w.deadline = 0
+    let due = std.mem.replace(mut w.pending, [])
+    for refresh in due { put_line(refresh_line(refresh.id, refresh.git, sample(refresh)))? }
+}
+
+priv fn add_path(mut w: Watching, path: str) needs { Kernel } fails { Unwatchable } {
+    let count = w.refs.lookup(path) ?? 0
+    w.refs.insert(path.clone(), count + 1)
+    if count > 0 { return }
+    let result: Result<(), Unwatchable> = try {
+        set_roots(mut w.tree, w.refs.keys())?
+        watch_root(mut w.tree, path)?
+    }
+    if (move result).err() is .Some(refused) { remove_path(mut w, path); fail refused }
+}
+
+priv fn remove_path(mut w: Watching, path: str) needs { Kernel } {
+    let count = w.refs.lookup(path) ?? 0
+    if count == 0 { return }
+    if count > 1 { w.refs.insert(path.clone(), count - 1); return }
+    let _ = w.refs.remove(path)
+    // The roots are updated even when a folder can no longer be covered, and
+    // whoever still needs that folder hears about it at its next change.
+    let _ = (try set_roots(mut w.tree, w.refs.keys())).is_ok()
+    unwatch_root(mut w.tree, path)
+}
+
+priv fn add_paths(mut w: Watching, paths: Vec<str>) needs { Kernel } fails { Unwatchable } {
+    for i in 0..paths.len() {
+        add_path(mut w, paths[i]) catch { Unwatchable { code, message } => {
+            for path in paths[0..i] { remove_path(mut w, path) }
+            fail Unwatchable { code, message }
+        } }
+    }
+}
+
+priv fn refused(code: str, message: str) -> Unwatchable { Unwatchable { code: code.clone(), message: message.clone() } }
+
+priv fn lookup_failure(error: i64) -> Unwatchable needs { Kernel } {
+    let code = match error { -2 => "ENOENT", -17 => "EEXIST", -1 | -13 => "EACCES", -22 => "EINVAL", _ => "EIO" }
+    Unwatchable { code, message: os_error(error) }
+}
+
+priv fn subscription_id(body: std.json.DocNode) -> str fails { Unwatchable } {
+    let id = wire_text(member_of(body, "subscriptionId"))
+    if id.is_empty() || id.len() > 256 { fail refused("EINVAL", "subscriptionId required") }
+    id
+}
+
+priv fn member_of(node: std.json.DocNode, name: str) -> Option<std.json.DocNode> from { node } {
+    if node.is_object() { node.get(name) } else { .None }
+}
+
+priv fn member_text(node: std.json.DocNode, name: str) -> Option<str> { if member_of(node, name) is .Some(found) { found.as_str() } else { .None } }
+
+priv fn ignored_names(body: std.json.DocNode) -> Set<str> {
+    let names: Set<str> = Set.new()
+    let .Some(list) = member_of(body, "ignore") else { return names }
+    if !list.is_array() { return names }
+    let taken: u64 = 0
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let name = item.as_str() ?? ""
+        if name.is_empty() || name.len() > 256 { continue }
+        if taken == IGNORE_ENTRIES { break }
+        taken += 1
+        let _ = names.insert(name)
+    }
+    names
+}
+
+priv fn requested_path(entry: std.json.DocNode, root: str, real_root: str) -> WatchedPath needs { Kernel } fails { Unwatchable } {
+    let .Some(raw) = member_text(entry, "path") else { fail refused("EINVAL", "paths[].path required") }
+    let scope = wire_text(member_of(entry, "scope"))
+    if scope != "git" && scope != "worktree" { fail refused("EINVAL", "paths[].scope must be git or worktree") }
+    let .Some(path) = absolute(name_text(raw)) else { fail refused("EINVAL", "watch path must be absolute") }
+    if !within(path, root) { fail refused("ESCAPE", "$raw escapes projectRoot") }
+    match real_path(path) {
+        .Err(error) => fail lookup_failure(error),
+        .Ok(real) => {
+            if !within(real, real_root) { fail refused("ESCAPE", "$raw escapes projectRoot") }
+            if !is_folder(real, true) { fail refused("ENOTDIR", "watch target is not a directory: $raw") }
+            WatchedPath { path: real, git: scope == "git" }
+        }
+    }
+}
+
+priv fn holds_path(paths: Vec<WatchedPath>, path: str, git: bool) -> bool {
+    for item in paths { if item.git == git && item.path == path { return true } }
+    false
+}
+
+priv fn subscribe(mut w: Watching, body: std.json.DocNode) -> str needs { Kernel } fails { Unwatchable } {
+    let id = subscription_id(body)?
+    for known in w.subscriptions { if known.id == id { fail refused("EEXIST", "subscriptionId already active") } }
+    let .Some(root) = absolute(name_text(wire_text(member_of(body, "projectRoot")))) else { fail refused("EINVAL", "projectRoot must be absolute") }
+    let real_root = match real_path(root) { .Ok(path) => path, .Err(error) => fail lookup_failure(error) }
+    if !is_folder(real_root, true) { fail refused("ENOTDIR", "projectRoot must be a directory") }
+    let .Some(list) = member_of(body, "paths") else { fail refused("EINVAL", "paths[] required") }
+    if !list.is_array() || list.len() == 0 || list.len() > WATCH_PATHS { fail refused("EINVAL", "paths[] required") }
+    let paths: Vec<WatchedPath> = []
+    let projects: Vec<str> = []
+    let it = list.elems()
+    while it.next(list) is .Some(entry) {
+        let item = requested_path(entry, root, real_root)?
+        if holds_path(paths, item.path, item.git) { continue }
+        if !item.git { projects.push(item.path.clone()) }
+        paths.push(item)
+    }
+    let found = git_paths(projects)
+    for path in found.keys() {
+        if !holds_path(paths, path, true) { paths.push(WatchedPath { path: path.clone(), git: true, common: found.lookup(path) ?? false }) }
+    }
+    let wanted: Vec<str> = []
+    for item in paths { wanted.push(item.path.clone()) }
+    add_paths(mut w, wanted)?
+    w.subscriptions.push(Subscription { id: id.clone(), paths, projects, found, ignore: ignored_names(body) })
+    id
+}
+
+// Whether there was nothing to end.
+priv fn unsubscribe(mut w: Watching, id: str) -> bool needs { Kernel } {
+    w.pending.retain { refresh => refresh.id != id }
+    if w.pending.is_empty() { w.deadline = 0 }
+    for i in 0..w.subscriptions.len() {
+        if w.subscriptions[i].id != id { continue }
+        let gone = w.subscriptions.swap_remove(i) catch { NotFound { .. } => return true }
+        for item in gone.paths { remove_path(mut w, item.path) }
+        return false
+    }
+    true
+}
+
+priv fn refresh_found(mut w: Watching, i: u64) needs { Kernel } fails { Unwatchable } {
+    let old = w.subscriptions[i].found.clone()
+    let found = git_paths(w.subscriptions[i].projects)
+    let added: Vec<str> = []
+    let same = old.len() == found.len()
+    for path in found.keys() {
+        if !old.contains(path) { added.push(path.clone()) }
+        if old.lookup(path) != found.lookup(path) { same = false }
+    }
+    if same { return }
+    add_paths(mut w, added)?
+    for path in old.keys() { if !found.contains(path) { remove_path(mut w, path) } }
+    w.subscriptions[i].paths.retain { item => !item.git || !old.contains(item.path) }
+    for path in found.keys() {
+        let common = found.lookup(path) ?? false
+        let known = false
+        for item in w.subscriptions[i].paths { if item.git && item.common == common && item.path == path { known = true } }
+        if !known { w.subscriptions[i].paths.push(WatchedPath { path: path.clone(), git: true, common }) }
+    }
+    w.subscriptions[i].found = found
+}
+
+// Events were lost, and one of them can have announced a folder. Drop the Git
+// directories that are gone, then register every root again.
+priv fn refresh_everything(mut w: Watching, now: u64) needs { Kernel } fails { Unwatchable } {
+    for i in 0..w.subscriptions.len() { refresh_found(mut w, i)? }
+    let roots = w.refs.keys()
+    for root in roots { unwatch_root(mut w.tree, root) }
+    for root in roots { watch_root(mut w.tree, root)? }
+    for i in 0..w.subscriptions.len() {
+        for git in [false, true] {
+            let used = false
+            for item in w.subscriptions[i].paths { used = used || item.git == git }
+            if used { queue_refresh(mut w, w.subscriptions[i].id.clone(), git, [], true, now) }
+        }
+    }
+}
+
+priv fn ignored_worktree(name: str, ignore: Set<str>) -> bool {
+    if wire.project_noise(name) { return true }
+    // Keep the root's own Git events while its metadata is being discovered.
+    if ignore.is_empty() || name == ".git" || name.starts_with(".git/") { return false }
+    ignore.contains(name[0..std.bytes.find_byte(name, 0, name.len(), 47)])
+}
+
+// Adding or removing a linked checkout matters: the files Git wrote first can
+// be older than the watch on their folder.
+priv fn ignored_git(name: str, change: Change) -> bool {
+    wire.git_noise(name) && (!changes_folder(change) || wire.git_noise("$name/"))
+}
+
+priv fn relevant(sub: Subscription, item: WatchedPath, change: Change, path: str) -> Option<str> {
+    if !within(path, item.path) { return .None }
+    let name = shown_below(path, item.path)
+    if name.is_empty() || (item.git && ignored_git(name, change)) || (!item.git && ignored_worktree(name, sub.ignore)) ||
+        (item.common && (name == "worktrees" || name.starts_with("worktrees/"))) { return .None }
+    .Some(name)
+}
+
+priv fn moves_metadata(sub: Subscription, path: str) -> bool {
+    for root in sub.projects { if path == joined(root, ".git") { return true } }
+    for git in sub.found.keys_view() { if path == joined(git, "commondir") { return true } }
+    false
+}
+
+priv fn changed(mut w: Watching, change: Change, path: str, now: u64) needs { Kernel } fails { Lost } {
+    if unwanted(w.tree, change, path) {
+        // A moved folder keeps its watches, which now name the wrong place.
+        if change == .Renamed { let stale = watched_below(w.tree, path); drop_watches(mut w.tree, stale) }
+        return
+    }
+    let gone = change == .Renamed || change == .Removed || change == .RemovedFolder || change == .RemovedOther
+    if gone && w.refs.contains(path) { fail Lost { message: "watched root removed or renamed" } }
+    follow(mut w.tree, change, path) catch { Unwatchable { message, .. } => fail Lost { message: "notify backend failed: $message" } }
+    let moved: Vec<u64> = []
+    for i in 0..w.subscriptions.len() {
+        if moves_metadata(w.subscriptions[i], path) { moved.push(i) }
+        for k in 0..w.subscriptions[i].paths.len() {
+            let .Some(name) = relevant(w.subscriptions[i], w.subscriptions[i].paths[k], change, path) else { continue }
+            let git = w.subscriptions[i].paths[k].git
+            queue_refresh(mut w, w.subscriptions[i].id.clone(), git, [name], false, now)
+        }
+    }
+    for i in moved { refresh_found(mut w, i) catch { Unwatchable { message, .. } => fail Lost { message } } }
+}
+
+priv fn change_of(mask: u32) -> Option<Change> {
+    let folder = mask & 0x40000000 != 0
+    if mask & 0x100 != 0 { .Some(if folder { .AddedFolder } else { .Added }) }
+    else if mask & 0x200 != 0 { .Some(if folder { .RemovedFolder } else { .Removed }) }
+    else if mask & 0x400 != 0 { .Some(.RemovedFolder) }
+    else if mask & 0x2000 != 0 { .Some(.RemovedOther) }
+    else if mask & 0x8c0 != 0 { .Some(.Renamed) }
+    else if mask & 6 != 0 { .Some(.Modified) }
+    else { .None }
+}
+
+priv fn word(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24
+}
+
+// One buffer of kernel records: watch, mask, cookie, size, then a padded name.
+priv fn read_changes(mut w: Watching, records: [u8]) needs { Kernel, std.sys.Clock } fails { Lost } {
+    let now = wire.milliseconds()
+    let at: u64 = 0
+    while at + 16 <= records.len() {
+                let first = at
+        let mask = word(records, at + 4)
+        let end = at + 16 + word(records, at + 12).to_u64()
+        let name = records[at + 16..std.bytes.find_byte(records, at + 16, end, 0)]
+        at = end
+        if mask & 0x4000 != 0 {
+            refresh_everything(mut w, now) catch { Unwatchable { message, .. } => fail Lost { message } }
+            continue
+        }
+        // Only a lost event has no watch.
+        let watch = word(records, first).to_i32()
+        if mask & 0x8000 != 0 { let _ = w.tree.names.remove(watch); continue }
+        let .Some(change) = change_of(mask) else { continue }
+        // Released watches can still have records in the queue.
+        for folder in w.tree.names.get_cloned(watch) ?? [] {
+            changed(mut w, change, if name.is_empty() { folder.clone() } else { joined(folder, name_text(name)) }, now)?
+        }
+    }
+}
+
+// The reply's data, then the lines that follow it.
+priv fn watch_operation(mut w: Watching, op: str, body: std.json.DocNode) -> Vec<str> needs { Kernel } fails { Unwatchable } {
+    match op {
+        "/v1/watch/subscribe" => {
+            let id = subscribe(mut w, body)?
+            let lines: Vec<str> = ["{\"ok\":true}"]
+            for sub in w.subscriptions {
+                if sub.id != id { continue }
+                for item in sub.paths { lines.push(refresh_line(id, item.git, if item.git { ["HEAD"] } else { [] })) }
+            }
+            lines
+        },
+        "/v1/watch/unsubscribe" => ["{\"noop\":${unsubscribe(mut w, subscription_id(body)?)},\"ok\":true}"],
+        _ => fail refused("EINVAL", "unknown watch operation")
+    }
+}
+
+priv fn watch_request(mut w: Watching, line: [u8]) needs { Kernel } fails { Lost } {
+    let doc = wire.document(line, .LastWins) catch { bad => {
+        put_line(reply_error("", "EINVAL", "invalid JSON: ${wire.describe(line, wire.syntax(line, bad))}"))?
+        return
+    } }
+    let root = doc.root()
+    let id = wire_text(member_of(root, "id"))
+    let .Some(op) = member_text(root, "op") else {
+        put_line(reply_error(id, "EINVAL", "op is required"))?
+        return
+    }
+    let empty = std.json.Doc.parse("null") catch { std.json.Bad { .. } => return }
+    let body = member_of(root, "body") ?? empty.root()
+    let lines = watch_operation(mut w, op, body) catch { Unwatchable { code, message } => {
+        put_line(reply_error(id, code, message))?
+        return
+    } }
+    put_line("{\"data\":${lines[0]},\"id\":${std.json.encode(id)},\"ok\":true}")?
+    for extra in lines[1..lines.len()] { put_line(extra)? }
+}
+
+// True at the end of the input.
+priv fn read_requests(mut w: Watching, mut reader: childio.LineReader) -> bool needs { Kernel, childio.Input } fails { Lost } {
+    loop {
+        match reader.read(WATCH_LINE, 0, .Drain) {
+            .Idle => return false,
+            .Eof | .Error => return true,
+            .Large(_) => put_line(reply_error("", "EINVAL", if reader.ended() { "unterminated watch command" } else { "watch command exceeds 64 KiB" }))?,
+            .Line { bytes, terminated } => {
+                if !terminated { put_line(reply_error("", "EINVAL", "unterminated watch command"))?; continue }
+                let end = if !bytes.is_empty() && bytes.byte(bytes.len() - 1) == 13 { bytes.len() - 1 } else { bytes.len() }
+                watch_request(mut w, bytes.view_range(0, end))?
+            }
+        }
+    }
+}
+
+priv fn watch_loop(mut w: Watching) needs { Kernel, childio.Input, std.sys.Clock } fails { Lost } {
+    let reader = childio.LineReader.new()
+    let records = Vec.filled<u8>(65536, 0)
+    let items: Vec<Watch> = [Watch { fd: 0, wanted: 1 }, Watch { fd: w.tree.fd, wanted: 1 }]
+    loop {
+        flush_due(mut w)?
+        let wait = if w.deadline == 0 { -1 } else { w.deadline.saturating_sub(wire.milliseconds()).to_i32() }
+        let _ = Kernel.poll(mut items.slice_mut(0, 2), wait)
+        if items[1].ready != 0 {
+            let n = Kernel.read(w.tree.fd, mut records.slice_mut(0, records.len()))
+            if n < 0 && n != EAGAIN { fail Lost { message: "notify backend failed: ${os_error(n)}" } }
+            if n > 0 { read_changes(mut w, records[0..n.to_u64()])? }
+        }
+        if items[0].ready != 0 && read_requests(mut w, mut reader)? { return }
+    }
+}
+
+priv fn serve_watches() -> u8 needs { Kernel, childio.Input, std.sys.Clock, std.sys.Stdio } {
+    let fd = Kernel.watches()
+    if fd < 0 { log("cannot create WSL watcher: ${os_error(fd)}"); return 2 }
+    put_line("{\"gitIndexEvents\":true,\"helper\":\"poracode-wslexec\",\"mode\":\"watch\",\"protocolVersion\":1}") catch {
+        Lost { message } => { log("watch hello failed: $message"); return 1 }
+    }
+    let w = Watching { tree: Tree { fd } }
+    watch_loop(mut w) catch { Lost { message } => { log("watch service failed: $message"); return 2 } }
+    0
+}

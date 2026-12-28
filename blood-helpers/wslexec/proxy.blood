@@ -1,0 +1,279 @@
+namespace wslexec
+
+// One request from an agent to the browser tools of the host. It is sent
+// once: a failed request is never repeated, because it can have arrived.
+priv const PROXY_REQUEST: u64 = 1048576
+priv const PROXY_RESPONSE: u64 = 16777216
+priv const PROXY_BODY_MS: u64 = 30000
+priv const PROXY_UPSTREAM_MS: u64 = 120000
+priv const PROBE_MS: u64 = 3000
+priv const PROBE_PATH: str = "PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+
+priv struct Proxy {
+    kind: Option<std.bytes.Bytes> = .None,
+    session: Option<std.bytes.Bytes> = .None,
+    // Where the request goes, once the network mode is known.
+    host: str = "",
+    port: u64 = 0,
+    path: str = "",
+    run: Option<Run> = .None,
+    feed: Feed = Feed { fd: -1 },
+    out: Outbox = Outbox { fd: -1 },
+    seen: u64 = 0,
+    head: Head = Head {},
+    body: Body = Body { done: true },
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn rpc_reply(status: u64, message: str) -> Reply {
+    json_reply_plain(status, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"$message\"}}")
+}
+
+priv fn json_reply_plain(status: u64, body: str) -> Reply { Reply { status, headers: [header("content-type", "application/json")], body: bytes_of(body) } }
+priv fn upstream_failure() -> Reply { rpc_reply(502, "browser MCP upstream request failed") }
+priv fn upstream_missing() -> Reply { rpc_reply(503, "browser MCP upstream unavailable") }
+
+priv fn local_origin(raw: str) -> bool {
+    let .Some(uri) = uri_of(raw) else { return false }
+    if (uri.scheme != "http" && uri.scheme != "https") || uri.authority.contains("@") { return false }
+    match host_of(uri.authority) { "localhost" | "127.0.0.1" | "[::1]" => true, _ => false }
+}
+
+priv fn preflight(head: Head) -> Reply {
+    let reply = Reply { status: 204 }
+    let .Some(origin) = header_of(head.headers, "origin") else { return reply }
+    if local_origin(header_text(origin) ?? "") {
+        reply.headers.push(Header { name: "access-control-allow-origin", value: origin })
+        reply.headers.push(header("access-control-allow-headers", "Authorization, X-Poracode-Token, Content-Type, Mcp-Session-Id"))
+        reply.headers.push(header("access-control-allow-methods", "POST, GET, OPTIONS"))
+    }
+    reply
+}
+
+// The replies that need no upstream.
+priv fn direct_reply(head: Head) -> Option<Reply> {
+    match head.method {
+        "POST" => .None,
+        "OPTIONS" => .Some(preflight(head)),
+        "GET" => .Some(Reply { status: 405, headers: [header("allow", "POST")] }),
+        _ => .Some(json_reply_plain(405, "{\"error\":\"method not allowed\"}"))
+    }
+}
+
+priv fn configured(s: Settings) -> Option<Uri> {
+    if wire.trim(s.token).is_empty() { return .None }
+    let uri = uri_of(s.upstream)?
+    let host = host_of(uri.authority)
+    if uri.scheme != "http" || uri.authority.contains("@") || port_of(uri.authority).is_none() || (host != "localhost" && host != "127.0.0.1") { return .None }
+    let end = uri.path.len()
+    while end > 0 && uri.path.byte(end - 1) == 47 { end -= 1 }
+    uri.path = "${uri.path[0..end]}/mcp${uri.query}"
+    if uri.path.len() > 65500 { .None } else { .Some(uri) }
+}
+
+priv fn begin_proxy(mut visit: Visit, s: Settings, head: Head, now: u64, mut scratch: Vec<u8>) needs { Kernel, std.sys.Clock } {
+    let .Some(uri) = configured(s) else { send_reply_to(mut visit, upstream_missing(), mut scratch); return }
+    visit.proxy = Proxy { kind: header_of(head.headers, "content-type"), session: header_of(head.headers, "mcp-session-id"),
+        host: "127.0.0.1", port: port_of(uri.authority) ?? 0, path: uri.path.clone() }
+    visit.stage = .Mode
+    begin_probe(mut visit, "wslinfo", ["--networking-mode"], now)
+}
+
+priv fn begin_probe(mut visit: Visit, program: str, args: Vec<str>, now: u64) needs { Kernel, std.sys.Clock } {
+    let command = Command { program: program.clone(), cwd: ".", args: args.clone(), timeout: PROBE_MS, max_output: 1048576 }
+    visit.proxy.run = (try start_run(command, [PROBE_PATH], 0, 0)).ok()
+    visit.deadline = now + PROBE_MS
+}
+
+// The output of a successful probe, None for a failed one. Wait is an error
+// so that the caller can return to the loop.
+priv fn probed(mut visit: Visit, now: u64, mut scratch: Vec<u8>) -> Option<str> needs { Kernel, std.sys.Clock } fails { Unfinished } {
+    let .Some(run) = std.mem.replace(mut visit.proxy.run, Option<Run>.None) else { return .None }
+    let budget = std.u64.MAX
+    capture(mut run.out, mut budget, mut scratch)
+    capture(mut run.err, mut budget, mut scratch)
+    if run.status < 0 {
+        if Kernel.exited(run.pid) != 0 { end_run(mut run, .Natural) }
+        else if now >= visit.deadline { end_run(mut run, .TimedOut) }
+        else { visit.proxy.run = .Some(run); fail Unfinished {} }
+        capture(mut run.out, mut budget, mut scratch)
+    }
+    close_run(mut run)
+    if run.ending == .Natural && run.status == 0 { .Some(std.text.from_utf8_lossy(run.out.data)) } else { .None }
+}
+
+@derive(Copy)
+priv struct Unfinished {}
+
+priv fn private_address(text: str) -> bool {
+    let parts = text.split(".")
+    if parts.len() != 4 { return false }
+    let octets: Vec<u64> = []
+    for part in parts {
+        let .Some(value) = length_of(part) else { return false }
+        if value > 255 || part.len() > 3 || (part.len() > 1 && part.starts_with("0")) { return false }
+        octets.push(value)
+    }
+    octets[0] == 10 || (octets[0] == 172 && octets[1] >= 16 && octets[1] < 32) || (octets[0] == 192 && octets[1] == 168)
+}
+
+priv fn words(line: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let word = ""
+    for c in line.chars() {
+        if !std.text.is_whitespace(c) { word.push_char(c); continue }
+        if !word.is_empty() { found.push(word.clone()); word = "" }
+    }
+    if !word.is_empty() { found.push(word) }
+    found
+}
+
+priv fn gateway_of(text: str) -> Option<str> {
+    for line in text.split("\n") {
+        let parts = words(line)
+        if parts.len() > 2 && parts[0] == "default" && parts[1] == "via" && private_address(parts[2]) { return .Some(parts[2].clone()) }
+    }
+    .None
+}
+
+priv fn proxy_request(visit: Visit, token: str) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.with_capacity(visit.data.len() + 512)
+    text.push_str("POST ${visit.proxy.path} HTTP/1.1\r\nauthorization: Bearer $token\r\nhost: ${visit.proxy.host}:${visit.proxy.port}\r\ncontent-type: ")
+    if visit.proxy.kind is .Some(kind) { text.push_bytes(kind) } else { text.push_str("application/json") }
+    if visit.proxy.session is .Some(session) { text.push_str("\r\nmcp-session-id: "); text.push_bytes(session) }
+    if !visit.data.is_empty() { text.push_str("\r\ncontent-length: ${visit.data.len()}") }
+    text.push_str("\r\n\r\n")
+    text.push_bytes(visit.data)
+    text
+}
+
+priv fn connect_upstream(mut visit: Visit, now: u64, mut scratch: Vec<u8>) needs { Kernel } {
+    let fd = Kernel.dial(visit.proxy.host, visit.proxy.port.to_u16())
+    if fd < 0 { send_reply_to(mut visit, upstream_failure(), mut scratch); return }
+    visit.proxy.feed = Feed { fd }
+    visit.proxy.out = Outbox { fd }
+    visit.stage = .Dial
+    visit.deadline = now + PROXY_UPSTREAM_MS
+}
+
+priv fn close_proxy(mut proxy: Proxy) needs { Kernel, std.sys.Clock } {
+    if std.mem.replace(mut proxy.run, Option<Run>.None) is .Some(run) {
+        if run.status < 0 { end_run(mut run, .Cancelled) }
+        close_run(mut run)
+    }
+    Kernel.close(proxy.feed.fd)
+    proxy.feed.fd = -1
+}
+
+priv fn finish_proxy(mut visit: Visit, reply: Reply, mut scratch: Vec<u8>) needs { Kernel, std.sys.Clock } {
+    close_proxy(mut visit.proxy)
+    visit.proxy = Proxy {}
+    send_reply_to(mut visit, reply, mut scratch)
+}
+
+// The head of the answer, after any that only inform. True when it is there.
+priv fn receive_answer(mut proxy: Proxy, mut scratch: Vec<u8>) -> bool needs { Kernel } fails { Stop } {
+    loop {
+        let size = unread(proxy.feed)
+        if size > 0 && (proxy.seen == 0 || holds_end(proxy.feed.data.view_range(proxy.feed.at, proxy.feed.data.len()), proxy.seen)) {
+            let parsed = try response_head(proxy.feed.data.view_range(proxy.feed.at, proxy.feed.data.len()))
+            if parsed is .Err(.Malformed) || parsed is .Err(.Large) { fail Stop.Malformed }
+            if (move parsed).ok() is .Some(head) {
+                take_bytes(mut proxy.feed, head.size)
+                proxy.seen = 0
+                if head.status < 200 && head.status != 101 { continue }
+                proxy.body = response_body(head)?
+                proxy.head = head
+                return true
+            }
+        }
+        if size >= 417792 { fail Stop.Large }
+        proxy.seen = size
+        let n = receive(mut proxy.feed, mut scratch, scratch.len() + size)
+        if n == EAGAIN { return false }
+        if n <= 0 { fail Stop.Partial }
+    }
+}
+
+priv fn receive_content(mut proxy: Proxy, mut scratch: Vec<u8>) -> bool needs { Kernel } fails { Stop } {
+    while !proxy.body.done {
+        match next_piece(mut proxy.body, mut proxy.feed, mut proxy.data, mut scratch) {
+            .Wait => return false,
+            .Broken => fail Stop.Partial,
+            .Got | .End => {}
+        }
+        if proxy.data.len() > PROXY_RESPONSE { fail Stop.Large }
+    }
+    true
+}
+
+priv fn proxy_reply(mut proxy: Proxy) -> Reply {
+    let headers: Vec<Header> = []
+    for name in ["content-type", "cache-control", "mcp-session-id"] {
+        if header_of(proxy.head.headers, name) is .Some(value) { headers.push(Header { name: name.clone(), value }) }
+    }
+    Reply { status: proxy.head.status, headers, body: std.mem.replace(mut proxy.data, std.bytes.Bytes.new()) }
+}
+
+// One step of a proxied request. False while it has to wait.
+priv fn advance_proxy(mut visit: Visit, s: Settings, now: u64, mut scratch: Vec<u8>) -> bool needs { Kernel, std.sys.Clock } {
+    let late = now >= visit.deadline
+    match visit.stage {
+        .Mode => {
+            let output = probed(mut visit, now, mut scratch) catch { Unfinished {} => return false }
+            // Only in its NAT mode is the default route the Windows host. In
+            // any other it can be a router, which must not see the token.
+            if std.text.ascii_lower_str(wire.trim(output ?? "").to_owned()) == "nat" {
+                visit.stage = .Gateway
+                begin_probe(mut visit, "ip", ["route", "show", "default"], now)
+            } else { visit.stage = .Collect; visit.deadline = now + PROXY_BODY_MS }
+        },
+        .Gateway => {
+            let output = probed(mut visit, now, mut scratch) catch { Unfinished {} => return false }
+            if gateway_of(output ?? "") is .Some(address) { visit.proxy.host = address; visit.stage = .Collect; visit.deadline = now + PROXY_BODY_MS }
+            else { finish_proxy(mut visit, upstream_missing(), mut scratch) }
+        },
+        .Collect => match collect(mut visit, PROXY_REQUEST, mut scratch) {
+            .End => connect_upstream(mut visit, now, mut scratch),
+            .Wait => { if !late { return false }; finish_proxy(mut visit, rpc_reply(408, "browser MCP proxy request failed"), mut scratch) },
+            .Got | .Broken => finish_proxy(mut visit, rpc_reply(413, "browser MCP proxy request failed"), mut scratch)
+        },
+        .Dial => {
+            let items = [Watch { fd: visit.proxy.feed.fd, wanted: 2 }]
+            let _ = Kernel.poll(mut items, 0)
+            if items[0].ready == 0 && !late { return false }
+            if items[0].ready == 0 || Kernel.connected(visit.proxy.feed.fd) != 0 { finish_proxy(mut visit, upstream_failure(), mut scratch) }
+            else if header_text(s.token).is_none() { finish_proxy(mut visit, upstream_missing(), mut scratch) }
+            else {
+                visit.proxy.out.data = proxy_request(visit, s.token)
+                visit.stage = .Answer
+                visit.deadline = now + PROXY_UPSTREAM_MS
+            }
+        },
+        .Answer => {
+            drain(mut visit.proxy.out, 65536)
+            let there = receive_answer(mut visit.proxy, mut scratch) catch { Stop.Partial | Stop.Malformed | Stop.Large => { finish_proxy(mut visit, upstream_failure(), mut scratch); return true } }
+            if there { visit.stage = .Content; visit.deadline = now + PROXY_BODY_MS }
+            else if late { finish_proxy(mut visit, upstream_failure(), mut scratch) }
+            else { return false }
+        },
+        _ => {
+            drain(mut visit.proxy.out, 65536)
+            let whole = receive_content(mut visit.proxy, mut scratch) catch { Stop.Partial | Stop.Malformed | Stop.Large => { finish_proxy(mut visit, upstream_failure(), mut scratch); return true } }
+            if !whole && !late { return false }
+            let reply = if whole { proxy_reply(mut visit.proxy) } else { upstream_failure() }
+            finish_proxy(mut visit, reply, mut scratch)
+        }
+    }
+    true
+}
+
+priv fn proxy_interest(visit: Visit, mut items: Vec<Watch>) {
+    if visit.proxy.run is .Some(run) {
+        items.push(Watch { fd: run.out.fd, wanted: 1 })
+        items.push(Watch { fd: run.err.fd, wanted: 1 })
+    }
+    if visit.proxy.feed.fd < 0 { return }
+    let wanted: i32 = (if visit.stage == .Dial { 2 } else { 1 }) + if visit.stage != .Dial && waiting(visit.proxy.out) > 0 { 2 } else { 0 }
+    items.push(Watch { fd: visit.proxy.feed.fd, wanted })
+}

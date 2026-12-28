@@ -1,0 +1,174 @@
+namespace hook
+
+// The typed shape is applied to the complete mapping first, so evaluation
+// never sees a missing or mistyped field.
+priv fn mapping(bytes: [u8]) -> std.bytes.Bytes fails { std.json.Bad } {
+    let records: Vec<Vec<wire.Member>> = [
+        [
+            wire.Member { name: "agentKind", shape: .Text }, wire.Member { name: "pluginVersion", shape: .Text },
+            wire.Member { name: "eventSource", shape: .MaybeText }, wire.Member { name: "eventNormalize", shape: .MaybeText },
+            wire.Member { name: "sessionId", shape: .Texts }, wire.Member { name: "extra", shape: .Records(1) },
+            wire.Member { name: "rules", shape: .Records(2) }, wire.Member { name: "stdout", shape: .TextMap }
+        ],
+        [
+            wire.Member { name: "from", shape: .Text, required: true }, wire.Member { name: "to", shape: .Text, required: true },
+            wire.Member { name: "kind", shape: .MaybeText }, wire.Member { name: "maxLength", shape: .MaybeUnsigned }
+        ],
+        [
+            wire.Member { name: "event", shape: .MaybeText }, wire.Member { name: "events", shape: .Texts },
+            wire.Member { name: "intent", shape: .Text, required: true }, wire.Member { name: "debug", shape: .MaybeFlag },
+            wire.Member { name: "when", shape: .MaybeRecord(3) }
+        ],
+        [
+            wire.Member { name: "any", shape: .MaybeRecords(3) }, wire.Member { name: "all", shape: .MaybeRecords(3) },
+            wire.Member { name: "path", shape: .MaybeText }, wire.Member { name: "op", shape: .MaybeText },
+            wire.Member { name: "value", shape: .Any }, wire.Member { name: "values", shape: .MaybeList }
+        ]
+    ]
+    wire.struct_json(bytes, records)?
+}
+
+priv fn text(node: std.json.DocNode, name: str) -> Option<str> { node.get(name)?.as_str() }
+
+// Handles below a node borrow from it, so the visitor runs at the end of the
+// path instead of returning the handle.
+priv fn descend<R>(node: std.json.DocNode, path: str, visit: std.json.DocNode -> R) -> Option<R> {
+    let dot = std.bytes.find_byte(path, 0, path.len(), 46)
+    let child = node.get(path[0..dot].clone())?
+    if dot == path.len() { return .Some(visit(child)) }
+    descend(child, path[dot + 1..path.len()].clone(), visit)
+}
+
+// An empty path addresses the payload itself.
+priv fn lookup<R>(payload: Option<std.json.DocNode>, path: str, visit: std.json.DocNode -> R) -> Option<R> {
+    let root = payload?
+    if path.is_empty() { .Some(visit(root)) } else { descend(root, path, visit) }
+}
+
+priv fn lookup_text(payload: Option<std.json.DocNode>, path: str) -> Option<str> {
+    let found = (lookup(payload, path) { node => node.as_str() } ?? .None)?
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+priv fn matches(condition: std.json.DocNode, op: str, field: std.json.DocNode) -> bool {
+    if op == "exists" { return !field.is_null() }
+    if op == "truthy" { return field.as_bool() == .Some(true) }
+    if op == "equals" {
+        // An explicit null is read as an absent expectation.
+        let .Some(expected) = condition.get("value") else { return false }
+        return !expected.is_null() && wire.same(expected, field)
+    }
+    if op == "in" {
+        let .Some(expected) = condition.get("values") else { return false }
+        let it = expected.elems()
+        while it.next(expected) is .Some(item) { if wire.same(item, field) { return true } }
+        return false
+    }
+    if op != "includes" { return false }
+    let .Some(expected) = text(condition, "value") else { return false }
+    let .Some(actual) = field.as_str() else { return false }
+    wire.lowercase(actual).contains(wire.lowercase(expected))
+}
+
+priv fn holds(condition: std.json.DocNode, payload: Option<std.json.DocNode>) -> bool {
+    for name in ["any", "all"] {
+        let .Some(branches) = condition.get(name) else { continue }
+        if branches.is_null() { continue }
+        let any = name == "any"
+        let it = branches.elems()
+        while it.next(branches) is .Some(branch) { if holds(branch, payload) == any { return any } }
+        return !any && branches.len() > 0
+    }
+    let .Some(path) = text(condition, "path") else { return false }
+    let .Some(op) = text(condition, "op") else { return false }
+    lookup(payload, path) { field => matches(condition, op, field) } ?? false
+}
+
+priv fn resolve_event(spec: std.json.DocNode, event: str, payload: Option<std.json.DocNode>) -> str {
+    let name = event.clone()
+    if text(spec, "eventSource") is .Some(source) { name = lookup_text(payload, source) ?? name }
+    if text(spec, "eventNormalize") == .Some("lowercase") { wire.lowercase(name) } else { name }
+}
+
+priv fn listens(rule: std.json.DocNode, event: str) -> bool {
+    if text(rule, "event") == .Some(event.clone()) { return true }
+    let .Some(events) = rule.get("events") else { return false }
+    let it = events.elems()
+    while it.next(events) is .Some(name) { if name.as_str() == .Some(event.clone()) { return true } }
+    false
+}
+
+priv fn intent(spec: std.json.DocNode, event: str, payload: Option<std.json.DocNode>, debug: bool) -> Option<str> {
+    let rules = spec.get("rules")?
+    let it = rules.elems()
+    while it.next(rules) is .Some(rule) {
+        if !listens(rule, event) { continue }
+        if rule.get("debug") is .Some(required) && required.as_bool() == .Some(!debug) { continue }
+        if rule.get("when") is .Some(condition) && !condition.is_null() && !holds(condition, payload) { continue }
+        return text(rule, "intent")
+    }
+    .None
+}
+
+priv fn session(spec: std.json.DocNode, payload: Option<std.json.DocNode>) -> Option<str> {
+    let paths = spec.get("sessionId")?
+    let it = paths.elems()
+    while it.next(paths) is .Some(path) {
+        let found = lookup_text(payload, path.as_str() ?? "")
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+priv fn static_output(spec: std.json.DocNode, event: str) -> str {
+    let .Some(outputs) = spec.get("stdout") else { return "" }
+    if outputs.get(event) is .Some(own) { return own.as_str() ?? "" }
+    let .Some(any) = outputs.get("*") else { return "" }
+    any.as_str() ?? ""
+}
+
+// A scalar limit, not a byte limit, with the same marker as the provider plugins.
+priv fn shorten(value: str, limit: Option<u64>) -> str {
+    let .Some(max) = limit else { return value.clone() }
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < value.len() {
+        if count == max { return "${value[0..at]}..." }
+        at += std.text.decode_char(value, at).len
+        count += 1
+    }
+    value.clone()
+}
+
+priv fn extracted(field: std.json.DocNode, value: std.json.DocNode) -> Option<str> {
+    let kind = text(field, "kind") ?? "string"
+    if kind == "any" { return .Some(wire.encoded(value)) }
+    if kind == "number" { return if value.is_number() { .Some(wire.encoded(value)) } else { .None } }
+    if kind == "boolean" { return if value.is_bool() { .Some(wire.encoded(value)) } else { .None } }
+    if kind == "object" { return if value.is_object() { .Some(wire.encoded(value)) } else { .None } }
+    let plain = value.as_str()?
+    if plain.is_empty() { return .None }
+    let max: Option<u64> = if field.get("maxLength") is .Some(size) { wire.unsigned(size) } else { .None }
+    .Some(std.json.encode(shorten(plain, max)))
+}
+
+priv fn extra(spec: std.json.DocNode, event: str, payload: Option<std.json.DocNode>) -> str {
+    let items: std.OrderedMap<str, str> = std.OrderedMap.new()
+    items.insert("agentNativeEvent", std.json.encode(event))
+    if spec.get("extra") is .Some(fields) {
+        let it = fields.elems()
+        while it.next(fields) is .Some(field) {
+            let found = lookup(payload, text(field, "from") ?? "") { value => extracted(field, value) } ?? .None
+            if found is .Some(json) { items.insert(text(field, "to") ?? "", json) }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    items.for_each() { key, json =>
+        out.push_byte(if out.is_empty() { 123 } else { 44 })
+        std.json.push_str(mut out, key)
+        out.push_byte(58)
+        out.push_str(json)
+    }
+    out.push_byte(125)
+    out.to_str() ?? "{}"
+}

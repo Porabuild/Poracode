@@ -310,7 +310,7 @@ def live(binary):
 def run(pair):
     cli(pair)
     for check in (http_basics, forwarding, streaming, websocket, live, registration,
-                  reconnect, origins, disconnect, error_frames, ws_errors, concurrent,
+                  reconnect, origins, disconnect, foreign_close, error_frames, ws_errors, concurrent,
                   oversized, shutdown, version_timeout, stream_abort):
         pair.compare(check.__name__, check)
     from relay_deadlines import check
@@ -419,6 +419,20 @@ def disconnect(binary):
         result = response(sock)
         require(result.endswith(b"Host disconnected."), f"pending request leaked: {result!r}")
         return result
+
+
+def foreign_close(binary):
+    """A host can close only the channels of its own visitors."""
+    with relay(binary) as server:
+        owner, _ = server.host()
+        other, _ = server.host(serverId="independent", secret="independent-key")
+        visitor = server.ws("/s/test/socket")
+        channel = owner.recv("ws-open")["id"]
+        other.json(dict(t="ws-close", id=channel))
+        other.send(9, b"processed")
+        identical("second host barrier", (10, b"processed"), other.read())
+        owner.json(dict(t="ws-data", id=channel, data="owned"))
+        return visitor.read()
 
 
 def error_frames(binary):

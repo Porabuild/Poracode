@@ -1,4 +1,4 @@
-// One-shot OS primitives only. No fallback algorithms or policy decisions.
+// OS primitives only. No fallback algorithms or policy decisions.
 // mode 1 is reserved for the RFC 6455 handshake, 2 is SHA-256, 3 is HMAC.
 #include <stddef.h>
 #include <stdint.h>
@@ -19,6 +19,58 @@
 #error OpenSSL 3 or newer is required
 #endif
 #endif
+#ifndef _WIN32
+#include <errno.h>
+#include <unistd.h>
+#endif
+
+// One read of an open file. Zero is the end, negative a failure.
+static int64_t read_file(int64_t file, uint8_t *out, size_t size) {
+#ifdef _WIN32
+    DWORD count = 0;
+    return ReadFile((HANDLE)(intptr_t)file, out, (DWORD)size, &count, NULL) ? (int64_t)count : -1;
+#else
+    ssize_t count;
+    do { count = read((int)file, out, size); } while (count < 0 && errno == EINTR);
+    return count;
+#endif
+}
+
+// SHA-256 of an open file from its position to its end.
+int32_t pc_digest_file(int64_t file, uint8_t *out, size_t size) {
+    uint8_t buffer[65536];
+    int64_t count = -1;
+    int32_t ok = 0;
+    if (size != 32) return 0;
+#ifdef __APPLE__
+    CC_SHA256_CTX state;
+    if (!CC_SHA256_Init(&state)) return 0;
+    while ((count = read_file(file, buffer, sizeof(buffer))) > 0)
+        if (!CC_SHA256_Update(&state, buffer, (CC_LONG)count)) return 0;
+    ok = count == 0 && CC_SHA256_Final(out, &state);
+#elif defined(_WIN32)
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE state = NULL;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0) return 0;
+    if (BCryptCreateHash(alg, &state, NULL, 0, NULL, 0, 0) >= 0) {
+        while ((count = read_file(file, buffer, sizeof(buffer))) > 0)
+            if (BCryptHashData(state, buffer, (ULONG)count, 0) < 0) { count = -1; break; }
+        ok = count == 0 && BCryptFinishHash(state, out, (ULONG)size, 0) >= 0;
+        BCryptDestroyHash(state);
+    }
+    BCryptCloseAlgorithmProvider(alg, 0);
+#else
+    unsigned written = 0;
+    EVP_MD_CTX *state = EVP_MD_CTX_new();
+    if (state && EVP_DigestInit_ex(state, EVP_sha256(), NULL) == 1) {
+        while ((count = read_file(file, buffer, sizeof(buffer))) > 0)
+            if (EVP_DigestUpdate(state, buffer, (size_t)count) != 1) { count = -1; break; }
+        ok = count == 0 && EVP_DigestFinal_ex(state, out, &written) == 1 && written == size;
+    }
+    EVP_MD_CTX_free(state);
+#endif
+    return ok;
+}
 
 int32_t pc_random(uint8_t *out, size_t count) {
     if (!count || count > INT32_MAX) return 0;

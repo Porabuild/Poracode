@@ -236,16 +236,7 @@ def descriptor_custody(pair, root, env):
                 continue
             extra = fcntl.fcntl(file, fcntl.F_DUPFD, floor)
             try:
-                if floor == 32:
-                    identical("ordinary inherited descriptor", b"closed",
-                              pair.compare("posix.descriptors", exercise))
-                else:
-                    # Rust's fallback caps the close loop at 65536. This is
-                    # an additional hardening assertion outside parity totals.
-                    observed = exercise(pair.rust)
-                    require(observed in (b"open", b"closed"), "unexpected reference descriptor state")
-                    identical("high descriptor leaked", b"closed", exercise(pair.blood))
-                    print(f"descriptor {extra}: Rust {observed.decode()}, Blood closed")
+                identical("inherited descriptor", b"closed", pair.compare("posix.descriptors", exercise))
             finally:
                 os.close(extra)
 

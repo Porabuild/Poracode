@@ -1,0 +1,190 @@
+namespace wslexec
+
+// One kernel watch per folder that can report a change somebody wants. The
+// kernel has no recursive mode, so the walk and the upkeep for created, moved
+// and removed folders happen here.
+priv struct Tree {
+    fd: i64,
+    // Every folder somebody asked for, and whether it is a Git directory.
+    roots: Map<str, bool> = Map.new(),
+    // Roots passed to `watch_root`. Nothing outside them is watched.
+    registered: Set<str> = Set.new(),
+    folders: std.BTreeMap<str, i32> = std.BTreeMap.new<str, i32>(),
+    // One descriptor has several names only through bind mounts.
+    names: Map<i32, Vec<str>> = Map.new()
+}
+
+priv struct Unwatchable { code: str, message: str }
+
+@derive(Copy, Eq)
+priv enum Change { Added, AddedFolder, Removed, RemovedFolder, RemovedOther, Renamed, Modified }
+
+priv fn shown_path(path: str) -> str { wire.debug_text(name_shown(path)) }
+
+priv fn missing_folder(path: str) -> Unwatchable { Unwatchable { code: "ENOENT", message: "No path was found. about [${shown_path(path)}]" } }
+
+// The same layout Git itself requires, plus linked worktree metadata.
+priv fn git_folder(root: str) -> bool needs { Kernel } {
+    is_file(joined(root, "HEAD")) && (is_file(joined(root, "commondir")) ||
+        (is_folder(joined(root, "objects"), true) && is_folder(joined(root, "refs"), true)))
+}
+
+// Whether every root that contains the path ignores it. A folder above a root
+// is kept: one root can sit inside an ignored folder of another.
+priv fn ignores(t: Tree, path: str, folder: bool) -> bool {
+    let inside = false
+    for root in t.roots.keys_view() {
+        if path.len() < root.len() && within(root, path) { return false }
+        if !within(path, root) { continue }
+        inside = true
+        let name = shown_below(path, root)
+        if name.is_empty() { return false }
+        if folder { name.push("/") }
+        let noise = if t.roots.lookup(root) ?? false { wire.git_noise(name) } else { wire.project_noise(name) }
+        if !noise { return false }
+    }
+    inside
+}
+
+priv fn shown_below(path: str, root: str) -> str { name_shown(below_root(path, root)).replace("\\", "/") }
+
+priv fn changes_folder(change: Change) -> bool { change == .AddedFolder || change == .RemovedFolder }
+
+// Whether no root cares about a change. A folder can matter although its own
+// entry does not.
+priv fn unwanted(t: Tree, change: Change, path: str) -> bool {
+    ignores(t, path, false) && (!changes_folder(change) || ignores(t, path, true))
+}
+
+priv fn is_registered(t: Tree, folder: str) -> bool {
+    for root in t.registered.items_view() { if within(folder, root) { return true } }
+    false
+}
+
+priv fn watched_below(t: Tree, folder: str) -> Vec<str> {
+    let found: Vec<str> = []
+    if t.folders.contains(folder) { found.push(folder.clone()) }
+    let prefix = if folder == "/" { "" } else { folder.clone() }
+    // A slash sorts directly before a zero, so this range is the subtree.
+    t.folders.for_each_range(.Excluded { value: "$prefix/" }, .Excluded { value: "${prefix}0" }) { path, _ => found.push(path.clone()) }
+    found
+}
+
+priv fn drop_watches(mut t: Tree, folders: Vec<str>) needs { Kernel } {
+    for folder in folders {
+        let .Some(watch) = t.folders.remove(folder) else { continue }
+        let .Some(names) = t.names.remove(watch) else { continue }
+        names.retain { name => name != folder }
+        if names.is_empty() { Kernel.unwatch(t.fd, watch) } else { t.names.insert(watch, names) }
+    }
+}
+
+// Drop the watches around a root that no remaining root wants.
+priv fn release_unwanted(mut t: Tree, root: str) needs { Kernel } {
+    let around = watched_below(t, root)
+    let above = parent_of(root)
+    while above is .Some(folder) {
+        if t.folders.contains(folder) { around.push(folder.clone()) }
+        above = parent_of(folder)
+    }
+    let gone: Vec<str> = []
+    for folder in around { if !is_registered(t, folder) || ignores(t, folder, true) { gone.push(folder.clone()) } }
+    drop_watches(mut t, gone)
+}
+
+priv fn register(mut t: Tree, folder: str) needs { Kernel } fails { Unwatchable } {
+    if t.folders.contains(folder) { return }
+    let watch = Kernel.watch(t.fd, name_argument(folder))
+    if watch == ENOSPC { fail Unwatchable { code: "EIO", message: "OS file watch limit reached. about [${shown_path(folder)}]" } }
+    // It vanished or cannot be watched. The others still can.
+    if watch < 0 { return }
+    let id = watch.to_i32()
+    let names = t.names.remove(id) ?? []
+    names.push(folder.clone())
+    t.names.insert(id, names)
+    t.folders.insert(folder.clone(), id)
+}
+
+priv fn child_folders(folder: str, mut into: Vec<str>) needs { Kernel } fails { Unwatchable } {
+    let path = name_argument(folder)
+    let names = Vec.filled<u8>(4096, 0)
+    let size: u64 = 0
+    loop {
+        let n = Kernel.folders(path, mut names.slice_mut(0, names.len()))
+        // Out of file handles, so a later attempt can succeed.
+        if n == ENFILE || n == EMFILE { fail Unwatchable { code: "EIO", message: os_error(n) } }
+        // A folder that cannot be listed has nothing to watch below it.
+        if n < 0 { return }
+        size = n.to_u64()
+        if size <= names.len() { break }
+        names = Vec.filled<u8>(size * 2, 0)
+    }
+    let at: u64 = 0
+    while at < size {
+        let end = std.bytes.find_byte(names, at, size, 0)
+        into.push(joined(folder, name_text(names[at..end])))
+        at = end + 1
+    }
+}
+
+// Watch a folder and the wanted folders below it. A level is watched before
+// it is listed: a folder created meanwhile is then either in the listing or
+// in an event.
+priv fn cover(mut t: Tree, start: str) needs { Kernel } fails { Unwatchable } {
+    let level: Vec<str> = [start.clone()]
+    while !level.is_empty() {
+        level.retain { folder => !ignores(t, folder, true) }
+        for folder in level { register(mut t, folder)? }
+        let children: Vec<str> = []
+        for folder in level { child_folders(folder, mut children)? }
+        level = children
+    }
+}
+
+// Set every folder somebody asked for, including those a watched parent
+// already covers. Each one decides for itself what it ignores.
+priv fn set_roots(mut t: Tree, roots: Vec<str>) needs { Kernel } fails { Unwatchable } {
+    let next: Map<str, bool> = Map.new()
+    for root in roots { next.insert(root.clone(), git_folder(root)) }
+    let changed: Vec<str> = []
+    for root in t.roots.keys_view() { if next.lookup(root) != t.roots.lookup(root) { changed.push(root.clone()) } }
+    for root in roots { if !t.roots.contains(root) { changed.push(root.clone()) } }
+    t.roots = next
+    for root in changed { release_unwanted(mut t, root) }
+    for root in changed {
+        if !t.roots.contains(root) { continue }
+        // Start at the highest folder on the way that is not watched yet.
+        let start = root.clone()
+        let above = parent_of(root)
+        while above is .Some(parent) {
+            if t.folders.contains(parent) || !is_registered(t, parent) { break }
+            start = parent.clone()
+            above = parent_of(parent)
+        }
+        if is_registered(t, start) && is_folder(start, false) { cover(mut t, start)? }
+    }
+}
+
+priv fn watch_root(mut t: Tree, root: str) needs { Kernel } fails { Unwatchable } {
+    let _ = t.registered.insert(root.clone())
+    cover(mut t, root)?
+    if !t.folders.contains(root) { fail missing_folder(root) }
+}
+
+priv fn unwatch_root(mut t: Tree, root: str) needs { Kernel } {
+    let _ = t.registered.remove(root)
+    release_unwanted(mut t, root)
+}
+
+// Keep up with created, moved and removed folders before acting on a change.
+priv fn follow(mut t: Tree, change: Change, path: str) needs { Kernel } fails { Unwatchable } {
+    if change == .Modified { return }
+    // The path can already name a new folder, while the watches below it still
+    // belong to the old one.
+    if change != .Added && change != .AddedFolder {
+        let stale = watched_below(t, path)
+        drop_watches(mut t, stale)
+    }
+    if change == .Added || change == .Removed || t.folders.contains(path) { return }
+    if is_registered(t, path) && is_folder(path, false) { cover(mut t, path)? }
+}

@@ -1,0 +1,15 @@
+namespace chrome_native_host
+
+test "accepted entries always carry a usable port, token and pid" (seed: u64, mut t: std.Tape) {
+    let values = ["0", "1", "-1", "4294967295", "4294967296", "1.0", "\"t\"", "\"\"", "null", "[]"]
+    let keys = ["version", "port", "token", "pid", "other"]
+    let raw = "{\"seed\":$seed"
+    let count = t.pick(7)
+    for i in 0..count { raw.push(",\"${keys[t.pick(keys.len())]}\":${values[t.pick(values.len())]}") }
+    raw.push("}")
+    if entry(raw) is .Some(found) {
+        assert found.pid > 0 && !found.token.is_empty() && found.port <= MAX_U32
+        assert raw.contains("\"version\":1,") || raw.contains("\"version\":1}")
+    }
+    assert entry(raw[0..raw.len() - 1]).is_none()
+}

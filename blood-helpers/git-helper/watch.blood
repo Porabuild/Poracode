@@ -60,8 +60,8 @@ priv fn follow_linux(handle: i64, root: str, base: str) -> bool needs { Monitor,
         if path != root {
             let .Some(rel) = relative_to(root, path) else { continue }
             if rel.starts_with(".git/") {
-                if git_noise("${rel[5..rel.len()]}/") { continue }
-            } else if rel != ".git" && ignored_tree("$rel/") { continue }
+                if wire.git_noise("${rel[5..rel.len()]}/") { continue }
+            } else if rel != ".git" && wire.ignored_tree("$rel/") { continue }
             let rc = add_dir(handle, path)
             if rc < 0 { return false }
             if rc == 0 { continue }
@@ -150,8 +150,8 @@ priv fn mark_event(mut watch: Watch, path: str, now: u64, invalid: bool) -> bool
         } else if name.starts_with(".git/") {
             let rel = name[5..name.len()].clone()
             if watch.metadata.is_empty() || rel == "commondir" { refresh = true }
-            if !git_noise(rel) { schedule(mut watch.git, now) }
-        } else if !ignored_tree(name) {
+            if !wire.git_noise(rel) { schedule(mut watch.git, now) }
+        } else if !wire.ignored_tree(name) {
             schedule(mut watch.work, now)
             if invalid || watch.paths.len() >= 256 { watch.unknown = true }
             else { let _ = watch.paths.insert(name.clone()) }
@@ -161,7 +161,7 @@ priv fn mark_event(mut watch: Watch, path: str, now: u64, invalid: bool) -> bool
         let dir = watch.metadata[i]
         if relative_to(watch.root, dir).is_some() { continue }
         let .Some(name) = relative_to(dir, path) else { continue }
-        if (i > 0 && name.starts_with("worktrees/")) || git_noise(name) { continue }
+        if (i > 0 && name.starts_with("worktrees/")) || wire.git_noise(name) { continue }
         if name == "commondir" { refresh = true }
         schedule(mut watch.git, now)
     }
@@ -251,7 +251,7 @@ priv fn watch_service() needs { Git, Monitor, childio.Input, std.sys.Fs, std.sys
             .Line { bytes, terminated } => {
                 let text = bytes.to_str() catch { std.Malformed { .. } => return }
                 let line = if terminated { "$text\n" } else { text }
-                let request = parse_request(line, .Watch) catch { Invalid { reason } => fail Failure { reason } }
+                let request = parse_request(line, .Watch) catch { wire.Invalid { reason } => fail Failure { reason } }
                 command(mut watches, request)?
                 continue
             },

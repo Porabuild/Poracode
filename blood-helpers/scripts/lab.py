@@ -7,16 +7,27 @@ import json
 import os
 import platform
 import queue
+import shutil
 import signal
 import subprocess as sp
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TMP = ROOT / "tmp"
 NATIVE = ROOT.parent / "native"
-HELPERS = ("credstore", "usage-scanner", "relay-server", "git-helper", "mcp-relay", "execd")
+STACK = ("credstore", "usage-scanner", "relay-server", "git-helper", "mcp-relay", "execd")
+# The remaining helpers are leaves. A host never starts them as one group, and
+# four of them exist on some systems only.
+TARGETS = {**dict.fromkeys((*STACK, "hook", "chrome-native-host"), ("darwin", "linux", "windows")),
+           "wslfs": ("linux",), "wslexec": ("linux",),
+           "service-launcher": ("windows",), "pty-job-owner": ("windows",)}
+HELPERS = tuple(TARGETS)
+CRATES = {"hook": "poracode-hook", "service-launcher": "server-service-launcher"}
+GUI = ("usage-scanner", "git-helper", "execd", "hook", "service-launcher", "pty-job-owner")
+VERSIONED = ("service-launcher", "pty-job-owner")
 NAMES = {h: "poracode-" + ("relay" if h == "relay-server" else h) for h in HELPERS}
 ENTRIES = {h: h.replace("-", "_") + ".main" for h in HELPERS}
 BIN = ROOT / "bin"
@@ -24,6 +35,14 @@ RUST = Path(os.environ.get("RUST_BIN_DIR", NATIVE / "target/release")).resolve()
 WINDOWS = os.name == "nt"
 EXT = ".exe" if WINDOWS else ""
 SYSTEM = platform.system().lower()
+
+
+def supported(system=SYSTEM):
+    return tuple(h for h in HELPERS if system in TARGETS[h])
+
+
+def crate(helper):
+    return NATIVE / CRATES.get(helper, helper)
 
 
 def executable(folder, helper):
@@ -70,16 +89,27 @@ DRIVERS = {
                   "mcp_recovery.py", "tls_fixture.py"),
     "execd": ("sqlite_deps.py", "executor.py", "executor_store.py", "executor_stress.py",
               "executor_boundaries.py", "host_stack.py", "fixtures/execd_child.py"),
+    "hook": ("loopback.py",),
+    "chrome-native-host": (),
+    "wslfs": (),
+    "wslexec": ("loopback.py", "wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
+    "service-launcher": (),
+    "pty-job-owner": (),
 }
+# Provider mappings are part of the forwarder's contract.
+HOOK_INPUTS = "src/supervisor/agents/*/plugin/hook-spec.json"
 
 
 def source_paths(helper, rust=False):
     """The executor's hostd.all-six scenario consumes the entire release set."""
-    helpers = set(HELPERS) if helper == "execd" else {helper}
+    helpers = set(STACK) if helper == "execd" else {helper}
     if rust:
-        folders = {"crates", "hostd", "hostdb-writer", "chrome-native-host", "mcp-relay"} | helpers
+        folders = {"crates", "hostd", "hostdb-writer", "chrome-native-host", "mcp-relay"} | {
+            CRATES.get(item, item) for item in helpers}
         paths = {NATIVE / f for f in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml")}
         paths.update(NATIVE.parent / f for f in HOST_INPUTS)
+        if helper == "hook":
+            paths.update(NATIVE.parent.glob(HOOK_INPUTS))
         for folder in folders:
             paths.update(p for p in (NATIVE / folder).rglob("*") if p.is_file() and
                          p.suffix in {".rs", ".toml", ".c", ".h", ".sh", ".json", ".ico", ".mjs"})
@@ -87,21 +117,22 @@ def source_paths(helper, rust=False):
     paths = {ROOT / "package.lock", ROOT / "workspace.blood"}
     scripts = {"lab.py", "hostd.py", "differential_verify.py", "build.py", "windows_release.py", "rust_contracts.py",
                "linux_release.py", "libraries.py", "git_deps.py", "curl_deps.py"}
-    if helper != "relay-server":
+    if helper not in ("relay-server", *VERSIONED):
         scripts.add("original_cases.py")
-    if helper != "credstore":
+    if helper in STACK and helper != "credstore":
         scripts.add("rpc.py")
     for item in helpers:
         scripts.add("verify_" + item.replace("-", "_") + ".py")
         scripts.update(DRIVERS[item])
-        paths.add(ROOT / "fuzz" / (item + ".blood"))
+        if item not in VERSIONED:
+            paths.add(ROOT / "fuzz" / (item + ".blood"))
     paths.update(ROOT / "scripts" / name for name in scripts)
     # Follow the packages' actual declared dependencies. FFI grants do not
     # imply a dependency on all other FFI users.
     folders = set(helpers)
-    if helpers & {"execd", "relay-server"}:
+    if helpers & {"execd", "relay-server", "service-launcher"}:
         folders.add("crypto")
-    if helpers & {"execd", "mcp-relay", "git-helper"}:
+    if helpers & {"execd", "mcp-relay", "git-helper", "hook", "chrome-native-host", "wslfs", "wslexec"}:
         folders.add("process")
     if "mcp-relay" in helpers:
         folders.add("tls")
@@ -122,7 +153,7 @@ def sources(helper, rust=False):
 
 
 def stack_images():
-    return {arm: {h: digest(executable(directory, h)) for h in HELPERS}
+    return {arm: {h: digest(executable(directory, h)) for h in STACK}
             for arm, directory in (("rust", RUST), ("blood", BIN))}
 
 
@@ -174,10 +205,27 @@ def git_sandbox():
 
 
 @contextlib.contextmanager
+def disposable(parent, prefix):
+    target = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        yield target
+    finally:
+        # Windows can keep both an image section and its current directory
+        # open while an exiting fixture is being released. Only poll unlink.
+        deadline = time.monotonic() + 5
+        while target.exists():
+            try:
+                shutil.rmtree(target)
+            except PermissionError:
+                if not WINDOWS or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
+@contextlib.contextmanager
 def sandbox(label):
     TMP.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=TMP, prefix=label + "-") as folder:
-        root = Path(folder)
+    with disposable(TMP, label + "-") as root:
         yield root, isolated(root)
 
 
@@ -313,6 +361,17 @@ class Pair:
         return result
 
     def hello(self):
+        if self.helper in VERSIONED:
+            # Started by the task scheduler or over a private pipe. The version
+            # line and the format of the image are all that a stager can probe.
+            line = self.compare("version", lambda binary: sp.run([binary, "--version"], capture_output=True, check=True, timeout=10).stdout)
+            name, version = line.decode().split()
+            require(name == NAMES[self.helper], "bad helper name")
+            identical("Windows PE subsystem", windows_subsystem(self.rust), windows_subsystem(self.blood))
+            self.arch = "x64"
+            self.identity = dict(helper=name, helperVersion=version, platform="win32", arch=self.arch)
+            return self.identity
+
         def probe(binary):
             with sandbox("hello") as (root, env):
                 p = sp.run([binary, "--hello"], input=b"", capture_output=True,

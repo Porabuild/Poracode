@@ -1,0 +1,90 @@
+namespace chrome_native_host
+
+priv const PROTOCOL: u64 = 1
+priv const MAX_REQUEST: u64 = 65536
+priv const STARTUP_SECONDS: u32 = 5
+priv const DEFAULT_IDS: str = "idhpcefbiobbcccipohielcldnhobcgm,nebjdbpljbmgchnecchddbiondbcdbbd"
+
+priv fn extension_id(value: str) -> bool {
+    if value.len() != 32 { return false }
+    for i in 0..32 { if value.byte(i) < 97 || value.byte(i) > 112 { return false } }
+    true
+}
+
+priv fn trusted_ids(extra: Option<str>) -> Vec<str> {
+    let ids = DEFAULT_IDS.split(",")
+    for item in (extra ?? "").split(",") {
+        let id = wire.trim(item).to_owned()
+        if extension_id(id) && !ids.contains(id) { ids.push(id) }
+    }
+    ids
+}
+
+// Chrome already enforces allowed_origins. This also covers a copy that was
+// registered with a different manifest.
+priv fn trusted_caller(args: Vec<str>, ids: Vec<str>) -> bool {
+    for id in ids { if args.contains("chrome-extension://$id/") { return true } }
+    false
+}
+
+priv fn bridge_request(body: [u8]) -> bool {
+    let doc = wire.document(body, .LastWins) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    if !root.is_object() { return false }
+    let .Some(kind) = root.get("type") else { return false }
+    let .Some(version) = root.get("version") else { return false }
+    kind.as_str() == .Some("getBridges") && version.is_number() &&
+        wire.float_value(std.text.from_utf8_lossy(version.raw_bytes())) == PROTOCOL.to_f64()
+}
+
+priv enum Input { Body(Vec<u8>), Eof, Refused }
+
+priv fn read_exact(size: u64) -> Input needs { childio.Input } {
+    let bytes = Vec.filled<u8>(size, 0)
+    let at: u64 = 0
+    while at < size {
+        let n = childio.Input.read(-1, mut bytes.slice_mut(at, size))
+        if n == -2 { continue }
+        if n < 0 { return .Refused }
+        if n == 0 { return .Eof }
+        at += n.to_u64()
+    }
+    .Body(bytes)
+}
+
+// Refuse an oversized declaration before allocating or waiting for its body.
+priv fn read_request() -> Input needs { childio.Input } {
+    let header = read_exact(4)
+    let .Body(bytes) = header else { return header }
+    let size = std.bytes.load_u32_le(bytes, 0).to_u64()
+    if size > MAX_REQUEST { .Refused } else { read_exact(size) }
+}
+
+priv fn host_dir() -> Option<str> needs { std.sys.Env } {
+    let custom = std.sys.Env.var("PORACODE_CHROME_NATIVE_HOST_DIR") ?? ""
+    if !custom.is_empty() { return .Some(custom) }
+    let home = std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    if home.is_empty() { .None } else { .Some(wire.path(home, ".poracode-chrome-bridge")) }
+}
+
+priv fn serve(args: Vec<str>) -> u8 needs { Process, childio.Input, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if Process.deadline(STARTUP_SECONDS) != 1 { return 1 }
+    let trusted = trusted_caller(args, trusted_ids(std.sys.Env.var("PORACODE_CHROME_EXTENSION_IDS")))
+    let request = read_request()
+    let body = match request { .Body(bytes) => bytes, .Eof => return 0, .Refused => return 1 }
+    let bridges: Vec<Bridge> = []
+    if trusted && bridge_request(body) && host_dir() is .Some(dir) { bridges = live_bridges(dir) }
+    let text = reply(bridges)
+    let frame = std.bytes.Bytes.with_capacity(text.len() + 4)
+    frame.push_u32_le(text.len().to_u32())
+    frame.push_str(text)
+    try { std.sys.Stdio.write_out_no_sigpipe(frame)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.contains("--hello") {
+        return wire.emit("{\"helper\":\"poracode-chrome-native-host\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":$PROTOCOL,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+    }
+    provide { Process, childio.Input } { serve(args) }
+}

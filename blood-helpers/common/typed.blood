@@ -1,0 +1,258 @@
+namespace wire
+
+// Typed serde_json diagnostics. Offsets follow the pull parser: a scalar is
+// reported at its end, a container at its opening byte.
+pub struct Invalid { pub reason: str }
+
+pub fn at_position(bytes: [u8], reason: str, offset: u64) -> Invalid {
+    Invalid { reason: describe(bytes, problem(reason, offset)) }
+}
+
+pub fn wrong_type(bytes: [u8], node: std.json.DocNode, expected: str, end: u64) -> Invalid {
+    let description = match node.kind() {
+        .Str => "string ${debug_text(node.as_str() ?? "")}", .Bool => "boolean ${quoted(node.encode())}", .Null => "null",
+        .Number => number_description(node.raw_bytes(), end) catch {
+            Problem { message, offset } => return at_position(bytes, message, offset)
+        },
+        .Array => "sequence", .Object => "map"
+    }
+    let pos = if node.is_object() || node.is_array() { end.saturating_sub(node.raw_bytes().len()) } else { end }
+    at_position(bytes, "invalid type: $description, expected $expected", pos)
+}
+
+pub fn number(ty: str, node: std.json.DocNode, bytes: [u8], end: u64) -> u64 fails { Invalid } {
+    if node.as_u64() is .Some(n) {
+        if ty != "u32" || n <= 4294967295 { return n }
+    } else if node.as_i64().is_none() || node.encode() == "-0" { fail wrong_type(bytes, node, ty, end) }
+    fail at_position(bytes, "invalid value: integer ${quoted(node.encode())}, expected $ty", end)
+}
+
+pub fn strings(node: std.json.DocNode, bytes: [u8], end: u64) -> Vec<str> fails { Invalid } {
+    if !node.is_array() { fail wrong_type(bytes, node, "a sequence", end) }
+    let result: Vec<str> = []
+    let pos = end - node.raw_bytes().len() + 1
+    let it = node.elems()
+    while it.next(node) is .Some(item) {
+        let start = token_at(bytes, pos)
+        let next = start + item.raw_bytes().len()
+        let .Some(s) = item.as_str() else { fail wrong_type(bytes, item, "a string", next) }
+        result.push(s)
+        pos = token_at(bytes, next) + 1
+    }
+    result
+}
+
+@derive(Copy)
+pub struct Extent { pub key_end: u64, pub end: u64 }
+
+// Search for the colon after the closing quote. A colon inside an escaped
+// field name must not shift later diagnostics or duplicate-field detection.
+pub fn member_extent(bytes: [u8], at: u64, len: u64) -> Extent fails { Invalid } {
+    let quote = std.bytes.find_byte(bytes, at, bytes.len(), 34)
+    let .Some(span) = std.json.scan_string_span(bytes, quote, .Reject) else {
+        let offset = quote
+        check_string(bytes, mut offset) catch {
+            Problem { message, offset: i } => fail at_position(bytes, message, i)
+        }
+        fail at_position(bytes, "invalid unicode code point", quote)
+    }
+    let start = token_at(bytes, token_at(bytes, span.end) + 1)
+    Extent { key_end: span.end, end: start + len }
+}
+
+// One field of a flat derived struct. `positional` fields have no default, so
+// the array form of the struct must reach them.
+pub struct Rule {
+    pub name: str,
+    pub ty: str,
+    pub optional: bool = false,
+    pub required: bool = false,
+    pub positional: bool = false
+}
+
+priv fn check_rule(node: std.json.DocNode, rule: Rule, bytes: [u8], end: u64) fails { Invalid } {
+    if rule.optional && node.is_null() { return }
+    match rule.ty {
+        "u32" | "u64" | "usize" => { let _ = number(rule.ty, node, bytes, end)? },
+        "f64" => { if !node.is_number() { fail wrong_type(bytes, node, "f64", end) } },
+        "bool" => { if !node.is_bool() { fail wrong_type(bytes, node, "a boolean", end) } },
+        "strings" => { let _ = strings(node, bytes, end)? },
+        _ => { if !node.is_str() { fail wrong_type(bytes, node, "a string", end) } }
+    }
+}
+
+priv fn expected_type(rule: Rule) -> str {
+    match rule.ty { "bool" => "a boolean", "str" => "a string", "strings" => "a sequence", _ => rule.ty.clone() }
+}
+
+// The reference reads one member at a time, so a mistyped member is reported
+// even when the text after it is malformed. Return at the first syntax error.
+priv fn check_prefix(bytes: [u8], rules: Vec<Rule>) fails { Invalid } {
+    let at = token_at(bytes, 0)
+    if at == bytes.len() || (bytes[at] != 123 && bytes[at] != 91) { return }
+    let object = bytes[at] == 123
+    let close: u8 = if object { 125 } else { 93 }
+    let seen: Set<str> = Set.new()
+    let count: u64 = 0
+    loop {
+        at = token_at(bytes, at + 1)
+        if at < bytes.len() && bytes[at] == close && count == 0 { break }
+        let known: Option<Rule> = .None
+        if object {
+            if at >= bytes.len() || bytes[at] != 34 { return }
+            let quote = at
+            check_string(bytes, mut at) catch { Problem { .. } => return }
+            let key = std.json.get_str(bytes, mut quote) ?? ""
+            for rule in rules { if rule.name == key { known = .Some(rule.clone()) } }
+            if known.is_some() && !seen.insert(key.clone()) { fail at_position(bytes, "duplicate field ${quoted(key)}", at) }
+            at = token_at(bytes, at)
+            if at >= bytes.len() || bytes[at] != 58 { return }
+            at = token_at(bytes, at + 1)
+        } else if count < rules.len() { known = .Some(rules[count].clone()) } else { return }
+        count += 1
+        let start = at
+        if known is .Some(rule) && start < bytes.len() && (bytes[start] == 123 || (bytes[start] == 91 && rule.ty != "strings")) {
+            let kind = if bytes[start] == 123 { "map" } else { "sequence" }
+            fail at_position(bytes, "invalid type: $kind, expected ${expected_type(rule)}", start)
+        }
+        check_json(bytes, mut at, 1) catch { Problem { .. } => return }
+        if known is .Some(rule) {
+            let raw = bytes[start..at]
+            let doc = std.json.Doc.parse_bytes(raw) catch { std.json.Bad { .. } => return }
+            check_rule(doc.root(), rule, bytes, at)?
+        }
+        at = token_at(bytes, at)
+        if at < bytes.len() && bytes[at] == close { break }
+        if at >= bytes.len() || bytes[at] != 44 { return }
+    }
+    if !object { return }
+    for rule in rules {
+        if rule.required && !seen.contains(rule.name) { fail at_position(bytes, "missing field ${quoted(rule.name)}", at + 1) }
+    }
+}
+
+// Skipped values are never decoded, so an unpaired surrogate or an infinite
+// number is an error in a known field only.
+priv fn skippable(bytes: [u8], rules: Vec<Rule>) -> bool {
+    let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127 }) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    if !root.is_object() { return false }
+    let it = root.fields()
+    while it.next(root) is .Some(item) {
+        let known = false
+        for rule in rules { if rule.name == item.key_str() { known = true } }
+        if known && (try document(item.value.raw_bytes(), .LastWins)).is_err() { return false }
+    }
+    true
+}
+
+// Validate a request in wire order, then leave it in its parsed document.
+pub fn typed(bytes: [u8], name: str, rules: Vec<Rule>) -> std.json.Doc from { bytes } fails { Invalid } {
+    let doc = document(bytes, .LastWins) catch {
+        bad => {
+            check_prefix(bytes, rules)?
+            if !skippable(bytes, rules) { fail Invalid { reason: describe(bytes, syntax(bytes, bad)) } }
+            std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127 }) ?? std.json.Doc.new()
+        }
+    }
+    let root = doc.root()
+    let end = previous_token(bytes, bytes.len())
+    let pos = token_at(bytes, 0) + 1
+    if root.is_array() {
+        let count: u64 = 0
+        let it = root.elems()
+        while it.next(root) is .Some(item) {
+            let start = token_at(bytes, pos)
+            if count == rules.len() { fail at_position(bytes, "trailing characters", start + 1) }
+            let next = start + item.raw_bytes().len()
+            check_rule(item, rules[count], bytes, next)?
+            pos = token_at(bytes, next) + 1
+            count += 1
+        }
+        for i in count..rules.len() {
+            if rules[i].required || rules[i].positional {
+                fail at_position(bytes, "invalid length $i, expected struct $name with ${rules.len()} elements", end)
+            }
+        }
+        return doc
+    }
+    if !root.is_object() { fail wrong_type(bytes, root, "struct $name", end) }
+    let seen: Set<str> = Set.new()
+    let it = root.fields()
+    while it.next(root) is .Some(item) {
+        let key = item.key_str()
+        let part = member_extent(bytes, pos, item.value.raw_bytes().len())?
+        pos = part.end
+        for rule in rules {
+            if rule.name != key { continue }
+            if !seen.insert(key.clone()) { fail at_position(bytes, "duplicate field ${quoted(key)}", part.key_end) }
+            check_rule(item.value, rule, bytes, pos)?
+        }
+    }
+    for rule in rules {
+        if rule.required && !seen.contains(rule.name) { fail at_position(bytes, "missing field ${quoted(rule.name)}", end) }
+    }
+    doc
+}
+
+// Null optional fields read as absent.
+pub fn typed_field(root: std.json.DocNode, rules: Vec<Rule>, name: str) -> Option<std.json.DocNode> from { root } {
+    let found: Option<std.json.DocNode> = .None
+    if root.is_array() {
+        for i in 0..rules.len() { if rules[i].name == name { found = root.at(i) } }
+    } else { found = root.get(name) }
+    if found is .Some(node) && node.is_null() { .None } else { found }
+}
+
+// The same checks for a value that was already parsed. There is no position,
+// and members are visited in key order.
+priv fn value_type(node: std.json.DocNode) -> str {
+    match node.kind() {
+        .Str => "string ${debug_text(node.as_str() ?? "")}", .Bool => "boolean ${quoted(node.encode())}", .Null => "null",
+        .Number => number_description(node.raw_bytes(), 0) ?? "number", .Array => "sequence", .Object => "map"
+    }
+}
+
+pub fn value_mismatch(node: std.json.DocNode, expected: str) -> Invalid {
+    Invalid { reason: "invalid type: ${value_type(node)}, expected $expected" }
+}
+
+priv fn check_value(node: std.json.DocNode, rule: Rule) fails { Invalid } {
+    if rule.optional && node.is_null() { return }
+    match rule.ty {
+        "u32" | "u64" => {
+            if unsigned(node) is .Some(n) {
+                if rule.ty == "u64" || n <= 4294967295 { return }
+            } else if node.as_i64().is_none() || node.encode() == "-0" { fail value_mismatch(node, rule.ty) }
+            fail Invalid { reason: "invalid value: integer ${quoted(node.encode())}, expected ${rule.ty}" }
+        },
+        "strings" => {
+            if !node.is_array() { fail value_mismatch(node, "a sequence") }
+            let it = node.elems()
+            while it.next(node) is .Some(item) { if !item.is_str() { fail value_mismatch(item, "a string") } }
+        },
+        "map" => {
+            if !node.is_object() { fail value_mismatch(node, "a map") }
+            for key in sorted_keys(node) {
+                if node.get(key) is .Some(item) && !item.is_str() { fail value_mismatch(item, "a string") }
+            }
+        },
+        _ => { if !node.is_str() { fail value_mismatch(node, "a string") } }
+    }
+}
+
+pub fn sorted_keys(node: std.json.DocNode) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let keys: Vec<str> = []
+    let it = node.fields()
+    while it.next(node) is .Some(item) { if seen.insert(item.key_str()) { keys.push(item.key_str()) } }
+    keys.sort()
+    keys
+}
+
+pub fn typed_value(node: std.json.DocNode, rules: Vec<Rule>) fails { Invalid } {
+    for key in sorted_keys(node) {
+        for rule in rules { if rule.name == key && node.get(key) is .Some(item) { check_value(item, rule)? } }
+    }
+    for rule in rules { if rule.required && node.get(rule.name).is_none() { fail Invalid { reason: "missing field ${quoted(rule.name)}" } } }
+}

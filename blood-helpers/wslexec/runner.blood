@@ -1,0 +1,151 @@
+namespace wslexec
+
+priv const DRAIN_AFTER_EXIT_MS: u64 = 100
+priv const SWEEP_MS: u64 = 1000
+
+@derive(Copy, Eq)
+priv enum Ending { Natural, Cancelled, TimedOut, Overflow }
+
+priv struct Capture { fd: i64, data: std.bytes.Bytes = std.bytes.Bytes.new(), limit: u64, exceeded: bool = false }
+
+// One command from its start to the end of its orphans.
+priv struct Run {
+    task: u64,
+    slot: u64,
+    pid: i32,
+    stdin: i64,
+    input: str,
+    input_at: u64 = 0,
+    out: Capture,
+    err: Capture,
+    timeout: u64,
+    deadline: u64,
+    ending: Ending = .Natural,
+    status: i32 = -1,
+    drain_until: u64 = 0,
+    sweep_until: u64 = 0
+}
+
+// The size of a JSON string before it is built. Replacing invalid UTF-8 can
+// only make it longer.
+priv fn escaped_size(data: [u8]) -> u64 {
+    let size = data.len() + 2
+    for i in 0..data.len() {
+        let c = data[i]
+        if c < 32 { size += if c == 8 || c == 9 || c == 10 || c == 12 || c == 13 { 1 } else { 5 } }
+        else if c == 34 || c == 92 { size += 1 }
+    }
+    size
+}
+
+priv fn put_output(mut text: std.bytes.Bytes, data: [u8]) {
+    // Valid output is escaped straight from the capture.
+    let valid = try std.bytes.validate_utf8(data)
+    if valid.is_ok() { std.json.push_str_bytes(mut text, data) } else { std.json.push_str(mut text, std.text.from_utf8_lossy(data)) }
+}
+
+// `before` and `after` are the envelope, so a large result is built once.
+priv fn process_result(error: Option<str>, run: Run, before: str, after: str) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.with_capacity(escaped_size(run.out.data) + escaped_size(run.err.data) + before.len() + after.len() + 160)
+    text.push_str(before)
+    text.push_byte(123)
+    if error is .Some(reason) { text.push_str("\"error\":${std.json.encode(reason)},") }
+    text.push_str("\"exitCode\":${if run.status >= 256 { 1 } else { run.status }},\"ok\":${error.is_none()},")
+    if run.status >= 256 { text.push_str("\"signal\":\"${signal_name(run.status - 256)}\",") }
+    text.push_str("\"stderr\":")
+    put_output(mut text, run.err.data)
+    text.push_str(",\"stdout\":")
+    put_output(mut text, run.out.data)
+    text.push_str(if run.ending == .TimedOut { ",\"timedOut\":true}" } else { "}" })
+    text.push_str(after)
+    text
+}
+
+priv fn signal_name(number: i32) -> str {
+    match number { 1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 9 => "SIGKILL", 13 => "SIGPIPE", 15 => "SIGTERM", _ => "SIGUNKNOWN" }
+}
+
+priv fn not_started() -> Run {
+    Run { task: 0, slot: 0, pid: 0, stdin: -1, input: "", out: Capture { fd: -1, limit: 0 }, err: Capture { fd: -1, limit: 0 }, timeout: 0, deadline: 0, status: 1 }
+}
+
+priv fn start_run(command: Command, env: Vec<str>, task: u64, slot: u64) -> Run needs { Kernel, std.sys.Clock } fails { Rejected } {
+    let launch = Launch { cwd: command.cwd.clone(), program: command.program.clone(), args: command.args.clone(), env: env.clone() }
+    let .Some(data) = packed(launch) else { fail reject("nul byte found in provided data") }
+    let pipes = [-1i64, -1, -1]
+    let result = Kernel.start_piped(data, command.args.len() + 1, env.len(), mut pipes)
+    if result < 0 { fail reject(os_error(result)) }
+    let run = Run { task, slot, pid: result.to_i32(), stdin: pipes[0], input: command.input.clone(), timeout: command.timeout,
+        out: Capture { fd: pipes[1], limit: command.max_output }, err: Capture { fd: pipes[2], limit: MAX_OUTPUT },
+        deadline: wire.milliseconds() + command.timeout }
+    feed(mut run)
+    run
+}
+
+priv fn remaining(text: [u8], at: u64) -> [u8] from { text } { text[at..text.len()] }
+
+// A command that ignores its input only loses the pipe.
+priv fn feed(mut run: Run) needs { Kernel } {
+    if run.stdin < 0 { return }
+    while run.input_at < run.input.len() {
+        let n = Kernel.write(run.stdin, remaining(run.input, run.input_at))
+        if n == EAGAIN { return }
+        if n <= 0 { break }
+        run.input_at += n.to_u64()
+    }
+    Kernel.close(run.stdin)
+    run.stdin = -1
+}
+
+priv fn capture(mut side: Capture, mut budget: u64, mut scratch: Vec<u8>) needs { Kernel } {
+    for _ in 0..64 {
+        if side.fd < 0 { return }
+        let n = Kernel.read(side.fd, mut scratch.slice_mut(0, scratch.len()))
+        if n == EAGAIN { return }
+        if n <= 0 { Kernel.close(side.fd); side.fd = -1; return }
+        let kept = std.num.min(budget, std.num.min(side.limit - side.data.len(), n.to_u64()))
+        budget -= kept
+        side.data.push_bytes(scratch[0..kept])
+        if kept < n.to_u64() { side.exceeded = true }
+    }
+}
+
+priv fn end_run(mut run: Run, ending: Ending) needs { Kernel, std.sys.Clock } {
+    run.ending = ending
+    // The leader stays unreaped until its whole group was signalled.
+    Kernel.end_group(run.pid)
+    run.status = Kernel.wait(run.pid)
+    run.drain_until = wire.milliseconds() + DRAIN_AFTER_EXIT_MS
+}
+
+priv fn close_run(mut run: Run) needs { Kernel } {
+    Kernel.close(run.stdin)
+    Kernel.close(run.out.fd)
+    Kernel.close(run.err.fd)
+    run.stdin = -1
+    run.out.fd = -1
+    run.err.fd = -1
+}
+
+// A command can leave a session of its own behind. Such orphans are adopted
+// by this process and do not outlive the reply. True while any were found.
+priv fn sweep_orphans(active: [i32]) -> bool needs { Kernel } {
+    let children = [0i32; 256]
+    let count = std.num.min(Kernel.children(mut children).to_u64(), 256)
+    let found = false
+    for i in 0..count {
+        let command = false
+        for pid in active { if pid == children[i] { command = true } }
+        if !command && Kernel.discard(children[i]) == 1 { found = true }
+    }
+    found
+}
+
+// The first condition that ended the command explains it.
+priv fn run_error(run: Run) -> Option<str> {
+    if run.ending == .Cancelled { return .Some("WSL command cancelled") }
+    if run.ending == .TimedOut { return .Some("Command timed out after ${run.timeout} ms") }
+    if run.ending == .Overflow || run.out.exceeded || run.err.exceeded { return .Some("maxBuffer exceeded") }
+    let code = if run.status >= 256 { 1 } else { run.status }
+    if code != 0 { .Some("Command failed with exit code $code") } else { .None }
+}

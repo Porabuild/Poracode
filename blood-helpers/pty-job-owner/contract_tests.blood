@@ -1,0 +1,22 @@
+namespace pty_job_owner
+
+test "identities are positive numbers of 32 bits" {
+    for (text, value) in [("1", 1u32), ("007", 7), ("4294967295", 4294967295)] { assert positive(text) == .Some(value) }
+    for text in ["", "0", "-1", "+1", " 1", "1 ", "4294967296", "99999999999999999999999", "x"] { assert positive(text).is_none() }
+}
+
+test "a nonce is 48 lower case digits" (seed: u64) {
+    let nonce = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert valid_nonce(nonce) && !valid_nonce(std.text.ascii_upper_str(nonce)) && !valid_nonce(nonce[1..48].clone()) && !valid_nonce("${nonce}0")
+    let at = seed % 48
+    assert !valid_nonce("${nonce[0..at]}g${nonce[at + 1..48]}")
+}
+
+test "a prepared process is cancelled only by its exact identity" {
+    let owner = Owner { nonce: "n", job: 0 }
+    assert !can_cancel(owner, "7")
+    owner.member = .Some(Member { id: 7, pid: 9, process: 0 })
+    assert can_cancel(owner, "7") && !can_cancel(owner, "07") && !can_cancel(owner, "8")
+    owner.member = .Some(Member { id: 7, pid: 9, process: 0, assigned: true })
+    assert !can_cancel(owner, "7")
+}

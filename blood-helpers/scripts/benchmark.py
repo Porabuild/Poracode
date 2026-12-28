@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from build import compiler, compiler_env
-from lab import BIN, ENTRIES, HELPERS, NAMES, NATIVE, ROOT, RUST, SYSTEM, TMP, digest, executable, git_sandbox, require, sandbox
+from lab import BIN, ENTRIES, NAMES, NATIVE, ROOT, RUST, SYSTEM, TMP, digest, executable, git_sandbox, require, sandbox, supported
 
 
 def elapsed(fn):
@@ -84,11 +84,38 @@ def build_sample(helper, side):
                     incremental_check_ms=incremental, incremental_check_cpu_ms=inc_cpu)
 
 
+def measure_portable(helper, count, hot):
+    """The two WSL programs. Their qualified static images carry no symbols."""
+    samples = {"rust": [], "blood": []}
+    binaries = {"rust": executable(RUST, helper), "blood": executable(BIN, helper)}
+    measured = {side: digest(path) for side, path in binaries.items()}
+    with sandbox("bench") as (root, env):
+        small = {side: root / (side + "-stripped") for side in binaries}
+        for side, path in binaries.items():
+            hot(path, root, env)
+            shutil.copyfile(path, small[side])
+            sp.run(["strip", small[side]], check=True)
+        for run in range(count):
+            for side in (("blood", "rust") if run % 2 else ("rust", "blood")):
+                row = dict(stripped_bytes=small[side].stat().st_size, **launch(binaries[side], env),
+                           **hot(binaries[side], root, env))
+                # Linux counts the memory of this interpreter until the child's exec.
+                samples[side].append({k: v for k, v in row.items() if not k.endswith("_peak_bytes")})
+    require(measured == {side: digest(path) for side, path in binaries.items()}, "benchmark binaries changed")
+    return dict(platform=platform.platform(), runs=count, binaries=measured, samples=samples, median=medians(samples))
+
+
+def medians(samples):
+    return {side: {k: statistics.median(v[k] for v in group) for k in group[0]} for side, group in samples.items()}
+
+
 def measure(helper, count, builds):
     def hot(binary, root, env):
         argv = [sys.executable, ROOT / "scripts/benchmark_hot.py", helper, binary, root]
         return json.loads(sp.check_output(argv, cwd=root, env=env, timeout=120))
 
+    if SYSTEM == "linux":
+        return measure_portable(helper, count, hot)
     samples = {"rust": [], "blood": []}
     binaries = {"rust": executable(RUST, helper), "blood": executable(BIN, helper)}
     measured = {side: digest(path) for side, path in binaries.items()}
@@ -129,8 +156,7 @@ def measure(helper, count, builds):
         "platform": platform.platform(), "runs": count,
         "binaries": measured, "sizeImages": size_images,
         "samples": samples,
-        "median": {side: {k: statistics.median(v[k] for v in group) for k in group[0]}
-                   for side, group in samples.items()},
+        "median": medians(samples),
     }
 
 
@@ -144,8 +170,8 @@ def main():
     require(sys.platform in ("darwin", "linux"), "the RSS measurement uses POSIX wait4")
     dest = TMP / "bench"
     dest.mkdir(parents=True, exist_ok=True)
-    for helper in args.helpers or HELPERS:
-        require(helper in HELPERS, "unknown helper")
+    for helper in args.helpers or supported():
+        require(helper in supported(), "unknown helper for this system")
         report = measure(helper, args.runs, args.builds)
         (dest / (helper + ".json")).write_text(json.dumps(report, indent=2) + "\n")
         print(helper, report["median"], flush=True)

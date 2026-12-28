@@ -286,7 +286,7 @@ priv fn exec_line(bytes: [u8], mut jobs: Vec<Job>, mut live: Set<u64>, mut cance
     let end = wire.previous_token(bytes, bytes.len())
     if start >= end { return }
     let raw = bytes[start..end]
-    let req = parse_exec(raw) catch { Invalid { reason } => {
+    let req = parse_exec(raw) catch { wire.Invalid { reason } => {
         exec_error(id_prefix(raw), "Invalid request JSON: $reason")
         return
     } }

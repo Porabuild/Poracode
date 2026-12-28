@@ -18,19 +18,13 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { spec as credentials } from "../../scripts/prepare-credstore.mjs";
-import { spec as git } from "../../scripts/prepare-git-helper.mjs";
-import { spec as relay } from "../../scripts/prepare-mcp-relay.mjs";
-import { spec as server } from "../../scripts/prepare-relay.mjs";
-import { spec as scanner } from "../../scripts/prepare-usage-scanner.mjs";
+import blood from "../../build/blood-helpers.cjs";
 import { gitSha } from "../../scripts/lib/native-helper-prepare.mjs";
 import {
-  EXECD_MANIFEST_VERSION,
-  EXECD_MAX_BYTES,
-  execdTargetFilename,
-} from "../../src/shared/contracts/execdArtifact.ts";
-import { execdResource } from "../../src/shared/runtimeResourceInventory.ts";
-import { isWindowsGuiExecutable } from "../../src/shared/windowsGuiExecutable.ts";
+  checkBlood,
+  pinnedManifests,
+  validateBloodHello,
+} from "../../scripts/prepare-blood-helpers.mjs";
 
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const bin = join(root, "bin");
@@ -78,15 +72,6 @@ function artifact(platform, helper, target) {
     if (helper !== "execd")
       assert.equal(run.elf.static, true, "portable Linux helper requires a dynamic loader");
   }
-  if (platform === "windows" && ["usage-scanner", "execd"].includes(helper)) {
-    assert(
-      isWindowsGuiExecutable(
-        bytes,
-        "win32-x64",
-        helper === "execd" ? EXECD_MAX_BYTES : bytes.length,
-      ),
-    );
-  }
   return { path, run, filename };
 }
 
@@ -104,71 +89,55 @@ function universal(helper, filename, reference) {
   return { source, entry };
 }
 
+/** The Intel executor is the only thin image that no receipt covers. */
+function intelExecutor(run, dest) {
+  mkdirSync(dirname(dest), { recursive: true });
+  const { source, entry } = universal("execd", "poracode-execd", run);
+  execFileSync("lipo", [source, "-thin", "x86_64", "-output", dest]);
+  assert.equal(hash(readFileSync(dest)), entry.x64, "unverified Intel executor");
+  chmodSync(dest, 0o755);
+  for (const [flag, expected] of [
+    ["--hello", run.hello],
+    ["--hello-v6", run.inventoryHello],
+  ]) {
+    const hello = JSON.parse(execFileSync(dest, [flag], { encoding: "utf8" }));
+    assert.deepEqual(hello, { ...expected, arch: "x64" });
+  }
+}
+
 function assemble(base, platform) {
   const target = targetOf(platform);
+  const [name, arch] = target.split("-");
+  const arches = platform === "darwin" ? ["arm64", "x64"] : [arch];
   const resources = join(base, target, "resources");
-  const mac = platform === "darwin";
-  const dir = mac ? "darwin-universal" : target;
-  for (const [helper, spec] of [
-    ["credstore", credentials],
-    ["usage-scanner", scanner],
-    ["mcp-relay", relay],
-    ["relay-server", server],
-    ["git-helper", git],
-  ]) {
-    const { path, run, filename } = artifact(platform, helper, target);
-    const child = relative(join(spec.repoRoot, "resources"), spec.resourcesRoot());
-    assert(child && !child.startsWith(".."), "unexpected resource root");
-    const destination = join(resources, child);
-    const source = mac ? universal(helper, filename, run).source : path;
-    const file = join(destination, dir, filename);
-    copy(source, file);
-    const expected = spec.expectedVersion();
-    spec.validateHello(run.hello, file, expected);
-    const manifest = {
-      ...spec.manifestFields(run.hello, expected),
-      targets: [dir],
-      builtAt: date,
-      gitSha: version,
-    };
-    spec.verifyManifest(manifest, expected);
-    assert(spec.manifestMatchesHello(manifest, run.hello));
-    writeJson(join(destination, "manifest.json"), manifest);
-    // Keep the convenience standalone path alongside the packaged resource.
-    if (spec === server) copy(file, join(base, target, filename));
-  }
-  const { path, run } = artifact(platform, "execd", target);
-  const dirName = join(resources, "execd");
-  const entries = {};
-  for (const arch of mac ? [target, "darwin-x64"] : [target]) {
-    const relativePath = arch + "/" + execdTargetFilename(arch);
-    const dest = join(dirName, relativePath);
-    if (arch === target) copy(path, dest);
-    else {
-      mkdirSync(dirname(dest), { recursive: true });
-      const { source, entry } = universal("execd", "poracode-execd", run);
-      execFileSync("lipo", [source, "-thin", "x86_64", "-output", dest]);
-      assert.equal(hash(readFileSync(dest)), entry.x64, "unverified Intel executor");
-      chmodSync(dest, 0o755);
-      for (const [flag, expected] of [
-        ["--hello", run.hello],
-        ["--hello-v6", run.inventoryHello],
-      ]) {
-        const hello = JSON.parse(execFileSync(dest, [flag], { encoding: "utf8" }));
-        assert.deepEqual(hello, { ...expected, arch: "x64" });
-      }
+  for (const { slot, dir, pinned, files } of blood.layout(name, arches)) {
+    const helper = slot === "relay" ? "relay-server" : slot;
+    const { path, run, filename: built } = artifact(platform, helper, target);
+    const records = {};
+    for (const { target: image, filename } of files) {
+      const dest = join(resources, dir, image, filename);
+      if (image === "darwin-universal") copy(universal(helper, built, run).source, dest);
+      else if (image === target) copy(path, dest);
+      else intelExecutor(run, dest);
+      records[image] = {
+        ...blood.fingerprint(dest),
+        ...(pinned ? { relativePath: image + "/" + filename } : {}),
+      };
+      // Keep the convenience standalone path alongside the packaged resource.
+      if (slot === "relay") copy(dest, join(base, target, filename));
     }
-    const data = readFileSync(dest);
-    entries[arch] = { relativePath, bytes: data.length, sha256: hash(data) };
+    const manifest = pinned
+      ? { ...pinnedManifests[slot], sourceSha256: run.source, targets: records }
+      : {
+          ...validateBloodHello(slot, run.hello, path, name, arch),
+          targets: files.map((file) => file.target),
+          artifacts: records,
+          builtAt: date,
+          gitSha: version,
+        };
+    writeJson(join(resources, dir, "manifest.json"), manifest);
   }
-  writeJson(join(dirName, "manifest.json"), {
-    formatVersion: EXECD_MANIFEST_VERSION,
-    protocolVersion: run.hello.protocolVersion,
-    helperVersion: run.hello.helperVersion,
-    sourceSha256: run.source,
-    targets: entries,
-  });
-  execdResource(dirName);
+  checkBlood(resources, name, arches);
 }
 
 const selected = process.argv.slice(2);

@@ -1,0 +1,316 @@
+namespace wslexec
+
+// The loopback service inside a distribution: hook events for the host, and
+// the way from an agent to the browser tools of the host. One loop owns every
+// connection. The end of the input ends the service.
+priv const BRIDGE_VERSION: str = "3.0.0"
+priv const CONNECTIONS: u64 = 64
+priv const HEAD_MS: u64 = 10000
+priv const HOOK_MS: u64 = 2000
+priv const GRACE_MS: u64 = 250
+
+@derive(Copy, Eq)
+priv enum Stage { Head, Hook, Mode, Gateway, Collect, Dial, Answer, Content, Reply }
+
+priv struct Settings { secret: str, protocol: u64, upstream: str, token: str }
+
+priv struct Visit {
+    feed: Feed,
+    out: Outbox,
+    stage: Stage = .Head,
+    deadline: u64,
+    seen: u64 = 0,
+    // The request that is being answered.
+    method: str = "",
+    minor: u8 = 1,
+    keep: bool = true,
+    asks: bool = false,
+    broken: bool = false,
+    body: Body = Body { done: true },
+    data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    proxy: Proxy = Proxy {}
+}
+
+priv struct Reply { status: u64, headers: Vec<Header> = [], body: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv fn bytes_of(text: str) -> std.bytes.Bytes { text_bytes(text) }
+priv fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: bytes_of(value) } }
+
+priv fn json_reply(status: u64, body: str) -> Reply {
+    let headers: Vec<Header> = [header("content-type", "application/json")]
+    if status == 413 { headers.push(header("connection", "close")) }
+    Reply { status, headers, body: bytes_of(body) }
+}
+
+priv fn error_reply(status: u64, code: str, message: str) -> Reply {
+    json_reply(status, "{\"code\":\"$code\",\"message\":${std.json.encode(message)},\"ok\":false}")
+}
+
+// The reply says what becomes of the connection, unless that follows from the
+// protocol version.
+priv fn connection_value(visit: Visit, own: str) -> str {
+    if visit.minor == 0 {
+        if !visit.keep { return own.clone() }
+        return if own.is_empty() { "keep-alive" } else { "$own, keep-alive" }
+    }
+    if visit.keep || !own.is_empty() { own.clone() } else { "close" }
+}
+
+priv fn send_reply_to(mut visit: Visit, reply: Reply, mut scratch: Vec<u8>) needs { Kernel } {
+    let status = reply.status
+    let head = "HTTP/1.${visit.minor} $status ${reason(status)}\r\n"
+    let own = if header_of(reply.headers, "connection").is_some() { "close" } else { "" }
+    let connection = if status == 101 { "" } else { connection_value(visit, own) }
+    visit.out.data.push_str(head)
+    for item in reply.headers {
+        if item.name == "connection" { continue }
+        visit.out.data.push_str("${item.name}: ")
+        visit.out.data.push_bytes(item.value)
+        visit.out.data.push_str("\r\n")
+    }
+    if !connection.is_empty() { visit.out.data.push_str("connection: $connection\r\n") }
+    let empty = status == 101 || status == 204 || status == 304
+    if !empty && (visit.method != "HEAD" || !reply.body.is_empty()) { visit.out.data.push_str("content-length: ${reply.body.len()}\r\n") }
+    let date = [0u8; 64]
+    let n = Kernel.date(mut date)
+    visit.out.data.push_str("date: ${std.text.from_utf8_lossy(date[0..n.to_u64()])}\r\n\r\n")
+    if !empty && visit.method != "HEAD" { visit.out.data.push_bytes(reply.body) }
+    // A body nobody wanted gets one more read. If it is still not over, the
+    // connection cannot carry another request.
+    if !visit.body.done && !visit.broken {
+        visit.data.clear()
+        if next_piece(mut visit.body, mut visit.feed, mut visit.data, mut scratch) == .Broken { visit.broken = true }
+    }
+    visit.keep = visit.keep && visit.body.done && !visit.broken && own.is_empty() && status != 101
+    visit.stage = .Reply
+}
+
+priv fn secret_matches(headers: Vec<Header>, secret: str) -> bool {
+    let found: Option<std.bytes.Bytes> = .None
+    for item in headers {
+        if item.name != "authorization" { continue }
+        if found.is_some() { return false }
+        found = .Some(item.value.clone())
+    }
+    let .Some(value) = found else { return false }
+    let text = header_text(value) ?? ""
+    let expected = "Bearer $secret"
+    if text.len() != expected.len() { return false }
+    let difference: u8 = 0
+    for i in 0..text.len() { difference = difference | (text.byte(i) ^ expected.byte(i)) }
+    difference == 0
+}
+
+@derive(Copy)
+priv enum Received { Wait, Gone, Refused(u64), Whole }
+
+// The next request head. Its bytes stay until it is complete.
+priv fn receive_head(mut visit: Visit, mut head: Head, mut scratch: Vec<u8>) -> Received needs { Kernel } {
+    loop {
+        let size = unread(visit.feed)
+        if size > 0 && (visit.seen == 0 || holds_end(visit.feed.data.view_range(visit.feed.at, visit.feed.data.len()), visit.seen)) {
+            let bytes = visit.feed.data.view_range(visit.feed.at, visit.feed.data.len())
+            let parsed = try request_head(bytes)
+            if parsed is .Err(.Malformed) { return if starts_http2(bytes) { .Gone } else { .Refused(400) } }
+            if parsed is .Err(.Large) { return .Refused(431) }
+            if (move parsed).ok() is .Some(found) {
+                let count = found.size
+                head = found
+                visit.seen = 0
+                take_bytes(mut visit.feed, count)
+                return .Whole
+            }
+        }
+        if size >= HEAD_LIMIT { return .Refused(431) }
+        visit.seen = size
+        let n = receive(mut visit.feed, mut scratch, HEAD_LIMIT)
+        if n == EAGAIN { return .Wait }
+        if n <= 0 { return .Gone }
+    }
+}
+
+priv fn starts_http2(bytes: [u8]) -> bool {
+    let preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    bytes.len() >= preface.len() && std.bytes.eq(bytes[0..preface.len()], preface)
+}
+
+priv fn refuse(mut visit: Visit, status: u64, mut scratch: Vec<u8>) needs { Kernel } {
+    visit.keep = false
+    visit.body = Body { done: true }
+    send_reply_to(mut visit, Reply { status }, mut scratch)
+}
+
+priv fn begin_request(mut visit: Visit, s: Settings, head: Head, now: u64, mut scratch: Vec<u8>) needs { Kernel, std.sys.Clock } {
+    let .Some(uri) = uri_of(head.target) else { refuse(mut visit, 400, mut scratch); return }
+    let keep = stays_open(head)
+    visit.body = request_body(head, mut keep) catch { stop => { refuse(mut visit, if stop is .Large { 431 } else { 400 }, mut scratch); return } }
+    visit.minor = head.minor
+    visit.keep = keep
+    visit.method = head.method.clone()
+    visit.data.clear()
+    visit.broken = false
+    let expected = false
+    for item in head.headers { if item.name == "expect" { expected = std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(item.value), "100-continue") } }
+    visit.asks = expected && head.minor == 1 && !visit.body.done
+    // The first piece is taken before anyone asks for it, unless the client
+    // waits to be asked.
+    if !visit.asks && next_piece(mut visit.body, mut visit.feed, mut visit.data, mut scratch) == .Broken { visit.broken = true }
+    let allowed = secret_matches(head.headers, s.secret)
+    let path = uri.path.clone()
+    if path == "/mcp" || path == "/mcp/" {
+        if head.method != "OPTIONS" && !allowed { send_reply_to(mut visit, error_reply(401, "EAUTH", "unauthorized"), mut scratch); return }
+        if direct_reply(head) is .Some(reply) { send_reply_to(mut visit, reply, mut scratch); return }
+        begin_proxy(mut visit, s, head, now, mut scratch)
+        return
+    }
+    if head.method != "POST" { send_reply_to(mut visit, error_reply(405, "EMETHOD", "method_not_allowed"), mut scratch); return }
+    if !allowed { send_reply_to(mut visit, error_reply(401, "EAUTH", "unauthorized"), mut scratch); return }
+    if path != "/v1/agent-event" { send_reply_to(mut visit, error_reply(404, "ENOENT", "no handler for $path"), mut scratch); return }
+    visit.stage = .Hook
+    visit.deadline = now + HOOK_MS
+}
+
+// Read the body the service asked for. Broken also means that it is too large.
+priv fn collect(mut visit: Visit, limit: u64, mut scratch: Vec<u8>) -> Piece needs { Kernel } {
+    if visit.asks { visit.out.data.push_str("HTTP/1.1 100 Continue\r\n\r\n"); visit.asks = false }
+    loop {
+        if visit.data.len() > limit || visit.broken { return .Broken }
+        if visit.body.done { return .End }
+        match next_piece(mut visit.body, mut visit.feed, mut visit.data, mut scratch) {
+            .Wait => return .Wait,
+            .Broken => { visit.broken = true },
+            .Got | .End => {}
+        }
+    }
+}
+
+priv fn answer_hook(mut visit: Visit, s: Settings, mut scratch: Vec<u8>) needs { Kernel } {
+    let verdict = hook_verdict(visit.data, s.protocol)
+    if !verdict.line.is_empty() { tell_host(verdict.line) }
+    send_reply_to(mut visit, json_reply(verdict.status, verdict.body), mut scratch)
+}
+
+// A host that no longer listens ends the service through its input.
+priv fn tell_host(line: str) needs { Kernel } { let _ = (try put_line(line)).is_ok() }
+
+// Move one connection as far as it goes. False when it is over.
+priv fn advance_visit(mut visit: Visit, s: Settings, mut scratch: Vec<u8>) -> bool needs { Kernel, std.sys.Clock } {
+    loop {
+        let now = wire.milliseconds()
+        if waiting(visit.out) > 0 { drain(mut visit.out, 65536) }
+        match visit.stage {
+            .Head => {
+                let head = Head {}
+                match receive_head(mut visit, mut head, mut scratch) {
+                    .Wait => return now < visit.deadline,
+                    .Gone => return false,
+                    .Refused(status) => refuse(mut visit, status, mut scratch),
+                    .Whole => begin_request(mut visit, s, head, now, mut scratch)
+                }
+            },
+            .Hook => {
+                let result = collect(mut visit, HOOK_LIMIT, mut scratch)
+                if result == .Wait && now < visit.deadline { return true }
+                if result == .End { answer_hook(mut visit, s, mut scratch) } else { send_reply_to(mut visit, json_reply(413, "{\"error\":\"payload_too_large\"}"), mut scratch) }
+            },
+            .Reply => {
+                if visit.out.dead { return false }
+                if waiting(visit.out) > 0 { return true }
+                if !visit.keep { Kernel.finish_writing(visit.feed.fd); return false }
+                visit.stage = .Head
+                visit.deadline = now + HEAD_MS
+                visit.method = ""
+                visit.data = std.bytes.Bytes.new()
+            },
+            _ => if !advance_proxy(mut visit, s, now, mut scratch) { return true }
+        }
+    }
+}
+
+priv fn visit_interest(visit: Visit) -> Vec<Watch> {
+    let reads = visit.stage == .Head || visit.stage == .Hook || visit.stage == .Collect
+    let wanted: i32 = (if reads { 1 } else { 0 }) + if waiting(visit.out) > 0 { 2 } else { 0 }
+    let items: Vec<Watch> = [Watch { fd: if wanted == 0 { -1i64 } else { visit.feed.fd }, wanted }]
+    proxy_interest(visit, mut items)
+    items
+}
+
+priv fn close_visit(mut visit: Visit) needs { Kernel, std.sys.Clock } {
+    close_proxy(mut visit.proxy)
+    Kernel.close(visit.feed.fd)
+}
+
+// Under overload a connection is dropped at once, so it cannot create work.
+priv fn accept_visits(listener: i64, mut visits: Vec<Visit>, s: Settings, mut scratch: Vec<u8>) -> i64 needs { Kernel, std.sys.Clock } {
+    loop {
+        let fd = Kernel.accept(listener)
+        if fd == EAGAIN { return 0 }
+        if fd < 0 { return fd }
+        if visits.len() >= CONNECTIONS { Kernel.close(fd); continue }
+        let visit = Visit { feed: Feed { fd }, out: Outbox { fd }, deadline: wire.milliseconds() + HEAD_MS }
+        if advance_visit(mut visit, s, mut scratch) { visits.push(visit) } else { close_visit(mut visit) }
+    }
+}
+
+priv fn visit_due(visit: Visit, items: [Watch], now: u64) -> bool {
+    if visit.stage != .Reply && now >= visit.deadline { return true }
+    for item in items { if item.ready != 0 { return true } }
+    false
+}
+
+priv fn bridge_loop(listener: i64, notices: i64, s: Settings) -> i64 needs { Kernel, std.sys.Clock } {
+    let visits: Vec<Visit> = []
+    let scratch = Vec.filled<u8>(65536, 0)
+    // Set at the end of the input. Then no connection is accepted.
+    let closing: u64 = 0
+    loop {
+        let now = wire.milliseconds()
+        if closing > 0 && (visits.is_empty() || now >= closing) { break }
+        let until = if closing > 0 { closing } else { now + 60000 }
+        let items: Vec<Watch> = [Watch { fd: if closing > 0 { -1 } else { listener }, wanted: 1 }, Watch { fd: if closing > 0 { -1 } else { 0 }, wanted: 1 }, Watch { fd: notices, wanted: 1 }]
+        let ends: Vec<u64> = []
+        for visit in visits {
+            for item in visit_interest(visit) { items.push(item) }
+            ends.push(items.len())
+            if visit.stage != .Reply { until = std.num.min(until, visit.deadline) }
+        }
+        let _ = Kernel.poll(mut items.slice_mut(0, items.len()), until.saturating_sub(now).to_i32())
+        let exits = items[2].ready != 0
+        if exits { while Kernel.read(notices, mut scratch.slice_mut(0, 64)) > 0 {} }
+        now = wire.milliseconds()
+        let i = visits.len()
+        while i > 0 {
+            i -= 1
+            let from = if i == 0 { 3u64 } else { ends[i - 1] }
+            if !(exits && visits[i].proxy.run.is_some()) && !visit_due(visits[i], items[from..ends[i]], now) { continue }
+            if advance_visit(mut visits[i], s, mut scratch) { continue }
+            close_visit(mut visits[i])
+            discard_at(mut visits, i)
+        }
+        if items[1].ready != 0 && Kernel.read(0, mut scratch.slice_mut(0, scratch.len())) <= 0 { closing = now + GRACE_MS; Kernel.close(listener) }
+        if items[0].ready != 0 && closing == 0 {
+            let error = accept_visits(listener, mut visits, s, mut scratch)
+            if error < 0 { return error }
+        }
+    }
+    for visit in mut visits { close_visit(mut visit) }
+    0
+}
+
+priv fn bridge_failure(message: str) needs { Kernel } { tell_host("{\"message\":${std.json.encode(message)},\"type\":\"error\"}") }
+
+priv fn serve_bridge() -> u8 needs { Kernel, std.sys.Clock, std.sys.Env } {
+    let secret = std.sys.Env.var("PORACODE_HOOK_SECRET") ?? ""
+    if secret.is_empty() { bridge_failure("PORACODE_HOOK_SECRET missing in bridge env"); return 2 }
+    let s = Settings { secret, protocol: protocol_number(std.sys.Env.var("PORACODE_HOOK_PROTOCOL_VERSION") ?? ""),
+        upstream: std.sys.Env.var("PORACODE_BROWSER_MCP_URL") ?? "", token: std.sys.Env.var("PORACODE_BROWSER_MCP_TOKEN") ?? "" }
+    let port: u16 = 0
+    let listener = Kernel.loopback_listen(mut port)
+    if listener < 0 { bridge_failure(os_error(listener)); return 1 }
+    let notices = Kernel.notices()
+    if notices < 0 { bridge_failure(os_error(notices)); return 1 }
+    tell_host("{\"port\":$port,\"protocolVersion\":${s.protocol},\"type\":\"boot\",\"version\":\"$BRIDGE_VERSION\"}")
+    let result = bridge_loop(listener, notices, s)
+    if result < 0 { bridge_failure(os_error(result)); return 1 }
+    0
+}

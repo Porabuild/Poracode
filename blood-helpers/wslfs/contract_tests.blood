@@ -1,0 +1,45 @@
+namespace wslfs
+
+test "only normal relative paths become components" {
+    assert components("a//b/./c/")? == ["a", "b", "c"]
+    for path in ["", ".", "./a", "/a", "..", "a/../b", "../a"] { assert (try components(path)) is .Err(.NotRelative) }
+    for path in ["a:b", "a\\b", "x/C:", "x\0y", "a.txt\0", "\0"] { assert (try components(path)) is .Err(.InvalidComponent) }
+    assert components("...")? == ["..."]
+}
+
+test "absolute link targets replay below a name of the root" {
+    let root = Root { fd: -1, prefixes: ["/srv/real root", "/home/link"] }
+    assert below(root, "/srv/real root/a/../b")? == ["a", "..", "b"]
+    assert below(root, "/home/link")?.is_empty()
+    for target in ["/srv/real roots/a", "/srv", "/", "/etc/passwd"] { assert (try below(root, target)) is .Err(.Escapes) }
+}
+
+test "system errors keep their request codes" {
+    provide { Handles } {
+        for (code, status, name) in [(2i32, 404u64, "ENOENT"), (17, 409, "EEXIST"), (20, 400, "ENOTDIR"), (21, 400, "EISDIR"),
+            (39, 409, "ENOTEMPTY"), (40, 403, "ELOOP"), (13, 500, "EIO")] {
+            let error = mapped(.Os(code))
+            assert error.status == status && error.code == name && error.message.ends_with("(os error $code)")
+        }
+        assert mapped(.Escapes).code == "ESCAPE" && mapped(.WrongKind).code == "EKIND"
+    }
+}
+
+test "newest scans keep the best matches in order" (seed: u64) {
+    let heap: Vec<Match> = []
+    for i in 0..40 {
+        let at = (i * 17 + seed * 5) % 40
+        retain(mut heap, Match { seconds: (at / 2).to_i64(), nanoseconds: 0, path: "p${at + 100}", name: "n" }, 7)
+    }
+    assert heap.len() == 7
+    heap.sort_by { a, b => if newer(a, b) { .Less } else { .Greater } }
+    for i in 0..7 { assert heap[i].path == "p${139 - i}" }
+}
+
+test "request fields keep their types and defaults" {
+    let rules = fields()
+    let req = request(r#"{"protocolVersion":2,"id":9,"kind":"read","maxBytes":null,"expectedMtimeMs":5,"ignore":["a"],"future":{}}"#, rules)?
+    assert req.id == 9 && req.max_bytes.is_none() && req.expected == .Some(5.0) && req.ignore == ["a"] && req.follow.is_none()
+    for raw in [r#"{"id":1,"kind":"read"}"#, r#"{"protocolVersion":2,"id":1,"kind":"x","ignore":null}"#,
+        r#"{"protocolVersion":4294967296,"id":1,"kind":"x"}"#, r#"[2,1,"x"]"#] { assert (try request(raw, rules)).is_err() }
+}

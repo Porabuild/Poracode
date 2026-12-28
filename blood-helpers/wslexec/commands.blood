@@ -1,0 +1,125 @@
+namespace wslexec
+
+// Validation of the bounded, non-interactive commands. Nothing is started
+// until the complete request, including every member of a batch, is valid.
+priv const MAX_INPUT: u64 = 1048576
+priv const MAX_OUTPUT: u64 = 52428800
+priv const MAX_FORGE_INPUT: u64 = 8388608
+priv const MAX_FORGE_OUTPUT: u64 = 71303168
+priv const MAX_COMMANDS: u64 = 256
+
+priv struct Variable { name: str, value: str }
+
+priv struct Command {
+    program: str,
+    cwd: str,
+    args: Vec<str>,
+    env: Vec<Variable> = [],
+    login: bool = false,
+    timeout: u64 = 15000,
+    input: str = "",
+    max_output: u64 = MAX_OUTPUT
+}
+
+// The part before the first ": " is a code if it is a known one.
+priv struct Rejected { message: str }
+priv fn reject(message: str) -> Rejected { Rejected { message: message.clone() } }
+
+priv fn timeout_of(node: Option<std.json.DocNode>) -> u64 {
+    let .Some(value) = node else { return 15000 }
+    if !value.is_number() { return 15000 }
+    let ms = wire.float_value(std.text.from_utf8_lossy(value.raw_bytes()))
+    if !(ms > 0.0) { return 15000 }
+    if ms >= 600000.0 { 600000 } else { std.num.max(1000, ms.to_u64()) }
+}
+
+priv fn forge_helper(program: str, args: Vec<str>) -> bool {
+    program.starts_with("/") && program.ends_with("/.poracode/forge-http/poracode-forge-http") && args.len() == 1 && args[0] == "--forge-http-stdio"
+}
+
+priv fn byte_limit(node: Option<std.json.DocNode>, name: str, allowed: bool, standard: u64, most: u64) -> u64 fails { Rejected } {
+    let .Some(value) = node else { return standard }
+    if !allowed { fail reject("$name is only supported for the native forge HTTP helper") }
+    let bytes = wire.unsigned(value) ?? 0
+    if bytes == 0 || bytes > most { fail reject("$name is out of range") }
+    bytes
+}
+
+priv fn variables(node: std.json.DocNode) -> Vec<Variable> fails { Rejected } {
+    if !node.is_object() { fail reject("env must be an object") }
+    let env: Vec<Variable> = []
+    for name in wire.sorted_keys(node) {
+        let .Some(value) = (if node.get(name) is .Some(item) { item.as_str() } else { Option<str>.None }) else { fail reject("env values must be strings") }
+        if name.is_empty() || name.contains("=") || name.contains("\0") { fail reject("env contains an invalid variable name") }
+        if value.contains("\0") { fail reject("env contains an invalid variable value") }
+        env.push(Variable { name: name.clone(), value })
+    }
+    env
+}
+
+// `fallback` is the batch's own timeout, used when the command has none.
+priv fn command_of(body: std.json.DocNode, program: str, override_limits: bool, fallback: Option<std.json.DocNode>) -> Command fails { Rejected } {
+    if !body.is_object() { fail reject("body object required") }
+    let cwd = wire_text(body.get("cwd"))
+    if !cwd.starts_with("/") { fail reject("cwd must be absolute") }
+    let args: Vec<str> = []
+    let .Some(list) = body.get("args") else { fail reject("args must be a string array") }
+    if !list.is_array() { fail reject("args must be a string array") }
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let .Some(arg) = item.as_str() else { fail reject("args must be a string array") }
+        args.push(arg)
+    }
+    let login = false
+    if body.get("loginEnv") is .Some(node) {
+        let .Some(value) = node.as_bool() else { fail reject("loginEnv must be a boolean") }
+        login = value
+    }
+    let env: Vec<Variable> = if body.get("env") is .Some(node) { variables(node)? } else { [] }
+    let input = ""
+    if body.get("input") is .Some(node) {
+        let .Some(value) = node.as_str() else { fail reject("input must be a string") }
+        input = value
+    }
+    let own = body.get("timeoutMs")
+    let missing = if own is .Some(node) { node.is_null() } else { true }
+    let timeout = timeout_of(if missing && fallback.is_some() { fallback } else { own })
+    let forge = override_limits && forge_helper(program, args)
+    let max_input = byte_limit(body.get("maxInputBytes"), "maxInputBytes", forge, MAX_INPUT, MAX_FORGE_INPUT)?
+    let max_output = byte_limit(body.get("maxOutputBytes"), "maxOutputBytes", forge, MAX_OUTPUT, MAX_FORGE_OUTPUT)?
+    if input.len() > max_input { fail reject("input too large") }
+    Command { program: program.clone(), cwd, args, env, login, timeout, input, max_output }
+}
+
+priv fn named_command(body: std.json.DocNode, override_limits: bool, fallback: Option<std.json.DocNode>) -> Command fails { Rejected } {
+    let program = if body.is_object() { wire_text(body.get("command")) } else { "" }
+    if program.is_empty() { fail reject("command must be a string") }
+    command_of(body, program, override_limits, fallback)?
+}
+
+priv fn batch_of(body: std.json.DocNode, git: bool) -> Vec<Command> fails { Rejected } {
+    if !body.is_object() { fail reject("body object required") }
+    let .Some(list) = body.get("commands") else { fail reject("commands must be an array") }
+    if !list.is_array() { fail reject("commands must be an array") }
+    if list.len() > MAX_COMMANDS { fail reject(if git { "too many git commands" } else { "too many commands" }) }
+    let commands: Vec<Command> = []
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        if !item.is_object() { fail reject("body object required") }
+        commands.push(if git { command_of(item, "git", false, body.get("timeoutMs"))? } else { named_command(item, false, body.get("timeoutMs"))? })
+    }
+    commands
+}
+
+priv fn version_command(body: std.json.DocNode) -> Command fails { Rejected } {
+    // Only these three members of the request are used.
+    let parts: Vec<str> = ["\"args\":[\"--version\"]"]
+    if body.is_object() {
+        for name in ["cwd", "loginEnv", "timeoutMs"] {
+            if body.get(name) is .Some(value) { parts.push("\"$name\":${wire.encoded(value)}") }
+        }
+    }
+    let text = "{${std.text.join(parts, ",")}}"
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => fail reject("body object required") }
+    command_of(doc.root(), "gh", false, .None)?
+}

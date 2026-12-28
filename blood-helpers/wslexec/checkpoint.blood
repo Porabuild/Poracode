@@ -1,0 +1,128 @@
+namespace wslexec
+
+// A snapshot of the working tree as a commit, built in a private index. The
+// user's index, branch and files stay as they are.
+priv const EMPTY_TREE: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+@derive(Copy)
+priv enum Step { Inside, Index, BaseTree, ReadTree, Add, WriteTree, Head, Commit, CommitAs, Update }
+
+priv struct Checkpoint {
+    root: str,
+    reference: str,
+    metadata: str,
+    step: Step = .Inside,
+    index: str = "",
+    tree: str = "",
+    head: str = "",
+    commit: str = ""
+}
+
+priv fn normalized(raw: str) -> Option<str> {
+    if !raw.starts_with("/") || raw.contains("\0") { return .None }
+    let parts: Vec<str> = []
+    for part in raw.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { if !parts.is_empty() { parts.truncate(parts.len() - 1) } } else { parts.push(part.clone()) }
+    }
+    .Some("/${std.text.join(parts, "/")}")
+}
+
+priv fn checkpoint_reference(value: str) -> bool {
+    let prefix = "refs/poracode/checkpoints/"
+    if !value.starts_with(prefix) { return false }
+    let parts = value[prefix.len()..value.len()].clone().split("/")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() { if !std.text.is_ascii_alnum(part.byte(i)) && part.byte(i) != 95 && part.byte(i) != 45 { return false } }
+    }
+    true
+}
+
+priv fn checkpoint_of(body: std.json.DocNode) -> Checkpoint fails { Rejected } {
+    if !body.is_object() { fail reject("EINVAL: body object required") }
+    let .Some(root) = normalized(wire_text(body.get("projectRoot"))) else { fail reject("ESCAPE: projectRoot is invalid") }
+    let reference = wire_text(body.get("ref"))
+    if !checkpoint_reference(reference) { fail reject("EINVAL: invalid checkpoint ref") }
+    let .Some(metadata) = body.get("metadata") else { fail reject("EINVAL: metadata object required") }
+    if !metadata.is_object() { fail reject("EINVAL: metadata object required") }
+    Checkpoint { root, reference, metadata: wire.encoded_sorted(metadata) }
+}
+
+priv fn git_command(c: Checkpoint) -> Command {
+    let private_index = true
+    let input = ""
+    let identity: Vec<Variable> = []
+    let args: Vec<str> = match c.step {
+        .Inside => { private_index = false; ["rev-parse", "--is-inside-work-tree"] },
+        .Index => { private_index = false; ["rev-parse", "--path-format=absolute", "--git-path", "index"] },
+        .BaseTree => { private_index = false; ["rev-parse", "--verify", "HEAD^{tree}"] },
+        .Head => { private_index = false; ["rev-parse", "--verify", "HEAD"] },
+        .ReadTree => ["read-tree", c.tree.clone()],
+        .Add => ["add", "-A", "--", "."],
+        .WriteTree => ["write-tree"],
+        .Update => { private_index = false; ["update-ref", c.reference.clone(), c.commit.clone()] },
+        .Commit | .CommitAs => {
+            input = "Poracode checkpoint\n\n${c.metadata}\n"
+            let list: Vec<str> = ["commit-tree", c.tree.clone()]
+            if !c.head.is_empty() { list.push("-p"); list.push(c.head.clone()) }
+            list.push("-F")
+            list.push("-")
+            list
+        }
+    }
+    if c.step is .CommitAs {
+        for role in ["AUTHOR", "COMMITTER"] {
+            identity.push(Variable { name: "GIT_${role}_NAME", value: "Poracode" })
+            identity.push(Variable { name: "GIT_${role}_EMAIL", value: "checkpoints@poracode.local" })
+        }
+    }
+    if private_index { identity.push(Variable { name: "GIT_INDEX_FILE", value: c.index.clone() }) }
+    identity.push(Variable { name: "LC_ALL", value: "C" })
+    Command { program: "git", cwd: c.root.clone(), args, env: identity, timeout: 600000, input }
+}
+
+priv fn missing_identity(details: str) -> bool {
+    let text = std.text.ascii_lower_str(details)
+    for pattern in ["identity unknown", "unable to auto-detect email", "empty ident name", "no name was given", "no email was given"] {
+        if text.contains(pattern) { return true }
+    }
+    false
+}
+
+priv fn private_index(path: str) -> str needs { Kernel, std.sys.Fs } fails { Rejected } {
+    if !path.starts_with("/") { fail reject("EGIT: Git returned an invalid index path") }
+    for _ in 0..8 {
+        let .Some(suffix) = random_hex() else { fail reject("EGIT: could not generate temporary index name: entropy unavailable") }
+        let candidate = "$path.poracode-$suffix"
+        if !(std.sys.Fs.exists(candidate) ?? true) { return candidate }
+    }
+    fail reject("EGIT: could not allocate a unique temporary index path")
+}
+
+// Apply one finished Git command. True when the checkpoint is complete.
+priv fn advance_checkpoint(mut c: Checkpoint, ok: bool, stdout: str, details: str) -> bool needs { Kernel, std.sys.Fs } fails { Rejected } {
+    let optional = c.step is .BaseTree || c.step is .Head
+    if !ok && !optional {
+        if c.step is .Commit && missing_identity(details) { c.step = .CommitAs; return false }
+        fail reject("EGIT: ${details.trim()}")
+    }
+    let text = if ok { stdout.trim() } else { "" }
+    match c.step {
+        .Inside => { c.step = .Index },
+        .Index => { c.index = private_index(text)?; c.step = .BaseTree },
+        .BaseTree => { c.tree = if text.is_empty() { EMPTY_TREE } else { text }; c.step = .ReadTree },
+        .ReadTree => { c.step = .Add },
+        .Add => { c.step = .WriteTree },
+        .WriteTree => { c.tree = text; c.step = .Head },
+        .Head => { c.head = text; c.step = .Commit },
+        .Commit | .CommitAs => {
+            if text.is_empty() { fail reject("EGIT: git returned an empty checkpoint commit") }
+            c.commit = text
+            c.step = .Update
+        },
+        .Update => return true
+    }
+    false
+}

@@ -83,7 +83,7 @@ priv fn read_requests(s: Service, idle: u64) -> u8 needs { childio.Input, std.sy
                 let trimmed = wire.trim(line)
                 if trimmed.is_empty() { continue }
                 s.latest.store(wire.milliseconds(), .Release)
-                let req = parse_request(trimmed, .Serve) catch { Invalid { reason } => {
+                let req = parse_request(trimmed, .Serve) catch { wire.Invalid { reason } => {
                     let _ = s.replies.send(failure(0, "Invalid request JSON: $reason"))
                     continue
                 } }

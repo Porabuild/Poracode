@@ -1,43 +1,5 @@
 namespace git_helper
 
-priv fn ignored_tree(name: str) -> bool {
-    if name == ".git" || name.starts_with(".git/") || name.contains("/.git/") { return true }
-    for prefix in [".poracode/worktrees/", "dist/", "build/"] {
-        if name.starts_with(prefix) { return true }
-    }
-    for part in ["node_modules/", ".next/", ".turbo/", "__pycache__/", ".venv/", "target/debug/",
-        "target/release/", ".vite/", ".cache/", ".swc/", ".parcel-cache/", ".tmp/"] {
-        if name.starts_with(part) || name.contains("/$part") { return true }
-    }
-    if name.contains("target/") {
-        let segments = name.split("/")
-        for i in 0..segments.len() {
-            if segments[i] != "target" || i + 3 >= segments.len() { continue }
-            let target = segments[i + 1]
-            let split = target.find("-") ?? 0
-            if split != 0 && split + 1 < target.len() && (segments[i + 2] == "debug" || segments[i + 2] == "release") {
-                return true
-            }
-        }
-    }
-    false
-}
-
-priv fn git_noise(name: str) -> bool {
-    if name == "poracode-heavy-gate" || name.starts_with("poracode-heavy-gate/") { return true }
-    let rest = name.clone()
-    if name.starts_with("worktrees/") && name.len() > 10 {
-        let pos = name.find_from("/", 10) catch { NotFound { .. } => return true }
-        rest = name[pos + 1..name.len()].clone()
-        if rest == "index" { return true }
-    }
-    match rest {
-        "FETCH_HEAD" | "FETCH_HEAD.lock" | "index.lock" | "fsmonitor--daemon" | "fsmonitor--daemon.ipc" => true,
-        _ => rest.starts_with("fsmonitor--daemon/") || rest.starts_with(".watchman-cookie-") ||
-            rest.starts_with("logs/") || rest.starts_with("objects/")
-    }
-}
-
 priv fn pointer(path: str) -> str needs { std.sys.Fs } {
     let data = std.sys.Fs.read_regular_bounded(path, 65536) catch { std.sys.IoError { .. } => return "" }
     wire.trim(data.to_str() ?? "").to_owned()
@@ -78,7 +40,7 @@ priv fn config_fingerprint(repo: i64) -> Option<u64> needs { Git, std.sys.Env, s
         hash = std.hash.fnv1a_from(hash, entry.value)
         hash = std.hash.fnv1a_from(hash, "\0")
     }
-    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    let home = home_folder()
     let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? wire.path(home, ".config")
     let ignore = config(repo, "core.excludesfile") ?? wire.path(xdg, "git/ignore")
     let resolved = if ignore.starts_with("~/") { wire.path(home, ignore[2..ignore.len()].clone()) } else { ignore.clone() }

@@ -1,0 +1,48 @@
+namespace wire
+
+// Changes that no project watcher acts on. Names are relative to the root and
+// separated by slashes. With a trailing slash the answer holds for everything
+// below that folder.
+pub fn ignored_tree(name: str) -> bool {
+    if name == ".git" || name.starts_with(".git/") || name.contains("/.git/") { return true }
+    for prefix in [".poracode/worktrees/", "dist/", "build/"] {
+        if name.starts_with(prefix) { return true }
+    }
+    for part in ["node_modules/", ".next/", ".turbo/", "__pycache__/", ".venv/", "target/debug/",
+        "target/release/", ".vite/", ".cache/", ".swc/", ".parcel-cache/", ".tmp/"] {
+        if name.starts_with(part) || name.contains("/$part") { return true }
+    }
+    if name.contains("target/") {
+        let segments = name.split("/")
+        for i in 0..segments.len() {
+            if segments[i] != "target" || i + 3 >= segments.len() { continue }
+            let target = segments[i + 1]
+            let split = target.find("-") ?? 0
+            if split != 0 && split + 1 < target.len() && (segments[i + 2] == "debug" || segments[i + 2] == "release") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn git_noise(name: str) -> bool {
+    if name == "poracode-heavy-gate" || name.starts_with("poracode-heavy-gate/") { return true }
+    let rest = name.clone()
+    if name.starts_with("worktrees/") && name.len() > 10 {
+        let pos = name.find_from("/", 10) catch { NotFound { .. } => return true }
+        rest = name[pos + 1..name.len()].clone()
+        if rest == "index" { return true }
+    }
+    match rest {
+        "FETCH_HEAD" | "FETCH_HEAD.lock" | "index.lock" | "fsmonitor--daemon" | "fsmonitor--daemon.ipc" => true,
+        _ => rest.starts_with("fsmonitor--daemon/") || rest.starts_with(".watchman-cookie-") ||
+            rest.starts_with("logs/") || rest.starts_with("objects/")
+    }
+}
+
+// Creating or replacing `.git` itself changes which repository this is.
+pub fn project_noise(name: str) -> bool {
+    if name.starts_with(".git/") { return git_noise(name[5..name.len()]) }
+    name != ".git" && ignored_tree(name)
+}

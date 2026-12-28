@@ -1,0 +1,305 @@
+namespace wslfs
+
+@repr(C)
+@derive(Copy)
+priv struct Metadata { kind: i64 = 3, size: i64 = 0, seconds: i64 = 0, nanoseconds: i64 = 0 }
+
+priv shareable extern service Handles {
+    fn root(path: [u8]) -> i64 = "pc_fs_root"
+    fn path(fd: i64, mut out: [u8]) -> i64 = "pc_fs_path"
+    fn resolve(fd: i64, path: [u8], kind: u8, follow: u8) -> i64 = "pc_fs_resolve"
+    fn open(fd: i64, name: [u8], kind: u8) -> i64 = "pc_fs_open"
+    fn link(fd: i64, name: [u8], mut out: [u8]) -> i64 = "pc_fs_link"
+    fn stat(fd: i64, mut out: Metadata) -> i64 = "pc_fs_stat"
+    fn stat_at(fd: i64, name: [u8], mut out: Metadata) -> i64 = "pc_fs_statat"
+    fn change(fd: i64, name: [u8], change: u8) -> i64 = "pc_fs_change"
+    fn rename(from: i64, old: [u8], to: i64, name: [u8], exclusive: u8) -> i64 = "pc_fs_rename"
+    fn list(fd: i64) -> i64 = "pc_fs_list"
+    fn next(listing: i64, @ptr mut kind: [u8], mut out: [u8]) -> i64 = "pc_fs_next"
+    fn unlist(listing: i64) = "pc_fs_unlist"
+    fn read(fd: i64, mut out: [u8]) -> i64 = "pc_fs_read"
+    fn write(fd: i64, data: [u8]) -> i64 = "pc_fs_write"
+    fn truncate(fd: i64, size: u64) -> i64 = "pc_fs_truncate"
+    fn dup(fd: i64) -> i64 = "pc_fs_dup"
+    fn close(fd: i64) = "pc_fs_close"
+    fn error(code: i32, mut out: [u8]) -> i64 = "pc_fs_error"
+    // An oversized frame ends the process without waiting for open requests.
+    fn abandon(status: i32) = "pc_fs_exit"
+}
+
+priv const DIRECTORY: u8 = 0
+priv const READ: u8 = 1
+priv const WRITE: u8 = 2
+priv const CREATE: u8 = 3
+priv const MAX_LINKS: u64 = 40
+priv const NAME_LIMIT: u64 = 32768
+
+// A policy decision, or the operating system's own error.
+@derive(Copy, Eq)
+priv enum Refusal { NotRelative, InvalidComponent, Link, Escapes, WrongKind, Unsupported, Os(i32) }
+
+priv const ENOENT: i32 = 2
+
+priv fn os_text(code: i32) -> str needs { Handles } {
+    let buffer = [0u8; 256]
+    let n = Handles.error(code, mut buffer)
+    "${std.text.from_utf8_lossy(buffer[0..n.to_u64()])} (os error $code)"
+}
+
+priv fn describe(refusal: Refusal) -> str needs { Handles } {
+    let reason = match refusal {
+        .NotRelative => "path is not a normal relative path",
+        .InvalidComponent => "path component is not a valid contained component",
+        .Link => "path traverses a symlink or reparse point",
+        .Escapes => "link target escapes the containment root",
+        .WrongKind => "final object has the wrong kind",
+        .Unsupported => "containment is unsupported on this platform",
+        .Os(code) => return "containment IO error: ${os_text(code)}"
+    }
+    "containment refused: $reason"
+}
+
+priv fn io(n: i64) -> i64 fails { Refusal } {
+    if n == -10003 { fail .InvalidComponent }
+    if n < 0 { fail .Os((0 - n).to_i32()) }
+    n
+}
+
+// Errors of a contained open. EXDEV means the kernel stopped at the root.
+priv fn opened(n: i64) -> i64 fails { Refusal } {
+    if n == -18 { fail .Escapes }
+    if n == -40 { fail .Link }
+    if n == -20 { fail .WrongKind }
+    io(n)?
+}
+
+// The reference opens a path with an embedded NUL as the root itself, so a
+// recursive removal empties the project. Refuse the name before any open.
+priv fn valid_name(name: str) -> bool {
+    !name.contains("\0") && !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
+}
+
+// Rust's Path drops repeated separators and inner "." components. A leading
+// "." is kept there, so it is not a normal path here either.
+priv fn components(path: str) -> Vec<str> fails { Refusal } {
+    if path.is_empty() || path.starts_with("/") || path == "." || path.starts_with("./") { fail .NotRelative }
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { fail .NotRelative }
+        parts.push(part.clone())
+    }
+    for part in parts { if !valid_name(part) { fail .InvalidComponent } }
+    parts
+}
+
+// Never follow a link and never issue "..", one pinned directory at a time.
+// Only kernels without openat2 need this.
+priv fn walk(root: i64, parts: Vec<str>, kind: u8) -> i64 needs { Handles } fails { Refusal } {
+    let current = io(Handles.dup(root))?
+    for i in 0..parts.len() {
+        let next = Handles.open(current, parts[i], if i + 1 == parts.len() { kind } else { DIRECTORY })
+        if next == -20 {
+            let entry = Metadata {}
+            if Handles.stat_at(current, parts[i], mut entry) == 0 && entry.kind == 2 { next = -40 }
+        }
+        Handles.close(current)
+        current = opened(next)?
+    }
+    current
+}
+
+priv fn open_strict(root: i64, parts: Vec<str>, kind: u8) -> i64 needs { Handles } fails { Refusal } {
+    if parts.is_empty() { return io(Handles.dup(root))? }
+    let fd = Handles.resolve(root, std.text.join(parts, "/"), kind, 0)
+    if fd == -38 { walk(root, parts, kind)? } else { opened(fd)? }
+}
+
+priv struct Root { fd: i64, prefixes: Vec<str> }
+
+priv fn open_root(path: str) -> Root needs { Handles } fails { Refusal } {
+    let fd = io(Handles.root(path))?
+    let buffer = Vec.filled<u8>(NAME_LIMIT, 0)
+    let n = Handles.path(fd, mut buffer.slice_mut(0, NAME_LIMIT))
+    let prefixes: Vec<str> = []
+    let physical = if n > 0 { std.text.from_utf8_lossy(buffer[0..n.to_u64()]) } else { "" }
+    if physical.starts_with("/") { prefixes.push(physical) }
+    if !prefixes.contains(path) { prefixes.push(path.clone()) }
+    Root { fd, prefixes }
+}
+
+priv struct Pinned { fd: i64, names: Vec<str> }
+priv struct Walk { fds: Vec<i64> = [], names: Vec<str> = [] }
+
+priv fn release(mut walk: Walk) needs { Handles } {
+    for fd in walk.fds { Handles.close(fd) }
+    walk.fds.clear()
+    walk.names.clear()
+}
+
+priv fn split(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in path.split("/") { if !part.is_empty() && part != "." { parts.push(part.clone()) } }
+    parts
+}
+
+// The part of an absolute link target below one of the root's own names.
+priv fn below(root: Root, target: str) -> Vec<str> fails { Refusal } {
+    let parts = split(target)
+    for prefix in root.prefixes {
+        let base = split(prefix)
+        if base.len() > parts.len() { continue }
+        let same = true
+        for i in 0..base.len() { if base[i] != parts[i] { same = false } }
+        if same { return parts.slice(base.len(), parts.len()) }
+    }
+    fail .Escapes
+}
+
+priv fn step(root: Root, mut walk: Walk, mut queue: Vec<str>, mut links: u64, directory: bool, mut scratch: Vec<u8>)
+    -> Option<i64> needs { Handles } fails { Refusal } {
+    let part = queue.pop() ?? ""
+    if part == ".." {
+        if walk.fds.is_empty() { fail .Escapes }
+        Handles.close(walk.fds.pop() ?? -1)
+        let _ = walk.names.pop() ?? ""
+        return .None
+    }
+    if !valid_name(part) { fail .InvalidComponent }
+    let parent = if walk.fds.is_empty() { root.fd } else { walk.fds[walk.fds.len() - 1] }
+    let n = opened(Handles.link(parent, part, mut scratch.slice_mut(0, NAME_LIMIT)))?
+    if n > 0 {
+        links += 1
+        if links > MAX_LINKS { fail .Link }
+        let target = std.text.from_utf8_slice(scratch[0..n.to_u64()]) catch { std.Malformed { .. } => fail .InvalidComponent }
+        let parts = if target.starts_with("/") { below(root, target)? } else { split(target) }
+        for name in parts { if name != ".." && !valid_name(name) { fail .InvalidComponent } }
+        if target.starts_with("/") { release(mut walk) }
+        while !parts.is_empty() { queue.push(parts.pop() ?? "") }
+        return .None
+    }
+    let last = queue.is_empty() && !directory
+    let fd = open_strict(parent, [part.clone()], if last { READ } else { DIRECTORY })?
+    if last { return .Some(fd) }
+    walk.fds.push(fd)
+    walk.names.push(part)
+    .None
+}
+
+// Let the kernel resolve links beneath the root first. It refuses every
+// absolute target, so replay those against the names the root is known by.
+priv fn open_followed(root: Root, start: Vec<str>, parts: Vec<str>, directory: bool) -> Pinned needs { Handles } fails { Refusal } {
+    let full: Vec<str> = []
+    for part in start { full.push(part.clone()) }
+    for part in parts { full.push(part.clone()) }
+    if full.is_empty() {
+        if !directory { fail .WrongKind }
+        return Pinned { fd: io(Handles.dup(root.fd))?, names: [] }
+    }
+    let direct = Handles.resolve(root.fd, std.text.join(full, "/"), if directory { DIRECTORY } else { READ }, 1)
+    if direct == -38 { fail .Unsupported }
+    if direct != -18 {
+        let fd = opened(direct)?
+        if !directory { refuse_directory(fd)? }
+        return Pinned { fd, names: full }
+    }
+    full.reverse()
+    let walk = Walk {}
+    let links: u64 = 0
+    let scratch = Vec.filled<u8>(NAME_LIMIT, 0)
+    while !full.is_empty() {
+        let found = step(root, mut walk, mut full, mut links, directory, mut scratch) catch {
+            refusal => { release(mut walk); fail refusal }
+        }
+        if found is .Some(fd) {
+            release(mut walk)
+            refuse_directory(fd)?
+            return Pinned { fd, names: [] }
+        }
+    }
+    let names = walk.names.clone()
+    let last = if walk.fds.is_empty() { Handles.dup(root.fd) } else { walk.fds.pop() ?? -1 }
+    release(mut walk)
+    if !directory { Handles.close(last); fail .WrongKind }
+    Pinned { fd: io(last)?, names }
+}
+
+priv fn metadata(fd: i64) -> Metadata needs { Handles } fails { Refusal } {
+    let found = Metadata {}
+    let _ = io(Handles.stat(fd, mut found))?
+    found
+}
+
+priv fn refuse_directory(fd: i64) needs { Handles } fails { Refusal } {
+    let found = metadata(fd) catch { refusal => { Handles.close(fd); fail refusal } }
+    if found.kind == 1 { Handles.close(fd); fail .WrongKind }
+}
+
+priv struct Item { name: str, kind: u8 }
+
+priv fn list(fd: i64) -> Vec<Item> needs { Handles } fails { Refusal } {
+    let listing = io(Handles.list(fd))?
+    defer Handles.unlist(listing)
+    let items: Vec<Item> = []
+    let kind = [0u8]
+    let buffer = [0u8; 1024]
+    loop {
+        let n = io(Handles.next(listing, mut kind, mut buffer))?
+        if n == 0 { return items }
+        let name = std.text.from_utf8_lossy(buffer[0..n.to_u64()])
+        if name != "." && name != ".." { items.push(Item { name, kind: kind[0] }) }
+    }
+}
+
+// Names that a request could not address are not reported.
+priv fn entries(fd: i64) -> Vec<Item> needs { Handles } fails { Refusal } {
+    let items: Vec<Item> = []
+    for item in list(fd)? { if valid_name(item.name) { items.push(Item { name: item.name.clone(), kind: item.kind }) } }
+    items
+}
+
+// Run against the pinned directory that holds the final component.
+priv fn in_parent<R>(root: Root, path: str, run: (i64, str) -> R) -> R needs { Handles } fails { Refusal } {
+    let parts = components(path)?
+    let last = parts.pop() ?? ""
+    let parent = open_strict(root.fd, parts, DIRECTORY)?
+    defer Handles.close(parent)
+    run(parent, last)
+}
+
+priv fn make_directory(root: Root, path: str, recursive: bool) needs { Handles } fails { Refusal } {
+    if !recursive {
+        let _ = io(in_parent(root, path) { parent, name => Handles.change(parent, name, 0) }?)?
+        return
+    }
+    let parts = components(path)?
+    let current = io(Handles.dup(root.fd))?
+    for part in parts {
+        let next = try { enter(current, part)? }
+        Handles.close(current)
+        current = next?
+    }
+    Handles.close(current)
+}
+
+priv fn enter(parent: i64, part: str) -> i64 needs { Handles } fails { Refusal } {
+    let fd = Handles.open(parent, part, DIRECTORY)
+    if fd == -40 { fail .Link }
+    if fd == -20 { fail .WrongKind }
+    if fd != -2 { return io(fd)? }
+    let _ = io(Handles.change(parent, part, 0))?
+    io(Handles.open(parent, part, DIRECTORY))?
+}
+
+// Links inside the tree are unlinked as entries. A directory that is swapped
+// for a link during the descent is unlinked too, never entered.
+priv fn remove_tree(fd: i64) needs { Handles } fails { Refusal } {
+    for item in list(fd)? {
+        let child = if item.kind == 1 { Handles.open(fd, item.name, DIRECTORY) } else { -20 }
+        if child >= 0 {
+            remove_tree(child) catch { refusal => { Handles.close(child); fail refusal } }
+            Handles.close(child)
+        } else if child != -20 && child != -40 && child != -2 { let _ = io(child)? }
+        let _ = io(Handles.change(fd, item.name, if child >= 0 { 2 } else { 1 }))?
+    }
+}

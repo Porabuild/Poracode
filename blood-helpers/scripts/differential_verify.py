@@ -3,7 +3,7 @@ import argparse
 import importlib
 import json
 import sys
-from lab import HELPERS, Pair, SYSTEM, TMP
+from lab import Pair, SYSTEM, TMP, VERSIONED, supported
 from original_cases import paired
 
 
@@ -15,15 +15,15 @@ def main():
         sys.exit("assertions are required")
     evidence = TMP / "evidence" / SYSTEM
     evidence.mkdir(parents=True, exist_ok=True)
-    for helper in args.helpers or HELPERS:
-        if helper not in HELPERS:
-            parser.error(f"unknown helper {helper}")
+    for helper in args.helpers or supported():
+        if helper not in supported():
+            parser.error(f"unknown helper {helper} for this system")
         dest = evidence / (helper + ".json")
         dest.unlink(missing_ok=True)
         pair = Pair(helper)
         pair.hello()
         importlib.import_module("verify_" + helper.replace("-", "_")).run(pair)
-        if helper != "relay-server":
+        if helper not in ("relay-server", "wslfs", *VERSIONED):
             paired(pair)
         result = pair.result()
         dest.write_text(json.dumps(result, indent=2) + "\n")

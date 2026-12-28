@@ -1,0 +1,46 @@
+namespace wire
+
+priv fn sextet(c: u8) -> Option<u8> {
+    if c >= 65 && c <= 90 { return .Some(c - 65) }
+    if c >= 97 && c <= 122 { return .Some(c - 71) }
+    if c >= 48 && c <= 57 { return .Some(c + 4) }
+    if c == 43 { .Some(62) } else if c == 47 { .Some(63) } else { .None }
+}
+
+priv fn invalid_symbol(c: u8, at: u64) -> str { "Invalid symbol $c, offset $at." }
+
+// The reason the canonical decoder refused `text`, as the reference words it.
+// Complete groups are scanned first, then the final one to four symbols.
+priv fn base64_problem(text: [u8]) -> str {
+    let n = text.len()
+    let rest = n % 4
+    if rest == 1 && text[n - 1] != 61 && sextet(text[n - 1]).is_none() { return invalid_symbol(text[n - 1], n - 1) }
+    let tail = if rest == 0 { n.saturating_sub(4) } else { n - rest }
+    for i in 0..tail { if sextet(text[i]).is_none() { return invalid_symbol(text[i], i) } }
+    let symbols: u64 = 0
+    let padding: u64 = 0
+    let last: u8 = 0
+    for i in tail..n {
+        if text[i] == 61 {
+            if i - tail < 2 { return invalid_symbol(61, i) }
+            padding += 1
+            continue
+        }
+        if padding > 0 { return invalid_symbol(61, tail + symbols) }
+        if sextet(text[i]).is_none() { return invalid_symbol(text[i], i) }
+        symbols += 1
+        last = text[i]
+    }
+    if symbols < 2 { return "Invalid input length: ${tail + symbols}" }
+    if (symbols + padding) % 4 != 0 { return "Invalid padding" }
+    let value = sextet(last) ?? 0
+    let bits = ""
+    for i in 0..8 { bits.push(if (value >> (7 - i).to_u8()) & 1 == 1 { "1" } else { "0" }) }
+    "Invalid last symbol 0x${std.enc.hex_str([last])} ('${std.text.from_scalar(last.to_u32())}') at offset ${tail + symbols - 1}, decoded as 0b$bits."
+}
+
+pub fn base64_decode(text: [u8]) -> Vec<u8> fails { Invalid } {
+    std.enc.base64_decode_vec(text, .Standard) catch {
+        std.Malformed { .. } => fail Invalid { reason: base64_problem(text) }
+    }
+}
