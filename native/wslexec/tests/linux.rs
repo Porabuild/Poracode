@@ -890,6 +890,105 @@ fn retiring_another_execution_does_not_kill_an_escapee() -> TestResult {
     Ok(())
 }
 
+/// Every exit starts a scan for orphans. One that overlaps the next start must
+/// not take the new leader for an orphan and kill it. Two commands that exit at
+/// once provoke the scans, and a third outlives them. A wrong scan was hit in
+/// about one of 30 rounds, so the services share enough rounds to notice it.
+fn commands_killed_while_starting(
+    start: impl Fn(usize) -> TestResult<Box<dyn StartsCommands>> + Sync,
+) -> TestResult<Vec<Value>> {
+    thread::scope(|scope| {
+        let services: Vec<_> = (0..8)
+            .map(|index| {
+                let start = &start;
+                scope.spawn(move || {
+                    let rounds = || -> TestResult<Vec<Value>> {
+                        let mut service = start(index)?;
+                        let mut killed = Vec::new();
+                        for round in 0..40u64 {
+                            for (step, script) in
+                                ["exit 0", "exit 0", "sleep 0.15"].iter().enumerate()
+                            {
+                                service.start_command(&json!({
+                                    "id": 1000 + round * 3 + step as u64,
+                                    "request": {
+                                        "op": "spawn",
+                                        "executionId": format!("{round}-{step}"),
+                                        "command": "/bin/sh",
+                                        "argv": ["-c", script],
+                                        "cwd": "/",
+                                        "env": {},
+                                        "cols": 80,
+                                        "rows": 24,
+                                    },
+                                }))?;
+                            }
+                            let exited = service.exited(&format!("{round}-2"))?;
+                            if exited.get("exitCode").and_then(Value::as_i64) != Some(0) {
+                                killed.push(exited);
+                            }
+                        }
+                        Ok(killed)
+                    };
+                    rounds().map_err(|error| error.to_string())
+                })
+            })
+            .collect();
+        let mut killed = Vec::new();
+        for service in services {
+            killed.extend(service.join().map_err(|_| "a service thread panicked")??);
+        }
+        Ok(killed)
+    })
+}
+
+trait StartsCommands {
+    fn start_command(&mut self, envelope: &Value) -> TestResult;
+    fn exited(&mut self, execution_id: &str) -> TestResult<Value>;
+}
+
+impl StartsCommands for Daemon {
+    fn start_command(&mut self, envelope: &Value) -> TestResult {
+        self.write_value(envelope)
+    }
+
+    fn exited(&mut self, execution_id: &str) -> TestResult<Value> {
+        self.wait_event(execution_id, "exited")
+    }
+}
+
+impl StartsCommands for V2Client {
+    fn start_command(&mut self, envelope: &Value) -> TestResult {
+        self.write_value(envelope)
+    }
+
+    fn exited(&mut self, execution_id: &str) -> TestResult<Value> {
+        self.wait_event(execution_id, "exited")
+    }
+}
+
+#[test]
+fn a_starting_command_is_never_taken_for_an_orphan() -> TestResult {
+    let killed = commands_killed_while_starting(|_| Ok(Box::new(Daemon::start()?)))?;
+    assert!(killed.is_empty(), "killed while starting: {killed:?}");
+    Ok(())
+}
+
+#[test]
+fn v2_a_starting_command_is_never_taken_for_an_orphan() -> TestResult {
+    let homes = (0..8)
+        .map(|_| V2Home::new("v2-starting"))
+        .collect::<TestResult<Vec<_>>>()?;
+    let killed = commands_killed_while_starting(|index| {
+        let home = homes.get(index).ok_or("no home for this service")?;
+        let mut client = V2Client::start(home.path())?;
+        client.attach(1, "host")?;
+        Ok(Box::new(client))
+    })?;
+    assert!(killed.is_empty(), "killed while starting: {killed:?}");
+    Ok(())
+}
+
 #[test]
 fn retired_execution_is_dropped_and_answers_enoexecution() -> TestResult {
     // fd/registry hygiene: a retired execution must not stay registered, and

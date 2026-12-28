@@ -513,6 +513,42 @@ fn walk_lists_symlinks_as_files_without_traversing_targets() {
     );
 }
 
+/// Git on Windows skips folders beyond `MAX_PATH` without an error unless long
+/// paths are on. A worktree's own prefix takes deep repositories that far.
+#[cfg(windows)]
+#[test]
+fn search_finds_untracked_files_beyond_max_path() {
+    let temp = TempDir::new("deep-search");
+    git(&temp.path, &["init", "-q"]);
+    let segment = format!("folder-{}", "x".repeat(40));
+    let deep = (0..6).fold(temp.path.clone(), |path, _| path.join(&segment));
+    fs::create_dir_all(&deep).expect("create a deep folder");
+    fs::write(deep.join("needle.txt"), "found").expect("write a deep file");
+
+    for kind in ["searchFiles", "searchTree"] {
+        let mut child = Command::new(bin_path())
+            .arg("--serve-v3")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn daemon");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let request = serde_json::json!({
+            "protocolVersion": GIT_HELPER_PROTOCOL_VERSION,
+            "id": 1,
+            "kind": kind,
+            "rootPath": temp.path,
+            "query": "needle",
+            "limit": 10,
+        });
+        writeln!(stdin, "{request}").expect("write search request");
+        drop(stdin);
+        let output = child.wait_with_output().expect("wait daemon");
+        let reply = String::from_utf8_lossy(&output.stdout);
+        assert!(reply.contains("needle.txt"), "{kind}: {reply}");
+    }
+}
+
 #[test]
 fn serves_parallel_worktree_batches_and_search_indexes() {
     let temp = TempDir::new("batch");

@@ -549,6 +549,23 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn a_nul_byte_in_a_path_cannot_remove_the_project() {
+        let root = temp_root("nul");
+        std::fs::write(root.join("kept.txt"), "kept").expect("write a file");
+        let service = WslfsService::new();
+        for path in ["\0", "x\0"] {
+            let mut request = base_req("rm", &root, path);
+            request.recursive = Some(true);
+            request.force = Some(true);
+            let error = service.handle(&request).expect_err("a NUL byte is no name");
+            assert_eq!((error.status, error.code), (400, "EINVAL"));
+            assert!(root.join("kept.txt").is_file(), "the project was removed");
+        }
+        std::fs::remove_dir_all(&root).expect("remove temp root");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn exclusive_directory_move_and_bounded_scan() -> Result<(), String> {
         let root = temp_root("find");
         let service = WslfsService::new();

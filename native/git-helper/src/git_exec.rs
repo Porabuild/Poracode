@@ -175,9 +175,12 @@ impl LineSplitter {
 
 fn spawn_git(cwd: &str, args: &[&str]) -> Result<Child, String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-c")
-        .arg("core.quotepath=false")
-        .args(args)
+    cmd.args(["-c", "core.quotepath=false"]);
+    // A worktree's own prefix takes deep repositories past MAX_PATH. Git then
+    // skips those folders and still reports success.
+    #[cfg(windows)]
+    cmd.args(["-c", "core.longpaths=true"]);
+    cmd.args(args)
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())

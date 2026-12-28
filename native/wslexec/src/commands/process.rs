@@ -360,20 +360,29 @@ fn write_input(pipe: &mut impl Write, input: &[u8], stop: &AtomicBool) {
 }
 
 fn observe_exit(pid: u32) -> io::Result<bool> {
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
-    loop {
-        // SAFETY: waitid initializes siginfo_t when successful. WNOWAIT keeps
-        // the leader unreaped while we kill its group, so pid cannot be reused.
-        let result = unsafe {
+    observe_exit_with(|info| {
+        // SAFETY: info is valid storage. WNOWAIT keeps the leader unreaped
+        // while we kill its group, so pid cannot be reused.
+        unsafe {
             libc::waitid(
                 libc::P_PID,
                 pid,
-                info.as_mut_ptr(),
+                info,
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
-        };
-        if result == 0 {
-            let info = unsafe { info.assume_init_ref() };
+        }
+    })
+}
+
+fn observe_exit_with(
+    mut waitid: impl FnMut(&mut libc::siginfo_t) -> libc::c_int,
+) -> io::Result<bool> {
+    loop {
+        // SAFETY: siginfo_t is plain C data. WSL 1 leaves it untouched while
+        // the child still runs, so only a cleared one can tell the two apart.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        if waitid(&mut info) == 0 {
+            // SAFETY: si_pid is valid for the SIGCHLD form and for zeroes.
             return Ok(unsafe { info.si_pid() } != 0);
         }
         let error = io::Error::last_os_error();
@@ -440,6 +449,11 @@ mod tests {
     use super::*;
     use serde_json::Map;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_running_child_that_leaves_the_exit_record_untouched_has_not_exited() {
+        assert!(matches!(observe_exit_with(|_| 0), Ok(false)));
+    }
 
     fn spec(binary: &str, args: &[&str], timeout_ms: u64) -> CommandSpec {
         CommandSpec {

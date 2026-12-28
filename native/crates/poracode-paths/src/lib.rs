@@ -157,6 +157,7 @@ fn validate_component(text: &str) -> Result<(), ContainmentError> {
         || text.contains('/')
         || text.contains('\\')
         || text.contains(':')
+        || text.contains('\0')
     {
         return Err(ContainmentError::refused(Refusal::InvalidComponent));
     }
@@ -370,7 +371,14 @@ mod tests {
         // Note: `with\separator` is not hostile as a Path on Windows — the
         // separator splits it into two normal components. Single components
         // carrying separators are rejected at the child-open boundary.
-        for hostile in ["../escape", "a/../../escape", "a/:b", "a/b:c"] {
+        for hostile in [
+            "../escape",
+            "a/../../escape",
+            "a/:b",
+            "a/b:c",
+            "\0",
+            "a/b\0c",
+        ] {
             let path = Path::new(hostile);
             if is_normal_relative_path(path) {
                 assert!(
