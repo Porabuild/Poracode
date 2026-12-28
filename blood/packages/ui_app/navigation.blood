@@ -108,9 +108,11 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
     }
     if s.page == .Draft {
         let w = std.f32.max(1.0, v.width() - 74.0)
-        let style = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 16.0, border: .Some(hero.ink(t.border)), border_w: 1.0 }
-        v.col("stage", ui.Box { pad: ui.Insets { left: 11.0, right: 11.0, bottom: 10.0 } }) { mut v =>
-            v.col("sheet", ui.Box { style: v.style(style), pad: ui.Insets { top: 30.0, bottom: 30.0 }, gap: 14.0, align: .Center }) { mut v =>
+        let fill=if t.is_dark() {mobile_theme(t).surface} else {hero.core.rgba32(0xFAFAFBFF)}
+        let style=ui.Style {bg:.Some(hero.ink(fill)),radius:16.0,border:.Some(hero.ink(t.border)),border_w:1.0,
+            shadow_dy:4.0,shadow_blur:14.0,shadow_alpha:if t.is_dark() {0.0} else {0.10}}
+        v.col("stage", ui.Box { pad: ui.Insets { left: 11.0, right: 11.0, bottom: 12.0 } }) { mut v =>
+            v.col("sheet", ui.Box { style: v.style(style), pad: ui.Insets { top: 21.0, bottom: 21.0 }, gap: 6.0, align: .Center }) { mut v =>
                 composer(s, mut v, w, true)
                 branch_strip(s, mut v, w)
             }

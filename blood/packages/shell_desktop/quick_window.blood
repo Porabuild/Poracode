@@ -120,11 +120,13 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
     }
     let focused=q.window.panel_has_key_focus()
     if focused {q.focused=true}
-    else if q.focused && !model.media.menu {
+    else if q.focused && !model.media.menu && model.voice.stage!=.Starting {
         model.quick.dismiss(now,false)
         q.focused=false
     }
+    let recorded=model.voice.elapsed
     model.quick_tick(now)
+    if recorded!=model.voice.elapsed {q.scene.invalidate()}
     if changed || opening || (before!=0 && before<=now) {q.scene.invalidate()}
     if file_actions(mut model,mut q.window,store,jobs) {q.scene.invalidate()}
     if model.quick.visible {
@@ -160,7 +162,7 @@ priv fn quick_deadline(q:QuickWindow,model:ui_app.Model) -> u64 {
     let timer=model.quick.deadline()
     if model.connection.phase!=.Live || model.quick.session.phase==.Closing {return timer}
     let device=quick_wait(q.buffer.media.transfer.deadline(),q.buffer.voice_job.deadline())
-    quick_wait(timer,device)
+    quick_wait(quick_wait(timer,device),q.buffer.voice.timer())
 }
 
 priv fn quick_wait(main:u64,panel:u64) -> u64 {

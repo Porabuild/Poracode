@@ -1,0 +1,102 @@
+namespace shell_desktop
+
+/// Uses the shipped speech recognizer with a recorded public speech sample.
+/// The build for this test has no microphone implementation at all.
+test "the real desktop worker releases capture and transcribes locally without a host upload" {
+    provide {std.sys.Host,transport_native.Network,Microphone,Wake,std.tasks.PoolTasks} {
+        let .Some(base)=std.sys.Env.var("PORACODE_BASE_DIR") else {assert false;return}
+        let source=speech_base(base,local_path(base,"install"))
+        source.downloader=""
+        let m=audio_client()
+        m.audio.useWebGpu=false
+        let requests=std.sync.Channel.new<SpeechRequest>(2)
+        let out=std.sync.Channel.new<Delivery>(8)
+        defer {std.sync.Channel.release(move out)}
+        defer {std.sync.Channel.release(move requests)}
+        let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+        defer {let _=std.sync.Mutex.into_inner(move recorder)}
+        scope {
+            let task=fork {speech_worker(0,requests,out,recorder)}
+            for denied in [false,true] {
+                m.audio.microphoneDeviceId=if denied {"denied"} else {""}
+                m.voice_action(.Toggle)
+                assert !speech_send(mut m,source,requests,recorder)
+                let expected:Vec<u32>=if denied {[6u32]} else {[1u32,2,4]}
+                for kind in expected {
+                    let .Ok(report)=try out.recv() else {assert false;break}
+                    let .Some(update)=report.voice else {assert false;break}
+                    assert update.kind==kind && update.audio.is_empty() && report.epoch==m.connection.epoch
+                    assert speech_reply(mut m,recorder,update,report.epoch)
+                    assert m.connection.take().is_none()
+                }
+                assert !m.voice.active() && !m.connection.sending
+                if denied {assert m.voice.failure=="Microphone permission was denied."}
+                let content=std.text.lower(m.composer.current.doc.value())
+                assert content.contains("ask not") && content.contains("your country")
+            }
+            requests.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        assert out.len()==0
+        out.close()
+    }
+}
+
+/// The fake device holds back every byte until the worker stops capture.
+/// A lost final buffer, duplicate Finish, or early send fails this test.
+test "one Send drains the device, transcribes the final buffers and issues exactly one text request" {
+    provide {std.sys.Host,transport_native.Network,Microphone,Wake,std.tasks.PoolTasks} {
+        let .Some(base)=std.sys.Env.var("PORACODE_BASE_DIR") else {assert false;return}
+        let source=speech_base(base,local_path(base,"install"))
+        source.downloader=""
+        let m=ui_app.prepared_composer_model(.Desktop,false)?
+        m.page=.Conversation
+        m.connection.timeline=state.Timeline.new("thread-fixture-001","seed")
+        m.composer.switch("thread:thread-fixture-001")
+        m.voice.enabled=true
+        m.reconcile()
+        m.audio.useWebGpu=false
+        m.audio.microphoneDeviceId="drain"
+        let requests=std.sync.Channel.new<SpeechRequest>(2)
+        let out=std.sync.Channel.new<Delivery>(8)
+        defer {std.sync.Channel.release(move out)}
+        defer {std.sync.Channel.release(move requests)}
+        let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+        defer {let _=std.sync.Mutex.into_inner(move recorder)}
+        scope {
+            let task=fork {speech_worker(0,requests,out,recorder)}
+            defer {
+                recorder.with {mut current=>current.active=0}
+                requests.close()
+                out.close()
+            }
+            m.voice_action(.Toggle)
+            assert !speech_send(mut m,source,requests,recorder)
+            for kind in [1u32,2u32,4u32] {
+                let .Ok(report)=try out.recv() else {assert false;break}
+                let .Some(update)=report.voice else {assert false;break}
+                assert update.kind==kind && update.audio.is_empty()
+                assert speech_reply(mut m,recorder,update,report.epoch)
+                if kind==1 {
+                    assert m.can_submit()
+                    m.send()
+                    m.send()
+                    assert m.voice.submit && m.voice.stage==.Transcribing
+                    assert !speech_send(mut m,source,requests,recorder)
+                }
+                if kind!=4 {assert m.connection.take().is_none() && !m.connection.sending}
+            }
+            requests.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        let .Some(command)=m.connection.take() else {assert false;return}
+        assert command.operation=="thread-send" && command.path=="/api/threads/thread-fixture-001/send"
+        let prompt=std.json.Cursor.new(command.body).field("prompt")?.as_str()?
+        let text=std.text.lower(prompt)
+        assert text.contains("ask not") && text.contains("your country")
+        assert !command.body.contains("audioBase64") && !m.voice.active() && m.connection.sending
+        assert m.connection.accept(command,409,"{}","")
+        m.reconcile()
+        assert m.composer.current.doc.value()==prompt && !m.connection.sending && m.connection.take().is_none()
+    }
+}

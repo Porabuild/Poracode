@@ -176,5 +176,6 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }
     else if s.git.dialog != .Closed { git_dialog(s, mut v) }
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
-    else { choose_menu(s, mut v) }
+    else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
+    else {voice_feedback(s,mut v,t)}
 }

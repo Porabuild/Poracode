@@ -57,6 +57,17 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     let body = ui.Id.root().child("surface").child("workspace").child("body")
     let root = body.child("stage").child("compose")
     let tools = root.child("card").child("tools")
+    if s.voice.enabled {
+        for parent in [tools,body.child("stage").child("launch").child("buttons"),
+            body.child("stage").child("sheet").child("compose").child("card").child("tools"),
+            body.child("dock").child("compose")] {
+            if scene.rect_of(parent.child("voice")) is .Some(rect) {
+                s.composer.microphone_layout=s.microphone_layout(scene.slab.v.vw)
+                s.composer.microphone_anchor=rect
+                break
+            }
+        }
+    }
     if scene.rect_of(tools.child("add-file")) is .Some(rect) {s.composer.attachment_anchor=rect}
     if scene.rect_of(tools.child("model")) is .Some(rect) { s.composer.model_anchor = rect }
     if scene.rect_of(tools.child("effort")) is .Some(rect) { s.composer.effort_anchor = rect }

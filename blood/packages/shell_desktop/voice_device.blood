@@ -1,0 +1,120 @@
+namespace shell_desktop
+
+priv fn voice_id() -> str needs {transport_native.Network} {
+    let source=[0u8;16]
+    if (try transport_native.random(mut source)).is_err() {return ""}
+    source[6]=(source[6]&15u8)|64u8
+    source[8]=(source[8]&63u8)|128u8
+    let hex=std.enc.hex_str(source)
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+priv fn speech_base(base:str,bin:str) -> SpeechRequest needs {std.sys.Env,Microphone} {
+    let profile=if base.is_empty() {std.sys.Env.var("PORACODE_BASE_DIR")??""} else {base.clone()}
+    if profile.is_empty() {
+        let home=std.sys.Env.var("HOME")??std.sys.Env.var("USERPROFILE")??""
+        if !home.is_empty() {profile=local_path(home,".poracode-blood")}
+    }
+    if !profile.is_empty() {profile=local_path(profile,"voice")}
+    let suffix=if std.os.target() is .Windows {".exe"} else {""}
+    let engine=local_path(bin,"libexec/poracode-speech$suffix")
+    let environment:Vec<str>=["LANG=C","LC_ALL=C"]
+    if !profile.is_empty() {environment.push("HOME=$profile")}
+    let downloader="/usr/bin/curl"
+    if std.os.target() is .Windows {
+        let path=[0u8;2048]
+        let n=Microphone.system_curl(mut path).to_u64()
+        if n>path.len() {return SpeechRequest {id:0,epoch:0,serial:0,quick:false,options:state.AudioSettings {}}}
+        downloader=std.text.from_utf8_slice(path[0..n])??""
+        if std.sys.Env.var("SystemRoot") is .Some(root) {environment.push("SystemRoot=$root")}
+    }
+    SpeechRequest {id:0,epoch:0,serial:0,quick:false,options:state.AudioSettings {},environment:move environment,
+        base:move profile,engine:move engine,downloader:move downloader}
+}
+
+priv fn speech_send(mut s:ui_app.Model,source:SpeechRequest,jobs:std.sync.Channel<SpeechRequest>,
+    control:std.sync.Mutex<SpeechControl>) -> bool needs {transport_native.Network} {
+    let cmd=s.take_voice()
+    if cmd==0 {return false}
+    let action=(cmd%8).to_u32()
+    let serial=(cmd/8).to_u32()
+    let quick=s.quick_drawing
+    if action==4 {return s.voice_result(serial,10,voice_id())}
+    if action==2 || action==3 {
+        control.with {mut current=>
+            if current.active!=0 && current.quick==quick && current.serial==serial {
+                if action==3 {current.active=0}
+                else {current.stopping=true}
+            }
+        }
+        return false
+    }
+    let options=s.voice.active_options
+    if !s.voice_owner() || !options.showVoiceInputButton || (action==1 && speech_asset(options).is_none()) ||
+        (action==5 && options.transcriptionBackend!="hex") || (action!=1 && action!=5) {
+        return s.voice_result(serial,8,"")
+    }
+    let epoch=s.connection.epoch
+    let id=control.with {mut active=>
+        if active.active!=0 {return 0u64}
+        let issued=active.issued.wrapping_add(1)
+        if issued==0 {issued=1}
+        active=SpeechControl {issued,active:issued,serial,epoch,quick}
+        issued
+    }
+    if id==0 {return s.voice_result(serial,9,"")}
+    let request=SpeechRequest {id,epoch,serial,quick,options:options.clone(),..source.clone()}
+    if jobs.try_send(move request).is_err() {
+        control.with {mut active=>if active.active==id {active.active=0}}
+        return s.voice_result(serial,9,"")
+    }
+    false
+}
+
+priv fn speech_reply(mut s:ui_app.Model,control:std.sync.Mutex<SpeechControl>,reply:SpeechReply,epoch:u64)
+    -> bool needs {transport_native.Network} {
+    let accepted=control.with {mut current=>
+        if current.active==0 || current.active!=reply.id || current.serial!=reply.serial ||
+            current.epoch!=epoch || current.quick!=reply.quick {return false}
+        if reply.kind>=4 {current.active=0}
+        true
+    }
+    if !accepted || s.quick_drawing!=reply.quick || s.connection.epoch!=epoch ||
+        !s.voice_owner() || s.voice.serial!=reply.serial {return false}
+    if reply.kind==11 {
+        if s.voice.active_options.transcriptionBackend!="hex" {return s.voice_result(reply.serial,9,"")}
+        return s.voice_audio(reply.serial,voice_id(),reply.audio.view_of())
+    }
+    s.voice_result(reply.serial,reply.kind,reply.text)
+}
+
+/// A minimized utility window must not leave the microphone listening in
+/// the background. The session handoff never routes its result to a new owner.
+priv fn speech_reconcile(mut model:ui_app.Model,mut panel:QuickWindow,source:SpeechRequest,
+    jobs:std.sync.Channel<SpeechRequest>,control:std.sync.Mutex<SpeechControl>) -> bool needs {transport_native.Network} {
+    let epoch=model.connection.epoch
+    let visible=panel.displayed && model.quick.visible && model.quick.session.phase!=.Closing &&
+        model.quick.owns(model.connection)
+    // An input batch can contain Discard followed by Start. A superseded
+    // stop command must never leave the old recorder running.
+    let main_serial=model.voice.serial
+    let panel_serial=panel.buffer.voice.serial
+    let main_valid=model.voice_owner()
+    let panel_valid=visible && panel.buffer.voice.owner_matches(model.connection,
+        panel.buffer.composer.current.key,panel.buffer.composer.generation)
+    control.with {mut current=>
+        if current.active!=0 {
+            let valid=if current.quick {panel_valid && current.serial==panel_serial}
+                else {main_valid && current.serial==main_serial}
+            if !valid || current.epoch!=epoch {current.active=0}
+        }
+    }
+    let changed=speech_send(mut model,source,jobs,control)
+    if panel.buffer.voice.active() || panel.buffer.voice.device!=0 {
+        panel.buffer.exchange(mut model)
+        if !visible && model.voice.active() {model.voice_action(.Discard)}
+        if speech_send(mut model,source,jobs,control) {panel.scene.invalidate()}
+        panel.buffer.exchange(mut model)
+    }
+    changed
+}

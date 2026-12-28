@@ -161,6 +161,8 @@ pub struct Model {
     pub audio:state.AudioSettings=state.AudioSettings {}
     pub push:state.WebPush=state.WebPush.new()
     pub voice:state.Voice=state.Voice {}
+    pub mic_settings_requested:bool=false
+    pub voice_unavailable:str=""
     pub media:state.Media=state.Media {}
     pub additions:state.ToolMenu=state.ToolMenu {}
     pub servers:state.ComposerServers=state.ComposerServers.new()
@@ -320,7 +322,7 @@ impl ui.App<Msg> for Model {
             }
             .Media(event)=>s.media_action(event)
             .Voice(event)=>{
-                if event is .Toggle && (s.page==.Home || s.page==.Start) {
+                if event is .Toggle && !s.voice.active() && s.voice_can_toggle() && (s.page==.Home || s.page==.Start) {
                     let id=s.selected_project.clone()
                     s.close_navigation()
                     s.draft(id)

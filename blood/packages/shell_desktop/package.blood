@@ -1,7 +1,7 @@
 Package {
     name: "shell_desktop"
     entry: "shell_desktop.main"
-    ffi: Ffi { symbols: ["pc_font_families","pc_share_image","pc_json_path","pc_pick_folder","pc_calendar_zone","pc_open_https","pc_open_authorization","pc_pick_files","pc_executable_path", "pc_preferred_locale", "blood_ui_post_event"], common: Link { c_sources: ["font_inventory.c","share_image.c","paths.c","file_picker.c","external.c"] }, macos: Link { frameworks: ["CoreFoundation","CoreText","AppKit"], libs: ["objc"] }, windows: Link {libs:["comdlg32","shell32","ole32","uuid","user32","gdi32"]}, linux:Link {libs:["dl"]} }
+    ffi: Ffi { symbols: ["pc_mic_system_curl","pc_mic_access","pc_mic_start","pc_mic_read","pc_mic_finish","pc_mic_close","pc_font_families","pc_share_image","pc_json_path","pc_pick_folder","pc_calendar_zone","pc_open_https","pc_open_authorization","pc_open_mic_settings","pc_pick_files","pc_executable_path", "pc_preferred_locale", "blood_ui_post_event"], common: Link { c_sources: ["microphone.c","font_inventory.c","share_image.c","paths.c","file_picker.c","external.c"] }, macos: Link { frameworks: ["AudioToolbox","AVFoundation","CoreFoundation","CoreText","AppKit"], libs: ["objc"] }, windows: Link {libs:["winmm","comdlg32","shell32","ole32","uuid","user32","gdi32"]}, linux:Link {libs:["dl"]} }
     deps: [
         Dep { name: "transport_native", allow_ffi: true, caps: [.Net, .Random, .Clock] }
         Dep { name: "protocol" }

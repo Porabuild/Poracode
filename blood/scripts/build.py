@@ -149,12 +149,14 @@ def web():
 
 def desktop():
     from desktop import registry, stage_helpers
+    from speech_native import stage as stage_speech
     registry()
     dest = REPO / "dist" / "desktop-blood"
     dest.mkdir(parents=True, exist_ok=True)
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
+    stage_speech(dest)
     hero_runtime.notices(CACHE, dest)
     usage_inventory.stage(REPO, dest)
     artwork(dest)

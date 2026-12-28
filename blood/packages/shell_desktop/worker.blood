@@ -25,6 +25,7 @@ priv struct Delivery {
     server_write:bool=false
     theme_import:bool=false
     theme_export:bool=false
+    voice:Option<SpeechReply> = .None
     picture:Option<image.Image> = .None
     quick_picture:bool=false
     data: str = ""
@@ -121,7 +122,9 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
 }
 
 priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
-    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,files:std.sync.Mutex<LocalFiles>) -> u8
+    inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>,jobs:std.sync.Channel<DeviceJob>,
+    files:std.sync.Mutex<LocalFiles>,source:SpeechRequest,speech:std.sync.Channel<SpeechRequest>,
+    recorder:std.sync.Mutex<SpeechControl>) -> u8
     needs { ui.WindowHost, transport_native.Network, std.sys.Clock, std.sys.Fs, Installation, std.sys.Env } {
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
@@ -145,6 +148,17 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             if reply.clone_parent {
                 if model.managed && !model.remote_session && model.project_form.accept_clone_parent(
                     model.connection,reply.serial,reply.epoch,reply.data) {scene.invalidate()}
+                continue
+            }
+            if reply.voice is .Some(report) {
+                model.connection.advance(std.sys.Clock.now()/1000000)
+                if report.quick {
+                    if quick.displayed && model.quick.visible && model.quick.owns(model.connection) {
+                        quick.buffer.exchange(mut model)
+                        if speech_reply(mut model,recorder,report,reply.epoch) {quick.scene.invalidate()}
+                        quick.buffer.exchange(mut model)
+                    }
+                } else if speech_reply(mut model,recorder,report,reply.epoch) {scene.invalidate()}
                 continue
             }
             if reply.wsls {
@@ -244,6 +258,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.server_page.oauth_flow.error=model.catalog.text("Connection failed.").to_owned()
             scene.invalidate()
         }
+        if model.take_mic_settings() && Installation.open_mic_settings()==0 {
+            model.voice.failure="Microphone permission was denied."
+            scene.invalidate()
+        }
         let external=model.take_external_url()
         if !external.is_empty() && Installation.open_https(external)==0 {
             if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
@@ -325,16 +343,21 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             if reading_notes || jobs.try_send(.Releases).is_ok() { reading_notes=true; model.releases.reload=false }
         }
         if sync_window_style(mut style,mut sh,mut model) {scene.invalidate()}
+        let recording_seconds=model.voice.elapsed
         let pre_tick=model.pullreq.revision
         let copy_due=model.profile.copied_until
         model.tick_reads(std.sys.Clock.now()/1000000)
-        if pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
+        if recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
         if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
+        if speech_reconcile(mut model,mut quick,source,speech,recorder) {scene.invalidate()}
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)
         sh.core.sidebar_w=if ui_app.glass_enabled(model) {ui_app.glass_width(scene)} else {0.0}
         while inbox.len() < 24 && model.connection.take() is .Some(req) {
+            // A held status read must not block WebSocket traffic or the
+            // host cancellation, which share the main transport worker.
+            if req.voice_wait() && jobs.try_send(.VoiceWait(req.clone())).is_ok() {continue}
             if req.upload is .Some(part) {dispatch_upload(files,part.handle,req.serial)}
             if inbox.try_send(move req).is_err() { return 1 }
             watch.signal()
@@ -353,7 +376,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
 }
 
 pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,control:std.sync.Mutex<Option<transport_native.Stream>>) -> u8
-    needs { Wake, FontInventory, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
+    needs { Wake, FontInventory, Microphone, std.sys.Process, ui.WindowHost, transport_native.Network, std.sys.Clock, std.tasks.Tasks, std.sys.Fs, Installation, std.sys.Env }
     fails { Startup, transport_native.Failure } {
     let sh = ui.Window.open(1440.0, 900.0, "Poracode", if model.theme.is_dark() { .Dark } else { .Light }, .Standard {})
     if !sh.is_open() { fail .Install }
@@ -369,17 +392,26 @@ pub fn interactive(mut model: ui_app.Model, lease: u32, backend: u32,base:str,co
     defer { std.sync.Channel.release(move jobs) }
     let files=file_store()
     defer {close_files(move files)}
+    let source=speech_base(base,install_dir()?)
+    let speech=std.sync.Channel.new<SpeechRequest>(2)
+    defer {std.sync.Channel.release(move speech)}
+    let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+    defer {let _=std.sync.Mutex.into_inner(move recorder)}
     let observer = watch.observer()
     scope {
         let work = fork { worker(handle, observer, inbox, out,files) }
         let storage = fork { device_worker(handle,base,jobs,out,control,files) }
-        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files)
+        let dictation=fork {speech_worker(handle,speech,out,recorder)}
+        let status = pump(mut sh, mut model, watch, inbox, out,jobs,files,source,speech,recorder)
+        recorder.with {mut current=>current.active=0}
+        speech.close()
         jobs.close()
         inbox.close()
         out.close()
         watch.signal()
         std.tasks.Task.join_ok(move work)
         std.tasks.Task.join_ok(move storage)
+        std.tasks.Task.join_ok(move dictation)
         status
     }
 }

@@ -33,13 +33,13 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
     let chat = if choice is .Some(key) {
         s.connection.providers[key.provider].surfaces[key.surface].presentation == "gui"
     } else { s.composer.current.selection.presentation == "gui" }
-    v.row("target", ui.Box { h: .Fixed(26.0), align: .Center, gap: 1.0, pad:ui.Insets {right:2.0} }) { mut v =>
+    v.row("target", ui.Box { h: .Fixed(if small {44.0} else {26.0}), align: .Center, gap: 1.0, pad:ui.Insets {right:2.0} }) { mut v =>
         let button = ActionStyle { size: 11.0, height: 24.0, glyph: 12.0, face: ui.FACE_SEMIBOLD, gap:4.0, inset:6.0 }
         if s.project_index() is .Some(i) {
             let item = s.connection.workspace.projects[i]
             let width = std.f32.clamp(v.measure_text(item.name, ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }) + 44.0, 72.0, if small { 134.0 } else { 186.0 })
             action(mut v, "project", s.catalog.text("Switch project"), item.name, t, ActionStyle {
-                icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width, muted_icon:true, active: s.composer.menu == .Project, ..button
+                icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width:if small {width-8.0} else {width}, height:if small {44.0} else {24.0}, muted_icon:true, active: s.composer.menu == .Project, ..button
             }, .Show(.Project))
         } else {
             action(mut v, "add", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,
@@ -53,7 +53,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
         v.spacer("space", .Fill, .Hug)
         if small {
             action(mut v, "surface", s.catalog.text("Mode"), s.catalog.text(if chat { "Chat" } else { "CLI" }), t,
-                ActionStyle { icon: .Some(if chat { .MessageSquare } else { .Terminal }), center: true, width: 66.0, active: true, ..button },
+                ActionStyle { icon: .Some(if chat { .MessageSquare } else { .Terminal }), center: true, width: 58.0, active: true, ..button },
                 .Show(.Presentation))
             return
         }
@@ -71,11 +71,6 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             }, .ChatMode(gui))
         }
     }
-}
-
-priv fn choice_name(s: Model) -> view str from { s } {
-    if s.composer.current.selection.model.is_empty() { return s.catalog.text("Select a model") }
-    s.composer.current.selection.model
 }
 
 priv fn failure_bar(s: Model, mut v: ui.View<Msg>) {
@@ -102,62 +97,6 @@ priv fn failure_bar(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = s.theme
-    let selection = s.composer.current.selection
-    let slot = s.connection.resolve(selection)
-    let compact = width < 525.0
-    let button = ActionStyle { center: true, height: 36.0, trailing: .Some(.ChevronDown), inset: 5.0 }
-    let narrow = width < 307.0
-    if slot is .Some(key) {
-        let surface = s.connection.providers[key.provider].surfaces[key.surface]
-        let choice = surface.choices[key.choice]
-        let permission=!surface.policies.is_empty() || !surface.sandboxes.is_empty()
-        let modes=!surface.modes.is_empty() && (!permission || !s.media.available || !s.connection.can_plan(selection) ||
-            (surface.modes.any {id=>id!="agent" && id!="plan"}))
-        let mode_width=if !modes {0.0f32} else if compact {40.0f32} else {109.0f32}
-        let used=if narrow {36.0f32} else {0.0f32}
-        let natural = v.measure_text(choice.label, ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }) + 57.0
-        let label_width = std.f32.clamp(natural, 76.0, if compact { 118.0 } else { 205.0 })
-        if !narrow {used=label_width}
-        let agent=s.connection.providers[key.provider]
-        action_with_leading(mut v, "model", s.catalog.text("Select model"), choice.label, t, ActionStyle {
-            width: if narrow { 36.0 } else { label_width }, label: !narrow
-            trailing: if narrow { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Models, ..button
-        }, .Show(.Models)) {mut v=>agent_mark(s,mut v,"icon",agent.kind,15.0,t.foreground)}
-        if !choice.efforts.is_empty() {
-            let selected:view str=if selection.effort.is_empty() {choice.preferred} else {selection.effort}
-            let level=state.effort_indicator(choice.efforts.view_of(),selected)
-            let label=effort_name(s,selected)
-            let natural_effort=std.f32.max(87.0,v.measure_text(label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0)
-            let extra=mode_width+(if permission {40.0f32} else {0.0f32})
-            // Reserve the send target, trailing gaps and card insets before
-            // expanding the label. Narrow cards can fit short effort names.
-            let fits=!narrow && label_width+natural_effort+extra+74.0<=width
-            used+=4.0+(if fits {natural_effort} else {36.0})
-            action_with_leading(mut v,"effort",s.catalog.text("Effort and context"),label,t,ActionStyle {
-                width:if fits {natural_effort} else {36.0},label:fits
-                trailing:if fits {.Some(.ChevronDown)} else {.None},active:s.composer.menu==.Effort,..button
-            },.Show(.Effort)) {mut v=>effort_icon(mut v,"icon",level,16.0,t.foreground)}
-        }
-        if permission {
-            let room=if compact {36.0f32} else {width-used-mode_width-74.0}
-            permission_button(s,mut v,key,room)
-        }
-        if modes && width >= 206.0 {
-            action(mut v, "mode", s.catalog.text("Mode"), mode_name(s, selection.mode), t,
-                ActionStyle {
-                    extra: .Some(if selection.mode=="plan" {.ClipboardList} else {.Hammer}), width: if compact { 36.0 } else { 105.0 }, label: !compact
-                    trailing: if compact { .None } else { .Some(.ChevronDown) }, active: s.composer.menu == .Mode, ..button
-                }, .Show(.Mode))
-        }
-    } else {
-        let name = choice_name(s)
-        action(mut v, "model", s.catalog.text("Select model"), name, t,
-            ActionStyle { icon: .Some(.Bot), width: if narrow { 112.0 } else { 148.0 }, ..button }, .Show(.Models))
-    }
-}
-
 pub fn editor_height(text: str, small: bool) -> f32 {
     let lines = 1u64
     let i = 0u64
@@ -173,14 +112,14 @@ pub fn editor_height(text: str, small: bool) -> f32 {
 
 priv fn prompt_hint(s: Model, draft: bool, small: bool) -> view str from { s } {
     if (!draft || s.quick_drawing) && !s.composer.hint.is_empty() { return s.composer.hint }
-    if small { return s.catalog.text("Plan, ask, build…") }
+    if small || (draft && s.surface==.Browser) {return s.catalog.text("Plan, ask, build…")}
     s.catalog.text("Send a message...")
 }
 
 pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let small = compact(s.surface, v.width())
     let t = s.theme
-    let fill = if small && draft { hero.core.rgba32(if t.is_dark() { 0x29292EFF } else { 0xFFFFFFFF }) }
+    let fill = if small && draft { hero.core.rgba32(if t.is_dark() {0x2A2A2FFF} else {0xE9E9EAFF}) }
         else if small { mobile_theme(t).default } else { t.surface }
     // The floating composer has an elevated inner card. Preserve the
     // normal flat content surface on all other hosts and widths.
@@ -192,36 +131,43 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     }
     let field = hero.theme.Theme { field: fill, fill, fill_hover:fill, surface:fill, field_foreground: if s.composer.current.doc.value().is_empty() { t.muted } else { t.foreground }, field_border_width: 0.0, field_radius: 7.0, ..t }
     let sending = s.media.transfer.busy() || (s.quick_drawing && s.quick.session.pending_form.is_some()) || (!s.quick_drawing && s.connection.sending && s.connection.sending_to == s.connection.timeline.thread)
-    v.col("compose", ui.Box { w: .Fixed(width), gap: if small { 14.0 } else { 6.0 } }) { mut v =>
+    v.col("compose", ui.Box { w: .Fixed(width), gap: if small && draft {4.0} else if small {14.0} else {6.0} }) { mut v =>
         if draft { project_choice(s, mut v, small) }
         attachment_rows(s,mut v,width,t)
-        if s.voice.enabled {voice_feedback(s,mut v,t,width)}
         if s.composer.current.invalid || s.composer.current.blocked {
             hero.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
         }
-        v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: if s.quick_drawing {1.0} else {2.0}, right: if s.quick_drawing {1.0} else {2.0}, top: if s.quick_drawing {1.0} else {2.0}, bottom: if s.quick_drawing {12.5} else if small { 8.0 } else { 11.0 } } }) { mut v =>
+        v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: if s.quick_drawing {1.0} else {2.0}, right: if s.quick_drawing {1.0} else {2.0}, top: if s.quick_drawing || small {1.0} else {2.0}, bottom: if s.quick_drawing {12.5} else if small {9.0} else { 11.0 } } }) { mut v =>
             let error = s.connection.timeline.last_error
             if !draft && (!small || s.error_expanded) && !error.is_empty() && error != "history" { failure_bar(s, mut v) }
             let doc = s.composer.current.doc
             let height = editor_height(doc.value(), small) - (if s.quick_drawing {12.5} else {0.0})
             let generation = s.composer.generation
             let hint = prompt_hint(s, draft, small)
+            let name:view str=if draft && !small && s.surface==.Browser {s.catalog.text("Send a message...")} else {hint}
             v.col_at("entry", generation, ui.Box { h: .Fixed(height) }) { mut v =>
                 if height<48.0 {
                     // The single-line utility panel has a shorter native IME
                     // target than the minimum of a full HeroUI text area.
                     inline_prompt(mut v,hint,doc,height,field,sending,generation)
                 } else {
-                    hero.text_area(mut v, "prompt", hint, doc, height, field, hero.Input { disabled: sending,secondary:true }) { move change =>
+                    hero.text_area(mut v, "prompt", name, doc, height, field, hero.Input { disabled: sending,secondary:true }) { move change =>
                         .Edit { generation, change: move change }
                     }
+                }
+                if name!=hint && doc.value().is_empty() {
+                    let prompt=v.scope_id().child("prompt")
+                    label_control(mut v,prompt,hint)
                 }
                 if !sending && !small { v.on_key(.Enter, ui.Mods {}, .Submit) }
             }
             v.row("tools", ui.Box { h: .Fixed(if small { 32.0 } else { 36.0 }), pad: ui.Insets.xy(if s.quick_drawing {9.6} else if small { 6.0 } else { 11.0 }, 0.0), gap: 4.0, align: .Center }) { mut v =>
-                mode_controls(s, mut v, width-(if s.voice.enabled {36.0} else {0.0})-(if s.media.available {40.0} else {0.0}))
+                if small && s.media.available {plus_button(s,mut v,t,true)}
+                let mic=if !s.voice.enabled {0.0f32} else if s.surface==.Desktop {40.0f32} else {36.0f32}
+                let add=if !s.media.available {0.0f32} else if small {36.0f32} else {40.0f32}
+                mode_controls(s,mut v,width-mic-add)
                 v.spacer("space", .Fill, .Hug)
-                if s.media.available {plus_button(s,mut v,t,small)}
+                if !small && s.media.available {plus_button(s,mut v,t,false)}
                 if s.voice.enabled {mic_control(s,mut v,t)}
                 if !s.voice.active() && s.composer.current.files.empty() && s.working() && doc.value().trim_view().is_empty() {
                     hero.button(mut v, "stop", s.catalog.text("Stop"), t,

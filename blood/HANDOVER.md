@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      210 of 813 |     142 |     461 |
-| Reference suites                       |    169 of 1,510 |     112 |   1,229 |
-| Individual test declarations           | 1,976 of 14,739 |         |         |
+| Feature inventory                      |      211 of 813 |     141 |     461 |
+| Reference suites                       |    171 of 1,510 |     113 |   1,226 |
+| Individual test declarations           | 2,015 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -58,6 +58,8 @@ On macOS arm64, `cd blood && blood pkg fetch --offline --frozen && blood load . 
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- Dictation on Blood 0.0.25 and BloodHeroUI 0.2.0. `python3 blood/scripts/build.py all` produced an 18,657,317-byte macOS client and a 14,043,554-byte Wasm module. The local recognizer builds from the pinned whisper.cpp source outside the checkout. The tests used its verified sample, a synthetic microphone and a local Tiny.en model. No real microphone, permission prompt, account or audio service was used. `python3 blood/tests/voice_native.py --model tmp/blood/speech-trial/native/tiny.en.bin --archive tmp/blood/speech-trial/native/whisper.tar.gz`, `node blood/tests/quick-owner.mjs` and `python3 blood/tests/managed.py --window` passed 2, 2 and 6 checks respectively. `tmp/blood/voice22-final-b.log` records 57 guarded tests, zero lint, eight browser error classifications, ten consecutive first-touch checks and 40 Chromium and browser support cases. Waiting for the host no longer blocks cancellation. Browser and native Send both preserve the transcript after a refusal. `tmp/pr-shots/blood-dictation/{sheets,review.md,after}` records both native uidiff profiles. Full viewport comparisons still exit 2. Device selection, retained-audio retry, live levels, engine setup, real device prompts and the guest OS capture paths still need verification or implementation.
 
 - Project creation, cloning, native folder selection, WSL destination resolution and the paired folder chooser now use the same project controller. The global Open Folder chord works before any project exists. Narrow desktop expands the full sidebar, while compact Web keeps its own menu. `cd blood && blood check --all-errors && blood lint && blood test --guard packages/protocol/project_create_tests.blood packages/state/project_create*_tests.blood packages/state/project_{setup,form}_tests.blood packages/ui_app/project_{form,runtime}_tests.blood packages/{ui_app,state}/tree_prefs*_tests.blood packages/ui_app/{quick,sidebar_selector,usage_rail,shortcuts,notification_prompt}_tests.blood packages/state/preferences_tests.blood` passed 112 tests with no lint findings. `python3 blood/scripts/build.py all` produced an 18,590,149-byte macOS binary and 14,024,615-byte Wasm module. Real host qualification created a new directory, cloned a local Git repository and verified a grouped project with separate backend and frontend repositories. Chromium exercised search, cancellation, recovery after a directory was removed, registration and concurrent native mutations. The 19 targeted tests and all six managed checks passed. Reference tests passed 61 cases in five suites and three Chromium layouts. See `tmp/blood/project22-{scale,reference,client-final,size-final}.log`. The WSL parent check was tested with controlled owner replies. A Windows VM run is still needed. Multi-machine selection, workspace persistence and live feedback for reuse still need integration. The 44 viewport reports under `tmp/pr-shots/blood-projects/after` have no missing controls, and keep the additional HeroUI backdrop action and shell mismatches at exit 2. See `tmp/pr-shots/blood-projects/{sheets,review.md}`.
 

@@ -36,6 +36,7 @@ await test("Wasm composer keeps IME input, uses desktop Enter and compact tap, r
             name: width < 768 ? "Plan, ask, build…" : "Send a message...",
           });
           await field.waitFor();
+          assert.equal(await field.getAttribute("placeholder"), "Plan, ask, build…");
           const box = await field.boundingBox();
           assert.ok(box.x > 0 && box.x + box.width < width);
           const launch = button(page, "Launch thread");

@@ -6,7 +6,17 @@ pub const VOICE_LIMIT:u64=9600044
 /// The host accepts mono 16 kHz, 16-bit PCM in a RIFF file. The recorder
 /// hands us finite normalized float samples in little-endian byte order.
 pub fn voice_wav(samples:[u8]) -> Vec<u8> fails {Rejection} {
-    if samples.len()==0 || samples.len()%4!=0 || samples.len()/2>VOICE_LIMIT-44 {fail .Limit}
+    encode_wav(samples,VOICE_LIMIT-44)?
+}
+
+/// A local recognizer accepts at most thirty minutes. Keep the much
+/// smaller network limit on all host-bound voice messages.
+pub fn local_voice_wav(samples:[u8]) -> Vec<u8> fails {Rejection} {
+    encode_wav(samples,1800*16000*2)?
+}
+
+priv fn encode_wav(samples:[u8],limit:u64) -> Vec<u8> fails {Rejection} {
+    if samples.len()==0 || samples.len()%4!=0 || samples.len()/2>limit {fail .Limit}
     let bytes=std.bytes.Bytes.with_capacity(samples.len()/2+44)
     bytes.push_str("RIFF")
     bytes.push_u32_le((samples.len()/2+36).to_u32())
@@ -39,4 +49,12 @@ pub fn voice_selection(id:str,model:str,language:str) -> str {
 pub fn voice_part(id:str,offset:u64,bytes:[u8]) -> str {
     let encoded=std.enc.base64_str(bytes,.Standard)
     "{\"action\":\"append\",\"id\":${std.json.encode(id)},\"offset\":$offset,\"audioBase64\":\"$encoded\"}"
+}
+
+/// The host may hold this read until recognition makes progress. Never
+/// detach an upload, a mutation, or a call to a different procedure.
+pub fn Request.voice_wait(req:Request) -> bool {
+    if req.operation!="procedure-call" || req.body.len()>512 || (call_name(req.body)??"")!="hexVoice" {return false}
+    let .Ok(data)=try std.json.Cursor.new(req.body).field("payload") else {return false}
+    (data.str_or("action","")??"")=="wait"
 }

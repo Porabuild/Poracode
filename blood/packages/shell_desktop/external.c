@@ -97,3 +97,17 @@ uint32_t pc_open_https(const uint8_t *input, size_t count) {
 uint32_t pc_open_authorization(const uint8_t *input, size_t count) {
     return authorization_allowed(input, count) ? open_link(input, count) : 0;
 }
+
+// Fixed platform intents only. Never accept a URI or settings category
+// from a host reply, transcript, or other application data.
+uint32_t pc_open_mic_settings(void) {
+#if defined(__APPLE__)
+    static const char uri[] = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+    return open_link((const uint8_t *)uri, sizeof(uri) - 1);
+#elif defined(_WIN32)
+    static const char uri[] = "ms-settings:privacy-microphone";
+    return open_link((const uint8_t *)uri, sizeof(uri) - 1);
+#else
+    return 0;
+#endif
+}

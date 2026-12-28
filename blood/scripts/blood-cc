@@ -38,4 +38,9 @@ if "-lssl" in args or "-lcrypto" in args or any(Path(a).name == "openssl.c" for 
     else:
         args = [str(lib / "libcrypto.a") if a == "-lcrypto" else a for a in args]
     args.insert(0, f"-I{include}")
+# Standalone macOS binaries also need the microphone purpose string.
+if sys.platform == "darwin" and "-c" not in args and "-o" in args and "AVFoundation" in args:
+    info = Path(__file__).with_name("desktop-info.plist")
+    args.extend(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                 "-Xlinker", "__info_plist", "-Xlinker", str(info)])
 os.execvp(cc, [cc, *args])

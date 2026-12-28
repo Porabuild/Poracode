@@ -5,7 +5,7 @@ pub fn Model.device_values(mut s:Model) {
     let source=std.json.Cursor.new(s.prefs.local)
     if s.surface==.Browser {s.push.preference(mut s.connection,source.bool_or("notificationsEnabled",true)??false)}
     s.audio=state.AudioSettings.read(s.prefs.local)
-    s.voice.enabled=s.surface!=.Desktop && s.audio.showVoiceInputButton
+    s.voice.enabled=s.audio.showVoiceInputButton
     if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
     s.usage_remaining=(source.str_or("usageDisplayMode","")??"")=="remaining"
     s.appearance_values()

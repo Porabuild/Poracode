@@ -42,11 +42,18 @@ export function bridge(exports, handle, guard, reserve) {
     configure(dark, seed) {
       const platform = document.documentElement.dataset.mobilePlatform;
       const os = platform === "ios" || platform === "macos" ? 4 : platform === "windows" ? 8 : 0;
+      const microphone = !globalThis.isSecureContext
+        ? 16
+        : !globalThis.navigator?.mediaDevices?.getUserMedia ||
+            !(globalThis.AudioContext ?? globalThis.webkitAudioContext)
+          ? 32
+          : 0;
       return transfer(encoder.encode(seed), (ptr, n) =>
         exports.poracode_configure(
           handle,
           (dark ? 1 : 0) |
             os |
+            microphone |
             (document.documentElement.hasAttribute("data-sidebar-client") ? 2 : 0),
           ptr,
           n,
@@ -792,6 +799,7 @@ export async function transport(port, redraw, options) {
           insecure: 7,
           unavailable: 8,
           failure: 9,
+          missing: 12,
         }[kind] ?? 9;
       if (port.voiceResult(serial, code, text)) redraw();
     },

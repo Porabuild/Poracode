@@ -10,6 +10,8 @@ pub struct VoiceJob {
     pub serial:u32=0
     priv epoch:u64=0
     priv host:str=""
+    priv endpoint:str=""
+    priv client:str=""
     priv id:str=""
     priv pending:u64=0
     priv timeout:u64=0
@@ -20,12 +22,33 @@ pub struct VoiceJob {
 
 pub fn VoiceJob.new() -> VoiceJob { VoiceJob {} }
 
+priv fn same_capture_owner(job:VoiceJob,c:Connection) -> bool {
+    job.epoch==c.epoch && job.host==c.host_id && job.endpoint==c.endpoint && job.client==c.nonce
+}
+
 priv fn current_capture(job:VoiceJob,c:Connection) -> bool {
-    job.epoch==c.epoch && job.host==c.host_id && c.phase==.Live
+    same_capture_owner(job,c) && c.phase==.Live
+}
+
+// Cancellation must reach the owner even when the previous long read
+// is still in flight. Its serial stays spent. A late reply cannot resolve
+// a later job, rotate credentials or retire the cancellation request.
+priv fn retire_voice_wait(mut c:Connection,token:u64) {
+    if token==0 {return}
+    let .Some(active)=c.active else {return}
+    let serial=active.serial
+    if !active.voice_wait() {return}
+    let .Some(index)=c.jobs.find_index {job=>
+        job.token==token && job.serial==serial && job.epoch==c.epoch && !job.completed
+    } else {return}
+    c.active=.None
+    let _=c.jobs.try_remove(index)
+    c.retried.retain {id=>id!=serial}
 }
 
 priv fn free_lease(mut job:VoiceJob,mut c:Connection) {
-    if job.epoch!=c.epoch || job.host!=c.host_id {return}
+    if !same_capture_owner(job,c) {return}
+    if job.phase==.Waiting {retire_voice_wait(mut c,job.pending)}
     let dropped=c.retract(job.pending)
     job.pending=0
     if (dropped && (job.phase==.Begin || job.phase==.Upload)) || job.id.is_empty() || c.phase!=.Live {return}
@@ -51,7 +74,10 @@ priv fn issue_voice(mut job:VoiceJob,mut c:Connection,phase:VoicePhase,data:str)
 pub fn VoiceJob.begin(mut job:VoiceJob,mut c:Connection,id:str,serial:u32,settings:AudioSettings) -> bool {
     if settings.transcriptionBackend!="hex" || !settings.showVoiceInputButton || !c.can_call("hexVoice") ||
         job.phase!=.Idle || id.len()!=36 || c.contract.is_none() {return false}
-    job=VoiceJob {serial,epoch:c.epoch,host:c.host_id.clone(),id:id.clone(),timeout:c.clock()+20000}
+    job=VoiceJob {
+        serial,epoch:c.epoch,host:c.host_id.clone(),endpoint:c.endpoint.clone(),client:c.nonce.clone()
+        id:id.clone(),timeout:c.clock()+20000
+    }
     issue_voice(mut job,mut c,.Begin,protocol.voice_selection(id,settings.hexModel,settings.transcriptionLanguage))
 }
 
@@ -86,11 +112,13 @@ pub fn VoiceJob.deadline(job:VoiceJob) -> u64 {
     std.num.min(job.poll,job.timeout)
 }
 
-pub enum VoiceProgress { Pending, Ready, Failed, Done { transcript:str } }
+pub enum VoiceProgress { Pending, Ready, Failed, Timeout, Done { transcript:str } }
 
 priv fn consume_voice(mut job:VoiceJob,mut c:Connection,raw:str) -> VoiceProgress fails {std.json.Bad} {
     let root=std.json.Cursor.new(raw)
-    if root.field("kind")?.as_str()? != "job" {return .Failed}
+    let kind=root.field("kind")?.as_str()?
+    if kind=="error" && root.str_or("code","")?=="timeout" {return .Timeout}
+    if kind!="job" {return .Failed}
     let reply=root.field("job")?
     if reply.field("id")?.as_str()?!=job.id {return .Failed}
     let wait=reply.bool_or("supportsWait",false)?
@@ -116,7 +144,8 @@ priv fn consume_voice(mut job:VoiceJob,mut c:Connection,raw:str) -> VoiceProgres
 
 pub fn VoiceJob.update(mut job:VoiceJob,mut c:Connection) -> VoiceProgress {
     if job.phase==.Idle {return .Pending}
-    if job.phase==.Error || !current_capture(job,c) || (job.timeout!=0 && c.clock()>=job.timeout) {return .Failed}
+    if job.phase==.Error || !current_capture(job,c) {return .Failed}
+    if job.timeout!=0 && c.clock()>=job.timeout {return .Timeout}
     if job.poll>0 && c.clock()>=job.poll {
         job.poll=0
         let payload="{\"action\":\"status\",\"id\":${std.json.encode(job.id)}}"

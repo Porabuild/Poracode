@@ -1,0 +1,171 @@
+namespace ui_app
+
+test "recording anchors status above the microphone without moving Send and schedules time only while listening" {
+    let m=provide {std.sys.Host} {recording_model()?}
+    m.connection.advance(5000)
+    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let _=h.settle(110)
+    h.model.track_controls(h.scene)
+    let bar="surface/workspace/body/stage/compose/card/tools"
+    let .Some(before)=h.find("$bar/send/action") else {assert false;return}
+    let .Some(button)=h.find("$bar/voice/action") else {assert false;return}
+    assert h.model.voice.timer()==0
+    assert h.click("$bar/voice/action")
+    assert h.model.take_voice()==9
+    let serial=h.model.voice.serial
+    assert h.model.voice_result(serial,1,"")
+    h.redraw()
+    let _=h.settle(110)
+    let .Some(after)=h.find("$bar/send/action") else {assert false;return}
+    assert before.x==after.x && before.y==after.y && h.model.can_submit()
+    let key="surface/voice-status/place/panel"
+    let .Some(pop)=h.find(key) else {assert false;return}
+    assert pop.y+pop.h<=button.y && pop.x<=button.x+button.w && pop.x+pop.w>=button.x
+    assert h.speak("$key/line/record").contains("Recording")
+    assert h.speak("$key/line/elapsed").contains("0:00")
+    let zero=h.model.voice.started
+    assert h.model.voice.timer()==zero+1000
+    h.model.tick_reads(zero+62000)
+    h.redraw()
+    assert h.speak("$key/line/elapsed").contains("1:02")
+    assert h.model.voice.timer()==zero+63000
+    assert h.click("$bar/voice/action")
+    assert h.model.voice.timer()==0 && h.model.take_voice()==10
+    assert h.model.voice_result(serial,2,"")
+    assert h.model.voice_result(serial,3,"almost")
+    h.redraw()
+    assert h.speak("$key/line/status").contains("almost")
+    assert h.click("$key/line/cancel/action")
+    assert !h.model.voice.active() && !h.model.voice_result(serial,4,"late")
+    assert h.model.connection.take().is_none()
+}
+
+test "denial recovery opens native privacy only for a deliberate supported action and gives browsers site guidance" {
+    for platform in ["darwin","win32","linux","web"] {
+        let m=provide {std.sys.Host} {recording_model()?}
+        m.platform=platform.clone()
+        m.surface=if platform=="web" {.Browser} else {.Desktop}
+        let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+        h.redraw()
+        let _=h.settle(110)
+        h.model.track_controls(h.scene)
+        h.model.voice_action(.OpenSettings)
+        assert !h.model.take_mic_settings()
+        h.model.voice_action(.Toggle)
+        assert h.model.take_voice()==9 && h.model.voice_result(1,6,"")
+        h.redraw()
+        let _=h.settle(110)
+        let root="surface/voice-error/place/panel"
+        let settings="$root/actions/settings/action"
+        assert !h.model.take_mic_settings()
+        if platform=="darwin" || platform=="win32" {
+            assert h.speak("$root/title").contains("Microphone access is off.")
+            assert h.speak("$root/failure").contains("system settings")
+            assert h.speak(settings).contains("Open Settings") && h.click(settings)
+            assert h.model.take_mic_settings() && !h.model.take_mic_settings()
+        } else {
+            assert h.find(settings).is_none()
+            if platform=="web" {
+                assert h.speak("$root/failure").contains("browser's site settings")
+                assert h.speak("$root/title").contains("permission was denied")
+            } else {assert h.speak("$root/failure").contains("permission was denied")}
+            h.model.voice_action(.OpenSettings)
+            assert !h.model.take_mic_settings()
+            assert h.click("$root/actions/cancel/action")
+        }
+        assert h.model.voice.failure.is_empty()
+        h.model.voice_action(.Toggle)
+        assert h.model.take_voice()==17 && h.model.voice_result(2,12,"")
+        h.redraw()
+        assert h.speak("$root/failure").contains("No microphone found.")
+        assert h.find(settings).is_none() && !h.model.take_mic_settings()
+        assert h.model.connection.take().is_none()
+    }
+}
+
+test "a blocked send never stops dictation and a failed finish cannot submit the text already in the field" {
+    let m=provide {std.sys.Host} {recording_model()?}
+    m.composer.current.doc=hero.TextAreaState.new("kept")
+    m.voice_action(.Toggle)
+    assert m.take_voice()==9 && m.voice_result(1,1,"")
+    m.composer.current.blocked=true
+    m.send()
+    assert !m.voice.submit && m.voice.stage==.Recording && m.take_voice()==0
+    m.composer.current.blocked=false
+    m.send()
+    assert m.voice.submit && m.take_voice()==10
+    assert m.voice_result(1,9,"")
+    assert !m.voice.active() && !m.connection.sending && m.composer.current.doc.value()=="kept"
+    assert m.connection.take().is_none()
+    m.voice_action(.Discard)
+    m.send()
+    let .Some(req)=m.connection.take() else {assert false;return}
+    assert req.operation=="thread-send" && std.json.Cursor.new(req.body).field("prompt")?.as_str()?=="kept"
+}
+
+test "dictation shortcuts and the button share readiness and can still cancel a blocked host transcription" {
+    let m=provide {std.sys.Host} {recording_model()?}
+    m.keys=ShortcutMap.defaults("linux")
+    m.composer.expanded=true
+    let field=m.prompt_id()
+    assert m.voice_can_toggle() && !m.voice.can_stop()
+    m.composer.current.blocked=true
+    assert !m.voice_can_toggle() && m.key_action("ctrl+shift+d",field,true).is_none()
+    m.composer.current.blocked=false
+    m.voice_unavailable="Needs HTTPS"
+    assert !m.voice_can_toggle() && !m.voice.can_stop()
+    m.voice_action(.Toggle)
+    assert m.take_voice()==0 && m.key_action("ctrl+shift+d",field,true).is_none()
+    m.voice_unavailable=""
+    m.audio.transcriptionBackend="hex"
+    m.voice_action(.Toggle)
+    assert m.take_voice()==12 && !m.voice_can_toggle() && !m.voice.can_stop()
+    assert m.voice_result(1,1,"")
+    m.composer.current.blocked=true
+    assert m.voice_can_toggle() && m.voice.can_stop()
+    assert m.key_action("ctrl+shift+d",field,true) is .Some(.Voice(.Toggle))
+    m.voice_action(.Toggle)
+    assert m.take_voice()==10 && m.voice.stage==.Transcribing
+    assert m.voice_can_toggle() && m.voice.can_stop()
+    assert m.key_action("ctrl+shift+d",field,true) is .Some(.Voice(.Toggle))
+    m.voice_action(.Toggle)
+    assert m.take_voice()==11 && !m.voice.can_stop() && !m.voice.active()
+    assert !m.voice_result(1,4,"late") && m.connection.take().is_none()
+    m.composer.current.blocked=false
+    assert m.voice_can_toggle()
+    m.audio.transcriptionBackend="transformers"
+    m.voice_action(.Toggle)
+    assert m.take_voice()==17 && m.voice_result(2,1,"")
+    m.voice_action(.Toggle)
+    assert m.take_voice()==18 && !m.voice_can_toggle() && !m.voice.can_stop()
+    assert m.voice_result(2,4,"final") && m.voice_can_toggle() && !m.voice.can_stop()
+}
+
+test "the phone never publishes Discard at the previous microphone position when Send appears" {
+    let m=provide {std.sys.Host} {recording_model()?}
+    m.composer.expanded=false
+    let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,false)
+    h.redraw()
+    let _=h.settle(400)
+    h.model.track_controls(h.scene)
+    let button="surface/workspace/body/stage/launch/buttons/voice/action"
+    let dismiss="surface/voice-status/place/panel/line/cancel/action"
+    let .Some(before)=h.find(button) else {assert false;return}
+    assert h.model.composer.microphone_layout==.Launch && h.click(button)
+    assert h.model.take_voice()==9
+    h.redraw()
+    assert h.find(dismiss).is_none()
+    h.model.track_controls(h.scene)
+    assert h.model.composer.microphone_layout==.LaunchSend
+    h.redraw()
+    let .Some(pressed)=h.find(dismiss) else {assert false;return}
+    let .Some(after)=h.find(button) else {assert false;return}
+    assert before.x-after.x>28.0 && pressed.x+pressed.w<=after.x+after.w
+    assert h.model.voice_result(1,1,"")
+    h.redraw()
+    let _=h.settle(400)
+    let .Some(ready)=h.find(dismiss) else {assert false;return}
+    assert std.f32.abs(ready.x-pressed.x)<1.0 && std.f32.abs(ready.y-pressed.y)<8.0
+    assert h.click(dismiss) && h.model.take_voice()==11 && !h.model.voice.active()
+}

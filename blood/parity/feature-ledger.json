@@ -5236,8 +5236,8 @@
     },
     {
       "id": "shortcut:composer.start-dictation",
-      "status": "partial",
-      "proofs": ["dictation"]
+      "status": "verified",
+      "proofs": ["dictation", "voice-submit"]
     },
     {
       "id": "shortcut:composer.toggle-fast",

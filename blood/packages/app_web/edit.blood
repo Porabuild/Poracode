@@ -102,11 +102,11 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
                 else if ui_app.is_commit_field(entry.id.bits) {COMMIT}
                 else if s.model.explorer.is_document(entry.id) {DOCUMENT}
                 else {0u16})
-            // A secondary textarea can show different text from its
-            // accessible name. An empty field has no value, so the pair
-            // refers to the rendered text plane only with PLACEHOLDER set.
-            if s.model.git.is_note_field(entry.id) {
-                control.reserved=control.reserved | SECONDARY
+            // A composer or secondary field may use a visible placeholder
+            // distinct from its accessible name. The text plane is used
+            // only while the committed document is empty.
+            if s.model.git.is_note_field(entry.id) {control.reserved=control.reserved | SECONDARY}
+            if (control.reserved & (SECONDARY | COMPOSER))!=0 {
                 if entry.value_len==0 && start<end && end<=frame.text_bytes {
                     control.reserved=control.reserved | PLACEHOLDER
                     control.value_at=start

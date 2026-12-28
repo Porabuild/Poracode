@@ -77,7 +77,14 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         h=relayout(mut s,now_ns)
     }
     s.model.fit_terminal(s.surface.win)
+    let old_mic=s.model.composer.microphone_layout
     s.model.track_controls(s.surface.win)
+    if old_mic!=s.model.composer.microphone_layout && (s.model.voice.active() || !s.model.voice.failure.is_empty()) {
+        // Expose the record/discard controls only with their current hit
+        // boxes, even on the first frame with an additional Send button.
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
     project_controls(mut s, mut h)
     let theme_changed = dark != s.model.theme.is_dark()
     if theme_changed {

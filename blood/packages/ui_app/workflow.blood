@@ -70,6 +70,8 @@ pub fn Model.deadline(s:Model) -> u64 {
     if schedule!=0 && (run==0 || schedule<run) {run=schedule}
     let upload=s.media.transfer.deadline()
     if upload!=0 && (run==0 || upload<run) {run=upload}
+    let recording=s.voice.timer()
+    if recording!=0 && (run==0 || recording<run) {run=recording}
     let speech=s.voice_job.deadline()
     let usage=usage_prefs_deadline(s)
     if usage!=0 && (run==0 || usage<run) {run=usage}

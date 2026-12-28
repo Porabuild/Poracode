@@ -116,7 +116,7 @@ test "abandoning a microphone during begin cleans the late lease and permits a f
     assert job.begin(mut c,SPEECH_B,2,speech_options())
     let .Some(later)=c.take() else {assert false;return}
     c.advance(20000)
-    assert job.update(mut c) is .Failed
+    assert job.update(mut c) is .Timeout
     job.close(mut c)
     assert c.accept(later,200,"{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_B\",\"phase\":\"uploading\"}}}","")
     let _=speech("cancel",SPEECH_B,mut c,"",false)?
@@ -136,4 +136,78 @@ test "discard removes an unsent audio chunk before releasing its lease" {
     job.close(mut c)
     let _=speech("cancel",SPEECH_B,mut c,"",false)?
     assert c.take().is_none() && c.jobs.is_empty()
+}
+
+test "a replacement connection with the same host and epoch inherits no audio, job or cancellation" {
+    for changed in ["client","mount"] {
+        let c=provide {std.sys.Host} {selection_connection()?}
+        let replacement=provide {std.sys.Host} {selection_connection()?}
+        replacement.nonce=c.nonce.clone()
+        replacement.endpoint=c.endpoint.clone()
+        assert c.epoch==replacement.epoch && c.host_id==replacement.host_id
+        if changed=="client" {replacement.nonce="replacement-client"}
+        else {replacement.endpoint="https://replacement.example.test"}
+        let job=VoiceJob.new()
+        assert job.begin(mut c,SPEECH_A,1,speech_options())
+        let peer=VoiceJob.new()
+        assert peer.begin(mut replacement,SPEECH_B,2,speech_options())
+        assert job.pending==peer.pending
+        assert job.update(mut replacement) is .Failed
+        job.close(mut replacement)
+        let _=speech("begin",SPEECH_B,mut replacement,"uploading",true)?
+        assert peer.update(mut replacement) is .Ready && replacement.take().is_none()
+        let _=speech("begin",SPEECH_A,mut c,"uploading",true)?
+        assert !job.transcribe(mut replacement,SPEECH_B,1,speech_options(),[0,0,0,63])
+        peer.close(mut replacement)
+        let _=speech("cancel",SPEECH_B,mut replacement,"",false)?
+        assert replacement.take().is_none() && replacement.receipts_idle()
+    }
+}
+
+test "cancelling a held wait overtakes only that read and a late reply cannot affect the next request" {
+    for late in [200u64,401,0] {
+        let c=provide {std.sys.Host} {selection_connection()?}
+        let job=VoiceJob.new()
+        assert job.begin(mut c,SPEECH_A,1,speech_options())
+        let _=speech("begin",SPEECH_A,mut c,"uploading",true)?
+        assert job.update(mut c) is .Ready
+        assert job.transcribe(mut c,SPEECH_B,1,speech_options(),[0,0,0,63])
+        let _=speech("append",SPEECH_A,mut c,"uploading",true)?
+        assert job.update(mut c) is .Pending
+        let _=speech("finish",SPEECH_A,mut c,"transcribing",true)?
+        assert job.update(mut c) is .Pending
+        let .Some(read)=c.take() else {assert false;return}
+        assert read.voice_wait() && c.take().is_none()
+        job.close(mut c)
+        let .Some(cancel)=c.take() else {assert false;return}
+        assert !cancel.voice_wait() && cancel.serial>read.serial
+        let data=std.json.Cursor.new(cancel.body).field("payload")?
+        assert data.field("action")?.as_str()?=="cancel" && data.field("id")?.as_str()?==SPEECH_A
+        assert !c.accept(read,late,r#"{"result":{"kind":"error","code":"timeout"}}"#,"")
+        assert c.phase==.Live && c.take().is_none()
+        assert c.accept(cancel,200,r#"{"result":{"kind":"cancelled"}}"#,"")
+        assert c.phase==.Live && c.receipts_idle() && c.take().is_none()
+    }
+}
+
+test "the audio deadline reports timeout before a late upload lease can send any speech" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let job=VoiceJob.new()
+    assert job.begin(mut c,SPEECH_A,1,speech_options())
+    let _=speech("begin",SPEECH_A,mut c,"uploading",false)?
+    assert job.update(mut c) is .Ready
+    let _=speech("cancel",SPEECH_A,mut c,"",false)?
+    assert job.transcribe(mut c,SPEECH_B,1,speech_options(),[0,0,0,63])
+    let .Some(start)=c.take() else {assert false;return}
+    assert !start.voice_wait()
+    let base=c.clock()
+    c.advance(base+239999)
+    assert job.update(mut c) is .Pending
+    c.advance(base+240000)
+    assert job.update(mut c) is .Timeout
+    job.close(mut c)
+    assert c.take().is_none()
+    assert c.accept(start,200,"{\"result\":{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_B\",\"phase\":\"uploading\"}}}","")
+    let _=speech("cancel",SPEECH_B,mut c,"",false)?
+    assert c.take().is_none() && c.receipts_idle()
 }

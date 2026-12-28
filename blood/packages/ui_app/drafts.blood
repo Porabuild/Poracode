@@ -37,6 +37,8 @@ pub struct Composer {
     pub filter: str = ""
     pub projects:state.ProjectChoices=state.ProjectChoices.new()
     pub project_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub microphone_layout:MicrophoneLayout=.Fixed
+    pub microphone_anchor: ui.Rect = ui.Rect.new(0.0,0.0,0.0,0.0)
     pub attachment_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub model_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub effort_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)

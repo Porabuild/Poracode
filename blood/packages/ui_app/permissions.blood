@@ -89,7 +89,7 @@ fn permission_button(s:Model,mut v:ui.View<Msg>,slot:state.Slot,room:f32) {
     let show=room>=desired && desired<=178.0
     let visible:view str=if show {text} else {""}
     action_with_leading(mut v,"permissions",action_name,visible,s.theme,ActionStyle {
-        height:36.0,width:if show {desired} else {36.0},center:true,inset:4.0,label:show,
+        height:if compact(s.surface,v.width()) {32.0} else {36.0},width:if show {desired} else if compact(s.surface,v.width()) {32.0} else {36.0},center:true,inset:4.0,label:show,
         active:s.composer.menu==.Permissions,expanded:s.composer.menu==.Permissions,
         toggle:if toggle {.Some(full)} else {.None},
         trailing:if show && !toggle {.Some(.ChevronDown)} else {.None}

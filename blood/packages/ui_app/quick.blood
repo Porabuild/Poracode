@@ -63,9 +63,9 @@ pub fn QuickBuffer.show(mut buffer:QuickBuffer,mut s:Model,now:u64) {
     if !s.quick.session.mounted || !s.quick.owns(s.connection) {
         buffer=QuickBuffer {}
         buffer.media.available=s.media.available
-        buffer.voice.enabled=s.voice.enabled
         buffer.composer.host=s.connection.host_id.clone()
     }
+    buffer.voice.enabled=s.voice.enabled
     s.quick_requested=false
     s.quick.open(s.connection,now)
     if s.quick.session.pending_form.is_some() {return}
@@ -116,6 +116,8 @@ pub fn Model.quick_tick(mut s:Model,now:u64) {
         s.quick=state.QuickPanel.new()
         return
     }
+    s.voice.enabled=s.audio.showVoiceInputButton
+    if !s.voice.enabled && s.voice.active() {s.voice_action(.Discard)}
     let clear=s.quick.advance(mut s.connection,now)
     if clear || (s.quick.refused && s.composer.pending.is_some()) {
         if std.mem.replace(mut s.composer.pending,.None) is .Some(sent) {

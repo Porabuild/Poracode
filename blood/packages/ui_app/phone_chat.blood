@@ -169,6 +169,10 @@ pub fn compact_editor() -> ui.Id {
     ui.Id.root().child("surface").child("workspace").child("body").child("stage").child("launch").child("input")
 }
 
+fn Model.phone_has_submit(s:Model) -> bool {
+    !s.composer.current.doc.value().is_empty() || s.voice.active() || !s.composer.current.files.empty()
+}
+
 pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
     let t = mobile_theme(s.theme)
     let dock = std.f32.max(1.0, width - 6.4)
@@ -178,7 +182,6 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
         return
     }
     attachment_rows(s,mut v,dock,t)
-    if s.voice.enabled { voice_feedback(s,mut v,t,dock) }
     let style = ui.Style {
         bg: .Some(hero.ink(t.default)), radius: 22.0, border_w: 1.0, border: .Some(hero.ink(t.border))
         clip_children: true
@@ -186,8 +189,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
     v.stack("launch", ui.Box { w: .Fixed(dock), h: .Fixed(44.0), style: v.style(style) }) { mut v =>
         let clear = ui.Color.clear()
         let hit = ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }
-        let typed=!s.composer.current.doc.value().is_empty()
-        let submit=typed || s.voice.active() || !s.composer.current.files.empty()
+        let submit=s.phone_has_submit()
         let tools=(if s.voice.enabled {44.0} else {0.0})+(if submit {38.0} else {0.0})
         let w=std.f32.max(1.0,dock-2.0-tools)
         let field=hero.theme.Theme {field:t.default,field_placeholder:hero.core.with_alpha(t.foreground,0.0),

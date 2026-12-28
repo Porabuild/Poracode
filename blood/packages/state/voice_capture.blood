@@ -1,0 +1,85 @@
+namespace state
+
+/// The device delivers mono PCM16 at 16 kHz. Keep only the recording for
+/// this user gesture. The host limit is five minutes and local is thirty.
+pub struct VoiceCapture {
+    priv pcm:Vec<u8> = []
+    priv maximum:u64
+    priv speech:u64=0
+    priv broken:bool=false
+}
+
+pub fn VoiceCapture.new(host:bool) -> VoiceCapture {
+    VoiceCapture {maximum:16000*(if host {300u64} else {1800u64})}
+}
+
+pub fn VoiceCapture.samples(s:VoiceCapture) -> u64 {s.pcm.len()/2}
+
+pub fn VoiceCapture.valid(s:VoiceCapture) -> bool {!s.broken}
+
+priv fn voice_sample(source:[u8],index:u64) -> f64 {
+    let n=std.bytes.load_u16_le(source,index*2).to_i32()
+    let signed=if n>=32768 {n-65536} else {n}
+    signed.to_f64()/32768.0
+}
+
+/// Stop after 1.4 seconds of silence following speech, or at the cap.
+/// Initial silence is never mistaken for a completed utterance.
+pub fn VoiceCapture.append(mut s:VoiceCapture,bytes:[u8]) -> bool {
+    if s.broken || s.samples()>=s.maximum {return true}
+    if bytes.len()%2!=0 {s.broken=true;return true}
+    let count=std.num.min(s.maximum-s.samples(),bytes.len()/2)
+    if count==0 {return false}
+    let sum=0.0f64
+    for i in 0..count {
+        let v=voice_sample(bytes,i)
+        sum+=v*v
+        s.pcm.push(bytes[2*i])
+        s.pcm.push(bytes[2*i+1])
+    }
+    let n=s.samples()
+    if sum/count.to_f64()>=0.0001 {s.speech=n}
+    n>=s.maximum || (s.speech!=0 && n-s.speech>=22400)
+}
+
+/// The same 20 ms RMS windows, 150 ms padding, duration, peak and average
+/// thresholds as voiceAudio.ts. Rejected takes never reach a transcriber.
+pub fn VoiceCapture.prepare(move input:VoiceCapture) -> Vec<u8> {
+    let total=input.samples()
+    if input.broken || total<4000 {return []}
+    let samples=input.pcm.view_of()
+    let first=total
+    let last=0u64
+    let i=0u64
+    let peak=0.0f64
+    while i<total {
+        let end=std.num.min(total,i+320)
+        let energy=0.0f64
+        for j in i..end {
+            let v=voice_sample(samples,j)
+            peak=std.f64.max(peak,std.f64.abs(v))
+            energy+=v*v
+        }
+        if energy/(end-i).to_f64()>=0.000009 {
+            first=std.num.min(first,i)
+            last=end
+        }
+        i=end
+    }
+    if last==0 || peak<0.01 {return []}
+    let start=first.saturating_sub(2400)
+    let stop=std.num.min(total,last+2400)
+    let length=stop-start
+    if length<4000 {return []}
+    let output=std.bytes.Bytes.with_capacity(length*4)
+    let power=0.0f64
+    let clipped_peak=0.0f64
+    for n in start..stop {
+        let v=voice_sample(samples,n)
+        power+=v*v
+        clipped_peak=std.f64.max(clipped_peak,std.f64.abs(v))
+        output.push_u32_le(v.to_f32().to_bits())
+    }
+    if clipped_peak<0.01 || power/length.to_f64()<0.000001 {return []}
+    std.bytes.Bytes.into_vec(move output)
+}

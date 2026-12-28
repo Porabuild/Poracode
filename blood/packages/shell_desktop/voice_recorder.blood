@@ -1,0 +1,123 @@
+namespace shell_desktop
+
+/// Only a worker that owns a capture handle calls start, read and close.
+/// Access may present a system sheet only after a user action.
+pub shareable extern service Microphone {
+    fn system_curl(mut path:[u8]) -> u32 = "pc_mic_system_curl"
+    fn access(request:u32) -> u32 = "pc_mic_access"
+    fn start(device:[u8],mut result:[u32]) -> u64 = "pc_mic_start"
+    fn read(handle:u64,mut out:[u8]) -> i32 = "pc_mic_read"
+    fn finish(handle:u64) -> u32 = "pc_mic_finish"
+    fn close(handle:u64) = "pc_mic_close"
+}
+
+priv struct SpeechRequest {
+    id:u64
+    epoch:u64
+    quick:bool
+    serial:u32
+    options:state.AudioSettings
+    engine:str=""
+    downloader:str=""
+    base:str=""
+    environment:Vec<str>=[]
+}
+
+@derive(Copy)
+priv struct SpeechControl {
+    issued:u64=0
+    active:u64=0
+    quick:bool=false
+    serial:u32=0
+    epoch:u64=0
+    stopping:bool=false
+}
+
+priv struct SpeechReply {
+    id:u64
+    serial:u32
+    quick:bool
+    kind:u32
+    text:str=""
+    audio:Vec<u8>=[]
+}
+
+priv fn speech_current(control:std.sync.Mutex<SpeechControl>,id:u64) -> bool {
+    control.with {mut current=>current.active==id && id!=0}
+}
+
+priv fn speech_emit(window:u64,out:std.sync.Channel<Delivery>,job:SpeechRequest,kind:u32,
+    move text:str,move audio:Vec<u8>) -> bool needs {Wake} {
+    let report=SpeechReply {id:job.id,serial:job.serial,quick:job.quick,kind,text:move text,audio:move audio}
+    emit(window,out,Delivery {epoch:job.epoch,serial:job.id,status:200,voice:.Some(move report)})
+}
+
+priv fn speech_record(window:u64,out:std.sync.Channel<Delivery>,job:SpeechRequest,
+    control:std.sync.Mutex<SpeechControl>,mut take:state.VoiceCapture) -> u32
+    needs {Wake,Microphone,std.sys.Clock} {
+    if !speech_current(control,job.id) {return 0}
+    let access=Microphone.access(1)
+    while access==2 && speech_current(control,job.id) {
+        std.sys.Clock.sleep(std.time.millis(75))
+        access=Microphone.access(0)
+    }
+    if !speech_current(control,job.id) {return 0}
+    if access!=1 {return access}
+    let code=[9u32]
+    let handle=Microphone.start(job.options.microphoneDeviceId,mut code)
+    if handle==0 {return code[0]}
+    defer {Microphone.close(handle)}
+    if !speech_emit(window,out,job,1,"",[]) {return 0}
+    let buffer=[0u8;4096]
+    let finishing=false
+    let residual=0u64
+    loop {
+        let signal=control.with {mut current=>current}
+        if signal.active!=job.id {return 0}
+        if signal.stopping && !finishing {
+            if Microphone.finish(handle)!=1 {return 9}
+            finishing=true
+        }
+        let n=Microphone.read(handle,mut buffer)
+        if n<0 || n.to_u64()>buffer.len() {return 9}
+        if finishing {
+            if n==0 {break}
+            // A stopped device must eventually reach EOF. Bound a faulty
+            // backend independently of the overall dictation time limit.
+            residual+=n.to_u64()
+            if residual>524288 {return 9}
+        }
+        if n!=0 && take.append(buffer[0..n.to_u64()]) {break}
+    }
+    if !take.valid() {return 9}
+    2
+}
+
+/// No device or polling is active while the command channel is idle.
+/// Close the microphone before waiting for a model or contacting the host.
+priv fn speech_worker(window:u64,jobs:std.sync.Channel<SpeechRequest>,out:std.sync.Channel<Delivery>,
+    control:std.sync.Mutex<SpeechControl>)
+    needs {Wake,Microphone,std.sys.Clock,std.sys.Fs,std.sys.Process,transport_native.Network} {
+    loop {
+        let .Ok(job)=try jobs.recv() else {return}
+        let remote=job.options.transcriptionBackend=="hex"
+        let clip=state.VoiceCapture.new(remote)
+        let code=speech_record(window,out,job,control,mut clip)
+        if code==0 || !speech_current(control,job.id) {continue}
+        if !speech_emit(window,out,job,code,"",[]) {return}
+        if code!=2 {continue}
+        let samples=state.VoiceCapture.prepare(move clip)
+        if !speech_current(control,job.id) {continue}
+        if samples.is_empty() {
+            if !speech_emit(window,out,job,5,"",[]) {return}
+        } else if remote {
+            if !speech_emit(window,out,job,11,"",move samples) {return}
+        } else {
+            let text=recognize(job,samples.view_of(),control)
+            if !speech_current(control,job.id) {continue}
+            if text is .Some(value) {
+                if !speech_emit(window,out,job,if value.is_empty() {5u32} else {4u32},value.clone(),[]) {return}
+            } else if !speech_emit(window,out,job,9,"",[]) {return}
+        }
+    }
+}

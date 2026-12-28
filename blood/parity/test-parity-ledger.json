@@ -6648,12 +6648,18 @@
         "settles a waiting finish as failed when the button unmounts mid-transcription"
       ],
       "mapped": {
-        "1": ["dictation"],
-        "10": ["dictation"],
-        "14": ["dictation"],
-        "15": ["dictation"]
+        "1": ["dictation", "voice-input-devices"],
+        "10": ["dictation", "voice-input-devices"],
+        "14": ["dictation", "voice-input-devices"],
+        "15": ["dictation", "voice-input-devices"],
+        "6": ["voice-input-devices"],
+        "7": ["voice-input-devices"],
+        "8": ["voice-input-devices"],
+        "9": ["voice-input-devices"],
+        "13": ["voice-input-devices"],
+        "16": ["voice-input-devices"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 10,
       "status": "partial"
     },
     {
@@ -7016,9 +7022,14 @@
         "drops the send when transcription fails",
         "keeps recording when the composer cannot send yet"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["voice-submit"],
+        "2": ["voice-submit"],
+        "3": ["voice-submit"],
+        "4": ["voice-submit"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/composer/useImageLightboxZoom.test.ts",
@@ -7077,9 +7088,17 @@
         "on a platform without a settings deep link, falls back to the plain denial message",
         "shows the plain message for non-permission errors even on macOS"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["voice-permission-feedback"],
+        "2": ["voice-permission-feedback"],
+        "4": ["voice-permission-feedback"],
+        "5": ["voice-permission-feedback"],
+        "6": ["voice-permission-feedback"],
+        "7": ["voice-permission-feedback"],
+        "8": ["voice-permission-feedback"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/voicePermission.test.ts",
@@ -7093,9 +7112,16 @@
         "lowercase token (6 chars)",
         "null"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["voice-input-devices"],
+        "2": ["voice-input-devices"],
+        "3": ["voice-input-devices"],
+        "4": ["voice-input-devices"],
+        "5": ["voice-input-devices"],
+        "6": ["voice-input-devices"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/crew/CrewMemberRow.chromium.test.tsx",
@@ -15684,9 +15710,10 @@
         "submits ACP elicitation forms in ACP response shape"
       ],
       "mapped": {
-        "41": ["dictation"]
+        "41": ["dictation", "voice-submit"],
+        "40": ["voice-submit"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 2,
       "status": "partial"
     },
     {
@@ -19487,16 +19514,18 @@
       ],
       "mapped": {
         "2": ["host-speech"],
-        "3": ["host-speech"],
-        "4": ["host-speech"],
-        "5": ["host-speech"],
-        "7": ["host-speech"],
-        "8": ["host-speech"],
-        "11": ["host-speech"],
-        "12": ["host-speech"],
-        "14": ["host-speech"]
+        "3": ["host-speech", "voice-selected-host"],
+        "4": ["host-speech", "voice-selected-host"],
+        "5": ["host-speech", "voice-selected-host"],
+        "7": ["host-speech", "voice-selected-host"],
+        "8": ["host-speech", "voice-selected-host"],
+        "11": ["host-speech", "voice-selected-host"],
+        "12": ["host-speech", "voice-selected-host"],
+        "14": ["host-speech", "voice-selected-host"],
+        "6": ["voice-selected-host"],
+        "15": ["voice-selected-host"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 10,
       "status": "partial"
     },
     {

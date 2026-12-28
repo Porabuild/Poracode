@@ -1,0 +1,152 @@
+namespace shell_desktop
+
+priv fn audio_client() -> ui_app.Model {
+    let m=ui_app.new(.Desktop,true)
+    m.page=.Draft
+    m.voice.enabled=true
+    m.connection.phase=.Live
+    m.connection.host_id="owner"
+    m.connection.epoch=42
+    m.composer.switch("draft")
+    move m
+}
+
+priv fn speech_test_source() -> SpeechRequest {
+    SpeechRequest {id:0,quick:false,epoch:0,serial:0,options:state.AudioSettings {}}
+}
+
+priv fn test_notice(job:SpeechRequest,kind:u32,text:str) -> SpeechReply {
+    SpeechReply {id:job.id,quick:job.quick,serial:job.serial,kind,text:text.clone()}
+}
+
+test "desktop speech selects only pinned local models and never forwards arbitrary executable or language flags" {
+    for (model,lang,name) in [("tiny","en","tiny.en"),("tiny","auto","tiny"),("base","en","base.en"),("base","uk","base")] {
+        let options=state.AudioSettings {transcriptionModel:model.clone(),transcriptionLanguage:lang.clone()}
+        let .Some(asset)=speech_asset(options) else {assert false;continue}
+        assert asset.name==name && asset.digest.len()==64 && asset.bytes>70000000 && asset.bytes<150000000
+    }
+    for lang in ["--output","../","-x","en;","x","ен","fr FR"] {
+        assert speech_asset(state.AudioSettings {transcriptionLanguage:lang.clone()}).is_none()
+    }
+    assert speech_asset(state.AudioSettings {transcriptionModel:"../../tool"}).is_none()
+    assert speech_asset(state.AudioSettings {transcriptionBackend:"hex"}).is_none()
+    assert speech_asset(state.AudioSettings {showVoiceInputButton:false}).is_none()
+}
+
+test "desktop speech binds start and stop to one ticket and ignores stale and duplicate transcripts" {
+    provide {transport_native.Network} {
+        let m=audio_client()
+        let jobs=std.sync.Channel.new<SpeechRequest>(2)
+        defer {std.sync.Channel.release(move jobs)}
+        let stateful=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+        defer {let _=std.sync.Mutex.into_inner(move stateful)}
+        let source=speech_test_source()
+        m.voice_action(.Toggle)
+        assert !speech_send(mut m,source,jobs,stateful)
+        let .Ok(job)=jobs.try_recv() else {assert false;return}
+        assert job.id!=0 && job.serial==m.voice.serial && job.epoch==42 && !job.quick
+        assert jobs.len()==0 && m.connection.take().is_none()
+        assert !speech_reply(mut m,stateful,test_notice(job,1,""),41)
+        assert !speech_reply(mut m,stateful,SpeechReply {quick:true,..test_notice(job,1,"")},42)
+        assert speech_reply(mut m,stateful,test_notice(job,1,""),42)
+        assert m.voice.stage==.Recording
+        m.voice_action(.Toggle)
+        assert !speech_send(mut m,source,jobs,stateful)
+        assert (stateful.with {mut active=>active.stopping})
+        assert speech_reply(mut m,stateful,test_notice(job,2,""),42)
+        assert speech_reply(mut m,stateful,test_notice(job,4,"transcript"),42)
+        assert !speech_reply(mut m,stateful,test_notice(job,4,"duplicate"),42)
+        assert !speech_current(stateful,job.id) && m.composer.current.doc.value()=="transcript"
+        assert m.connection.take().is_none()
+        jobs.close()
+    }
+}
+
+test "only one window gets the recorder and a hidden panel cannot submit into the main draft" {
+    provide {transport_native.Network} {
+        let m=audio_client()
+        let q=quick_window()
+        defer q.scene.close()
+        let requests=std.sync.Channel.new<SpeechRequest>(2)
+        defer {std.sync.Channel.release(move requests)}
+        let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+        defer {let _=std.sync.Mutex.into_inner(move recorder)}
+        let source=speech_test_source()
+        q.buffer.show(mut m,10)
+        q.displayed=true
+        q.buffer.exchange(mut m)
+        m.voice_action(.Toggle)
+        q.buffer.exchange(mut m)
+        assert !speech_reconcile(mut m,mut q,source,requests,recorder)
+        let .Ok(job)=requests.try_recv() else {assert false;return}
+        assert job.quick && speech_current(recorder,job.id)
+        m.voice_action(.Toggle)
+        assert speech_reconcile(mut m,mut q,source,requests,recorder)
+        assert !m.voice.active() && !m.voice.failure.is_empty() && requests.len()==0
+        assert speech_current(recorder,job.id)
+        q.displayed=false
+        let _=speech_reconcile(mut m,mut q,source,requests,recorder)
+        assert !q.buffer.voice.active() && !speech_current(recorder,job.id)
+        assert !speech_reply(mut m,recorder,test_notice(job,4,"stale text"),42)
+        assert m.composer.current.doc.value().is_empty() && m.connection.take().is_none()
+        requests.close()
+    }
+}
+
+test "discard followed by start in one native input batch retires the first take before restart" {
+    provide {transport_native.Network} {
+        let m=audio_client()
+        let q=quick_window()
+        defer q.scene.close()
+        let requests=std.sync.Channel.new<SpeechRequest>(2)
+        defer {std.sync.Channel.release(move requests)}
+        let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+        defer {let _=std.sync.Mutex.into_inner(move recorder)}
+        let source=speech_test_source()
+        m.voice_action(.Toggle)
+        assert !speech_reconcile(mut m,mut q,source,requests,recorder)
+        let .Ok(one)=requests.try_recv() else {assert false;return}
+        m.voice_action(.Discard)
+        m.voice_action(.Toggle)
+        assert !speech_reconcile(mut m,mut q,source,requests,recorder)
+        let .Ok(two)=requests.try_recv() else {assert false;return}
+        assert two.id!=one.id && two.serial!=one.serial && speech_current(recorder,two.id)
+        assert !speech_reply(mut m,recorder,test_notice(one,6,""),42)
+        assert m.voice.stage==.Starting && m.voice.failure.is_empty()
+        m.connection.epoch+=1
+        let _=speech_reconcile(mut m,mut q,source,requests,recorder)
+        assert !m.voice.active() && !speech_current(recorder,two.id)
+        assert !speech_reply(mut m,recorder,test_notice(two,4,"old owner"),42)
+        assert m.composer.current.doc.value().is_empty() && m.connection.take().is_none()
+        requests.close()
+    }
+}
+
+test "a fresh browser or endpoint with an identical host and epoch cannot inherit captured speech" {
+    provide {transport_native.Network} {
+        for endpoint in [true,false] {
+            let m=audio_client()
+            m.connection.nonce="first"
+            m.connection.endpoint="https://first.example.test"
+            let jobs=std.sync.Channel.new<SpeechRequest>(2)
+            defer {std.sync.Channel.release(move jobs)}
+            let recorder=std.sync.Mutex.new<SpeechControl>(SpeechControl {})
+            defer {let _=std.sync.Mutex.into_inner(move recorder)}
+            let source=speech_test_source()
+            m.voice_action(.Toggle)
+            assert !speech_send(mut m,source,jobs,recorder)
+            let .Ok(job)=jobs.try_recv() else {assert false;return}
+            assert speech_reply(mut m,recorder,test_notice(job,1,""),42)
+            m.voice.finish_on_send()
+            assert !speech_send(mut m,source,jobs,recorder)
+            if endpoint {m.connection.endpoint="https://second.example.test"}
+            else {m.connection.nonce="second"}
+            assert !m.voice_owner()
+            assert !speech_reply(mut m,recorder,test_notice(job,4,"late transcript"),42)
+            m.voice_tick()
+            assert !m.voice.active() && m.composer.current.doc.value().is_empty()
+            assert !m.connection.sending && m.connection.take().is_none()
+            jobs.close()
+        }
+    }
+}

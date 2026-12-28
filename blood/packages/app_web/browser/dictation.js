@@ -1,4 +1,5 @@
 import { prepareVoiceAudio } from "./voice-audio.js";
+import { microphoneFailure } from "./microphone-permission.js";
 
 const silenceMs = 1400;
 const speechThreshold = 0.01;
@@ -149,7 +150,7 @@ export function dictation(notify, handoff) {
       notify(s.serial, "recording");
       if (s.stopRequested) finish(s);
     } catch (error) {
-      done(s, error?.name === "NotAllowedError" ? "denied" : "failure");
+      done(s, microphoneFailure(error));
     }
   }
 
