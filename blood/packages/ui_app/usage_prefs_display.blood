@@ -203,7 +203,7 @@ pub fn usage_prefs_visibility_overlay(s: Model, mut v: ui.View<Msg>) {
     let show_search = providers.len() > state.USAGE_VISIBILITY_SEARCH_THRESHOLD
     let show_note = !usage_ui_display(s).show_in_sidebar
     let available = height - (if show_search { 38.0 } else { 0.0 }) - 30.0 - (if show_note { 24.0 } else { 0.0 }) - 10.0
-    hero.popover(mut v, "usage-visibility", t, hero.Popover {
+    hero.popover(mut v, "usage-visibility", popover_theme(s,t), hero.Popover {
         anchor: s.usage_prefs_ui.visibility_anchor, width: 288.0, height
         placement: .BottomEnd, offset: 6.0, padding: 0.0, dismiss_outside: true
     }, .UsagePrefs(.VisibilityClose)) { mut v =>

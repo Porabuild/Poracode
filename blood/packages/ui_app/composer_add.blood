@@ -238,19 +238,19 @@ pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
         // Keep the parent menu mounted. The last row is the submenu trigger.
         // On a very narrow desktop window neither side fits. The single
         // panel with a Back action keeps that case fully reachable.
-        hero.popover(mut v,"add-parent",t,root,Msg.Media(.Pane(.Root))) {mut v=>
+        hero.popover(mut v,"add-parent",popover_theme(s,t),root,Msg.Media(.Pane(.Root))) {mut v=>
             v.scroll("list",ui.Box {max_h:menu.h-16.0,gap:2.0}) {mut v=>root_actions(s,mut v,t,false)}
         }
         let width=std.f32.min(side-8.0,if s.additions.active {408.0f32} else {261.0f32})
         let row=ui.Rect.new(menu.x,menu.y+menu.h-32.0,menu.w,28.0)
-        hero.popover(mut v,"add-menu",t,hero.Popover {
+        hero.popover(mut v,"add-menu",popover_theme(s,t),hero.Popover {
             width,height:h,padding:8.0,anchor:row,placement:.EndTop,offset:0.0,dismiss_outside:false
         },Msg.Media(.Pane(.Root))) {mut v=>
             v.key(.Left,ui.Mods {},Msg.Media(.Pane(.Root)))
             add_content(s,mut v,t,layout,h-16.0)
         }
     } else {
-        hero.popover(mut v,"add-menu",t,hero.Popover {
+        hero.popover(mut v,"add-menu",popover_theme(s,t),hero.Popover {
             width:if s.additions.pane==.Root {228.0} else {280.0},height:h,padding:8.0,
             anchor:s.composer.attachment_anchor,placement:.TopStart,offset:3.0
         },Msg.Media(.Close)) {mut v=>add_content(s,mut v,t,layout,h-16.0)}

@@ -49,3 +49,23 @@ test "timeline projects rich conversation rows and preserves a zero allocation w
     redraw_timeline(mut h)
     assert std.perf.heap_allocs() == before
 }
+
+test "detached menus share the dialog overlay and retain visible selection contrast over each scheme" {
+    for dark in [true,false] {
+        let m=new(.Desktop,dark)
+        let popup=popover_theme(m,m.theme)
+        let chosen=selected_model_theme(choice_theme(m,false),false)
+        let compact=choice_theme(m,true)
+        assert popup.overlay.packed()==dialog_theme(m,m.theme).overlay.packed()
+        assert popup.overlay_hairline.packed()==popup.overlay.packed()
+        assert chosen.overlay.packed()==popup.overlay.packed()
+        assert chosen.default.packed()==control_tint(popup.overlay,m.theme.foreground,if dark {0.20} else {0.11}).packed()
+        assert chosen.default.packed()!=choice_theme(m,false).default.packed()
+        assert compact.overlay.packed()==m.theme.overlay.packed()
+        assert selected_model_theme(compact,true).default.packed()==compact.default.packed()
+        m.appearance.preset="custom"
+        m.theme.overlay=hero.core.rgba32(0x263344FF)
+        assert popover_theme(m,m.theme).overlay.packed()==0x263344FF
+        assert choice_theme(m,false).overlay.packed()==0x263344FF
+    }
+}

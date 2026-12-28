@@ -20,7 +20,7 @@ priv fn pv_menu_option(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, index
 priv fn pv_device_popover(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, anchor: ui.Rect) {
     let d = s.profile.data
     let height = 48.0 + (d.devices.len() + 1u64).to_f32() * 34.0
-    hero.popover(mut v, "profile-device", t, hero.Popover {
+    hero.popover(mut v, "profile-device", popover_theme(s,t), hero.Popover {
         anchor, width:260.0, height, padding:6.0, offset:6.0
     }, Msg.Profile(.ToggleDevice)) { mut v =>
         v.col("options", ui.Box { gap:2.0 }) { mut v =>
@@ -43,7 +43,7 @@ priv fn pv_account_popover(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, a
     let d = s.profile.data
     let .Some(core) = d.core else { return }
     let height = 48.0 + (core.available_accounts.len() + 1u64).to_f32() * 34.0
-    hero.popover(mut v, "profile-account", t, hero.Popover {
+    hero.popover(mut v, "profile-account", popover_theme(s,t), hero.Popover {
         anchor, width:260.0, height, padding:6.0, offset:6.0
     }, Msg.Profile(.ToggleAccount)) { mut v =>
         v.col("options", ui.Box { gap:2.0 }) { mut v =>

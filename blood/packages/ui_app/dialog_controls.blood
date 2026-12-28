@@ -1,11 +1,24 @@
 namespace ui_app
 
+/// Detached menus, hover cards and dialogs share the renderer's overlay
+/// color. Embedded panels and compact sheets have a separate surface.
+priv fn overlay_color(s:Model,t:hero.theme.Theme) -> hero.core.RgbaColor {
+    if s.appearance.preset!=protocol.DEFAULT_THEME_ID {return t.overlay}
+    hero.core.rgba32(if t.is_dark() {0x121216FF} else {0xFBFCFDFF})
+}
+
+@budget(max_heap_allocs:0)
+fn popover_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
+    let overlay=overlay_color(s,t)
+    hero.theme.Theme {radius:3.2,overlay,overlay_hairline:overlay,..t}
+}
+
 /// Shared renderer dialog tokens. A dialog has its own surface and muted
 /// text even when the page beneath it uses the compact black background.
 fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let builtin=s.appearance.preset==protocol.DEFAULT_THEME_ID
     let dark=t.is_dark()
-    let overlay=if builtin {hero.core.rgba32(if dark {0x121216FF} else {0xFBFCFDFF})} else {t.overlay}
+    let overlay=overlay_color(s,t)
     let muted=if builtin {hero.core.rgba32(if dark {0xB2B6BAFF} else {0x54545AFF})}
         else {control_tint(t.muted,t.foreground,0.25)}
     hero.theme.Theme {

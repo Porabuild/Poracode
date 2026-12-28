@@ -85,8 +85,19 @@ pub fn composer_query_id()->ui.Id {
 /// the overlay surface, independent of the page behind the sheet.
 priv fn choice_theme(s:Model,small:bool)->hero.theme.Theme {
     let t=s.theme
-    if !small {return t}
+    if !small {
+        let surface=popover_theme(s,t)
+        return hero.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
+    }
     hero.theme.Theme {default:hero.core.rgba32(if t.is_dark() {0x26262BFF} else {0xDDDDE0FF}),..t}
+}
+
+/// Selected model rows use the stronger foreground wash on the parent
+/// popover. The compact sheet keeps its own selected-row token.
+priv fn selected_model_theme(t:hero.theme.Theme,small:bool) -> hero.theme.Theme {
+    if small {return t}
+    let active=control_tint(t.overlay,t.foreground,if t.is_dark() {0.20} else {0.11})
+    hero.theme.Theme {default:active,..t}
 }
 
 priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
@@ -98,6 +109,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
         c.picker.any { choice => choice.provider != active.provider && c.offers_model(selected,choice,draft) }
     } else { true }
     let t=choice_theme(s,small)
+    let selected_theme=selected_model_theme(t,small)
     let field=hero.theme.Theme {field:if small {t.default} else {t.overlay},field_border_width:0.0,field_radius:8.0,..t}
     hero.input(mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
         hero.Input { size: if small { .Lg } else { .Sm }, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
@@ -119,7 +131,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
                         if !surface.label.is_empty() { hero.text(mut v, "runtime", surface.label, s.theme, hero.Text { muted: true, size: 11.0 }) }
                     }
                 }
-                action(mut v, "option", model.label, model.label, t, ActionStyle {
+                action(mut v, "option", model.label, model.label, if chosen {selected_theme} else {t}, ActionStyle {
                     toggle:.Some(chosen),radius:8.0,
                     size: if small { 14.0 } else { 12.0 }, height: if small { 44.0 } else { 28.0 }, active: chosen
                     inset: if small { 12.0 } else { 8.0 }, face: if chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
@@ -235,7 +247,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
         let permissions=menu==.Permissions
         let wide=if permissions && selected is .Some(key) {permission_width(s,mut v,key)}
             else if menu==.Models {384.0f32} else if menu==.Project {224.0f32} else {176.0f32}
-        hero.popover(mut v, "picker", s.theme, hero.Popover {
+        hero.popover(mut v, "picker", popover_theme(s,s.theme), hero.Popover {
             anchor, height, padding:if permissions {4.0} else {6.0}, offset: 8.0
             placement: if menu == .Project { .BottomEnd } else if permissions {.Top} else { .TopStart }
             width: wide

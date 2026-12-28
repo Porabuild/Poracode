@@ -59,7 +59,7 @@ fn voice_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let recording=s.voice.stage==.Recording
     let near=recording && s.voice.active_options.transcriptionBackend=="hex" && s.voice.elapsed>=285
     let width=if near || !s.voice.preview.is_empty() {300.0f32} else {198.0f32}
-    hero.hover_card(mut v,"voice-status",t,hero.Popover {
+    hero.hover_card(mut v,"voice-status",popover_theme(s,t),hero.Popover {
         anchor,placement:.TopEnd,width:std.f32.min(width,v.width()-16.0),height:if near {100.0} else {54.0},
         padding:8.0,offset:6.0
     },.Voice(.Discard)) {mut v=>
@@ -96,7 +96,7 @@ priv fn voice_failure(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,anchor:ui.Re
     let detail=if system {"Enable microphone access in your system settings, then try again."}
         else if browser {"Allow microphone access in your browser's site settings, then try again."}
         else {s.voice.failure}
-    hero.popover(mut v,"voice-error",t,hero.Popover {
+    hero.popover(mut v,"voice-error",popover_theme(s,t),hero.Popover {
         anchor,placement:.TopEnd,width:std.f32.min(320.0,v.width()-32.0),height:208.0,padding:12.0
     },.Voice(.Discard)) {mut v=>
         hero.text(mut v,"title",s.catalog.text(title),t,hero.Text {size:14.0,line_height:20.0,face:ui.FACE_MEDIUM,width:.Fill})

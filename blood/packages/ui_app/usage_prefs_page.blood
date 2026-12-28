@@ -96,7 +96,7 @@ pub fn usage_prefs_modals(s: Model, mut v: ui.View<Msg>) {
     }
     if s.usage_prefs_ui.about_open {
         let width = std.f32.min(256.0, std.f32.max(160.0, v.width() - 32.0))
-        hero.popover(mut v, "usage-about", t, hero.Popover {
+        hero.popover(mut v, "usage-about", popover_theme(s,t), hero.Popover {
             anchor: s.usage_prefs_ui.about_anchor, width, height: 112.0, padding: 12.0
             placement: .BottomEnd, offset: 6.0
         }, .UsagePrefs(.AboutClose)) { mut v =>

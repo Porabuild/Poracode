@@ -21,8 +21,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let anchor=if s.project_anchor.w>0.0 {s.project_anchor}
                 else {ui.Rect.new(v.width()*0.5-1.0,v.height()*0.5,2.0,2.0)}
             let height=std.f32.min(30.0*rows.to_f32()+6.0,v.height()-24.0)
-            let popover=hero.theme.Theme {radius:3.2,overlay_hairline:t.overlay,..t}
-            hero.popover(mut v,"project-menu",popover,hero.Popover {
+            hero.popover(mut v,"project-menu",popover_theme(s,t),hero.Popover {
                 anchor,width:std.f32.min(270.0,v.width()-24.0),height,padding:4.0,offset:if s.surface==.Desktop {11.0} else {8.0},placement:.BottomStart
             },.ProjectForm(.Abort)) {mut v=>
                 v.scroll("choices",ui.Box {max_h:height-8.0,gap:2.0}) {mut v=>project_entries(s,mut v,t,false)}

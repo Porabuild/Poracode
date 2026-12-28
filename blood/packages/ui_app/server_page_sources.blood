@@ -35,7 +35,7 @@ pub fn server_scope_picker(s:Model,mut v:ui.View<Msg>) {
     let count=s.connection.workspace.projects.len()+1+(if windows {s.wsls.names.len()} else {0u64})
     let height=std.f32.min(v.height()*0.6,std.f32.min(322.0,count.to_f32()*34.0+12.0))
     let label=if source {server_global_source(s)} else {s.catalog.text("Global")}
-    hero.popover(mut v,"server-source",s.theme,hero.Popover {
+    hero.popover(mut v,"server-source",popover_theme(s,s.theme),hero.Popover {
         width:std.f32.min(v.width()-24.0,296.0),height,padding:6.0,anchor:scope,
         placement:if source {.BottomEnd} else {.TopEnd},offset:5.0
     },Msg.ServerPage(.ImportMenu {menu:.Closed})) {mut v=>
