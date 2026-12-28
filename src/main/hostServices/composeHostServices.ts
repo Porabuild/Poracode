@@ -8,11 +8,11 @@ import type { ShellListenerControl } from "@/shared/host/remote/managedListener"
 // Direct submodule imports, never the ../browser barrel: tests and headless
 // paths should not drag Electron WebContentsView modules into the graph.
 import { ChromeBridgeServer } from "@/main/browser-host/external/ChromeBridgeServer";
+import { chromeNativeHostDir } from "@/shared/host/browser/external/chromeNativeHost";
 import {
-  chromeNativeHostDir,
-  registerChromeNativeHost,
-} from "@/shared/host/browser/external/chromeNativeHost";
-import { resolveChromeSidebarExtensionIds } from "@/shared/chromeSidebarProtocol";
+  type ChromeNativeHostSelection,
+  registerSelectedChromeNativeHost,
+} from "./chromeNativeHostRegistration";
 import { ChromeMcpIngress } from "@/main/browser-host/external/ChromeMcpIngress";
 import type { BrowserMcpIngress, BrowserPanelManager } from "@/shared/host/browser/types";
 import type { PooledMcpIdentityResolver } from "./StreamableHttpMcpIngress";
@@ -27,11 +27,7 @@ export interface HostServicesCore {
    * host and (re)register that host with installed Chromium browsers. Only
    * production hosts set this: it writes into the user's browser profiles.
    */
-  readonly chromeNativeHost?: {
-    readonly homeDir: string;
-    /** Verified experimental host, read when registration runs. */
-    readonly selectedBinary?: () => string | undefined;
-  };
+  readonly chromeNativeHost?: ChromeNativeHostSelection;
   /** Current shared settings (browser allow gates are re-read on demand). */
   readonly getSharedSettings: () => SharedSettings;
   /** Whether the bundled Computer Use native helper is available (`poracode-hostd` owns the ingress). */
@@ -182,22 +178,7 @@ export function composeHostServices(
     console.error("[poracode] chrome bridge server failed to start:", err);
   });
   if (core.chromeNativeHost && nativeHostDir) {
-    const { homeDir, selectedBinary } = core.chromeNativeHost;
-    void Promise.resolve()
-      .then(() => {
-        const binaryPath = selectedBinary?.();
-        return registerChromeNativeHost({
-          hostDir: nativeHostDir,
-          homeDir,
-          platform: process.platform,
-          env: process.env,
-          extensionIds: resolveChromeSidebarExtensionIds(process.env),
-          ...(binaryPath ? { binaryPath } : {}),
-        });
-      })
-      .catch((err) => {
-        console.error("[poracode] chrome native host registration failed:", err);
-      });
+    registerSelectedChromeNativeHost(core.chromeNativeHost, nativeHostDir);
   }
 
   let disposal: Promise<void> | null = null;

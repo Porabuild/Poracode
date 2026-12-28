@@ -142,6 +142,11 @@ const SPECS: [Spec; 12] = [
 const WSL_SLOTS: [&str; 3] = ["hook", "wslfs", "wslexec"];
 const WSL_TARGETS: [&str; 2] = ["linux-x64", "linux-arm64"];
 
+/// Every selectable program, also those of other systems.
+pub fn known_slot(slot: &str) -> bool {
+    SPECS.iter().any(|spec| spec.slot == slot)
+}
+
 fn specs() -> impl Iterator<Item = Spec> {
     SPECS
         .into_iter()
@@ -611,16 +616,22 @@ impl Selection {
         result
     }
 
-    /// Only side-by-side builds need the active Rust inventory. Rust probe
-    /// failures remain optional here: the normal required-slot checks still
-    /// apply, and a missing optional tool cannot block startup.
+    /// Only side-by-side builds need the active Rust inventory, and only of
+    /// the programs that this host starts itself. Rust probe failures remain
+    /// optional here: the normal required-slot checks still apply, and a
+    /// missing optional tool cannot block startup.
     pub fn record_rust_identities(&mut self) {
         if !self.active()
             && (self.available || self.requested)
             && !crate::launch::pinned_service()
             && let Some(root) = self.resources.clone()
         {
-            self.verify(&root, specs().map(Spec::host).collect(), false);
+            let started = specs().filter(|spec| {
+                crate::launch::OVERRIDES
+                    .iter()
+                    .any(|(_, slot)| *slot == spec.slot)
+            });
+            self.verify(&root, started.map(Spec::host).collect(), false);
         }
     }
 

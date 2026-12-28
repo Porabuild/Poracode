@@ -34,16 +34,8 @@ const pathsSchema = z.object({
   "pty-job-owner": z.string().optional(),
 });
 type Slot = keyof z.infer<typeof pathsSchema>;
-const everywhere: readonly Slot[] = [
-  "execd",
-  "credstore",
-  "mcp-relay",
-  "git-helper",
-  "usage-scanner",
-  "relay",
-  "hook",
-  "chrome-native-host",
-];
+const slots = Object.keys(pathsSchema.shape) as Slot[];
+const everywhere = slots.filter((slot) => !pathsSchema.shape[slot].isOptional());
 const platformSlots: Partial<Record<NodeJS.Platform, readonly Slot[]>> = {
   linux: ["wslfs", "wslexec"],
   win32: ["service-launcher", "pty-job-owner"],
@@ -55,6 +47,8 @@ type Paths = z.infer<typeof pathsSchema>;
  * retires this launch's Blood selection, without changing the saved choice. */
 export class DesktopHelperBackend {
   private failure: ExperimentalRuntime["fallbackReason"];
+  /** Runs once, when a selection that was in use is given up. */
+  onFallback?: () => void;
   constructor(
     readonly resources: string,
     readonly requested: HelperBackend,
@@ -88,6 +82,7 @@ export class DesktopHelperBackend {
     if (!this.paths) return;
     this.paths = undefined;
     this.failure = reason;
+    this.onFallback?.();
   }
 
   configure(args: string[], env: NodeJS.ProcessEnv) {
@@ -114,7 +109,7 @@ export class DesktopHelperBackend {
 }
 
 /** Every program of this system was verified and lies in the Blood bundle. */
-function completeSet(
+export function completeSet(
   { status, paths }: z.infer<typeof replySchema>,
   resources: string,
   platform: NodeJS.Platform,

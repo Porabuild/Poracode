@@ -302,6 +302,40 @@ fn wsl_programs_are_optional_together_and_never_run_unverified() -> io::Result<(
 
 #[cfg(unix)]
 #[test]
+fn the_rust_inventory_starts_only_what_the_host_starts_itself() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir()?;
+    let started = temp.path().join("started");
+    fs::create_dir(&started)?;
+    for spec in specs() {
+        let program = spec.path(temp.path());
+        fs::create_dir_all(program.parent().unwrap_or(temp.path()))?;
+        let script = format!("#!/bin/sh\n: > '{}/{}'\n", started.display(), spec.slot);
+        fs::write(&program, script)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    }
+    let mut plan = Selection::resolve(Some(temp.path().to_owned()), false, None);
+    plan.available = true;
+    plan.record_rust_identities();
+    let mut seen = Vec::new();
+    for entry in fs::read_dir(&started)? {
+        seen.push(entry?.file_name());
+    }
+    seen.sort();
+    let expected = [
+        "credstore",
+        "execd",
+        "git-helper",
+        "mcp-relay",
+        "relay",
+        "usage-scanner",
+    ];
+    assert_eq!(seen, expected);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn preflight_uses_one_deadline_and_rust_does_not_run_blood() -> Result<(), Box<dyn Error>> {
     let temp = tempfile::tempdir()?;
     let resources = temp.path();

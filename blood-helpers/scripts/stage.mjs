@@ -21,8 +21,8 @@ import { fileURLToPath } from "node:url";
 import blood from "../../build/blood-helpers.cjs";
 import { gitSha } from "../../scripts/lib/native-helper-prepare.mjs";
 import {
+  bloodManifest,
   checkBlood,
-  pinnedManifests,
   validateBloodHello,
 } from "../../scripts/prepare-blood-helpers.mjs";
 
@@ -31,8 +31,7 @@ const bin = join(root, "bin");
 const reports = existsSync(join(root, "tmp/evidence")) ? "tmp/evidence" : "parity/evidence";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const platforms = ["darwin", "linux", "windows"];
-const version = gitSha(root);
-const date = new Date().toISOString();
+const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(root) };
 
 function writeJson(file, obj) {
   writeFileSync(file, JSON.stringify(obj, null, 2) + "\n", { flag: "wx" });
@@ -110,31 +109,25 @@ function assemble(base, platform) {
   const [name, arch] = target.split("-");
   const arches = platform === "darwin" ? ["arm64", "x64"] : [arch];
   const resources = join(base, target, "resources");
-  for (const { slot, dir, pinned, files } of blood.layout(name, arches)) {
+  for (const entry of blood.layout(name, arches)) {
+    const { slot, dir, pinned, files } = entry;
     const helper = slot === "relay" ? "relay-server" : slot;
     const { path, run, filename: built } = artifact(platform, helper, target);
-    const records = {};
+    const pathOf = (image, filename) => join(resources, dir, image, filename);
     for (const { target: image, filename } of files) {
-      const dest = join(resources, dir, image, filename);
+      const dest = pathOf(image, filename);
       if (image === "darwin-universal") copy(universal(helper, built, run).source, dest);
       else if (image === target) copy(path, dest);
       else intelExecutor(run, dest);
-      records[image] = {
-        ...blood.fingerprint(dest),
-        ...(pinned ? { relativePath: image + "/" + filename } : {}),
-      };
       // Keep the convenience standalone path alongside the packaged resource.
       if (slot === "relay") copy(dest, join(base, target, filename));
     }
-    const manifest = pinned
-      ? { ...pinnedManifests[slot], sourceSha256: run.source, targets: records }
-      : {
-          ...validateBloodHello(slot, run.hello, path, name, arch),
-          targets: files.map((file) => file.target),
-          artifacts: records,
-          builtAt: date,
-          gitSha: version,
-        };
+    const manifest = bloodManifest(entry, pathOf, {
+      stamp,
+      ...(pinned
+        ? { sourceSha256: run.source }
+        : { fields: validateBloodHello(slot, run.hello, path, name, arch) }),
+    });
     writeJson(join(resources, dir, "manifest.json"), manifest);
   }
   checkBlood(resources, name, arches);

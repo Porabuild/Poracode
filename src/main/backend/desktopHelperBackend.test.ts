@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DesktopHelperBackend, resolveDesktopHelpers } from "./desktopHelperBackend";
+import { completeSet, DesktopHelperBackend, resolveDesktopHelpers } from "./desktopHelperBackend";
 
 describe("desktop helper backend", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -21,6 +21,51 @@ describe("desktop helper backend", () => {
     const forced = await resolveDesktopHelpers("absent", root, "blood");
     expect(forced.requested).toBe("rust");
     expect(forced.pinsHelperPaths()).toBe(true);
+  });
+
+  it.each([
+    ["darwin", []],
+    ["linux", ["wslfs", "wslexec"]],
+    ["win32", ["service-launcher", "pty-job-owner"]],
+  ] as const)("requires every program of %s", (platform, own) => {
+    const root = resolve("tmp/plan");
+    const slots = [
+      "execd",
+      "credstore",
+      "mcp-relay",
+      "git-helper",
+      "usage-scanner",
+      "relay",
+      "hook",
+      "chrome-native-host",
+      ...own,
+    ];
+    const complete = (names: readonly string[]) =>
+      completeSet(
+        {
+          status: {
+            requestedBackend: "blood",
+            activeBackend: "blood",
+            available: true,
+            environmentOverride: false,
+            frontendAvailable: false,
+            helpers: names.map((slot) => ({
+              helper: `poracode-${slot}`,
+              helperVersion: "0.1.0",
+              protocolVersion: 1,
+              arch: "x64",
+              platform,
+            })),
+          },
+          paths: Object.fromEntries(
+            slots.map((slot) => [slot, join(root, "blood-helpers", slot)]),
+          ) as Parameters<typeof completeSet>[0]["paths"],
+        },
+        root,
+        platform,
+      );
+    expect(complete(slots)).toBe(true);
+    for (const slot of slots) expect(complete(slots.filter((name) => name !== slot))).toBe(false);
   });
 
   // The stand-in for the native verifier is a shell script.
@@ -120,11 +165,14 @@ describe("desktop helper backend", () => {
     });
     expect(backend.chromeNativeHost).toBe("root/chrome");
     expect(backend.jobOwnerRoot).toBe(join("root", "blood-helpers", "pty-job-owner"));
+    const given: (string | undefined)[] = [];
+    backend.onFallback = () => given.push(backend.chromeNativeHost);
     backend.fallback("credentials");
     expect(backend.chromeNativeHost).toBeUndefined();
     expect(backend.jobOwnerRoot).toBeUndefined();
     expect(backend.pinsHelperPaths({})).toBe(true);
     backend.fallback("initialization");
+    expect(given).toEqual([undefined]);
     const next: string[] = [];
     backend.configure(next, env);
     expect(next).toEqual([]);

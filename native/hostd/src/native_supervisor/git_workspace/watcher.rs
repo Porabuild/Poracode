@@ -819,7 +819,8 @@ exec env PATH="$path" /proc/self/fd/3 "$mode"
 "#;
 
 /// Starts the distribution's `poracode-wslexec` in `mode`, installing it first.
-pub(super) fn wsl_helper_command(distro: &str, mode: &str) -> Result<Command, String> {
+/// True when a selected program is among the candidates instead of the default.
+pub(super) fn wsl_helper_command(distro: &str, mode: &str) -> Result<(Command, bool), String> {
     super::super::wsl::validate_distro_name(distro)?;
     let base = std::env::var_os("PORACODE_WSL_HELPERS_DIR")
         .map(PathBuf::from)
@@ -838,9 +839,12 @@ pub(super) fn wsl_helper_command(distro: &str, mode: &str) -> Result<Command, St
     let start = ["/bin/sh", "-c", WSL_HELPER_START, "poracode-helper", mode];
     command.args(super::super::wsl::exec_args(distro, None, start));
     let mut available = false;
+    let mut selected = false;
     for target in ["linux-x64", "linux-arm64"] {
-        let binary = crate::helper_backend::selected_wsl_path("wslexec", target)
-            .unwrap_or_else(|| base.join("wslexec").join(target).join("poracode-wslexec"));
+        let choice = crate::helper_backend::selected_wsl_path(distro, "wslexec", target);
+        selected |= choice.is_some();
+        let binary =
+            choice.unwrap_or_else(|| base.join("wslexec").join(target).join("poracode-wslexec"));
         if binary.is_file() {
             let (_, hash) = super::super::wsl::sha256_file_hex(&binary)?;
             command.arg(binary).arg(hash);
@@ -852,7 +856,7 @@ pub(super) fn wsl_helper_command(distro: &str, mode: &str) -> Result<Command, St
     if !available {
         return Err("WSL helper unavailable".into());
     }
-    Ok(command)
+    Ok((command, selected))
 }
 
 pub(super) struct WslProjectWatch {
@@ -896,8 +900,10 @@ impl WslProjectWatch {
             };
             let mut retry_delay = 1u64;
             while !stop.load(Ordering::Acquire) {
-                let result = (|| -> Result<(), String> {
-                    let mut cmd = wsl_helper_command(&distro, "--watch-v1")?;
+                let mut unproven = false;
+                let _ = (|| -> Result<(), String> {
+                    let (mut cmd, selected) = wsl_helper_command(&distro, "--watch-v1")?;
+                    unproven = selected;
                     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
                     let mut proc = cmd.spawn().map_err(|e| e.to_string())?;
                     let mut stdin = proc.stdin.take().ok_or("missing WSL watch input")?;
@@ -922,6 +928,7 @@ impl WslProjectWatch {
                     {
                         return Err("Invalid WSL watch helper handshake".into());
                     }
+                    unproven = false;
                     // Older staged v1 helpers filter out Git index changes.
                     let git_index_events = hello["gitIndexEvents"] == true;
                     let subscription = json!({"id":"subscribe","op":"/v1/watch/subscribe","body":{
@@ -954,7 +961,7 @@ impl WslProjectWatch {
                     let _ = proc.wait();
                 }
                 if stop.load(Ordering::Acquire) { break; }
-                let _ = result;
+                if unproven { crate::helper_backend::abandon_wsl(&distro); }
                 publish("git", false);
                 publish("worktree", false);
                 let guard = wait.0.lock().unwrap_or_else(|p| p.into_inner());

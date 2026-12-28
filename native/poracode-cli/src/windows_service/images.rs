@@ -181,18 +181,17 @@ fn gui_image(file: &mut File, size: u64, machine: u16) -> Result<(), String> {
     Ok(())
 }
 
-struct Launcher {
+pub(super) struct Launcher {
     file: File,
-    hash: String,
+    pub hash: String,
 }
 
 pub(super) struct Images {
     pub cli: PathBuf,
     pub hostd: PathBuf,
     pub hashes: [String; 5],
-    pub launcher_hash: String,
+    pub launcher: Launcher,
     prefix: PathBuf,
-    launcher: File,
     /// The Blood build of the launcher, when this release carries a valid one.
     blood_launcher: Option<Launcher>,
     _guards: Vec<File>,
@@ -301,9 +300,8 @@ pub(super) fn inspect_release(prefix: &Path, release: &Path) -> Result<Images, S
         cli,
         hostd,
         hashes: hashes.try_into().map_err(|_| "Invalid image count.")?,
-        launcher_hash: launcher.hash,
+        launcher,
         prefix,
-        launcher: launcher.file,
         blood_launcher,
         _guards: guards,
     };
@@ -361,12 +359,11 @@ impl Images {
     /// Use the staged launcher with this hash. Any other hash keeps the
     /// current choice, and the usual checks then refuse the difference.
     pub(super) fn select_launcher(&mut self, hash: &str) {
-        if let Some(other) = self
+        if let Some(blood) = self
             .blood_launcher
             .take_if(|launcher| launcher.hash == hash)
         {
-            self.launcher = other.file;
-            self.launcher_hash = other.hash;
+            self.launcher = blood;
         }
     }
 
@@ -380,13 +377,11 @@ impl Images {
         let Some(resources) = self.hostd.ancestors().nth(3).map(Path::to_path_buf) else {
             return;
         };
-        if let Some(hash) = self
-            .blood_launcher
-            .as_ref()
-            .map(|launcher| launcher.hash.clone())
+        if self.blood_launcher.is_some()
             && Selection::resolve(Some(resources), true, None).active()
+            && let Some(blood) = self.blood_launcher.take()
         {
-            self.select_launcher(&hash);
+            self.launcher = blood;
         }
     }
 
@@ -396,6 +391,7 @@ impl Images {
         }
         let mut source = self
             .launcher
+            .file
             .try_clone()
             .map_err(|error| error.to_string())?;
         source
@@ -429,7 +425,7 @@ impl Images {
             return Err("Service prefix changed.".into());
         }
         let mut file = open_file(&self.prefix.join("service-launcher-v2.exe"))?;
-        if hash_file(&mut file)?.0 != self.launcher_hash {
+        if hash_file(&mut file)?.0 != self.launcher.hash {
             return Err("Installed service launcher differs from the staged image.".into());
         }
         Ok(file)
@@ -509,7 +505,7 @@ mod tests {
         let images = inspect_release(&prefix, &release).unwrap();
         assert_eq!(images.cli, paths[0]);
         assert_eq!(images.hostd, paths[1]);
-        assert_eq!(images.launcher_hash, hash);
+        assert_eq!(images.launcher.hash, hash);
         for (index, path) in paths.iter().enumerate() {
             assert_eq!(
                 images.hashes[index],
@@ -552,14 +548,14 @@ mod tests {
 
         // Its presence alone changes nothing.
         let mut images = inspect_release(&prefix, &release).unwrap();
-        assert_eq!(images.launcher_hash, rust);
+        assert_eq!(images.launcher.hash, rust);
         images.select_launcher("unknown");
-        assert_eq!(images.launcher_hash, rust);
+        assert_eq!(images.launcher.hash, rust);
         images.select_launcher(&blood);
         images.install_launcher(&prefix).unwrap();
         drop(images);
         let images = inspect_release(&prefix, &release).unwrap();
-        assert_eq!(images.launcher_hash, blood);
+        assert_eq!(images.launcher.hash, blood);
         drop(images.verify_launcher(&prefix).unwrap());
         drop(images);
 
@@ -567,7 +563,7 @@ mod tests {
         // installed file instead of trusting it.
         fs::write(other.join(arch).join("service-launcher-v1.exe"), b"damaged").unwrap();
         let images = inspect_release(&prefix, &release).unwrap();
-        assert_eq!(images.launcher_hash, rust);
+        assert_eq!(images.launcher.hash, rust);
         assert!(images.verify_launcher(&prefix).is_err());
     }
 

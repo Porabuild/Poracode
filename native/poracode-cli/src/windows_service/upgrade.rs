@@ -15,7 +15,7 @@ fn release_for(binding: &Binding) -> Result<PathBuf, String> {
 
 fn check_images(registration: &Registration, images: &images::Images) -> Result<(), String> {
     if registration.binding != Binding::from(images)
-        || registration.launcher_hash != images.launcher_hash
+        || registration.launcher_hash != images.launcher.hash
     {
         return Err("The Windows service image binding differs from the release.".into());
     }
@@ -31,8 +31,8 @@ pub(crate) fn stage_upgrade(prefix: &Path, root: &Path, release: &Path) -> Resul
     if candidate_images.cli == previous.binding.cli {
         return Err("The staged Windows service release is already current.".into());
     }
-    if candidate_images.launcher_hash != previous.launcher_hash {
-        return Err("The staged service launcher differs from the installed launcher. Uninstall and reinstall the service explicitly before upgrading.".into());
+    if candidate_images.launcher.hash != previous.launcher_hash {
+        return Err("The staged service launcher differs from the installed launcher. Uninstall the service, upgrade, then install the service again.".into());
     }
     let mut candidate = previous.clone();
     candidate.binding = Binding::from(&candidate_images);

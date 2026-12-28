@@ -17,6 +17,7 @@ import blood from "../build/blood-helpers.cjs";
 import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 import {
   checkBlood,
+  checkHostSelection,
   checkLinks,
   pinnedManifests,
   publishBlood,
@@ -85,6 +86,38 @@ function fixture(root, platform, arches) {
     writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest));
   }
 }
+
+// The stand-in for the packaged host is a shell script.
+void test(
+  "a package is refused when its own host does not select the set",
+  {
+    skip: process.platform === "win32",
+  },
+  (t) => {
+    const root = scratch(t);
+    const dir = join(root, "hostd", process.platform + "-" + process.arch);
+    mkdirSync(dir, { recursive: true });
+    const host = (first, later) => {
+      rmSync(join(root, "started"), { force: true });
+      const reply = (status) => `echo '${JSON.stringify({ status })}'`;
+      writeFileSync(
+        join(dir, "poracode-hostd"),
+        `#!/bin/sh
+[ "$1" = --helper-plan-v1 ] || exit 1
+if [ -e "$2/started" ]; then ${reply(later)}; else : > "$2/started"; ${reply(first)}; fi
+`,
+        { mode: 0o755 },
+      );
+      return () => checkHostSelection(root);
+    };
+    const selected = { activeBackend: "blood" };
+    const rust = (fallbackReason) => ({ activeBackend: "rust", fallbackReason });
+    host(selected, rust("invalid"))();
+    host(rust("timeout"), selected)();
+    assert.throws(host(rust("timeout"), rust("timeout")), /"fallbackReason":"timeout"/u);
+    assert.throws(host(rust("invalid"), selected), /"fallbackReason":"invalid"/u);
+  },
+);
 
 void test("only Nightly and explicit opt-in package Blood, alongside Rust", () => {
   assert.equal(blood.includeBlood({}), false);
@@ -392,6 +425,14 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
     step.run?.includes("node scripts/install-blood-helpers.mjs"),
   );
   assert.match(relay.run, /prepare-relay\.mjs --platform/u);
+  // The Windows job also leaves an arm64 package, which has no Blood set.
+  const packaged = workflow("_build").jobs.build.steps.flatMap((step) =>
+    [...(step.run ?? "").matchAll(/--check-host (\S+)/gu)].map((match) => match[1]),
+  );
+  assert.deepEqual(packaged, [
+    "release/win-unpacked/resources",
+    "release/linux*-unpacked/resources",
+  ]);
   // Both Windows packages also need the Linux archives, for WSL.
   for (const job of [workflow("_build").jobs.build, workflow("_server-artifact").jobs.build]) {
     const patterns = job.steps.map((step) => step.with?.pattern ?? "");

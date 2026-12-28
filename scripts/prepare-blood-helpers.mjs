@@ -186,6 +186,22 @@ function inspect(path, slot, platform, arch) {
   return validateBloodHello(slot, hello, path, platform, arch);
 }
 
+/** The manifest of one helper, from its staged files. */
+export function bloodManifest({ slot, pinned, files }, pathOf, { fields, sourceSha256, stamp }) {
+  const records = Object.fromEntries(
+    files.map(({ target, filename }) => [
+      target,
+      {
+        ...blood.fingerprint(pathOf(target, filename)),
+        ...(pinned ? { relativePath: target + "/" + filename } : {}),
+      },
+    ]),
+  );
+  return pinned
+    ? { ...pinnedManifests[slot], sourceSha256, targets: records }
+    : { ...fields, ...stamp, targets: files.map(({ target }) => target), artifacts: records };
+}
+
 export function publishBlood(resources, stage) {
   const dest = join(resources, "blood-helpers");
   const scratch = mkdtempSync(join(resources, ".blood-stage-"));
@@ -221,14 +237,15 @@ function assemble(root) {
       { cwd: join(source, "scripts"), encoding: "utf8" },
     ).trim();
   const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(repoRoot) };
-  for (const { slot, dir, pinned, files } of blood.layout(platform, hostArches)) {
+  for (const entry of blood.layout(platform, hostArches)) {
+    const { slot, dir, pinned, files } = entry;
     const original = join(bin, "poracode-" + slot + suffix);
     assert(lstatSync(original).isFile(), "Expected a regular Blood binary");
-    const records = {};
+    const pathOf = (target, filename) => join(root, dir, target, filename);
     let fields;
     for (const { target, filename } of files) {
+      const path = pathOf(target, filename);
       mkdirSync(join(root, dir, target), { recursive: true });
-      const path = join(root, dir, target, filename);
       const arch = target.split("-")[1];
       if (mac && slot === "execd") {
         execFileSync("lipo", [
@@ -257,19 +274,12 @@ function assemble(root) {
         const checked = inspect(path, slot, platform, cpu);
         fields ??= checked;
       }
-      records[target] = {
-        ...blood.fingerprint(path),
-        ...(pinned ? { relativePath: target + "/" + filename } : {}),
-      };
     }
-    const manifest = pinned
-      ? { ...pinnedManifests[slot], sourceSha256: sourceSha256(slot), targets: records }
-      : {
-          ...fields,
-          ...stamp,
-          targets: files.map(({ target }) => target),
-          artifacts: records,
-        };
+    const manifest = bloodManifest(entry, pathOf, {
+      fields,
+      stamp,
+      ...(pinned ? { sourceSha256: sourceSha256(slot) } : {}),
+    });
     writeFileSync(join(root, dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   }
   checkBlood(root, platform, hostArches);
@@ -295,6 +305,24 @@ export function checkBlood(root, platform, arches) {
   return paths;
 }
 
+/** Asks a packaged host whether it selects the set that lies next to it. */
+export function checkHostSelection(resources, platform = process.platform, arch = process.arch) {
+  const name = "poracode-hostd" + (platform === "win32" ? ".exe" : "");
+  const hostd = join(resources, "hostd", platform + "-" + arch, name);
+  const plan = () =>
+    JSON.parse(
+      execFileSync(hostd, ["--helper-plan-v1", resources], {
+        encoding: "utf8",
+        timeout: 30_000,
+        windowsHide: true,
+      }),
+    ).status;
+  let status = plan();
+  // Virus scanners read new programs when they first start.
+  if (status.fallbackReason === "timeout") status = plan();
+  assert.equal(status.activeBackend, "blood", JSON.stringify(status));
+}
+
 if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args[0] === "--check") {
@@ -303,6 +331,8 @@ if (isMain(import.meta.url)) {
       process.platform,
       args.slice(2).length ? args.slice(2) : hostArches,
     );
+  } else if (args[0] === "--check-host") {
+    checkHostSelection(resolve(args[1]));
   } else if (blood.includeBlood(process.env, process.platform, process.arch)) {
     if (!args.length)
       execFileSync(

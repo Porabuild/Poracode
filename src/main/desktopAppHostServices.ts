@@ -133,6 +133,9 @@ export async function createDesktopHostServices(
             chromeNativeHost: {
               homeDir: homedir(),
               selectedBinary: () => deps.helperBackend?.chromeNativeHost,
+              onSelectionChange: (listener) => {
+                if (deps.helperBackend) deps.helperBackend.onFallback = listener;
+              },
             },
           }
         : {}),

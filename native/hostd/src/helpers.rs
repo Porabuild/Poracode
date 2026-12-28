@@ -103,23 +103,9 @@ impl From<std::io::Error> for HelperError {
 
 /// The helper name a configuration slot must report, when the slot is a
 /// known Poracode helper.
-pub fn expected_helper_name(slot: &str) -> Option<&'static str> {
-    match slot {
-        "execd" => Some("poracode-execd"),
-        "hostdb-writer" => Some("poracode-hostdb-writer"),
-        "mcp-relay" => Some("poracode-mcp-relay"),
-        "credstore" => Some("poracode-credstore"),
-        "git-helper" => Some("poracode-git-helper"),
-        "usage-scanner" => Some("poracode-usage-scanner"),
-        "relay" => Some("poracode-relay"),
-        "hook" => Some("poracode-hook"),
-        "chrome-native-host" => Some("poracode-chrome-native-host"),
-        "wslfs" => Some("poracode-wslfs"),
-        "wslexec" => Some("poracode-wslexec"),
-        "service-launcher" => Some("poracode-service-launcher"),
-        "pty-job-owner" => Some("poracode-pty-job-owner"),
-        _ => None,
-    }
+pub fn expected_helper_name(slot: &str) -> Option<String> {
+    (slot == "hostdb-writer" || poracode_hello::backend::known_slot(slot))
+        .then(|| format!("poracode-{slot}"))
 }
 
 fn run_hello(path: &Path) -> Result<Output, HelperError> {
