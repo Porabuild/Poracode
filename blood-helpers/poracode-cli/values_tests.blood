@@ -44,9 +44,7 @@ test "relay URLs are secure and carry nothing else" {
     for good in ["wss://relay.example/host", "https://relay.example", "WSS:\\\\Relay:443", " https://[::1]:9/ "] { assert secure_url(good) && valid_relay_url(good) }
     for bad in ["http://relay", "wss://", "relay", "wss://a b", "wss://x:99999", "wss://[::1", "wss://1.2.3.256", "ftp://x"] { assert !secure_url(bad) && !valid_relay_url(bad) }
     for bad in ["wss://u:p@relay", "wss://u@relay", "wss://relay?q", "wss://relay#f"] { assert secure_url(bad) && !valid_relay_url(bad) }
-    // An encoded label must be the one form of letters outside ASCII.
-    for bad in ["wss://xn--", "wss://xn--a", "wss://xn--abc", "wss://xn--bcher-kv", "wss://a.xn--9999999999", "wss://xn--\u{fc}", "wss://xn--1ug"] { assert !valid_relay_url(bad) }
-    assert encoded("bcher-kva") && decoded("bcher-kva") == .Some("b\u{fc}cher") && !encoded("abc-")
+    assert punycode([0x62, 0xfc, 0x63, 0x68, 0x65, 0x72]) == .Some("bcher-kva") && decoded("bcher-kva") == .Some([0x62, 0xfc, 0x63, 0x68, 0x65, 0x72]) && decoded("a!").is_none()
     let url = parse_url("https://B\u{fc}cher.example:443/x") ?? Address { scheme: "", credentials: false, host: .None, port: .None, query: false, fragment: false }
     assert url.host == .Some("xn--bcher-kva.example") && url.port.is_none()
     assert seen_host("wss://0x7f.1:80") == .Some("127.0.0.1") && seen_host("http://[2001:db8:0:0:1:0:0:1]") == .Some("[2001:db8::1:0:0:1]")
@@ -54,6 +52,16 @@ test "relay URLs are secure and carry nothing else" {
 }
 
 priv fn command_of(line: str) -> Command fails { Failure } { parse_args(words(line), false)? }
+
+test "domain names have one ASCII form" {
+    // Case, width, composition, ignored characters and the dots of other scripts.
+    for (text, ascii) in [("Bu\u{308}CHER.example", "xn--bcher-kva.example"), ("\u{ff41}.b", "a.b"), ("a\u{3002}b", "a.b"), ("fa\u{df}", "xn--fa-hia"), ("a\u{ad}b", "ab"), ("\u{210c}", "h"), ("\u{ac00}\u{11a8}", "xn--p39a"), ("\u{1100}\u{1161}", "xn--o39a"),
+        ("\u{5d0}1", "xn--1-zhc"), ("\u{915}\u{94d}\u{200d}\u{937}", "xn--11b2ezcw70k"), ("", ""), ("a..b.", "a..b."), ("xn--bcher-kva", "xn--bcher-kva"), ("XN--Bcher-Kva", "xn--bcher-kva"), ("q\u{323}\u{307}", "xn--q-9bb7f"), ("q\u{307}\u{323}", "xn--q-9bb7f")] {
+        assert ascii_domain(text) == .Some(ascii.clone())
+    }
+    // Refused characters, a leading mark, a lone joiner, mixed directions and labels that are not in their final form.
+    for text in ["\u{2488}", "a\u{fffd}", "\u{308}a", "a\u{200d}b", "\u{200c}", "a\u{5d0}", "\u{5d0}a", "1a.\u{5d0}", "\u{627}1\u{661}", "xn--", "xn--a", "xn--u-ccb", "xn--a-ecp", "xn--1ug", "xn--\u{fc}", "xn--abc-", "a b", "a%b"] { assert ascii_domain(text).is_none() }
+}
 
 test "arguments fill the options of each command" {
     assert command_of("--hello")? is .Hello && command_of("help")? is .Help && command_of("version --json")? is .Version(true)

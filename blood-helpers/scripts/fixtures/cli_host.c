@@ -87,6 +87,20 @@ static void field(const char *json, const char *name, char *out, size_t size) {
     out[count] = 0;
 }
 
+// Text inside a JSON string. Windows paths have separators that need it.
+static const char *json(const char *from) {
+    static char texts[6][8192];
+    static int at;
+    char *out = texts[at++ % 6];
+    size_t count = 0;
+    for (; from && *from && count + 2 < sizeof texts[0]; ++from) {
+        if (*from == '\\' || *from == '"') out[count++] = '\\';
+        out[count++] = *from;
+    }
+    out[count] = 0;
+    return out;
+}
+
 // A digest of the options that a restart must repeat.
 static void launch(int argc, char **argv, char out[65]) {
     static const char *flags[] = {"--server-banner", "--host-control", "--staging", "--upgrade-config", NULL};
@@ -115,14 +129,14 @@ static int serve(int argc, char **argv) {
     if (back > cut) cut = back;
     if (cut) *cut = 0;
     if (build) snprintf(origin, sizeof origin, "{\"root\":\"%s\",\"layoutKind\":\"prefix\",\"version\":\"%s\",\"entrypointSha256\":\"%s\"}",
-        build, option(argc, argv, "--build-version"), option(argc, argv, "--build-entrypoint-sha256"));
-    else snprintf(origin, sizeof origin, "{\"root\":\"%s\",\"layoutKind\":\"checkout\",\"version\":\"1.0.0\",\"entrypointSha256\":null}", parent);
+        json(build), json(option(argc, argv, "--build-version")), option(argc, argv, "--build-entrypoint-sha256"));
+    else snprintf(origin, sizeof origin, "{\"root\":\"%s\",\"layoutKind\":\"checkout\",\"version\":\"1.0.0\",\"entrypointSha256\":null}", json(parent));
     const char *form = "{\"mode\":\"headless\",\"dataRoot\":\"%s\",\"usesDefaultDatabase\":true,\"launchSha256\":\"%s\",\"build\":%s,"
         "\"admission\":\"%s\",\"state\":\"%s\",\"endpoint\":\"http://127.0.0.1:49200/\"}\n";
     mkdir(root, 0700);
     remove(in(root, ".fixture-stop"));
-    store(in(root, ".fixture-open"), form, root, digest, origin, "open", "ready");
-    store(in(root, ".fixture-status"), form, root, digest, origin, staging ? "held" : "open", staging ? "starting" : "ready");
+    store(in(root, ".fixture-open"), form, json(root), digest, origin, "open", "ready");
+    store(in(root, ".fixture-status"), form, json(root), digest, origin, staging ? "held" : "open", staging ? "starting" : "ready");
     store(in(root, "host-control.json"), "{}\n");
     store(in(root, ".host-owner.json"), "{\"formatVersion\":1,\"ownerGeneration\":\"generation-%d\",\"fencingEpoch\":3,\"pid\":%d,\"startedAtMs\":1}", (int)getpid(), (int)getpid());
     for (int i = 0; i < 6000 && !exists(in(root, ".fixture-stop")); ++i) PAUSE();
@@ -192,7 +206,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(verb, "upgrade-plan")) printf("{\"schemaVersion\":84,\"latestSchemaVersion\":84,\"backupRequired\":false}\n");
     else if (!strcmp(verb, "upgrade-backup")) {
         if (mkdir(argv[3], 0700)) return 1;
-        store(in(argv[3], "poracode-backup.json"), "{\"sourceDataRoot\":\"%s\",\"databaseSchemaVersion\":84}\n", argv[2]);
+        store(in(argv[3], "poracode-backup.json"), "{\"sourceDataRoot\":\"%s\",\"databaseSchemaVersion\":84}\n", json(argv[2]));
         printf("{\"schemaVersion\":84}\n");
     } else if (!strcmp(verb, "upgrade-verify-backup")) return 0;
     else if (!strcmp(verb, "upgrade-config")) { launch(argc, argv, digest); printf("%s\n", digest); }

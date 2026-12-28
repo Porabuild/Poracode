@@ -1,0 +1,277 @@
+namespace poracode_cli
+
+// The ASCII form of a domain name, as UTS 46 and the URL standard define it and
+// the `idna` crate computes it for the reference. The tables come from the same
+// Unicode crates.
+priv const LEFT_TO_RIGHT: u32 = 0
+priv const EUROPEAN_NUMBER: u32 = 2
+priv const ARABIC_NUMBER: u32 = 5
+priv const NONSPACING: u32 = 17
+priv const VIRAMA: u32 = 9
+// Sets of direction classes, by their ICU numbers.
+priv const RIGHT_TO_LEFT: u32 = 0x2022
+priv const FIRST: u32 = 0x2003
+priv const LAST_LEFT: u32 = 0x5
+priv const LAST_RIGHT: u32 = 0x2026
+priv const MIDDLE_LEFT: u32 = 0x6045d
+priv const MIDDLE_RIGHT: u32 = 0x6247e
+// Sets of joining types.
+priv const JOINS_LEFT: u32 = 0xc
+priv const JOINS_RIGHT: u32 = 0x14
+priv const TRANSPARENT: u32 = 5
+
+pub fn ascii_domain(text: str) -> Option<str> {
+    let points = composed(mapped(text)?)
+    let shown: Vec<str> = []
+    let labels: Vec<Vec<u32>> = []
+    let start: u64 = 0
+    for at in 0..points.len() + 1 {
+        if at < points.len() && points[at] != 46 { if points[at] < 128 && forbidden(points[at].to_u8()) { return .None }; continue }
+        let label = points[start..at].to_vec()
+        start = at + 1
+        let plain = is_ascii(label)
+        let written = if plain { text_of(label) } else { "xn--${punycode(label)?}" }
+        if text_of(label[0..std.num.min(label.len(), 4)].to_vec()) == "xn--" {
+            if !plain || written.ends_with("-") || written.len() > 2004 { return .None }
+            label = decoded(written[4..written.len()])?
+            // What was encoded must be a name in its final form already.
+            for point in label { if mapping_of(point) != 0 || point == 46 || (point < 128 && forbidden(point.to_u8())) { return .None } }
+            if composed(label) != label { return .None }
+        }
+        if !allowed_label(label) { return .None }
+        shown.push(written)
+        labels.push(label)
+    }
+    let mixed = false
+    for label in labels { for point in label { if within_set(RIGHT_TO_LEFT, direction(point)) { mixed = true } } }
+    if mixed { for label in labels { if !one_direction(label) { return .None } } }
+    .Some(std.text.join(shown, "."))
+}
+
+priv fn is_ascii(points: Vec<u32>) -> bool { for point in points { if point >= 128 { return false } }; true }
+
+priv fn text_of(points: Vec<u32>) -> str {
+    let out = ""
+    for point in points { out.push_scalar(point) }
+    out
+}
+
+// The last row of a sorted table that does not start after this character.
+priv fn row_of(table: [u32], width: u64, shift: u32, point: u32) -> u64 {
+    let low: u64 = 0
+    let high = table.len() / width
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if table[middle * width] >> shift <= point { low = middle } else { high = middle }
+    }
+    low * width
+}
+
+priv fn mapping_of(point: u32) -> u32 { MAPPING[row_of(MAPPING, 2, 0, point) + 1] }
+
+priv fn class_of(point: u32) -> u32 { CLASSES[(CLASS_RANGES[row_of(CLASS_RANGES, 1, 8, point)] & 255).to_u64()] }
+priv fn order(point: u32) -> u32 { class_of(point) & 255 }
+priv fn direction(point: u32) -> u32 { (class_of(point) >> 8) & 255 }
+priv fn joining(point: u32) -> u32 { (class_of(point) >> 16) & 255 }
+priv fn is_mark(point: u32) -> bool { class_of(point) >> 24 != 0 }
+priv fn within_set(set: u32, class: u32) -> bool { (set >> class) & 1 == 1 }
+
+// None when a character is not allowed in a name.
+priv fn mapped(text: str) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let point: u32 = c
+        let value = mapping_of(point)
+        if value == 0 { out.push(point) }
+        else if value == 1 { return .None }
+        else if value >> 31 == 1 {
+            let place = ((value & 0x7fffffff) >> 5).to_u64()
+            for i in place..place + (value & 31).to_u64() { out.push(POOL[i]) }
+        } else if value != 2 { out.push(point + (value & 0x3fffffff) - 0x200000) }
+    }
+    .Some(out)
+}
+
+priv fn split_into(mut out: Vec<u32>, point: u32) {
+    if point >= 0xac00 && point < 0xd7a4 {
+        // Korean syllables follow a rule instead of a table.
+        let index = point - 0xac00
+        out.push(0x1100 + index / 588)
+        out.push(0x1161 + index % 588 / 28)
+        if index % 28 != 0 { out.push(0x11a7 + index % 28) }
+        return
+    }
+    let row = row_of(SPLITS, 3, 0, point)
+    if SPLITS[row] != point { out.push(point); return }
+    split_into(mut out, SPLITS[row + 1])
+    let second = SPLITS[row + 2] & 0x7fffffff
+    if second != 0 { split_into(mut out, second) }
+}
+
+priv fn joined(first: u32, second: u32) -> Option<u32> {
+    if first >= 0x1100 && first < 0x1113 && second >= 0x1161 && second < 0x1176 { return .Some(0xac00 + ((first - 0x1100) * 21 + second - 0x1161) * 28) }
+    if first >= 0xac00 && first < 0xd7a4 && (first - 0xac00) % 28 == 0 && second > 0x11a7 && second < 0x11c3 { return .Some(first + second - 0x11a7) }
+    let row: u64 = 0
+    while row < SPLITS.len() {
+        if SPLITS[row + 1] == first && SPLITS[row + 2] == (second | 0x80000000) { return .Some(SPLITS[row]) }
+        row += 3
+    }
+    .None
+}
+
+// Normalization Form C.
+priv fn composed(points: Vec<u32>) -> Vec<u32> {
+    if is_ascii(points) { return points.clone() }
+    let parts: Vec<u32> = []
+    for point in points { split_into(mut parts, point) }
+    // Marks after a letter stand in the order of their classes.
+    for i in 1..parts.len() {
+        let class = order(parts[i])
+        let at = i
+        while class != 0 && at > 0 && order(parts[at - 1]) > class { let moved = parts[at - 1]; parts[at - 1] = parts[at]; parts[at] = moved; at -= 1 }
+    }
+    let out: Vec<u32> = []
+    let starter: Option<u64> = .None
+    let before: u32 = 0
+    for part in parts {
+        let class = order(part)
+        if starter is .Some(at) {
+            // Between the letter and this mark only lower classes may stand.
+            let open = at + 1 == out.len() || (before != 0 && before < class)
+            if open && joined(out[at], part) is .Some(whole) { out[at] = whole; continue }
+        }
+        if class == 0 { starter = .Some(out.len()) }
+        before = class
+        out.push(part)
+    }
+    out
+}
+
+// A label starts with a letter, and an invisible joiner stands only where it
+// changes how letters are drawn.
+priv fn allowed_label(label: Vec<u32>) -> bool {
+    if label.is_empty() { return true }
+    if is_mark(label[0]) || (label.len() > 1000 && !is_ascii(label)) { return false }
+    for i in 0..label.len() {
+        if label[i] != 0x200c && label[i] != 0x200d { continue }
+        if i == 0 { return false }
+        if order(label[i - 1]) == VIRAMA { continue }
+        if label[i] == 0x200d { return false }
+        let left = i
+        while left > 0 && joining(label[left - 1]) == TRANSPARENT { left -= 1 }
+        let right = i + 1
+        while right < label.len() && joining(label[right]) == TRANSPARENT { right += 1 }
+        if left == 0 || right == label.len() || !within_set(JOINS_LEFT, joining(label[left - 1])) || !within_set(JOINS_RIGHT, joining(label[right])) { return false }
+    }
+    true
+}
+
+// The rule of RFC 5893 for a name with letters that run from right to left.
+priv fn one_direction(label: Vec<u32>) -> bool {
+    if label.is_empty() { return true }
+    let first = direction(label[0])
+    if !within_set(FIRST, first) { return false }
+    let left = first == LEFT_TO_RIGHT
+    let end = label.len()
+    while end > 1 && direction(label[end - 1]) == NONSPACING { end -= 1 }
+    if end == 1 { return true }
+    if !within_set(if left { LAST_LEFT } else { LAST_RIGHT }, direction(label[end - 1])) { return false }
+    let european = false
+    let arabic = false
+    for i in 1..end {
+        let class = direction(label[i])
+        if i + 1 < end && !within_set(if left { MIDDLE_LEFT } else { MIDDLE_RIGHT }, class) { return false }
+        if class == EUROPEAN_NUMBER { european = true }
+        if class == ARABIC_NUMBER { arabic = true }
+    }
+    left || !(european && arabic)
+}
+
+// RFC 3492.
+priv fn punycode(points: Vec<u32>) -> Option<str> {
+    if points.len() > 1000 { return .None }
+    let out = ""
+    for point in points { if point < 128 { out.push_scalar(point) } }
+    let basic = out.len()
+    let handled = basic
+    if basic > 0 { out.push("-") }
+    let n: u32 = 128
+    let delta: u64 = 0
+    let bias: u64 = 72
+    while handled < points.len() {
+        let next: u32 = 0xffffffff
+        for c in points { if c >= n && c < next { next = c } }
+        delta += (next - n).to_u64() * (handled + 1)
+        n = next
+        for c in points {
+            if c < n { delta += 1 }
+            if c != n { continue }
+            let q = delta
+            let k: u64 = 36
+            loop {
+                let t = threshold(k, bias)
+                if q < t { break }
+                push_digit(mut out, t + (q - t) % (36 - t))
+                q = (q - t) / (36 - t)
+                k += 36
+            }
+            push_digit(mut out, q)
+            bias = adapted(delta, handled + 1, handled == basic)
+            delta = 0
+            handled += 1
+        }
+        delta += 1
+        n += 1
+    }
+    .Some(out)
+}
+
+priv fn threshold(k: u64, bias: u64) -> u64 { if k <= bias { 1 } else if k >= bias + 26 { 26 } else { k - bias } }
+
+priv fn adapted(change: u64, count: u64, first: bool) -> u64 {
+    let delta = if first { change / 700 } else { change / 2 }
+    delta += delta / count
+    let k: u64 = 0
+    while delta > 455 { delta = delta / 35; k += 36 }
+    k + 36 * delta / (delta + 38)
+}
+
+priv fn decoded(text: str) -> Option<Vec<u32>> {
+    let points: Vec<u32> = []
+    let at: u64 = 0
+    if (try text.rfind("-")) is .Ok(mark) {
+        for i in 0..mark { points.push(text.byte(i).to_u32()) }
+        at = mark + 1
+    }
+    let n: u64 = 128
+    let place: u64 = 0
+    let bias: u64 = 72
+    while at < text.len() {
+        let before = place
+        let weight: u64 = 1
+        let k: u64 = 36
+        loop {
+            if at >= text.len() { return .None }
+            let c = text.byte(at)
+            at += 1
+            let digit: u64 = if std.text.is_ascii_digit(c) { c.to_u64() - 22 } else if c >= 97 && c <= 122 { c.to_u64() - 97 } else { return .None }
+            place += digit * weight
+            if place > 4294967295 { return .None }
+            let t = threshold(k, bias)
+            if digit < t { break }
+            weight *= 36 - t
+            if weight > 4294967295 { return .None }
+            k += 36
+        }
+        let count = points.len() + 1
+        bias = adapted(place - before, count, before == 0)
+        n += place / count
+        place = place % count
+        if n > 1114111 || (n >= 55296 && n < 57344) { return .None }
+        points.insert(place, n.to_u32()) catch { NotFound { .. } => return .None }
+        place += 1
+    }
+    .Some(points)
+}
+
+priv fn push_digit(mut out: str, digit: u64) { let at = digit % 36; out.push("abcdefghijklmnopqrstuvwxyz0123456789"[at..at + 1]) }

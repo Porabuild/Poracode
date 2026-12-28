@@ -25,6 +25,8 @@ priv layer Scripted(move folder: str): Systemctl needs { Sys } {
 priv layer Related(answer: bool): Ancestry { fn belongs(_pid: u32, _above: u32) -> bool { answer } }
 priv layer Announced(answer: bool): Shutdown needs { Os } { fn request() fails { Failure } { say_line("  shutdown"); if !answer { fail Failure { text: "refused" } } } }
 
+priv fn host(text: str) -> str { match parse_url("wss://$text/") { .Some(url) => url.host ?? "-", .None => "-" } }
+
 priv fn show(result: Result<(), Failure>) needs { Os } { match result { .Ok(_) => say_line("= ok"), .Err(e) => say_line("= ${e.text}") } }
 
 // `restart` without the wait, which the reference also leaves to its caller. The
@@ -69,6 +71,20 @@ priv fn step(words: Vec<str>, folder: str, mut service: Service, mut agent: Opti
                         .Err(e) => say_line("= Err(${wire.debug_text(e.text)})")
                     }
                 } else { say_line("= no job") }
+            },
+            "domain" => { for text in words.slice(1, words.len()) { say_line("$text=${host(text)}") } },
+            "characters" => {
+                let refused: u64 = 0
+                let shown = ""
+                for point in 0..0x110000u32 {
+                    if point >= 0xd800 && point < 0xe000 { continue }
+                    let found = host("${words[1]}${std.text.from_scalar(point)}${words[2]}")
+                    if found == "-" { refused += 1; continue }
+                    shown.push("${wire.hex_code(point)}=$found $refused\n")
+                    refused = 0
+                    if shown.len() > 60000 { say(shown); shown = "" }
+                }
+                say_line("$shown$refused")
             },
             _ => Os.exit(90)
         }

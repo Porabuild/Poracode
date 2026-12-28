@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import os
-import subprocess as sp
+import shutil
 
-from cli_lab import ARCHIVES, OWN, script, steady, tree, write
+from cli_lab import ARCHIVES, EXT, OWN, steady, tree, write
 from lab import WINDOWS, digest
 
 
@@ -21,16 +21,13 @@ def offer(stage, archive, name=None, sums=None):
 def published(stage, version, target=OWN, *, sums=None, **options):
     """A release on the fixture's download server."""
     folder = stage.release(stage.base / "build" / version, version, target=target, **options)
-    return offer(stage, stage.pack(folder, f"poracode-{version}-{target}.{'zip' if WINDOWS else 'tar.gz'}"), sums=sums)
+    return offer(stage, stage.pack(folder, f"poracode-{version}-{target}.{'zip' if target.startswith('win32-') else 'tar.gz'}"), sums=sums)
 
 
 def update(suite):
-    if WINDOWS:
-        return
-
     def newest(stage):
         command = stage.install("2.0.0-nightly.7")
-        host = stage.fake_host(stage.base / "host")
+        host = stage.fake_host(stage.base / ("host" + EXT))
         env = dict(program=command, PORACODE_HOSTD_BIN=host)
         for old in ("2.0.0-nightly.5", "2.0.0-nightly.6"):
             stage.release(stage.prefix / "releases" / old, old, cli=False, host=False)
@@ -53,7 +50,7 @@ def update(suite):
 
     def named(stage):
         command = stage.install("1.4.0", target="custom-target")
-        env = dict(program=command, PORACODE_HOSTD_BIN=stage.fake_host(stage.base / "host"))
+        env = dict(program=command, PORACODE_HOSTD_BIN=stage.fake_host(stage.base / ("host" + EXT)))
         write(stage.fixture / "files/stable", {"tag_name": "v1.4.0"})
         for line in ([], ["--json"], ["1.4.0"], ["v1.4.0", "--json"], ["1.4"], ["1.4.0-"], ["v1.4.0-nightly.1"], ["--channel", "stable"], ["--channel=nightly"], ["01.4.0"], ["1.5.0", "--json"], ["1.5.0-rc.1"]):
             stage.call("update", *line, **env)
@@ -82,7 +79,7 @@ def update(suite):
 
     def rejected(stage):
         stage.install("1.0.0")
-        env = dict(PORACODE_HOSTD_BIN=stage.fake_host(stage.base / "host"))
+        env = dict(PORACODE_HOSTD_BIN=stage.fake_host(stage.base / ("host" + EXT)))
         line = ("update", "1.1.0", "--prefix", stage.prefix, "--json")
         stage.call("update")
         stage.call("update", "--prefix", stage.base / "missing")
@@ -91,9 +88,9 @@ def update(suite):
             fixed = {k: v for k, v in options.items() if k in ("cli", "host")}
             folder = stage.release(stage.base / "build/1.1.0", "1.1.0", **fixed)
             write(folder / "standalone.json", {"formatVersion": 2, "kind": "poracode-standalone-runtime", "version": "1.1.0", "target": OWN, **{k: v for k, v in options.items() if k not in fixed}})
-            offer(stage, stage.pack(folder, f"poracode-1.1.0-{OWN}.tar.gz"))
+            offer(stage, stage.pack(folder, f"poracode-1.1.0-{OWN}.{'zip' if WINDOWS else 'tar.gz'}"))
             stage.call(*line, **env)
-            sp.run(["rm", "-rf", folder], check=True)
+            shutil.rmtree(folder)
         published(stage, "1.1.0")
         for name in ("upgrade.lock", "legacy-install-migration.json", "upgrade-journal.json"):
             path = write(stage.prefix / name, "{}")
@@ -103,7 +100,7 @@ def update(suite):
         stage.call(*line, **env)
         write(stage.prefix / "releases/1.1.0/standalone.json", "x")
         stage.call("update", "1.2.0", "--prefix", stage.prefix)
-        (stage.prefix / "current").unlink()
+        stage.deactivate()
         stage.call(*line, **env)
         return tree(stage.prefix)
 
@@ -124,7 +121,7 @@ def update(suite):
     def shared(stage):
         """A release from a package cache first installs itself into the shared prefix."""
         cache = stage.release(stage.base / "cache/node_modules/poracode", "1.2.0")
-        command = cache / "bin/poracode"
+        command = cache / "bin" / ("poracode" + EXT)
         archive = published(stage, "1.2.0")
         env = dict(program=command, PORACODE_INSTALL_DIR=stage.prefix)
         # The installed release refuses this relay before it touches a service.
@@ -145,7 +142,7 @@ def update(suite):
                 stage.call(*line, **env)
                 published(stage, version)
             stage.call(*line, **env)
-        (stage.prefix / "current").unlink()
+        stage.deactivate()
         stage.call(*line, **env)
         return tree(stage.prefix), stage.calls()
 
@@ -154,7 +151,7 @@ def update(suite):
     def installs(stage):
         cache = stage.release(stage.base / "cache/poracode", "1.2.0")
         published(stage, "1.2.0")
-        stage.call("up", "--relay-url", "wss://u:p@relay.example", program=cache / "bin/poracode")
+        stage.call("up", "--relay-url", "wss://u:p@relay.example", program=cache / "bin" / ("poracode" + EXT))
         return tree(stage.home)
 
     suite.case("update-shared", installs)
@@ -162,7 +159,7 @@ def update(suite):
     def unheard(stage):
         """A lost message ends the program, but neither a work folder nor the lock may stay behind."""
         command = stage.install("1.0.0")
-        host = stage.fake_host(stage.base / "host")
+        host = stage.fake_host(stage.base / ("host" + EXT))
         published(stage, "1.1.0")
         stage.unheard("update", "1.1.0", program=command, PORACODE_HOSTD_BIN=host)
         stage.seen.append(sorted(p.name for p in stage.prefix.iterdir()))
@@ -185,9 +182,6 @@ PHASES = ("staging", "staged", "draining", "drained", "backup-captured", "swappe
 
 
 def upgrades(suite, broken=False):
-    if WINDOWS:
-        return
-
     def archive(stage, version="2.0.0", **options):
         return stage.pack(stage.release(stage.base / "build" / version, version, **options), version + ".tar.gz")
 
@@ -222,7 +216,7 @@ def upgrades(suite, broken=False):
                 old = stage.owner()
                 if plan:
                     write(stage.fixture / "upgrade-plan", plan)
-                    write(stage.fixture / "previous", "/releases/1.0.0/")
+                    write(stage.fixture / "previous", os.sep.join(("", "releases", "1.0.0", "")))
                 if fail:
                     write(stage.fixture / ("fail-" + fail))
                 if keep:
@@ -286,9 +280,6 @@ def interruptions(suite):
 
 
 def archives(suite):
-    if WINDOWS:
-        return
-
     def sources(stage):
         import io
         import tarfile
@@ -297,17 +288,17 @@ def archives(suite):
         good = stage.release(stage.base / "good", "2.0.0")
         for change in ("host", "cli", "version", "mode", "launcher", "hello", "capability", "long version", "no version"):
             folder = stage.release(stage.base / change, "2.0.0", host=change != "host", cli=change != "cli")
-            image = folder / "resources/hostd" / OWN / "poracode-hostd"
+            image = folder / "resources/hostd" / OWN / ("poracode-hostd" + EXT)
+            if WINDOWS and change in ("mode", "launcher"):
+                continue
             if change == "version":
                 write(folder / "package.json", {"version": "2\u0007"})
             if change == "mode":
                 image.chmod(0o644)
             if change == "launcher":
                 (folder / "bin/poracode").chmod(0o644)
-            if change == "hello":
-                script(image, "echo x")
-            if change == "capability":
-                script(image, "echo '{\"helper\":\"poracode-hostd\",\"helperVersion\":\"1\",\"capabilities\":[]}'")
+            if change in ("hello", "capability"):
+                write(stage.fixture / "hello", "x" if change == "hello" else {"helper": "poracode-hostd", "helperVersion": "1", "capabilities": []})
             if change == "long version":
                 write(folder / "package.json", {"version": "v" * 129})
             if change == "no version":
@@ -317,6 +308,7 @@ def archives(suite):
             if change in ("cli", "no version"):
                 continue
             stage.call(*line, stage.pack(folder, change + ".tar.gz"), program=command)
+            (stage.fixture / "hello").unlink(missing_ok=True)
         write(stage.base / "text.tar.gz", "x")
         for name in ("text.tar.gz", "missing.tar.gz", "good"):
             stage.call(*line, stage.base / name, program=command)
@@ -347,24 +339,21 @@ def archives(suite):
 
 
 def journals(suite):
-    if WINDOWS:
-        return
-
     def recoveries(active):
         def phases(stage):
             stage.install("1.0.0")
             candidate = stage.release(stage.prefix / "releases/candidate", "2.0.0")
-            hostd = candidate / "resources/hostd" / OWN / "poracode-hostd"
+            hostd = candidate / "resources/hostd" / OWN / ("poracode-hostd" + EXT)
             source = stage.pack(candidate)
             stage.root.mkdir()
             path = stage.prefix / "upgrade-journal.json"
             if active:
-                (stage.prefix / "current").unlink()
-                (stage.prefix / "current").symlink_to("releases/candidate")
+                stage.deactivate()
+                stage.activate(candidate)
             write(stage.fixture / "fail-serve")
             for phase in PHASES:
                 journal = {**JOURNAL, "phase": phase, "prefix": str(stage.prefix), "releaseDir": str(candidate), "previousTarget": str(stage.prefix / "releases/1.0.0"), "nativeProfileRoot": str(stage.root),
-                           "nativeHostSha256": digest(hostd), "expectedVersion": "2.0.0", "expectedEntrypointSha256": digest(candidate / "bin/poracode")}
+                           "nativeHostSha256": digest(hostd), "expectedVersion": "2.0.0", "expectedEntrypointSha256": digest(candidate / "bin" / ("poracode" + EXT))}
                 for line in (["--resume"], ["--abandon-journal", "--confirm"], ["--from", source], *([["--resume", "--confirm"]] if phase in ("draining", "qualified", "staged") else [])):
                     write(path, journal)
                     # A new staging ends at the handshake, long before a host would have to start.
@@ -374,7 +363,7 @@ def journals(suite):
                     (stage.fixture / "fail-hello").unlink(missing_ok=True)
                     stage.seen.append(steady(path.read_bytes()) if path.exists() else None)
                 write(path, journal)
-                stage.call("serve", program=stage.prefix / "current/bin/poracode")
+                stage.call("serve", program=stage.prefix / "current/bin" / ("poracode" + EXT))
             return tree(stage.prefix)
         return phases
 
@@ -400,8 +389,9 @@ def journals(suite):
             stage.call("service", "status", "--prefix", stage.prefix)
         path.unlink()
         stage.call("upgrade", "--resume", "--prefix", stage.prefix)
-        path.symlink_to(stage.tool)
-        stage.call("upgrade", "--resume", "--prefix", stage.prefix)
+        if not WINDOWS:
+            path.symlink_to(stage.tool)
+            stage.call("upgrade", "--resume", "--prefix", stage.prefix)
         return tree(stage.prefix)
 
     suite.case("journal-records", damaged)
@@ -427,6 +417,8 @@ def journals(suite):
         path.mkdir()
         stage.call("uninstall", "--yes", "--prefix", stage.prefix)
         path.rmdir()
+        if WINDOWS:
+            return
         stage.prefix.chmod(0o500)
         stage.call("uninstall", "--yes", "--prefix", stage.prefix)
         stage.call("upgrade", "--resume", "--prefix", stage.prefix)

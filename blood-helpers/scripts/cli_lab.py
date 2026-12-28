@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess as sp
 import time
@@ -83,7 +84,7 @@ def tree(folder):
                 key += "+"
             if key.endswith("poracode-server.pid"):
                 found[key] = "PID"
-            elif stat.S_ISLNK(info.st_mode):
+            elif stat.S_ISLNK(info.st_mode) or os.path.isjunction(path):
                 found[key] = ("link", steady(os.readlink(path)))
             elif stat.S_ISDIR(info.st_mode):
                 found[key] = ("folder", oct(info.st_mode & 0o777))
@@ -126,6 +127,9 @@ class Stage:
         self.fixture = base / "fixture"
         self.fixture.mkdir()
         self.env["CLI_FIXTURE"] = str(self.fixture)
+        if WINDOWS:
+            # The lock names this machine, and Windows tells its name in the environment.
+            self.env["COMPUTERNAME"] = socket.gethostname()
         self.home = base / "home"
         self.profile = base / "profile"
         self.root = base / "profile.host-v1"
@@ -193,9 +197,15 @@ class Stage:
         else:
             link.symlink_to(Path("releases") / release.name)
 
+    def deactivate(self):
+        link = self.prefix / "current"
+        link.rmdir() if WINDOWS else link.unlink()
+
     def pack(self, folder, name="release.tar.gz"):
         archive = self.base / name
-        sp.run(["tar", "-czf", archive, "-C", folder, "."], check=True, env=self.env)
+        # Only the tar of Windows itself writes zip files and takes its paths.
+        tar = Path(os.environ["SYSTEMROOT"], "System32/tar.exe") if WINDOWS else "tar"
+        sp.run([tar, "-a", "-cf", archive, "-C", folder, "."] if archive.suffix == ".zip" else [tar, "-czf", archive, "-C", folder, "."], check=True, env=self.env)
         return archive
 
     def owner(self):
@@ -236,7 +246,7 @@ class Stage:
             deadline = time.monotonic() + 10
             while alive(pid) and time.monotonic() < deadline:
                 time.sleep(0.01)
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(OSError):
                 if alive(pid):
                     os.kill(pid, signal.SIGTERM)
         return running
@@ -332,7 +342,7 @@ def service_drivers():
         rust, own = folder / ("rust" + EXT), folder / ("blood" + EXT)
         deps = link_dir(folder)
         flags = ["rustc", "--edition", "2024", *optimized(), "-Awarnings", fixtures / "cli_services.rs", "-L", f"dependency={deps}", "-o", rust]
-        for name in ("serde", "serde_json", "sha2", "libc", "tokio"):
+        for name in ("serde", "serde_json", "sha2", "libc", "tokio", "url"):
             flags += ["--extern", f"{name}={locate(deps, name)}"]
         sp.run([*flags, *target_flags()], cwd=NATIVE, check=True)
         stage = folder / "workspace"

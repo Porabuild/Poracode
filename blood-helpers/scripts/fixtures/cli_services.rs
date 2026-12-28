@@ -81,6 +81,13 @@ impl service_native::Manager for &Script {
     }
 }
 
+fn host(text: &str) -> String {
+    url::Url::parse(&format!("wss://{text}/"))
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "-".into())
+}
+
 fn show<T>(result: Result<T, String>) {
     match result {
         Ok(_) => println!("= ok"),
@@ -134,6 +141,25 @@ fn main() {
                 (Some(job), Ok(value)) => println!("= {:?}", job.loaded(&value)),
                 _ => println!("= no job"),
             },
+            ["domain", ref texts @ ..] => {
+                for text in texts {
+                    println!("{text}={}", host(text));
+                }
+            }
+            // Every character in this place of a name. Runs of refusals take one line.
+            ["characters", before, after] => {
+                let mut refused = 0u32;
+                for c in '\0'..=char::MAX {
+                    match host(&format!("{before}{c}{after}")).as_str() {
+                        "-" => refused += 1,
+                        found => {
+                            println!("{:x}={found} {refused}", u32::from(c));
+                            refused = 0;
+                        }
+                    }
+                }
+                println!("{refused}");
+            }
             _ => panic!("unknown step {line}"),
         }
     }

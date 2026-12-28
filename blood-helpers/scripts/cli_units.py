@@ -4,9 +4,33 @@ from __future__ import annotations
 import json
 import os
 import subprocess as sp
+import tempfile
 
 from cli_lab import difference, tree, write
 from lab import NATIVE, ROOT, SYSTEM, WINDOWS, identical, require
+
+
+def domains():
+    """Random names from characters of every class, as text and as their encoded labels."""
+    import random
+    import unicodedata
+    picks = random.Random(5)
+    groups = {}
+    for code in [*range(0x21, 0x3400), *range(0xa800, 0xac10), *range(0xf900, 0x11000), *range(0x1d400, 0x1d420), *range(0x1e900, 0x1f200), 0xe0001]:
+        if 0xd800 <= code < 0xe000 or chr(code) in "/?#\\@:[]":
+            continue
+        kind = (unicodedata.bidirectional(chr(code)), unicodedata.category(chr(code)), unicodedata.combining(chr(code)), bool(unicodedata.decomposition(chr(code))))
+        groups.setdefault(kind, []).append(chr(code))
+    kinds = list(groups.values())
+    common = ["a", "1", "-", ".", "\u05d0", "\u0627", "\u0661", "\u200c", "\u200d", "\u094d", "\u0301", "\u0323", "\u1100", "\u1161", "\u11a8", "xn--", "%"]
+    names = ["xn--", "XN--Bcher-Kva", "xn--bcher-kva-", "xn--a", "a" * 70, "\u00fc" * 70, "\u00fc" * 1001, "xn--" + "a" * 2001, "a..b.", "xn--1ug", "1a.\u05d0", "%C3%BC", "%ff", "a%2Eb"]
+    for _ in range(12000):
+        text = "".join(picks.choice(common if picks.random() < 0.5 else picks.choice(kinds)) for _ in range(picks.randrange(1, 7)))
+        names.append(text)
+        label = text.replace(".", "")
+        if any(ord(c) > 127 for c in label):
+            names.append("xn--" + label.encode("punycode").decode())
+    return [names[i:i + 200] for i in range(0, len(names), 200)]
 
 
 def units(suite):
@@ -118,6 +142,14 @@ def units(suite):
 
         scripted(drivers, "launchd-jobs", jobs)
 
+        # A new version of the Unicode crates needs new tables.
+        import idna_tables
+        identical("the domain name tables", idna_tables.generate(), idna_tables.OUT.read_text(encoding="utf-8"))
+        suite.pair.record("domain-tables")
+        for before, after in (("", ""), ("a", "b"), ("\u05d0", "\u05d0"), ("\u0915\u094d", "\u0937"), ("e", "\u0301"), ("1.x\u0323", ".\u0627")):
+            scripted(drivers, "domain-characters", lambda _base: [("characters", before, after)])
+        scripted(drivers, "domain-names", lambda _base: [("domain", *names) for names in domains()])
+
 
 # Behavior that no command shows: a failure between two writes, a race for a
 # lock, a scheduler that loses its answer. The unmodified Rust unit test and the
@@ -186,7 +218,8 @@ def internals(suite):
     env.pop("CARGO_BUILD_BUILD_DIR", None)
     rust = sp.run(["cargo", "test", "--locked", "--profile", RUST.name, *(["--target", triple] if triple else []), "-p", "poracode-cli", "--lib"], cwd=NATIVE, env=env, capture_output=True, text=True, encoding="utf-8")
     require(rust.returncode == 0, "Rust unit tests failed: " + (rust.stdout + rust.stderr)[-3000:])
-    with disposable(None if WINDOWS else "/tmp", "bh-tests-") as folder:
+    # The store has files that are write-protected, which Windows removes only with this class.
+    with tempfile.TemporaryDirectory(prefix="bh-tests-") as folder:
         blood = sp.run([compiler(), "test", "--guard", "poracode-cli"], cwd=ROOT, env=compiler_env(Path(folder).resolve(), fresh=False), capture_output=True, text=True, encoding="utf-8")
     require(blood.returncode == 0, "Blood unit tests failed: " + (blood.stdout + blood.stderr)[-3000:])
     passed = {name.rsplit("::", 1)[-1] for name in re.findall(r"^test (\S+) \.\.\. ok$", rust.stdout, re.M)}
