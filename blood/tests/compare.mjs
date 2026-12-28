@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import sharp from "sharp";
 import { join } from "node:path";
-import { inspectPair, inspectRegions } from "./ui-diff.mjs";
+import { inspectCapture, inspectRegions } from "./ui-diff.mjs";
 import { writeFile } from "node:fs/promises";
 
 sharp.concurrency(2);
@@ -146,12 +146,22 @@ export async function sheet(dir, title, captures, mode, viewport) {
       { input: delta, raw, left: deltaWidth, top: 100 },
     );
     deltaWidth += width;
-    const { status, report, summary } = await inspectPair(
+    const { status, review, strict } = await inspectCapture(
       [reference.file, c.file],
       join(dir, name),
       scale,
     );
-    console.log(name, "exit=" + status, report.split("\n", 2).join(" "));
+    const { summary } = strict;
+    console.log(
+      name,
+      "exit=" + status,
+      "cross-backend",
+      review.report.split("\n", 2).join(" "),
+      "strict",
+      strict.status,
+      "pixels",
+      summary.active_diff_px,
+    );
     if (status) process.exitCode = status;
     const panels = await inspectRegions([reference.file, c.file], join(dir, name), scale, summary);
     for (const { name: region, status: exit, summary: detail } of panels) {
@@ -169,6 +179,13 @@ export async function sheet(dir, title, captures, mode, viewport) {
       changed,
       meanAbsolute,
       visualExit: status,
+      strictExit: strict.status,
+      triage: {
+        profile: review.summary.profile,
+        pixels: review.summary.active_diff_px,
+        exit: review.status,
+        comparable: review.metadata.comparable,
+      },
       ...(panels.length
         ? {
             regions: Object.fromEntries(

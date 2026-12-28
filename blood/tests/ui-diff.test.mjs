@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
-import { inspectPair, inspectRegions } from "./ui-diff.mjs";
+import { inspectCapture, inspectPair, inspectRegions } from "./ui-diff.mjs";
 
 sharp.concurrency(1);
 
@@ -267,4 +267,65 @@ await test("review editor controls retain their own trend while the commit field
       assert.equal(footer.summary.trend.comparable, true);
     }
   }
+});
+
+await test("an updated uidiff keeps the unmodified previous summary and labels cross-version trends", async (t) => {
+  const { ref, check, dir } = await pair(t);
+  ref.paint(26, 35, 20, 20, 0xffeeee);
+  const first = await check([], [], 2);
+  assert.equal(first.status, 2);
+  assert.equal(first.metadata.comparable, false);
+  const initial = await readFile(join(dir, "summary.json"), "utf8");
+  const original = JSON.parse(await readFile(join(dir, "uidiff.json"), "utf8"));
+  assert.match(original.sha256, /^[a-f0-9]{64}$/u);
+  await writeFile(
+    join(dir, "uidiff.json"),
+    JSON.stringify({ ...original, sha256: "another-binary" }),
+  );
+  const changed = await check([], [], 2);
+  assert.equal(changed.status, 2);
+  assert.equal(changed.metadata.comparable, false);
+  assert.match(changed.report, /UIDIFF TOOL OR SCOPE CHANGED/u);
+  assert.equal(await readFile(join(dir, "previous/summary.json"), "utf8"), initial);
+  const stable = await check([], [], 2);
+  assert.equal(stable.metadata.comparable, true);
+  assert.equal(stable.summary.missing_count, 1);
+});
+
+await test("native reports retain all numbered regions above the default two-hundred limit", async (t) => {
+  const { ref, check } = await pair(t, 840, 336);
+  for (let n = 0; n < 203; n++)
+    ref.paint(8 + (n % 29) * 28, 10 + Math.floor(n / 29) * 44, 8, 8, 0xeeeeee);
+  const { status, report, summary } = await check();
+  assert.equal(status, 2);
+  assert.equal(summary.missing_count, 203);
+  assert.match(report, /#203\b/u);
+  assert.ok(summary.boxes.every((b) => typeof b.fix_hint === "string" && b.fix_hint.length > 0));
+});
+
+await test("cross-backend triage keeps native coordinates and cannot hide a low-contrast strict failure", async (t) => {
+  const { ref, after, check, dir, files } = await pair(t, 480, 340);
+  const tree = [{ role: "button", label: "Add", x: 104, y: 91, w: 36, h: 36 }];
+  ref.paint(220, 192, 20, 20, 0x0b0b0b);
+  await check(tree, tree, 2);
+  const first = await inspectCapture(files, dir, 2);
+  assert.equal(first.status, 2);
+  assert.equal(first.strict.status, 2);
+  assert.equal(first.review.status, 0);
+  assert.equal(first.review.summary.profile, "cross-backend");
+  assert.equal(first.review.summary.cropped_to_content, false);
+  assert.equal(first.strict.summary.boxes[0].x, 220);
+  assert.deepEqual(first.strict.summary.boxes[0].controls_ref, ["Add"]);
+  assert.equal(first.review.metadata.comparable, false);
+  assert.equal(first.strict.metadata.comparable, true);
+  after.paint(220, 192, 20, 20, 0x0b0b0b);
+  await after.save(files[1]);
+  const next = await inspectCapture(files, dir, 2);
+  assert.equal(next.status, 0);
+  assert.equal(next.strict.metadata.comparable, true);
+  assert.equal(next.review.metadata.comparable, true);
+  const previous = async (name) =>
+    JSON.parse(await readFile(join(dir, name, "previous/summary.json"), "utf8"));
+  assert.equal((await previous("cross-backend")).active_diff_px, 0);
+  assert.equal((await previous("")).active_diff_px, 400);
 });

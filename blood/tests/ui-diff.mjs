@@ -1,22 +1,77 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// Use the native tool on both actual pairs. Keep the 8/255 strict gate, plus
-// its additional shift and control diagnostics. Status 2 is a visual finding,
-// so the capture runner still finishes the remaining scenes and teardown.
-export async function inspectPair([ref, after], dir, dpr, region = null) {
+// The CLI can classify a different number of shifts on identical pixels
+// after an upgrade. Retain the native reports and record who produced each.
+const bin = join(homedir(), ".local", "bin");
+const suffix = process.platform === "win32" ? ".exe" : "";
+const profiles = {
+  strict: [
+    "--strict",
+    "--fg-thresh",
+    "8",
+    "--diff-thresh",
+    "8",
+    "--min-px",
+    "12",
+    "--dilate-x",
+    "8",
+    "--dilate-y",
+    "8",
+  ],
+  "cross-backend": ["--profile", "cross-backend"],
+};
+let lastTool;
+async function tool() {
+  let executable = join(bin, "uidiff" + suffix);
+  const info = await stat(executable, { bigint: true }).catch(async (error) => {
+    if (error.code !== "ENOENT") throw error;
+    executable = join(bin, "ui-diff" + suffix);
+    return stat(executable, { bigint: true });
+  });
+  const stamp = [info.ino, info.mtimeNs, info.size].join("/");
+  if (lastTool?.stamp !== stamp) {
+    const sha256 = createHash("sha256")
+      .update(await readFile(executable))
+      .digest("hex");
+    lastTool = { executable, stamp, sha256 };
+  }
+  return lastTool;
+}
+
+async function priorEngine(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
+// Keep independent histories for the strict 8/255 gate, the quieter
+// cross-backend pass and each focused region. No profile can realign a page.
+export async function inspectPair([ref, after], dir, dpr, region = null, profile = "strict") {
+  const cli = await tool();
+  const flags = profiles[profile];
+  assert.ok(Array.isArray(flags), "Unknown comparison profile");
+  const identity = join(dir, "uidiff.json");
+  const priorIdentity = join(dir, "previous", "uidiff.json");
   const previous = join(dir, "previous", "summary.json");
   const summary = join(dir, "summary.json");
   await mkdir(join(dir, "previous"), { recursive: true });
   try {
     await rename(summary, previous);
+    const metadata = await priorEngine(identity);
+    if (metadata) await rename(identity, priorIdentity);
+    else await rm(priorIdentity, { force: true });
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
-    // The first capture has no reference hash. ui-diff will explicitly
-    // decline a trend. Preserve the last successful report after a failed run.
+    // The first capture has no reference hash. Keep the last complete report
+    // intact if a previous attempt failed after moving it to the archive.
     await writeFile(previous, JSON.stringify({ status: "NO_PREVIOUS_CAPTURE" }), {
       flag: "wx",
     }).catch((writeError) => {
@@ -27,10 +82,14 @@ export async function inspectPair([ref, after], dir, dpr, region = null) {
     if (/^(?:boxes|crops(?:-\d+)?)\.png$/u.test(name)) await rm(join(dir, name));
   }
   const task = spawnSync(
-    join(homedir(), ".local", "bin", "ui-diff"),
+    cli.executable,
     [
       ref,
       after,
+      ...flags,
+      "--no-auto-scale",
+      "--max-regions",
+      "0",
       "--out",
       dir,
       "--ref-tree",
@@ -44,28 +103,42 @@ export async function inspectPair([ref, after], dir, dpr, region = null) {
       previous,
       "--fail-on",
       "missing",
-      "--strict",
-      "--fg-thresh",
-      "8",
-      "--diff-thresh",
-      "8",
-      "--dilate-x",
-      "8",
-      "--dilate-y",
-      "8",
-      "--no-auto-scale",
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
   if (task.error) throw task.error;
-  await writeFile(join(dir, "boxes.txt"), task.stdout + task.stderr);
-  assert.ok(task.status === 0 || task.status === 2, "ui-diff failed: " + task.stderr.slice(-300));
+  const prior = await priorEngine(priorIdentity);
+  const scope = JSON.stringify([flags, dpr, region?.rect ?? null]);
+  const comparable = prior?.sha256 === cli.sha256 && prior?.scope === scope;
+  const note = comparable
+    ? ""
+    : prior
+      ? "UIDIFF TOOL OR SCOPE CHANGED · read totals independently"
+      : "UIDIFF BASELINE · previous tool version unknown";
+  const report = note ? note + "\n" + task.stdout : task.stdout;
+  await writeFile(join(dir, "boxes.txt"), report + task.stderr);
+  assert.ok(task.status === 0 || task.status === 2, "uidiff failed: " + task.stderr.slice(-300));
   const result = JSON.parse(await readFile(summary, "utf8"));
+  assert.equal(result.schema_version, 2);
   assert.equal(result.size_mismatch, false);
+  assert.equal(result.cropped_to_content, false);
+  assert.equal(result.control_scale, dpr);
   const missing =
     result.missing_count + result.extra_count + result.missing_ctrl_count + result.extra_ctrl_count;
   assert.equal(task.status, missing ? 2 : 0);
-  return { status: task.status, report: task.stdout, summary: result };
+  const metadata = {
+    sha256: cli.sha256,
+    scope,
+    comparable: comparable && result.trend?.comparable === true,
+  };
+  await writeFile(identity, JSON.stringify(metadata, null, 2) + "\n");
+  return { status: task.status, report, summary: result, metadata };
+}
+
+export async function inspectCapture(files, dir, dpr) {
+  const review = await inspectPair(files, join(dir, "cross-backend"), dpr, null, "cross-backend");
+  const strict = await inspectPair(files, dir, dpr);
+  return { review, strict, status: Math.max(strict.status, review.status) };
 }
 
 // Full-page color changes can join every control in a panel into one
@@ -90,7 +163,7 @@ function inRegion(rows, [left, top, width, height], scale) {
     w = width / scale,
     h = height / scale;
   const result = [];
-  // ui-diff crops the pixels but treats supplied trees as local coordinates.
+  // uidiff crops the pixels but treats supplied trees as local coordinates.
   // Exclude the full-screen dismissal target and clip intersecting controls.
   for (const row of rows) {
     if (row.w > w && row.h > h) continue;
