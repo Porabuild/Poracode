@@ -202,6 +202,7 @@ fn kill_process_group(pid: u32, force: bool) {
 fn kill_process_group(pid: u32, _force: bool) {
     let _ = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();

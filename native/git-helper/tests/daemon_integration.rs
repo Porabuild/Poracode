@@ -99,6 +99,26 @@ fn hello_handshake_reports_protocol_v5() {
     assert_eq!(parsed["helperVersion"], env!("CARGO_PKG_VERSION"));
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_binary_uses_gui_subsystem_to_avoid_conhost() {
+    let bytes = fs::read(bin_path()).expect("read compiled git-helper binary");
+    assert!(bytes.len() > 0x40 && &bytes[0..2] == b"MZ");
+    let pe_offset = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[pe_offset..pe_offset + 4], b"PE\0\0");
+    // Optional header starts at pe_offset + 24; Subsystem is at +68 for both PE32 and PE32+.
+    let subsystem_offset = pe_offset + 24 + 68;
+    let subsystem = u16::from_le_bytes(
+        bytes[subsystem_offset..subsystem_offset + 2]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(
+        subsystem, 2,
+        "expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got {subsystem}"
+    );
+}
+
 #[test]
 fn unknown_flag_and_protocol_mismatch_fail_closed() {
     let bad_flag = Command::new(bin_path())

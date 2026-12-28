@@ -9,7 +9,24 @@ use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
     ClaudeFamily, claude_context_managed_model_id, claude_setting_defs, parse_claude_model,
 };
+use crate::native_supervisor::hook_plugins::HookFile;
 use crate::native_supervisor::providers::codex_context_tokens as context_tokens;
+
+/// An earlier host merged status hooks into Claude's settings file. Nothing
+/// installs them there now (hooks are attached per launch); the entry is here
+/// so that retired or dead ones are cleared.
+pub(super) const LEFTOVER_HOOKS: HookFile = HookFile {
+    path: |home, variable| {
+        variable("CLAUDE_CONFIG_DIR")
+            .filter(|path| !path.trim().is_empty())
+            .map_or_else(|| home.join(".claude"), std::path::PathBuf::from)
+            .join("settings.json")
+    },
+    legacy_file: None,
+    required: &[],
+    own_file: false,
+    keep_empty_hooks: false,
+};
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,

@@ -344,16 +344,13 @@ impl HookPlugins {
                 let _edit = EDITS.lock().unwrap_or_else(|p| p.into_inner());
                 match user_file::repair(&path, file, kind) {
                     Ok(true) => {
-                        eprintln!(
-                            "[hostd] removed status hooks with a missing forwarder from {}",
-                            path.display()
-                        );
+                        eprintln!("[hostd] removed stale status hooks from {}", path.display());
                         repaired.push(path);
                     }
                     Ok(false) => {}
                     // The error can quote the file, so it is not logged.
                     Err(_) => eprintln!(
-                        "[hostd] {} was not checked for dead status hooks.",
+                        "[hostd] {} was not checked for stale status hooks.",
                         path.display()
                     ),
                 }
