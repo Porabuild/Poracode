@@ -137,7 +137,7 @@ priv fn composed(points: Vec<u32>) -> Vec<u32> {
         let class = order(part)
         if starter is .Some(at) {
             // Between the letter and this mark only lower classes may stand.
-            let open = at + 1 == out.len() || (before != 0 && before < class)
+            let open = at + 1 == out.len() || before < class
             if open && joined(out[at], part) is .Some(whole) { out[at] = whole; continue }
         }
         if class == 0 { starter = .Some(out.len()) }

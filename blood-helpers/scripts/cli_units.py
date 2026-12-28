@@ -12,6 +12,7 @@ from lab import NATIVE, ROOT, SYSTEM, WINDOWS, identical, require
 
 def domains():
     """Random names from characters of every class, as text and as their encoded labels."""
+    import itertools
     import random
     import unicodedata
     picks = random.Random(5)
@@ -22,8 +23,11 @@ def domains():
         kind = (unicodedata.bidirectional(chr(code)), unicodedata.category(chr(code)), unicodedata.combining(chr(code)), bool(unicodedata.decomposition(chr(code))))
         groups.setdefault(kind, []).append(chr(code))
     kinds = list(groups.values())
-    common = ["a", "1", "-", ".", "\u05d0", "\u0627", "\u0661", "\u200c", "\u200d", "\u094d", "\u0301", "\u0323", "\u1100", "\u1161", "\u11a8", "xn--", "%"]
+    common = ["a", "1", "-", ".", "\u05d0", "\u0627", "\u0628", "\u064e", "\u0661", "\u200c", "\u200d", "\u094d", "\u0301", "\u0323", "\u1100", "\u1161", "\u11a8", "xn--", "%"]
     names = ["xn--", "XN--Bcher-Kva", "xn--bcher-kva-", "xn--a", "a" * 70, "\u00fc" * 70, "\u00fc" * 1001, "xn--" + "a" * 2001, "a..b.", "xn--1ug", "1a.\u05d0", "%C3%BC", "%ff", "a%2Eb"]
+    # Joiners and directions depend on their neighbors, so take every short sequence of them.
+    joining = ["\u0628", "\u0627", "\u064e", "\u200c", "\u200d", "\u0915", "\u094d", "1"]
+    names += ["".join(text) for size in range(1, 5) for text in itertools.product(joining, repeat=size)]
     for _ in range(12000):
         text = "".join(picks.choice(common if picks.random() < 0.5 else picks.choice(kinds)) for _ in range(picks.randrange(1, 7)))
         names.append(text)

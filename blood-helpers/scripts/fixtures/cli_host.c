@@ -6,6 +6,7 @@
 //   previous      a part of the path of a host that gives its usual replies
 //   files/<name>  what a download finds, with its digest in <name>.sha256
 //   show          only print the arguments and the variables of Poracode
+#define _CRT_SECURE_NO_WARNINGS
 #include <errno.h>
 #include <signal.h>
 #include <stdarg.h>

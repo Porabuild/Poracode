@@ -828,7 +828,8 @@ def uninstall(suite):
         stage.call("uninstall", program=command)
         stage.call("uninstall", "--yes", program=command)
         # Windows removes a program that runs only after its end. PowerShell does it, and may leave a folder of its own.
-        deadline = time.monotonic() + 40
+        # Its script waits up to 30 seconds for the program and another 30 for the folder.
+        deadline = time.monotonic() + 90
         while WINDOWS and any(p.name.startswith(".poracode-uninstall-") for p in stage.base.iterdir()) and time.monotonic() < deadline:
             time.sleep(0.1)
         return tree(stage.base / "prefix"), tree(bin_dir), sorted(steady(p.name) for p in stage.base.iterdir() if p.name != "Microsoft")

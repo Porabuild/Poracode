@@ -92,7 +92,7 @@ test "configuration files are strict and never quoted" {
             assert error.contains(reason) && !error.contains("secret-token")
         }
         store(join(base, "profile/poracode-server.json"), "{}")?
-        assert default_config_path(root) == join(base, "profile/poracode-server.json") && profile_folder("/x/p.host-v1/") == "/x/p" && profile_folder("/x/p") == "/x/p"
+        assert same_path(default_config_path(root), join(base, "profile/poracode-server.json")) && profile_folder("/x/p.host-v1/") == "/x/p" && profile_folder("/x/p") == "/x/p"
     }
 }
 
