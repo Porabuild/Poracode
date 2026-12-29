@@ -57,11 +57,18 @@ fn truncate_threads(page: &mut Map<String, Value>, count: usize) {
     }
 }
 
-pub(super) fn list(page: Map<String, Value>, resource: &str, caps: &CatalogCaps) -> Value {
-    let key = if resource == "thread" {
-        "threads"
+/// `after` gives the cursor behind a row. A page that is cut to the caps must
+/// continue there, or the rows it left out are never sent.
+pub(super) fn list(
+    page: Map<String, Value>,
+    resource: &str,
+    caps: &CatalogCaps,
+    after: impl Fn(&str) -> Option<String>,
+) -> Value {
+    let (key, cursor) = if resource == "thread" {
+        ("threads", "nextCursor")
     } else {
-        "projects"
+        ("projects", "projectsNextCursor")
     };
     let page = Value::Object(page);
     let full = format!("{}\n", json_string(&page));
@@ -78,6 +85,10 @@ pub(super) fn list(page: Map<String, Value>, resource: &str, caps: &CatalogCaps)
                 truncate_threads(map, count);
             } else if let Some(Value::Array(projects)) = map.get_mut("projects") {
                 projects.truncate(count);
+            }
+            if count < rows.len() {
+                let last = rows[count - 1]["id"].as_str().unwrap_or_default();
+                map.insert(cursor.into(), json!(after(last)));
             }
         }
         format!("{}\n", json_string(&trimmed))

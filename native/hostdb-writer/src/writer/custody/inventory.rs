@@ -431,9 +431,13 @@ fn check_coverage(
 
 // Include both sides of quarantine changes. A rejected snapshot can affect a
 // different thread through PID reuse even when its own scope is unchanged.
+// A managed session keeps its connection, and with it the temporary objects.
 fn track_changes(tx: &Transaction<'_>) -> OpResult<()> {
-    tx.execute_batch("CREATE TEMP TABLE inventory_changes(scope TEXT PRIMARY KEY) WITHOUT ROWID;")
-        .map_err(sql_failed)?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS inventory_changes(scope TEXT PRIMARY KEY) WITHOUT ROWID;
+         DELETE FROM inventory_changes;",
+    )
+    .map_err(sql_failed)?;
     for table in [
         "execution_claims",
         "execution_operations",
@@ -443,7 +447,7 @@ fn track_changes(tx: &Transaction<'_>) -> OpResult<()> {
     ] {
         for (action, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
             tx.execute_batch(&format!(
-                "CREATE TEMP TRIGGER track_{table}_{action} AFTER {action} ON main.{table}
+                "CREATE TEMP TRIGGER IF NOT EXISTS track_{table}_{action} AFTER {action} ON main.{table}
  BEGIN INSERT INTO inventory_changes VALUES({row}.scope_key) ON CONFLICT DO NOTHING; END;"
             ))
             .map_err(sql_failed)?;

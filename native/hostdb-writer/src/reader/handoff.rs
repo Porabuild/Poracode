@@ -257,19 +257,11 @@ pub(crate) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
         )
         .map_err(sql_failed)?;
     let mut hydrate = db
-        .prepare_cached(if has_stream_heads {
+        .prepare_cached(
             "SELECT item_id,state,payload,
         CASE WHEN type='assistant_message' THEN streams END
-        FROM thread_runtime_items WHERE rowid=?"
-        } else {
-            "SELECT item_id,state,payload,
-        CASE WHEN type='assistant_message'
-              AND json_valid(streams)
-              AND json_type(streams, '$.assistant_text') = 'text'
-          THEN json_extract(streams, '$.assistant_text')
-        END
-        FROM thread_runtime_items WHERE rowid=?"
-        })
+        FROM thread_runtime_items WHERE rowid=?",
+        )
         .map_err(sql_failed)?;
     let mut rows = scan.query([&id]).map_err(sql_failed)?;
     let mut conversation_full = false;
@@ -304,16 +296,14 @@ pub(crate) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
             .map_err(sql_failed)?;
         let payload = parsed_payload(payload.as_deref()).unwrap_or(Value::Null);
         let assistant = if kind == "assistant_message" {
-            let stream = if has_stream_heads {
-                let mut streams = assemble_streams(&db, &id, &item_id, seed.as_deref())?;
-                streams
-                    .remove("assistant_text")
-                    .and_then(|value| match value {
-                        Value::String(text) => Some(text),
-                        _ => None,
-                    })
+            let mut streams = if has_stream_heads {
+                Value::Object(assemble_streams(&db, &id, &item_id, seed.as_deref())?)
             } else {
-                seed
+                parsed_payload(seed.as_deref()).unwrap_or(Value::Null)
+            };
+            let stream = match streams.get_mut("assistant_text").map(Value::take) {
+                Some(Value::String(text)) => Some(text),
+                _ => None,
             };
             Some(assistant_display_text_owned(
                 Some(&payload),
