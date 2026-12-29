@@ -1,0 +1,191 @@
+namespace hostdb.reads
+
+// The first pass over a catalog page finds the rows and the bounds of their
+// size, without loading any config.
+
+@derive(Copy, Eq)
+pub enum Table { Threads, Projects }
+
+pub struct Meta { pub id: str, pub order: SortKey, pub updated: str, pub created: str, pub bound: i64, pub wire: i64, pub decode: i64 }
+pub struct Found { pub rows: Vec<Meta>, pub more: bool, pub frontier: Option<str> }
+
+priv const THREAD_TEXTS: [str; 22] = [
+    "t.id", "t.project_id", "t.workspace_id", "t.title", "t.agent_kind", "t.agent_instance_id", "t.status", "t.attention",
+    "(CASE WHEN t.status = 'error' THEN t.error_message ELSE NULL END)", "t.thread_status_source", "t.worktree_path", "t.worktree_branch",
+    "t.group_id", "t.group_name", "t.parent_thread_id", "t.archived_at", "t.done_at", "t.created_at", "t.updated_at", "t.active_turn_started_at",
+    "t.last_turn_started_at", "t.last_turn_ended_at"
+]
+priv const PROJECT_TEXTS: [str; 11] = [
+    "p.id", "p.name", "p.icon", "p.location_kind", "p.location_path", "p.location_distro", "p.location_linux_path", "p.location_unc_path",
+    "p.worktree_base_branch", "p.workspace_id", "p.created_at"
+]
+// What a project surely writes. A folder is one path, or the three WSL members.
+priv const PROJECT_WRITTEN: [str; 9] = [
+    "p.id", "p.name", "p.icon", "p.created_at", "p.workspace_id", "(CASE WHEN p.location_kind = 'wsl' THEN NULL ELSE p.location_path END)",
+    "(CASE WHEN p.location_kind = 'wsl' THEN p.location_distro END)", "(CASE WHEN p.location_kind = 'wsl' THEN p.location_linux_path END)",
+    "(CASE WHEN p.location_kind = 'wsl' THEN p.location_unc_path END)"
+]
+
+// The sum of one term for each column. The term names the column as @.
+priv fn sum_of(columns: [str], term: str) -> str {
+    "(${std.text.join([std.text.replace(term, "@", c) for c in columns], " + ")})"
+}
+// The upper bound counts escaped texts, and six bytes for each byte of JSON.
+priv fn upper_bound(texts: [str], json: [str]) -> str {
+    "(${sum_of(texts, "length(CAST(json_quote(coalesce(@, '')) AS BLOB))")} + 6 * ${sum_of(json, "length(CAST(coalesce(@, '') AS BLOB))")})"
+}
+priv fn written_bytes(columns: [str]) -> str { sum_of(columns, "CASE WHEN @ IS NULL OR @ = '' THEN 0 ELSE length(CAST(json_quote(@) AS BLOB)) END") }
+priv fn written_scalars(columns: [str]) -> str { sum_of(columns, "CASE WHEN @ IS NULL OR @ = '' THEN 0 ELSE length(json_quote(@)) END") }
+
+priv fn read_meta(conn: hostdb.Db, sql: str, args: [hostdb.Arg], limit: i64, frontier: Option<str>) -> Found needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query(sql, args)?
+    defer r.end()
+    let found = Found { rows: [], more: false, frontier: frontier.clone() }
+    while r.next()? {
+        let id = r.text(0)?
+        let order = sort_key(r, 1)?
+        let updated = r.text(2)?
+        let created = r.text(3)?
+        let bound = std.num.max(r.int_opt(4)? ?? 0, 0)
+        let wire = std.num.max(r.int_opt(5)? ?? 0, 0)
+        let units = std.num.max(std.num.max(r.int_opt(6)? ?? 0, 0), (wire + 2) / 3)
+        if found.rows.len().to_i64() == limit { found.more = true } else {
+            found.rows.push(Meta { id, order, updated, created, bound: 4096 + bound, wire, decode: units * 2 })
+        }
+    }
+    found
+}
+
+// Cached icons travel with a project, so they count towards its size. Rust also
+// asks for thread rows (reader.rs catalog_thread_phase1): a thread that has the
+// id of a project with an icon counts that icon.
+priv fn add_icon_sizes(conn: hostdb.Db, mut rows: Vec<Meta>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let icons = icon_cache(conn)
+    if rows.is_empty() || !has_images(icons) { return }
+    let ids: Vec<str> = []
+    for row in rows { if icons.get_view_str(row.id) is .Some(icon) { if icon.url is .Some(_) { ids.push(row.id.clone()) } } }
+    if ids.is_empty() { return }
+    let sizes: Map<str, i64> = Map.new()
+    let r = conn.query("SELECT id, icon, location_kind, location_path, location_linux_path, location_unc_path FROM projects WHERE id IN (${marks(ids.len())})", text_args(ids))?
+    defer r.end()
+    while r.next()? {
+        let id = r.text(0)?
+        let size: i64 = 0
+        // The member name, its quotes and the comma take 24 bytes.
+        if icon_url(icons, id, r.text_opt(1)?, r.text(2)?, r.text_opt(3)?, r.text_opt(4)?, r.text_opt(5)?) is .Some(url) { size = url.len().to_i64() + 24 }
+        sizes.insert(id, size)
+    }
+    for row in mut rows { row.bound += sizes.get_cloned_str(row.id) ?? 0 }
+}
+
+// How the rows are walked: by id up to the largest id at the start ("inventory"),
+// or in the order that a client shows ("page"). None for a bad cursor or mode.
+pub struct Walk { pub table: Table, pub mode: str, pub order: str, pub limit: i64, pub cursor: Option<str>, pub ids_only: bool }
+
+priv fn paint_prefix(order: str) -> str { match order { "updated" => "tu2.", "created" => "tc2.", _ => "tp1." } }
+priv fn catalog_cursor(cursor: str, prefix: str) -> Option<hostdb.J> { if cursor.len() > 4096 { .None } else { decode_cursor(cursor, prefix) } }
+
+pub fn find_rows(conn: hostdb.Db, walk: Walk) -> Option<Found> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let threads = walk.table == .Threads
+    if walk.limit < 1 || walk.limit > 200 { return .None }
+    let a = if threads { "t" } else { "p" }
+    let table = if threads { "threads" } else { "projects" }
+    let filter = ""
+    let order = "$a.sort_order ASC, $a.id ASC"
+    // The bound texts and the order live here for the whole query.
+    let texts: Vec<str> = []
+    let place = Option<SortKey>.None
+    let frontier = Option<str>.None
+    if walk.mode == "inventory" {
+        order = "$a.id ASC"
+        if walk.cursor is .Some(cursor) {
+            let .Some(v) = catalog_cursor(cursor, if threads { "ti1." } else { "pi1." }) else { return .None }
+            let .Some(id) = cursor_text(v, "i") else { return .None }
+            let .Some(last) = cursor_text(v, "f") else { return .None }
+            filter = "WHERE $a.id > ? AND $a.id <= ?"
+            texts.push(id)
+            texts.push(last.clone())
+            frontier = .Some(last)
+        } else {
+            let .Some(last) = greatest_id(conn, table)? else { return .Some(Found { rows: [], more: false, frontier: .None }) }
+            filter = "WHERE $a.id <= ?"
+            texts.push(last.clone())
+            frontier = .Some(last)
+        }
+    } else if walk.mode == "page" {
+        let key = match if threads { walk.order.clone() } else { "manual" } { "manual" => "s", "updated" => "u", "created" => "c", _ => return .None }
+        if key != "s" { order = "$a.${walk.order}_at DESC, $a.id DESC" }
+        if walk.cursor is .Some(cursor) {
+            let .Some(v) = catalog_cursor(cursor, if threads { paint_prefix(walk.order) } else { "pj1." }) else { return .None }
+            let .Some(id) = cursor_text(v, "i") else { return .None }
+            if key == "s" {
+                place = cursor_key(v)
+                if place is .None { return .None }
+                filter = "WHERE ($a.sort_order, $a.id) > (?, ?)"
+            } else {
+                let .Some(at) = cursor_text(v, key) else { return .None }
+                filter = "WHERE ($a.${walk.order}_at, $a.id) < (?, ?)"
+                texts.push(at)
+            }
+            texts.push(id)
+        }
+    } else { return .None }
+
+    let args: Vec<hostdb.Arg> = []
+    if place is .Some(n) { args.push(n.bound()) }
+    for text in texts { args.push(.Text(text)) }
+    args.push(.Int(walk.limit + 1))
+    if walk.ids_only {
+        // The id alone stays on the index of the primary key.
+        let found = read_meta(conn, "SELECT t.id, 0, '', '', 0, ${written_bytes(["t.id"])}, ${written_scalars(["t.id"])} FROM threads t $filter ORDER BY t.id LIMIT ?", args, walk.limit, frontier)?
+        for row in mut found.rows { row.bound = row.wire + 3 }
+        return .Some(found)
+    }
+    let sizes = if threads {
+        "${upper_bound(THREAD_TEXTS, ["t.config", "t.session_ref", "t.forked_from", "t.additional_directories"])}, ${written_bytes(THREAD_TEXTS)}, ${written_scalars(THREAD_TEXTS)}"
+    } else {
+        "${upper_bound(PROJECT_TEXTS, ["p.last_draft_config", "p.scripts", "p.search_settings", "p.worktree_location", "p.gh_account", "p.pinned_branches", "p.plugin_overrides"])}, ${written_bytes(PROJECT_WRITTEN)}, ${written_scalars(PROJECT_WRITTEN)}"
+    }
+    let updated = if threads { "updated_at" } else { "created_at" }
+    let found = read_meta(conn, "SELECT $a.id, $a.sort_order, $a.$updated, $a.created_at, $sizes FROM $table $a $filter ORDER BY $order LIMIT ?", args, walk.limit, frontier)?
+    add_icon_sizes(conn, mut found.rows)?
+    .Some(found)
+}
+priv fn greatest_id(conn: hostdb.Db, table: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT MAX(id) FROM $table", [])?
+    defer rows.end()
+    rows.expect()?
+    rows.text_opt(0)?
+}
+
+// The rows that fill one reply up to the soft limit. The first one always goes.
+pub fn pack_rows(mut found: Found, caps: Caps) {
+    let total: i64 = 0
+    for i in 0..found.rows.len() {
+        if i > 0 && total + found.rows[i].bound > caps.pack {
+            found.rows.truncate(i)
+            found.more = true
+            return
+        }
+        total += found.rows[i].bound
+    }
+}
+pub fn oversized(resource: str, rows: [Meta], caps: Caps) -> Option<hostdb.J> {
+    if rows.is_empty() || (rows[0].wire <= caps.wire && rows[0].decode <= caps.decode) { return .None }
+    .Some(bound_refusal(resource, rows[0].id, caps, rows[0].bound, rows[0].wire, rows[0].decode))
+}
+
+// The cursor behind this row.
+priv fn thread_cursor(mode: str, order: str, last: Meta, frontier: Option<str>) -> hostdb.J {
+    if mode == "inventory" { return .Str(encode_cursor("ti1.", hostdb.record([("i", .string(last.id)), ("f", .maybe(frontier))]))) }
+    let place = match order {
+        "updated" => hostdb.record([("u", .string(last.updated)), ("i", .string(last.id))]),
+        "created" => hostdb.record([("c", .string(last.created)), ("i", .string(last.id))]),
+        _ => last.order.cursor(last.id)
+    }
+    .Str(encode_cursor(paint_prefix(order), place))
+}
+priv fn project_cursor(mode: str, last: Meta, frontier: Option<str>) -> hostdb.J {
+    if mode == "inventory" { return .Str(encode_cursor("pi1.", hostdb.record([("i", .string(last.id)), ("f", .maybe(frontier))]))) }
+    .Str(encode_cursor("pj1.", last.order.cursor(last.id)))
+}

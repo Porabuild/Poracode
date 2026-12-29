@@ -13,7 +13,7 @@
 //! token/money validation, cumulative baselines, per-call sample dedupe,
 //! delta reconciliation, and ledger/sample persistence.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use super::usage_pricing::{
@@ -334,7 +334,8 @@ pub(crate) fn account_sample(
                 [sample_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .ok();
+            .optional()
+            .map_err(super::sql_failed)?;
         match prior {
             None => {
                 conn.execute(

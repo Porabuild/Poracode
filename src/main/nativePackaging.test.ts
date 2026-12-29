@@ -106,17 +106,23 @@ describe("native N-API packaging", () => {
       for (const slot of [
         "credstore",
         "relay",
+        "computer-use-helper",
         "wsl-helpers/mcp-relay",
         "wsl-helpers/git-helper",
         "wsl-helpers/usage-scanner",
         "wsl-helpers/hook",
         "chrome-native-host",
         "execd",
+        "hostdb-writer",
       ]) {
         const bloodTargets =
           slot === "execd" ? ["darwin-x64", "darwin-arm64"] : ["darwin-universal"];
         const artifacts: Record<string, unknown> = {};
-        const helper = "poracode-" + slot.split("/").at(-1);
+        // The computer-use directory is the only one with a name of its own.
+        const helper =
+          slot === "computer-use-helper"
+            ? "poracode-computer-use"
+            : "poracode-" + slot.split("/").at(-1);
         const filename = slot === "execd" ? "execd-v1" : helper;
         for (const target of bloodTargets) {
           const relativePath = target + "/" + filename;

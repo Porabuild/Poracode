@@ -1,0 +1,101 @@
+namespace hostdb.history
+
+const ENVELOPE: i64 = 4096
+// JSON can write one byte as six: \u00xx.
+const EXPANSION: i64 = 6
+
+// What an item can weigh, found without loading it.
+pub struct Meta {
+    pub id: str, pub position: i64, kind: str, state: str, parent: Option<str>, shown: Shown
+    pub most: i64, packing: i64, stream: i64, least_wire: i64, least_decode: i64, elided: bool
+}
+pub fn Meta.json(m: Meta) -> hostdb.J {
+    hostdb.record([
+        ("itemId", .string(m.id)), ("position", .Int(m.position)), ("type", .string(m.kind)), ("state", .string(m.state)), ("parentItemId", .maybe(m.parent)),
+        ("kind", .Str(match m.shown { .Hidden => "hidden", .Item => "item", .Group => "group" })),
+        ("boundWireBytes", .Int(m.most)), ("packingWireBytes", .Int(m.packing)), ("boundStreamWireBytes", .Int(m.stream)),
+        ("lowerBoundWireBytes", .Int(m.least_wire)), ("lowerBoundDecodeBytes", .Int(m.least_decode)), ("streamsElided", .Bool(m.elided))
+    ])
+}
+
+// `bytes` is what is stored, `wire` and `points` what its JSON takes at least.
+@derive(Copy)
+priv struct StreamSize { bytes: i64, wire: i64, points: i64 }
+priv fn stream_size(conn: hostdb.Db, thread: str, item: str) -> StreamSize needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT (SELECT COALESCE(SUM(octet_length(h.thread_id)+octet_length(h.item_id)+octet_length(h.stream_key)+
+             (SELECT COALESCE(SUM(length(b.data)),0) FROM thread_runtime_item_stream_head_blocks b WHERE b.head_id=h.head_id)),0)
+             FROM thread_runtime_item_stream_heads h WHERE thread_id=?1 AND item_id=?2),
+             COALESCE(SUM(octet_length(text)),0), COALESCE(SUM(octet_length(json_quote(text))-2),0),
+             COALESCE(SUM(length(json_quote(text))-2),0)
+             FROM thread_runtime_item_stream_chunks WHERE thread_id=?1 AND item_id=?2"#, [.Text(thread), .Text(item)])?
+    defer rows.end()
+    rows.expect()?
+    StreamSize { bytes: rows.int(0)? + rows.int(1)?, wire: rows.int(2)?, points: rows.int(3)? }
+}
+
+// How a page wants an item: without its streams, or without large details.
+@derive(Copy)
+pub struct Trim { pub compact: bool = false, pub defer_: bool = false }
+
+// A stored size can be any number, so these sums wrap as they do in Rust.
+@overflow(wrap)
+pub fn measure(conn: hostdb.Db, thread: str, row: Row, shown: Shown, trim: Trim, delta: i64) -> Meta needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let sizes = conn.cached(r#"SELECT COALESCE(octet_length(payload),0),COALESCE(octet_length(streams),0),
+          EXISTS(SELECT 1 FROM thread_runtime_item_stream_state WHERE thread_id=?1 AND item_id=?2 AND elided_chars>0)
+         FROM thread_runtime_items WHERE thread_id=?1 AND item_id=?2"#, [.Text(thread), .Text(row.id)])?
+    defer sizes.end()
+    sizes.expect()?
+    let payload = sizes.int(0)?
+    let elided = sizes.flag(2)?
+    let streams = if trim.compact { StreamSize { bytes: 0, wire: 0, points: 0 } } else { stream_size(conn, thread, row.id)? }
+    let stream = if trim.compact { 0 } else { sizes.int(1)? + streams.bytes }
+    let names = "${hostdb.J.string(row.id).script()}${hostdb.J.string(row.kind).script()}"
+    let wire = names.len().to_i64() + (if elided { 0 } else { streams.wire })
+    let points = hostdb.scalars(names).to_i64() + (if elided { 0 } else { streams.points })
+    let expansion = hostdb.exports.expansion(conn, thread, row.id, row.kind)?
+    let images = conn.cached(r#"SELECT count(*),coalesce(sum(b.inline_utf8_bytes),0)
+        FROM thread_runtime_item_image_refs r JOIN runtime_inline_image_blobs b ON b.blob_hash=r.blob_hash
+        WHERE r.thread_id=? AND r.item_id=?"#, [.Text(thread), .Text(row.id)])?
+    defer images.end()
+    images.expect()?
+    let count = images.int(0)?
+    let packing = 512 + expansion + std.num.max(payload + 512 * count + delta, 0) + stream
+    Meta {
+        id: row.id.clone(), position: row.position, kind: row.kind.clone(), state: row.state.clone(), parent: row.parent.clone(), shown,
+        most: ENVELOPE + expansion + EXPANSION * (payload + stream + images.int(1)?) + 2048 * count,
+        packing: if trim.defer_ { std.num.min(packing, 4096) } else { packing },
+        stream: if trim.compact { 0 } else { ENVELOPE + EXPANSION * stream },
+        least_wire: if trim.compact { 0 } else { wire }, least_decode: if trim.compact { 0 } else { 2 * std.num.max(points, (wire + 2) / 3) },
+        elided: trim.compact || elided
+    }
+}
+
+// An item that could be too large on its own is refused only when it certainly
+// is. The stored heads and seeds raise what it takes at least.
+@overflow(wrap)
+pub fn refused_item(conn: hostdb.Db, thread: str, meta: Meta, caps: hostdb.reads.Caps) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if meta.most <= MAX_WIRE { return .None }
+    let wire = meta.least_wire
+    let decode = meta.least_decode
+    if !meta.elided && wire <= MAX_WIRE && decode <= MAX_DECODE {
+        let heads = conn.query(r#"SELECT count(*),coalesce(sum(head_wire_bytes),0),coalesce(sum(head_json_units),0)
+             FROM thread_runtime_item_stream_heads WHERE thread_id=? AND item_id=?"#, [.Text(thread), .Text(meta.id)])?
+        defer heads.end()
+        heads.expect()?
+        if heads.int(0)? > 0 {
+            wire += heads.int(1)?
+            decode += heads.int(2)? * 2
+        } else {
+            let seeds = conn.query(r#"SELECT coalesce(sum(octet_length(json_quote(j.value))-2),0),coalesce(sum(length(json_quote(j.value))-2),0)
+                FROM thread_runtime_items i JOIN json_each(CASE WHEN json_valid(i.streams) THEN i.streams ELSE '{}' END) j
+                WHERE i.thread_id=? AND i.item_id=? AND j.type='text'"#, [.Text(thread), .Text(meta.id)])?
+            defer seeds.end()
+            seeds.expect()?
+            let size = seeds.int(0)?
+            wire += size
+            decode += 2 * std.num.max(seeds.int(1)?, (size + 2) / 3)
+        }
+    }
+    if wire <= MAX_WIRE && decode <= MAX_DECODE { return .None }
+    .Some(hostdb.reads.bound_refusal("runtime_item", meta.id, caps, meta.most, wire, decode))
+}

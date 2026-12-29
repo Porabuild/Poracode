@@ -1,0 +1,214 @@
+namespace hostdb.history
+
+// What no single request can show. The rest is compared with the reference
+// writer by scripts/hostdb_cases_history.py.
+
+priv fn store() -> hostdb.Db needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+    let _ = hostdb.migrations.migrate(conn, false)?
+    conn.batch(r#"INSERT INTO projects (id, name, location_kind, location_path, created_at) VALUES ('p1', 'P', 'posix', '/tmp/p1', 'a');
+        INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+          VALUES ('t1', 'p1', 'T', 'claude', '{}', 'inactive', 'none', 'a', 'a');"#)?
+    conn
+}
+priv fn add(conn: hostdb.Db, id: str, kind: str, payload: str, streams: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let place = conn.int("SELECT count(*) FROM thread_runtime_items", [])?
+    let _ = conn.run("INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams) VALUES ('t1', ?, ?, ?, 'completed', ?, ?)",
+                     [.Text(id), .Int(place), .Text(kind), .Text(payload), .Text(streams)])?
+}
+priv fn text_of(found: [Document], item: str) -> str {
+    for d in found { if d.item == item { return hostdb.own(d.text) } }
+    "missing"
+}
+
+test "the search index gets the text of finished messages" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = store()?
+        defer conn.close()
+        add(conn, "u1", "user_message", r#"{"content":[{"kind":"text","text":"first line"},{"kind":"image","text":"ignored"},{"kind":"text","text":"second line"}]}"#, "{}")?
+        add(conn, "a1", "assistant_message", r#"{"content":[{"kind":"text","text":"payload text"}]}"#, r#"{"assistant_text":"streamed answer"}"#)?
+        let form = r#""replyForm":{"questions":[{"id":"q1","question":"Q1","options":[{"optionId":"a","label":"A"}]}]}"#
+        add(conn, "a2", "assistant_message", "{\"content\":[{\"kind\":\"text\",\"text\":\"Q1\\n- A\"}],$form}", "{}")?
+        add(conn, "form-and-more", "assistant_message", "{\"content\":[{\"kind\":\"text\",\"text\":\"Q1\\n- A!\"}],$form}", "{}")?
+        add(conn, "a3", "assistant_message", r#"{"content":[{"kind":"text","text":""}],"displayAuthoritative":true}"#, r#"{"assistant_text":"old"}"#)?
+        add(conn, "a4", "assistant_message", "null", r#"{"assistant_text":"before\n```poracode-html-v1 Chart title\n<html>\n```\nafter"}"#)?
+        add(conn, "a5", "assistant_message", "null", r#"{"assistant_text":"kept[... poracode elided 100 characters of earlier output ...]"}"#)?
+        add(conn, "a6", "assistant_message", "null", r#"{"assistant_text":"elided"}"#)?
+        conn.batch(r#"INSERT INTO thread_runtime_item_stream_state (thread_id, item_id, stream, next_seq, tail_chars, elided_chars) VALUES ('t1', 'a6', 'assistant_text', 0, 0, 10);
+            INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, parent_item_id)
+              VALUES ('t1', 'child', 90, 'user_message', 'completed', '{"content":[{"kind":"text","text":"child text"}]}', 'a1');"#)?
+        let found = pending_documents(conn)?
+        assert found.len() == 8
+        assert text_of(found, "u1") == "first line\nsecond line"
+        assert text_of(found, "a1") == "streamed answer"
+        assert text_of(found, "a2") == ""
+        assert text_of(found, "form-and-more") == "Q1\n- A!"
+        assert text_of(found, "a3") == ""
+        assert text_of(found, "a4") == "before\n\nChart title\nafter"
+        assert text_of(found, "a5") == "kept"
+        assert text_of(found, "a6") == "elided\n"
+        assert text_of(found, "child") == "missing"
+        assert found[0].item == "a6" && found[0].revision > found[1].revision
+        conn.batch("INSERT INTO thread_runtime_item_payload_origins (thread_id, item_id, format_owner_key, origin_format_version) VALUES ('t1', 'u1', 'example.owner', 1)")?
+        assert text_of(pending_documents(conn)?, "u1") == "first line\nsecond line"
+    }
+}
+
+test "a batch of documents ends with the item that fills it" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = store()?
+        defer conn.close()
+        for i in 0..40u64 { add(conn, "i$i", "user_message", r#"{"content":[{"kind":"text","text":"x"}]}"#, "{}")? }
+        assert pending_documents(conn)?.len() == 32
+        let half = std.text.repeat("é", 262144)
+        for i in 40..43u64 { add(conn, "i$i", "user_message", "{\"content\":[{\"kind\":\"text\",\"text\":\"$half\"}]}", "{}")? }
+        assert pending_documents(conn)?.len() == 2
+    }
+}
+
+test "code blocks stay in the index and visuals leave their title" {
+    let cases = [
+        ("a\n```js\ncode\n```\nb", "a\n```js\ncode\n```\nb"), ("```poracode-visual-v12\tT 1 \r\nx\r\n````  \nend", "\nT 1\nend"), ("~~~poracode-html-v2\nx\n```\n~~~", "\n\n"),
+        ("```poracode-html-v1 open\nx", "\nopen\n"), ("```poracode-html-v\nx\n```", "```poracode-html-v\nx\n```"), ("```poracode-html-v1x\nx\n```", "```poracode-html-v1x\nx\n```"),
+        ("    ```poracode-html-v1 T\nx", "    ```poracode-html-v1 T\nx"), ("   ```poracode-html-v1 T\nx\n```", "\nT\n"), ("```poracode-html-v1 a`b\nx\n", "```poracode-html-v1 a`b\nx\n"),
+        ("~~~poracode-html-v1 a`b\nx\n", "\na`b\n"), ("````poracode-html-v1 T\n```\nx\n````\nz", "\nT\nz"), ("``poracode-html-v1 T\nx", "``poracode-html-v1 T\nx"),
+        ("```\n```poracode-html-v1 T\nx\n```\ny", "```\n```poracode-html-v1 T\nx\n```\ny"), ("", ""), ("\n", "\n")
+    ]
+    for c in cases { assert searchable(c.0) == c.1 }
+    let long = "```poracode-html-v1 ${std.text.repeat("x", 199)}😀y"
+    assert searchable(long) == "\n${std.text.repeat("x", 199)}\u{fffd}\n"
+}
+
+test "a limit on JSON counts the escapes" {
+    let values = [r#""""#, r#""é🙂\n\"\\\u0001""#, r#"{"é\n":[null,true,0.000003,{"diff":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}]}"#, r#"[{},[],"\\",1e21]"#, "5", "[]"]
+    for raw in values {
+        let v = hostdb.read_json(raw) ?? hostdb.J.Null
+        let size = v.script().len().to_i64()
+        for limit in [0i64, size - 1, size, size + 1] { assert json_fits(v, limit) == (size <= limit) }
+    }
+}
+
+priv fn meta(at: i64) -> Meta {
+    Meta { id: "i", position: at, kind: "x", state: "x", parent: .None, shown: .Item, most: 0, packing: 0, stream: 0, least_wire: 0, least_decode: 0, elided: false }
+}
+test "a page has its items oldest first and the cursor behind them" {
+    let w = Window { meta: [meta(9), meta(4)], items: [hostdb.J.Str("first\n\""), hostdb.J.Str("世界")], omitted: false }
+    let notice = hostdb.read_json(r#"{"message":"é","cost":0.000003}"#) ?? hostdb.J.Null
+    assert w.body(2, false, .Null) == "{\"items\":[\"世界\",\"first\\n\\\"\"],\"nextCursor\":null,\"reads\":\"bounded-v1\"}\n"
+    assert w.body(1, true, notice) == "{\"items\":[\"first\\n\\\"\"],\"historyProjection\":\"details-v1\",\"nextCursor\":9,\"reads\":\"bounded-v1\",\"runtimeNotice\":{\"message\":\"é\",\"cost\":0.000003}}\n"
+    assert w.body(0, false, .Bool(true)) == "{\"items\":[],\"nextCursor\":null,\"reads\":\"bounded-v1\"}\n"
+    w.omitted = true
+    assert w.body(2, false, .Null).contains("\"nextCursor\":4")
+}
+
+test "clipping never cuts a character" {
+    assert clip("ab😀cd", 6, true) == "ab😀cd"
+    assert clip("ab😀cd", 3, false) == "ab\n[message truncated]"
+    assert clip("ab😀cd", 4, false) == "ab😀\n[message truncated]"
+    assert clip("ab😀cd", 3, true) == "[message truncated]\ncd"
+    assert clip("ab😀cd", 4, true) == "[message truncated]\n😀cd"
+    assert clip("éé", 1, true) == "[message truncated]\né"
+    assert clip("abc", 0, false) == "\n[message truncated]"
+    assert clip("abc", 0, true) == "[message truncated]\n"
+}
+
+priv fn decoded(raw: str) -> str {
+    let found = decode_reference(hostdb.read_json(raw) ?? hostdb.J.Null)
+    if found is .Some(image) { "${image.0} ${std.enc.hex_str(image.1)}" } else { "none" }
+}
+test "a full image reference gives back its bytes" {
+    assert decoded(r#"{"kind":"blob","mime":"image/x","data":"AQI="}"#) == "image/x 0102"
+    assert decoded(r#"{"kind":"blob","mime":"image/x","data":"AQI"}"#) == "none"
+    assert decoded(r#"{"kind":"blob","data":"AQI="}"#) == "none"
+    assert decoded(r#"{"kind":"inline","value":"data:image/png;base64,AQ I=\n"}"#) == "image/png 0102"
+    assert decoded(r#"{"kind":"inline","value":"data:image/png,AQI="}"#) == "none"
+    assert decoded(r#"{"kind":"inline","value":"/9j/AQI="}"#) == "image/jpeg ffd8ff0102"
+    assert decoded(r#"{"kind":"inline","value":"<svg>"}"#) == "image/svg+xml 3c7376673e"
+    assert decoded(r#"{"kind":"inline","value":"text"}"#) == "none"
+    assert decoded(r#"{"kind":"other"}"#) == "none"
+}
+
+test "images come back only within the budget and for the right hash" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = store()?
+        defer conn.close()
+        add(conn, "f1", "file_change", "{}", "{}")?
+        let hash = std.text.repeat("a", 64)
+        conn.batch("INSERT INTO runtime_inline_image_blobs (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes) VALUES ('$hash', 'raw_base64', '', 'image/png', X'00', 8);
+            INSERT INTO thread_runtime_item_image_refs (thread_id, item_id, path_json, blob_hash) VALUES ('t1', 'f1', '[\"images\",0]', '$hash');")?
+        let stub = "{\"images\":[{\"$$poracodeInlineImageBlob\":1,\"hash\":\"$hash\",\"mime\":\"image/png\",\"bytes\":8}]}"
+        let payload = hostdb.read_json(stub) ?? hostdb.J.Null
+        let budget: i64 = 3
+        assert rehydrate(conn, "t1", "f1", mut payload, mut budget)? is .None
+        assert budget == 3
+        budget = 4
+        assert rehydrate(conn, "t1", "f1", mut payload, mut budget)? is .Some(_)
+        assert budget == 0 && payload.script() == "{\"images\":[\"AA==\"]}"
+        let other = hostdb.read_json(stub.replace("aaaa", "bbbb")) ?? hostdb.J.Null
+        assert rehydrate(conn, "t1", "f1", mut other, mut budget)? == .Some(0)
+        assert other.script().contains("bbbb")
+    }
+}
+
+test "a live payload gets references for its large images" {
+    provide { oscrypto.Native } {
+        let large = "iVBORw0KGgo${std.text.repeat("A", 8181)}"
+        let payload = hostdb.record([("a", hostdb.J.Arr([.Str(large)])), ("b", .Str("iVBORw0KGgo"))])
+        let previews = Previews.none()
+        reference_inline_images("t", "i", mut payload, mut previews)
+        assert payload.script() == "{\"a\":[{\"__poracodeImageRef\":{\"threadId\":\"t\",\"itemId\":\"i\",\"path\":[\"a\",0],\"mime\":\"image/png\",\"bytes\":8192}}],\"b\":\"iVBORw0KGgo\"}"
+        assert Previews.finish(move previews, .Null).is_null()
+    }
+}
+
+test "a staged export does not see what is written after its pin" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let folder = dir.join("cache/thread-transfers/owner/exports/job")?
+        std.sys.Fs.make_dir_all(folder)?
+        let database = dir.join("state.db")?
+        let conn = hostdb.migrations.open_and_migrate(database)?
+        defer conn.close()
+        conn.batch(r#"INSERT INTO projects (id, name, location_kind, location_path, created_at) VALUES ('p1', 'P', 'posix', '/tmp/p1', 'a');
+            INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+              VALUES ('t1', 'p1', 'T', 'claude', '{}', 'inactive', 'none', 'a', 'a');"#)?
+        add(conn, "early", "assistant_message", "{}", "{}")?
+        let request = hostdb.record([("threadId", .Str("t1")), ("itemsGzipPath", .Str(std.path.join(folder, "items.json.gz")))])
+        let e = Export.pin(database, request)?
+        add(conn, "late", "assistant_message", "{}", "{}")?
+        let made = e.stage()?
+        assert made.int_at("itemCount") == .Some(1) && made.is_text("throughItemId", "early")
+        assert std.sys.Fs.exists(std.path.join(folder, "items.json.gz"))?
+    }
+}
+
+test "a page ends with the last scan that found rows" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = store()?
+        defer conn.close()
+        add(conn, "a", "assistant_message", "{}", "{}")?
+        add(conn, "b", "assistant_message", "{}", "{}")?
+        // Nothing is before the position that both items share.
+        conn.batch("UPDATE thread_runtime_items SET position = 1")?
+        let source = full_source(conn, "t1")?
+        let page = select_page(conn, mut source, .None, 1, .Some(5))?
+        assert page.rows.len() == 1 && page.more
+    }
+}
+
+test "a stored image size that no image has does not stop a read" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = store()?
+        defer conn.close()
+        add(conn, "i", "image_view", "{}", "{}")?
+        conn.batch(r#"INSERT INTO runtime_inline_image_blobs (blob_hash, mime, encoding, header, raw_bytes, inline_utf8_bytes) VALUES ('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'image/png', 'data_url', '', x'00', 9223372036854775807);
+            INSERT INTO thread_runtime_item_image_refs (thread_id, item_id, path_json, blob_hash) VALUES ('t1', 'i', '["images",0]', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');"#)?
+        let request = Request {
+            thread: "t1", before: .None, limit: 5, target: .None, conversation: false, compact: false, defer_files: false, defer_unsettled: false,
+            caps: hostdb.reads.Caps { wire: 4000000, decode: 8000000, pack: 500000 }
+        }
+        let previews = Previews.none()
+        assert request.read(conn, mut previews)? is .Read(_)
+    }
+}

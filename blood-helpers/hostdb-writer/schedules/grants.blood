@@ -1,0 +1,110 @@
+namespace hostdb.schedules
+
+// Folders that a thread may use beside its project. A grant is written down
+// before it is sent to the provider, so that a crash cannot hide one.
+priv struct Operation { thread: str, token: str, revision: i64, owner: str, candidate: str, state: str }
+
+priv fn stored_operation(conn: hostdb.Db, thread: str, token: str) -> Option<Operation> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query(r#"SELECT thread_id, operation_token, expected_revision, owner_json, candidate_json, state
+         FROM thread_workspace_grant_operations WHERE thread_id = ? AND operation_token = ?"#, [.Text(thread), .Text(token)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    .Some(Operation { thread: r.text(0)?, token: r.text(1)?, revision: r.int(2)?, owner: r.text(3)?, candidate: r.text(4)?, state: r.text(5)? })
+}
+// An operation that cannot be read counts as missing, and what follows refuses.
+priv fn find_operation(conn: hostdb.Db, thread: str, token: str) -> Option<Operation> needs { hostdb.Sqlite } {
+    try { stored_operation(conn, thread, token)? } catch { hostdb.Fault { .. } => .None }
+}
+priv fn need_operation(conn: hostdb.Db, thread: str, token: str) -> Operation needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(found) = find_operation(conn, thread, token) else { fail hostdb.failed("Workspace grant operation token not found") }
+    found
+}
+priv fn operation_value(o: Operation, candidate: hostdb.J) -> hostdb.J {
+    hostdb.record([("threadId", .string(o.thread)), ("operationToken", .string(o.token)), ("expectedRevision", .Int(o.revision)), ("owner", .string(o.owner)),
+                   ("candidate", candidate.clone()), ("state", .string(o.state))])
+}
+
+priv fn need_owner(conn: hostdb.Db, thread: str, owner: str, revision: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let current = grant_owner(conn, thread)?
+    if current.text != owner || current.revision != revision { fail hostdb.failed("Workspace grant owner or revision conflict") }
+}
+
+priv fn is_token(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 { return false }
+    for c in hostdb.raw(s) { if !std.text.is_ascii_alnum(c) && c != 46 && c != 95 && c != 58 && c != 45 { return false } }
+    true
+}
+
+priv fn begin_grant(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let token = hostdb.need_text(params, "operationToken")?
+    if !is_token(token) { fail hostdb.failed("Invalid workspace grant operation token.") }
+    let revision = hostdb.need_int(params, "expectedRevision", "params.expectedRevision must be a number")?
+    let owner = hostdb.need_text(params, "owner")?
+    if owner.is_empty() || hostdb.scalars(owner) > 32768 { fail hostdb.failed("Invalid workspace grant owner.") }
+    let given = hostdb.need(params, "candidate")?
+    if !given.is_array() { fail hostdb.failed("params.candidate must be an array.") }
+    let candidate = given.script()
+    conn.begin()?
+    defer conn.finish()
+    if find_operation(conn, thread, token) is .Some(existing) {
+        if existing.owner != owner || existing.revision != revision || existing.candidate != candidate { fail hostdb.failed("Workspace grant operation token conflict") }
+        return operation_value(existing, hostdb.read_json(existing.candidate) ?? hostdb.J.array())
+    }
+    need_owner(conn, thread, owner, revision)?
+    let _ = conn.run(r#"INSERT INTO thread_workspace_grant_operations (thread_id, operation_token, expected_revision, owner_json, candidate_json, state)
+         VALUES (?, ?, ?, ?, ?, 'pending')"#, [.Text(thread), .Text(token), .Int(revision), .Text(owner), .Text(candidate)])?
+    conn.commit()?
+    operation_value(Operation { thread, token, revision, owner, candidate, state: "pending" }, given)
+}
+
+priv fn move_operation(conn: hostdb.Db, o: Operation, state: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("UPDATE thread_workspace_grant_operations SET state = ? WHERE thread_id = ? AND operation_token = ? AND state = ?",
+                     [.Text(state), .Text(o.thread), .Text(o.token), .Text(o.state)])?
+}
+
+priv fn dispatch_grant(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let token = hostdb.need_text(params, "operationToken")?
+    conn.begin()?
+    defer conn.finish()
+    let operation = need_operation(conn, thread, token)?
+    if operation.state != "pending" { fail hostdb.failed("Workspace grant operation is not pending") }
+    need_owner(conn, thread, operation.owner, operation.revision)?
+    move_operation(conn, operation, "dispatched")?
+    conn.commit()?
+    .Null
+}
+
+priv fn commit_grant(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let token = hostdb.need_text(params, "operationToken")?
+    conn.begin()?
+    defer conn.finish()
+    let operation = need_operation(conn, thread, token)?
+    if operation.state != "dispatched" { fail hostdb.failed("Workspace grant operation is not dispatched") }
+    need_owner(conn, thread, operation.owner, operation.revision)?
+    let changed = conn.run(r#"UPDATE threads SET additional_directories = ?, workspace_grant_revision = workspace_grant_revision + 1, workspace_grants_initialized = 1
+             WHERE id = ? AND workspace_grant_revision = ?"#, [.Text(operation.candidate), .Text(thread), .Int(operation.revision)])?
+    if changed != 1 { fail hostdb.failed("Workspace grant revision conflict") }
+    move_operation(conn, operation, "committed")?
+    conn.commit()?
+    // The table allows no revision that could overflow here.
+    .Int(operation.revision + 1)
+}
+
+priv fn settle_grant(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let token = hostdb.need_text(params, "operationToken")?
+    let state = hostdb.need_text(params, "state")?
+    if state != "ambiguous" && state != "failed" { fail hostdb.failed("Invalid workspace grant failure state.") }
+    conn.begin()?
+    defer conn.finish()
+    let operation = need_operation(conn, thread, token)?
+    if operation.state == "committed" || operation.state == "failed" || (state == "ambiguous" && operation.state != "dispatched") {
+        fail hostdb.failed("Invalid workspace grant failure transition")
+    }
+    move_operation(conn, operation, state)?
+    conn.commit()?
+    .Null
+}

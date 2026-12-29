@@ -1,0 +1,63 @@
+namespace strumdown.ui
+
+// Measure each cell at its column width, then interleave its lines with
+// the others. A long label can increase the row height without covering
+// its neighbor. Alignment belongs to the cell, not to the content span.
+priv struct Column {
+    layout: Layout
+    align: u32
+}
+
+priv fn table_row(mut f: Flow, doc: strumdown.Document, source: [u8], at: u64,
+    ctx: Context, theme: Theme, measure: (str, ui.Font) -> f32, size: Slot -> ui.Size) {
+    finish_line(mut f, ctx)
+    let nodes = doc.nodes()
+    let stop = nodes[at].end.to_u64()
+    let count = std.num.max(1, ctx.cols).to_f32()
+    let pitch = (f.layout.width - ctx.indent) / count
+    let gap = std.f32.min(8.0, pitch / 4.0)
+    let width = pitch - gap
+    let columns: Vec<Column> = []
+    let active: Vec<u64> = []
+    let i = at + 1
+    while i < stop {
+        let .Some(layout) = prepare(doc, source, i, width, theme, measure, size) else {
+            f.failed = true
+            return
+        }
+        if layout.line_count() > 0 { active.push(columns.len()) }
+        layout.runs.reverse()
+        columns.push(Column { layout: move layout, align: nodes[i].value })
+        i = nodes[i].end.to_u64()
+    }
+    // Compact active column indices after each visual line. This visits
+    // sum(cell lines) cells, even for one tall cell in a very wide row.
+    let j = 0u64
+    while !active.is_empty() {
+        let keep = 0u64
+        for index in 0..active.len() {
+            let k = active[index]
+            let line = columns[k].layout.lines[j]
+            if j + 1 < columns[k].layout.line_count() {
+                active[keep] = k
+                keep += 1
+            }
+            let n = line.end - line.first
+            let last = columns[k].layout.runs[columns[k].layout.runs.len() - n]
+            let spare = std.f32.max(0.0, width - last.x - last.slot.width)
+            let align = columns[k].align
+            let shift = if align == 2 { spare } else if align == 3 { spare * 0.5 } else { 0.0f32 }
+            let x = ctx.indent + k.to_f32() * pitch + shift
+            for _run in 0..n {
+                if f.layout.runs.len() >= 65536 { f.failed = true; return }
+                let span = columns[k].layout.runs.pop() catch { NotFound { .. } => { f.failed = true; return } }
+                span.x += x
+                f.layout.runs.push(move span)
+            }
+            f.height = std.f32.max(f.height, line.height)
+        }
+        finish_line(mut f, ctx)
+        active.truncate(keep)
+        j += 1
+    }
+}

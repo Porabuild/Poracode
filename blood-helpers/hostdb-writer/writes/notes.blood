@@ -1,0 +1,60 @@
+namespace hostdb.writes
+
+priv fn doc_text(v: Option<view hostdb.J>) -> Option<str> { if v is .Some(doc) { if doc.is_null() { .None } else { .Some(doc.script()) } } else { .None } }
+priv fn todos_text(v: Option<view hostdb.J>) -> str { doc_text(v) ?? "[]" }
+
+priv fn write_notes(conn: hostdb.Db, project: str, doc: Option<str>, todos: str, at: str, revision: Option<str>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run(r#"INSERT INTO project_notes (project_id, doc, todos, updated_at, revision)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(project_id) DO UPDATE SET
+             doc=excluded.doc, todos=excluded.todos, updated_at=excluded.updated_at, revision=excluded.revision"#,
+                     [.Text(project), hostdb.text_or_null(doc), .Text(todos), .Text(at), hostdb.text_or_null(revision)])?
+}
+
+// A save of an older client. It may not replace notes that carry a revision.
+pub fn set_notes(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    hostdb.need_object(params)?
+    let notes = if params.get("notes") is .Some(v) { v.to_owned() } else { params.clone() }
+    if !notes.is_object() { fail hostdb.failed("notes must be an object") }
+    let project = hostdb.need_text(notes, "projectId")?
+    let doc = doc_text(notes.get("doc"))
+    let todos = todos_text(notes.get("todos"))
+    let at = hostdb.need_text(notes, "updatedAt")?
+    conn.begin()?
+    defer conn.finish()
+    need_project(conn, project)?
+    if hostdb.reads.stored_notes(conn, project)? is .Some(before) {
+        if before.revision is .Some(_) {
+            if same_text(before.doc, doc) && hostdb.says(before.todos, todos) { return .Null }
+            fail hostdb.Fault { code: "project_notes_conflict", message: "Project Notes changed. Reload the saved notes before editing again." }
+        }
+    }
+    write_notes(conn, project, doc, todos, at, .None)?
+    conn.commit()?
+    .Null
+}
+
+pub fn compare_and_set_notes(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let project = hostdb.need_text(params, "projectId")?
+    let base = hostdb.need(params, "baseRevision")?
+    let next = hostdb.need(params, "replacement")?
+    hostdb.need_object(next)?
+    conn.begin()?
+    defer conn.finish()
+    need_project(conn, project)?
+    let before = hostdb.reads.stored_notes(conn, project)?
+    let current: Option<str> = if before is .Some(n) { .Some(hostdb.reads.notes_revision(n)) } else { .None }
+    let matches = if current is .Some(revision) { if base.as_str() is .Some(s) { s == revision } else { false } } else { base.is_null() }
+    if !matches {
+        let notes: hostdb.J = if before is .Some(n) { hostdb.reads.notes_value(n) } else { .Null }
+        return hostdb.record([("status", .string("conflict")), ("notes", notes)])
+    }
+    let at = params.owned_at("updatedAt") ?? hostdb.now_iso()
+    let revision = params.text_at("revision")
+    if params.str_at("revision") is .None { revision = hostdb.new_uuid()? }
+    write_notes(conn, project, doc_text(next.get("doc")), todos_text(next.get("todos")), at, .Some(revision))?
+    let .Some(saved) = hostdb.reads.stored_notes(conn, project)? else { fail hostdb.failed("Missing project notes after save.") }
+    let notes = hostdb.reads.notes_value(saved)
+    conn.commit()?
+    hostdb.record([("status", .string("saved")), ("notes", notes)])
+}

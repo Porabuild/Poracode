@@ -1,0 +1,172 @@
+namespace hostdb.writes
+
+// Counts for the profile page: turns, messages, tools, skills and helpers. A
+// temporary table of this connection holds calls that come in several flushes.
+// It rolls back with them, and never holds content or arguments.
+priv struct Words { prefix: hostdb.Pattern, loaded: hostdb.Pattern, title: hostdb.Pattern }
+priv fn Words.new() -> Words {
+    Words {
+        prefix: hostdb.Pattern.new(r"(?i)^(?:view(?:\s+\d+(?::\d+)?)?|read(?:ing)?|open(?:ing)?)[:\s]+"),
+        loaded: hostdb.Pattern.new(r"(?i)^(loaded|using) skill\b"), title: hostdb.Pattern.new(r"(?i)^(?:(?:loaded|using) skill[:\s]*|skill:\s*|skill$)")
+    }
+}
+
+// The first of these members that holds text.
+priv fn first_text(v: hostdb.J, names: [str]) -> str {
+    for name in names { if v.str_at(name) is .Some(s) { let text = hostdb.trim(s); if !text.is_empty() { return text.to_owned() } } }
+    ""
+}
+priv fn same_word(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == b }
+
+priv fn is_quote(c: u8) -> bool { c == 34 || c == 39 || c == 96 }
+// The skill of a path such as skills/<name>/SKILL.md.
+priv fn path_skill(w: Words, given: str) -> str {
+    let from: u64 = if w.prefix.find(given, 0) is .Some(hit) { hit.end } else { 0 }
+    let text = hostdb.trim(given[from..given.len()]).to_owned()
+    let a: u64 = 0
+    let b = text.len()
+    while a < b && is_quote(text.byte(a)) { a += 1 }
+    while b > a && is_quote(text.byte(b - 1)) { b -= 1 }
+    let parts = hostdb.own(text[a..b]).replace("\\", "/").split("/")
+    parts.retain { p => !p.is_empty() }
+    let n = parts.len()
+    if n < 3 || !same_word(parts[n - 1], "skill.md") { return "" }
+    let name = parts[n - 2].clone()
+    if name.starts_with(".") || same_word(name, "skills") { return "" }
+    for i in 0..n - 2 { if same_word(parts[i], "skills") { return name } }
+    ""
+}
+
+priv struct Use { kind: str, name: str }
+priv fn server_of(name: str) -> str {
+    if !name.starts_with("mcp__") { return "" }
+    if hostdb.split_once(name[5..name.len()], "__") is .Some(parts) { parts.0.clone() } else { "" }
+}
+// What a started or finished item counts as, or none.
+priv fn use_of(w: Words, kind: str, p: hostdb.J) -> Option<Use> {
+    if kind == "user_message" { return .Some(Use { kind: "message", name: "" }) }
+    if kind == "goal" { return if first_text(p, ["action"]) == "set" { .Some(Use { kind: "goal", name: "" }) } else { .None } }
+    let name = first_text(p, ["name"])
+    let title = first_text(p, ["title"])
+    let args = p.copy_at("args")
+    let server = server_of(name)
+    if server.is_empty() { server = first_text(p, ["serverId", "server"]) }
+    if server.is_empty() { server = first_text(args, ["serverId", "server"]) }
+    if kind == "mcp_tool_call" || !server.is_empty() { return .Some(Use { kind: "mcp", name: if server.is_empty() { "mcp" } else { server } }) }
+    let skill = first_text(args, ["skill", "name"])
+    if skill.is_empty() { skill = path_skill(w, first_text(args, ["file_path", "filePath", "path", "relative_path", "relativePath", "notebook_path", "notebookPath"])) }
+    if skill.is_empty() { skill = path_skill(w, title) }
+    if skill.is_empty() { skill = path_skill(w, name) }
+    if same_word(name, "skill") || w.loaded.matches(name) || w.loaded.matches(title) || !skill.is_empty() {
+        if skill.is_empty() {
+            let from: u64 = if w.title.find(title, 0) is .Some(hit) { hit.end } else { 0 }
+            skill = hostdb.trim(title[from..title.len()]).to_owned()
+        }
+        return .Some(Use { kind: "skill", name: if skill.is_empty() { "skill" } else { skill } })
+    }
+    if same_word(name, "workflow") {
+        let label = first_text(args, ["name", "description"])
+        return .Some(Use { kind: "workflow", name: if label.is_empty() { "workflow" } else { label } })
+    }
+    let agent = first_text(args, ["subagent_type", "agent_type", "agentType"])
+    if p.is_true("isSubAgent") || !agent.is_empty() || same_word(name, "task") || same_word(name, "agent") || same_word(name, "collabagenttoolcall") || same_word(name, "collab agent tool call") {
+        if agent.is_empty() { agent = first_text(args, ["description", "prompt"]) }
+        return .Some(Use { kind: "subagent", name: if agent.is_empty() { "subagent" } else { agent } })
+    }
+    .None
+}
+// A name that says nothing yet. A later update may have a better one.
+priv fn is_vague(u: Use) -> bool {
+    let name = std.text.ascii_lower_str(hostdb.trim(u.name).to_owned())
+    match u.kind { "message" | "goal" => false, "subagent" => name.is_empty() || name == "agent" || name == "task" || name == "subagent", _ => name.is_empty() || name == u.kind }
+}
+
+priv fn note_use(conn: hostdb.Db, thread: str, at: i64, kind: str, name: hostdb.Arg, amount: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.run_cached(r#"INSERT INTO usage_events(ts,kind,provider,model,mode,fast,effort,name,value)
+         SELECT ?2,?3,agent_kind,json_extract(config,'$.model'),CASE WHEN presentation_mode='gui' THEN 'chat' ELSE 'cli' END,
+         CASE WHEN ?3='turn' AND json_type(config,'$.fast')='true' THEN 1 ELSE 0 END,
+         CASE WHEN ?3='turn' THEN json_extract(config,'$.effort') END,?4,?5 FROM threads WHERE id=?1"#,
+                    [.Text(thread), .Int(at), .Text(kind), name, .Int(amount)])? != 0
+}
+priv fn turn_start(conn: hostdb.Db, thread: str, turn: str) -> Option<i64> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("UPDATE temp.profile_observations SET done=1 WHERE thread_id=? AND lane=0 AND key=? AND done=0 RETURNING ts", [.Text(thread), .Text(turn)])?
+    defer r.end()
+    if r.next()? { .Some(r.int(0)?) } else { .None }
+}
+priv fn observe_turn(conn: hostdb.Db, thread: str, event: hostdb.J, at: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(turn) = event.owned_at("turnId") else { return false }
+    let _ = conn.run_cached("INSERT OR IGNORE INTO temp.profile_observations(thread_id,lane,key,ts) VALUES (?,0,?,?)", [.Text(thread), .Text(turn), .Int(at)])?
+    if !event.is_text("type", "turn.completed") { return false }
+    let .Some(start) = turn_start(conn, thread, turn)? else { return false }
+    if !event.is_text("state", "completed") { return false }
+    let spent = if at <= start { 0 } else if start < 0 && at > std.i64.MAX + start { std.i64.MAX } else { at - start }
+    note_use(conn, thread, at, "turn", .Null, spent)?
+}
+
+priv struct Watched { kind: str, use: Option<str> }
+priv fn watched_item(conn: hostdb.Db, thread: str, item: str) -> Option<Watched> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT ty,kind FROM temp.profile_observations WHERE thread_id=? AND lane=1 AND key=? AND done=0", [.Text(thread), .Text(item)])?
+    defer r.end()
+    if r.next()? { .Some(Watched { kind: r.text(0)?, use: r.text_opt(1)? }) } else { .None }
+}
+priv fn observe_item(conn: hostdb.Db, w: Words, thread: str, event: hostdb.J, at: i64) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(item) = event.owned_at("itemId") else { return false }
+    if event.is_text("type", "item.started") {
+        if event.owned_at("itemType") is .Some(kind) {
+            if !hostdb.listed(["goal", "user_message", "tool_call", "dynamic_tool_call", "mcp_tool_call"], kind) { return false }
+            let _ = conn.run_cached("INSERT OR IGNORE INTO temp.profile_observations(thread_id,lane,key,ty) VALUES (?,1,?,?)", [.Text(thread), .Text(item), .Text(kind)])?
+        }
+    }
+    let .Some(watched) = watched_item(conn, thread, item)? else { return false }
+    let found = use_of(w, watched.kind, event.copy_at("payload"))
+    let noted = false
+    let clear = if found is .Some(u) { !is_vague(u) } else { false }
+    if clear {
+        if found is .Some(u) { noted = note_use(conn, thread, at, u.kind, if u.name.is_empty() { .Null } else { .Text(u.name) }, 1)? }
+    } else if event.is_text("type", "item.completed") {
+        let kind = watched.use ?? (if found is .Some(u) { u.kind.clone() } else { "mcp" })
+        if kind != "mcp" { noted = note_use(conn, thread, at, kind, .Text(kind), 1)? }
+    } else {
+        if found is .Some(u) {
+            if watched.use is .None { let _ = conn.run_cached("UPDATE temp.profile_observations SET kind=? WHERE thread_id=? AND lane=1 AND key=?", [.Text(u.kind), .Text(thread), .Text(item)])? }
+        }
+        return false
+    }
+    let _ = conn.run_cached("UPDATE temp.profile_observations SET done=1 WHERE thread_id=? AND lane=1 AND key=?", [.Text(thread), .Text(item)])?
+    noted
+}
+
+priv fn observe(conn: hostdb.Db, batches: [Batch], times: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"CREATE TEMP TABLE IF NOT EXISTS profile_observations(
+        thread_id TEXT NOT NULL,lane INTEGER NOT NULL,key TEXT NOT NULL,ts INTEGER,ty TEXT,kind TEXT,done INTEGER NOT NULL DEFAULT 0,UNIQUE(thread_id,lane,key))"#)?
+    let words = Words.new()
+    let noted = false
+    for i in 0..batches.len() {
+        let .Some(lane) = times.at(i) else { continue }
+        let .Some(clock) = lane.as_array() else { continue }
+        let events = batches[i].events
+        for k in 0..std.num.min(events.len(), clock.len()) {
+            let .Some(at) = clock[k].as_int() else { continue }
+            let thread = batches[i].thread
+            match events[k].str_at("type") ?? "" {
+                "turn.started" | "turn.completed" => { if observe_turn(conn, thread, events[k], at)? { noted = true } },
+                "item.started" | "item.updated" | "item.completed" => { if observe_item(conn, words, thread, events[k], at)? { noted = true } },
+                _ => {}
+            }
+        }
+    }
+    let _ = conn.run("DELETE FROM temp.profile_observations WHERE rowid <= (SELECT max(rowid)-20000 FROM temp.profile_observations)", [])?
+    noted
+}
+
+@derive(Copy, Eq)
+priv enum Stats { Quiet, Noted, Failed }
+// A failure costs only the statistics. The transcript is still stored.
+priv fn observe_safely(conn: hostdb.Db, batches: [Batch], times: hostdb.J) -> Stats needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !times.is_array() { return .Quiet }
+    conn.batch("SAVEPOINT profile_usage")?
+    let result = try { if observe(conn, batches, times)? { Stats.Noted } else { Stats.Quiet } } catch { hostdb.Fault { .. } => Stats.Failed }
+    if result == .Failed { conn.batch("ROLLBACK TO profile_usage")? }
+    conn.batch("RELEASE profile_usage")?
+    result
+}

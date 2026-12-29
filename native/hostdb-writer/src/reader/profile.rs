@@ -188,6 +188,41 @@ fn add_bucket(acc: &mut CoreTotals, bucket: &CoreBucket, day_index: i64) {
     }
 }
 
+/// `todayIndex` comes from the request of a remote client. Days wrap instead of
+/// trapping, and one reply never lists more days than this. Nobody has usage
+/// from more than a century ago.
+const MAX_SHOWN_DAYS: i64 = 40_000;
+
+fn days_before(day: i64, count: i64) -> i64 {
+    day.wrapping_sub(count)
+}
+
+/// The six ranges of `recent`, in reply order.
+fn recent_ranges(today: i64) -> [(i64, i64); 6] {
+    let day = |count| days_before(today, count);
+    [
+        (today, today),
+        (day(1), day(1)),
+        (day(6), today),
+        (day(13), day(7)),
+        (day(29), today),
+        (day(59), day(30)),
+    ]
+}
+
+/// `BTreeMap::range` panics when the start is behind the end, which is where a
+/// wrapped window begins.
+fn counts_between(
+    daily: &BTreeMap<i64, i64>,
+    start: i64,
+    end: i64,
+) -> impl Iterator<Item = i64> + '_ {
+    daily
+        .iter()
+        .filter(move |(day, _)| (start..=end).contains(*day))
+        .map(|(_, count)| *count)
+}
+
 fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
@@ -317,7 +352,7 @@ fn action_values(actions: &Actions) -> Vec<Value> {
 
 fn period_value(acc: &CoreTotals, start: i64, end: i64) -> Value {
     json!({
-        "days":end-start+1,"activeDays":acc.days.len(),"threads":acc.threads,"prompts":acc.prompts,
+        "days":days_before(end, start).wrapping_add(1),"activeDays":acc.days.len(),"threads":acc.threads,"prompts":acc.prompts,
         "messages":acc.messages,"goals":acc.goals,"longestTaskMs":acc.longest,"totalTurnMs":acc.turn_ms,
         "fastTurns":acc.fast,"effortTurns":acc.effort_turns,"skillsUsed":acc.skills_used,
         "workflowRuns":acc.workflows,"subagentRuns":acc.subagents,"mcpToolCalls":acc.mcp_calls,
@@ -334,8 +369,9 @@ fn project_core_stats(rollup: &Core, params: &Value) -> OpResult<Value> {
     let window_days = params
         .get("windowDays")
         .and_then(Value::as_i64)
-        .filter(|days| *days > 0);
-    let start = window_days.map(|days| today - days + 1);
+        .filter(|days| *days > 0)
+        .map(|days| days.min(MAX_SHOWN_DAYS));
+    let start = window_days.map(|days| days_before(today, days - 1));
     let provider = params
         .get("provider")
         .and_then(Value::as_str)
@@ -343,17 +379,10 @@ fn project_core_stats(rollup: &Core, params: &Value) -> OpResult<Value> {
     // Stable ties follow first observation in event ID order, including incremental reads.
     let mut daily = BTreeMap::<i64, i64>::new();
     let mut all = CoreTotals::default();
-    let mut periods: Vec<((i64, i64), CoreTotals)> = [
-        (today, today),
-        (today - 1, today - 1),
-        (today - 6, today),
-        (today - 13, today - 7),
-        (today - 29, today),
-        (today - 59, today - 30),
-    ]
-    .into_iter()
-    .map(|range| (range, CoreTotals::default()))
-    .collect();
+    let mut periods: Vec<((i64, i64), CoreTotals)> = recent_ranges(today)
+        .into_iter()
+        .map(|range| (range, CoreTotals::default()))
+        .collect();
     for bucket in rollup.buckets.values() {
         if provider.is_some_and(|expected| bucket.provider.as_deref() != Some(expected)) {
             continue;
@@ -363,7 +392,7 @@ fn project_core_stats(rollup: &Core, params: &Value) -> OpResult<Value> {
             *daily.entry(day).or_default() += bucket.total_turns;
             add_bucket(&mut all, bucket, day);
         }
-        if day >= today - 59 && day <= today {
+        if day >= days_before(today, 59) && day <= today {
             for ((from, to), acc) in &mut periods {
                 if day >= *from && day <= *to {
                     add_bucket(acc, bucket, day);
@@ -383,15 +412,10 @@ fn project_core_stats(rollup: &Core, params: &Value) -> OpResult<Value> {
         .collect();
     let mut heatmap = Vec::new();
     let heatmap_days = window_days.unwrap_or(364);
-    let heat_start = today - (heatmap_days - 1);
-    let heat_max = daily
-        .range(heat_start..=today)
-        .map(|(_, count)| *count)
-        .max()
-        .unwrap_or(0);
-    let active_days = daily
-        .range(heat_start..=today)
-        .filter(|(_, count)| **count > 0)
+    let heat_start = days_before(today, heatmap_days - 1);
+    let heat_max = counts_between(&daily, heat_start, today).max().unwrap_or(0);
+    let active_days = counts_between(&daily, heat_start, today)
+        .filter(|count| *count > 0)
         .count();
     for day in heat_start..=today {
         let count = daily.get(&day).copied().unwrap_or(0);
@@ -444,8 +468,8 @@ fn project_core_stats(rollup: &Core, params: &Value) -> OpResult<Value> {
     let current_streak = {
         let mut day = if all.days.contains(&today) {
             Some(today)
-        } else if all.days.contains(&(today - 1)) {
-            Some(today - 1)
+        } else if all.days.contains(&days_before(today, 1)) {
+            Some(days_before(today, 1))
         } else {
             None
         };
@@ -453,7 +477,7 @@ fn project_core_stats(rollup: &Core, params: &Value) -> OpResult<Value> {
         while let Some(value) = day {
             if all.days.contains(&value) {
                 count += 1;
-                day = Some(value - 1)
+                day = Some(days_before(value, 1))
             } else {
                 day = None
             }
@@ -498,23 +522,19 @@ fn project_token_stats(rollup: &Tokens, params: &Value) -> OpResult<Value> {
         .get("windowDays")
         .and_then(Value::as_i64)
         .filter(|n| *n == 7 || *n == 30);
-    let start = window_days.map(|days| today - days + 1);
+    let start = window_days.map(|days| days_before(today, days - 1));
     let provider_filter = params.get("provider").and_then(Value::as_str);
-    let recent_start = today - 59;
+    let recent_start = days_before(today, 59);
 
     let mut lifetime = 0_i64;
     let mut daily = BTreeMap::<i64, i64>::new();
     let mut providers = IndexMap::<String, i64>::new();
     let mut accounts = IndexMap::<String, i64>::new();
     let mut models = IndexMap::<String, i64>::new();
-    let mut period = vec![
-        TokenPeriod::new(today, today),
-        TokenPeriod::new(today - 1, today - 1),
-        TokenPeriod::new(today - 6, today),
-        TokenPeriod::new(today - 13, today - 7),
-        TokenPeriod::new(today - 29, today),
-        TokenPeriod::new(today - 59, today - 30),
-    ];
+    let mut period: Vec<_> = recent_ranges(today)
+        .into_iter()
+        .map(|(start, end)| TokenPeriod::new(start, end))
+        .collect();
     let mut costs = CostProjection::new(today, window_days.unwrap_or(30));
     let mut valid_until = i64::MAX;
 
@@ -603,12 +623,8 @@ fn project_token_stats(rollup: &Tokens, params: &Value) -> OpResult<Value> {
     }
 
     let window = window_days.unwrap_or(364);
-    let heat_start = today - (window - 1);
-    let max = daily
-        .range(heat_start..=today)
-        .map(|(_, count)| *count)
-        .max()
-        .unwrap_or(0);
+    let heat_start = days_before(today, window - 1);
+    let max = counts_between(&daily, heat_start, today).max().unwrap_or(0);
     let mut cells = Vec::with_capacity(window as usize);
     for day in heat_start..=today {
         let count = daily.get(&day).copied().unwrap_or(0);
@@ -794,7 +810,7 @@ impl CostProjection {
             day_providers: IndexMap::new(),
             day_models: IndexMap::new(),
             pricing: IndexMap::new(),
-            first_day: today - (window_days - 1),
+            first_day: days_before(today, window_days - 1),
             today,
         }
     }
@@ -865,7 +881,10 @@ impl CostProjection {
     }
     fn finish(self) -> Value {
         let mut days = Vec::new();
-        for day in self.first_day..=self.today {
+        let first = self
+            .first_day
+            .max(self.today.saturating_sub(MAX_SHOWN_DAYS - 1));
+        for day in first..=self.today {
             let key = day_date(day);
             days.push(json!({"day":key,"totals":self.days.get(&key).cloned().unwrap_or_else(||super::CostTotals::empty().to_value())}));
         }
@@ -1207,6 +1226,40 @@ fn incremental_matches_fresh_across_appends_pruning_and_calendar_changes() -> Re
                 assert_eq!(
                     live.read(&conn, op, &params).map_err(|e| e.message)?,
                     expected
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn absurd_calendar_values_get_a_bounded_reply() -> Result<(), String> {
+    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    conn.execute_batch(crate::base_schema::BASE_SCHEMA_DDL)
+        .map_err(|e| e.to_string())?;
+    crate::migrations::run_database_migrations(&conn, 0)?;
+    conn.execute_batch(
+        "INSERT INTO usage_events(ts,kind,provider,value) VALUES (1798200000000,'turn','test',5),(1798200000000,'tokens','test',5)",
+    )
+    .map_err(|e| e.to_string())?;
+    for op in ["read_profile_core_stats", "read_profile_token_stats"] {
+        for params in [
+            json!({"offset":0,"todayIndex":i64::MIN}),
+            json!({"offset":0,"todayIndex":i64::MIN + 40}),
+            json!({"offset":0,"todayIndex":i64::MAX}),
+            json!({"offset":0,"todayIndex":100_000_000}),
+            json!({"offset":i64::MIN,"todayIndex":0}),
+            json!({"offset":i64::MAX,"todayIndex":0}),
+            json!({"offset":0,"todayIndex":0,"windowDays":i64::MAX}),
+        ] {
+            let stats = Rollups::default()
+                .read(&conn, op, &params)
+                .map_err(|e| e.message)?;
+            for days in [&stats["costs"]["days"], &stats["promptHeatmap"]["cells"]] {
+                assert!(
+                    days.as_array().is_none_or(|days| days.len() <= 40_000),
+                    "{op} {params}"
                 );
             }
         }

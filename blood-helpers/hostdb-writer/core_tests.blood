@@ -1,0 +1,290 @@
+namespace hostdb
+
+priv fn script_of(text: str) -> str { (read_json(text) ?? .Null).script() }
+priv fn message_of(text: str) -> str { try { let _ = parse_json(text)?; "" } catch { Unreadable { message } => message } }
+
+test "stored numbers are written as JSON.stringify writes them" {
+    let cases = [("0.000003", "0.000003"), ("0.0000001", "1e-7"), ("0.000000123", "1.23e-7"), ("100000000000000000000.0", "100000000000000000000"),
+                 ("1e21", "1e+21"), ("1.5", "1.5"), ("2.0", "2"), ("0.30000000000000004", "0.30000000000000004"), ("-0", "0"), ("-0.0", "0"),
+                 ("18446744073709551615", "18446744073709551615"), ("-9223372036854775808", "-9223372036854775808"), ("5e-324", "5e-324"),
+                 ("1.7976931348623157e308", "1.7976931348623157e+308"), ("-1e-7", "-1e-7"), ("12345678901234567890123", "1.2345678901234568e+22"),
+                 // serde_json reads long digits a unit off, and that is what gets stored.
+                 ("123456789012345680000", "123456789012345670000")]
+    for c in cases { assert script_of(c.0) == c.1 }
+    assert (read_json("[1e21,2.0,-0,3e-6]") ?? .Null).serde() == "[1e+21,2.0,-0.0,3e-6]"
+}
+
+test "objects keep insertion order, and a removal moves the last member" {
+    let v = parse_json("{\"z\":[1,{\"b\":true,\"a\":null}],\"a\":{},\"m\":1,\"a\":2,\"n\":3}")?
+    assert v.script() == "{\"z\":[1,{\"b\":true,\"a\":null}],\"a\":2,\"m\":1,\"n\":3}"
+    let gone = v.remove("z")
+    assert gone is .Some(_)
+    assert v.script() == "{\"n\":3,\"a\":2,\"m\":1}"
+    v.edit("a") { mut a => a = .Str("x") }
+    v.edit("new") { mut a => a = .Bool(false) }
+    assert v.script() == "{\"n\":3,\"a\":\"x\",\"m\":1,\"new\":false}"
+    let taken = v.lift("a")
+    assert taken.script() == "\"x\"" && v.script() == "{\"n\":3,\"a\":null,\"m\":1,\"new\":false}"
+}
+
+test "an object of any size follows a plain list of its members" {
+    let random: u64 = 7
+    for most in [3u64, 16, 17, 18, 60] {
+        let v = J.object()
+        let names: Vec<str> = []
+        for step in 0..400u64 {
+            random = (random * 48271) % 2147483647
+            let name = "k${random % most}"
+            let at = names.len()
+            for i in 0..names.len() { if names[i] == name { at = i } }
+            let last = names.len()
+            let known = at < last
+            assert v.has(name) == known
+            match (random / most) % 5 {
+                0 => {
+                    assert v.remove(name) is .Some(_) == known
+                    if known { names.swap(at, last - 1); names.truncate(last - 1) }
+                },
+                1 => { v.drop(name); names.retain { n => n != name } },
+                _ => { v.set(name, .string(name)); if !known { names.push(name.clone()) } }
+            }
+            assert v.keys() == names
+            for n in names { assert v.str_at(n) == .Some(n) }
+        }
+    }
+}
+
+test "an object with an index shrinks, grows and copies like a small one" {
+    for most in [16u64, 17, 18, 40] {
+        let v = J.object()
+        for i in 0..most { v.set("k$i", .Int(i.to_i64())) }
+        let copy = v.clone()
+        for i in 0..most {
+            v.edit("k$i") { mut x => x = .string("new $i") }
+            assert v.text_at("k$i") == "new $i"
+            let taken = v.lift("k$i")
+            assert taken.is_str() && v.has("k$i")
+            v.set("k$i", .Bool(true))
+        }
+        // From many places, down to nothing and up again.
+        let left = v.keys()
+        let step: u64 = 0
+        while left.len() > 0 {
+            let at = (step * 7 + 3) % left.len()
+            step += 1
+            let name = left[at].clone()
+            if left.len() % 2 == 0 {
+                v.drop(name)
+                left.retain { n => n != name }
+            } else {
+                assert v.remove(name) is .Some(_)
+                left.swap(at, left.len() - 1)
+                left.truncate(left.len() - 1)
+            }
+            assert v.keys() == left && !v.has(name)
+            for n in left { assert v.is_true(n) }
+        }
+        for i in 0..most { v.set("k$i", .Int(i.to_i64())) }
+        assert v.same(copy) && v.script() == copy.script()
+    }
+}
+
+test "text is escaped as JSON.stringify escapes it" {
+    let text = "quote:\" slash:\\ newline:\n tab:\t backspace:\u{8} form:\u{c} cr:\r ctrl:\u{1} unicode:é →"
+    let want = "\"quote:\\\" slash:\\\\ newline:\\n tab:\\t backspace:\\b form:\\f cr:\\r ctrl:\\u0001 unicode:é →\""
+    assert J.Str(text.clone()).script() == want
+    let back = parse_json(want)?
+    assert back.as_str() == .Some(text)
+}
+
+test "equality follows the representation of a number" {
+    let one = parse_json("{\"a\":1,\"b\":[2.5]}")?
+    assert one.same(parse_json("{\"b\":[2.5],\"a\":1}")?)
+    assert !one.same(parse_json("{\"a\":1.0,\"b\":[2.5]}")?)
+    assert !one.same(parse_json("{\"a\":1}")?)
+}
+
+test "refusals name serde's problem and place" {
+    assert message_of("{\"a\":}") == "expected value at line 1 column 6"
+    assert message_of("") == "EOF while parsing a value at line 1 column 0"
+    assert message_of("[1,]") == "trailing comma at line 1 column 4"
+    assert message_of("1 2") == "trailing characters at line 1 column 3"
+    assert message_of("\"\\ud800\"") != ""
+    let deep = "${std.text.repeat("[", 128)}${std.text.repeat("]", 128)}"
+    assert message_of(deep) == "recursion limit exceeded at line 1 column 128"
+    assert message_of(deep[1..255]) == ""
+}
+
+test "JavaScript lengths and slices count UTF-16 units" {
+    let text = "a😀é\u{fffd}z"
+    assert js_len(text) == 6 && js_len("") == 0
+    assert js_slice(text, 0, 1) == "a" && js_slice(text, 1, 3) == "😀"
+    assert js_slice(text, 0, 2) == "a\u{fffd}" && js_slice(text, 2, 4) == "\u{fffd}é"
+    assert js_slice(text, 4, 99) == "\u{fffd}z" && js_slice(text, 9, 10) == "" && js_slice(text, 3, 3) == ""
+}
+
+test "slices of random text agree with a list of units" (seed: u64) {
+    let pieces = ["a", "é", "€", "😀", "\u{10ffff}", "\n"]
+    let state = seed * 7919 + 13
+    let text = ""
+    let units: Vec<u32> = []
+    for _ in 0..40 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let piece = pieces[state / 65536 % 6]
+        text.push(piece)
+        for c in piece.chars() {
+            let n = c.to_u64().to_u32()
+            if n >= 0x10000 { units.push(0xd800); units.push(0xdc00) } else { units.push(n) }
+        }
+    }
+    assert js_len(text) == units.len()
+    for start in 0..units.len() {
+        let end = std.num.min(start + state % 9, units.len())
+        let want = end - start
+        // Halves become one replacement character each.
+        assert js_len(js_slice(text, start, end)) == want
+        let a = js_slice(text, 0, start)
+        if start == 0 || units[start - 1] != 0xd800 { assert "$a${js_slice(text, start, units.len())}" == text }
+    }
+}
+
+test "invalid UTF-8 is described as Rust describes it" {
+    assert utf8_problem([97, 255]) == "invalid utf-8 sequence of 1 bytes from index 1"
+    assert utf8_problem([0xe2, 0x82]) == "incomplete utf-8 byte sequence from index 0"
+    assert utf8_problem([0xe2, 0x82, 65]) == "invalid utf-8 sequence of 2 bytes from index 0"
+    assert utf8_problem([0xed, 0xa0, 0x80]) == "invalid utf-8 sequence of 1 bytes from index 0"
+}
+
+test "search text is NFKC in lowercase" {
+    assert search_text("ＡΒ ﬁ Σ ΟΔΟΣ") == "aβ fi σ οδος"
+    assert search_text("e\u{301}\u{ac00}\u{11a8}İ") == "é각i\u{307}"
+    assert nfkc("\u{1100}\u{1161}\u{11a8}") == "각" && nfkc("plain") == "plain"
+    // Marks are put in the order of their ranks, and equal ranks stay as they are.
+    assert nfkc("q\u{307}\u{301}\u{323}x\u{301}\u{307}") == "q\u{323}\u{307}\u{301}x\u{301}\u{307}"
+}
+
+test "normalized text stays as it is" (seed: u64) {
+    let pieces = ["a", "e\u{301}", "ﬁ", "\u{1100}", "\u{1161}", "\u{11a8}", "İ", "Σ", "½", "\u{323}\u{307}", "\u{307}\u{323}", "ｶﾞ", "😀"]
+    let text = ""
+    let state = seed * 7919 + 13
+    for _ in 0..30 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        text.push(pieces[state / 65536 % 13])
+        let normal = nfkc(text)
+        assert nfkc(normal) == normal
+    }
+}
+
+test "an absolute path names one place on its system" {
+    for path in ["C:\\a", "c:/a", "\\\\server\\share", "\\\\?\\C:\\a", "//server/share"] { assert is_absolute_in(.Windows, path) }
+    for path in ["/a", "\\a", "C:a", "C:", "a", "", "/", "1:\\a", "::/"] { assert !is_absolute_in(.Windows, path) }
+    assert is_absolute_in(.Posix, "/a") && !is_absolute_in(.Posix, "C:\\a") && !is_absolute_in(.Posix, "")
+}
+
+test "times and dates" {
+    assert format_iso(0) == "1970-01-01T00:00:00.000Z" && format_iso(-1) == "1969-12-31T23:59:59.999Z"
+    assert floor_mod(std.i64.MIN, 1000) == 192 && floor_mod(-7, 3) == 2 && floor_mod(7, -3) == -2 && floor_mod(std.i64.MAX, 1000) == 807
+    // Rust prints these too. A caller can send any time.
+    assert format_iso(std.i64.MIN).ends_with("Z") && format_iso(std.i64.MAX).ends_with("Z")
+    assert format_iso(1709164800123) == "2024-02-29T00:00:00.123Z"
+    assert parse_date_ms("2024-02-29T00:00:00.123Z") == .Some(1709164800123.0)
+    assert parse_date_ms("2024-02-29T02:00:00+02:00") == .Some(1709164800000.0)
+    assert parse_date_ms("2024-01-01T9000000000000000000:00:00Z") is .Some(_) && parse_date_ms("2024-01-01T1:9000000000000000000:9223372036854775807") is .Some(_)
+    assert parse_date_ms("2024-13-01") is .None && parse_date_ms("bad") is .None
+}
+
+test "patterns prefer the leftmost match and the first alternative" {
+    let p = Pattern.new("(?i)^user:\\s*(.*)$")
+    let hit = p.find("USER:  hi", 0) ?? Hit { start: 9, end: 9 }
+    assert hit.start == 0 && hit.open == 7 && hit.close == 9
+    assert Pattern.new("a|ab").find("xab", 0) == .Some(Hit { start: 1, end: 2 })
+    assert Pattern.new("(?is)<m>.*?</m>").replace("a<m>1\n</M>b<m>2</m>", "") == "ab"
+    assert Pattern.new("(?i)\\bskill\\b").matches("a ſKILL.") && !Pattern.new("\\bskill\\b").matches("skills")
+    assert Pattern.new("x{2,3}").find("xxxx", 0) == .Some(Hit { start: 0, end: 3 })
+}
+
+test "the SQLite layer reports codes, positions and types" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:", READ_WRITE)?
+        defer db.close()
+        db.batch("CREATE TABLE t(a TEXT NOT NULL, b INTEGER UNIQUE); INSERT INTO t VALUES('x',1);")?
+        let codes: Vec<str> = []
+        for sql in ["INSERT INTO t VALUES(NULL,2)", "INSERT INTO t VALUES('y',1)", "SELEC 1", "SELECT nope FROM t", "", "SELECT 1; SELECT 2"] {
+            let _: i64 = try { db.run(sql, [])? } catch { Fault { code, message } => { codes.push("$code|$message"); 0 } }
+        }
+        assert codes[0] == "SQLITE_CONSTRAINT_NOTNULL|NOT NULL constraint failed: t.a"
+        assert codes[1] == "SQLITE_CONSTRAINT_UNIQUE|UNIQUE constraint failed: t.b"
+        assert codes[2] == "error|near \"SELEC\": syntax error in SELEC 1 at offset 0"
+        assert codes[3] == "error|no such column: nope in SELECT nope FROM t at offset 7"
+        assert codes[4] == "error|SQL is empty or comment only" && codes[5] == "error|Multiple statements provided"
+        let wrong = try { let _ = db.int("SELECT a FROM t", [])?; "" } catch { Fault { message, .. } => message }
+        assert wrong == "Invalid column type Text at index: 0, name: a"
+        let none = try { let _ = db.int("SELECT b FROM t WHERE a = ?", [.Text("q")])?; "" } catch { Fault { message, .. } => message }
+        assert none == NO_ROWS
+    }
+}
+
+test "an unfinished transaction rolls back, and a kept statement can be reused" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:", READ_WRITE)?
+        defer db.close()
+        db.batch("CREATE TABLE t(a)")?
+        {
+            db.begin()?
+            defer db.finish()
+            let _ = db.run_cached("INSERT INTO t VALUES(?)", [.Int(1)])?
+        }
+        assert db.is_autocommit() && db.int("SELECT count(*) FROM t", [])? == 0
+        for i in 0..50 { let _ = db.run_cached("INSERT INTO t VALUES(?)", [.Int(i.to_i64())])? }
+        // The same statement twice at once needs two compilations.
+        let a = db.cached("SELECT a FROM t ORDER BY a", [])?
+        let b = db.cached("SELECT a FROM t ORDER BY a", [])?
+        assert a.next()? && a.next()? && b.next()?
+        assert a.int(0)? == 1 && b.int(0)? == 0
+        a.end()
+        b.end()
+    }
+}
+
+test "gzip streams split anywhere" {
+    provide { Sqlite, Zlib } {
+        let source = std.text.repeat("poracode transfer ", 5000)
+        let packed: Vec<u8> = []
+        let room = Vec.filled<u8>(777, 0)
+        let w = Gzip.writer()?
+        let at: u64 = 0
+        while true {
+            let flow = w.run(std.bytes.of_str(source)[at..source.len()], mut room.slice_mut(0, 777), true) catch { _ => return assert false }
+            at += flow.used
+            for i in 0..flow.made { packed.push(room[i]) }
+            if flow.ended { break }
+        }
+        w.close()
+        let r = Gzip.reader()?
+        let text = std.bytes.Bytes.new()
+        at = 0
+        while true {
+            let end = std.num.min(at + 100, packed.len())
+            let flow = r.run(packed.view_of()[at..end], mut room.slice_mut(0, 777), false) catch { _ => return assert false }
+            at += flow.used
+            text.push_bytes(room.view_of()[0..flow.made])
+            if flow.ended { break }
+        }
+        r.close()
+        assert text.to_str()? == source
+        let bad = Gzip.reader()?
+        let refused = try { let _ = bad.run(std.bytes.of_str("not gzip at all"), mut room.slice_mut(0, 777), false)?; false } catch { problem => problem == .Header }
+        bad.close()
+        assert refused
+    }
+}
+
+test "the current time is the time of day" {
+    provide { std.sys.Host } {
+        // Past 2026-12-01 and before 2100, and the text says the same.
+        let now = now_ms()
+        assert now > 1796083200000 && now < 4102444800000
+        let shown = parse_date_ms(now_iso()) ?? 0.0
+        assert shown >= now.to_f64() && shown < now.to_f64() + 60000.0
+    }
+}

@@ -1,0 +1,144 @@
+namespace hostdb.migrations
+
+// The saved conversation text index: its projection, triggers and generation.
+pub const SEARCH_GENERATION: str = "4.visual2"
+
+priv fn dirty(thread: str, item: str) -> str {
+    "
+    DELETE FROM conversation_search_documents WHERE thread_id = ${thread} AND item_id = ${item};
+    INSERT INTO conversation_search_pending(thread_id, item_id)
+      SELECT thread_id, item_id FROM thread_runtime_items
+      WHERE thread_id = ${thread} AND item_id = ${item}
+        AND parent_item_id IS NULL AND type IN ('user_message', 'assistant_message')
+      ON CONFLICT(thread_id, item_id) DO UPDATE SET revision = excluded.revision;"
+}
+
+priv fn install_key_moves(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"CREATE TRIGGER IF NOT EXISTS search_runtime_item_key_move
+    BEFORE UPDATE OF thread_id, item_id ON thread_runtime_items
+    WHEN OLD.thread_id != NEW.thread_id OR OLD.item_id != NEW.item_id BEGIN
+      DELETE FROM conversation_search_documents WHERE thread_id = OLD.thread_id AND item_id = OLD.item_id;
+      DELETE FROM conversation_search_pending WHERE thread_id = OLD.thread_id AND item_id = OLD.item_id;
+    END;"#)?
+    for table in ["thread_runtime_item_stream_chunks", "thread_runtime_item_stream_heads"] {
+        conn.batch("CREATE TRIGGER IF NOT EXISTS search_${table}_owner_move
+      BEFORE UPDATE OF thread_id, item_id ON ${table}
+      WHEN OLD.thread_id != NEW.thread_id OR OLD.item_id != NEW.item_id BEGIN
+        ${dirty("OLD.thread_id", "OLD.item_id")} END;")?
+    }
+    let thread = "(SELECT thread_id FROM thread_runtime_item_stream_heads WHERE head_id = OLD.head_id)"
+    let item = "(SELECT item_id FROM thread_runtime_item_stream_heads WHERE head_id = OLD.head_id)"
+    conn.batch("CREATE TRIGGER IF NOT EXISTS search_head_block_owner_move
+    BEFORE UPDATE OF head_id ON thread_runtime_item_stream_head_blocks
+    WHEN OLD.head_id != NEW.head_id BEGIN
+      ${dirty(thread, item)} END;")?
+}
+
+pub fn create_search_schema(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch(r#"
+    CREATE TABLE conversation_search_meta (id INTEGER PRIMARY KEY CHECK(id = 1), generation TEXT NOT NULL);
+    INSERT INTO conversation_search_meta VALUES (1, '');
+    CREATE TABLE conversation_search_documents (
+      id INTEGER PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      UNIQUE(thread_id, item_id),
+      FOREIGN KEY(thread_id, item_id) REFERENCES thread_runtime_items(thread_id, item_id) ON DELETE CASCADE
+    );
+    CREATE VIRTUAL TABLE conversation_search_fts USING fts5(
+      text, content='conversation_search_documents', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER conversation_search_insert AFTER INSERT ON conversation_search_documents BEGIN
+      INSERT INTO conversation_search_fts(rowid, text) VALUES (NEW.id, NEW.text);
+    END;
+    CREATE TRIGGER conversation_search_delete AFTER DELETE ON conversation_search_documents BEGIN
+      INSERT INTO conversation_search_fts(conversation_search_fts, rowid, text) VALUES ('delete', OLD.id, OLD.text);
+    END;
+    CREATE TABLE conversation_search_pending (
+      thread_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      revision INTEGER PRIMARY KEY AUTOINCREMENT,
+      UNIQUE(thread_id, item_id),
+      FOREIGN KEY(thread_id, item_id) REFERENCES thread_runtime_items(thread_id, item_id) ON DELETE CASCADE
+    );
+  "#)?
+    for table in ["thread_runtime_items", "thread_runtime_item_stream_chunks", "thread_runtime_item_stream_heads"] {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            let row = if action == "DELETE" { "OLD" } else { "NEW" }
+            conn.batch("CREATE TRIGGER search_${table}_$action AFTER $action ON $table BEGIN\n        ${dirty("$row.thread_id", "$row.item_id")} END;")?
+        }
+    }
+    for action in ["INSERT", "UPDATE", "DELETE"] {
+        let row = if action == "DELETE" { "OLD" } else { "NEW" }
+        let thread = "(SELECT thread_id FROM thread_runtime_item_stream_heads WHERE head_id = $row.head_id)"
+        let item = "(SELECT item_id FROM thread_runtime_item_stream_heads WHERE head_id = $row.head_id)"
+        conn.batch("CREATE TRIGGER search_head_block_${action}
+      AFTER ${action} ON thread_runtime_item_stream_head_blocks BEGIN
+      ${dirty(thread, item)} END;")?
+    }
+    install_key_moves(conn)?
+}
+
+// `^([1-9]\d*)\.visual([1-9]\d*)$` with the newest known policy and visual.
+priv fn known_generation(text: str) -> bool {
+    let .Some(pair) = hostdb.split_once(text, ".visual") else { return false }
+    let newest: Vec<i64> = [4, 2]
+    let parts = [pair.0.clone(), pair.1.clone()]
+    for i in 0..2u64 {
+        if parts[i].is_empty() || parts[i].byte(0) == 48 || parts[i].byte(0) == 43 || parts[i].byte(0) == 45 { return false }
+        let .Some(n) = hostdb.parse_int(parts[i]) else { return false }
+        if n > newest[i] { return false }
+    }
+    true
+}
+
+priv fn stored_generation(conn: hostdb.Db) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let kind = conn.find_text("SELECT type FROM sqlite_master WHERE name = 'conversation_search_meta'", []) ?? .None
+    let .Some(table) = kind else {
+        if marker_version(conn) >= 63 { fail hostdb.failed("Conversation search index metadata is missing.") }
+        return .None
+    }
+    let broken = "Conversation search index metadata is incomplete or malformed."
+    if table != "table" { fail hostdb.failed(broken) }
+    let found = conn.find_text("SELECT generation FROM conversation_search_meta WHERE id = 1", []) ?? .None
+    let .Some(generation) = found else { fail hostdb.failed(broken) }
+    if !generation.is_empty() && !known_generation(generation) {
+        fail hostdb.failed("Conversation search index has a newer or unknown generation.")
+    }
+    .Some(generation.clone())
+}
+
+pub fn assert_search_ready(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let generation = stored_generation(conn)?
+    if (generation ?? "") != SEARCH_GENERATION {
+        fail hostdb.failed("Conversation search projection requires an owning startup upgrade.")
+    }
+    for name in ["search_runtime_item_key_move", "search_thread_runtime_item_stream_chunks_owner_move",
+                 "search_thread_runtime_item_stream_heads_owner_move", "search_head_block_owner_move"] {
+        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?"
+        if !(conn.exists(sql, [.Text(name)]) ?? false) { fail hostdb.failed("Conversation search projection is missing $name.") }
+    }
+}
+
+pub fn ensure_search_generation(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let missing = "Conversation search index metadata is missing."
+    let .Some(generation) = stored_generation(conn)? else { fail hostdb.failed(missing) }
+    if generation == SEARCH_GENERATION { return assert_search_ready(conn)? }
+    conn.begin()?
+    defer conn.finish()
+    let .Some(current) = stored_generation(conn)? else { fail hostdb.failed(missing) }
+    // Another connection may have rebuilt it while this one waited.
+    if current == SEARCH_GENERATION { return assert_search_ready(conn)? }
+    rebuild_search(conn)?
+    conn.commit()?
+}
+
+pub fn rebuild_search(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    install_key_moves(conn)?
+    conn.batch("DELETE FROM conversation_search_documents; DELETE FROM conversation_search_pending;")?
+    conn.batch(r#"INSERT INTO conversation_search_pending(thread_id, item_id)
+      SELECT thread_id, item_id FROM thread_runtime_items
+      WHERE parent_item_id IS NULL AND type IN ('user_message', 'assistant_message') ORDER BY rowid ASC"#)?
+    let _ = conn.run("UPDATE conversation_search_meta SET generation = ? WHERE id = 1", [.Text(SEARCH_GENERATION)])?
+}

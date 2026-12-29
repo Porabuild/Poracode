@@ -1,0 +1,197 @@
+namespace hostdb.writes
+
+// Bring the catalog in line with what the renderer shows, or delete a part of
+// it. The memory of deleted threads is captured in the same transaction.
+priv fn row_shape(member: str) -> Record {
+    Record { name: if member == "project" { "ProjectRow" } else { "ThreadRow" }, fields: [field(member, .Any), field("sortOrder", .Int)] }
+}
+priv fn changes_shape() -> Record {
+    Record { name: "Changes", fields: [
+        field("projects", list(.Row(row_shape("project")))), field("threads", list(.Row(row_shape("thread")))), field("deletedProjectIds", list(.Text)),
+        field("deletedThreadIds", list(.Text)), maybe("projectOrder", list(.Text)), maybe("threadOrder", list(.Text)), field("viewJson", .Text)
+    ] }
+}
+priv fn snapshot_shape() -> Record { Record { name: "Snapshot", fields: [field("projects", list(.Any)), field("threads", list(.Any)), field("viewJson", .Text)] } }
+
+priv struct Repair { moved: Vec<hostdb.migrations.Rehomed> = [], recovered: Vec<str> = [] }
+
+// The changes that make the database equal to a complete snapshot.
+priv fn snapshot_changes(conn: hostdb.Db, given: hostdb.J, mut repair: Repair) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let fold = std.os.target() is .MacOs
+    let supplied: Set<str> = Set.new()
+    let identities: Set<str> = Set.new()
+    let all: Vec<hostdb.J> = []
+    for project in given.array_at("projects") ?? [] {
+        let _ = supplied.insert(hostdb.need_text(project, "id")?)
+        let _ = identities.insert(hostdb.migrations.project_identity(project, fold))
+        all.push(project.clone())
+    }
+    // Take omitted projects back only when the renderer still shows their
+    // folder. An older copy of a supplied one would restore cleared settings.
+    let existing: Vec<str> = []
+    let stored = hostdb.migrations.star_rows(conn, "SELECT * FROM projects", []) catch { f => fail f.plain() }
+    for row in stored {
+        let project = hostdb.migrations.project_of_row(row)
+        let id = project.text_at("id")
+        if !supplied.contains_str(id) && identities.contains(hostdb.migrations.project_identity(project, fold)) { all.push(project) }
+        existing.push(id)
+    }
+    let unique = hostdb.migrations.dedupe_projects(all, fold)
+    let places: Map<str, str> = Map.new()
+    for m in unique.moved { places.insert(m.from.clone(), m.to.clone()) }
+    let kept: Set<str> = Set.new()
+    let projects: Vec<hostdb.J> = []
+    for i in 0..unique.projects.len() {
+        let _ = kept.insert(hostdb.need_text(unique.projects[i], "id")?)
+        projects.push(hostdb.record([("project", unique.projects[i].clone()), ("sortOrder", .Int(i.to_i64()))]))
+    }
+    let mirrored: Set<str> = Set.new()
+    let threads: Vec<hostdb.J> = []
+    let shown = given.array_at("threads") ?? []
+    for i in 0..shown.len() {
+        let _ = mirrored.insert(hostdb.need_text(shown[i], "id")?)
+        let thread = shown[i].clone()
+        if places.lookup_str(hostdb.need_text(thread, "projectId")?) is .Some(to) { thread.set_text("projectId", to) }
+        threads.push(hostdb.record([("thread", thread), ("sortOrder", .Int(i.to_i64()))]))
+    }
+    let gone: Vec<hostdb.J> = []
+    {
+        let rows = conn.query("SELECT t.id, t.project_id, m.thread_id IS NOT NULL FROM threads t LEFT JOIN main_created_threads m ON t.id = m.thread_id", [])?
+        defer rows.end()
+        while rows.next()? {
+            let id = rows.text(0)?
+            let project = rows.text(1)?
+            let unmirrored = rows.flag(2)?
+            if mirrored.contains_str(id) { continue }
+            let has_project = kept.contains_str(project)
+            if places.contains_str(project) || (has_project && !supplied.contains_str(project)) { repair.recovered.push(id) }
+            else if !has_project || !unmirrored { gone.push(.Str(id)) }
+        }
+    }
+    let view_ = given.text_at("viewJson")
+    if !places.is_empty() { if hostdb.read_json(view_) is .Some(v) { view_ = hostdb.migrations.remap_view(v, places).serde() } }
+    repair.moved = unique.moved.clone()
+    existing.retain { id => !kept.contains_str(id) }
+    hostdb.record([("projects", .Arr(projects)), ("threads", .Arr(threads)), ("deletedProjectIds", .strings(existing)), ("deletedThreadIds", .Arr(gone)), ("viewJson", .Str(view_))])
+}
+
+priv fn write_projects(conn: hostdb.Db, changes: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for row in changes.array_at("projects") ?? [] { hostdb.upsert_project(conn, row.copy_at("project"), row.int_at("sortOrder") ?? 0)? }
+}
+priv fn delete_project_row(conn: hostdb.Db, id: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("DELETE FROM projects WHERE id = ?", [.Text(id)])?
+    let _ = conn.run_cached("DELETE FROM project_notes WHERE project_id = ?", [.Text(id)])?
+}
+priv fn reindex(conn: hostdb.Db, table: str, order: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let ids = texts_in(order)
+    for i in 0..ids.len() { let _ = conn.run_cached("UPDATE $table SET sort_order = ? WHERE id = ?", [.Int(i.to_i64()), .Text(ids[i])])? }
+}
+
+pub fn sync_catalog(conn: hostdb.Db, params: hostdb.J, complete: bool) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    let repair = Repair {}
+    let changes = if complete { snapshot_changes(conn, decode(params, .Row(snapshot_shape()))?, mut repair)? } else { decode(params, .Row(changes_shape()))? }
+    let projects = changes.array_at("projects") ?? []
+    let threads = changes.array_at("threads") ?? []
+    // Look at the stored rows before a cascade can remove what a newer app
+    // wrote.
+    for row in projects { guard_selection(conn, PROJECT_DRAFT, hostdb.need_text(row.copy_at("project"), "id")?)? }
+    for m in repair.moved { guard_selection(conn, PROJECT_DRAFT, m.from)? }
+    for row in threads { guard_selection(conn, THREAD_CONFIG, hostdb.need_text(row.copy_at("thread"), "id")?)? }
+    let deleted_projects = texts_in(changes.copy_at("deletedProjectIds"))
+    let deleted_threads = texts_in(changes.copy_at("deletedThreadIds"))
+    let deleted = deleted_threads.clone()
+    let seen: Set<str> = Set.new()
+    for id in deleted { let _ = seen.insert(id.clone()) }
+    for id in deleted_projects {
+        if repair.moved.any({ m => m.from == id }) { continue }
+        for thread in conn.texts("SELECT id FROM threads WHERE project_id = ?", [.Text(id)])? { if seen.insert(thread.clone()) { deleted.push(thread.clone()) } }
+    }
+    hostdb.memory.spool_deletions(conn, params, deleted)?
+    if complete {
+        write_projects(conn, changes)?
+        if !repair.moved.is_empty() { hostdb.migrations.rehome_references(conn, repair.moved) catch { f => fail f.plain() } }
+    }
+    for id in deleted_projects { delete_project_row(conn, id)? }
+    if !complete { write_projects(conn, changes)? }
+    let now = hostdb.now_ms()
+    for id in deleted_threads {
+        let _ = conn.run_cached("DELETE FROM threads WHERE id = ?", [.Text(id)])?
+        let _ = conn.run_cached("DELETE FROM main_created_threads WHERE thread_id = ?", [.Text(id)])?
+        let _ = conn.run_cached("UPDATE checkpoint_revert_operations SET outcome = 'ambiguous', updated_at = ? WHERE thread_id = ? AND outcome = 'running'", [.Int(now), .Text(id)])?
+    }
+    for row in threads {
+        upsert_thread_row(conn, row.copy_at("thread"), .Int(row.int_at("sortOrder") ?? 0), UpsertOptions { owner: .Stored, reports: false })?
+        let id = hostdb.need_text(row.copy_at("thread"), "id")?
+        let _ = conn.run_cached("DELETE FROM main_created_threads WHERE thread_id = ?", [.Text(id)])?
+    }
+    for id in repair.recovered { let _ = conn.run_cached("INSERT OR IGNORE INTO main_created_threads (thread_id) VALUES (?)", [.Text(id)])? }
+    reindex(conn, "projects", changes.copy_at("projectOrder"))?
+    reindex(conn, "threads", changes.copy_at("threadOrder"))?
+    put_state(conn, "view", changes.text_at("viewJson"))?
+    conn.commit()?
+    hostdb.record([("deletedIds", .strings(deleted)), ("repaired", .Bool(!repair.moved.is_empty()))])
+}
+
+// Checkpoint reverts that still run in these threads.
+priv struct Running { threads: Vec<str>, keys: Vec<str> }
+priv fn running_reverts(conn: hostdb.Db, ids: str) -> Running needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(r#"SELECT thread_id, operation_key FROM checkpoint_revert_operations
+            WHERE outcome='running' AND thread_id IN (SELECT value FROM json_each(?)) ORDER BY thread_id,operation_key"#, [.Text(ids)])?
+    defer rows.end()
+    let found = Running { threads: [], keys: [] }
+    while rows.next()? {
+        let thread = rows.text(0)?
+        let n = found.threads.len()
+        if n == 0 || found.threads[n - 1] != thread { found.threads.push(thread) }
+        found.keys.push(rows.text(1)?)
+    }
+    found
+}
+
+pub fn mutation_admission(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let asked = params.copy_at("threadIds")
+    if !asked.is_array() || texts_in(asked).len() != asked.len() { fail hostdb.failed("Expected thread IDs") }
+    let ids = asked.serde()
+    conn.begin_deferred()?
+    defer conn.finish()
+    let running = running_reverts(conn, ids)?
+    let unresolved = params.is_true("workspace") && conn.holds(r#"SELECT EXISTS(SELECT 1 FROM thread_workspace_grant_operations
+            WHERE thread_id IN (SELECT value FROM json_each(?)) AND state IN ('pending','dispatched','ambiguous'))"#, [.Text(ids)])?
+    conn.commit()?
+    hostdb.record([("threadIds", .strings(running.threads)), ("operationKeys", .strings(running.keys)), ("unresolved", .Bool(unresolved))])
+}
+
+// A delete by the user waits for a running revert. `reviewed` callers get the
+// list of what is in the way instead of an error.
+pub fn delete_thread(conn: hostdb.Db, params: hostdb.J, reviewed: bool) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "threadId")?
+    conn.begin()?
+    defer conn.finish()
+    if params.get("housekeeping") is .Some(guard) { check_purge(conn, id, guard)? }
+    let ids = [id.clone()]
+    if blocked_delete(conn, params, ids, reviewed)? is .Some(reply) { return reply }
+    let _ = conn.run("DELETE FROM threads WHERE id = ?", [.Text(id)])?
+    conn.commit()?
+    if reviewed { hostdb.record([("deletedIds", .strings(ids))]) } else { .Null }
+}
+pub fn delete_project(conn: hostdb.Db, params: hostdb.J, reviewed: bool) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "projectId")?
+    conn.begin()?
+    defer conn.finish()
+    let ids = conn.texts("SELECT id FROM threads WHERE project_id=? ORDER BY id", [.Text(id)])?
+    if blocked_delete(conn, params, ids, reviewed)? is .Some(reply) { return reply }
+    delete_project_row(conn, id)?
+    conn.commit()?
+    if reviewed { hostdb.record([("deletedIds", .strings(ids))]) } else { .Null }
+}
+priv fn blocked_delete(conn: hostdb.Db, params: hostdb.J, ids: [str], reviewed: bool) -> Option<hostdb.J> needs { hostdb.Engine } fails { hostdb.Fault } {
+    let running = running_reverts(conn, hostdb.J.strings(ids).serde())?
+    if !running.threads.is_empty() {
+        if !reviewed { fail hostdb.Fault { code: "CHECKPOINT_REVERT_ACTIVE", message: "Complete the running checkpoint revert before deleting." } }
+        return .Some(hostdb.record([("blockedIds", .strings(running.threads)), ("operationKeys", .strings(running.keys))]))
+    }
+    hostdb.memory.spool_deletions(conn, params, ids)?
+    .None
+}

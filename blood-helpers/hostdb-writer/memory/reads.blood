@@ -1,0 +1,203 @@
+namespace hostdb.memory
+
+pub fn list_entries(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = input.owned_at("projectId")
+    entry_values(if project is .Some(_) { scoped_entries(conn, project, input.owned_at("repoKey"))? } else { active_entries(conn)? })
+}
+pub fn project_ids(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    hostdb.J.strings(conn.texts(r#"SELECT id FROM projects
+        UNION SELECT project_id FROM memory_entries WHERE project_id IS NOT NULL
+        UNION SELECT project_id FROM memory_tombstones WHERE project_id IS NOT NULL
+        UNION SELECT project_id FROM memory_candidates WHERE project_id IS NOT NULL"#, [])?)
+}
+pub fn spooled(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT id,thread_id,project_id,text FROM memory_capture_spool
+        ORDER BY created_at,id LIMIT 25"#, [])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? {
+        let v = hostdb.J.object()
+        v.set_text("id", rows.text(0)?)
+        v.set_text("threadId", rows.text(1)?)
+        v.set("projectId", hostdb.J.maybe(rows.text_opt(2)?))
+        v.set_text("text", rows.text(3)?)
+        found.push(v)
+    }
+    .Arr(found)
+}
+pub fn thread_mode(conn: hostdb.Db, input: hostdb.J) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(input, "threadId")?
+    conn.text("SELECT COALESCE((SELECT mode FROM memory_thread_state WHERE thread_id=?),'learn')", [.Text(thread)])?
+}
+
+pub fn status(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let project = input.owned_at("projectId")
+    let real = real_project(project)
+    let repo = if real is .None { Option<str>.None } else { input.owned_at("repoKey") }
+    let rows = conn.cached(r#"SELECT
+        (SELECT COUNT(*) FROM memory_candidates WHERE status IN ('pending','conflict')),
+        (SELECT COUNT(*) FROM memory_entries WHERE archived=0 AND
+        (?1 IS NULL OR scope='global' OR (scope='project' AND (project_id=?2 OR repo_key=?3)))),
+        (SELECT COUNT(*) FROM memory_skill_suggestions WHERE status='suggested'),
+        CASE WHEN ?4 IS NOT NULL THEN COALESCE((SELECT mode FROM memory_thread_state WHERE thread_id=?4),'learn') END,
+        d.id,d.finished_at,d.report_json FROM (SELECT 1)
+        LEFT JOIN (SELECT id,finished_at,report_json FROM memory_dream_runs
+        WHERE undone=0 ORDER BY started_at DESC LIMIT 1) d ON 1"#,
+        [hostdb.text_or_null(project), hostdb.text_or_null(real), hostdb.text_or_null(repo), hostdb.text_or_null(input.owned_at("threadId"))])?
+    defer rows.end()
+    rows.expect()?
+    let report = rows.text_opt(6)?
+    let v = hostdb.J.object()
+    v.set("pendingCandidates", .Int(rows.int(0)?))
+    v.set("entryCount", .Int(rows.int(1)?))
+    v.set("suggestionCount", .Int(rows.int(2)?))
+    v.set("threadMode", hostdb.J.maybe(rows.text_opt(3)?))
+    v.set("lastDreamRunId", hostdb.J.maybe(rows.text_opt(4)?))
+    v.set("lastDreamAt", hostdb.J.maybe(rows.text_opt(5)?))
+    let counts = if report is .Some(s) { read_report(s) } else { Option<Counts>.None }
+    if counts is .Some(c) {
+        let shown = hostdb.J.object()
+        shown.set("promoted", hostdb.J.unsigned(c.promoted))
+        shown.set("suggested", hostdb.J.unsigned(c.suggested))
+        shown.set("retired", hostdb.J.unsigned(c.retired))
+        v.set("lastDreamCounts", shown)
+    } else { v.set("lastDreamCounts", .Null) }
+    v.set("lastDreamSummary", hostdb.J.maybe(report))
+    v
+}
+
+priv const SUGGESTION: [str; 11] = ["id", "projectId", "name", "description", "body", "scope", "availability", "why", "status", "createdAt", "updatedAt"]
+pub fn suggestions(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT id,project_id,name,description,body,scope,availability,why,status,created_at,updated_at
+        FROM memory_skill_suggestions WHERE status='suggested'
+        AND (?1 IS NULL OR project_id IS NULL OR project_id=?1) AND (?2 IS NULL OR id=?2)
+        ORDER BY created_at DESC"#,
+        [hostdb.text_or_null(input.owned_at("projectId")), hostdb.text_or_null(input.owned_at("id"))])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? {
+        let v = hostdb.J.object()
+        for i in 0..SUGGESTION.len() { v.set(SUGGESTION[i], if i == 1 { hostdb.J.maybe(rows.text_opt(1)?) } else { .Str(rows.text(i)?) }) }
+        found.push(v)
+    }
+    .Arr(found)
+}
+
+// The last Dream when a new one is due, null when there was none, or false.
+pub fn dream_schedule(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT (SELECT value FROM memory_meta WHERE key='lastDreamAt')
+        WHERE EXISTS (SELECT 1 FROM memory_candidates WHERE status IN ('pending','conflict'))
+        OR EXISTS (
+        SELECT 1 FROM memory_entries
+        WHERE archived=0 AND locked_by_user=0 AND pinned=0
+        GROUP BY scope, CASE WHEN scope='global' THEN '' ELSE COALESCE(NULLIF(TRIM(repo_key),''), project_id, '') END
+        HAVING SUM(CASE WHEN source='learned' THEN 1 ELSE 0 END) >= ?1 OR COUNT(*) > ?2
+        )"#, [.Int(LEARNED_THRESHOLD), .Int(BUCKET_LIMIT)])?
+    defer rows.end()
+    if rows.next()? { hostdb.J.maybe(rows.text_opt(0)?) } else { .Bool(false) }
+}
+
+// What a capture should know already, in at most 30 lines.
+pub fn capture_hints(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let privacy = Privacy.new()
+    let lines: Vec<str> = []
+    let used: u64 = 0
+    for e in scoped_entries(conn, input.owned_at("projectId"), input.owned_at("repoKey"))? {
+        if lines.len() >= 30 { break }
+        let clean = privacy.clean(e.summary)
+        if clean.is_empty() { continue }
+        let line = "- [${privacy.clean(e.category)}/${e.scope}] $clean"
+        let size = hostdb.js_len(line) + 1
+        if used + size > 3500 { break }
+        used += size
+        lines.push(line)
+    }
+    .Str(std.text.join(lines, "\n"))
+}
+
+priv const MOST_BYTES: u64 = 2097152
+
+// The next part of one thread that has something to teach. One thread at a
+// time, so that none can become private while it waits in a batch.
+pub fn capture_slice(conn: hostdb.Db, given: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let input = by_position(given, ["after", "nowMs", "settleMs", "remainingRows", "remainingBytes"], 5)?
+    let after = text(input, "after")?
+    let now = int(input, "nowMs")?
+    let settle = int_opt(input, "settleMs")?
+    let most_rows = count(input, "remainingRows")?
+    if most_rows > 4294967295 { fail bad() }
+    let bytes = count(input, "remainingBytes")?
+    if most_rows == 0 || bytes == 0 { return .Null }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let settled: Option<i64> = if settle is .Some(ms) { .Some(minus(now, ms)) } else { .None }
+    let thread = ""
+    let project = ""
+    let from: i64 = 0
+    // Rows from before the user turned capture on count as read, unseen.
+    let old = false
+    {
+        let rows = conn.query(r#"WITH pending AS (
+            SELECT t.id,t.project_id,COALESCE(s.last_item_position,-1) AS cursor,
+            COALESCE(unixepoch(COALESCE(t.last_turn_ended_at,t.updated_at),'subsec') <
+            (SELECT unixepoch(value,'subsec') FROM memory_meta WHERE key='captureCutoffAt'),0) AS historical,
+            t.done OR t.archived OR round(unixepoch(t.last_turn_ended_at,'subsec')*1000)<=?3 AS settled
+            FROM threads t LEFT JOIN memory_thread_state s ON s.thread_id=t.id
+            WHERE t.id>?1 AND t.parent_thread_id IS NULL AND COALESCE(s.mode,'learn')='learn'
+            AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.thread_id=t.id)
+            AND COALESCE(round(unixepoch(s.next_attempt_at,'subsec')*1000)>?2,0)=0
+            AND (t.done OR t.archived OR t.status IN ('idle','finished','inactive')))
+            SELECT id,project_id,cursor,historical FROM pending p
+            WHERE (historical OR settled) AND EXISTS (
+            SELECT 1 FROM thread_runtime_items i WHERE i.thread_id=p.id AND i.position>p.cursor
+            AND i.parent_item_id IS NULL AND i.type IN ('user_message','assistant_message'))
+            ORDER BY id LIMIT 1"#, [.Text(after), .Int(now), hostdb.int_or_null(settled)])?
+        defer rows.end()
+        if !rows.next()? { return .Null }
+        thread = rows.text(0)?
+        project = rows.text(1)?
+        from = rows.int(2)?
+        old = rows.flag(3)?
+    }
+    let rows = conn.cached(r#"SELECT position,item_id,type,state,
+        CASE WHEN NOT ?4 THEN payload END,
+        CASE WHEN NOT ?4 AND type='assistant_message' THEN streams END
+        FROM thread_runtime_items WHERE thread_id=?1 AND position>?2
+        AND parent_item_id IS NULL AND type IN ('user_message','assistant_message')
+        ORDER BY position LIMIT ?3"#, [.Text(thread), .Int(from), .Int(std.num.min(most_rows, 500).to_i64()), hostdb.flag(old)])?
+    defer rows.end()
+    let limit = std.num.min(bytes, MOST_BYTES)
+    let used: u64 = 0
+    let cursor = from
+    let taken: i64 = 0
+    let transcript = Transcript.new()
+    while rows.next()? {
+        let position = rows.int(0)?
+        if old { cursor = position; taken += 1; continue }
+        let m = read_message(conn, thread, rows)?
+        let size = 16 + (if m.payload is .Some(s) { s.len() } else { 0 }) + (if m.stream is .Some(s) { s.len() } else { 0 })
+        if used + size > limit && (taken > 0 || limit < MOST_BYTES) { break }
+        cursor = position
+        taken += 1
+        // Skip one huge record unseen. A part of it could hold a part of a secret.
+        if size > limit { used = limit; break }
+        used += size
+        transcript.push(m.kind, m.payload, m.stream)
+    }
+    if taken == 0 { return .Null }
+    let v = hostdb.J.object()
+    v.set_text("threadId", thread)
+    v.set_text("projectId", project)
+    v.set("expectedCursor", .Int(from))
+    v.set("cursor", .Int(cursor))
+    v.set("bytes", hostdb.J.unsigned(used))
+    v.set("rows", .Int(taken))
+    v.set_text("text", transcript.finish(Privacy.new()))
+    v
+}
+// i64::saturating_sub
+priv fn minus(a: i64, b: i64) -> i64 {
+    if b > 0 && a < std.i64.MIN + b { return std.i64.MIN }
+    if b < 0 && a > std.i64.MAX + b { return std.i64.MAX }
+    a - b
+}

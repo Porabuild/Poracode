@@ -1,0 +1,97 @@
+namespace hostdb.images
+
+// Where a stored item refers to an image: the path in its payload and the hash.
+@derive(Eq)
+pub struct Reference { pub path: str, pub hash: str }
+
+pub fn item_references(conn: hostdb.Db, thread: str, item: str) -> Vec<Reference> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT path_json, blob_hash FROM thread_runtime_item_image_refs WHERE thread_id = ? AND item_id = ?",
+                           [.Text(thread), .Text(item)])?
+    defer rows.end()
+    let found: Vec<Reference> = []
+    while rows.next()? { found.push(Reference { path: rows.text(0)?, hash: rows.text(1)? }) }
+    found
+}
+
+// Keep the references whose object is still in the payload.
+pub fn retained(payload: hostdb.J, existing: [Reference]) -> Vec<Reference> {
+    let kept: Vec<Reference> = []
+    for r in existing {
+        let .Some(path) = parse_path(r.path) else { continue }
+        let .Some(at) = read_at(payload, path) else { continue }
+        if is_stub(at) && at.is_text("hash", r.hash) { kept.push(r.clone()) }
+    }
+    kept
+}
+
+pub fn store_image(conn: hostdb.Db, image: Extracted) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let width: hostdb.Arg = if image.size is .Some(s) { .Int(s.width) } else { .Null }
+    let height: hostdb.Arg = if image.size is .Some(s) { .Int(s.height) } else { .Null }
+    let _ = conn.run_cached(r#"INSERT OR IGNORE INTO runtime_inline_image_blobs
+                       (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+                            [.Text(image.hash), .Text(image.encoding), .Text(image.header), .Text(image.mime), .Blob(image.bytes),
+                             .Int(image.inline_bytes), width, height])?
+}
+
+priv fn known(all: [Reference], path: str) -> Option<view str> from { all } {
+    for r in all { if r.path == path { return .Some(r.hash) } }
+    .None
+}
+pub fn sync_references(conn: hostdb.Db, thread: str, item: str, refs: [Reference], existing: [Reference]) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if refs.is_empty() {
+        if !existing.is_empty() {
+            let _ = conn.run_cached("DELETE FROM thread_runtime_item_image_refs WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+        }
+        return
+    }
+    for old in existing {
+        if known(refs, old.path) is .None {
+            let _ = conn.run_cached("DELETE FROM thread_runtime_item_image_refs WHERE thread_id = ? AND item_id = ? AND path_json = ?",
+                                    [.Text(thread), .Text(item), .Text(old.path)])?
+        }
+    }
+    for r in refs {
+        if known(existing, r.path) is .Some(hash) { if hash == r.hash { continue } }
+        let _ = conn.run_cached(r#"INSERT INTO thread_runtime_item_image_refs (thread_id, item_id, path_json, blob_hash)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(thread_id, item_id, path_json) DO UPDATE SET blob_hash = excluded.blob_hash"#,
+                                [.Text(thread), .Text(item), .Text(r.path), .Text(r.hash)])?
+    }
+}
+
+pub fn is_owner_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 128 || !(std.text.is_ascii_lower(key.byte(0)) || std.text.is_ascii_digit(key.byte(0))) { return false }
+    for c in hostdb.raw(key) {
+        if !(std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) || c == 46 || c == 95 || c == 47 || c == 45) { return false }
+    }
+    true
+}
+// The provider that wrote a payload in its own format, or none.
+pub fn payload_owner(conn: hostdb.Db, thread: str, item: str) -> Option<str> needs { hostdb.Sqlite } {
+    try {
+        let rows = conn.cached("SELECT format_owner_key, origin_format_version FROM thread_runtime_item_payload_origins WHERE thread_id = ? AND item_id = ?",
+                               [.Text(thread), .Text(item)])?
+        defer rows.end()
+        if !rows.next()? { return .None }
+        let key = rows.text(0)?
+        if rows.int(1)? != 1 || !is_owner_key(key) { return .None }
+        Option.Some(key)
+    } catch { hostdb.Fault { .. } => .None }
+}
+
+// Take every large image out of a payload. Returns what the item refers to.
+pub fn externalize(conn: hostdb.Db, mut payload: hostdb.J, existing: [Reference]) -> Vec<Reference> needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let refs = retained(payload, existing)
+    let found: Vec<Found> = []
+    let path: Vec<Step> = []
+    collect(payload, mut path, 0, mut found)
+    for f in found {
+        if f.path.is_empty() { continue }
+        let .Some(image) = extract(f.value, f.class) else { continue }
+        store_image(conn, image)?
+        set_at(mut payload, f.path, stub(image.hash, image.mime, image.inline_bytes, image.size))
+        refs.push(Reference { path: path_json(f.path), hash: image.hash.clone() })
+    }
+    refs
+}

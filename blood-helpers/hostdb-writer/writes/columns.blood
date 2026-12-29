@@ -1,0 +1,180 @@
+namespace hostdb.writes
+
+// Terminal output remembers how wide the terminal was, and where another
+// process took over. Both are lists of cursors into the output.
+pub const KEPT_CHARS: i64 = 200000
+pub const CHUNK_CHARS: i64 = 8192
+priv const MAX_COLUMN_CHANGES: u64 = 2049
+priv const MAX_SPANS: u64 = 1024
+priv const MAX_BOUNDARIES: u64 = 256
+
+@derive(Copy)
+pub struct ColumnChange { pub from: i64, pub columns: Option<i64> }
+
+priv fn known_columns(value: Option<i64>) -> Option<i64> {
+    if value is .Some(n) { if n >= 20 && n <= 400 { return .Some(n) } }
+    .None
+}
+priv fn cursor_at(v: hostdb.J) -> Option<i64> {
+    let .Some(n) = v.int_at("fromCursor") else { return .None }
+    if is_safe(n) { .Some(n) } else { .None }
+}
+
+// The changes of a request. Entries without a usable cursor are left out.
+pub fn requested_changes(raw: Option<view hostdb.J>) -> Vec<ColumnChange> {
+    let found: Vec<ColumnChange> = []
+    let .Some(v) = raw else { return found }
+    let .Some(items) = v.as_array() else { return found }
+    for item in items {
+        if cursor_at(item) is .Some(from) { found.push(ColumnChange { from, columns: known_columns(item.int_at("columns")) }) }
+    }
+    found.sort_by { a, b => if a.from < b.from { std.Ordering.Less } else if a.from > b.from { std.Ordering.Greater } else { std.Ordering.Equal } }
+    if found.len() > MAX_COLUMN_CHANGES { found.drop_front(found.len() - MAX_COLUMN_CHANGES) }
+    found
+}
+
+// Stored changes count only when they are whole and end at this length.
+pub fn stored_changes(raw: Option<str>, length: i64) -> Vec<ColumnChange> {
+    let .Some(text) = raw else { return [] }
+    let .Some(v) = hostdb.read_json(text) else { return [] }
+    if v.int_at("toCursor") != .Some(length) { return [] }
+    let .Some(items) = v.array_at("changes") else { return [] }
+    if items.len() > MAX_COLUMN_CHANGES { return [] }
+    let found: Vec<ColumnChange> = []
+    let previous: i64 = -1
+    for item in items {
+        let .Some(from) = cursor_at(item) else { return [] }
+        if from > length || from < previous { return [] }
+        let columns = Option<i64>.None
+        if item.present("columns") is .Some(value) {
+            columns = known_columns(value.as_int())
+            if columns is .None { return [] }
+        }
+        previous = from
+        found.push(ColumnChange { from, columns })
+    }
+    found
+}
+
+pub fn changes_json(changes: [ColumnChange]) -> hostdb.J {
+    let out: Vec<hostdb.J> = []
+    for c in changes {
+        let v = hostdb.J.object()
+        v.set("fromCursor", .Int(c.from))
+        v.set("columns", hostdb.J.maybe_int(c.columns))
+        out.push(v)
+    }
+    .Arr(out)
+}
+pub fn any_known(changes: [ColumnChange]) -> bool {
+    for c in changes { if c.columns is .Some(_) { return true } }
+    false
+}
+
+@derive(Copy)
+priv struct Span { from: i64, to: i64, columns: Option<i64> }
+pub struct ColumnHistory { priv spans: Vec<Span> }
+pub fn ColumnHistory.new() -> ColumnHistory { ColumnHistory { spans: [] } }
+
+priv fn ColumnHistory.record(mut h: ColumnHistory, from: i64, to: i64, columns: Option<i64>) {
+    if from < 0 || to <= from { return }
+    let n = h.spans.len()
+    if n > 0 {
+        let last = h.spans[n - 1]
+        if from < last.to { return }
+        if last.to == from && last.columns == columns { h.spans[n - 1].to = to; return }
+    }
+    h.spans.push(Span { from, to, columns })
+    if h.spans.len() > MAX_SPANS { h.spans.drop_front(1) }
+}
+
+pub fn ColumnHistory.record_changes(mut h: ColumnHistory, from: i64, to: i64, changes: [ColumnChange]) {
+    if from < 0 || to <= from || changes.is_empty() { return }
+    let columns = Option<i64>.None
+    let i: u64 = 0
+    while i < changes.len() && changes[i].from <= from { columns = changes[i].columns; i += 1 }
+    let start = from
+    while i < changes.len() && changes[i].from < to {
+        if columns is .Some(_) && changes[i].from > start { h.record(start, changes[i].from, columns) }
+        start = changes[i].from
+        columns = changes[i].columns
+        i += 1
+    }
+    if columns is .Some(_) && to > start { h.record(start, to, columns) }
+}
+
+priv fn note(mut out: Vec<ColumnChange>, from: i64, columns: Option<i64>) {
+    if !out.is_empty() { if out[out.len() - 1].columns == columns { return } }
+    out.push(ColumnChange { from, columns })
+}
+pub fn ColumnHistory.snapshot(h: ColumnHistory, from: i64, to: i64) -> Vec<ColumnChange> {
+    let out: Vec<ColumnChange> = []
+    if from < 0 || to <= from { return out }
+    let covered = from
+    for span in h.spans {
+        if span.to <= from { continue }
+        if span.from >= to { break }
+        let start = if span.from > from { span.from } else { from }
+        if start > covered { note(mut out, covered, .None) }
+        note(mut out, start, span.columns)
+        covered = if span.to < to { span.to } else { to }
+    }
+    if covered < to { note(mut out, covered, .None) }
+    out
+}
+
+priv fn boundary(v: hostdb.J) -> Option<hostdb.J> {
+    if !v.is_object() { return .None }
+    let .Some(from) = cursor_at(v) else { return .None }
+    let generation = v.str_at("generation") ?? ""
+    if generation.is_empty() { return .None }
+    let out = hostdb.J.object()
+    out.set("fromCursor", .Int(from))
+    out.set_text("generation", generation)
+    if v.get("count") is .Some(count) {
+        let n = count.as_int() ?? 0
+        if n < 1 || n > 256 { return .None }
+        out.set("count", .Int(n))
+    }
+    .Some(out)
+}
+pub fn stored_boundaries(raw: Option<str>) -> Vec<hostdb.J> {
+    let .Some(text) = raw else { return [] }
+    let .Some(v) = hostdb.read_json(text) else { return [] }
+    let .Some(items) = v.as_array() else { return [] }
+    if items.len() > MAX_BOUNDARIES { return [] }
+    let found: Vec<hostdb.J> = []
+    let previous: i64 = 0
+    for item in items {
+        let .Some(next) = boundary(item) else { return [] }
+        let from = next.int_at("fromCursor") ?? 0
+        if from < previous { return [] }
+        previous = from
+        found.push(next)
+    }
+    found
+}
+pub fn boundaries_between(raw: Option<str>, from: i64, to: i64) -> Vec<hostdb.J> {
+    let found = stored_boundaries(raw)
+    found.retain { b => (b.int_at("fromCursor") ?? 0) >= from && (b.int_at("fromCursor") ?? 0) <= to }
+    found
+}
+// Two boundaries at one cursor become one with a count.
+pub fn append_boundary(mut all: Vec<hostdb.J>, value: hostdb.J) {
+    let next = if value.is_object() { value.clone() } else { hostdb.J.object() }
+    if !all.is_empty() {
+        let last = all[all.len() - 1].clone()
+        if last.int_at("fromCursor") is .Some(at) {
+            if next.int_at("fromCursor") == .Some(at) {
+                next.set("count", .Int(std.num.min(add_counts(last.int_at("count") ?? 1, next.int_at("count") ?? 1), 256)))
+                let _ = all.try_pop()
+                all.push(next)
+                return
+            }
+        }
+    }
+    all.push(next)
+    if all.len() > MAX_BOUNDARIES { all.drop_front(all.len() - MAX_BOUNDARIES) }
+}
+@overflow(wrap)
+priv fn add_counts(a: i64, b: i64) -> i64 { a + b }

@@ -1,0 +1,109 @@
+namespace hostdb.reads
+
+priv fn parsed(text: str) -> hostdb.J { hostdb.read_json(text) ?? .Null }
+priv fn events(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.batch("CREATE TABLE usage_events(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, provider TEXT, model TEXT, mode TEXT, fast INTEGER DEFAULT 0, effort TEXT, name TEXT, value INTEGER, cost_details TEXT)")?
+}
+
+test "an incremental rollup equals a fresh one across appends, pruning and calendar changes" {
+    provide { hostdb.Sqlite } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        events(conn)?
+        let live = Rollups.new()
+        for (n, day, offset) in [(1i64, 0i64, 0i64), (2, 0, 0), (3, 1, 0), (4, 1, 60), (5, 1, 60)] {
+            let _ = conn.run("INSERT INTO usage_events(ts,kind,provider,value) VALUES (0,'turn','test',?1),(0,'tokens','test',?1)", [.Int(n)])?
+            if n == 5 { conn.batch("DELETE FROM usage_events WHERE id<=2")? }
+            let params = hostdb.record([("offset", .Int(offset)), ("todayIndex", .Int(day))])
+            for op in ["read_profile_token_rollup", "read_profile_core_rollup", "read_profile_token_stats", "read_profile_core_stats"] {
+                let fresh = Rollups.new()
+                let expected = fresh.read(conn, op, params)?.script()
+                assert live.read(conn, op, params)?.script() == expected
+                assert live.read(conn, op, params)?.script() == expected
+            }
+        }
+    }
+}
+
+test "a projection does not read earlier events again" {
+    provide { hostdb.Sqlite } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        events(conn)?
+        conn.batch("INSERT INTO usage_events(id,ts,kind,provider,value) VALUES (1,1,'tokens_v2','test',7),(2,50,'tokens_v2','test',11)")?
+        let live = Rollups.new()
+        for (now, window, expected) in [(10i64, 7i64, 7i64), (50, 7, 18), (50, 30, 18)] {
+            let params = hostdb.record([("todayIndex", .Int(0)), ("offset", .Int(0)), ("windowDays", .Int(window)), ("provider", .Str("test")), ("nowMs", .Int(now))])
+            let stats = live.read(conn, "read_profile_token_stats", params)?
+            assert stats.int_at("lifetimeTokens") == .Some(expected)
+            if now == 10 { assert stats.int_at("validUntil") == .Some(50) }
+            // A second look at this row would change the sum.
+            conn.batch("UPDATE usage_events SET value=1000 WHERE id<=2")?
+        }
+        conn.batch("INSERT INTO usage_events(id,ts,kind,provider,value) VALUES (3,60,'tokens_v2','test',1)")?
+        let last = live.read(conn, "read_profile_token_stats", parsed("{\"todayIndex\":0,\"offset\":0,\"nowMs\":60}"))?
+        assert last.int_at("lifetimeTokens") == .Some(19)
+    }
+}
+
+test "a failed read drops the partial rollup" {
+    provide { hostdb.Sqlite } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        events(conn)?
+        conn.batch("INSERT INTO usage_events(id,ts,kind,provider,value) VALUES (1,1,'turn','test',7)")?
+        let live = Rollups.new()
+        let params = parsed("{\"todayIndex\":0,\"offset\":0}")
+        let _ = live.read(conn, "read_profile_core_stats", params)?
+        conn.batch("INSERT INTO usage_events(id,ts,kind,provider,value) VALUES (2,1,'turn','test',5),(3,1,'turn','test',x'ff')")?
+        let bad: Result<hostdb.J, hostdb.Fault> = try live.read(conn, "read_profile_core_stats", params)
+        assert bad is .Err(_)
+        assert conn.is_autocommit()
+        conn.batch("UPDATE usage_events SET value=1 WHERE id=3")?
+        let totals = live.read(conn, "read_profile_core_stats", params)?.copy_at("totals")
+        assert totals.int_at("totalPrompts") == .Some(3)
+    }
+}
+
+test "the snapshot of the activity has tagged counts for each provider and day" {
+    provide { hostdb.Sqlite } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        events(conn)?
+        conn.batch("INSERT INTO usage_events(ts,kind,provider,model,mode,fast,effort,name,value) VALUES (90000000,'thread_started','claude',NULL,'chat',0,NULL,NULL,1),(90000000,'turn','claude','sonnet',NULL,1,'high',NULL,1200),(90000000,'mcp','claude',NULL,NULL,0,NULL,'codex_apps',1),(90000000,'ai_commit','claude','sonnet',NULL,0,NULL,NULL,1),(90000000,'message',NULL,NULL,NULL,0,NULL,NULL,1)")?
+        let live = Rollups.new()
+        let v = live.read(conn, "read_profile_core_rollup", parsed("{\"offset\":60}"))?
+        assert v.script() == r#"{"offset":60,"firstRowId":1,"lastRowId":5,"accountStats":[["claude",{"count":4,"firstId":1}]],"buckets":[{"dayIndex":1,"provider":"claude","totalThreads":1,"modeCounts":{"$map":[["chat",1]]},"messagesSent":0,"goalsSet":0,"totalTurns":1,"longestTaskMs":1200,"totalTurnMs":1200,"hourCounts":{"$map":[[2,1]]},"modelCounts":{"$map":[["claude\u001fsonnet",1]]},"fastTurns":1,"effortTurns":1,"effortCounts":{"$map":[["high",1]]},"skillCounts":{"$map":[]},"totalSkillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":1,"mcpCounts":{"$map":[]},"aiActions":{"$map":[["commit",{"count":1,"providers":{"$map":[["claude",1]]},"models":{"$map":[["sonnet",1]]}}]]}},{"dayIndex":1,"provider":null,"totalThreads":0,"modeCounts":{"$map":[]},"messagesSent":1,"goalsSet":0,"totalTurns":0,"longestTaskMs":0,"totalTurnMs":0,"hourCounts":{"$map":[]},"modelCounts":{"$map":[]},"fastTurns":0,"effortTurns":0,"effortCounts":{"$map":[]},"skillCounts":{"$map":[]},"totalSkillsUsed":0,"workflowRuns":0,"subagentRuns":0,"mcpToolCalls":0,"mcpCounts":{"$map":[]},"aiActions":{"$map":[]}}]}"#
+    }
+}
+
+test "the snapshot of the tokens keeps the events of today apart" {
+    provide { hostdb.Sqlite } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        events(conn)?
+        conn.batch("INSERT INTO usage_events(ts,kind,provider,value) VALUES (1000,'turn','claude',0)")?
+        let live = Rollups.new()
+        let empty = live.read(conn, "read_profile_token_rollup", parsed("{\"offset\":0,\"todayIndex\":1}"))?
+        assert empty.script() == r#"{"offset":0,"scanTodayIndex":1,"firstRowId":1,"lastRowId":1,"activityFirstTs":[["claude",1000]],"exactTokenProviders":[],"historicalBuckets":[],"recentSamples":[]}"#
+        let price = r#"{"id":"r","model":"m","source":"https://x.test/p","reviewedAt":"a","effectiveFrom":"b","input":3,"output":15,"cacheRead":0.3,"cacheWrite":3.75,"cacheWrite1h":6}"#
+        let cost = "{\"version\":1,\"tokens\":{\"input\":100,\"output\":200,\"cacheRead\":100,\"cacheWrite\":0},\"estimate\":{\"amount\":0.5,\"pricing\":$price},\"other\":1}"
+        let _ = conn.run("INSERT INTO usage_events(ts,kind,provider,model,value,cost_details) VALUES (2000,'tokens','codex','m',500,?1),(86400001,'tokens_v2','claude:work','m',100,'{\"version\":1,\"observed\":{\"currency\":\"USD\",\"amount\":0.5}}'),(86400002,'tokens',NULL,NULL,3,NULL)", [.Text(cost)])?
+        let v = live.read(conn, "read_profile_token_rollup", parsed("{\"offset\":0,\"todayIndex\":1}"))?
+        let totals = r#"{"tokens":500,"unpricedTokens":0,"categorizedTokens":500,"observedTokens":0,"estimatedTokens":500,"observedSamples":0,"estimatedSamples":1,"observed":[],"estimatedUsd":0.5,"categories":{"input":100,"output":200,"cacheRead":100,"cacheWrite":0},"cacheSavingsUsd":0.00027,"categoryCostUsd":{"input":0.0003,"output":0.003,"cacheRead":0.00003,"cacheWrite":0}}"#
+        assert v.copy_at("historicalBuckets").script() == "[{\"dayIndex\":0,\"provider\":\"codex\",\"tokenModelKey\":\"codex\\u001fm\",\"costModelKey\":\"codex\\u001fm\",\"totals\":$totals,\"pricing\":[$price]}]"
+        assert v.int_at("firstExactTs") == .Some(86400001)
+        assert v.copy_at("recentSamples").script() == r#"[{"ts":86400001,"dayIndex":1,"provider":"claude:work","tokenModelKey":"claude:work\u001fm","costModelKey":"claude:work\u001fm","value":100,"costDetails":{"version":1,"observed":{"amount":0.5,"currency":"USD"}}},{"ts":86400002,"dayIndex":1,"provider":null,"tokenModelKey":"","costModelKey":"","value":3}]"#
+    }
+}
+
+test "the greatest day of a heatmap can be below zero" {
+    let days: Map<i64, i64> = Map.new()
+    assert heatmap(days, 5, 3).most == 0
+    days.insert(4, -5)
+    days.insert(1, 9)
+    let heat = heatmap(days, 5, 3)
+    assert heat.most == -5 && heat.active == 0
+    days.insert(5, 2)
+    assert heatmap(days, 5, 3).most == 2
+}

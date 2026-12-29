@@ -815,4 +815,32 @@ mod tests {
         assert!(session.read(&input).is_err());
         Ok(())
     }
+
+    #[test]
+    fn managed_session_accepts_repeated_inventories() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("execution-custody.sqlite");
+        let owner = Connection::open(dir.path().join("state.sqlite"))?;
+        let authority = open(&owner, &request(&path)).map_err(|e| e.message)?;
+        let session = ManagedCustodySession::new(&owner, &path).map_err(|e| e.message)?;
+        let instance = Uuid::new_v4().to_string();
+        let store = Uuid::new_v4().to_string();
+        session
+            .commit(
+                &json!({"path":path,"authority":authority,"action":"recordExecutorInstance",
+            "rootId":authority["rootId"],"executorInstanceId":instance,"executorStoreId":store,
+            "bootId":Uuid::new_v4().to_string(),"highestAcceptedEpoch":1,
+            "highestAdmittedOperationSeq":0,"pid":123,"creationTicks":"12345"}),
+            )
+            .map_err(|e| e.message)?;
+        let inventory = json!({"path":path,"authority":authority,"action":"reconcileInventory",
+            "rootId":authority["rootId"],"rootEpoch":1,
+            "authorityInstanceId":authority["authorityInstanceId"],
+            "executorInstanceId":instance,"currentExecutorInstanceId":instance,
+            "executorStoreId":store,"highestAcceptedEpoch":1,"highestAdmittedOperationSeq":0,
+            "items":[]});
+        session.commit(&inventory).map_err(|e| e.message)?;
+        session.commit(&inventory).map_err(|e| e.message)?;
+        Ok(())
+    }
 }

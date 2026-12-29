@@ -41,18 +41,18 @@ The benchmarks alternate Rust and Blood order, discard the first sample, and kee
 
 The table reports medians of per-run medians. CPU time is user plus system for a whole process. Peak RSS is measured with `wait4`. Size is measured on copies of the arm64 images after `strip -x`. Raw observations and hashes are in [benchmarks.json](benchmarks.json).
 
-On Apple M5 Pro, macOS 27.2 arm64, rustc 1.101.0 and Blood 0.0.25, the stripped binaries were 3,720,792 and 1,284,088 bytes respectively. Each cell below shows **Rust / Blood**.
+On Apple M5 Pro, macOS 27.2 arm64, rustc 1.101.0 and Blood 0.0.25, the stripped binaries were 3,720,792 and 1,284,072 bytes respectively. Each cell below shows **Rust / Blood**.
 
 | Operation               |         Median ms |            P95 ms |  CPU ms per run |      Peak MiB |          Output bytes |
 | ----------------------- | ----------------: | ----------------: | --------------: | ------------: | --------------------: |
-| Start and print version |   6.8128 / 6.9801 |   7.0529 / 7.2158 |     3.93 / 4.03 |   8.98 / 9.12 |                 6 / 6 |
-| Start and print hello   | 25.5205 / 25.7938 | 26.1946 / 26.3728 |     7.33 / 7.06 | 11.62 / 11.03 |             534 / 534 |
-| One stdio exchange      |   0.0105 / 0.0111 |   0.0142 / 0.0152 |     9.34 / 9.79 | 10.00 / 12.03 |               62 / 62 |
-| 5,000 nodes             |   0.7285 / 0.4087 |   0.7484 / 0.4225 |   21.06 / 13.58 | 11.83 / 11.02 | 1,044,310 / 1,044,310 |
-| 1080p PNG               |   8.7469 / 6.4912 |   8.9654 / 6.7181 | 198.98 / 150.17 | 29.50 / 29.17 |       22,797 / 22,529 |
-| 1080p JPEG              |   8.5180 / 2.0480 |   8.9733 / 2.1711 |  195.84 / 52.58 | 29.61 / 28.31 |     124,622 / 135,934 |
-| 4K PNG                  |  17.2268 / 9.6490 |  17.4106 / 9.7292 | 387.76 / 220.75 | 58.59 / 58.02 |       23,309 / 21,297 |
-| 4K JPEG                 |  16.5425 / 5.0928 |  16.9058 / 6.0430 | 378.84 / 125.89 | 58.88 / 58.02 |     179,794 / 186,326 |
+| Start and print version |   6.9749 / 7.1673 |   7.4123 / 8.0307 |     3.93 / 4.10 |   8.98 / 9.12 |                 6 / 6 |
+| Start and print hello   | 26.2135 / 25.7915 | 27.0726 / 26.9950 |     7.39 / 7.08 | 11.62 / 11.11 |             534 / 534 |
+| One stdio exchange      |   0.0108 / 0.0114 |   0.0148 / 0.0160 |    9.79 / 10.45 | 10.02 / 12.06 |               62 / 62 |
+| 5,000 nodes             |   0.7367 / 0.4109 |   0.7768 / 0.4340 |   21.33 / 13.98 | 11.78 / 11.02 | 1,044,310 / 1,044,310 |
+| 1080p PNG               |   9.1182 / 6.6776 |   9.1729 / 6.7125 | 207.30 / 153.67 | 29.52 / 29.16 |       22,797 / 22,529 |
+| 1080p JPEG              |   8.6093 / 2.0560 |   8.7753 / 2.1067 |  196.31 / 52.29 | 29.58 / 28.31 |     124,622 / 135,934 |
+| 4K PNG                  |  16.7401 / 9.6381 |  17.3548 / 9.7161 | 383.99 / 221.06 | 58.61 / 58.02 |       23,309 / 21,297 |
+| 4K JPEG                 |  17.1407 / 5.1519 |  17.3007 / 5.2377 | 389.32 / 122.69 | 58.78 / 57.27 |     179,794 / 186,326 |
 
 For startup the P95 column uses the nearest rank across seven process launches. For other rows it is the median of the seven within-process P95s. The bytes column measures serialized output, including image metadata and base64. Blood uses more memory in the sustained command test and the OS JPEG encoder emits larger files on this input.
 

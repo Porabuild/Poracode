@@ -44,7 +44,8 @@ jobs:
             target: win32-x64
             rust: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Windows qualifies computer use and the storage writer one after the other, about 40 minutes.
+    timeout-minutes: 60
     env:
       PORACODE_INCLUDE_BLOOD_HELPERS: "1"
       BUN_INSTALL_GLOBAL_STORE: "0"
@@ -123,6 +124,11 @@ jobs:
         run: |
           python blood-helpers/parity/check_parity.py --recorded --platform darwin computer-use
           python blood-helpers/computer-use-helper/tests/test_evidence.py
+      - name: Compare the storage writer with its Rust reference
+        if: ${{ !inputs.release }}
+        # 9 to 11 minutes, but over 22 on Windows, where most of it is waiting for the disk.
+        timeout-minutes: 35
+        run: python scripts/build-blood-helpers.py --verify-hostdb
       - name: Sign and notarize the universal binaries and both executor slices
         if: inputs.release && runner.os == 'macOS'
         env:
@@ -139,7 +145,7 @@ jobs:
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
           node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
       - name: Save computer-use qualification evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: computer-use-${{ matrix.target }}
           path: tmp/computer-use-results/

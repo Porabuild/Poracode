@@ -1,0 +1,59 @@
+namespace hostdb.history
+
+priv fn runtime_cursor(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    .Int(conn.int("SELECT COALESCE(MAX(position), -1) FROM thread_runtime_items WHERE thread_id = ?", [.Text(thread)])?)
+}
+
+pub fn completed_turns(conn: hostdb.Db, thread: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT started_at, ended_at, anchor_item_id FROM thread_completed_turns WHERE thread_id = ? ORDER BY idx ASC", [.Text(thread)])?
+    defer rows.end()
+    let turns = hostdb.J.array()
+    while rows.next()? {
+        let turn = hostdb.J.object()
+        turn.set("startedAt", .Str(rows.text(0)?))
+        turn.set("endedAt", .Str(rows.text(1)?))
+        turn.set("anchorItemId", hostdb.J.maybe(rows.text_opt(2)?))
+        turns.push(turn)
+    }
+    turns
+}
+
+// The stored object, or null when it is absent or something else.
+pub fn context_usage(conn: hostdb.Db, thread: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(raw) = conn.find_text("SELECT usage FROM thread_context_usage WHERE thread_id = ?", [.Text(thread)])? else { return .Null }
+    let usage = hostdb.read_json(raw) ?? hostdb.J.Null
+    if usage.is_object() || usage.is_array() { usage } else { .Null }
+}
+
+// The totals of each member, provider and model, or null without any.
+priv fn token_usage(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let rows = conn.query(r#"SELECT member, provider, model, input, output, cache_read, cache_write, total,
+             cost_usd, priced_total FROM thread_token_usage WHERE thread_id = ?
+             ORDER BY member, provider, model"#, [.Text(thread)])?
+    defer rows.end()
+    let members = hostdb.J.array()
+    while rows.next()? {
+        let entry = hostdb.J.object()
+        entry.set("member", .Str(rows.text(0)?))
+        entry.set("provider", .Str(rows.text(1)?))
+        let model = rows.text(2)?
+        if !model.is_empty() { entry.set("model", .Str(model)) }
+        let tokens = hostdb.J.object()
+        tokens.set("input", .Int(rows.int(3)?))
+        tokens.set("output", .Int(rows.int(4)?))
+        tokens.set("cacheRead", .Int(rows.int(5)?))
+        tokens.set("cacheWrite", .Int(rows.int(6)?))
+        entry.set("tokens", tokens)
+        entry.set("total", .Int(rows.int(7)?))
+        entry.set("costUsd", hostdb.J.real(rows.real(8)?))
+        entry.set("pricedTotal", .Int(rows.int(9)?))
+        members.push(entry)
+    }
+    if members.len() == 0 { return .Null }
+    let usage = hostdb.J.object()
+    usage.set("version", .Int(1))
+    usage.set("members", members)
+    usage
+}

@@ -1,0 +1,147 @@
+namespace hostdb.exports
+
+// JSON.parse for export texts: it keeps lone halves of pairs, allows 512
+// levels, and turns a number that is too large into an infinity.
+pub fn parse(s: str) -> Option<hostdb.J> {
+    let at: u64 = 0
+    let v = value(s, mut at, 0)?
+    skip(s, mut at)
+    if at == s.len() { .Some(v) } else { .None }
+}
+
+priv fn skip(s: str, mut at: u64) {
+    while at < s.len() && (s.byte(at) == 32 || s.byte(at) == 9 || s.byte(at) == 10 || s.byte(at) == 13) { at += 1 }
+}
+priv fn next(s: str, at: u64) -> u8 { if at < s.len() { s.byte(at) } else { 0 } }
+priv fn word(s: str, mut at: u64, want: str, move v: hostdb.J) -> Option<hostdb.J> {
+    if !std.text.matches_at(s, at, want) { return .None }
+    at += want.len()
+    .Some(v)
+}
+
+priv fn value(s: str, mut at: u64, depth: u64) -> Option<hostdb.J> {
+    if depth > 512 { return .None }
+    skip(s, mut at)
+    match next(s, at) {
+        123 => object(s, mut at, depth),
+        91 => array(s, mut at, depth),
+        34 => { let text = string(s, mut at)?; .Some(.Str(text)) },
+        116 => word(s, mut at, "true", .Bool(true)),
+        102 => word(s, mut at, "false", .Bool(false)),
+        110 => word(s, mut at, "null", .Null),
+        _ => number(s, mut at)
+    }
+}
+priv fn object(s: str, mut at: u64, depth: u64) -> Option<hostdb.J> {
+    let m = hostdb.Members.new()
+    at += 1
+    skip(s, mut at)
+    if next(s, at) == 125 { at += 1; return .Some(.Obj([m])) }
+    while true {
+        skip(s, mut at)
+        if next(s, at) != 34 { return .None }
+        let key = string(s, mut at)?
+        skip(s, mut at)
+        if next(s, at) != 58 { return .None }
+        at += 1
+        let v = value(s, mut at, depth + 1)?
+        let _ = m.insert(key, v)
+        skip(s, mut at)
+        let c = next(s, at)
+        at += 1
+        if c == 125 { return .Some(.Obj([m])) }
+        if c != 44 { return .None }
+    }
+    .None
+}
+priv fn array(s: str, mut at: u64, depth: u64) -> Option<hostdb.J> {
+    let items: Vec<hostdb.J> = []
+    at += 1
+    skip(s, mut at)
+    if next(s, at) == 93 { at += 1; return .Some(.Arr(items)) }
+    while true {
+        let v = value(s, mut at, depth + 1)?
+        items.push(v)
+        skip(s, mut at)
+        let c = next(s, at)
+        at += 1
+        if c == 93 { return .Some(.Arr(items)) }
+        if c != 44 { return .None }
+    }
+    .None
+}
+
+priv fn digits(s: str, mut at: u64) -> bool {
+    let from = at
+    while next(s, at) >= 48 && next(s, at) <= 57 { at += 1 }
+    at > from
+}
+priv fn number(s: str, mut at: u64) -> Option<hostdb.J> {
+    let from = at
+    if next(s, at) == 45 { at += 1 }
+    if next(s, at) == 48 { at += 1 } else if !digits(s, mut at) { return .None }
+    let whole = true
+    if next(s, at) == 46 {
+        whole = false
+        at += 1
+        if !digits(s, mut at) { return .None }
+    }
+    if next(s, at) == 101 || next(s, at) == 69 {
+        whole = false
+        at += 1
+        if next(s, at) == 43 || next(s, at) == 45 { at += 1 }
+        if !digits(s, mut at) { return .None }
+    }
+    let text = s[from..at]
+    if whole {
+        let small: Option<i64> = try std.num.parse_i64(text)
+        if small is .Some(n) { return .Some(.Int(n)) }
+        let large: Option<u64> = try std.num.parse_u64(text)
+        if large is .Some(n) { return .Some(.Big(n)) }
+    }
+    let n = wire.float_value(text)
+    // The shared conversion loses the sign of a zero.
+    .Some(.Real(if n == 0.0 && text.starts_with("-") { -1.0 * 0.0 } else { n }))
+}
+
+priv fn hex4(s: str, mut at: u64) -> Option<u32> {
+    let n: u32 = 0
+    for _ in 0..4u64 {
+        let d = std.enc.hex_nibble(next(s, at))?
+        n = n * 16 + d.to_u32()
+        at += 1
+    }
+    .Some(n)
+}
+priv fn controls(s: str, from: u64, to: u64) -> bool {
+    let low = false
+    for c in hostdb.raw(s)[from..to] { if c < 32 { low = true } }
+    low
+}
+priv fn string(s: str, mut at: u64) -> Option<str> {
+    let from = at + 1
+    let end = std.bytes.find_byte2(s, from, s.len(), 34, 92)
+    if end == s.len() || controls(s, from, end) { return .None }
+    if s.byte(end) == 34 { at = end + 1; return .Some(from_text(s[from..end])) }
+    let out = std.text.Builder.new()
+    while true {
+        if end == s.len() || controls(s, from, end) { return .None }
+        append(mut out, from_text(s[from..end]))
+        at = end + 1
+        if s.byte(end) == 34 { return .Some(std.text.Builder.finish(move out)) }
+        let c = next(s, at)
+        at += 1
+        match c {
+            34 | 92 | 47 => out.push_byte(c), 98 => out.push_byte(8), 102 => out.push_byte(12), 110 => out.push_byte(10),
+            114 => out.push_byte(13), 116 => out.push_byte(9),
+            117 => {
+                let unit = hex4(s, mut at)?
+                if is_high(unit) || is_low(unit) { push_half(mut out, unit) } else { let _ = out.push_scalar(unit) }
+            },
+            _ => return .None
+        }
+        from = at
+        end = std.bytes.find_byte2(s, from, s.len(), 34, 92)
+    }
+    .None
+}

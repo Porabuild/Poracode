@@ -16,6 +16,9 @@ git grep -n "UPSTREAM(blood/"
 | [006](blood/006-gui-subsystem.md)              | `gui-subsystem`              | A GUI program needs EDITBIN                                  | Windows       | Not retested on 0.0.25. A documented link flag may replace it.        |
 | [007](blood/007-packed-relocations-linker.md)  | `packed-relocations-linker`  | The default linker ignores packed relocations                | Linux (glibc) | Seen with 0.0.23 on Ubuntu 24.04. Not retested without LLD on 0.0.25. |
 | [008](blood/008-macos-deployment-floor.md)     | `macos-deployment-floor`     | The macOS deployment target is fixed                         | macOS         | Reproduced on 0.0.25.                                                 |
+| [009](blood/009-conditional-clone-borrows.md)  | `conditional-clone-borrows`  | A clone returned from one branch counts as a borrow          | All           | Reproduced on 0.0.25.                                                 |
+| [010](blood/010-recursive-closure-callback.md) | `recursive-closure-callback` | A closure that calls its own function does not link          | All           | Reproduced on 0.0.25.                                                 |
+| [011](blood/011-box-view-escapes.md)           | `box-view-escapes`           | A view of a boxed value in an enum is reported as an escape  | All           | Reproduced on 0.0.25.                                                 |
 | [203](blood/203-mutex-block-expand.md)         | `mutex-block-expand`         | Sharing the host from a fallible mutex callback fails        | macOS arm64   | Reproduced on 0.0.25.                                                 |
 
 ## Removed

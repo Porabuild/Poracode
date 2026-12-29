@@ -1,0 +1,95 @@
+namespace miramath
+
+priv fn letters(f: Formula) -> str {
+    let text = ""
+    for cmd in f.commands() {
+        if cmd.kind == GLYPH { std.text.push_scalar(mut text, cmd.code) }
+    }
+    text
+}
+
+test "modulo operators render the argument and only the visible label" {
+    let f = Formula.new()
+    for expr in [r"a\bmod b", r"a\mod{b}"] {
+        assert f.layout(expr)
+        assert f.metrics().code == 0 && letters(f) == "amodb"
+    }
+}
+
+test "starred operator metadata cannot replace an unbraced scalar" {
+    let f = Formula.new()
+    for expr in [r"\operatorname*X_i", r"\operatorname* X_i", r"\operatorname*{X}_i"] {
+        assert f.layout(expr, true)
+        assert letters(f) == "Xi" && count_kind(f, LIMITS) == 1
+    }
+}
+
+test "declarations affect only the remaining group and preserve earlier spacing" {
+    let f = Formula.new()
+    assert f.layout(r"{\bf ABC}D")
+    for i in 0u64..3 { assert f.commands()[i].face == BOLD }
+    assert f.commands()[3].face == ITALIC
+    assert f.layout("1+2")
+    let width = f.metrics().w
+    assert f.layout(r"1+2\scriptstyle x")
+    assert (f.commands()[3].x - width).abs() < 0.00001
+}
+
+test "accent glyphs and prime clusters preserve command semantics" {
+    let f = Formula.new()
+    assert f.layout(r"\acute{x}\grave{y}")
+    assert f.commands()[1].code == 0x2ca && f.commands()[3].code == 0x2cb
+    assert f.layout("f'^2") && f.metrics().code == 0
+    assert letters(f) == "f′2"
+    assert f.layout("f^2^3") && f.metrics().code == 1
+}
+
+test "operators sharing a glyph can have distinct limits and sizes" {
+    let f = Formula.new()
+    assert f.layout(r"\smallint_0^1", true)
+    assert count_kind(f, LIMITS) == 1 && f.commands()[0].face == SIZE1
+    assert f.layout(r"\intop_0^1", true)
+    assert count_kind(f, LIMITS) == 1 && f.commands()[0].face == SIZE2
+    assert f.layout(r"\int_0^1", true)
+    assert count_kind(f, SCRIPTS) == 1 && f.commands()[0].face == SIZE2
+    assert f.layout(r"\oiint+\oiiint", true)
+    assert count_kind(f, STRETCH) == 2 && f.metrics().code == 0
+}
+
+test "array specifications honor all 64 columns and reject misleading alignment" {
+    let f = Formula.new()
+    let spec = std.text.repeat("c", 64)
+    let cells = std.text.repeat("x&", 63)
+    let long = "\\begin{array}{$spec}${cells}x\\end{array}"
+    assert f.layout(long) && f.metrics().code == 0 && f.commands().len() == 64
+    assert f.layout(r"\begin{array}{x}a\end{array}") && f.metrics().code == 1
+    assert f.layout(r"\begin{array}{cc}x&y\end{array}")
+    let array_width = f.metrics().w
+    assert f.layout(r"\begin{matrix}x&y\end{matrix}")
+    assert (array_width - f.metrics().w - 1.0).abs() < 0.00001
+    assert f.layout(r"\begin{gathered}\sum_i x_i\\b\end{gathered}")
+    assert count_kind(f, LIMITS) == 1
+}
+
+test "definition-like commands always take inert whole-expression fallback" {
+    let f = Formula.new()
+    for text in [r"\edef\x{\color{white}a}", r"\xdef\a{b}", r"\futurelet\a\b"] {
+        assert f.layout(text)
+        assert f.metrics().code == 1 && letters(f) == text
+        for c in f.commands() { assert c.rgba == ERROR_COLOR }
+        assert f.layout("a") && f.metrics().code == 0
+    }
+}
+
+test "measured scratch growth is logarithmic over live equation prefixes" {
+    let f = Formula.new()
+    let text = std.text.repeat("x", 512)
+    let before = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    for i in 1u64..=text.len() { assert f.layout(text[0..i]) }
+    let allocations = std.perf.heap_allocs() - before
+    let requested = std.perf.heap_bytes() - bytes
+    assert allocations <= 24
+    assert requested < 1_000_000
+    assert f.commands().len() == 512
+}

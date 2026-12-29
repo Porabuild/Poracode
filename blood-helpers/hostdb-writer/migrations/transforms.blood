@@ -1,0 +1,293 @@
+namespace hostdb.migrations
+
+pub const TAIL_CHARS: i64 = 4000000
+pub const CHUNK_MAX_CHARS: u64 = 256000
+
+// Migrations that change stored values. False when the version is not one.
+pub fn apply_transform(conn: hostdb.Db, version: i64) -> bool needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    match version {
+        7 => {
+            fold_context_suffix(conn, "threads", "config")?
+            fold_context_suffix(conn, "projects", "last_draft_config")?
+        },
+        30 => repair_empty_models(conn)?,
+        36 => {
+            conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS thread_runtime_item_stream_chunks (
+          thread_id TEXT NOT NULL,
+          item_id TEXT NOT NULL,
+          stream TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          chars INTEGER NOT NULL,
+          text TEXT NOT NULL,
+          PRIMARY KEY (thread_id, item_id, stream, seq),
+          FOREIGN KEY (thread_id, item_id)
+            REFERENCES thread_runtime_items (thread_id, item_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS thread_runtime_item_stream_state (
+          thread_id TEXT NOT NULL,
+          item_id TEXT NOT NULL,
+          stream TEXT NOT NULL,
+          next_seq INTEGER NOT NULL,
+          tail_chars INTEGER NOT NULL,
+          elided_chars INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (thread_id, item_id, stream),
+          FOREIGN KEY (thread_id, item_id)
+            REFERENCES thread_runtime_items (thread_id, item_id) ON DELETE CASCADE
+        );
+      "#)?
+            normalize_streams(conn)?
+        },
+        39 => adopt_antigravity_kind(conn)?,
+        40 | 41 => normalize_antigravity_configs(conn)?,
+        49 => add_history_notices(conn)?,
+        50 => {
+            conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS main_created_threads (
+          thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+        );
+      "#)?
+            repair_duplicate_projects(conn)?
+        },
+        52 => create_terminal_scrollback_chunks_schema(conn)?,
+        56 => {
+            repair_drift(conn)?
+            create_grants56(conn)?
+        },
+        59 => migrate_schedules(conn)?,
+        72 => {
+            create_runtime_inline_image_schema(conn)?
+            backfill_inline_images(conn)?
+        },
+        75 => clear_antigravity_context(conn)?,
+        79 => migrate_opencode(conn)?,
+        81 => migrate_grok_selections(conn)?,
+        _ => return false
+    }
+    true
+}
+
+pub struct Numbered { pub rowid: i64, pub text: str }
+priv fn numbered(conn: hostdb.Db, sql: str) -> Vec<Numbered> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(sql, [])?
+    defer rows.end()
+    let found: Vec<Numbered> = []
+    while rows.next()? { found.push(Numbered { rowid: rows.int(0)?, text: rows.text(1)? }) }
+    found
+}
+pub struct Keyed { pub id: str, pub text: str }
+priv fn keyed(conn: hostdb.Db, sql: str) -> Vec<Keyed> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(sql, [])?
+    defer rows.end()
+    let found: Vec<Keyed> = []
+    while rows.next()? { found.push(Keyed { id: rows.text(0)?, text: rows.text(1)? }) }
+    found
+}
+// A stored JSON object, or none.
+pub fn read_object(raw: str) -> Option<hostdb.J> {
+    let .Some(v) = hostdb.read_json(raw) else { return .None }
+    if v.is_object() { .Some(v.clone()) } else { .None }
+}
+
+// Version 7: `model[1m]` becomes a model and a context size.
+priv fn fold_context_suffix(conn: hostdb.Db, table: str, column: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for row in numbered(conn, "SELECT rowid AS rowid, $column AS json FROM $table WHERE $column IS NOT NULL")? {
+        let .Some(config) = read_object(row.text) else { continue }
+        let model = config.text_at("model")
+        let .Some(size) = context_suffix(model) else { continue }
+        config.set_text("model", model[0..model.len() - size.len() - 2])
+        if config.str_at("contextSize") is .None { config.set("contextSize", .Str(std.text.ascii_lower_str(size))) }
+        let _ = conn.run("UPDATE $table SET $column = ? WHERE rowid = ?", [.Text(config.script()), .Int(row.rowid)])?
+    }
+}
+
+// /\[([0-9]+[mk])\]$/i
+priv fn context_suffix(model: str) -> Option<str> {
+    if !model.ends_with("]") { return .None }
+    let .Some(open) = std.bytes.rfind_byte(model, 91) else { return .None }
+    let inner = model[open + 1..model.len() - 1]
+    if inner.len() < 2 { return .None }
+    let unit = std.text.ascii_lower(inner.byte(inner.len() - 1))
+    if unit != 109 && unit != 107 { return .None }
+    for i in 0..inner.len() - 1 { if !std.text.is_ascii_digit(inner.byte(i)) { return .None } }
+    .Some(inner.clone())
+}
+
+// Version 30.
+priv fn repair_empty_models(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for row in numbered(conn, "SELECT rowid, config FROM threads")? {
+        let .Some(config) = read_object(row.text) else { continue }
+        let .Some(model) = config.str_at("model") else { continue }
+        if !hostdb.trim(model).is_empty() { continue }
+        config.set_text("model", "auto")
+        let _ = conn.run("UPDATE threads SET config = ? WHERE rowid = ?", [.Text(config.script()), .Int(row.rowid)])?
+    }
+}
+
+// Version 36: move long streams of an item into chunks.
+priv struct Streamed { rowid: i64, thread: str, item: str, raw: str }
+priv fn next_streamed(conn: hostdb.Db, after: i64) -> Option<Streamed> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(r#"SELECT rowid, thread_id, item_id, streams FROM thread_runtime_items
+                 WHERE rowid > ? AND streams IS NOT NULL AND LENGTH(CAST(streams AS BLOB)) > ?
+                 ORDER BY rowid ASC LIMIT 1"#, [.Int(after), .Int(HEAD_CHARS)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Streamed { rowid: rows.int(0)?, thread: rows.text(1)?, item: rows.text(2)?, raw: rows.text(3)? })
+}
+priv fn normalize_streams(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rowid: i64 = 0
+    // A row that cannot be read ends the walk, as it always has.
+    while (next_streamed(conn, rowid) ?? .None) is .Some(row) {
+        rowid = row.rowid
+        let .Some(streams) = read_object(row.raw) else { continue }
+        let long = false
+        for key in streams.keys() { if hostdb.js_len(streams.str_at(key) ?? "").to_i64() > HEAD_CHARS { long = true } }
+        if !long { continue }
+        let heads = hostdb.J.object()
+        for key in streams.keys() {
+            let .Some(found) = streams.str_at(key) else { continue }
+            let text = hostdb.own(found)
+            let head = append_stream(conn, StreamKey { thread: row.thread, item: row.item, name: key }, text, "")?
+            heads.set(key, .Str((head ?? "").clone()))
+        }
+        let _ = conn.run("UPDATE thread_runtime_items SET streams = ? WHERE thread_id = ? AND item_id = ?",
+                         [.Text(heads.script()), .Text(row.thread), .Text(row.item)])?
+    }
+}
+
+@derive(Copy)
+pub struct StreamKey { pub thread: view str, pub item: view str, pub name: view str }
+// Append text to a stream: it fills the head first, then goes into chunks.
+// Returns the new head when it changed.
+pub fn append_stream(conn: hostdb.Db, key: StreamKey, delta: str, head: str) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if delta.is_empty() { return .None }
+    let used = hostdb.js_len(head)
+    let limit = HEAD_CHARS.to_u64()
+    if used >= limit {
+        append_tail(conn, key, delta, 0)?
+        return .None
+    }
+    // A pair that starts inside the room is kept whole.
+    let place = hostdb.unit_place(delta, 0, limit - used)
+    let end = if place.split { place.byte + 4 } else { place.byte }
+    let next = "$head${delta[0..end]}"
+    if end < delta.len() { append_tail(conn, key, delta, end)? }
+    .Some(next)
+}
+
+@derive(Copy)
+priv struct Tail { seq: i64 = 0, chars: i64 = 0, elided: i64 = 0 }
+priv fn read_tail(conn: hostdb.Db, key: StreamKey) -> Tail needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT next_seq, tail_chars, elided_chars FROM thread_runtime_item_stream_state WHERE thread_id = ? AND item_id = ? AND stream = ?",
+                        [.Text(key.thread), .Text(key.item), .Text(key.name)])?
+    defer r.end()
+    if r.next()? { Tail { seq: r.int(0)?, chars: r.int(1)?, elided: r.int(2)? } } else { Tail {} }
+}
+// Append text from this byte on. The oldest chunks go when the tail is full,
+// but never the newest one. Damaged counts wrap instead of ending the host.
+@overflow(wrap)
+pub fn append_tail(conn: hostdb.Db, key: StreamKey, text: str, from: u64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if from >= text.len() { return }
+    let tail = read_tail(conn, key)?
+    let at = from
+    while at < text.len() {
+        let end = hostdb.unit_place(text, at, CHUNK_MAX_CHARS).byte
+        let chars = hostdb.js_len(text[at..end]).to_i64()
+        let _ = conn.run_cached("INSERT INTO thread_runtime_item_stream_chunks (thread_id, item_id, stream, seq, chars, text) VALUES (?, ?, ?, ?, ?, ?)",
+                                [.Text(key.thread), .Text(key.item), .Text(key.name), .Int(tail.seq), .Int(chars), .Text(text[at..end])])?
+        tail.seq += 1
+        tail.chars += chars
+        at = end
+    }
+    let newest = tail.seq - 1
+    while tail.chars > TAIL_CHARS {
+        let removed = false
+        for old in oldest_chunks(conn, key)? {
+            if tail.chars <= TAIL_CHARS || old.0 >= newest { break }
+            let _ = conn.run_cached("DELETE FROM thread_runtime_item_stream_chunks WHERE thread_id = ? AND item_id = ? AND stream = ? AND seq = ?",
+                                    [.Text(key.thread), .Text(key.item), .Text(key.name), .Int(old.0)])?
+            tail.chars -= old.1
+            tail.elided += old.1
+            removed = true
+        }
+        if !removed { break }
+    }
+    let _ = conn.run_cached(r#"INSERT INTO thread_runtime_item_stream_state (thread_id, item_id, stream, next_seq, tail_chars, elided_chars) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id, item_id, stream) DO UPDATE SET
+           next_seq = excluded.next_seq, tail_chars = excluded.tail_chars, elided_chars = excluded.elided_chars"#,
+                            [.Text(key.thread), .Text(key.item), .Text(key.name), .Int(tail.seq), .Int(tail.chars), .Int(tail.elided)])?
+}
+priv fn oldest_chunks(conn: hostdb.Db, key: StreamKey) -> Vec<(i64, i64)> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT seq, chars FROM thread_runtime_item_stream_chunks WHERE thread_id = ? AND item_id = ? AND stream = ? ORDER BY seq ASC LIMIT 64",
+                        [.Text(key.thread), .Text(key.item), .Text(key.name)])?
+    defer r.end()
+    let found: Vec<(i64, i64)> = []
+    while r.next()? { found.push((r.int(0)?, r.int(1)?)) }
+    found
+}
+
+// Version 49: every open gap gets an episode, and dismissals have a table.
+priv fn add_history_notices(conn: hostdb.Db) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    add_column(conn, "thread_runtime_gaps", "episode_id", "TEXT")?
+    for thread in conn.texts("SELECT thread_id FROM thread_runtime_gaps WHERE episode_id IS NULL", [])? {
+        let episode = hostdb.new_uuid()?
+        let _ = conn.run("UPDATE thread_runtime_gaps SET episode_id = ? WHERE thread_id = ? AND episode_id IS NULL",
+                         [.Text(episode), .Text(thread)])?
+    }
+    conn.batch(r#"
+        CREATE TABLE IF NOT EXISTS thread_runtime_gap_notices (
+          thread_id              TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+          acknowledged_token     TEXT NOT NULL,
+          source                 TEXT NOT NULL,
+          reason                 TEXT NOT NULL,
+          refused_events         INTEGER NOT NULL DEFAULT 0,
+          refused_bytes          INTEGER NOT NULL DEFAULT 0,
+          acknowledged_count     INTEGER NOT NULL DEFAULT 1,
+          first_acknowledged_at  INTEGER NOT NULL,
+          last_acknowledged_at   INTEGER NOT NULL
+        );
+      "#)?
+}
+
+// Version 59: schedules get automation policies and an inbox of runs.
+priv struct FinishedRun { id: str, status: str, summary: Option<str>, completed: Option<str> }
+priv fn finished_runs(conn: hostdb.Db) -> Vec<FinishedRun> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT id, status, summary, completed_at FROM scheduled_task_runs WHERE result IS NULL AND status != 'running'", [])?
+    defer rows.end()
+    let found: Vec<FinishedRun> = []
+    while rows.next()? {
+        found.push(FinishedRun { id: rows.text(0)?, status: rows.text(1)?, summary: rows.text_opt(2)?, completed: rows.text_opt(3)? })
+    }
+    found
+}
+priv fn migrate_schedules(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    add_column(conn, "scheduled_tasks", "automation", "TEXT")?
+    add_column(conn, "scheduled_tasks", "iteration_count", "INTEGER NOT NULL DEFAULT 0")?
+    add_column(conn, "scheduled_task_runs", "scheduled_for", "TEXT")?
+    add_column(conn, "scheduled_task_runs", "trigger", "TEXT NOT NULL DEFAULT 'scheduled'")?
+    add_column(conn, "scheduled_task_runs", "attempt", "INTEGER NOT NULL DEFAULT 1")?
+    add_column(conn, "scheduled_task_runs", "iteration", "INTEGER NOT NULL DEFAULT 1")?
+    add_column(conn, "scheduled_task_runs", "result", "TEXT")?
+    add_column(conn, "scheduled_task_runs", "automation_snapshot", "TEXT")?
+    add_column(conn, "scheduled_task_runs", "unread", "INTEGER NOT NULL DEFAULT 0")?
+    add_column(conn, "scheduled_task_runs", "archived_at", "TEXT")?
+    conn.batch(r#"
+    UPDATE scheduled_task_runs SET scheduled_for = started_at WHERE scheduled_for IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_inbox
+      ON scheduled_task_runs (unread, archived_at, started_at DESC, id DESC);
+  "#)?
+    for run in finished_runs(conn)? {
+        let attention = run.status == "failed" || run.status == "interrupted"
+        let archived: Option<str> = if attention { .None } else { run.completed.clone() }
+        let result = hostdb.J.object()
+        result.set_text("outcome", if attention { "needs-attention" } else { "unknown" })
+        result.set("summary", if run.summary is .Some(s) { .Str(hostdb.js_slice(s, 0, 2000)) } else { .Null })
+        result.set_text("severity", if run.status == "failed" { "error" } else if attention { "warning" } else { "info" })
+        result.set("unread", .Bool(attention))
+        result.set("archivedAt", hostdb.J.maybe(archived))
+        result.set("changedFiles", .Arr([]))
+        result.set_text("stopReason", "legacy-run")
+        let _ = conn.run("UPDATE scheduled_task_runs SET result = ?, unread = ?, archived_at = ? WHERE id = ?",
+                         [.Text(result.script()), hostdb.flag(attention), hostdb.text_or_null(archived), .Text(run.id)])?
+    }
+}

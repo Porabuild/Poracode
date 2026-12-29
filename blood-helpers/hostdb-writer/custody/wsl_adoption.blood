@@ -1,0 +1,138 @@
+namespace hostdb.custody
+
+priv const UNRECOVERABLE: str = "WSL re-adoption does not match a recoverable claim"
+priv const BAD_EVIDENCE: str = "Invalid WSL re-adoption evidence"
+
+pub fn prepare_wsl(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = input.copy_at("authority")
+    let generation = required_uuid(input, "executionGenerationId")?
+    let id = required_uuid(input, "operationId")?
+    let distro = required(input, "distro")?
+    let daemon = required(input, "daemonInstanceId")?
+    let high_water = int_in(input, "highWater", 0, hostdb.MAX_SAFE, "Invalid WSL re-adoption request")?
+    let stream = required_uuid(input, "streamGenerationId")?
+    if distro.is_empty() || daemon.is_empty() { fail hostdb.failed("Invalid WSL re-adoption request") }
+    let root = required_uuid(authority, "rootId")?
+    let root_epoch = int_in(authority, "rootEpoch", 0, hostdb.MAX_SAFE, "Execution custody authority is invalid")?
+    let scope = ""
+    let launch_digest = ""
+    let lease: Option<str> = .None
+    let state = ""
+    {
+        let rows = db.query(r#"SELECT scope_key,launch_digest,lease_id,state FROM execution_claims
+            WHERE execution_generation_id=?1 AND root_id=?2 AND executor_kind='wslexec-v2'
+            AND wsl_distro=?3 AND desired_state='run'"#, [.Text(generation), .Text(root), .Text(distro)])?
+        defer rows.end()
+        if !rows.next()? { fail hostdb.failed(UNRECOVERABLE) }
+        scope = rows.text(0)?
+        launch_digest = rows.text(1)?
+        lease = rows.text_opt(2)?
+        state = rows.text(3)?
+    }
+    if !hostdb.listed(["reconciling", "dispatching"], state) || lease is .None || is_quarantined(db, scope, .None, true)? { fail hostdb.failed(UNRECOVERABLE) }
+    let request = hostdb.J.object()
+    request.set_text("kind", "re-adopt")
+    request.set_text("executorKind", "wslexec-v2")
+    request.set_text("rootId", root)
+    request.set_text("executionGenerationId", generation)
+    request.set_text("scopeKey", scope)
+    request.set_text("launchDigest", launch_digest)
+    request.set_text("distro", distro)
+    request.set_text("daemonInstanceId", daemon)
+    request.set("highWater", .Int(high_water))
+    request.set_text("streamGenerationId", stream)
+    let digest = request_digest(request)
+    let _ = db.run(r#"INSERT INTO execution_operations
+        (operation_id,execution_generation_id,scope_kind,scope_key,kind,request_digest,
+        root_epoch,lease_id,controller_incarnation,state,created_at,updated_at)
+        VALUES (?1,?2,'controlled-windows-terminal',?3,'re-adopt',?4,?5,?6,NULL,'prepared',?7,?7)"#, [
+        .Text(id), .Text(generation), .Text(scope), .Text(digest), .Int(root_epoch), hostdb.text_or_null(lease), .Int(hostdb.now_ms())
+    ])?
+    wsl_answer(db, id, scope)?
+}
+
+priv struct WslEntry { generation: str, scope: str, kind: str, operation: str, claim: str, desired: str, wsl: bool, placed: bool }
+priv fn wsl_entry(db: hostdb.Db, input: hostdb.J, id: str) -> WslEntry needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let root = required_uuid(input.copy_at("authority"), "rootId")?
+    let rows = db.query(r#"SELECT o.execution_generation_id,o.scope_key,o.kind,o.state,c.state,c.desired_state,
+        c.executor_kind,c.wsl_distro FROM execution_operations o JOIN execution_claims c
+        ON c.execution_generation_id=o.execution_generation_id AND c.root_id=?2
+        WHERE o.operation_id=?1"#, [.Text(id), .Text(root)])?
+    defer rows.end()
+    if !rows.next()? { fail hostdb.failed("Unknown execution operation") }
+    WslEntry {
+        generation: rows.text(0)?, scope: rows.text(1)?, kind: rows.text(2)?, operation: rows.text(3)?, claim: rows.text(4)?, desired: rows.text(5)?,
+        wsl: hostdb.says(rows.text_opt(6)?, "wslexec-v2"), placed: !rows.is_null(7)
+    }
+}
+priv fn wsl_answer(db: hostdb.Db, id: str, scope: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let result = hostdb.J.object()
+    result.set_text("operationId", id)
+    result.set_text("scopeKey", scope)
+    result.set("blocked", .Bool(is_quarantined(db, scope, .None, true)?))
+    result
+}
+priv fn is_waiting(entry: WslEntry) -> bool { entry.wsl && hostdb.listed(["reconciling", "dispatching"], entry.claim) }
+
+pub fn dispatch_wsl(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    let entry = wsl_entry(db, input, id)?
+    if entry.kind != "re-adopt" || entry.operation != "prepared" || entry.desired != "run" || !is_waiting(entry)
+        || is_quarantined(db, entry.scope, .None, true)? { fail hostdb.failed("WSL re-adoption cannot be dispatched") }
+    let sequence = next_sequence(db)?
+    let _ = db.run(r#"UPDATE execution_operations SET operation_seq=?1,state='dispatching',updated_at=?2
+        WHERE operation_id=?3"#,
+        [.Int(sequence), .Int(hostdb.now_ms()), .Text(id)])?
+    if entry.claim == "dispatching" { set_claim(db, entry.generation, "reconciling", "run")? }
+    wsl_answer(db, id, entry.scope)?
+}
+
+pub fn complete_wsl(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    let .Some(evidence) = input.object_at("evidence") else { fail hostdb.failed(BAD_EVIDENCE) }
+    let daemon = required(evidence, "daemonInstanceId")?
+    let pid = int_in(evidence, "pid", 0, hostdb.MAX_SAFE, BAD_EVIDENCE)?
+    let high_water = int_in(evidence, "highWater", 0, hostdb.MAX_SAFE, BAD_EVIDENCE)?
+    let stream = required_uuid(evidence, "streamGenerationId")?
+    let start = ""
+    if evidence.has("processStart") { start = hostdb.own(text_or(evidence, "processStart", "Invalid WSL process start")?) }
+    let bad_start = evidence.has("processStart") && (start.is_empty() || start.len() > 20 || !is_digits(start))
+    let verdict = required(evidence, "verdict")?
+    if daemon.is_empty() || pid < 1 || pid > MAX_PID || bad_start || !hostdb.listed(["preserved", "replaced"], verdict) { fail hostdb.failed(BAD_EVIDENCE) }
+    let entry = wsl_entry(db, input, id)?
+    if entry.kind != "re-adopt" || !hostdb.listed(["dispatching", "acknowledged", "ambiguous"], entry.operation) || !is_waiting(entry) || !entry.placed
+        || is_quarantined(db, entry.scope, .None, true)? { fail hostdb.failed("WSL re-adoption outcome does not match the dispatched claim") }
+    let changed = db.run(r#"UPDATE execution_claims SET state='running',desired_state='run',wsl_pid=?1,
+        wsl_process_start=COALESCE(?2,wsl_process_start),wsl_daemon_instance_id=?3,
+        stream_generation_id=?4,output_byte_high_water=?5,updated_at=?6
+        WHERE execution_generation_id=?7 AND desired_state='run'
+        AND (wsl_pid IS NULL OR wsl_pid=?1)
+        AND (wsl_process_start IS NULL OR ?2 IS NULL OR wsl_process_start=?2)
+        AND (wsl_daemon_instance_id IS NULL OR wsl_daemon_instance_id=?3)"#, [
+        .Int(pid), evidence.text_arg("processStart"), .Text(daemon), .Text(stream), .Int(high_water), .Int(hostdb.now_ms()), .Text(entry.generation)
+    ])?
+    if changed != 1 { fail hostdb.failed("WSL re-adoption identity differs from inventory") }
+    set_operation(db, id, "completed")?
+    wsl_answer(db, id, entry.scope)?
+}
+
+pub fn mark_wsl_ambiguous(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    let entry = wsl_entry(db, input, id)?
+    if entry.kind != "re-adopt" || !hostdb.listed(["dispatching", "acknowledged"], entry.operation) || !is_waiting(entry) {
+        fail hostdb.failed("WSL re-adoption cannot become ambiguous")
+    }
+    set_operation(db, id, "ambiguous")?
+    wsl_answer(db, id, entry.scope)?
+}
+
+pub fn reject_wsl(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = required_uuid(input, "operationId")?
+    let entry = wsl_entry(db, input, id)?
+    if entry.kind != "re-adopt" { fail hostdb.failed("Expected re-adoption operation") }
+    if entry.operation != "rejected" {
+        if !hostdb.listed(["prepared", "dispatching"], entry.operation) { fail hostdb.failed("WSL re-adoption may already have taken effect") }
+        set_operation(db, id, "rejected")?
+    }
+    wsl_answer(db, id, entry.scope)?
+}

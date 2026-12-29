@@ -1,0 +1,99 @@
+namespace hostdb.schedules
+
+// Receipts of remote commands. A client that repeats a command gets the first
+// answer again, and the work is not done twice.
+priv struct Receipt { route: str, state: str, response: Option<str>, principal: Option<str>, digest: Option<str> }
+priv fn receipt_of(conn: hostdb.Db, command: str) -> Option<Receipt> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query("SELECT route, state, response, principal_id, request_digest FROM remote_command_receipts WHERE command_id = ?", [.Text(command)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    .Some(Receipt { route: r.text(0)?, state: r.text(1)?, response: r.text_opt(2)?, principal: r.text_opt(3)?, digest: r.text_opt(4)? })
+}
+priv fn answer(r: Receipt) -> hostdb.J { hostdb.read_json(r.response ?? "") ?? hostdb.J.Null }
+priv fn stands(state: str) -> hostdb.J { hostdb.tagged("state", state) }
+priv fn completed(response: hostdb.J) -> hostdb.J { hostdb.record([("state", .string("completed")), ("response", response.clone())]) }
+
+// Names one exact receipt, with its answer.
+priv fn review_token(command: str, r: Receipt) -> str needs { oscrypto.Native } {
+    let parts: Vec<hostdb.J> = [.string(command), .string(r.route), .maybe(r.principal), .maybe(r.digest), .maybe(r.response)]
+    hostdb.sha256_hex(hostdb.J.Arr(parts).serde())
+}
+
+priv fn claim_command(conn: hostdb.Db, params: hostdb.J, checkpoint: bool) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native, std.sys.Clock } fails { hostdb.Fault } {
+    let command = hostdb.need_text(params, "commandId")?
+    let route = hostdb.need_text(params, "route")?
+    let principal = params.owned_at("principalId")
+    let digest = params.owned_at("requestDigest")
+    let reviewed = params.owned_at("reviewToken")
+    let now = hostdb.writes.now_of(params)
+    conn.begin()?
+    defer conn.finish()
+    // A receipt can outlive the journal of its revert. When both are there, the
+    // target has to match, also before a retry.
+    if checkpoint {
+        if !hostdb.writes.is_revert_target(conn, command, params.copy_at("checkpointTarget"))? { return stands("conflict") }
+    }
+    let .Some(found) = receipt_of(conn, command)? else {
+        if reviewed is .Some(_) { return stands("conflict") }
+        let _ = conn.run(r#"INSERT INTO remote_command_receipts (command_id, route, state, response, principal_id, request_digest, created_at, updated_at)
+             VALUES (?, ?, 'in_progress', NULL, ?, ?, ?, ?)"#,
+                         [.Text(command), .Text(route), hostdb.text_or_null(principal), hostdb.text_or_null(digest), .Int(now), .Int(now)])?
+        conn.commit()?
+        return stands("claimed")
+    }
+    if found.route != route { return stands("conflict") }
+    let bound = found.principal is .Some(_)
+    if bound && (!hostdb.writes.same_text(principal, found.principal) || digest is .None || !hostdb.writes.same_text(digest, found.digest)) { return stands("conflict") }
+    let legacy = !bound && principal is .Some(_)
+    // The caller decides about a stored answer outside of the database. Its
+    // verdict counts only for the receipt that it saw.
+    let retryable = false
+    let replayable = false
+    if checkpoint && found.state == "completed" {
+        let response = answer(found)
+        if !response.is_text("outcome", "failed") {
+            if response.has("replayed") { response.set("replayed", .Bool(true)) }
+            return completed(response)
+        }
+        retryable = true
+    } else if found.state == "completed" && params.is_true("reviewCompleted") {
+        let token = review_token(command, found)
+        let .Some(seen) = reviewed else {
+            return hostdb.record([("state", .string("review")), ("token", .string(token)), ("legacy", .Bool(legacy)), ("response", answer(found))])
+        }
+        if seen != token { return stands("conflict") }
+        retryable = params.is_true("isCompletedResponseRetryable")
+        replayable = params.is_true("isLegacyCompletedResponseReplayable")
+    } else if reviewed is .Some(_) && found.state != "in_progress" { return stands("conflict") }
+    if found.state == "retryable" || (found.state == "completed" && retryable) {
+        // The new state is part of this transaction, so only one caller wins. An
+        // old receipt without an owner stays without one.
+        let _ = conn.run("UPDATE remote_command_receipts SET state='in_progress',response=NULL,updated_at=? WHERE command_id=?", [.Int(now), .Text(command)])?
+        conn.commit()?
+        return stands("claimed")
+    }
+    if found.state == "failed" { return stands("failed") }
+    if found.state == "completed" && (!legacy || replayable) { return completed(answer(found)) }
+    if !legacy && found.state != "uncertain" { return stands("in_progress") }
+    hostdb.record([("state", .string("uncertain")), ("bound", .Bool(bound))])
+}
+
+priv fn complete_command(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let command = hostdb.need_text(params, "commandId")?
+    let response = params.copy_at("response").script()
+    let _ = conn.run("UPDATE remote_command_receipts SET state = 'completed', response = ?, updated_at = ? WHERE command_id = ?",
+                     [.Text(response), .Int(hostdb.writes.now_of(params)), .Text(command)])?
+    .Null
+}
+priv fn settle_command(conn: hostdb.Db, params: hostdb.J, change: str, condition: str) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let command = hostdb.need_text(params, "commandId")?
+    let _ = conn.run("UPDATE remote_command_receipts SET $change, updated_at = ? WHERE command_id = ?$condition", [.Int(hostdb.writes.now_of(params)), .Text(command)])?
+    .Null
+}
+priv fn fail_command(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } { settle_command(conn, params, "state = 'failed'", "")? }
+priv fn doubt_command(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    settle_command(conn, params, "state = 'uncertain'", " AND state IN ('in_progress', 'uncertain')")?
+}
+priv fn reset_command(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    settle_command(conn, params, "state = 'retryable', response = NULL", "")?
+}

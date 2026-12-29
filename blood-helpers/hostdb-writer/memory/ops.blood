@@ -1,0 +1,54 @@
+namespace hostdb.memory
+
+pub fn execute(conn: hostdb.Db, op: str, params: hostdb.J) -> Option<hostdb.J> needs { hostdb.Engine } fails { hostdb.Fault } {
+    match op {
+        "read_memory_dream_schedule" => .Some(dream_schedule(conn)?),
+        "read_memory_dream_buckets" => .Some(buckets(conn, params)?),
+        "read_memory_dream_context" => .Some(dream_context(conn, params)?),
+        "read_memory_capture_hints" => .Some(capture_hints(conn, params)?),
+        "read_memory_capture_slice" => .Some(capture_slice(conn, params)?),
+        "read_memory_spool" => .Some(spooled(conn)?),
+        "read_memory_project_ids" => .Some(project_ids(conn)?),
+        "read_memory_status" => .Some(status(conn, params)?),
+        "read_memory_suggestions" => .Some(suggestions(conn, params)?),
+        "read_memory_thread_mode" => .Some(.Str(thread_mode(conn, params)?)),
+        "analyze_memory_observations" => .Some(analyze(params)?),
+        "read_launch_memory" => .Some(launch_memory(conn, params)?),
+        "read_memory_entries" => .Some(list_entries(conn, params)?),
+        "upsert_memory_tombstone" => .Some(upsert_tombstone(conn, params)?),
+        "touch_memory_entries" => .Some(touch_entries(conn, params)?),
+        "insert_memory_candidate" => .Some(insert_candidate(conn, params)?),
+        "set_memory_candidate_status" => .Some(set_candidate_status(conn, params)?),
+        "spool_memory_capture" => .Some(spool_capture(conn, params)?),
+        "delete_memory_spool" => .Some(delete_row(conn, "memory_capture_spool", params)?),
+        "set_memory_meta" => .Some(set_meta_op(conn, params)?),
+        "start_memory_capture" => .Some(start_capture(conn, params)?),
+        "insert_memory_dream_run" => .Some(insert_dream_run(conn, params)?),
+        "mark_memory_dream_undone" => .Some(mark_dream_undone(conn, params)?),
+        "upsert_memory_suggestion" => .Some(upsert_suggestion(conn, params)?),
+        "delete_memory_suggestion" => .Some(delete_row(conn, "memory_skill_suggestions", params)?),
+        "edit_memory_catalog" | "save_user_memory" | "capture_memory" | "consolidate_memory" | "preclean_memory_dream" | "undo_memory_dream" | "sync_memory"
+            | "upsert_memory_entry" | "delete_memory_entry" | "set_memory_thread_state" => .Some(atomic(conn, op, params)?),
+        _ => return .None
+    }
+}
+
+// These change several rows, all or none of them.
+priv fn atomic(conn: hostdb.Db, op: str, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    let result = match op {
+        "edit_memory_catalog" => edit_catalog(conn, params)?,
+        "save_user_memory" => save_user(conn, params)?,
+        "capture_memory" => capture(conn, params)?,
+        "consolidate_memory" => consolidate(conn, params)?,
+        "preclean_memory_dream" => preclean(conn, params)?,
+        "undo_memory_dream" => undo_dream(conn, params)?,
+        "sync_memory" => sync(conn, params)?,
+        "upsert_memory_entry" => upsert_entry(conn, params)?,
+        "delete_memory_entry" => delete_entry(conn, params)?,
+        _ => set_thread_state(conn, params)?
+    }
+    conn.commit()?
+    result
+}

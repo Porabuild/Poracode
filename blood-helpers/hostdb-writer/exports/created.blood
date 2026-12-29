@@ -1,0 +1,76 @@
+namespace hostdb.exports
+
+// Older versions stored a wrong line count for a file that was created. The
+// complete text of the file is in the payload, so it can be counted again.
+pub const CREATED_ITEM: str = "file_change"
+pub const CREATED_OWNER: str = "codex.file-change/v1"
+pub const MAX_STORED_UNITS: i64 = 512 * 1024
+const MAX_READ_UNITS: i64 = 256 * 1024
+const MAX_FILES: u64 = 64
+
+priv struct Added { path: str, diff: str }
+
+priv fn is_cut(v: hostdb.J) -> bool { v.is_true("truncated") || v.is_true("elided") || v.is_true("omitted") }
+
+priv fn trimmed(path: str) -> str {
+    let text = to_text(path)
+    hostdb.own(hostdb.js_trim(text))
+}
+
+// The files of a change that adds only complete files.
+priv fn added_files(source: hostdb.J, mut work: i64) -> Option<Vec<Added>> {
+    if is_cut(source) { return .None }
+    let .Some(changes) = source.array_at("changes") else { return .None }
+    if changes.is_empty() || changes.len() > MAX_FILES { return .None }
+    let found: Vec<Added> = []
+    for change in changes {
+        let .Some(kind) = change.get("kind") else { return .None }
+        if !kind.is_text("type", "add") { return .None }
+        let .Some(path) = change.str_at("path") else { return .None }
+        let .Some(diff) = change.str_at("diff") else { return .None }
+        if path.is_empty() || diff.is_empty() || is_cut(change) { return .None }
+        work += units(diff) + units(path)
+        if work > MAX_READ_UNITS || trimmed(path).is_empty() { return .None }
+        found.push(Added { path: path.to_owned(), diff: diff.to_owned() })
+    }
+    .Some(found)
+}
+priv fn same_files(a: [Added], b: [Added]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].path != b[i].path || a[i].diff != b[i].diff { return false } }
+    true
+}
+
+// Correct the counts in the payload. Returns whether anything changed.
+priv fn recount(mut payload: hostdb.J, size: i64) -> bool {
+    if size < 0 || size > MAX_STORED_UNITS { return false }
+    let .Some(lines) = counted(payload) else { return false }
+    let summary = payload.lift("diffSummary")
+    summary.set("added", .Int(lines))
+    summary.set("removed", .Int(0))
+    payload.set("diffSummary", summary)
+    true
+}
+// The right count, or none when it is stored already or cannot be known.
+priv fn counted(payload: hostdb.J) -> Option<i64> {
+    if !payload.is_text("changeKind", "create") { return .None }
+    let .Some(path) = payload.str_at("path") else { return .None }
+    let .Some(summary) = payload.object_at("diffSummary") else { return .None }
+    let added = safe_at(summary, "added")?
+    let removed = safe_at(summary, "removed")?
+    if added < 0 || removed < 0 || is_cut(payload) { return .None }
+    let work = units(path)
+    if work > MAX_READ_UNITS { return .None }
+    let .Some(source) = (if payload.has("result") { payload.get("result") } else { payload.get("args") }) else { return .None }
+    let .Some(files) = added_files(source, mut work) else { return .None }
+    if trimmed(files[0].path) != trimmed(path) { return .None }
+    if payload.has("result") {
+        if payload.get("args") is .Some(args) {
+            let .Some(prior) = added_files(args, mut work) else { return .None }
+            if !same_files(prior, files) { return .None }
+        }
+    }
+    let lines: i64 = 0
+    for file in files { lines += (std.bytes.count_byte(file.diff, 10) + (if file.diff.ends_with("\n") { 0 } else { 1 })).to_i64() }
+    if added == lines && removed == 0 { .None } else { .Some(lines) }
+}

@@ -1,0 +1,15 @@
+namespace hostdb.history
+
+// What the host itself accepts for one reply: UTF-8 bytes, and UTF-16 bytes.
+pub const MAX_WIRE: i64 = 32 * 1024 * 1024
+pub const MAX_DECODE: i64 = 64 * 1024 * 1024
+const READS: str = "bounded-v1"
+
+priv fn caps_of(v: hostdb.J) -> hostdb.reads.Caps fails { hostdb.Fault } {
+    let .Some(caps) = hostdb.reads.read_caps(v) else { fail hostdb.failed("Invalid history caps.") }
+    caps
+}
+pub fn missing_thread() -> hostdb.J {
+    hostdb.record([("$$poracodeReadFailure", hostdb.record([
+        ("kind", .Str("http")), ("code", .Str("thread_not_found")), ("message", .Str("Thread not found.")), ("status", .Int(404))]))])
+}

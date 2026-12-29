@@ -1,0 +1,94 @@
+namespace miramath
+
+priv fn font_command(name: str) -> u32 {
+    match name {
+        "mathrm" | "textrm" | "text" | "mbox" | "operatorname" => MAIN
+        "mathbb" | "Bbb" => AMS
+        "mathbf" | "textbf" => BOLD
+        "boldsymbol" | "bm" => BOLD_ITALIC
+        "mathcal" => CAL
+        "mathscr" => SCRIPT
+        "mathfrak" | "frak" => FRAKTUR
+        "mathsf" | "textsf" => SANS
+        "textit" | "mathit" | "emph" => TEXT_ITALIC
+        "mathtt" | "texttt" => MONO
+        _ => AUTO
+    }
+}
+
+priv fn named_operator(name: str) -> bool {
+    match name {
+        "log" | "ln" | "lg" | "exp" | "sin" | "cos" | "tan" | "cot" |
+        "sec" | "csc" | "sinh" | "cosh" | "tanh" | "coth" |
+        "arcsin" | "arccos" | "arctan" | "lim" | "sup" | "inf" |
+        "det" | "gcd" | "Pr" | "min" | "max" | "arg" | "dim" |
+        "ker" | "hom" | "deg" | "limsup" | "liminf" => true
+        _ => false
+    }
+}
+
+priv fn centered_limits(name: str) -> bool {
+    match name {
+        "lim" | "max" | "min" | "sup" | "inf" | "limsup" | "liminf" |
+        "gcd" | "det" | "Pr" => true
+        _ => false
+    }
+}
+
+priv fn spacing(name: str) -> Option<f32> {
+    match name {
+        "," | "thinspace" => .Some(3.0 / 18.0)
+        ":" | ">" | "medspace" => .Some(4.0 / 18.0)
+        ";" | "thickspace" => .Some(5.0 / 18.0)
+        "!" | "negthinspace" => .Some(-3.0 / 18.0)
+        "quad" => .Some(1.0)
+        "qquad" => .Some(2.0)
+        "enspace" => .Some(0.5)
+        " " | "space" => .Some(1.0 / 3.0)
+        _ => .None
+    }
+}
+
+priv fn accent_code(name: str) -> u32 {
+    match name {
+        "hat" | "widehat" => 0x5e
+        "bar" => 0xaf
+        "overline" => 0x203e
+        "underline" => 0x5f
+        "vec" | "overrightarrow" => 0x2192
+        "dot" => 0x2d9
+        "ddot" => 0xa8
+        "tilde" | "widetilde" => 0x7e
+        "acute" => 0x2ca
+        "grave" => 0x2cb
+        "check" => 0x2c7
+        "breve" => 0x2d8
+        _ => 0
+    }
+}
+
+priv fn alias(name: str) -> Symbol {
+    match name {
+        "ne" | "neq" => symbol(0x2260, REL, MAIN)
+        "notin" => symbol(0x2209, REL, MAIN)
+        "iff" => symbol(0x27fa, REL, MAIN)
+        "implies" => symbol(0x27f9, REL, MAIN)
+        "impliedby" => symbol(0x27f8, REL, MAIN)
+        "dots" | "ldots" => symbol(0x2026, INNER, MAIN)
+        "cdots" => symbol(0x22ef, INNER, MAIN)
+        "to" => symbol(0x2192, REL, MAIN)
+        "gets" => symbol(0x2190, REL, MAIN)
+        "|" => symbol(0x2225, ORD, MAIN)
+        "{" => symbol(123, OPEN, MAIN)
+        "}" => symbol(125, CLOSE, MAIN)
+        "%" | "#" | "_" | "&" | "$$" => symbol(name.byte(0).to_u32(), ORD, MAIN)
+        "Re" => symbol(0x211c, ORD, MAIN)
+        "Im" => symbol(0x2111, ORD, MAIN)
+        "R" | "Reals" => symbol(82, ORD, AMS)
+        "N" => symbol(78, ORD, AMS)
+        "Z" => symbol(90, ORD, AMS)
+        "C" | "Complex" => symbol(67, ORD, AMS)
+        "Q" => symbol(81, ORD, AMS)
+        _ => command_symbol(name)
+    }
+}

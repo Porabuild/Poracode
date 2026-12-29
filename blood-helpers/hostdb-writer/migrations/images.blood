@@ -1,0 +1,57 @@
+namespace hostdb.migrations
+
+priv struct Item { thread: str, item: str, payload: str }
+// The next items with a large payload, up to 128 or about 4 MiB.
+priv fn large_items(conn: hostdb.Db, after: Option<view Item>) -> Vec<Item> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let least = hostdb.images.MIN_BYTES.to_i64()
+    let rows = if after is .Some(last) {
+        conn.cached(r#"SELECT thread_id, item_id, payload FROM thread_runtime_items
+             WHERE payload IS NOT NULL AND octet_length(payload) >= ?
+               AND (thread_id, item_id) > (?, ?)
+             ORDER BY thread_id ASC, item_id ASC LIMIT ?"#, [.Int(least), .Text(last.thread), .Text(last.item), .Int(128)])?
+    } else {
+        conn.cached(r#"SELECT thread_id, item_id, payload FROM thread_runtime_items
+             WHERE payload IS NOT NULL AND octet_length(payload) >= ?
+             ORDER BY thread_id ASC, item_id ASC LIMIT ?"#, [.Int(least), .Int(128)])?
+    }
+    defer rows.end()
+    let found: Vec<Item> = []
+    let size: u64 = 0
+    while size < 4194304 && rows.next()? {
+        let item = Item { thread: rows.text(0)?, item: rows.text(1)?, payload: rows.text(2)? }
+        size += item.payload.len()
+        found.push(item)
+    }
+    found
+}
+
+// Version 72: move inline images of stored items into their own table.
+priv fn backfill_inline_images(conn: hostdb.Db) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let last = Option<Item>.None
+    while true {
+        let page = large_items(conn, if last is .Some(item) { .Some(item) } else { .None })?
+        if page.is_empty() { return }
+        for item in page { externalize_item(conn, item)? }
+        last = .Some(page[page.len() - 1].clone())
+    }
+}
+priv fn externalize_item(conn: hostdb.Db, item: Item) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(parsed) = hostdb.read_json(item.payload) else { return }
+    if !parsed.is_object() && !parsed.is_array() { return }
+    let payload = parsed.clone()
+    let existing = hostdb.images.item_references(conn, item.thread, item.item)?
+    let refs = hostdb.images.externalize(conn, mut payload, existing)?
+    if refs.is_empty() { return }
+    let text = payload.script()
+    if text == item.payload { return }
+    // The update resets the recorded origin, so write it again.
+    let owner = hostdb.images.payload_owner(conn, item.thread, item.item)
+    let _ = conn.run_cached("UPDATE thread_runtime_items SET payload = ? WHERE thread_id = ? AND item_id = ?",
+                            [.Text(text), .Text(item.thread), .Text(item.item)])?
+    hostdb.images.sync_references(conn, item.thread, item.item, refs, existing)?
+    if owner is .Some(key) {
+        let _ = conn.run_cached(r#"INSERT INTO thread_runtime_item_payload_origins
+                       (thread_id, item_id, format_owner_key, origin_format_version)
+                     VALUES (?, ?, ?, ?)"#, [.Text(item.thread), .Text(item.item), .Text(key), .Int(1)])?
+    }
+}

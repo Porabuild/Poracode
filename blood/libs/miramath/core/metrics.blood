@@ -1,0 +1,135 @@
+namespace miramath
+
+@derive(Copy)
+priv struct Symbol {
+    code: u32 = 0
+    atom: u32 = ORD
+    face: u32 = MAIN
+}
+
+priv fn symbol(code: u32, atom: u32, face: u32) -> Symbol { Symbol { code, atom, face } }
+
+@derive(Copy)
+priv struct Metric {
+    width: f32 = 0.5
+    ascent: f32 = 0.7
+    descent: f32 = 0.0
+    italic: f32 = 0.0
+    skew: f32 = 0.0
+}
+
+priv fn lookup(face: u32, code: u32) -> Option<Metric> {
+    if code > 65535 || face >= AUTO { return .None }
+    let i = 0u64
+    if code >= 32 && code <= 126 {
+        let direct = ASCII_METRICS[(face * 95 + code - 32).to_u64()]
+        if direct == 0 { return .None }
+        i = (direct.to_u64() - 1) * 5
+    } else {
+        let lo = FACE_OFFSETS[face.to_u64()].to_u64()
+        let stop = FACE_OFFSETS[face.to_u64()+1].to_u64()
+        let hi = stop
+        let key = code.to_u16()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if METRIC_KEYS[mid] < key { lo = mid + 1 }
+            else { hi = mid }
+        }
+        if lo >= stop || METRIC_KEYS[lo] != key { return .None }
+        i = lo * 5
+    }
+    .Some(Metric {
+        width: METRIC_VALUES[i].to_f32() / 100000.0,
+        ascent: METRIC_VALUES[i + 1].to_f32() / 100000.0,
+        descent: METRIC_VALUES[i + 2].to_f32() / 100000.0,
+        italic: METRIC_VALUES[i + 3].to_f32() / 100000.0,
+        skew: METRIC_VALUES[i + 4].to_f32() / 100000.0
+    })
+}
+
+priv fn large_operator(code: u32) -> bool {
+    (code >= 0x220f && code <= 0x2211) || (code >= 0x222b && code <= 0x2230) ||
+        (code >= 0x22c0 && code <= 0x22c3) || (code >= 0x2a00 && code <= 0x2a0a)
+}
+
+priv fn glyph(s: Style, sym: Symbol) -> Node {
+    let code = sym.code
+    let face = if s.font == AUTO { sym.face } else { s.font }
+    if sym.atom == OP && large_operator(code) {
+        face = if s.step == 0 { SIZE2 } else { SIZE1 }
+    }
+    let m = lookup(face, code)
+    if m.is_none() && face != sym.face {
+        face = sym.face
+        m = lookup(face, code)
+    }
+    if m.is_none() && face != MAIN {
+        face = MAIN
+        m = lookup(face, code)
+    }
+    let g = m ?? Metric { width: if code >= 0x3000 { 1.0 } else { 0.5 } }
+    // The Size1/Size2 TTF hmtx advances of double and triple integrals
+    // differ from the single-integral TeX advance in fontMetricsData.
+    if face == SIZE1 && code == 8748 { g.width = 0.819 }
+    if face == SIZE2 && code == 8748 { g.width = 1.084 }
+    if face == SIZE1 && code == 8749 { g.width = 1.166 }
+    if face == SIZE2 && code == 8749 { g.width = 1.592 }
+    let em = scale(s)
+    let correction = if s.literal { 0.0f32 } else { g.italic * em }
+    Node {
+        kind: GLYPH, face, code, atom: sym.atom, em, rgba: s.color,
+        width: g.width * em + correction, ascent: g.ascent * em,
+        descent: g.descent * em, italic: correction
+    }
+}
+
+// Math-class spacing, in mu. Binary operators at a boundary lose their
+// binary spacing. Empty glue nodes never become the adjacent atom.
+priv const MU: [u8; 64] = [
+    0,3,4,5,0,0,0,3,
+    3,3,0,5,0,0,0,3,
+    4,4,0,0,4,0,0,4,
+    5,5,0,0,5,0,0,5,
+    0,0,0,0,0,0,0,0,
+    0,3,4,5,0,0,0,3,
+    3,3,0,5,3,3,3,3,
+    3,3,4,5,3,0,3,3
+]
+
+priv fn gap(a: u32, b: u32, s: Style) -> f32 {
+    if s.literal { return 0.0 }
+    let tight = (b == OP && (a == ORD || a == OP || a == CLOSE || a == INNER)) ||
+        (a == OP && b == ORD)
+    if s.step >= 2 && !tight { return 0.0 }
+    MU[(a * 8 + b).to_u64()].to_f32() * sigma(s, 1.0, 1.171, 1.472) / 18.0
+}
+
+priv fn hbox(mut t: [Node], first: u64, s: Style) -> Node {
+    let n = Node { first, em: scale(s) }
+    let prev = OPEN
+    let id = first
+    let cursor = 0.0f32
+    while id != 0 {
+        let atom = t[id].atom
+        if t[id].kind != SPACE {
+            if atom == BIN {
+                let next = t[id].next
+                while next != 0 && t[next].kind == SPACE { next = t[next].next }
+                let after = if next == 0 { CLOSE } else { t[next].atom }
+                if prev == OP || prev == BIN || prev == REL || prev == OPEN || prev == PUNCT ||
+                    after == REL || after == CLOSE || after == PUNCT { atom = ORD }
+            }
+            // The font size at this atom determines its leading glue.
+            // A later style declaration cannot retroactively respace it.
+            let step: u32 = if t[id].em >= 1.0 { 1 } else if t[id].em >= 0.7 { 2 } else { 3 }
+            cursor += gap(prev, atom, Style { step, ..s })
+            prev = atom
+        }
+        t[id].x = cursor
+        place(mut n, t[id])
+        cursor += t[id].width
+        id = t[id].next
+    }
+    n.width = std.f32.max(0.0, cursor)
+    n
+}

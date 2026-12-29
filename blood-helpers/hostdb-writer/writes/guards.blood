@@ -1,0 +1,21 @@
+namespace hostdb.writes
+
+// Refuse to overwrite a stored selection that a newer app wrote.
+pub fn guard_stored(raw: str) fails { hostdb.Fault } {
+    let v = hostdb.parse_json(raw) catch { hostdb.Unreadable { message } => fail hostdb.failed(message) }
+    hostdb.guard_incoming(.Some(v))?
+}
+pub fn guard_saved(conn: hostdb.Db, sql: str, key: [hostdb.Arg]) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let raw = Option<str>.None
+    {
+        let rows = conn.query(sql, key)?
+        defer rows.end()
+        if rows.next()? { raw = rows.text_opt(0)? }
+    }
+    if raw is .Some(text) { guard_stored(text)? }
+}
+pub fn guard_selection(conn: hostdb.Db, sql: str, id: str) needs { hostdb.Sqlite } fails { hostdb.Fault } { guard_saved(conn, sql, [.Text(id)])? }
+pub const PROJECT_DRAFT: str = "SELECT last_draft_config FROM projects WHERE id = ?"
+pub const THREAD_CONFIG: str = "SELECT config FROM threads WHERE id = ?"
+
+pub const CUSTODY_ERROR: str = "Execution custody is unresolved. Retirement is not confirmed and recovery is blocked."

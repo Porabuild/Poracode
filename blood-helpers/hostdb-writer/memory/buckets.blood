@@ -1,0 +1,104 @@
+namespace hostdb.memory
+
+// A Dream works on one bucket at a time: all global notes, or the notes of
+// one repository or project.
+pub struct Bucket { pub scope: str, pub project: Option<str>, pub repo: Option<str> }
+pub fn read_bucket(v: hostdb.J, key: str) -> Option<Bucket> fails { hostdb.Fault } {
+    let .Some(given) = v.present(key) else { return .None }
+    let b = by_position(given, ["scope", "projectId", "repoKey"], 1)?
+    .Some(Bucket { scope: text(b, "scope")?, project: text_opt(b, "projectId")?, repo: text_opt(b, "repoKey")? })
+}
+
+// The name of the bucket for a note, or none for a project note without a
+// place. The first letter tells the kinds apart.
+pub fn bucket_key(scope: str, project: Option<str>, repo: Option<str>, keys: Map<str, str>) -> Option<str> {
+    if scope == "global" { return .Some("g") }
+    if repo is .Some(s) { if !hostdb.trim(s).is_empty() { return .Some("r$s") } }
+    let real = real_project(project)
+    let .Some(id) = real else { return .None }
+    if id.is_empty() { return .None }
+    if keys.get_view_str(id) is .Some(known) { return .Some("r$known") }
+    .Some("p$id")
+}
+pub fn Entry.bucket(e: Entry, keys: Map<str, str>) -> Option<str> { bucket_key(e.scope, e.project, e.repo, keys) }
+
+// The project that stands for each repository: the first one in the sidebar.
+pub fn repo_projects(conn: hostdb.Db, keys: Map<str, str>) -> Map<str, str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = registered_repos(conn, keys)?
+    // Rust takes any of several unknown projects. The first of the request is stable.
+    for id in keys.keys_view() { if keys.get_view_str(id) is .Some(repo) { let _ = found.ensure_str(repo, id.clone()) } }
+    found
+}
+pub fn registered_repos(conn: hostdb.Db, keys: Map<str, str>) -> Map<str, str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Map<str, str> = Map.new()
+    for id in conn.texts("SELECT id FROM projects ORDER BY sort_order,rowid", [])? {
+        if keys.get_view_str(id) is .Some(repo) { let _ = found.ensure_str(repo, id.clone()) }
+    }
+    found
+}
+
+priv struct Stats { scope: str, project: Option<str>, repo: Option<str>, pending: i64 = 0, editable: i64 = 0, learned: i64 = 0, total: i64 = 0 }
+priv struct Table { places: Map<str, u64>, rows: Vec<Stats>, repos: Map<str, str>, keys: Map<str, str> }
+priv fn Table.at(mut t: Table, key: str) -> u64 {
+    if t.places.get_cloned_str(key) is .Some(i) { return i }
+    let name = hostdb.own(key[1..key.len()])
+    let row = if key == "g" { Stats { scope: "global", project: .None, repo: .None } } else if key.starts_with("r") {
+        Stats { scope: "project", project: t.repos.get_cloned_str(name), repo: .Some(name) }
+    } else { Stats { scope: "project", project: .Some(name.clone()), repo: t.keys.get_cloned_str(name) } }
+    t.places.insert(key.clone(), t.rows.len())
+    t.rows.push(row)
+    t.rows.len() - 1
+}
+priv fn order_opt(a: Option<str>, b: Option<str>) -> std.Ordering {
+    let .Some(x) = a else { return if b is .None { .Equal } else { .Less } }
+    let .Some(y) = b else { return .Greater }
+    std.text.cmp(x, y)
+}
+
+// All buckets with their work. Global notes come first, since they concern
+// every project, then the largest backlog.
+pub fn buckets(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let keys = try {
+        let request = by_position(params, ["projectRepoKeys"], 0)?
+        if request.has("projectRepoKeys") { repo_keys(request, "projectRepoKeys")? } else { Map.new() }
+    } catch { hostdb.Fault { .. } => Map.new() }
+    let table = Table { places: Map.new(), rows: [], repos: repo_projects(conn, keys)?, keys }
+    for e in active_entries(conn)? {
+        let .Some(key) = e.bucket(table.keys) else { continue }
+        let i = table.at(key)
+        table.rows[i].total += 1
+        if e.locked || e.pinned { continue }
+        table.rows[i].editable += 1
+        if e.source == "learned" { table.rows[i].learned += 1 }
+    }
+    {
+        let rows = conn.cached("SELECT scope, project_id FROM memory_candidates WHERE status IN ('pending','conflict')", [])?
+        defer rows.end()
+        while rows.next()? {
+            let .Some(key) = bucket_key(rows.text(0)?, rows.text_opt(1)?, .None, table.keys) else { continue }
+            let i = table.at(key)
+            table.rows[i].pending += 1
+        }
+    }
+    let list = table.rows
+    list.sort_by { a, b => then(order(if a.scope == "global" { 0 } else { 1 }, if b.scope == "global" { 0 } else { 1 }),
+        then(order(b.pending + b.learned, a.pending + a.learned), then(order(b.editable, a.editable), then(order_opt(a.project, b.project), order_opt(a.repo, b.repo))))) }
+    let found: Vec<hostdb.J> = []
+    for b in list {
+        let v = hostdb.J.object()
+        v.set_text("scope", b.scope)
+        v.set("projectId", hostdb.J.maybe(b.project))
+        v.set("repoKey", hostdb.J.maybe(b.repo))
+        v.set("pendingCount", .Int(b.pending))
+        v.set("editableCount", .Int(b.editable))
+        v.set("learnedCount", .Int(b.learned))
+        v.set("totalActive", .Int(b.total))
+        v.set("needsScheduledDream", .Bool(b.pending > 0 || b.learned >= LEARNED_THRESHOLD || b.editable > BUCKET_LIMIT))
+        found.push(v)
+    }
+    .Arr(found)
+}
+// A bucket with this many learned notes, or with more notes than the limit,
+// gets a scheduled Dream.
+pub const LEARNED_THRESHOLD: i64 = 5
+pub const BUCKET_LIMIT: i64 = 45

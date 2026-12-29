@@ -1,0 +1,256 @@
+namespace hostdb.writes
+
+// The journal of checkpoint reverts. When the confirmation of a revert is
+// lost, a retry must never remove messages that were written after it.
+priv const PROVIDER_PHASES: [str; 6] = ["pending", "completed", "failed", "ambiguous", "skipped_no_turns", "skipped_missing_checkpoint"]
+priv const FILES_PHASES: [str; 5] = ["pending", "completed", "failed", "skipped_no_location", "skipped_missing_checkpoint"]
+priv const TRUNCATE_PHASES: [str; 3] = ["pending", "completed", "noop"]
+priv const OUTCOMES: [str; 5] = ["running", "completed", "completed_local_only", "ambiguous", "failed"]
+
+priv fn need_phase(value: str, allowed: [str]) fails { hostdb.Fault } {
+    if !hostdb.listed(allowed, value) { fail hostdb.failed("Invalid checkpoint revert journal phase.") }
+}
+
+priv fn revert_row(conn: hostdb.Db, key: str) -> Option<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query(r#"SELECT operation_key, thread_id, checkpoint_item_id, num_turns, project_location_json, config_json, provider_anchor_json, provider_phase,
+             files_phase, truncate_phase, removed_anchors_json, outcome, created_at, updated_at
+             FROM checkpoint_revert_operations WHERE operation_key = ?"#, [.Text(key)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    let anchors = hostdb.J.array()
+    let v = hostdb.record([
+        ("operationKey", .Str(r.text(0)?)), ("threadId", .Str(r.text(1)?)), ("checkpointItemId", .Str(r.text(2)?)), ("numTurns", .Int(r.int(3)?)),
+        ("projectLocationJson", .maybe(r.text_opt(4)?)), ("configJson", .maybe(r.text_opt(5)?)), ("providerAnchorJson", .maybe(r.text_opt(6)?)),
+        ("providerPhase", .Str(r.text(7)?)), ("filesPhase", .Str(r.text(8)?)), ("truncatePhase", .Str(r.text(9)?)), ("removedAnchors", .Null), ("outcome", .Null)
+    ])
+    let raw = r.text_opt(10)?
+    v.set("outcome", .Str(r.text(11)?))
+    v.set("createdAt", .Int(r.int(12)?))
+    v.set("updatedAt", .Int(r.int(13)?))
+    if raw is .Some(text) {
+        anchors = hostdb.read_json(text) ?? .Null
+        if !anchors.is_array() || texts_in(anchors).len() != anchors.len() { fail hostdb.failed("Invalid checkpoint revert anchors.") }
+    }
+    v.set("removedAnchors", anchors)
+    need_phase(v.str_at("providerPhase") ?? "", PROVIDER_PHASES)?
+    need_phase(v.str_at("filesPhase") ?? "", FILES_PHASES)?
+    need_phase(v.str_at("truncatePhase") ?? "", TRUNCATE_PHASES)?
+    need_phase(v.str_at("outcome") ?? "", OUTCOMES)?
+    .Some(v)
+}
+// The journal of an operation, or null before its first attempt.
+pub fn read_revert(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    revert_row(conn, hostdb.need_text(params, "operationKey")?)? ?? hostdb.J.Null
+}
+
+priv fn rollback_turns(conn: hostdb.Db, thread: str, position: i64) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if conn.int("SELECT COUNT(*) FROM thread_completed_turns WHERE thread_id = ?", [.Text(thread)])? > 0 {
+        return conn.int(r#"SELECT COUNT(DISTINCT c.anchor_item_id) FROM thread_completed_turns c
+             JOIN thread_runtime_items i ON i.thread_id = c.thread_id AND i.item_id = c.anchor_item_id
+             WHERE c.thread_id = ? AND i.position > ?"#, [.Text(thread), .Int(position)])?
+    }
+    conn.int("SELECT COUNT(*) FROM thread_runtime_items WHERE thread_id = ? AND position > ? AND type = 'assistant_message'", [.Text(thread), .Int(position)])?
+}
+
+priv fn kind_only(kind: str) -> hostdb.J { hostdb.tagged("kind", kind) }
+priv fn outcome_changes(outcome: str) -> hostdb.J { hostdb.tagged("outcome", outcome) }
+
+// Start an operation or find it again. With `planned`, a missing checkpoint
+// starts no work, and the reply names the next step.
+pub fn claim_revert(conn: hostdb.Db, params: hostdb.J, planned: bool) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "operationKey")?
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = hostdb.need_text(params, "checkpointItemId")?
+    let place = params.copy_at("explicitProjectLocationJson")
+    if !place.is_null() && !place.is_str() { fail hostdb.failed("Invalid explicit project location.") }
+    let now = now_of(params)
+    conn.begin()?
+    defer conn.finish()
+    let position = conn.find_int("SELECT position FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    let missing = planned && position is .None
+    if revert_row(conn, key)? is .Some(existing) {
+        if !existing.is_text("threadId", thread) || !existing.is_text("checkpointItemId", item) {
+            fail hostdb.failed("Checkpoint revert operation key \"$key\" was already used for a different target.")
+        }
+        if params.has("explicitProjectLocationJson") && !existing.copy_at("projectLocationJson").same(place) {
+            fail hostdb.failed("Checkpoint revert operation key \"$key\" was already used with a different project location.")
+        }
+        let kind = if hostdb.listed(["completed", "completed_local_only", "ambiguous"], existing.str_at("outcome") ?? "") { "replay" } else { "resume" }
+        if missing && kind == "resume" {
+            let changes = outcome_changes("completed")
+            changes.set_text("truncatePhase", "noop")
+            changes.set("removedAnchors", .array())
+            change_revert(conn, key, changes, now)?
+            conn.commit()?
+            return kind_only("missing")
+        }
+        if !planned { return hostdb.record([("kind", .string(kind)), ("row", existing.clone())]) }
+        let result = plan_revert(conn, existing, kind, now)?
+        conn.commit()?
+        return result
+    }
+    if missing { return kind_only("missing") }
+    let turns = if position is .Some(at) { rollback_turns(conn, thread, at)? } else { 0 }
+    let _ = conn.run(r#"INSERT INTO checkpoint_revert_operations
+              (operation_key, thread_id, checkpoint_item_id, num_turns, project_location_json, config_json, provider_phase, files_phase,
+               truncate_phase, removed_anchors_json, outcome, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', 'pending', 'pending', NULL, 'running', ?, ?)"#,
+                     [.Text(key), .Text(thread), .Text(item), .Int(turns), params.text_arg("projectLocationJson"), params.text_arg("configJson"), .Int(now), .Int(now)])?
+    let .Some(row) = revert_row(conn, key)? else { fail hostdb.failed("Failed to read back the claimed checkpoint revert operation.") }
+    let result = if planned { plan_revert(conn, row, "claimed", now)? } else { hostdb.record([("kind", .string("claimed")), ("row", row)]) }
+    conn.commit()?
+    result
+}
+
+priv fn local_step(row: hostdb.J) -> str { if row.is_text("filesPhase", "pending") || row.is_text("filesPhase", "failed") { "files" } else { "finish" } }
+
+// Only an explicit resume repeats a failed restore. A rollback by turns is
+// never planned from disk: it stays ambiguous until the supervisor confirms
+// it, also after a crash.
+priv fn plan_revert(conn: hostdb.Db, given: hostdb.J, kind: str, now: i64) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let row = given.clone()
+    let step = "replay"
+    if kind != "replay" {
+        let empty = row.int_at("numTurns") == .Some(0) && row.is_text("providerPhase", "pending")
+        if empty || row.is_text("outcome", "failed") {
+            // Take the guard against deletion again before a retry touches files.
+            let changes = outcome_changes("running")
+            if empty { changes.set_text("providerPhase", "skipped_no_turns") }
+            row = record_revert(conn, row, changes, now)?
+        }
+        let pending = row.is_text("providerPhase", "pending")
+        step = if (pending || row.is_text("providerPhase", "failed")) && row.str_at("providerAnchorJson") is .Some(_) { "restore" } else if pending { "plan" } else { local_step(row) }
+    }
+    hostdb.record([("kind", .string(kind)), ("step", .string(step)), ("row", row)])
+}
+priv fn change_revert(conn: hostdb.Db, key: str, changes: hostdb.J, now: i64) needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let _ = update_revert(conn, hostdb.record([("operationKey", .string(key)), ("now", .Int(now)), ("update", changes.clone())]))?
+}
+priv fn record_revert(conn: hostdb.Db, row: hostdb.J, changes: hostdb.J, now: i64) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let key = hostdb.need_text(row, "operationKey")?
+    change_revert(conn, key, changes, now)?
+    let .Some(next) = revert_row(conn, key)? else { fail hostdb.failed("Lost checkpoint revert journal.") }
+    next
+}
+
+priv fn revert_events() -> Vec<Record> {
+    let events = [Record { name: "anchored", fields: [field("anchor", .Any)] }]
+    for name in ["unsupported", "providerCompleted", "providerFailed", "providerAmbiguous", "rollbackRefused", "filesCompleted", "filesSkipped", "filesFailed"] {
+        events.push(Record { name: name.clone(), fields: [] })
+    }
+    events
+}
+// A report about work outside of the database. It cannot name another target,
+// reopen a finished phase, or allow a second rollback by turns.
+pub fn advance_revert(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "operationKey")?
+    let event = decode_kind(params.copy_at("event"), "Event", revert_events())?
+    conn.begin()?
+    defer conn.finish()
+    let .Some(row) = revert_row(conn, key)? else { fail hostdb.failed("Missing checkpoint revert journal.") }
+    if !row.is_text("threadId", hostdb.need_text(params, "threadId")?) || !row.is_text("checkpointItemId", hostdb.need_text(params, "checkpointItemId")?) || !row.is_text("outcome", "running") {
+        fail hostdb.failed("Checkpoint revert target changed or settled.")
+    }
+    let pending = row.is_text("providerPhase", "pending")
+    let anchored = row.str_at("providerAnchorJson") is .Some(_)
+    let relative = !anchored && row.is_text("providerPhase", "ambiguous")
+    let restoring = relative || (anchored && (pending || row.is_text("providerPhase", "failed")))
+    let files = !pending && local_step(row) == "files"
+    let step = ""
+    let changes = hostdb.J.object()
+    match event.str_at("kind") ?? "" {
+        "anchored" => {
+            let anchor = event.copy_at("anchor")
+            if pending && !anchored && anchor.int_at("version") == .Some(1) && anchor.has("data") { changes.set("providerAnchorJson", .Str(anchor.script())); step = "restore" }
+        },
+        "unsupported" => { if pending && !anchored { changes.set_text("providerPhase", "ambiguous"); step = "rollback" } },
+        "rollbackRefused" => { if relative { changes.set_text("providerPhase", "pending"); step = "plan" } },
+        "providerCompleted" => { if restoring { changes.set_text("providerPhase", "completed"); step = local_step(row) } },
+        "providerFailed" => { if restoring || pending { changes.set_text("providerPhase", "failed"); step = local_step(row) } },
+        "providerAmbiguous" => { if restoring || pending { changes.set_text("providerPhase", "ambiguous"); step = local_step(row) } },
+        "filesCompleted" => { if files { changes.set_text("filesPhase", "completed"); step = "finish" } },
+        "filesSkipped" => { if files { changes.set_text("filesPhase", "skipped_no_location"); step = "finish" } },
+        _ => { if files { changes.set_text("filesPhase", "failed"); changes.set_text("outcome", "failed"); step = "failed" } }
+    }
+    if step.is_empty() { fail hostdb.failed("Invalid checkpoint revert transition.") }
+    let next = record_revert(conn, row, changes, now_of(params))?
+    conn.commit()?
+    hostdb.record([("step", .string(step)), ("row", next)])
+}
+
+priv fn phase_at(fields: hostdb.J, key: str, allowed: [str]) -> Option<str> fails { hostdb.Fault } {
+    let .Some(v) = fields.get(key) else { return .None }
+    let .Some(text) = v.as_str() else { fail hostdb.failed("Invalid checkpoint field: $key") }
+    if !allowed.is_empty() { need_phase(text, allowed)? }
+    .Some(text.to_owned())
+}
+pub fn update_revert(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "operationKey")?
+    let fields = params.copy_at("update")
+    if !fields.is_object() { fail hostdb.failed("params.update must be an object") }
+    let anchors = Option<str>.None
+    if fields.get("removedAnchors") is .Some(v) {
+        if !v.is_array() || texts_in(v).len() != v.len() { fail hostdb.failed("Invalid checkpoint revert anchors.") }
+        anchors = .Some(v.script())
+    }
+    let provider = phase_at(fields, "providerPhase", PROVIDER_PHASES)?
+    let anchor = phase_at(fields, "providerAnchorJson", [])?
+    let files = phase_at(fields, "filesPhase", FILES_PHASES)?
+    let truncate = phase_at(fields, "truncatePhase", TRUNCATE_PHASES)?
+    let outcome = phase_at(fields, "outcome", OUTCOMES)?
+    let changed = conn.run(r#"UPDATE checkpoint_revert_operations SET
+           updated_at = ?,
+           provider_phase = coalesce(?, provider_phase),
+           provider_anchor_json = coalesce(?, provider_anchor_json),
+           files_phase = coalesce(?, files_phase),
+           truncate_phase = coalesce(?, truncate_phase),
+           outcome = coalesce(?, outcome),
+           removed_anchors_json = coalesce(?, removed_anchors_json)
+         WHERE operation_key = ? AND outcome IN ('running', 'failed')"#,
+                           [.Int(now_of(params)), hostdb.text_or_null(provider), hostdb.text_or_null(anchor), hostdb.text_or_null(files), hostdb.text_or_null(truncate),
+                            hostdb.text_or_null(outcome), hostdb.text_or_null(anchors), .Text(key)])?
+    if changed == 0 { fail hostdb.failed("Cannot update checkpoint revert operation \"$key\": missing or already settled.") }
+    .Null
+}
+
+// Cut the history, store the removed anchors and settle the operation at once.
+// An older journal may have cut the history before it settled.
+pub fn finish_revert(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "operationKey")?
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = hostdb.need_text(params, "itemId")?
+    conn.begin()?
+    defer conn.finish()
+    let .Some(row) = revert_row(conn, key)? else { fail hostdb.failed("Missing checkpoint revert journal.") }
+    if !row.is_text("threadId", thread) || !row.is_text("checkpointItemId", item) { fail hostdb.failed("Checkpoint revert journal target changed.") }
+    if !row.is_text("outcome", "running") && !row.is_text("outcome", "failed") {
+        return hostdb.record([("row", row), ("truncated", .Bool(false)), ("clearedInterruptedTurn", .Bool(false))])
+    }
+    if row.is_text("providerPhase", "pending") || row.is_text("filesPhase", "pending") || row.is_text("filesPhase", "failed") {
+        fail hostdb.failed("Checkpoint revert prerequisites are incomplete.")
+    }
+    let changes = outcome_changes(match row.str_at("providerPhase") ?? "" { "ambiguous" => "ambiguous", "failed" => "completed_local_only", _ => "completed" })
+    let receipt = hostdb.record([("truncated", .Bool(false)), ("clearedInterruptedTurn", .Bool(false))])
+    if row.is_text("truncatePhase", "pending") {
+        receipt = truncate_history(conn, thread, item)?
+        if receipt.has("activeStatus") || receipt.is_true("inherited") { return receipt }
+        changes.set_text("truncatePhase", if receipt.is_true("truncated") { "completed" } else { "noop" })
+        changes.set("removedAnchors", receipt.remove("removedCompletedTurnAnchors") ?? hostdb.J.array())
+    }
+    change_revert(conn, key, changes, now_of(params))?
+    let .Some(settled) = revert_row(conn, key)? else { fail hostdb.failed("Lost checkpoint revert journal.") }
+    receipt.set("row", settled)
+    conn.commit()?
+    receipt
+}
+
+// Old receipts have no digest of their request. Compare the command key and
+// what is left of the journal, without giving them to another caller.
+pub fn is_revert_target(conn: hostdb.Db, command: str, target: hostdb.J) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = hostdb.need_text(target, "operationKey")?
+    let thread = hostdb.need_text(target, "threadId")?
+    let item = hostdb.need_text(target, "checkpointItemId")?
+    if command.starts_with("checkpoint-revert:") && command[18..command.len()] != key { return false }
+    conn.holds("SELECT NOT EXISTS (SELECT 1 FROM checkpoint_revert_operations WHERE operation_key = ? AND (thread_id <> ? OR checkpoint_item_id <> ?))",
+        [.Text(key), .Text(thread), .Text(item)])?
+}

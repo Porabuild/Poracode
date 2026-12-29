@@ -1,0 +1,124 @@
+namespace hostdb.imports
+
+// The objects of one JSON array, one at a time. Only the current one is in
+// memory, and only its brackets and strings are looked at here.
+@derive(Copy, Eq)
+priv enum Place { Start, First, Next, Behind, End }
+pub struct Items { priv stream: PartStream, priv at: u64, priv place: Place }
+pub fn Items.new(part: Part) -> Items needs { hostdb.Zlib, oscrypto.Digests } fails { hostdb.Fault } { Items { stream: PartStream.new(part)?, at: 0, place: .Start } }
+
+priv fn unreadable(message: str) -> Unreadable { Unreadable { message: hostdb.own(message) } }
+// Whether there is another byte at `at`.
+priv fn ready(mut i: Items, fd: std.os.Fd, limits: Limits) -> bool needs { std.sys.Fs, hostdb.Os, hostdb.Zlib, Gunzip, oscrypto.Digests } fails { Unreadable, hostdb.Fault } {
+    if i.at == i.stream.made {
+        expand(mut i.stream, fd, limits.json)?
+        i.at = 0
+    }
+    i.at < i.stream.made
+}
+// The next byte that is not space. Zero stands for the end.
+priv fn token(mut i: Items, fd: std.os.Fd, limits: Limits) -> u8 needs { std.sys.Fs, hostdb.Os, hostdb.Zlib, Gunzip, oscrypto.Digests } fails { Unreadable, hostdb.Fault } {
+    while ready(mut i, fd, limits)? {
+        let c = i.stream.out[i.at]
+        i.at += 1
+        if c != 32 && c != 9 && c != 10 && c != 13 { return if c == 0 { 1 } else { c } }
+    }
+    0
+}
+// Put the next item into `out`. False means the end of the transcript.
+priv fn next_item(mut i: Items, fd: std.os.Fd, limits: Limits, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, hostdb.Os, hostdb.Zlib, Gunzip, oscrypto.Digests } fails { Unreadable, hostdb.Fault } {
+    while true {
+        let c = token(mut i, fd, limits)?
+        if i.place == .End {
+            if c != 0 { fail unreadable("unexpected bytes after the transcript array") }
+            return false
+        }
+        if c == 0 { fail unreadable("unexpected end of transcript") }
+        if i.place == .Start {
+            if c != 91 { fail unreadable("expected a JSON array") }
+            i.place = .First
+        } else if c == 93 && i.place != .Next { i.place = .End }
+        else if i.place == .Behind {
+            if c != 44 { fail unreadable("expected a comma or the end of the transcript array") }
+            i.place = .Next
+        } else {
+            if c != 123 { fail unreadable("a transcript item must be a JSON object") }
+            i.place = .Behind
+            whole_object(mut i, fd, limits, mut out)?
+            return true
+        }
+    }
+    false
+}
+priv fn whole_object(mut i: Items, fd: std.os.Fd, limits: Limits, mut out: std.bytes.Bytes) needs { std.sys.Fs, hostdb.Os, hostdb.Zlib, Gunzip, oscrypto.Digests } fails { Unreadable, hostdb.Fault } {
+    out.clear()
+    out.push_byte(123)
+    let depth: u64 = 1
+    let quoted = false
+    let escaped = false
+    while depth > 0 {
+        if !ready(mut i, fd, limits)? { fail unreadable("unexpected end of transcript item") }
+        let from = i.at
+        while i.at < i.stream.made && depth > 0 {
+            let c = i.stream.out[i.at]
+            i.at += 1
+            if quoted {
+                if escaped { escaped = false } else if c == 92 { escaped = true } else if c == 34 { quoted = false }
+            } else if c == 34 { quoted = true } else if c == 123 || c == 91 { depth += 1 } else if c == 125 || c == 93 { depth -= 1 }
+        }
+        out.push_bytes(i.stream.out.view_range(from, i.at))
+        if out.len() > limits.item { fail unreadable("a transcript item exceeds the per-item byte cap") }
+    }
+}
+
+priv fn item_json(raw: std.bytes.Bytes, number: u64) -> hostdb.J fails { hostdb.Fault } {
+    let text = raw.to_str() catch {
+        std.Malformed { at } => fail invalid("item $number is not valid JSON: ${wire.describe(raw, wire.syntax(raw, std.json.Bad { at, expected: "value", found: .Null }))}")
+    }
+    hostdb.parse_json(text) catch { hostdb.Unreadable { message } => fail invalid("item $number is not valid JSON: $message") }
+}
+// The known members of an item in their usual order. Others are dropped.
+pub fn checked_item(raw: std.bytes.Bytes, number: u64) -> hostdb.J fails { hostdb.Fault } {
+    let v = item_json(raw, number)?
+    if (v.str_at("id") ?? "").is_empty() { fail invalid("item $number has no id") }
+    if (v.str_at("type") ?? "").is_empty() { fail invalid("item $number has no type") }
+    let state = v.str_at("state") ?? ""
+    if state != "started" && state != "updated" && state != "completed" { fail invalid("item $number has an invalid state") }
+    let sound = v.object_at("streams") is .Some(_)
+    if v.object_at("streams") is .Some(streams) { if streams.as_map() is .Some(m) { for text in m.values() { if !text.is_str() { sound = false } } } }
+    if !sound { fail invalid("item $number has invalid streams") }
+    if v.has("parentItemId") && v.str_at("parentItemId") is .None { fail invalid("item $number has an invalid parentItemId") }
+    let item = hostdb.J.object()
+    for key in ["id", "type", "state", "payload", "streams", "parentItemId"] { if v.has(key) { item.set(key, v.lift(key)) } }
+    item
+}
+
+// The checked items of a part. `finish` checks the digest and the last item, so
+// the caller must be able to take back what it did with the items. The file
+// chooses the ids, so they are in an ordered map, which nothing can flood.
+pub struct Transcript { priv items: Items, priv part: Part, priv ids: std.BTreeMap<str, bool>, priv raw: std.bytes.Bytes, priv limits: Limits }
+pub fn Transcript.of(p: Package, limits: Limits) -> Transcript needs { hostdb.Zlib, oscrypto.Digests } fails { hostdb.Fault } {
+    let part = p.part("items")?
+    Transcript { items: Items.new(part)?, part, ids: std.BTreeMap.new(), raw: std.bytes.Bytes.new(), limits }
+}
+pub fn Transcript.close(t: Transcript) needs { hostdb.Zlib, oscrypto.Digests } { t.items.stream.close() }
+pub fn Transcript.count(t: Transcript) -> u64 { t.ids.len() }
+pub fn Transcript.bytes(t: Transcript) -> u64 { t.items.stream.seen }
+
+pub fn Transcript.next(mut t: Transcript, fd: std.os.Fd) -> Option<hostdb.J> needs { std.sys.Fs, hostdb.Os, hostdb.Zlib, Gunzip, oscrypto.Digests } fails { hostdb.Fault } {
+    let more = next_item(mut t.items, fd, t.limits, mut t.raw) catch {
+        Unreadable { message } => fail invalid("part ${t.part.name} is unreadable: $message"), _ => ?
+    }
+    if !more { return .None }
+    let number = t.ids.len() + 1
+    if number > t.limits.items { fail invalid("transcript exceeds the item cap") }
+    let item = checked_item(t.raw, number)?
+    let id = item.text_at("id")
+    if t.ids.contains(id) { fail invalid("inconsistent transcript") }
+    t.ids.insert(id, true)
+    .Some(item)
+}
+pub fn Transcript.finish(mut t: Transcript, fd: std.os.Fd, last: str) needs { std.sys.Fs, hostdb.Os, oscrypto.Digests } fails { hostdb.Fault } {
+    if t.items.stream.finish(fd)? != t.part.sha256 { fail invalid("part ${t.part.name} is corrupt") }
+    if !t.ids.contains(last) { fail invalid("inconsistent transcript") }
+}

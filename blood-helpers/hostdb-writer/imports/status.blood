@@ -1,0 +1,18 @@
+namespace hostdb.imports
+
+// `--import-transfer`. Prints the summary and returns the exit status.
+pub fn import_status(package: str, parse_only: bool, items_out: Option<str>, database: Option<str>, thread_file: Option<str>) -> u8 needs { ImportEngine, std.sys.Stdio } {
+    try {
+        let summary = if parse_only { check_package(package, items_out, LIMITS)? } else {
+            let .Some(store) = database else { fail misused("--database <path> is required for --import-transfer") }
+            let .Some(thread) = thread_file else { fail misused("--thread-file <path> is required for --import-transfer") }
+            import_package(package, store, thread, LIMITS)?
+        }
+        std.sys.Stdio.write_out_no_sigpipe("${summary.json().script()}\n") catch { e => fail invalid(hostdb.io_text(e)) }
+        0
+    } catch {
+        hostdb.Fault { code, message } => {
+            hostdb.complain(code, message, match code { "bad-request" => 2, "invalid-package" => 3, _ => 1 })
+        }
+    }
+}

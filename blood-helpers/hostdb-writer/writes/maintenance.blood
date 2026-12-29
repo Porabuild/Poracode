@@ -1,0 +1,100 @@
+namespace hostdb.writes
+
+priv const DAY_MS: i64 = 86400000
+priv const COMPACT_STEP_PAGES: i64 = 4096
+
+priv fn prune_images(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.run(r#"DELETE FROM runtime_inline_image_blobs WHERE blob_hash IN (
+        SELECT b.blob_hash FROM runtime_inline_image_blobs b
+        LEFT JOIN thread_runtime_item_image_refs r ON r.blob_hash=b.blob_hash
+        WHERE r.blob_hash IS NULL LIMIT 256)"#, [])?
+}
+priv fn prune_images_once(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let gone = prune_images(conn)?
+    conn.commit()?
+    gone
+}
+
+// Once per owner. Validation, migrations and second connections never retire
+// receipts or unfinished imports.
+priv fn prepare_owner(conn: hostdb.Db, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    recover_imports(conn)?
+    discard_pending_grants(conn, .None)?
+    let cutoff = now - 30 * DAY_MS
+    let _ = conn.run("DELETE FROM usage_events WHERE ts < ?", [.Int(now - 730 * DAY_MS)])?
+    let _ = conn.run("DELETE FROM remote_command_receipts WHERE updated_at < ?", [.Int(cutoff)])?
+    // The interrupted command may already have had effects elsewhere.
+    let _ = conn.run("UPDATE remote_command_receipts SET state='uncertain',updated_at=? WHERE state='in_progress'", [.Int(now)])?
+    let _ = conn.run("DELETE FROM checkpoint_revert_operations WHERE outcome!='running' AND updated_at < ?", [.Int(cutoff)])?
+    let _ = prune_images(conn)?
+}
+
+priv fn pragma(conn: hostdb.Db, name: str) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } { conn.int("PRAGMA $name", [])? }
+
+// The pragma gives one row for each page and stops when nobody reads on.
+priv fn vacuum_step(conn: hostdb.Db, pages: i64) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let before = pragma(conn, "freelist_count")?
+    if before <= 0 { return 0 }
+    let rows = conn.query("PRAGMA incremental_vacuum($pages)", [])?
+    defer rows.end()
+    while rows.next()? {}
+    std.num.max(before - pragma(conn, "freelist_count")?, 0)
+}
+
+// Never start a full VACUUM here, since the host holds its lock meanwhile.
+// `--compact` upgrades files without auto_vacuum.
+priv fn reclaim_pages(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let pages = if pragma(conn, "auto_vacuum")? == 2 { vacuum_step(conn, 1024)? } else { 0 }
+    let _ = conn.exists("PRAGMA wal_checkpoint(PASSIVE)", [])?
+    conn.batch("PRAGMA shrink_memory")?
+    pages
+}
+pub fn reclaim_space(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let gone = prune_images_once(conn)?
+    let pages = reclaim_pages(conn)?
+    hostdb.record([("deletedOrphanBlobs", .Int(gone)), ("reclaimedFreelistPages", .Int(pages))])
+}
+
+@overflow(wrap)
+priv fn bytes_of(pages: i64, size: i64) -> i64 { pages * size }
+
+// `--compact`: drop images that nothing uses, give free pages back to the
+// system, and leave the journal mode as it was.
+pub fn compact_database(path: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let there = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
+    if !there { fail hostdb.failed("database file not found: $path") }
+    let conn = hostdb.Db.open(path, hostdb.READ_WRITE)?
+    defer conn.close()
+    let mode = conn.text("PRAGMA journal_mode", []) ?? "delete"
+    let _ = hostdb.migrations.migrate(conn, false)?
+    let size = pragma(conn, "page_size")?
+    let before = pragma(conn, "page_count")?
+    let vacuum = pragma(conn, "auto_vacuum")?
+    let gone: i64 = 0
+    while true {
+        let count = prune_images_once(conn)?
+        if count == 0 { break }
+        gone += count
+    }
+    let reclaimed: i64 = 0
+    if vacuum == 0 {
+        // The new mode only takes effect with the next VACUUM.
+        conn.batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?
+        reclaimed = std.num.max(before - pragma(conn, "page_count")?, 0)
+    } else if vacuum == 2 {
+        for _ in 0..before / COMPACT_STEP_PAGES + 4 {
+            let step = vacuum_step(conn, COMPACT_STEP_PAGES)?
+            if step == 0 { break }
+            reclaimed += step
+        }
+    }
+    let after = pragma(conn, "page_count")?
+    let next_vacuum = pragma(conn, "auto_vacuum")?
+    let busy = conn.int("PRAGMA wal_checkpoint(TRUNCATE)", [])?
+    if std.text.ascii_lower_str(mode) != "wal" { conn.attempt("PRAGMA journal_mode='$mode'") }
+    conn.attempt("PRAGMA shrink_memory;")
+    hostdb.record([("beforeBytes", .Int(bytes_of(before, size))), ("afterBytes", .Int(bytes_of(after, size))), ("reclaimedPages", .Int(reclaimed)),
+                   ("autoVacuum", .Int(next_vacuum)), ("deletedOrphanBlobs", .Int(gone)), ("checkpointBusy", .Bool(busy != 0))])
+}

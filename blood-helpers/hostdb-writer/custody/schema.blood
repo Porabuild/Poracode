@@ -1,0 +1,227 @@
+namespace hostdb.custody
+
+pub const VERSION: i64 = 7
+
+priv fn upgrade(db: hostdb.Db, version: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    match version {
+        0 => db.batch(V1)?,
+        1 => {
+            let _ = db.run(MARK_RETIREMENTS, [.Text(RETIRED)])?
+            db.batch(V2)?
+        },
+        2 => {
+            db.batch(V3)?
+            let _ = db.run(MARK_UNVERIFIED, [.Text(LEGACY_UNVERIFIED)])?
+            db.batch("PRAGMA user_version=3")?
+        },
+        3 => { db.batch(V4)?; db.batch("PRAGMA user_version=4")? },
+        4 => { db.batch(V5)?; db.batch("PRAGMA user_version=5")? },
+        5 => { db.batch(V6)?; db.batch("PRAGMA user_version=6")? },
+        _ => {
+            db.batch(V7)?
+            for table in REVISED {
+                for operation in ["INSERT", "UPDATE", "DELETE"] {
+                    db.batch("CREATE TRIGGER inventory_v6_revision_${table}_${operation} AFTER ${operation} ON ${table}
+                 BEGIN UPDATE inventory_v6_revision SET revision=revision+1 WHERE id=1; END;")?
+                }
+            }
+            db.batch("PRAGMA user_version=7")?
+        }
+    }
+}
+pub fn upgrade_from(db: hostdb.Db, version: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for step in version..VERSION { upgrade(db, step)? }
+}
+
+pub fn schema_version(db: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } { db.int("PRAGMA user_version", [])? }
+pub fn schema_cookie(db: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } { db.int("PRAGMA schema_version", [])? }
+
+// SQLite formats the space around an added column differently in each version,
+// so only one space counts, and none next to a parenthesis or a comma.
+pub fn plain_sql(sql: str) -> str {
+    let text = hostdb.trim(sql)
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 59 { end -= 1 }
+    let out = ""
+    let quoted = false
+    let space = false
+    let at: u64 = 0
+    while at < end {
+        let d = std.text.decode_char(text, at)
+        let from = at
+        at += d.len
+        if !quoted && hostdb.is_space(d.c) { space = true; continue }
+        if space && !is_tight(d.c) && !(out.len() > 0 && is_tight(out.byte(out.len() - 1).to_u32())) { out.push(" ") }
+        space = false
+        if d.c == 39 { quoted = !quoted }
+        out.push(text[from..at])
+    }
+    out
+}
+priv fn is_tight(c: u32) -> bool { c == 40 || c == 41 || c == 44 }
+
+priv fn objects(db: hostdb.Db) -> Vec<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    [plain_sql(sql) for sql in db.texts("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name", [])?]
+}
+
+// The migrations that create the tables, indexes and triggers of a version are
+// also the exact list of what a journal of that version may hold.
+pub fn check_schema(db: hostdb.Db, version: i64) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let cookie = schema_cookie(db)?
+    if schema_version(db)? != version { fail hostdb.failed("Unexpected execution custody schema version") }
+    let expected = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+    defer expected.close()
+    for step in 0..version { upgrade(expected, step)? }
+    if objects(expected)? != objects(db)? {
+        fail hostdb.failed(if version == 0 { "Unknown unversioned execution custody schema" } else { "Invalid execution custody schema" })
+    }
+    if db.exists("PRAGMA foreign_key_check", [])? { fail hostdb.failed("Execution custody foreign key check failed") }
+    cookie
+}
+
+priv const REVISED: [str; 10] = [
+    "execution_claims", "execution_operations", "execution_sequence", "executor_instances", "executor_quarantined_scopes",
+    "executor_rejected_constraints", "executor_contradictions", "executor_contradiction_scopes", "executor_inventory", "inventory_v6_quarantine"
+]
+priv const V1: str = r#"CREATE TABLE execution_authority (
+          id INTEGER PRIMARY KEY CHECK (id = 1), root_id TEXT NOT NULL UNIQUE,
+          root_epoch INTEGER NOT NULL CHECK (root_epoch > 0), authority_instance_id TEXT NOT NULL,
+          owner_generation TEXT NOT NULL, writer_generation TEXT NOT NULL,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+        CREATE TABLE execution_epochs (
+          root_epoch INTEGER PRIMARY KEY CHECK (root_epoch > 0),
+          root_id TEXT NOT NULL REFERENCES execution_authority(root_id), authority_instance_id TEXT NOT NULL,
+          owner_generation TEXT NOT NULL, writer_generation TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+        CREATE TRIGGER execution_epochs_no_update BEFORE UPDATE ON execution_epochs
+          BEGIN SELECT RAISE(ABORT, 'epochs are append-only'); END;
+        CREATE TRIGGER execution_epochs_no_delete BEFORE DELETE ON execution_epochs
+          BEGIN SELECT RAISE(ABORT, 'epochs are append-only'); END;
+        CREATE TABLE execution_claims (
+          execution_generation_id TEXT PRIMARY KEY NOT NULL,
+          root_id TEXT NOT NULL REFERENCES execution_authority(root_id),
+          scope_kind TEXT NOT NULL CHECK (scope_kind = 'controlled-windows-terminal'),
+          scope_key TEXT NOT NULL, launch_digest TEXT NOT NULL CHECK (length(launch_digest) = 64),
+          launch_schema_version INTEGER NOT NULL CHECK (launch_schema_version = 1), lease_id TEXT,
+          executor_instance_id TEXT, os_pid INTEGER, os_creation_time TEXT,
+          state TEXT NOT NULL CHECK (state IN ('prepared', 'dispatching', 'running', 'exit_observed', 'retiring', 'retired', 'reconciling', 'unresolved')),
+          desired_state TEXT NOT NULL CHECK (desired_state IN ('run', 'retire')),
+          stream_generation_id TEXT, output_byte_high_water INTEGER NOT NULL DEFAULT 0 CHECK (output_byte_high_water >= 0),
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+        CREATE UNIQUE INDEX execution_claims_live_scope ON execution_claims(scope_kind, scope_key) WHERE state <> 'retired';
+        CREATE TABLE execution_operations (
+          operation_id TEXT PRIMARY KEY NOT NULL,
+          execution_generation_id TEXT NOT NULL REFERENCES execution_claims(execution_generation_id),
+          scope_kind TEXT NOT NULL CHECK (scope_kind = 'controlled-windows-terminal'), scope_key TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('launch', 'cancel', 'retire', 're-adopt')),
+          request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+          state TEXT NOT NULL CHECK (state IN ('prepared', 'dispatching', 'acknowledged', 'ambiguous', 'completed', 'failed', 'rejected')),
+          outcome TEXT CHECK (outcome IS NULL OR length(outcome) <= 256), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+        CREATE UNIQUE INDEX execution_operations_launch ON execution_operations(execution_generation_id) WHERE kind = 'launch';
+        PRAGMA user_version = 1;"#
+priv const MARK_RETIREMENTS: str = r#"UPDATE execution_operations SET outcome = ?1 WHERE kind = 'retire' AND state = 'completed' AND outcome IS NULL
+    AND execution_generation_id IN (SELECT execution_generation_id FROM execution_claims
+    WHERE state = 'retired' AND desired_state = 'retire' AND executor_instance_id IS NULL)"#
+priv const V2: str = r#"ALTER TABLE execution_claims ADD COLUMN root_epoch INTEGER REFERENCES execution_epochs(root_epoch);
+         ALTER TABLE execution_claims ADD COLUMN job_name TEXT;
+         ALTER TABLE execution_operations ADD COLUMN root_epoch INTEGER REFERENCES execution_epochs(root_epoch);
+         ALTER TABLE execution_operations ADD COLUMN operation_seq INTEGER CHECK (operation_seq > 0);
+         CREATE TABLE execution_sequence (id INTEGER PRIMARY KEY CHECK (id = 1), highest_assigned INTEGER NOT NULL CHECK (highest_assigned >= 0)) STRICT;
+         CREATE UNIQUE INDEX execution_operations_sequence ON execution_operations(operation_seq) WHERE operation_seq IS NOT NULL;
+         CREATE TABLE executor_instances (
+           executor_instance_id TEXT PRIMARY KEY NOT NULL, root_id TEXT NOT NULL REFERENCES execution_authority(root_id),
+           authority_instance_id TEXT NOT NULL, root_epoch INTEGER NOT NULL REFERENCES execution_epochs(root_epoch),
+           highest_accepted_epoch INTEGER NOT NULL CHECK (highest_accepted_epoch >= 0), executor_store_id TEXT NOT NULL,
+           highest_admitted_operation_seq INTEGER NOT NULL CHECK (highest_admitted_operation_seq >= 0),
+           pid INTEGER NOT NULL CHECK (pid > 0), boot_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT;
+         CREATE TABLE executor_instance_events (
+           id INTEGER PRIMARY KEY, executor_instance_id TEXT NOT NULL REFERENCES executor_instances(executor_instance_id),
+           root_epoch INTEGER NOT NULL REFERENCES execution_epochs(root_epoch), authority_instance_id TEXT NOT NULL,
+           highest_accepted_epoch INTEGER NOT NULL CHECK (highest_accepted_epoch >= 0), executor_store_id TEXT NOT NULL,
+           highest_admitted_operation_seq INTEGER NOT NULL CHECK (highest_admitted_operation_seq >= 0), created_at INTEGER NOT NULL) STRICT;
+         CREATE TABLE executor_inventory (
+           id INTEGER PRIMARY KEY, executor_instance_id TEXT NOT NULL REFERENCES executor_instances(executor_instance_id),
+           root_id TEXT NOT NULL REFERENCES execution_authority(root_id), root_epoch INTEGER NOT NULL REFERENCES execution_epochs(root_epoch),
+           authority_instance_id TEXT NOT NULL, highest_accepted_epoch INTEGER NOT NULL CHECK (highest_accepted_epoch >= 0),
+           executor_store_id TEXT NOT NULL, highest_admitted_operation_seq INTEGER NOT NULL CHECK (highest_admitted_operation_seq >= 0),
+           evidence TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+         CREATE TABLE executor_quarantined_scopes (
+           scope_key TEXT NOT NULL, execution_generation_id TEXT NOT NULL,
+           inventory_id INTEGER NOT NULL REFERENCES executor_inventory(id), created_at INTEGER NOT NULL,
+           PRIMARY KEY (scope_key, execution_generation_id)) STRICT;
+         INSERT INTO execution_sequence VALUES (1, 0);
+         PRAGMA user_version = 2;"#
+priv const V3: str = r#"CREATE TABLE executor_contradictions (
+           id INTEGER PRIMARY KEY, executor_instance_id TEXT NOT NULL REFERENCES executor_instances(executor_instance_id),
+           root_epoch INTEGER NOT NULL REFERENCES execution_epochs(root_epoch), global INTEGER NOT NULL CHECK (global IN (0, 1)),
+           reason TEXT NOT NULL, evidence TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+         CREATE TABLE executor_contradiction_scopes (
+           contradiction_id INTEGER NOT NULL REFERENCES executor_contradictions(id), scope_key TEXT NOT NULL,
+           execution_generation_id TEXT NOT NULL, PRIMARY KEY (contradiction_id, scope_key, execution_generation_id)) STRICT;"#
+priv const MARK_UNVERIFIED: str = r#"UPDATE execution_operations SET outcome = ?1 WHERE kind = 'launch' AND state = 'rejected' AND operation_seq IS NULL
+    AND execution_generation_id IN (SELECT execution_generation_id FROM execution_claims WHERE executor_instance_id IS NULL)
+    AND EXISTS (SELECT 1 FROM executor_instances)"#
+priv const V4: str = r#"CREATE TABLE executor_rejected_constraints (
+           contradiction_id INTEGER NOT NULL REFERENCES executor_contradictions(id), scope_key TEXT NOT NULL,
+           execution_generation_id TEXT NOT NULL, PRIMARY KEY (contradiction_id, scope_key, execution_generation_id)) STRICT;"#
+priv const V5: str = r#"ALTER TABLE executor_instances ADD COLUMN pipe_endpoint TEXT;
+         ALTER TABLE executor_instances ADD COLUMN control_key TEXT CHECK (control_key IS NULL OR (length(control_key) = 64 AND control_key NOT GLOB '*[^0-9a-f]*'));
+         ALTER TABLE executor_instances ADD COLUMN highest_minted_controller_incarnation INTEGER NOT NULL DEFAULT 0 CHECK (highest_minted_controller_incarnation >= 0);
+         ALTER TABLE executor_instances ADD COLUMN process_creation_time TEXT;
+         ALTER TABLE execution_operations ADD COLUMN lease_id TEXT;
+         ALTER TABLE execution_operations ADD COLUMN controller_incarnation INTEGER CHECK (controller_incarnation IS NULL OR controller_incarnation > 0);
+         UPDATE execution_operations SET lease_id = (SELECT lease_id FROM execution_claims c WHERE c.execution_generation_id = execution_operations.execution_generation_id) WHERE kind = 'launch';
+         CREATE TABLE executor_provisions (
+           executor_instance_id TEXT PRIMARY KEY NOT NULL, root_id TEXT NOT NULL REFERENCES execution_authority(root_id),
+           pipe_endpoint TEXT NOT NULL, control_key TEXT NOT NULL CHECK (length(control_key) = 64 AND control_key NOT GLOB '*[^0-9a-f]*'),
+           highest_minted_controller_incarnation INTEGER NOT NULL DEFAULT 0 CHECK (highest_minted_controller_incarnation >= 0)) STRICT;"#
+priv const V6: str = r#"ALTER TABLE execution_claims ADD COLUMN executor_kind TEXT CHECK (executor_kind IS NULL OR executor_kind IN ('windows-execd','wslexec-v2'));
+         ALTER TABLE execution_claims ADD COLUMN wsl_distro TEXT;
+         ALTER TABLE execution_claims ADD COLUMN wsl_pid INTEGER;
+         ALTER TABLE execution_claims ADD COLUMN wsl_process_start TEXT;
+         ALTER TABLE execution_claims ADD COLUMN wsl_daemon_instance_id TEXT;
+         CREATE TABLE wsl_recovery_distros (
+           root_id TEXT NOT NULL REFERENCES execution_authority(root_id), distro TEXT NOT NULL,
+           daemon_instance_id TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (root_id, distro)) STRICT;
+         UPDATE execution_claims SET executor_kind = 'windows-execd' WHERE executor_instance_id IS NOT NULL;"#
+priv const V7: str = r#"CREATE TABLE inventory_v6_revision(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0)) STRICT;
+         INSERT INTO inventory_v6_revision VALUES(1,0);
+         CREATE TABLE inventory_v6_migrations(root_id TEXT PRIMARY KEY NOT NULL, store_id TEXT NOT NULL, migration_id TEXT NOT NULL UNIQUE) STRICT;
+         CREATE TABLE inventory_v6_receipts(snapshot_id TEXT PRIMARY KEY NOT NULL, binding TEXT NOT NULL,
+           root_id TEXT NOT NULL, store_id TEXT NOT NULL, receipt_id TEXT UNIQUE, digest TEXT, claim_revision INTEGER NOT NULL,
+           next_page INTEGER NOT NULL DEFAULT 0, last_seq INTEGER NOT NULL DEFAULT 0,
+           row_count INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL CHECK(phase IN ('staging','prepared','fenced','active','abandoned'))) STRICT;
+         CREATE TABLE inventory_v6_pages(snapshot_id TEXT NOT NULL REFERENCES inventory_v6_receipts(snapshot_id),
+           ordinal INTEGER NOT NULL, after_seq INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(snapshot_id,ordinal)) STRICT;
+         CREATE TABLE inventory_v6_rows(snapshot_id TEXT NOT NULL REFERENCES inventory_v6_receipts(snapshot_id),
+           seq INTEGER NOT NULL, operation_id TEXT NOT NULL, generation_id TEXT NOT NULL, lease_id TEXT NOT NULL,
+           job_name TEXT, pid INTEGER, scope_key TEXT NOT NULL, body TEXT NOT NULL, historical INTEGER NOT NULL DEFAULT 0,
+           PRIMARY KEY(snapshot_id,seq), UNIQUE(snapshot_id,operation_id), UNIQUE(snapshot_id,generation_id),
+           UNIQUE(snapshot_id,lease_id)) STRICT;
+         CREATE INDEX inventory_v6_rows_job ON inventory_v6_rows(snapshot_id,job_name);
+         CREATE INDEX inventory_v6_rows_scope ON inventory_v6_rows(snapshot_id,scope_key);
+         CREATE INDEX inventory_v6_rows_pid ON inventory_v6_rows(snapshot_id,pid);
+         CREATE TABLE inventory_v6_evidence(root_id TEXT NOT NULL, store_id TEXT NOT NULL, seq INTEGER NOT NULL,
+           operation_id TEXT NOT NULL, generation_id TEXT NOT NULL, lease_id TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL,
+           PRIMARY KEY(root_id,store_id,seq,digest)) STRICT;
+         CREATE INDEX inventory_v6_evidence_operation ON inventory_v6_evidence(root_id,store_id,operation_id);
+         CREATE INDEX inventory_v6_evidence_generation ON inventory_v6_evidence(root_id,store_id,generation_id);
+         CREATE INDEX inventory_v6_evidence_lease ON inventory_v6_evidence(root_id,store_id,lease_id);
+         CREATE TRIGGER inventory_v6_evidence_no_update BEFORE UPDATE ON inventory_v6_evidence BEGIN SELECT RAISE(ABORT,'immutable inventory evidence'); END;
+         CREATE TRIGGER inventory_v6_evidence_no_delete BEFORE DELETE ON inventory_v6_evidence BEGIN SELECT RAISE(ABORT,'immutable inventory evidence'); END;
+         CREATE TABLE inventory_v6_quarantine(scope_key TEXT NOT NULL, generation_id TEXT NOT NULL,
+           snapshot_id TEXT NOT NULL REFERENCES inventory_v6_receipts(snapshot_id), PRIMARY KEY(scope_key,generation_id)) STRICT;
+         CREATE TABLE inventory_v6_rejected(snapshot_id TEXT NOT NULL REFERENCES inventory_v6_receipts(snapshot_id),
+           seq INTEGER NOT NULL, PRIMARY KEY(snapshot_id,seq)) STRICT;
+         CREATE INDEX inventory_v6_receipts_binding ON inventory_v6_receipts(root_id,store_id,phase);
+         CREATE INDEX inventory_v6_receipts_open ON inventory_v6_receipts(root_id,phase,
+           json_extract(binding,'$.rootEpoch'),json_extract(binding,'$.authorityInstanceId'),
+           json_extract(binding,'$.executorInstanceId'),json_extract(binding,'$.incarnation'));
+         CREATE INDEX inventory_v6_rows_live_scope ON inventory_v6_rows(snapshot_id,historical,scope_key);
+         CREATE INDEX execution_operations_generation_sequence ON execution_operations(execution_generation_id,operation_seq);
+         CREATE INDEX execution_operations_lease ON execution_operations(lease_id,execution_generation_id);
+         CREATE INDEX execution_operations_launch_witness ON execution_operations(operation_seq DESC)
+           WHERE kind='launch' AND state<>'rejected';
+         CREATE INDEX execution_claims_scope ON execution_claims(scope_key);
+         CREATE INDEX execution_claims_lease ON execution_claims(lease_id);
+         CREATE INDEX execution_claims_job ON execution_claims(job_name);
+         CREATE INDEX execution_claims_pid ON execution_claims(os_pid,os_creation_time);"#

@@ -23,7 +23,7 @@ def main():
         pair = Pair(helper)
         pair.hello()
         importlib.import_module("verify_" + helper.replace("-", "_")).run(pair)
-        if helper not in ("relay-server", "wslfs", *VERSIONED):
+        if helper not in ("relay-server", "wslfs", "hostdb-writer", *VERSIONED):
             paired(pair)
         result = pair.result()
         dest.write_text(json.dumps(result, indent=2) + "\n")

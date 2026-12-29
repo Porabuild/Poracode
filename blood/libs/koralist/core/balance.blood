@@ -1,0 +1,119 @@
+namespace koralist
+
+// An edit walks one search path. Recompute the size, height and heading
+// prefix sums during the return walk, including both ends of a rotation.
+priv fn tilt(t: [Slot], id: u64) -> i32 {
+    let a = t[id]
+    t[a.left.to_u64()].level.to_i32() - t[a.right.to_u64()].level.to_i32()
+}
+
+priv fn rotate(mut t: [Slot], at: u64, right: bool) -> u32 {
+    let child = if right { t[at].left } else { t[at].right }
+    let b = child.to_u64()
+    if right {
+        t[at].left = t[b].right
+        t[b].right = at.to_u32()
+    } else {
+        t[at].right = t[b].left
+        t[b].left = at.to_u32()
+    }
+    update(mut t, at)
+    update(mut t, b)
+    child
+}
+
+priv fn balance(mut t: [Slot], at: u64) -> u32 {
+    update(mut t, at)
+    let factor = tilt(t, at)
+    if factor > 1 {
+        let l = t[at].left.to_u64()
+        if tilt(t, l) < 0 {
+            let child = rotate(mut t, l, false)
+            t[at].left = child
+        }
+        return rotate(mut t, at, true)
+    }
+    if factor < -1 {
+        let r = t[at].right.to_u64()
+        if tilt(t, r) > 0 {
+            let child = rotate(mut t, r, true)
+            t[at].right = child
+        }
+        return rotate(mut t, at, false)
+    }
+    at.to_u32()
+}
+
+priv fn put(mut t: [Slot], at: u64, i: u64, node: u32) -> u32 {
+    if at == 0 { return node }
+    let left = t[at].left.to_u64()
+    let count = t[left].count.to_u64()
+    if i <= count {
+        let head = put(mut t, left, i, node)
+        t[at].left = head
+    } else {
+        let right = t[at].right.to_u64()
+        let head = put(mut t, right, i - count - 1, node)
+        t[at].right = head
+    }
+    balance(mut t, at)
+}
+
+// For two children, move the successor's identity with its payload.
+// A freed slot is recycled without ever recycling its UI key.
+priv fn erase(mut t: [Slot], at: u64, i: u64) -> u32 {
+    let left = t[at].left.to_u64()
+    let right = t[at].right.to_u64()
+    let count = t[left].count.to_u64()
+    if i < count {
+        let head = erase(mut t, left, i)
+        t[at].left = head
+    } else if i > count {
+        let head = erase(mut t, right, i - count - 1)
+        t[at].right = head
+    } else if left == 0 || right == 0 {
+        t[at] = Slot { right: t[1].right }
+        t[1].right = at.to_u32()
+        return (left + right).to_u32()
+    } else {
+        let next = right
+        while t[next].left != 0 { next = t[next].left.to_u64() }
+        t[at].height = t[next].height
+        t[at].heading = t[next].heading
+        t[at].key = t[next].key
+        let head = erase(mut t, right, 0)
+        t[at].right = head
+    }
+    balance(mut t, at)
+}
+
+priv fn revise(mut t: [Slot], at: u64, i: u64, edit: Edit) {
+    let left = t[at].left.to_u64()
+    let count = t[left].count.to_u64()
+    if i < count {
+        revise(mut t, left, i, edit)
+    } else if i > count {
+        let right = t[at].right.to_u64()
+        revise(mut t, right, i - count - 1, edit)
+    } else {
+        match edit {
+            .Measure(h) => t[at].height = h
+            .Heading(enabled) => t[at].heading = if enabled { 1 } else { 0 }
+            _ => {}
+        }
+    }
+    update(mut t, at)
+}
+
+priv fn allocate(mut t: [Slot], h: f64) -> u32 {
+    let id = t[1].right
+    if id == 0 {
+        id = t[1].count
+        t[1].count += 1
+    } else {
+        t[1].right = t[id.to_u64()].right
+    }
+    t[id.to_u64()] = Slot { key: t[1].key, height: h, sum: h, count: 1, level: 1 }
+    t[1].key += 1
+    id
+}

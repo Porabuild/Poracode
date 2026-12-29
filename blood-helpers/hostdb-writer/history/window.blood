@@ -1,0 +1,168 @@
+namespace hostdb.history
+
+const SOFT_WIRE: i64 = 2 * 1024 * 1024
+const LATEST_TURN_WIRE: i64 = 8 * 1024 * 1024
+
+pub struct Request {
+    pub thread: str, pub before: Option<i64>, pub limit: i64, pub target: Option<i64>, pub conversation: bool
+    pub compact: bool, pub defer_files: bool, pub defer_unsettled: bool, pub caps: hostdb.reads.Caps
+}
+// The items of one page, newest first, and whether older ones were left out.
+pub struct Window { pub meta: Vec<Meta>, pub items: Vec<hostdb.J>, pub omitted: bool }
+pub enum Reading { Read(Window), Refused(hostdb.J) }
+
+// The oldest first, with the position that continues the walk.
+pub fn Window.body(w: Window, count: u64, compact: bool, notice: hostdb.J) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    for i in 0..count {
+        if i > 0 { out.push_byte(44) }
+        hostdb.put_json(mut out, w.items[count - 1 - i], .Script)
+    }
+    out.push_str("]")
+    if compact { out.push_str(",\"historyProjection\":\"details-v1\"") }
+    out.push_str(",\"nextCursor\":")
+    if count > 0 && (w.omitted || count < w.meta.len()) { out.push_i64(w.meta[count - 1].position) } else { out.push_str("null") }
+    out.push_str(",\"reads\":\"$READS\"")
+    if notice.is_object() {
+        out.push_str(",\"runtimeNotice\":")
+        hostdb.put_json(mut out, notice, .Script)
+    }
+    out.push_str("}\n")
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+priv fn Window.fitting(w: Window, count: u64, compact: bool, notice: hostdb.J, caps: hostdb.reads.Caps) -> Option<str> {
+    let body = w.body(count, compact, notice)
+    if caps.fits(body) { .Some(body) } else { .None }
+}
+// The largest page within the caps. It does not split a group, unless the
+// first group is too large for a page of its own.
+pub fn Window.page(w: Window, compact: bool, notice: hostdb.J, caps: hostdb.reads.Caps) -> Option<str> {
+    let n = w.meta.len()
+    let all = w.fitting(n, compact, notice, caps)
+    if all is .Some(_) { return all }
+    let low: u64 = 0
+    let high = n
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if w.fitting(mid, compact, notice, caps) is .Some(_) { low = mid } else { high = mid }
+    }
+    if low == 0 { return .None }
+    if w.meta[low - 1].shown == .Group && w.meta[low].shown == .Group {
+        let end = low
+        while end < n && w.meta[end].shown == .Group { end += 1 }
+        let whole = w.fitting(end, compact, notice, caps)
+        if whole is .Some(_) { return whole }
+        while low > 1 && w.meta[low - 1].shown == .Group { low -= 1 }
+    }
+    w.fitting(low, compact, notice, caps)
+}
+
+// What the admitted items can take. Deferred ones lose their large parts, so
+// they are charged with what is stored instead of with the expansion.
+@derive(Copy)
+priv struct Charges { normal: i64, deferred: i64 }
+@overflow(wrap)
+priv fn Charges.add(mut c: Charges, meta: Meta, deferred: bool) {
+    if deferred { c.deferred += (meta.most + EXPANSION - 1) / EXPANSION } else { c.normal += meta.most }
+}
+priv fn Charges.fit(c: Charges) -> bool { c.normal <= MAX_WIRE && c.deferred <= MAX_DECODE }
+
+priv struct Plan { rows: Vec<Row>, latest: u64, soft: i64, protected: i64, whole: bool }
+// The turn that the user just sees may take more than the rest.
+priv fn Plan.budget(p: Plan, i: u64) -> i64 { if p.whole && i < p.latest { p.protected } else { p.soft } }
+
+priv fn Request.trim(r: Request, row: Row, i: u64, latest: u64) -> Trim {
+    Trim {
+        compact: r.compact && row.kind == "command_execution" && row.state == "completed",
+        defer_: r.compact && r.defer_files && row.kind == "file_change" && (row.state == "completed" || r.defer_unsettled || (latest > 0 && i >= latest))
+    }
+}
+priv fn chosen_rows(conn: hostdb.Db, r: Request, mut source: Source) -> Selection needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !r.conversation { return select_page(conn, mut source, r.before, r.limit, r.target)? }
+    let rows = source.rows(conn, r.before, r.limit + 1)?
+    let more = rows.len().to_i64() > r.limit
+    if more { rows.truncate(r.limit.to_u64()) }
+    Selection { rows, more }
+}
+
+// Items that are admitted together: one item, or a whole group.
+priv struct Admitted { meta: Meta, trim: Trim }
+priv struct Unit { items: Vec<Admitted>, charge: Charges, estimate: i64, refused: Option<hostdb.J> }
+priv fn plan_unit(conn: hostdb.Db, r: Request, plan: Plan, source: Source, shown: Shown, from: u64, end: u64, used: Charges, wire: i64) -> Unit needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let unit = Unit { items: [], charge: used, estimate: wire, refused: .None }
+    let cut: u64 = 0
+    for i in from..end {
+        let row = plan.rows[i]
+        let trim = r.trim(row, i, plan.latest)
+        let meta = measure(conn, r.thread, row, shown, trim, source.delta(row.id))?
+        if i == 0 {
+            unit.refused = refused_item(conn, r.thread, meta, r.caps)?
+            if unit.refused is .Some(_) { return unit }
+        }
+        unit.charge.add(meta, trim.defer_)
+        unit.estimate += meta.packing
+        if i == 0 || (from + cut == i && unit.charge.fit() && unit.estimate <= plan.budget(i)) { cut += 1 }
+        unit.items.push(Admitted { meta, trim })
+        if !unit.charge.fit() {
+            // Only the first group may be cut to what fits.
+            if from == 0 { unit.items.truncate(cut) }
+            break
+        }
+    }
+    unit
+}
+
+priv struct Loaded { meta: Meta, item: hostdb.J, bytes: i64 }
+
+pub fn Request.read(r: Request, conn: hostdb.Db, mut previews: Previews) -> Reading needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let source = light_source(conn, r.thread, r.conversation)?
+    let chosen = chosen_rows(conn, r, mut source)?
+    let latest: u64 = 0
+    for i in 0..chosen.rows.len() { if chosen.rows[i].kind == "user_message" && chosen.rows[i].parent is .None { latest = i + 1; break } }
+    let soft = std.num.min(SOFT_WIRE, r.caps.wire)
+    let protected = std.num.max(soft, std.num.min(std.num.min(r.caps.wire, r.caps.decode / 2) / 2, LATEST_TURN_WIRE))
+    let window = Window { meta: [], items: [], omitted: chosen.more }
+    let plan = Plan { rows: chosen.rows, latest, soft, protected, whole: !r.conversation && r.before is .None }
+    let wire: i64 = 2
+    let used = Charges { normal: 0, deferred: 0 }
+    let at: u64 = 0
+    while at < plan.rows.len() {
+        let shown = source.shown(conn, plan.rows[at])?
+        let end = at + 1
+        if shown == .Group { while end < plan.rows.len() && source.shown(conn, plan.rows[end])? == .Group { end += 1 } }
+        let unit = plan_unit(conn, r, plan, source, shown, at, end, used, wire)?
+        if unit.refused is .Some(refusal) { return .Refused(refusal.clone()) }
+        // Check the estimates before a later unit is loaded.
+        let full = !unit.charge.fit()
+        if at > 0 && (full || unit.estimate > plan.budget(at)) { break }
+        if full { end = at + unit.items.len() }
+        used = unit.charge
+        let loaded: Vec<Loaded> = []
+        let bytes: i64 = 0
+        let untrimmed = false
+        for i in 0..unit.items.len() {
+            let trim = unit.items[i].trim
+            let item = load_item(conn, r.thread, plan.rows[at + i], trim, mut previews)?
+            if trim.defer_ && !item.is_true("detailsDeferred") { untrimmed = true }
+            let size = item.script().len().to_i64() + 1
+            bytes += size
+            loaded.push(Loaded { meta: unit.items[i].meta.clone(), item, bytes: size })
+        }
+        let over = wire + bytes > plan.budget(at)
+        if at > 0 && over { break }
+        // Items that kept their details can fill the first page early.
+        let split = at == 0 && untrimmed && over
+        for one in move loaded {
+            if split && !window.items.is_empty() && wire + one.bytes > plan.budget(window.items.len()) { break }
+            wire += one.bytes
+            let Loaded { meta, item, .. } = move one
+            window.meta.push(meta)
+            window.items.push(item)
+        }
+        at = window.items.len()
+        if split || full || wire >= plan.budget(at) { break }
+    }
+    if at < plan.rows.len() { window.omitted = true }
+    .Read(window)
+}

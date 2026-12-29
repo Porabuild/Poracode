@@ -1,0 +1,80 @@
+namespace hostdb.reads
+
+// The newest prompts that the user wrote at the top level, oldest first.
+pub fn prompt_index(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let most = count_param(params, "maxPrompts", 2000)?
+    if most == std.i64.MAX { fail hostdb.failed("params.maxPrompts is too large") }
+    let rows = conn.query(PROMPT_INDEX, [.Int(300), .Int(300), .Int(300), .Int(300), .Int(300), .Text(thread), .Int(most + 1)])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? { found.push(hostdb.record([("itemId", .Str(rows.text(0)?)), ("position", .Int(rows.int(1)?)), ("text", .Str(rows.text(2)?))])) }
+    let truncated = found.len().to_i64() > most
+    if truncated { found.truncate(most.to_u64()) }
+    found.reverse()
+    hostdb.record([("prompts", .Arr(found)), ("truncated", .Bool(truncated))])
+}
+
+// Builds a short preview of each prompt inside SQLite, so that attachments never
+// leave the database.
+priv const PROMPT_INDEX: str = r#"SELECT item_id, position,
+  COALESCE((
+    SELECT CASE
+      WHEN trim(preview.text, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8232, 8233, 8239, 8287, 12288, 65279)) = ''
+        THEN COALESCE(preview.attachment, '')
+      ELSE preview.text END
+    FROM (
+      SELECT
+        substr(COALESCE(group_concat(
+          CASE json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].kind')
+            WHEN 'text' THEN substr(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].text'), ''), 1, ?)
+            WHEN 'skill' THEN CASE
+              WHEN COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].pluginName'), '') <> ''
+                THEN '@' || json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].pluginName')
+              ELSE COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].invocation'), '') END
+            WHEN 'mcp' THEN '@' || COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].name'), '')
+            WHEN 'thread' THEN '@' || CASE
+              WHEN COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].title'), '') <> '' THEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].title')
+              ELSE COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].threadId'), '') END
+            WHEN 'diff_comment' THEN substr(
+              'Review comment on ' || COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].path'), '')
+              || ':' || CASE WHEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].side') = 'old' THEN '-' ELSE '+' END
+              || COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].lineNumber'), '')
+              || ' (' || CASE WHEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].staged') THEN 'staged' ELSE 'unstaged' END
+              || '):' || char(10)
+              || trim(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].body'), ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8232, 8233, 8239, 8287, 12288, 65279)), 1, ?)
+            WHEN 'file' THEN CASE
+              WHEN json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].source') = 'attachment' THEN ''
+              ELSE substr(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || block.key || '].path'), ''), 1, ?) END
+            ELSE ''
+          END, '' ORDER BY block.key), ''), 1, ?) AS text,
+        (SELECT substr(display, 1, ?)
+         FROM (
+           SELECT CASE
+             WHEN json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].name') IS NOT NULL
+               THEN json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].name')
+             ELSE replace(
+               replace(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].path'), ''), '\', '/'),
+               rtrim(
+                 replace(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].path'), ''), '\', '/'),
+                 replace(replace(COALESCE(json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].path'), ''), '\', '/'), '/', ' ')),
+               '')
+           END AS display
+           FROM json_each(thread_runtime_items.payload, '$.content') AS attachment
+           WHERE json_type(thread_runtime_items.payload, '$.content') = 'array'
+             AND json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].kind') IN ('image', 'file')
+             AND json_extract(thread_runtime_items.payload, '$.content[' || attachment.key || '].source') = 'attachment'
+           ORDER BY attachment.key
+         )
+         WHERE display <> ''
+         LIMIT 1) AS attachment
+      FROM json_each(thread_runtime_items.payload, '$.content') AS block
+      WHERE json_type(thread_runtime_items.payload, '$.content') = 'array'
+    ) AS preview
+  ), '') AS text
+FROM thread_runtime_items
+WHERE thread_id = ? AND type = 'user_message' AND parent_item_id IS NULL
+  AND json_valid(payload)
+  AND COALESCE(json_extract(payload, '$.automatic'), 0) <> 1
+ORDER BY position DESC
+LIMIT ?"#
