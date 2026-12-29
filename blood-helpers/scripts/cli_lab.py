@@ -133,6 +133,63 @@ def compile_host(folder):
     return target
 
 
+# The shell leads the session, as in a real terminal, and tells the code of the program.
+# It stays until everything is read: when a leader ends, macOS waits about a second for the
+# reader and then drops the rest. A busy machine can keep the reader away for longer.
+LEADER = 'trap : INT; held=$1 tell=$2; shift 2; "$@"; echo $? > "/dev/fd/$tell"; read -r _ < "/dev/fd/$held"'
+
+
+def at_terminal(line, keys, *, cwd, env, streams=(0, 1, 2), timeout=60, asked=lambda question, new: question.encode() in new):
+    """Run a program at a terminal: its code, what the terminal showed and the output streams that are pipes.
+    `keys` are questions with the bytes that answer them. `asked` finds a question in what is new since the last answer."""
+    import fcntl
+    import pty
+    import select
+    import termios
+    ours, theirs = pty.openpty()
+    (held, release), (told, tell) = os.pipe(), os.pipe()
+    pipes = [theirs if n in streams else (sp.DEVNULL if n == 0 else sp.PIPE) for n in range(3)]
+    child = sp.Popen(["/bin/sh", "-c", LEADER, "sh", str(held), str(tell), *line], stdin=pipes[0], stdout=pipes[1], stderr=pipes[2], cwd=cwd, env=env,
+                     start_new_session=True, preexec_fn=lambda: fcntl.ioctl(theirs, termios.TIOCSCTTY, 0), pass_fds=(held, tell))
+    for end in (theirs, held, tell):
+        os.close(end)
+    shown, waiting, at, code = b"", list(keys), 0, None
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if waiting and asked(waiting[0][0], shown[at:]):
+                at = len(shown)
+                # The program can still be about to hide what is typed.
+                time.sleep(0.05)
+                os.write(ours, waiting.pop(0)[1])
+            # Once the program has ended, all that it wrote is there.
+            if select.select([ours], [], [], 0.03 if code is None else 0)[0]:
+                shown += os.read(ours, 65536)
+            elif code is not None:
+                break
+            elif select.select([told], [], [], 0)[0]:
+                code = int(os.read(told, 16))
+        require(code is not None, f"the program did not end, got {shown!r}")
+        os.close(release)
+        release = None
+        plain = [stream.read() for stream in (child.stdout, child.stderr) if stream]
+        child.wait(timeout=10)
+    finally:
+        if release is not None:
+            os.close(release)
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+        for stream in (child.stdout, child.stderr):
+            if stream:
+                stream.close()
+        os.close(ours)
+        os.close(told)
+    require(not waiting, f"no question {waiting}, got {shown!r}")
+    # A shell adds 128 to a signal, which Python shows as a negative number.
+    return code if code < 128 else 128 - code, shown, plain
+
+
 class Stage:
     """One fresh machine: a home, a profile, an installation and a host."""
 
@@ -273,41 +330,9 @@ class Stage:
 
     def terminal(self, *args, answers=(), streams=(0, 1, 2), program=None, timeout=60, **env):
         """Run the CLI at a terminal. Each answer follows the text that asks for it."""
-        import pty
-        import select
-        ours, theirs = pty.openpty()
         merged = {**self.env, "TERM": "dumb", **{k: str(v) for k, v in env.items()}}
-        pipes = {n: theirs if n in streams else (sp.DEVNULL if n == 0 else sp.PIPE) for n in range(3)}
-        child = sp.Popen([program or self.tool, *map(str, args)], stdin=pipes[0], stdout=pipes[1], stderr=pipes[2], cwd=self.base, env=merged, start_new_session=True)
-        os.close(theirs)
-        shown, waiting, deadline = b"", list(answers), time.monotonic() + timeout
-        searched = 0
-        try:
-            while time.monotonic() < deadline:
-                if waiting and waiting[0][0].encode() in shown[searched:]:
-                    searched = len(shown)
-                    os.write(ours, waiting.pop(0)[1].encode() + b"\n")
-                if select.select([ours], [], [], 0.05)[0]:
-                    try:
-                        block = os.read(ours, 65536)
-                    except OSError:
-                        block = b""
-                    if not block:
-                        break
-                    shown += block
-                elif child.poll() is not None:
-                    break
-            code = child.wait(timeout=10)
-            plain = [stream.read() for stream in (child.stdout, child.stderr) if stream]
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
-            os.close(ours)
-            for stream in (child.stdout, child.stderr):
-                if stream:
-                    stream.close()
-        require(not waiting, f"no question {waiting}, got {shown!r}")
+        keys = [(question, answer.encode() + b"\n") for question, answer in answers]
+        code, shown, plain = at_terminal([program or self.tool, *map(str, args)], keys, cwd=self.base, env=merged, streams=streams, timeout=timeout)
         result = (tuple(map(str, args)), code, steady(shown), [steady(text) for text in plain])
         self.seen.append(result)
         return result
