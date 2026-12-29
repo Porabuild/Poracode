@@ -88,6 +88,8 @@ priv fn pi_t_reload_after(operation: str) -> RowWindowPromptIndex {
             item: "prompt-0", payload: "[]"
         }
         assert prompt_index_incremental_apply_event(mut index, owner, truncated)
+        let remaining=prompt_index_incremental_index(index)
+        assert remaining.prompts.len()==1 && remaining.prompts[0].item_id=="prompt-0"
         prompt_index_cache_apply_truncation(mut cache, thread)
     }
     assert prompt_index_cache_cached(mut cache, thread, owner).is_none()

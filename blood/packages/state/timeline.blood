@@ -21,6 +21,7 @@ pub struct Item {
     pub typeset_at: Option<u64> = .None
     pub authoritative: bool = false
     pub revision: u64 = 0
+    pub observed_live: bool = false
 }
 
 pub struct Turn {
@@ -33,6 +34,9 @@ pub struct Turn {
 pub struct Timeline {
     pub thread: str = ""
     pub revision: u64 = 0
+    /// One change per batch that changes list membership or item structure.
+    pub structural_version: u64 = 0
+    priv next_notice: u64 = 0
     pub seq: u64 = 0
     pub cut: u64 = 0
     pub history_cursor: str = ""
@@ -41,12 +45,12 @@ pub struct Timeline {
     pub requests: Vec<protocol.RuntimeEvent> = []
     pub awaiting:bool=false
     pub context: str = ""
-    pub usage: str = ""
     pub tasks: str = ""
     pub open_turn: str = ""
     pub turn_state: str = ""
     pub last_error: str = ""
     pub warning: str = ""
+    pub warning_presentation: str = ""
     pub pending_steer: Option<protocol.Staged> = .None
     pub followups: Option<protocol.QueueState> = .None
     pub last_top: Option<u64> = .None
@@ -81,15 +85,17 @@ pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Reject
     t.positions.insert(item.id.clone(), t.items.len())
     t.items.push(move item)
     t.note_answer(t.items.len() - 1)
+    t.structural_version += 1
     t.revision += 1
 }
 
-priv fn drop_item(mut t: Timeline, position: u64) {
+fn drop_item(mut t: Timeline, position: u64) {
     t.groups_dirty = true
     let _ = t.positions.remove(t.items[position].id)
     let _ = t.items.try_remove(position)
     for i in position..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
     t.reindex_answers()
+    t.structural_version += 1
     t.revision += 1
 }
 
@@ -203,7 +209,7 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
         if t.positions.contains(e.item) { return }
         let item = Item {
             id: e.item.clone(), parent: e.parent.clone(), kind: e.category.clone()
-            status: "started", payload: e.payload.clone()
+            status: "started", payload: e.payload.clone(), observed_live: true
         }
         item.present()?
         t.append(move item)?
@@ -211,7 +217,13 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
     }
     let .Some(index) = t.index(e.item) else { return }
     if e.kind == "content.delta" {
+        // Only a late assistant delta can reveal or suppress a completed
+        // row. Live text streaming leaves the list structure untouched.
+        let late = e.stream=="assistant_text" && t.items[index].kind=="assistant_message" &&
+            t.items[index].status=="completed" && !t.items[index].authoritative
+        let visible = late && transcript_images_item_visible(t.items[index])
         delta(mut t.items[index], e)
+        if late && visible!=transcript_images_item_visible(t.items[index]) { t.structural_version+=1 }
     } else if !e.payload.is_empty() {
         let payload = merge(t.items[index].payload, e.payload)?
         // Presentation validates nested content and can fail independently
@@ -235,6 +247,7 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
     if t.items[index].kind == "reasoning" { t.groups_dirty = true }
     if tool_candidate(t.items[index].kind) { t.changed_items.push(e.item.clone()) }
     t.items[index].revision += 1
+    if e.kind!="content.delta" { t.structural_version+=1 }
     t.revision += 1
 }
 
@@ -242,17 +255,21 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
     if t.thread != e.thread { fail .Stale }
     match e.kind {
         "item.started" | "item.updated" | "item.completed" | "content.delta" => apply_item(mut t, e)?
-        "session.started" => t.open_turn = e.turn.clone()
-        "session.exited" => {t.open_turn = ""; t.requests.clear()}
+        "session.started" => {}
+        "session.exited" => {t.open_turn = ""; t.requests.clear(); t.tasks=""}
         "turn.started" => { t.open_turn = e.turn.clone(); t.turn_state = "" }
         "turn.completed" => {
             if t.open_turn.is_empty() || t.open_turn == e.turn {
                 t.open_turn = ""
                 t.turn_state = e.outcome.clone()
+                if e.outcome == "interrupted" || e.outcome == "cancelled" {
+                    stream_projection_prune_trailing_reasoning(mut t)
+                }
             }
         }
-        "context.updated" => t.context = e.payload.clone()
-        "usage.spent" => t.usage = e.payload.clone()
+        "context.updated" => t.context = stream_projection_context_usage(t.context, e.payload)?
+        // The host persists usage. Only context.updated drives this client.
+        "usage.spent" => {}
         "background_tasks.changed" => t.tasks = e.payload.clone()
         "request.opened" => {
             t.requests.retain { prior => prior.request != e.request }
@@ -261,12 +278,18 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
         }
         "request.resolved" => t.requests.retain { prior => prior.request != e.request }
         "runtime.truncated" => {
-            if t.index(e.item) is .Some(i) {
-                for j in i..t.items.len() { let _ = t.positions.remove(t.items[j].id) }
-                t.items.truncate(i)
+            let removed = std.json.decode<Vec<str>>(e.payload)?
+            let changed = t.items.len()
+            let turns = t.turns.len()
+            // The checkpoint is the last surviving row. An older page cursor
+            // was issued against a different history and cannot be reused.
+            t.history_cursor = "null"
+            if t.index(e.item) is .Some(i) && i + 1 < t.items.len() {
+                let first_removed = i + 1
+                for j in first_removed..t.items.len() { let _ = t.positions.remove(t.items[j].id) }
+                t.items.truncate(first_removed)
                 t.groups_dirty = true
             }
-            let removed = std.json.decode<Vec<str>>(e.payload)?
             t.turns.retain { turn => !removed.contains(turn.anchor) }
             for id in removed {
                 if t.index(id) is .Some(i) {
@@ -277,11 +300,13 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
                     t.items[i].timestamp = ""
                 }
             }
-            t.reindex_answers()
-            t.revision += 1
+            if t.items.len()!=changed || t.turns.len()!=turns {
+                t.reindex_answers()
+                t.revision += 1
+                t.structural_version += 1
+            }
         }
-        "warning" => t.warning = e.message.clone()
-        "error" => t.last_error = e.message.clone()
+        "warning" | "error" => t.append_notice(e)?
         _ => fail .Invalid
     }
 }
@@ -290,5 +315,5 @@ pub fn Timeline.batch(mut t: Timeline, events: std.json.Cursor) fails { std.json
     let decoded: Vec<protocol.RuntimeEvent> = []
     runtime_rows(t.thread,events,mut decoded)?
     t.validate_packet(decoded)?
-    for event in decoded { t.apply(event)? }
+    t.apply_selected(decoded)?
 }

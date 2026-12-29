@@ -16729,9 +16729,16 @@
         "discloses attached details through the expand affordance",
         "strips IPC framing and shows the localized summary with details attached"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["stream-projection-alert-ThreadErrorDock-1"],
+        "2": ["stream-projection-alert-ThreadErrorDock-2"],
+        "3": ["stream-projection-alert-ThreadErrorDock-3"],
+        "4": ["stream-projection-alert-ThreadErrorDock-4"],
+        "5": ["stream-projection-alert-ThreadErrorDock-5"],
+        "6": ["stream-projection-alert-ThreadErrorDock-6"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadFollowUpQueue.reorder.test.tsx",
@@ -18643,9 +18650,15 @@
         "dismisses a fallback until the next turn ends",
         "does not show a status fallback while the thread is not in error"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["stream-projection-alert-useThreadDockState-1"],
+        "2": ["stream-projection-alert-useThreadDockState-2"],
+        "3": ["stream-projection-alert-useThreadDockState-3"],
+        "4": ["stream-projection-alert-useThreadDockState-4"],
+        "5": ["stream-projection-alert-useThreadDockState-5"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/useThreadGalleryImages.browser.test.tsx",
@@ -25817,9 +25830,13 @@
         "appends a notice as a warning-severity error item shown in the notice dock",
         "keeps the provider-reported reason on the error item and its dock state"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["stream-projection-runtimeEventReducer-23-covered"],
+        "2": ["stream-projection-runtimeEventReducer-24-covered"],
+        "3": ["stream-projection-runtimeEventReducer-25-covered"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/slices/runtimeEventSlice.helpers.test.ts",
@@ -25929,9 +25946,37 @@
         "groups multi-batch background task transitions per thread in applyRuntimeEventBatches",
         "skips notifying store subscribers when a runtime batch produces no state mutations"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["stream-projection-runtimeEventSlice-1-covered"],
+        "6": ["stream-projection-runtimeEventSlice-1-covered"],
+        "13": ["stream-projection-runtimeEventSlice-1-covered"],
+        "2": ["stream-projection-runtimeEventSlice-2-covered"],
+        "5": ["stream-projection-runtimeEventSlice-2-covered"],
+        "14": ["stream-projection-runtimeEventSlice-2-covered"],
+        "10": ["stream-projection-runtimeEventSlice-3-covered"],
+        "11": ["stream-projection-runtimeEventSlice-3-covered"],
+        "12": ["stream-projection-runtimeEventSlice-3-covered"],
+        "15": ["stream-projection-runtimeEventSlice-4-covered"],
+        "16": ["stream-projection-runtimeEventSlice-4-covered"],
+        "17": ["stream-projection-runtimeEventSlice-4-covered"],
+        "18": ["stream-projection-runtimeEventSlice-4-covered"],
+        "19": ["stream-projection-runtimeEventSlice-5-covered"],
+        "38": ["stream-projection-runtimeEventSlice-6-covered"],
+        "41": ["stream-projection-runtimeEventSlice-7-covered"],
+        "42": ["stream-projection-runtimeEventSlice-8-covered"],
+        "43": ["stream-projection-runtimeEventSlice-8-covered"],
+        "45": ["stream-projection-runtimeEventSlice-9-covered"],
+        "46": ["stream-projection-runtimeEventSlice-9-covered"],
+        "47": ["stream-projection-runtimeEventSlice-10-covered"],
+        "48": ["stream-projection-runtimeEventSlice-10-covered"],
+        "49": ["stream-projection-runtimeEventSlice-10-covered"],
+        "3": ["stream-projection-runtimeEventSlice-11-integration"],
+        "54": ["stream-projection-runtimeEventSlice-11-integration"],
+        "39": ["stream-projection-runtimeEventSlice-26-covered"],
+        "44": ["stream-projection-runtimeEventSlice-27-covered"]
+      },
+      "verifiedCases": 25,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/slices/runtimeStreamRetention.smoothing.test.ts",
@@ -25970,9 +26015,25 @@
         "protects a host notice after line-aligned short heads without interpreting literal notices",
         "bounds an oversized legacy hydrated value without requiring a host marker"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["stream-projection-runtimeStreamRetention-12-covered"],
+        "3": ["stream-projection-runtimeStreamRetention-13-covered"],
+        "4": ["stream-projection-runtimeStreamRetention-14-covered"],
+        "5": ["stream-projection-runtimeStreamRetention-15-covered"],
+        "6": ["stream-projection-runtimeStreamRetention-16-covered"],
+        "7": ["stream-projection-runtimeStreamRetention-17-covered"],
+        "8": ["stream-projection-runtimeStreamRetention-17-covered"],
+        "9": ["stream-projection-runtimeStreamRetention-18-covered"],
+        "10": ["stream-projection-runtimeStreamRetention-18-covered"],
+        "13": ["stream-projection-runtimeStreamRetention-19-covered"],
+        "14": ["stream-projection-runtimeStreamRetention-19-covered"],
+        "15": ["stream-projection-runtimeStreamRetention-19-covered"],
+        "16": ["stream-projection-runtimeStreamRetention-20-covered"],
+        "17": ["stream-projection-runtimeStreamRetention-21-covered"],
+        "18": ["stream-projection-runtimeStreamRetention-22-covered"]
+      },
+      "verifiedCases": 15,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/slices/threadGalleryCache.lifecycle.test.ts",

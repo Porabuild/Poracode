@@ -1,0 +1,77 @@
+namespace state
+
+priv fn notice_rows(t:Timeline) -> Vec<ContextRowsErrorDockState> {
+    context_rows_select_error_states(context_rows_snapshot_from_timeline(t))
+}
+
+test "unmarked retry warnings stay hidden and preserve the open turn until the final error" {
+    let t=Timeline.new("t1","")
+    t.batch(std.json.Cursor.new(r#"[{"type":"turn.started","threadId":"t1","turnId":"turn-1"}]"#))?
+    let old=t.revision
+    t.batch(std.json.Cursor.new(r#"[{"type":"warning","threadId":"t1","message":"boom"},{"type":"warning","threadId":"t1","message":"boom"}]"#))?
+    assert t.items.is_empty() && t.warning.is_empty() && t.last_error.is_empty()
+    assert t.open_turn=="turn-1" && t.revision==old && notice_rows(t).is_empty()
+    t.batch(std.json.Cursor.new(r#"[{"type":"error","threadId":"t1","message":"boom"}]"#))?
+    assert t.items.len()==1 && !t.items[0].id.is_empty()
+    assert t.items[0].kind=="error" && t.items[0].status=="completed"
+    assert t.items[0].payload==r#"{"message":"boom"}"#
+    assert t.last_error=="boom" && !transcript_images_item_visible(t.items[0])
+}
+
+test "notice and error records retain separate severity and original dock order" {
+    let t=Timeline.new("t1","")
+    t.batch(std.json.Cursor.new(r#"[{"type":"warning","threadId":"t1","message":"Config: bad key","presentation":"notice"},{"type":"error","threadId":"t1","message":"boom"}]"#))?
+    assert t.items.len()==2 && t.items[0].id!=t.items[1].id
+    assert t.items[0].kind=="error" && t.items[0].status=="completed"
+    assert t.items[0].payload==r#"{"message":"Config: bad key","severity":"warning"}"#
+    let rows=notice_rows(t)
+    assert rows.len()==2 && t.structural_version==1
+    assert rows[0]==ContextRowsErrorDockState {source_item_id:t.items[0].id.clone(),message:"Config: bad key",severity:.Some("warning")}
+    assert rows[1]==ContextRowsErrorDockState {source_item_id:t.items[1].id.clone(),message:"boom"}
+    assert !transcript_images_item_visible(t.items[0]) && !transcript_images_item_visible(t.items[1])
+}
+
+test "an error reason follows its exact record and never leaks into the following error" {
+    let t=Timeline.new("t1","")
+    t.batch(std.json.Cursor.new(r#"[{"type":"error","threadId":"t1","message":"token expired","reason":"auth_required"},{"type":"error","threadId":"t1","message":"boom"}]"#))?
+    assert t.items.len()==2
+    assert t.items[0].payload==r#"{"message":"token expired","reason":"auth_required"}"#
+    assert t.items[1].payload==r#"{"message":"boom"}"#
+    let rows=notice_rows(t)
+    assert rows.len()==2
+    assert rows[0]==ContextRowsErrorDockState {source_item_id:t.items[0].id.clone(),message:"token expired",reason:.Some("auth_required")}
+    assert rows[1]==ContextRowsErrorDockState {source_item_id:t.items[1].id.clone(),message:"boom"}
+    t.batch(std.json.Cursor.new(r#"[{"type":"error","threadId":"t1","message":"detail","reason":"future-reason"}]"#))?
+    assert notice_rows(t)[2].reason==.Some("future-reason")
+}
+
+test "malformed notice fields cannot publish the earlier half of a socket packet" {
+    for invalid in [r#"{"type":"warning","threadId":"a","message":"retry","presentation":"other"}"#,
+                    r#"{"type":"error","threadId":"a","message":"oops","reason":""}"#] {
+        let c=Connection.new()
+        c.timeline=Timeline.new("a","unit")
+        c.phase=.Live
+        c.socket=17
+        c.cursor=10
+        let first=r#"{"type":"error","threadId":"a","message":"valid"}"#
+        let frame="{\"type\":\"event\",\"seq\":11,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"a\",\"events\":[$first,$invalid]}}"
+        assert !c.receive(c.epoch,c.socket,true,101,frame,"")
+        assert c.cursor==10 && c.timeline.items.is_empty() && c.timeline.last_error.is_empty()
+    }
+}
+
+test "one structure revision for a batch, none for stream content until a hidden row becomes visible" {
+    let t=Timeline.new("t1","")
+    t.batch(std.json.Cursor.new(r#"[{"type":"item.started","threadId":"t1","itemId":"i1","itemType":"assistant_message"},{"type":"item.started","threadId":"t1","itemId":"i2","itemType":"assistant_message"}]"#))?
+    assert t.structural_version==1
+    let deltas=r#"[{"type":"content.delta","threadId":"t1","itemId":"i1","stream":"assistant_text","delta":"Hi"},{"type":"content.delta","threadId":"t1","itemId":"i2","stream":"assistant_text","delta":" " }]"#
+    t.batch(std.json.Cursor.new(deltas))?
+    assert t.structural_version==1 && t.items[0].body()=="Hi" && t.items[1].body()==" "
+    t.batch(std.json.Cursor.new(r#"[{"type":"item.completed","threadId":"t1","itemId":"i1"},{"type":"item.completed","threadId":"t1","itemId":"i2"}]"#))?
+    assert t.structural_version==2 && !transcript_images_item_visible(t.items[1])
+    let late=r#"[{"type":"content.delta","threadId":"t1","itemId":"i2","stream":"assistant_text","delta":"OK"}]"#
+    t.batch(std.json.Cursor.new(late))?
+    assert t.structural_version==3 && transcript_images_item_visible(t.items[1])
+    t.batch(std.json.Cursor.new(late))?
+    assert t.structural_version==3 && t.items[1].body()==" OKOK"
+}

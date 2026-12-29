@@ -63,13 +63,35 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
     if s.history_read != serial { return }
     let next = history(data, s.nonce)?
     if next.thread != s.timeline.thread { fail .Stale }
+    let floor = s.backlog.required_cut
+    let retried = s.backlog.retried_cut
+    if next.seq < floor {
+        // A read already in flight can legitimately predate the event.
+        // Never publish that page or loop on a stale replacement.
+        if retried >= floor || s.socket == 0 || (try s.read_thread(next.thread)).is_err() {
+            // A stale history page is not a session or authorization failure.
+            s.timeline = Timeline.new(next.thread, s.nonce)
+            s.timeline.last_error = "history"
+            s.history_read = 0
+            s.backlog.clear()
+            s.revision += 1
+            return
+        }
+        s.backlog.required_cut = floor
+        s.backlog.retried_cut = floor
+        return
+    }
     let suffix = s.backlog.commit(next.thread, next.seq)
     if suffix.stale { fail .Stale }
     if suffix.lost {
         // An evicted suffix cannot be declared converged. The read cut
         // belongs only to the discarded candidate, never the active state.
         s.history_read = 0
-        if s.socket != 0 { s.read_thread(next.thread)? }
+        if s.socket != 0 {
+            s.read_thread(next.thread)?
+            s.backlog.required_cut = floor
+            s.backlog.retried_cut = retried
+        }
         return
     }
     for batch in suffix.frames {

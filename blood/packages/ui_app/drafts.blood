@@ -125,6 +125,8 @@ pub fn Model.conversation(mut s: Model, index: u64) {
     if (try s.connection.select_thread(id)).is_err() { return }
     s.connection.focus_git(id)
     s.error_expanded = false
+    s.alerts.clear()
+    s.cancel_alert_hint()
     s.terminal_open = false
     s.page = .Conversation
     s.selected_project = move project
@@ -383,7 +385,14 @@ pub fn Model.reconcile(mut s: Model) {
         }
     }
     if s.page == .Conversation || s.page == .Draft || s.page == .Start || s.git.visible { s.refresh_repository() }
+    if s.page!=.Conversation {
+        s.alerts.clear()
+        s.cancel_alert_hint()
+    }
     if s.page == .Conversation {
+        s.alerts.refresh(s.connection,s.catalog)
+        if s.alerts.rows.is_empty() {s.error_expanded=false}
+        if s.alert_hint.target is .Some(item) && item.version!=s.alerts.version {s.cancel_alert_hint()}
         s.update_hint()
         if s.connection.timeline.thread.is_empty() {
             s.page = .Home

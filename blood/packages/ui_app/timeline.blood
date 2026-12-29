@@ -78,7 +78,7 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                     i = group.end
                     gi += 1
                 } else {
-                    if data.items[i].prompt_record() {i+=1;continue}
+                    if data.items[i].prompt_record() || data.items[i].kind=="error" {i+=1;continue}
                     let id=v.id_at("item",i)
                     v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width,context) }
                     if data.items[i].kind=="assistant_message" && (s.surface==.Desktop || s.hover_capable) {
@@ -98,7 +98,6 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                 hero.field_error(mut v, "error", failure_label(s), t)
                 app_button(s,mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry)
             }
-            if !data.warning.is_empty() { hero.text(mut v, "warning", data.warning, t, hero.Text { color: .Some(t.warning), width: .Fill }) }
             if data.pending_steer is .Some(entry) {
                 hero.text(mut v, "steer", entry.prompt, t, hero.Text { width: .Fill, muted: true })
             }

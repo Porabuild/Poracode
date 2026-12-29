@@ -1,0 +1,117 @@
+namespace ui_app
+
+/// The generation and row index are checked on both entry and delayed
+/// display so a hover cannot expose details after a thread or host change.
+@derive(Copy)
+pub enum AlertHover {
+    Enter {action:state.ThreadAlertAction,anchor:ui.Rect}
+    Leave {action:state.ThreadAlertAction}
+    Reveal {serial:u64}
+    Dismiss
+}
+
+@derive(Copy)
+pub struct AlertHint {
+    target:Option<state.ThreadAlertAction> = .None
+    anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    serial:u64=0
+    visible:bool=false
+}
+
+fn Model.cancel_alert_hint(mut s:Model) {
+    if s.alert_hint.target.is_some() {s.alert_hint=AlertHint {serial:s.alert_hint.serial+1}}
+}
+
+fn Model.alert_hover(mut s:Model,event:AlertHover,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Enter {action,anchor}=>{
+            if s.alerts.version!=action.version || s.alerts.rows.len()<=action.index {return}
+            let serial=s.alert_hint.serial+1
+            s.alert_hint=AlertHint {target:.Some(action),anchor,serial}
+            cmds.after(std.time.Duration {ns:500000000},.AlertHover(.Reveal {serial}))
+        }
+        .Reveal(serial)=>if s.alert_hint.serial==serial {s.alert_hint.visible=true}
+        .Leave(action)=>if s.alert_hint.target==.Some(action) {s.cancel_alert_hint()}
+        .Dismiss=>s.cancel_alert_hint()
+    }
+}
+
+fn alert_tooltip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    if !s.alert_hint.visible || s.page!=.Conversation || compact(s.surface,v.width()) {return}
+    let .Some(target)=s.alert_hint.target else {return}
+    if target.version!=s.alerts.version || target.index>=s.alerts.rows.len() {return}
+    let label=s.alerts.rows[target.index].summary
+    if !label.is_empty() {
+        hero.tooltip(mut v,"summary-tip",label,popover_theme(s,t),
+            hero.Popover {anchor:s.alert_hint.anchor,placement:.Top,dismiss_outside:false},.AlertHover(.Dismiss))
+    }
+}
+
+priv fn alert_buttons(s:Model,mut v:ui.View<Msg>,item:state.ThreadAlert,t:hero.theme.Theme,
+    action:state.ThreadAlertAction) {
+    let m=s.appearance_ui.css.metrics
+    let icon=IconOptions {size:.Sm,tone:.Subtle,compact:true}
+    let spec=hero.Button {size:.Sm,variant:.Ghost,icon_only:true}
+    v.row("buttons",ui.Box {w:.Hug,gap:m.unit*0.5,align:.Center}) {mut v=>
+        if item.expandable {
+            let text=if item.warning {
+                if item.expanded {"Collapse warning"} else {"Expand warning"}
+            } else if item.expanded {"Collapse error"} else {"Expand error"}
+            app_button(s,mut v,"expand",s.catalog.text(text),t,hero.Button {
+                icon:.Some(if item.expanded {.ChevronDown} else {.ChevronRight}),..spec
+            },.AlertAction(action),.Icon(icon))
+        }
+        let name=if item.warning {"Dismiss warning"} else {"Dismiss error"}
+        app_button(s,mut v,"dismiss",s.catalog.text(name),t,hero.Button {icon:.Some(.X),..spec},
+            .AlertAction(state.ThreadAlertAction {dismiss:true,..action}),.Icon(icon))
+    }
+}
+
+fn thread_alerts(s:Model,mut v:ui.View<Msg>) {
+    let dock=s.alerts
+    if dock.rows.is_empty() {return}
+    let t=page_theme(s)
+    let m=s.appearance_ui.css.metrics
+    let gap=m.unit*2.0
+    let small=compact(s.surface,v.width())
+    for i in 0..dock.rows.len() {
+        let item=dock.rows[i]
+        let target=state.ThreadAlertAction {index:i,version:dock.version}
+        let active=s.alert_hint.target==.Some(target)
+        let tone=if item.warning {t.warning} else {t.danger}
+        v.col_at("notice",i,ui.Box {}) {mut v=>
+            v.row("header",ui.Box {h:.Fixed(m.unit*8.0),pad:ui.Insets.xy(gap,0.0),gap,align:.Center}) {mut v=>
+                v.row("mark",ui.Box {w:.Fixed(m.unit*4.0),align:.Center,justify:.Center}) {mut v=>
+                    draw_icon(mut v,"type",.TriangleAlert,m.text_sm.size,tone,"")
+                }
+                let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_SEMIBOLD,explicit_face:true}
+                let h=m.text_xs.line_height
+                let cap=std.f32.max(m.unit*6.0,std.f32.min(v.width()*0.4,260.0))
+                let width=std.f32.min(cap,std.f32.ceil(advance(s,mut v,item.title,font)))
+                v.text_box("title",item.title,.Fixed(width),.Fixed(h),v.style(ui.Style {
+                    font,color:.Some(hero.ink(t.foreground)),clip_children:true
+                }))
+                v.text_box("summary",item.body,.Fill,.Fixed(m.text_sm.line_height),v.style(ui.Style {
+                    font:ui.Font {face:ui.FACE_REGULAR,explicit_face:true,size_pt:m.text_xs.size},
+                    color:.Some(hero.ink(t.muted)),clip_children:true
+                }))
+                if !small {
+                    hero.hover_target(mut v,active) {event=>match event {
+                        .Enter(rect)=>.AlertHover(.Enter {action:target,anchor:rect})
+                        .Leave=>.AlertHover(.Leave(target))
+                    }}
+                }
+                alert_buttons(s,mut v,item,t,target)
+            }
+            if item.expanded && item.expandable {
+                let cap=std.f32.min(12.0*m.text_base.size,v.height()*0.32)
+                v.scroll("details",ui.Box {max_h:cap,pad:ui.Insets {left:gap,right:gap,bottom:m.unit*1.5}}) {mut v=>
+                    hero.text(mut v,"message",item.expanded_text,t,hero.Text {
+                        size:m.text_xs.size,line_height:m.text_xs.line_height,color:.Some(t.muted),width:.Fill
+                    })
+                }
+            }
+            content_divider(s,mut v,"edge")
+        }
+    }
+}

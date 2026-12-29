@@ -54,7 +54,8 @@ fn Timeline.validate_packet(t:Timeline,rows:[protocol.RuntimeEvent])
         if event.thread!=t.thread {continue}
         if event.kind=="runtime.truncated" {truncates=true}
         if count>0 && (event.kind=="item.started" || event.kind=="item.updated" ||
-            event.kind=="item.completed" || event.kind=="request.opened") {preview=true}
+            event.kind=="item.completed" || event.kind=="request.opened" || event.kind=="context.updated" ||
+            event.kind=="error" || (event.kind=="warning" && event.category=="notice")) {preview=true}
         count+=1
     }
     if !preview {return}
@@ -65,6 +66,7 @@ fn Timeline.validate_packet(t:Timeline,rows:[protocol.RuntimeEvent])
             if t.index(event.item) is .Some(i) {target.append(t.items[i].clone())?}
         }
         target.requests=t.requests.clone()
+        target.context=t.context.clone()
     }
     let unchanged=t.items.len()-target.items.len()
     for event in rows {
@@ -92,14 +94,29 @@ fn Connection.publish_envelope(mut s:Connection,seq:u64,move packet:RuntimeEnvel
     fails {std.json.Bad,protocol.Rejection} {
     let active=packet.selected && !s.timeline.loading && seq>s.timeline.cut
     runtime_capacity(s,packet.events,seq)?
+    let rebaseline=false
+    if packet.selected && seq>s.timeline.cut {
+        for event in packet.events {
+            if event.kind=="runtime.truncated" && event.thread==s.timeline.thread &&
+                (s.timeline.loading || s.timeline.index(event.item).is_none()) {
+                rebaseline=true
+                break
+            }
+        }
+    }
     if active {
         s.timeline.validate_packet(packet.events)?
-        for event in packet.events {
-            if event.thread==s.timeline.thread {s.timeline.apply(event)?}
+        // Reserve the read before changing rows. A full queue must not
+        // advance the socket cursor or publish a partial envelope.
+        if rebaseline {
+            let thread=s.timeline.thread.clone()
+            s.read_thread(thread)?
         }
+        s.timeline.apply_selected(packet.events)?
         s.timeline.seq=seq
         s.timeline.project_tools(s.tools)
     }
+    if rebaseline {s.backlog.required_cut=std.num.max(s.backlog.required_cut,seq)}
     for event in packet.events {
         if runtime_observed(event) {s.observe(event,seq)?}
     }

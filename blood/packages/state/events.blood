@@ -84,6 +84,8 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             let id = protocol.required(event, "threadId")?
             let status = protocol.required(event, "status")?
             let attention = protocol.required(event, "attention")?
+            let has_ended=event.get_field("lastTurnEndedAt")?.is_some()
+            let ended=event.str_or("lastTurnEndedAt","")?
             let has_error = event.opt_field("errorMessage")?.is_some()
             let error = if has_error { event.field("errorMessage")?.as_str()? } else { "" }
             let has_config = event.opt_field("config")?.is_some()
@@ -94,6 +96,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             s.controls[slot].request_seq=seq
             for thread in mut s.workspace.threads {
                 if thread.id == id {
+                    if has_ended {thread.last_ended=ended.clone()}
                     thread.status = status.clone()
                     thread.attention = attention.clone()
                     if has_error { thread.error = error.clone() }

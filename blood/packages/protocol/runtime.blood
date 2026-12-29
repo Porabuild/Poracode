@@ -17,6 +17,7 @@ pub struct RuntimeEvent {
     pub turn: str = ""
     pub outcome: str = ""
     pub message: str = ""
+    pub reason: str = ""
 }
 
 pub struct TypeIssue {
@@ -99,7 +100,14 @@ pub fn runtime(row: std.json.Cursor) -> RuntimeEvent fails { std.json.Bad, Rejec
         }
         "warning" | "error" => {
             e.message = row.field("message")?.as_str()?
-            e.category = row.str_or("presentation", "")?
+            if e.kind == "warning" {
+                if row.get_field("presentation")?.is_some() {
+                    e.category = required(row,"presentation")?
+                    if e.category != "notice" { fail .Invalid }
+                }
+            } else if row.get_field("reason")?.is_some() {
+                e.reason = required(row,"reason")?
+            }
         }
         _ => fail .Invalid
     }

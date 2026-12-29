@@ -41,12 +41,21 @@ pub fn Stream.append(mut s: Stream, data: str) {
     }
     // Slide over old scalars, never split a UTF-8 scalar or a surrogate pair.
     // The waste is bounded independently from the head and tail budgets.
-    while s.units > TAIL {
-        let length = std.text.decode_char(s.buffer, s.first).len
-        let remove = if length == 4 { 2u64 } else { 1u64 }
-        s.first += length
-        s.dropped += remove
-        s.units -= remove
+    if s.units <= TAIL {return}
+    if s.buffer.len() - s.first == s.units {
+        // Every retained byte is one UTF-16 code unit, so skip the run at once.
+        let excess = s.units - TAIL
+        s.first += excess
+        s.dropped += excess
+        s.units -= excess
+    } else {
+        while s.units > TAIL {
+            let length = std.text.decode_char(s.buffer, s.first).len
+            let remove = if length == 4 { 2u64 } else { 1u64 }
+            s.first += length
+            s.dropped += remove
+            s.units -= remove
+        }
     }
     if s.first >= COMPACT_AT {
         s.buffer = s.tail().to_owned()
@@ -65,7 +74,8 @@ pub fn Stream.materialize(s: Stream) -> str {
     if s.dropped == 0 { return s.buffer.clone() }
     let result = s.prefix.clone()
     if !result.ends_with("\n") { result.push("\n") }
-    result.push("[... poracode elided ${s.dropped} characters of earlier output ...]\n")
+    result.push(protocol.elision_notice(s.dropped))
+    result.push("\n")
     result.push(s.tail())
     move result
 }

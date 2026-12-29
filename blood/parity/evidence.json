@@ -25622,6 +25622,535 @@
       }
     }
   },
+  "stream-projection-runtimeEventSlice-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/timeline.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: stream buckets replace append and preserve repeated chunk boundaries"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [1, 6, 13]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: item starts are idempotent and completed states stay locked"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [2, 5, 14]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/stream_projection.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: context usage partial reports preserve limits and replace breakdown only when sent"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [10, 11, 12]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/stream_projection.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: reasoning completion drops empty rows and interrupted turns prune only trailing reasoning"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [15, 16, 17, 18]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: parent completion keeps nested children"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [19]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/connection.blood",
+      "packages/state/controls.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: runtime requests open and resolve in order"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [38]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: resync cut clears expired requests while preserving the transcript"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [41]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: truncation prunes declared anchors and keeps later batch events"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [42, 43]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/bounded_reads.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: completed turns merge persisted and live windows without duplicate anchors"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [45, 46]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/history.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: live rows are observed while hydrated rows are not and prepends keep resident rows"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [47, 48, 49]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-11-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/chat_window_event.blood",
+      "packages/state/chat_window_item.blood",
+      "packages/state/stream.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: late assistant deltas invalidate visibility while delta-only batches stay non-structural"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [3, 54]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: caps one enormous replacement with first head and latest tail"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [2]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: repeated enormous appends stay bounded and account for every source unit"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [3]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: small deltas after capping keep exact elision and newest tail"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [4]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: past-cap appends keep the newest tail exact and bounded"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [5]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: retained tail and materialized text cover hydrated and uncapped streams"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [6]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: local gap never trims partial lines and literal notices hold no count"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [7, 8]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: head and tail edges exclude both halves of a surrogate pair"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [9, 10]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: empty appends hydrate idempotently and replacements reset gaps and epochs"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [13, 14, 15]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: host notice stays verbatim and later loss has a separate local gap"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [16]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: line-aligned short head protects a host notice byte for byte"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [17]
+      }
+    }
+  },
+  "stream-projection-runtimeStreamRetention-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/stream_projection.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: oversized legacy hydration is bounded without a host marker"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeStreamRetention.test.ts": {
+        "digest": "14b53e693889028327e90aa0121b2768ab104bb4f1398916fa2ea25ab9e600ac",
+        "cases": [18]
+      }
+    }
+  },
+  "stream-projection-runtimeEventReducer-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_notice_tests.blood#unmarked retry warnings stay hidden and preserve the open turn until the final error"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventReducer.notice.test.ts": {
+        "digest": "d497f4984b2f6c4734819d32f5af9f4b50ff2c3c77b3e9d88ed5724d9c04d7c1",
+        "cases": [1]
+      }
+    }
+  },
+  "stream-projection-runtimeEventReducer-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_notice_tests.blood#notice and error records retain separate severity and original dock order"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventReducer.notice.test.ts": {
+        "digest": "d497f4984b2f6c4734819d32f5af9f4b50ff2c3c77b3e9d88ed5724d9c04d7c1",
+        "cases": [2]
+      }
+    }
+  },
+  "stream-projection-runtimeEventReducer-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_notice_tests.blood#an error reason follows its exact record and never leaks into the following error"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventReducer.notice.test.ts": {
+        "digest": "d497f4984b2f6c4734819d32f5af9f4b50ff2c3c77b3e9d88ed5724d9c04d7c1",
+        "cases": [3]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_notice_tests.blood#unmarked retry warnings stay hidden and preserve the open turn until the final error"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [39]
+      }
+    }
+  },
+  "stream-projection-runtimeEventSlice-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/state/timeline.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: truncation prunes declared anchors and keeps later batch events"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [44]
+      }
+    }
+  },
   "input-status-threadInputWorkingState-1-covered": {
     "complete": true,
     "features": [],
@@ -26269,5 +26798,393 @@
         "cases": [34]
       }
     }
+  },
+  "stream-projection-alert-ThreadErrorDock-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_alerts_tests.blood#renders an error with the danger treatment"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadErrorDock.test.tsx": {
+        "digest": "dfe5dd46d17bec5888fba30fdc9ff00ba69e276f93ebba074d9e3af4184f54c5",
+        "cases": [1]
+      }
+    }
+  },
+  "stream-projection-alert-ThreadErrorDock-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_alerts_tests.blood#renders a notice with the warning treatment"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadErrorDock.test.tsx": {
+        "digest": "dfe5dd46d17bec5888fba30fdc9ff00ba69e276f93ebba074d9e3af4184f54c5",
+        "cases": [2]
+      }
+    }
+  },
+  "stream-projection-alert-ThreadErrorDock-3": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/thread_alerts_tests.blood#does not treat a notice as a runtime auth error"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadErrorDock.test.tsx": {
+        "digest": "dfe5dd46d17bec5888fba30fdc9ff00ba69e276f93ebba074d9e3af4184f54c5",
+        "cases": [3]
+      }
+    }
+  },
+  "stream-projection-alert-ThreadErrorDock-4": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_alerts_tests.blood#shows the localized summary collapsed and holds attached details back"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadErrorDock.test.tsx": {
+        "digest": "dfe5dd46d17bec5888fba30fdc9ff00ba69e276f93ebba074d9e3af4184f54c5",
+        "cases": [4]
+      }
+    }
+  },
+  "stream-projection-alert-ThreadErrorDock-5": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_alerts_tests.blood#discloses attached details through the expand affordance",
+      "packages/ui_app/thread_alerts_tests.blood#compact disclosure keeps raw diagnostics out of chat and clears on a host change"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadErrorDock.test.tsx": {
+        "digest": "dfe5dd46d17bec5888fba30fdc9ff00ba69e276f93ebba074d9e3af4184f54c5",
+        "cases": [5]
+      }
+    }
+  },
+  "stream-projection-alert-ThreadErrorDock-6": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/ui_app/thread_alerts_tests.blood#strips IPC framing and shows the localized summary with details attached"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadErrorDock.test.tsx": {
+        "digest": "dfe5dd46d17bec5888fba30fdc9ff00ba69e276f93ebba074d9e3af4184f54c5",
+        "cases": [6]
+      }
+    }
+  },
+  "stream-projection-alert-useThreadDockState-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/thread_alerts_tests.blood#uses the persisted runtime error reason when no error item survives"
+    ],
+    "suites": {
+      "src/renderer/components/thread/useThreadDockState.test.tsx": {
+        "digest": "9989f736333300388b4a1386ece0d313258fc02b7e75ed7e8831172bf121b55d",
+        "cases": [1]
+      }
+    }
+  },
+  "stream-projection-alert-useThreadDockState-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/thread_alerts_tests.blood#uses localized generic text when the runtime error reason is absent"
+    ],
+    "suites": {
+      "src/renderer/components/thread/useThreadDockState.test.tsx": {
+        "digest": "9989f736333300388b4a1386ece0d313258fc02b7e75ed7e8831172bf121b55d",
+        "cases": [2]
+      }
+    }
+  },
+  "stream-projection-alert-useThreadDockState-3": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/thread_alerts_tests.blood#prefers a runtime error item after the latest user message"
+    ],
+    "suites": {
+      "src/renderer/components/thread/useThreadDockState.test.tsx": {
+        "digest": "9989f736333300388b4a1386ece0d313258fc02b7e75ed7e8831172bf121b55d",
+        "cases": [3]
+      }
+    }
+  },
+  "stream-projection-alert-useThreadDockState-4": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/thread_alerts_tests.blood#dismisses a fallback until the next turn ends"
+    ],
+    "suites": {
+      "src/renderer/components/thread/useThreadDockState.test.tsx": {
+        "digest": "9989f736333300388b4a1386ece0d313258fc02b7e75ed7e8831172bf121b55d",
+        "cases": [4]
+      }
+    }
+  },
+  "stream-projection-alert-useThreadDockState-5": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/thread_alerts_tests.blood#does not show a status fallback while the thread is not in error"
+    ],
+    "suites": {
+      "src/renderer/components/thread/useThreadDockState.test.tsx": {
+        "digest": "9989f736333300388b4a1386ece0d313258fc02b7e75ed7e8831172bf121b55d",
+        "cases": [5]
+      }
+    }
+  },
+  "stream-projection-message-dock": {
+    "complete": true,
+    "features": ["runtime:error", "runtime:warning"],
+    "implementation": [
+      "packages/state/context_rows_error.blood",
+      "packages/state/thread_alerts.blood",
+      "packages/state/stream_projection_notice.blood",
+      "packages/state/workspace.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/thread_alerts_view.blood",
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/phone_chat.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/protocol/runtime.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_notice_tests.blood#unmarked retry warnings stay hidden and preserve the open turn until the final error",
+      "packages/state/stream_projection_notice_tests.blood#an error reason follows its exact record and never leaks into the following error",
+      "packages/state/stream_projection_notice_tests.blood#notice and error records retain separate severity and original dock order",
+      "packages/state/stream_projection_notice_tests.blood#malformed notice fields cannot publish the earlier half of a socket packet",
+      "packages/state/thread_alerts_tests.blood#advisories keep the error fallback and do not leak dismissals across live owners",
+      "packages/ui_app/thread_alerts_tests.blood#renders an error with the danger treatment",
+      "packages/ui_app/thread_alerts_tests.blood#renders a notice with the warning treatment",
+      "packages/ui_app/thread_alerts_tests.blood#compact disclosure keeps raw diagnostics out of chat and clears on a host change"
+    ]
+  },
+  "stream-projection-live-rows": {
+    "complete": true,
+    "features": [
+      "runtime:item.started",
+      "runtime:item.updated",
+      "runtime:item.completed",
+      "runtime:content.delta"
+    ],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/protocol/stream_projection.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection.blood",
+      "packages/state/stream_projection_retention.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: item starts are idempotent and completed states stay locked",
+      "packages/state/stream_projection_tests.blood#stream projection: batch item edge cases keep only completed assistant output",
+      "packages/state/stream_projection_tests.blood#stream projection: parent completion keeps nested children",
+      "packages/state/stream_projection_tests.blood#stream projection: stream buckets replace append and preserve repeated chunk boundaries",
+      "packages/state/stream_projection_tests.blood#stream projection: large lifecycle batch preserves final item state",
+      "packages/state/stream_projection_tests.blood#stream projection: late assistant deltas invalidate visibility while delta-only batches stay non-structural",
+      "packages/state/stream_projection_notice_tests.blood#one structure revision for a batch, none for stream content until a hidden row becomes visible",
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: empty appends hydrate idempotently and replacements reset gaps and epochs",
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: head and tail edges exclude both halves of a surrogate pair",
+      "packages/state/stream_projection_retention_tests.blood#stream projection retention: repeated enormous appends stay bounded and account for every source unit"
+    ]
+  },
+  "stream-projection-anchor-recovery": {
+    "complete": true,
+    "features": ["runtime:runtime.truncated"],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/protocol/stream_projection.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/chat_tests.blood#loaded live checkpoints remain indexed and drop just the suffix without rereading history",
+      "packages/state/chat_tests.blood#unknown live checkpoints trigger one owned read and stale pages cannot resurrect a deleted tail",
+      "packages/state/chat_tests.blood#two stale history replies after an unknown checkpoint stop locally and retain the pairing",
+      "packages/state/stream_projection_tests.blood#stream projection: truncation prunes declared anchors and keeps later batch events"
+    ]
+  },
+  "stream-projection-context": {
+    "complete": true,
+    "features": ["runtime:context.updated"],
+    "implementation": [
+      "packages/protocol/runtime.blood",
+      "packages/protocol/stream_projection.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/stream.blood",
+      "packages/state/stream_projection.blood",
+      "packages/state/stream_projection_retention.blood",
+      "packages/ui_app/context_window.blood"
+    ],
+    "checks": [
+      "packages/state/stream_projection_tests.blood#stream projection: context usage partial reports preserve limits and replace breakdown only when sent",
+      "packages/ui_app/context_window_tests.blood#composer context ring carries no printed figure and exposes the live breakdown on one press",
+      "packages/ui_app/context_window_tests.blood#composer context is bound to the active peer and never replaces the compact account ring"
+    ]
   }
 }

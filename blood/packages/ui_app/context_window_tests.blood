@@ -62,7 +62,18 @@ test "composer context ring carries no printed figure and exposes the live break
     assert h.click(edit)
     h.redraw()
     assert h.model.context_window.expanded
+    // The reducer merges partial usage, including an empty patch. Only an
+    // authoritative history replacement removes an existing report.
+    let revision=h.model.context_window.revision
     publish_context(mut h.model,"{}")?
+    h.redraw()
+    assert h.model.context_window.expanded && h.model.context_window.critical
+    assert h.model.context_window.revision==revision
+    assert h.model.context_window.summary.used_tokens==.Some(93000)
+    assert h.model.context_window.summary.max_tokens==.Some(100000)
+    assert h.find(edit).is_some() && h.find(dock).is_some()
+    h.model.connection.timeline.context="{}"
+    h.model.update_meter()
     h.redraw()
     assert !h.model.context_window.expanded && h.find(edit).is_none() && h.find(dock).is_none()
 }

@@ -3508,33 +3508,33 @@
     },
     {
       "id": "runtime:content.delta",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
     },
     {
       "id": "runtime:context.updated",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-context"]
     },
     {
       "id": "runtime:error",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-message-dock"]
     },
     {
       "id": "runtime:item.completed",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
     },
     {
       "id": "runtime:item.started",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
     },
     {
       "id": "runtime:item.updated",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-live-rows"]
     },
     {
       "id": "runtime:request.opened",
@@ -3548,8 +3548,8 @@
     },
     {
       "id": "runtime:runtime.truncated",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-anchor-recovery"]
     },
     {
       "id": "runtime:session.exited",
@@ -3578,8 +3578,8 @@
     },
     {
       "id": "runtime:warning",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["stream-projection-message-dock"]
     },
     {
       "id": "shell:src/main/appQuitCleanup.ts",

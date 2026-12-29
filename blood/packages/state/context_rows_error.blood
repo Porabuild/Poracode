@@ -136,6 +136,16 @@ priv fn ctxr_parse_error_item(item: ContextRowsItem) -> Option<ContextRowsErrorD
     })
 }
 
+/// Both the retained transcript and a history window scan newest first.
+/// Keep the newest id for adjacent duplicates so a later repeat can be dismissed.
+fn keep_latest_alert(mut reversed:Vec<ContextRowsErrorDockState>,move alert:ContextRowsErrorDockState) {
+    if !reversed.is_empty() {
+        let newer=reversed[reversed.len()-1]
+        if newer.message==alert.message && newer.reason==alert.reason && newer.severity==alert.severity {return}
+    }
+    reversed.push(move alert)
+}
+
 /// Errors since the latest user message, oldest to newest. Consecutive
 /// identical docks collapse to one, keeping the newest source item id.
 pub fn context_rows_select_error_states(snapshot: ContextRowsThreadSnapshot) -> Vec<ContextRowsErrorDockState> {
@@ -148,24 +158,11 @@ pub fn context_rows_select_error_states(snapshot: ContextRowsThreadSnapshot) -> 
         if item.kind == "user_message" { break }
         if item.kind != "error" { continue }
         if context_rows_error_state_for_item(item) is .Some(dock) {
-            since_last_user.push(dock)
+            keep_latest_alert(mut since_last_user,move dock)
         }
     }
     since_last_user.reverse()
-    let deduped: Vec<ContextRowsErrorDockState> = []
-    for dock in since_last_user {
-        if !deduped.is_empty() {
-            let last = deduped[deduped.len() - 1]
-            if last.message == dock.message && last.severity == dock.severity && last.reason == dock.reason {
-                if dock.source_item_id != last.source_item_id {
-                    deduped[deduped.len() - 1] = dock.clone()
-                }
-                continue
-            }
-        }
-        deduped.push(dock.clone())
-    }
-    move deduped
+    move since_last_user
 }
 
 priv fn ctxr_ascii_word_byte(b: u8) -> bool {

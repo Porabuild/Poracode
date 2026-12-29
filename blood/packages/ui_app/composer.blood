@@ -80,30 +80,6 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
     }
 }
 
-priv fn failure_bar(s: Model, mut v: ui.View<Msg>) {
-    let t = page_theme(s)
-    let error = s.connection.timeline.last_error
-    let end = error.find(":") ?? error.len()
-    let lead = if end > 0 && end <= 72 { end } else { 0u64 }
-    let rest = if lead > 0 && lead < error.len() { lead + 1 } else { 0u64 }
-    v.row("failure", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
-        draw_icon(mut v, "warning", .TriangleAlert, 15.0, t.danger, "")
-        if lead > 0 {
-            hero.text(mut v, "summary", error[0..lead], t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
-        }
-        let font = ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
-        v.text_box("detail", error[rest..error.len()], .Fill, .Fixed(17.0), v.style(ui.Style { font, color: .Some(hero.ink(t.muted)) }))
-        compact_action(mut v, "expand", s.catalog.text(if s.error_expanded { "Collapse error" } else { "Expand error" }),
-            if s.error_expanded { .ChevronDown } else { .ChevronRight }, t, 24.0, .ExpandError)
-        compact_action(mut v, "dismiss", s.catalog.text("Dismiss error"), .X, t, 24.0, .HideError)
-    }
-    if s.error_expanded {
-        v.scroll("details", ui.Box { max_h: 150.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
-            hero.text(mut v, "message", error, t, hero.Text { width: .Fill, size: 12.0 })
-        }
-    }
-}
-
 pub fn editor_height(text: str, small: bool) -> f32 {
     let lines = 1u64
     let i = 0u64
@@ -149,8 +125,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
             hero.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
         }
         v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: if s.quick_drawing {1.0} else {2.0}, right: if s.quick_drawing {1.0} else {2.0}, top: if s.quick_drawing || small {1.0} else {2.0}, bottom: if s.quick_drawing {12.5} else if small {9.0} else { 11.0 } } }) { mut v =>
-            let error = s.connection.timeline.last_error
-            if !draft && (!small || s.error_expanded) && !error.is_empty() && error != "history" { failure_bar(s, mut v) }
+            if !draft && (!small || s.error_expanded) {thread_alerts(s,mut v)}
             if !draft && !small {runtime_panel(s,mut v,std.f32.max(1.0,width-4.0))}
             let doc = s.composer.current.doc
             let height = editor_height(doc.value(), small) - (if s.quick_drawing {12.5} else {0.0})

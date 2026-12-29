@@ -1,0 +1,172 @@
+namespace state
+
+/// A display-only summary. The full message remains on the original timeline
+/// item for auth classification, and attached details only paint on demand.
+pub struct ThreadAlert {
+    pub id:str
+    pub title:str
+    pub body:str
+    pub summary:str
+    pub expanded_text:str
+    pub warning:bool
+    pub expandable:bool
+    pub expanded:bool=false
+}
+
+priv fn framed_error(raw:str) -> str {
+    let prefix="error invoking remote method '"
+    if raw.len()<=prefix.len() || !std.text.ascii_lower_str(raw).starts_with(prefix) {return raw.clone()}
+    let quote=raw.find_from("'",prefix.len()) ?? raw.len()
+    if quote<=prefix.len() || quote+1>=raw.len() || raw.byte(quote+1)!=58 {return raw.clone()}
+    let clean=protocol.trim_js(raw[quote+2..raw.len()])
+    let i=0u64
+    while i<clean.len() {
+        let c=clean.byte(i)
+        if !(c>=65 && c<=90 || c>=97 && c<=122) {break}
+        i+=1
+    }
+    if i>=5 && i<clean.len() && clean.byte(i)==58 &&
+        std.text.ascii_lower_str(clean[i-5..i].clone())=="error" {
+        return protocol.trim_js(clean[i+1..clean.len()])
+    }
+    move clean
+}
+
+priv fn alert_title_end(head:str) -> u64 {
+    if head.is_empty() || head.byte(0)<65 || head.byte(0)>90 {return 0}
+    let end=head.find(":") ?? head.len()
+    if end<2 || end+1>=head.len() || protocol.utf16_len(head[0..end])>49 {return 0}
+    let rest=head[end+1..head.len()]
+    let trimmed=protocol.trim_js(rest)
+    if trimmed.is_empty() || trimmed.len()==rest.len() {return 0}
+    end
+}
+
+pub fn thread_alert(source:ContextRowsErrorDockState,catalog:Catalog) -> ThreadAlert {
+    let raw=framed_error(source.message)
+    let marker="\x00__LC_DETAILS__\x00"
+    let cut=raw.find(marker) ?? raw.len()
+    let clean=raw[0..cut].clone().replace("\x00","")
+    let details=if cut<raw.len() {raw[cut+marker.len()..raw.len()].clone().replace("\x00","")} else {""}
+    let summary=catalog.text(clean).to_owned()
+    let warning=source.severity==.Some("warning")
+    let first=summary.find("\n") ?? summary.len()
+    let head=protocol.trim_js(summary[0..first])
+    let end=alert_title_end(head)
+    let title=if end>0 {head[0..end].clone()} else {catalog.text(if warning {"Warning"} else {"Error"}).to_owned()}
+    let body=if end>0 {protocol.trim_js(head[end+1..head.len()])} else {head.clone()}
+    let full=if details.is_empty() {summary.clone()} else {"$summary\n$details"}
+    let expandable=full.contains("\n") || protocol.utf16_len(full)>120
+    ThreadAlert {id:source.source_item_id.clone(),title,body,summary,expanded_text:full,warning,expandable}
+}
+
+/// Only the last user turn can own visible notices. Walk backward until
+/// that boundary. Do not copy transcript text, files or live delta buffers.
+fn timeline_alerts(t:Timeline) -> Vec<ContextRowsErrorDockState> {
+    let reversed:Vec<ContextRowsErrorDockState> = []
+    let cursor=t.items.len()
+    while cursor>0 {
+        cursor-=1
+        let item=t.items[cursor]
+        if item.kind=="user_message" {break}
+        if item.kind!="error" {continue}
+        let entry=ContextRowsItem {id:item.id.clone(),kind:"error",status:item.status.clone(),payload:item.payload.clone()}
+        let .Some(alert)=context_rows_error_state_for_item(entry) else {continue}
+        keep_latest_alert(mut reversed,move alert)
+    }
+    reversed.reverse()
+    move reversed
+}
+
+pub struct ThreadAlerts {
+    pub rows:Vec<ThreadAlert> = []
+    pub version:u64=0
+    priv owner:TreeAuthority=TreeAuthority {}
+    priv thread:str=""
+    priv locale:str=""
+    priv cut:u64=0
+    priv structure:u64=0
+    priv status_error:bool=false
+    priv ended:str=""
+    priv reason:str=""
+    priv local:str=""
+    priv dismissed:Vec<str> = []
+}
+
+@derive(Copy,Eq)
+pub struct ThreadAlertAction {
+    pub index:u64
+    pub version:u64
+    pub dismiss:bool=false
+}
+
+pub fn ThreadAlerts.new()->ThreadAlerts {ThreadAlerts {}}
+
+pub fn ThreadAlerts.clear(mut dock:ThreadAlerts) {
+    if dock.thread.is_empty() {return}
+    dock=ThreadAlerts {version:dock.version+1}
+}
+
+pub fn ThreadAlerts.act(mut dock:ThreadAlerts,c:Connection,action:ThreadAlertAction) -> bool {
+    if !tree_authority_matches(dock.owner,c) || dock.thread!=c.timeline.thread || dock.structure!=c.timeline.structural_version || dock.cut!=c.timeline.cut ||
+        action.version!=dock.version || action.index>=dock.rows.len() {return false}
+    if action.dismiss {
+        let .Some(old)=dock.rows.try_remove(action.index) else {return false}
+        dock.dismissed.push(old.id)
+    } else {
+        if !dock.rows[action.index].expandable {return false}
+        dock.rows[action.index].expanded=!dock.rows[action.index].expanded
+    }
+    dock.version+=1
+    true
+}
+
+priv fn status_alert(t:Timeline,row:Option<view Thread>,catalog:Catalog) -> Option<ContextRowsErrorDockState> {
+    if row is .Some(thread) && thread.status=="error" {
+        let ended=thread.last_ended
+        let reason=protocol.trim_js(thread.error)
+        let message=if reason.is_empty() {catalog.text("The agent stopped because of an error.").to_owned()} else {reason.clone()}
+        return .Some(ContextRowsErrorDockState {source_item_id:"thread-status-error:$ended",message})
+    }
+    if t.last_error=="interrupt" {
+        return .Some(ContextRowsErrorDockState {source_item_id:"interrupt",message:catalog.text("Stop response").to_owned()})
+    }
+    .None
+}
+
+pub fn ThreadAlerts.refresh(mut dock:ThreadAlerts,c:Connection,catalog:Catalog) {
+    let t=c.timeline
+    if t.thread.is_empty() || c.phase==.Disconnected {dock.clear();return}
+    let found=c.workspace.threads.find_index {entry=>entry.id==t.thread}
+    let source:Option<view Thread> = if found is .Some(i) {.Some(c.workspace.threads[i])} else {.None}
+    let failed=source is .Some(row) && row.status=="error"
+    let ended:view str=if source is .Some(row) && failed {row.last_ended} else {""}
+    let reason:view str=if source is .Some(row) && failed {row.error} else {""}
+    let same=dock.thread==t.thread && tree_authority_matches(dock.owner,c)
+    if same && dock.cut==t.cut && dock.structure==t.structural_version && dock.locale==catalog.locale &&
+        dock.status_error==failed && dock.ended==ended && dock.reason==reason && dock.local==t.last_error {return}
+    if !same {
+        dock.clear()
+        dock.owner=tree_authority_capture(c)
+        dock.thread=t.thread.clone()
+    }
+    let previous=std.mem.replace(mut dock.rows,[])
+    let errors=timeline_alerts(t)
+    let records=context_rows_with_status_error_dock(errors,status_alert(t,source,catalog))
+    for record in records {
+        if dock.dismissed.contains(record.source_item_id) {continue}
+        let fresh=thread_alert(record,catalog)
+        if fresh.expandable && (previous.any {old=>old.id==fresh.id && old.expanded && old.expanded_text==fresh.expanded_text}) {
+            fresh.expanded=true
+        }
+        dock.rows.push(move fresh)
+    }
+    dock.version+=1
+    dock.cut=t.cut
+    dock.structure=t.structural_version
+    dock.status_error=failed
+    dock.ended=ended.to_owned()
+    dock.reason=reason.to_owned()
+    dock.local=t.last_error.clone()
+    dock.locale=catalog.locale.clone()
+}

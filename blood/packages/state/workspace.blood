@@ -22,6 +22,7 @@ pub struct Thread {
     pub worktree: str = ""
     pub config: str = ""
     pub error: str = ""
+    pub last_ended:str=""
     pub done: bool = false
     pub archived: bool = false
     pub starred: bool = false
@@ -88,6 +89,7 @@ pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rej
         worktree: row.str_or("worktreePath", "")?, config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
         presentation: row.str_or("presentationMode", "")?, status: row.str_or("status", "")?
         attention: row.str_or("attention", "")?, updated: row.str_or("updatedAt", "")?
+        last_ended:row.str_or("lastTurnEndedAt","")?
         raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }
 }

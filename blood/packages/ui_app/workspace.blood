@@ -169,7 +169,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             else if s.git.visible {git_overlay(s,mut v)}
         }
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
-        if !small {rail_tooltip(s,mut v,t)}
+        if !small {rail_tooltip(s,mut v,t);alert_tooltip(s,mut v,t)}
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
         if !small && s.context_hover.visible {context_hover_card(s,mut v)}
     }

@@ -1,0 +1,7 @@
+namespace protocol
+
+/// Shared runtime-stream elision notice wording. The count is a source UTF-16
+/// code-unit count, never notice characters or bytes.
+pub fn elision_notice(elided: u64) -> str {
+    "[... poracode elided $elided characters of earlier output ...]"
+}

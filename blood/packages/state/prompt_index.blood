@@ -209,7 +209,7 @@ priv fn prompt_index_merge_payload(previous: str, next: str) -> str {
 
 /// Apply one runtime event incrementally. Unrelated events, duplicate starts,
 /// foreign threads and stale owners return false and never touch the outline.
-/// `runtime.truncated` cuts the suffix at the named item; payload updates are
+/// `runtime.truncated` cuts the suffix after the named item; payload updates are
 /// merged like timeline items so completed content replaces earlier previews.
 pub fn prompt_index_incremental_apply_event(mut index: PromptIndexIncremental,
     owner: CatalogAuthority, event: protocol.RuntimeEvent) -> bool {
@@ -253,7 +253,9 @@ pub fn prompt_index_incremental_apply_event(mut index: PromptIndexIncremental,
         }
         "content.delta" => false
         "runtime.truncated" => {
-            let .Some(cut) = index.positions_all.lookup_str(event.item.clone()) else { return false }
+            let .Some(checkpoint) = index.positions_all.lookup_str(event.item.clone()) else { return false }
+            let cut = checkpoint + 1
+            if cut >= index.next_position { return false }
             let kept: Vec<RowWindowPromptIndexPrompt> = []
             let kept_slots = Map.new<str, u64>()
             let removed_prompt = false

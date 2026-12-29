@@ -22,9 +22,9 @@ test "answer projection ignores children, preserves the last completed anchor an
     t.latest_answer()
     assert t.latest == .Some(3)
     let before = t.revision
-    t.apply(protocol.RuntimeEvent { kind:"runtime.truncated",thread:t.thread.clone(),item:"command",payload:"[\"command\"]" })?
+    t.apply(protocol.RuntimeEvent { kind:"runtime.truncated",thread:t.thread.clone(),item:"answer",payload:"[\"command\"]" })?
     assert t.items.len() == 4 && t.revision > before && t.items[3].can_copy(false)
-    t.apply(protocol.RuntimeEvent { kind:"runtime.truncated",thread:t.thread.clone(),item:"answer",payload:"[\"answer\"]" })?
+    t.apply(protocol.RuntimeEvent { kind:"runtime.truncated",thread:t.thread.clone(),item:"follow",payload:"[\"answer\"]" })?
     assert t.latest == .Some(0) && t.items.len() == 3 && t.items[0].answer == .Confirmed
 }
 
@@ -36,6 +36,11 @@ test "metadata stays stable on deltas and is rebuilt on same-index replacements"
         t.apply(protocol.RuntimeEvent { thread:"a",kind:"content.delta",item:"answer",stream:"assistant_text",delta:"display" })?
         assert t.items[0].body() == "display" && t.items[0].answer == .None
         t.apply(protocol.RuntimeEvent { thread:"a",kind:"runtime.truncated",item:"answer",payload:"[]" })?
+        assert t.items.len() == 1 && t.last_top == .Some(0)
+        assert t.index("answer") == .Some(0) && t.index("tail").is_none()
+        assert t.items[0].body()=="display" && t.items[0].can_copy(false)
+        // Explicit eviction also exercises replacement at exactly the old slot.
+        drop_item(mut t,0)
         assert t.items.is_empty() && t.last_top.is_none() && t.latest.is_none()
     }
     t.append(Item { id:"answer",kind:"assistant_message",text:"final",status:"completed" })?

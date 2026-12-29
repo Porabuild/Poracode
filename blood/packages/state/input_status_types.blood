@@ -424,7 +424,7 @@ pub fn input_status_thread_to_state(projected: InputStatusThread, base: Thread) 
         id: projected.id.clone(), project: projected.project.clone(), title: projected.title.clone(),
         provider: projected.provider.clone(), directories: base.directories.clone(),
         worktree: base.worktree.clone(), config: projected.config.clone(),
-        error: error_text,
+        error: error_text, last_ended:projected.last_turn_ended_at.clone() ?? "",
         done: projected.done, archived: projected.archived, starred: projected.starred,
         age: base.age.clone(), search: base.search.clone(), project_name: base.project_name.clone(),
         presentation: projected.presentation.clone(), status: projected.status.clone(),

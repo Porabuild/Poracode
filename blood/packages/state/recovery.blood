@@ -25,6 +25,10 @@ pub struct Replay {
 
 pub struct Recovery {
     pub limits: Limits = Limits {}
+    // Unknown checkpoints require a snapshot taken after the deletion.
+    // Replaying the suffix on a page missing the checkpoint cannot repair it.
+    pub required_cut: u64 = 0
+    pub retried_cut: u64 = 0
     pub bytes: u64 = 0
     pub lost: bool = false
     pub clock: u64 = 0
@@ -42,6 +46,8 @@ pub fn Recovery.clear(mut r: Recovery) {
     r.frames.clear()
     r.start = 0
     r.lost = false
+    r.required_cut = 0
+    r.retried_cut = 0
     r.bytes = 0
 }
 

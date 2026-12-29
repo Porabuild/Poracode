@@ -1,0 +1,443 @@
+namespace state
+
+priv fn sproj_start(id: str, kind: str, payload: str) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent {
+        kind: "item.started", thread: "t1", item: id.clone(),
+        category: kind.clone(), payload: payload.clone()
+    }
+}
+
+priv fn sproj_start_child(id: str, kind: str, parent: str, payload: str) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent {
+        kind: "item.started", thread: "t1", item: id.clone(), parent: parent.clone(),
+        category: kind.clone(), payload: payload.clone()
+    }
+}
+
+priv fn sproj_delta(id: str, stream: str, delta: str, replacing: bool) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent {
+        kind: "content.delta", thread: "t1", item: id.clone(), stream: stream.clone(),
+        delta: delta.clone(), replace: replacing
+    }
+}
+
+priv fn sproj_complete(id: str, payload: str) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent {
+        kind: "item.completed", thread: "t1", item: id.clone(), payload: payload.clone()
+    }
+}
+
+priv fn sproj_ids(t: Timeline) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.items.len() { out.push(t.items[i].id.clone()) }
+    move out
+}
+
+priv fn sproj_breakdown_count(raw: str) -> u64 fails { std.json.Bad } {
+    let count = 0u64
+    let rows = std.json.Cursor.new(raw)
+    let breakdown = rows.field("breakdown")?
+    while breakdown.next_elem()? is .Some(_row) {
+        count += 1
+    }
+    count
+}
+
+test "stream projection: stream buckets replace append and preserve repeated chunk boundaries" {
+    let t = Timeline.new("t1", "")
+    t.apply(sproj_start("i1", "reasoning", ""))?
+    t.apply(sproj_delta("i1", "reasoning_text", "partial", false))?
+    t.apply(sproj_delta("i1", "reasoning_text", "correct", true))?
+    t.apply(sproj_delta("i1", "reasoning_text", " tail", false))?
+    assert t.items.len() == 1
+    assert t.items[0].output("reasoning_text") == "correct tail"
+
+    let assistant = Timeline.new("t1", "")
+    assistant.apply(sproj_start("i1", "assistant_message", ""))?
+    assistant.apply(sproj_delta("i1", "assistant_text", "Hello", false))?
+    assistant.apply(sproj_delta("i1", "assistant_text", " world", false))?
+    assert assistant.items[0].output("assistant_text") == "Hello world"
+
+    let chunks: Vec<protocol.RuntimeEvent> = [
+        sproj_delta("i1", "assistant_text", "aws s", false),
+        sproj_delta("i1", "assistant_text", "so login --profile DataScience-Team-228", false),
+        sproj_delta("i1", "assistant_text", "889582725", false)
+    ]
+    let single = Timeline.new("t1", "")
+    single.apply(sproj_start("i1", "assistant_message", ""))?
+    for chunk in chunks { single.apply(chunk)? }
+    let expected = "aws sso login --profile DataScience-Team-228889582725"
+    assert single.items[0].output("assistant_text") == expected
+
+    let batch = Timeline.new("t1", "")
+    let events = r#"[{"type":"item.started","threadId":"t1","itemId":"i1","itemType":"assistant_message"},{"type":"content.delta","threadId":"t1","itemId":"i1","stream":"assistant_text","delta":"aws s"},{"type":"content.delta","threadId":"t1","itemId":"i1","stream":"assistant_text","delta":"so login --profile DataScience-Team-228"},{"type":"content.delta","threadId":"t1","itemId":"i1","stream":"assistant_text","delta":"889582725"}]"#
+    batch.batch(std.json.Cursor.new(events))?
+    assert batch.items[0].output("assistant_text") == expected
+}
+
+test "stream projection: item starts are idempotent and completed states stay locked" {
+    let t = Timeline.new("t1", "")
+    t.apply(sproj_start("i1", "assistant_message", ""))?
+    assert t.items.len() == 1
+    assert t.items[0].id == "i1" && t.items[0].kind == "assistant_message"
+    assert t.items[0].status == "started"
+    t.apply(sproj_start("i1", "assistant_message", ""))?
+    assert t.items.len() == 1 && sproj_ids(t) == ["i1"]
+    t.apply(sproj_complete("i1", ""))?
+    t.apply(sproj_delta("i1", "assistant_text", "late", false))?
+    assert t.items[0].status == "completed"
+    assert t.items[0].output("assistant_text") == "late"
+}
+
+test "stream projection: context usage partial reports preserve limits and replace breakdown only when sent" {
+    let full = r#"{"usedTokens":71000,"maxTokens":200000,"breakdown":[{"id":"input","label":"Input","tokens":71000}]}"#
+    let t = Timeline.new("t1", "")
+    t.apply(protocol.RuntimeEvent { kind: "context.updated", thread: "t1", payload: full })?
+    let first = std.json.Cursor.new(t.context)
+    assert first.field("usedTokens")?.as_u64()? == 71000
+    assert first.field("maxTokens")?.as_u64()? == 200000
+    assert sproj_breakdown_count(t.context)? == 1
+
+    let partial = r#"{"usedTokens":9900,"breakdown":[{"id":"current-context","label":"Current context","tokens":9900}]}"#
+    t.apply(protocol.RuntimeEvent { kind: "context.updated", thread: "t1", payload: partial })?
+    let merged = std.json.Cursor.new(t.context)
+    assert merged.field("usedTokens")?.as_u64()? == 9900
+    assert merged.field("maxTokens")?.as_u64()? == 200000
+    assert sproj_breakdown_count(t.context)? == 1
+    let breakdown = std.json.Cursor.new(t.context).field("breakdown")?
+    let row = breakdown.index(0)?
+    assert row.field("id")?.as_str()? == "current-context"
+    assert row.field("label")?.as_str()? == "Current context"
+    assert row.field("tokens")?.as_u64()? == 9900
+
+    let compact = Timeline.new("t1", "")
+    let used_only = r#"{"usedTokens":15000,"breakdown":[{"id":"current-context","label":"Current context","tokens":15000}]}"#
+    compact.apply(protocol.RuntimeEvent { kind: "context.updated", thread: "t1", payload: used_only })?
+    compact.apply(protocol.RuntimeEvent { kind: "context.updated", thread: "t1", payload: r#"{"maxTokens":1000000}"# })?
+    let kept = std.json.Cursor.new(compact.context)
+    assert kept.field("usedTokens")?.as_u64()? == 15000
+    assert kept.field("maxTokens")?.as_u64()? == 1000000
+    assert sproj_breakdown_count(compact.context)? == 1
+    let kept_row = std.json.Cursor.new(compact.context).field("breakdown")?.index(0)?
+    assert kept_row.field("id")?.as_str()? == "current-context"
+}
+
+test "stream projection: reasoning completion drops empty rows and interrupted turns prune only trailing reasoning" {
+    let dropped = Timeline.new("t1", "")
+    dropped.apply(sproj_start("tool-1", "tool_call", ""))?
+    dropped.apply(sproj_complete("tool-1", ""))?
+    dropped.apply(sproj_start("reason-1", "reasoning", ""))?
+    dropped.apply(sproj_complete("reason-1", ""))?
+    dropped.apply(sproj_start("tool-2", "tool_call", ""))?
+    assert sproj_ids(dropped) == ["tool-1", "tool-2"]
+    assert dropped.index("reason-1").is_none()
+
+    let kept = Timeline.new("t1", "")
+    kept.apply(sproj_start("reason-1", "reasoning", ""))?
+    kept.apply(sproj_delta("reason-1", "reasoning_text", "thinking…", false))?
+    kept.apply(sproj_complete("reason-1", ""))?
+    assert sproj_ids(kept) == ["reason-1"]
+    assert kept.items[0].status == "completed"
+    assert kept.items[0].output("reasoning_text") == "thinking…"
+
+    let interrupted = Timeline.new("t1", "")
+    interrupted.apply(sproj_start("tool-1", "command_execution", ""))?
+    interrupted.apply(sproj_start("reason-1", "reasoning", ""))?
+    interrupted.apply(sproj_delta("reason-1", "reasoning_text", "still thinking", false))?
+    interrupted.apply(sproj_complete("reason-1", ""))?
+    interrupted.apply(protocol.RuntimeEvent {
+        kind: "turn.completed", thread: "t1", turn: "turn-1", outcome: "interrupted"
+    })?
+    assert sproj_ids(interrupted) == ["tool-1"]
+    assert interrupted.index("reason-1").is_none()
+
+    let followed = Timeline.new("t1", "")
+    followed.apply(sproj_start("reason-1", "reasoning", ""))?
+    followed.apply(sproj_delta("reason-1", "reasoning_text", "finished thought", false))?
+    followed.apply(sproj_complete("reason-1", ""))?
+    followed.apply(sproj_start("asst-1", "assistant_message", ""))?
+    followed.apply(protocol.RuntimeEvent {
+        kind: "turn.completed", thread: "t1", turn: "turn-1", outcome: "cancelled"
+    })?
+    assert sproj_ids(followed) == ["reason-1", "asst-1"]
+    assert followed.index("reason-1").is_some()
+
+    let skipped = Timeline.new("t1", "")
+    skipped.apply(sproj_start("tool-1", "command_execution", ""))?
+    skipped.apply(sproj_complete("tool-1", ""))?
+    skipped.apply(sproj_start("reason-1", "reasoning", ""))?
+    skipped.apply(sproj_delta("reason-1", "reasoning_text", "trailing", false))?
+    skipped.apply(sproj_complete("reason-1", ""))?
+    skipped.apply(sproj_start("plan-1", "plan", ""))?
+    skipped.apply(protocol.RuntimeEvent {
+        kind: "turn.completed", thread: "t1", turn: "turn-1", outcome: "interrupted"
+    })?
+    assert sproj_ids(skipped) == ["tool-1", "plan-1"]
+}
+
+test "stream projection: parent completion keeps nested children" {
+    let t = Timeline.new("t1", "")
+    t.apply(sproj_start("tool-parent", "tool_call",
+        r#"{"name":"Critiquing path fixes","status":"running","isSubAgent":true}"#))?
+    t.apply(sproj_start_child("child-1", "assistant_message", "tool-parent", ""))?
+    t.apply(sproj_complete("tool-parent", r#"{"status":"success"}"#))?
+    assert sproj_ids(t) == ["tool-parent", "child-1"]
+    assert t.items[1].parent == "tool-parent"
+}
+
+test "stream projection: runtime requests open and resolve in order" {
+    let c = Connection.new()
+    c.phase = .Live
+    c.timeline = Timeline.new("t1", "")
+    let opened = r#"[{"type":"request.opened","threadId":"t1","requestId":"r1","requestType":"command_execution_approval","payload":{"summary":"Run script.sh"}},{"type":"request.opened","threadId":"t1","requestId":"r2","requestType":"tool_user_input","payload":{"summary":"Choose an option"}}]"#
+    c.runtime_batch("t1", 1u64, opened)?
+    assert c.timeline.requests.len() == 2 && c.requests.len() == 2
+    assert c.timeline.requests[0].request == "r1"
+    assert c.timeline.requests[0].category == "command_execution_approval"
+    assert c.timeline.requests[0].payload.contains("Run script.sh")
+    assert c.timeline.requests[1].request == "r2"
+    assert c.timeline.requests[1].category == "tool_user_input"
+    c.runtime_batch("t1", 2u64,
+        r#"[{"type":"request.resolved","threadId":"t1","requestId":"r2","outcome":"accepted"}]"#)?
+    assert c.timeline.requests.len() == 1 && c.requests.len() == 1
+    assert c.timeline.requests[0].request == "r1"
+    c.runtime_batch("t1", 3u64,
+        r#"[{"type":"request.resolved","threadId":"t1","requestId":"r1","outcome":"accepted"}]"#)?
+    assert c.timeline.requests.is_empty() && c.requests.is_empty()
+}
+
+test "stream projection: resync cut clears expired requests while preserving the transcript" {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 3u64
+    c.socket = 9u64
+    c.cursor = 5u64
+    c.socket_ready = true
+    c.timeline = Timeline.new("t1", "")
+    c.runtime_batch("t1", 1u64,
+        r#"[{"type":"item.started","threadId":"t1","itemId":"i1","itemType":"assistant_message"},{"type":"request.opened","threadId":"t1","requestId":"r1","requestType":"tool_user_input","payload":{"summary":"Pick"}}]"#)?
+    c.timeline.turns.push(Turn {
+        start: "2026-01-01T00:00:00.000Z", end: "2026-01-01T00:00:05.000Z",
+        anchor: "i1", raw: ""
+    })
+    let revision = c.timeline.revision
+    assert c.timeline.requests.len() == 1 && c.requests.len() == 1
+    let resync = r#"{"type":"resync-required","seq":5,"reason":"Resume cursor is not verified."}"#
+    assert c.receive(c.epoch, c.socket, true, 101u64, resync, "")
+    assert c.timeline.requests.is_empty() && c.requests.is_empty()
+    assert c.timeline.items.len() == 1 && c.timeline.items[0].id == "i1"
+    assert c.timeline.turns.len() == 1 && c.timeline.turns[0].anchor == "i1"
+    assert c.timeline.revision == revision && c.cursor == 5u64
+}
+
+test "stream projection: truncation prunes declared anchors and keeps later batch events" {
+    let checkpoint = Timeline.new("t1", "")
+    checkpoint.apply(sproj_start("checkpoint", "assistant_message", ""))?
+    checkpoint.apply(sproj_start("removed", "assistant_message", ""))?
+    checkpoint.turns.push(Turn { start: "1", end: "2", anchor: "older-unloaded", raw: "" })
+    checkpoint.turns.push(Turn { start: "3", end: "4", anchor: "removed", raw: "" })
+    checkpoint.apply(protocol.RuntimeEvent {
+        kind: "runtime.truncated", thread: "t1", item: "checkpoint", payload: r#"["removed"]"#
+    })?
+    assert sproj_ids(checkpoint) == ["checkpoint"]
+    assert checkpoint.turns.len() == 1 && checkpoint.turns[0].anchor == "older-unloaded"
+
+    let unloaded = Timeline.new("t1", "")
+    unloaded.apply(sproj_start("checkpoint", "assistant_message", ""))?
+    unloaded.apply(sproj_start("removed", "assistant_message", ""))?
+    unloaded.turns.push(Turn { start: "1", end: "2", anchor: "older-unloaded", raw: "" })
+    unloaded.turns.push(Turn { start: "3", end: "4", anchor: "removed", raw: "" })
+    unloaded.apply(protocol.RuntimeEvent {
+        kind: "runtime.truncated", thread: "t1", item: "unloaded-checkpoint",
+        payload: r#"["removed"]"#
+    })?
+    assert sproj_ids(unloaded) == ["checkpoint", "removed"]
+    assert unloaded.turns.len() == 1 && unloaded.turns[0].anchor == "older-unloaded"
+
+    let last = Timeline.new("t1", "")
+    last.apply(sproj_start("checkpoint", "assistant_message", ""))?
+    last.turns.push(Turn { start: "1", end: "2", anchor: "removed", raw: "" })
+    last.apply(protocol.RuntimeEvent {
+        kind: "runtime.truncated", thread: "t1", item: "checkpoint", payload: r#"["removed"]"#
+    })?
+    assert sproj_ids(last) == ["checkpoint"] && last.turns.is_empty()
+
+    let batch = Timeline.new("t1", "")
+    batch.apply(sproj_start("checkpoint", "assistant_message", ""))?
+    batch.apply(sproj_start("removed", "assistant_message", ""))?
+    let events = r#"[{"type":"runtime.truncated","threadId":"t1","itemId":"checkpoint","removedCompletedTurnAnchors":[]},{"type":"item.started","threadId":"t1","itemId":"new","itemType":"assistant_message"}]"#
+    let version=batch.structural_version
+    batch.batch(std.json.Cursor.new(events))?
+    assert batch.structural_version==version+1
+    assert sproj_ids(batch) == ["checkpoint", "new"]
+    assert batch.index("removed").is_none()
+}
+
+test "stream projection: completed turns merge persisted and live windows without duplicate anchors" {
+    let existing: Vec<CompletedTurnRecord> = [
+        CompletedTurnRecord { started_at: 20i64, ended_at: 30i64, anchor: .Some("live") }
+    ]
+    let incoming: Vec<CompletedTurnRecord> = [
+        CompletedTurnRecord { started_at: 1i64, ended_at: 10i64, anchor: .Some("old") },
+        CompletedTurnRecord { started_at: 20i64, ended_at: 30i64, anchor: .Some("live") }
+    ]
+    let merged = bounded_reads_turn_merge(existing, incoming)
+    assert merged.changed && merged.turns.len() == 2
+    assert merged.turns[0].started_at == 1i64 && merged.turns[0].ended_at == 10i64
+    assert merged.turns[0].anchor == .Some("old")
+    assert merged.turns[1].started_at == 20i64 && merged.turns[1].ended_at == 30i64
+    assert merged.turns[1].anchor == .Some("live")
+
+    let duplicate_existing: Vec<CompletedTurnRecord> = [
+        CompletedTurnRecord { started_at: 20i64, ended_at: 42i64, anchor: .Some("assistant-1") }
+    ]
+    let duplicate_incoming: Vec<CompletedTurnRecord> = [
+        CompletedTurnRecord { started_at: 20i64, ended_at: 42i64, anchor: .Some("goal-1") }
+    ]
+    let collapsed = bounded_reads_turn_merge(duplicate_existing, duplicate_incoming)
+    assert collapsed.turns.len() == 1
+    assert collapsed.turns[0].anchor == .Some("assistant-1")
+}
+
+test "stream projection: live rows are observed while hydrated rows are not and prepends keep resident rows" {
+    let live = Timeline.new("t1", "")
+    live.apply(sproj_start("live", "tool_call", r#"{"name":"Agent","status":"running","isSubAgent":true}"#))?
+    assert live.items[0].observed_live
+
+    let hydrated = persisted(std.json.Cursor.new(
+        r#"{"id":"hydrated","type":"tool_call","state":"completed","streams":{}}"#
+    ))?
+    assert !hydrated.observed_live
+
+    let t = Timeline.new("t1", "")
+    t.append(Item { id: "newer", kind: "assistant_message", status: "completed", text: "newer", payload: "{}" })?
+    t.apply(sproj_start("live", "tool_call", r#"{"name":"Agent","status":"running","isSubAgent":true}"#))?
+    assert t.items[1].observed_live
+    let incoming: Vec<Item> = [
+        Item { id: "older", kind: "user_message", status: "completed", text: "older prompt" },
+        Item { id: "newer", kind: "assistant_message", status: "completed", text: "stale duplicate", payload: "{}" }
+    ]
+    assert bounded_reads_prepend_items(mut t, incoming)
+    assert sproj_ids(t) == ["older", "newer", "live"]
+    assert t.items[1].text == "newer" && t.items[1].status == "completed"
+    assert t.items[2].observed_live && t.items[2].status == "started"
+    assert t.index("older") == .Some(0) && t.index("live") == .Some(2)
+}
+
+test "stream projection: late assistant deltas invalidate visibility while delta-only batches stay non-structural" {
+    for batch in [false, true] {
+        let store = chat_window_store_new()
+        assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+            kind: "item.started", item_id: "i1", item_type: "assistant_message",
+            payload: ChatWindowItemPatch { content: .Some(Vec.new<ChatWindowContentBlock>()) }
+        })
+        assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+            kind: "item.completed", item_id: "i1"
+        })
+        let .Some(before_thread) = store.threads.get_cloned("t1") else { assert false; return }
+        let version = before_thread.structural_version
+        assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+            kind: "content.delta", item_id: "i1", stream: "assistant_text", delta: "Done."
+        })
+        if batch {
+            assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+                kind: "content.delta", item_id: "i1", stream: "assistant_text", delta: " More."
+            })
+        }
+        let .Some(after_thread) = store.threads.get_cloned("t1") else { assert false; return }
+        assert after_thread.structural_version > version
+        let .Some(item) = after_thread.items.get_cloned("i1") else { assert false; return }
+        assert item.streams.assistant_text.contains("Done.")
+        if batch { assert item.streams.assistant_text == "Done. More." }
+    }
+
+    let store = chat_window_store_new()
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "item.started", item_id: "child-1", item_type: "assistant_message"
+    })
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "item.started", item_id: "child-2", item_type: "assistant_message"
+    })
+    let .Some(before) = store.threads.get_cloned("t1") else { assert false; return }
+    let version = before.structural_version
+    let ids = before.item_ids.clone()
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "content.delta", item_id: "child-1", stream: "assistant_text", delta: "one"
+    })
+    assert !chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "item.started", item_id: "child-1", item_type: "assistant_message"
+    })
+    assert !chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "item.completed", item_id: "missing-child"
+    })
+    assert chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent {
+        kind: "content.delta", item_id: "child-2", stream: "assistant_text", delta: "two"
+    })
+    let .Some(after) = store.threads.get_cloned("t1") else { assert false; return }
+    assert after.structural_version == version
+    assert ids == ["child-1", "child-2"]
+    assert after.item_ids == ["child-1", "child-2"]
+    let .Some(first) = after.items.get_cloned("child-1") else { assert false; return }
+    let .Some(second) = after.items.get_cloned("child-2") else { assert false; return }
+    assert first.streams.assistant_text == "one"
+    assert second.streams.assistant_text == "two"
+}
+
+test "stream projection: no-op runtime events leave the portable store generation unchanged" {
+    let store = chat_window_store_new()
+    let generation = store.index_generation
+    assert !chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent { kind: "usage.spent" })
+    assert !chat_window_apply_event(mut store, "t1", ChatWindowRuntimeEvent { kind: "session.started" })
+    assert store.index_generation == generation && !store.threads.contains("t1")
+}
+
+test "stream projection: malformed runtime batches fail atomically before any timeline or control commit" {
+    let c = Connection.new()
+    c.timeline = Timeline.new("t1", "")
+    let before = c.timeline.revision
+    let bad = r#"[{"type":"item.started","threadId":"t1","itemId":"i1","itemType":"assistant_message"},{"type":"item.updated","threadId":"t1","itemId":"i1","payload":{"content":false}}]"#
+    let rejected: Option<()> = try c.runtime_batch("t1", 1u64, bad)
+    assert rejected.is_none()
+    assert c.timeline.items.is_empty() && c.timeline.revision == before
+    assert c.timeline.seq == 0 && c.timeline.requests.is_empty()
+    assert c.requests.is_empty() && c.controls.is_empty() && c.cursor == 0
+
+    let wrong = r#"[{"type":"item.started","threadId":"t1","itemId":"i1","itemType":"assistant_message"}]"#
+    let stale: Option<()> = try c.runtime_batch("other", 2u64, wrong)
+    assert stale.is_none()
+    assert c.timeline.items.is_empty() && c.controls.is_empty()
+
+    let stale_timeline: Option<()> = try c.timeline.apply(protocol.RuntimeEvent {
+        kind: "item.started", thread: "other", item: "i1", category: "assistant_message"
+    })
+    assert stale_timeline.is_none() && c.timeline.items.is_empty()
+}
+
+test "stream projection: batch item edge cases keep only completed assistant output" {
+    let t = Timeline.new("t1", "")
+    let events = r#"[{"type":"item.started","threadId":"t1","itemId":"empty-reasoning","itemType":"reasoning"},{"type":"item.started","threadId":"t1","itemId":"empty-reasoning","itemType":"reasoning"},{"type":"item.updated","threadId":"t1","itemId":"missing","payload":{"ignored":true}},{"type":"item.completed","threadId":"t1","itemId":"empty-reasoning"},{"type":"item.started","threadId":"t1","itemId":"assistant","itemType":"assistant_message"},{"type":"content.delta","threadId":"t1","itemId":"assistant","stream":"assistant_text","delta":"preserved"},{"type":"item.completed","threadId":"t1","itemId":"assistant"}]"#
+    t.batch(std.json.Cursor.new(events))?
+    assert sproj_ids(t) == ["assistant"]
+    assert t.index("empty-reasoning").is_none()
+    assert t.items[0].status == "completed"
+    assert t.items[0].output("assistant_text") == "preserved"
+}
+
+test "stream projection: large lifecycle batch preserves final item state" {
+    let events = ""
+    for index in 0..250u64 {
+        if index > 0 { events.push(",") }
+        events.push("{\"type\":\"item.started\",\"threadId\":\"t1\",\"itemId\":\"child-$index\",\"itemType\":\"tool_call\",\"parentItemId\":\"subagent-1\",\"payload\":{\"name\":\"tool-$index\",\"status\":\"running\"}}")
+        events.push(",{\"type\":\"item.updated\",\"threadId\":\"t1\",\"itemId\":\"child-$index\",\"payload\":{\"title\":\"Tool $index\"}}")
+        events.push(",{\"type\":\"item.completed\",\"threadId\":\"t1\",\"itemId\":\"child-$index\",\"payload\":{\"status\":\"success\"}}")
+    }
+    let t = Timeline.new("t1", "")
+    t.batch(std.json.Cursor.new("[$events]"))?
+    assert t.items.len() == 250
+    assert t.items[0].id == "child-0" && t.items[249].id == "child-249"
+    assert t.items[249].status == "completed" && t.items[249].parent == "subagent-1"
+    let payload = std.json.Cursor.new(t.items[249].payload)
+    assert payload.field("name")?.as_str()? == "tool-249"
+    assert payload.field("title")?.as_str()? == "Tool 249"
+    assert payload.field("status")?.as_str()? == "success"
+}

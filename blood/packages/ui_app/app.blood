@@ -67,7 +67,8 @@ pub enum Msg {
     RailHint {event:RailHint}
     ContextToggle {revision:u64}
     ExpandError
-    HideError
+    AlertAction {action:state.ThreadAlertAction}
+    AlertHover {event:AlertHover}
     Show { menu: Menu }
     Search { filter: str }
     Choose { slot: state.Slot }
@@ -218,6 +219,8 @@ pub struct Model {
     pub gh_actions:state.GhActions = state.GhActions.new()
     pub phases:WorkflowTabs = WorkflowTabs {}
     pub error_expanded: bool = false
+    pub alerts:state.ThreadAlerts=state.ThreadAlerts.new()
+    pub alert_hint:AlertHint=AlertHint {}
     pub add_project: bool = false
     pub quick:state.QuickPanel=state.QuickPanel.new()
     pub quick_requested:bool=false
@@ -533,7 +536,13 @@ impl ui.App<Msg> for Model {
                 s.error_expanded = !s.error_expanded
                 if s.error_expanded { s.composer.expanded = true }
             }
-            .HideError => { s.error_expanded = false; s.connection.timeline.last_error = "" }
+            .AlertAction(action)=>{
+                if s.page==.Conversation && s.alerts.act(s.connection,action) {
+                    s.cancel_alert_hint()
+                    if s.alerts.rows.is_empty() {s.error_expanded=false}
+                }
+            }
+            .AlertHover(event)=>s.alert_hover(event,mut cmds)
             .Interrupt => { let _ = s.connection.interrupt() }
             .Retry => {
                 let id = s.connection.timeline.thread.clone()

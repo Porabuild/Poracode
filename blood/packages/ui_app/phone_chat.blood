@@ -84,7 +84,7 @@ priv fn chip(s: Model, mut v: ui.View<Msg>, key: str, text: str, small: bool, er
 
 pub fn change_dock(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
     let data = s.connection.timeline
-    let error = small && !data.last_error.is_empty() && data.last_error != "history"
+    let error=small && !s.alerts.rows.is_empty()
     let changes = thread_changes(s, data.thread)
     let git = !changes.is_empty() || (small && s.meter.worktree)
     if !small && !error && !git { return }

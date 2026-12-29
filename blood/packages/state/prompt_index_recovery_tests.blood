@@ -101,6 +101,12 @@ test "prompt index incremental: indexes visible prompts and applies updates, tru
         kind: "runtime.truncated", thread: thread.clone(), item: "prompt-4", payload: "[]"
     }
     assert prompt_index_incremental_apply_event(mut tracker, owner, truncated)
+    let kept=prompt_index_incremental_index(tracker)
+    assert kept.prompts.len()==1 && kept.prompts[0].item_id=="prompt-4"
+    assert kept.prompts[0].text=="Fourth updated" && kept.prompts[0].position==5
+    assert !prompt_index_incremental_apply_event(mut tracker, owner, truncated)
+    let before=protocol.RuntimeEvent {item:"assistant-1",..truncated}
+    assert prompt_index_incremental_apply_event(mut tracker,owner,before)
     assert prompt_index_incremental_prompt_count(tracker) == 0
     let sixth = protocol.RuntimeEvent {
         kind: "item.started", thread: thread.clone(), item: "prompt-6", category: "user_message",

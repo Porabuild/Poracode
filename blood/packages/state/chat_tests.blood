@@ -113,3 +113,68 @@ test "only launch installed models, keep the prompt on rejection, and never redi
     assert s.accept(send, 400, "{}", "")
     assert s.phase == .Live && s.pending_prompt == "Next" && s.send_failed
 }
+
+priv fn truncation_envelope(seq:u64,item:str) -> str {
+    let thread="thread-fixture-001"
+    "{\"type\":\"event\",\"seq\":$seq,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"$thread\",\"events\":[{\"type\":\"runtime.truncated\",\"threadId\":\"$thread\",\"itemId\":${std.json.encode(item)},\"removedCompletedTurnAnchors\":[]}]}}"
+}
+
+test "unknown live checkpoints trigger one owned read and stale pages cannot resurrect a deleted tail" {
+    let c=provide {std.sys.Host} {paired()?}
+    let .Some(ws)=c.take() else {assert false;return}
+    c.phase=.Live
+    let id="thread-fixture-001"
+    let page=provide {std.sys.Host} {read_case("thread-history")?}
+    c.timeline=history(page,c.nonce)?
+    c.timeline.history_cursor="old-page"
+    c.timeline.append(Item {id:"old",kind:"assistant_message",text:"old",status:"completed"})?
+    assert c.accept(ws,101,truncation_envelope(43,"unloaded"),"")
+    assert c.timeline.loading && c.timeline.items.len()==2 && c.timeline.history_cursor=="null"
+    let .Some(first)=c.take() else {assert false;return}
+    assert first.operation=="thread-history" && first.path.contains(id) && c.take().is_none()
+    assert c.accept(ws,101,truncation_envelope(44,"newer"),"")
+    assert c.take().is_none() && c.backlog.required_cut==44
+    assert c.accept(first,200,page.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 43"),"")
+    assert c.timeline.loading && c.timeline.index("old").is_some()
+    let .Some(newer)=c.take() else {assert false;return}
+    assert newer.operation=="thread-history" && newer.serial!=first.serial
+    assert c.accept(ws,101,delta_envelope(45," latest"," line"),"")
+    assert c.accept(newer,200,page.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 44"),"")
+    assert !c.timeline.loading && c.timeline.cut==44 && c.timeline.seq==45
+    assert c.timeline.items.len()==1 && c.timeline.index("old").is_none()
+    assert c.timeline.items[0].body()=="Fixture response latest line"
+    assert c.backlog.required_cut==0 && c.take().is_none()
+}
+
+test "loaded live checkpoints remain indexed and drop just the suffix without rereading history" {
+    let c=provide {std.sys.Host} {paired()?}
+    let .Some(ws)=c.take() else {assert false;return}
+    c.phase=.Live
+    let page=provide {std.sys.Host} {read_case("thread-history")?}
+    c.timeline=history(page,c.nonce)?
+    c.timeline.append(Item {id:"old",kind:"assistant_message",text:"old",status:"completed"})?
+    assert c.accept(ws,101,truncation_envelope(43,"item-fixture-assistant"),"")
+    assert c.timeline.items.len()==1 && c.timeline.index("item-fixture-assistant")==.Some(0)
+    assert c.timeline.index("old").is_none() && c.timeline.items[0].body()=="Fixture response"
+    assert c.timeline.history_cursor=="null" && !c.timeline.loading && c.take().is_none()
+    assert c.accept(ws,101,delta_envelope(44," still"," here"),"")
+    assert c.timeline.items[0].body()=="Fixture response still here"
+}
+
+test "two stale history replies after an unknown checkpoint stop locally and retain the pairing" {
+    let c=provide {std.sys.Host} {paired()?}
+    let .Some(ws)=c.take() else {assert false;return}
+    c.phase=.Live
+    let token=c.grant.access.clone()
+    let page=provide {std.sys.Host} {read_case("thread-history")?}
+    c.timeline=history(page,c.nonce)?
+    assert c.accept(ws,101,truncation_envelope(43,"unloaded"),"")
+    for _ in 0..2 {
+        let .Some(stale)=c.take() else {assert false;return}
+        assert stale.operation=="thread-history"
+        assert c.accept(stale,200,page,"")
+    }
+    assert !c.timeline.loading && c.timeline.last_error=="history" && c.timeline.items.is_empty()
+    assert c.socket==ws.serial && c.phase==.Live && c.grant.access==token
+    assert c.history_read==0 && c.backlog.required_cut==0 && c.take().is_none()
+}

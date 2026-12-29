@@ -1,0 +1,119 @@
+namespace state
+
+priv fn status_fixture() -> Connection {
+    let c=Connection.new()
+    c.phase=.Live
+    c.socket=17
+    c.timeline=Timeline.new("thread-status-error","")
+    c.workspace.threads.push(Thread {
+        id:"thread-status-error",project:"p",provider:"sample",title:"Example",presentation:"gui",
+        status:"error",error:"Agent process failed.",last_ended:"2026-05-01T10:00:00.000Z",
+        attention:"none",updated:"",raw:"{}"
+    })
+    move c
+}
+
+test "uses the persisted runtime error reason when no error item survives" {
+    let c=status_fixture()
+    c.workspace.threads[0].error="   ACP connection closed unexpectedly.   "
+    let dock=ThreadAlerts {}
+    dock.refresh(c,Catalog.source())
+    assert dock.rows.len()==1 && dock.rows[0].id=="thread-status-error:2026-05-01T10:00:00.000Z"
+    assert dock.rows[0].summary=="ACP connection closed unexpectedly."
+}
+
+test "uses localized generic text when the runtime error reason is absent" {
+    let c=status_fixture()
+    c.workspace.threads[0].error=""
+    let dock=ThreadAlerts {}
+    let catalog=Catalog.source()
+    dock.refresh(c,catalog)
+    assert dock.rows.len()==1 && dock.rows[0].id=="thread-status-error:2026-05-01T10:00:00.000Z"
+    assert dock.rows[0].summary==catalog.text("The agent stopped because of an error.")
+}
+
+test "prefers a runtime error item after the latest user message" {
+    let c=status_fixture()
+    c.timeline.append(Item {id:"old",kind:"error",status:"completed",payload:r#"{"message":"Earlier attempt."}"#})?
+    c.timeline.append(Item {id:"u",kind:"user_message",status:"completed",payload:"{}"})?
+    c.timeline.append(Item {id:"error-after-user",kind:"error",status:"completed",payload:r#"{"message":"Transient item error."}"#})?
+    let dock=ThreadAlerts {}
+    dock.refresh(c,Catalog.source())
+    assert dock.rows.len()==1 && dock.rows[0].id=="error-after-user"
+    assert dock.rows[0].summary=="Transient item error."
+}
+
+test "dismisses a fallback until the next turn ends" {
+    let c=status_fixture()
+    let dock=ThreadAlerts {}
+    let catalog=Catalog.source()
+    dock.refresh(c,catalog)
+    let press=ThreadAlertAction {index:0,version:dock.version,dismiss:true}
+    assert dock.act(c,press)
+    dock.refresh(c,catalog)
+    assert dock.rows.is_empty()
+    assert c.workspace.threads[0].error=="Agent process failed."
+    c.workspace.threads[0].last_ended="2026-05-02T10:00:00.000Z"
+    dock.refresh(c,catalog)
+    assert dock.rows.len()==1 && dock.rows[0].id=="thread-status-error:2026-05-02T10:00:00.000Z"
+    assert dock.rows[0].summary=="Agent process failed."
+    assert !dock.act(c,press)
+}
+
+test "does not show a status fallback while the thread is not in error" {
+    let c=status_fixture()
+    c.workspace.threads[0].status="working"
+    c.timeline.last_error="Agent process failed."
+    let dock=ThreadAlerts {}
+    dock.refresh(c,Catalog.source())
+    assert dock.rows.is_empty()
+}
+
+test "does not treat a notice as a runtime auth error" {
+    let alerts=[ContextRowsErrorDockState {source_item_id:"w1",severity:.Some("warning"),message:"Please run /login soon"}]
+    assert !context_rows_resolve_auth_state(.Some("authenticated"),alerts).has_runtime_auth_error
+    assert !context_rows_resolve_auth_state(.None,alerts).has_runtime_auth_error
+}
+
+test "advisories keep the error fallback and do not leak dismissals across live owners" {
+    let c=status_fixture()
+    let dock=ThreadAlerts {}
+    let catalog=Catalog.source()
+    for id in ["first","newest"] {
+        c.timeline.append(Item {id:id.clone(),kind:"error",status:"completed",
+            payload:r#"{"severity":"warning","message":"Model rerouted."}"#})?
+    }
+    dock.refresh(c,catalog)
+    assert dock.rows.len()==2 && dock.rows[0].warning && dock.rows[0].id=="newest" && !dock.rows[1].warning
+    let close=ThreadAlertAction {index:0,version:dock.version,dismiss:true}
+    assert dock.act(c,close) && dock.rows.len()==1
+    let again=ThreadAlertAction {index:0,version:dock.version,dismiss:true}
+    c.epoch+=1
+    assert !dock.act(c,again)
+    dock.refresh(c,catalog)
+    assert dock.rows.len()==2
+    let version=dock.version
+    c.timeline.append(Item {id:"u",kind:"user_message",status:"completed",payload:"{}"})?
+    assert !dock.act(c,ThreadAlertAction {index:0,version,dismiss:true})
+    dock.refresh(c,catalog)
+    assert dock.rows.len()==1 && !dock.rows[0].warning
+    c.disconnect()
+    dock.refresh(c,catalog)
+    assert dock.rows.is_empty()
+}
+
+test "thread alert titles use only short capitalized categories and complete UTF-16 boundaries" {
+    let catalog=Catalog.source()
+    for invalid in ["x: detail","Protocol:no space","lowercase: detail","A: detail", "Виникла помилка: деталі"] {
+        let row=thread_alert(ContextRowsErrorDockState {message:invalid.clone()},catalog)
+        assert row.title=="Error" && row.body==invalid
+    }
+    let raw="Permission denied:  locked\nMake the change in settings."
+    let row=thread_alert(ContextRowsErrorDockState {message:raw},catalog)
+    assert row.title=="Permission denied" && row.body=="locked" && row.expandable
+    let astral=""
+    for _i in 0..60 {astral.push("🌍")}
+    assert !thread_alert(ContextRowsErrorDockState {message:astral.clone()},catalog).expandable
+    astral.push("!")
+    assert thread_alert(ContextRowsErrorDockState {message:astral},catalog).expandable
+}

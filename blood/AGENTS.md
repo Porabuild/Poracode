@@ -8,6 +8,7 @@
 - Fix drift once in the CSS generator or shared kit, rerun kit gates, then recapture pages. Check proposed patches against a disposable copy of the exact pinned revision. Keep temporary HeroUI adaptations in `ui_app/{controls,dialog_controls,panels,appearance_theme}.blood` and propose fixes locally under `blood/upstream/`.
 - Regenerate status cache expectations with `node blood/scripts/status-policies.mjs --write`. Keep registered names out of portable sources and preserve real profile and retirement relationships in the test fixture.
 - Derive settings ownership with `node blood/scripts/settings-keys.mjs --write`. Never infer host write permission from the wider read schema or publish private device keys.
+- Retain a checkpoint when truncating a transcript. Rebaseline on a missing checkpoint and discard continuations issued for the old history.
 - Inventory actual test registrations, including parameterized callbacks and fixture aliases. Never promote a view or component while a suite in its renderer domain is incomplete.
 - Require the independent RGB, strict-ui, render-tolerant, token and interaction state reports for the six kit contexts. Verify geometry and reachability and never copy reference defects.
 - Build isolated kit fixtures with `visual_parity.py --scene kit-… --guard-kit`. Require the actual bundled font, scale, backend and compact layout. Keep test entry points out of shipping clients.
