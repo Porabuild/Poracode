@@ -1,5 +1,6 @@
 """Negative controls for the archived Wave 2C parity gate."""
 
+import io
 import json
 import os
 import shutil
@@ -8,10 +9,56 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from parity import PROOF, check_benchmarks, check_inventory, check_receipt, read
 from replay import replay
+from windows_session import controls
+
+
+class WindowsRequests(unittest.TestCase):
+    def test_control_sequence_preserves_nested_action_and_ids(self):
+        # Exercise the Python driver without a desktop. The hosted check
+        # independently verifies every effect against actual Win32 controls.
+        commands = io.BytesIO()
+        window = SimpleNamespace(stdin=commands, stdout=Mock())
+        client = Mock()
+        current = {"value": "Initial field value", "presses": 0}
+        target = {"id": 17}
+        chromium = {"id": 18}
+
+        def result(method, data):
+            delivery = {"delivered": "background", "route": "message"}
+            if data["window"] == chromium:
+                delivery["notes"] = ["chromium_synthetic_input_may_be_ignored"]
+            elif method == "click" and not data.get("click_count"):
+                current["presses"] += 1
+                if b"O" not in commands.getvalue():
+                    delivery.update(route="accessibility", target={"kind": "uia", "id": "s1:0"})
+            elif method == "invoke_element":
+                current["presses"] += 1
+            elif method == "get_window_state":
+                return {"accessibility": {"snapshotId": "s2", "tree": current["value"]}}
+            elif method == "find_elements":
+                self.assertEqual(data["snapshot_id"], "s2")
+                if data["role"] == "edit":
+                    return {"elements": [{"id": "s2:1", "value": current["value"]}]}
+                return {"elements": [{"id": "s2:2"}]}
+            elif method == "set_element_value":
+                self.assertEqual(data["element_id"], "s2:1")
+                current["value"] = data["value"]
+            return {"ok": True, "delivery": delivery, "window": {"minimized": b"M" in commands.getvalue()}}
+
+        window.stdout.readline.side_effect = lambda: f"1 1 {current['presses']} 0 1 220\n".encode()
+        client.result.side_effect = result
+        controls(window, client, target, chromium)
+        invoked = [args[1] for args, _ in client.result.call_args_list if args[0] == "invoke_element"]
+        self.assertEqual(
+            invoked,
+            [{"window": target, "element_id": element, "action": "invoke"} for element in ("s1:0", "s2:2")],
+        )
+        self.assertEqual(current, {"presses": 4, "value": "édité via UIA 語 🙂"})
 
 
 class ProtocolReplay(unittest.TestCase):

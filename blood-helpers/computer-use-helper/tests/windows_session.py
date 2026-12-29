@@ -22,8 +22,8 @@ def controls(window, client, target, chromium):
             assert time.monotonic() < until, (d, i, t)
             time.sleep(0.02)
 
-    def send(action, row=target, **data):
-        result = client.result(action, {"window": row, **data})
+    def send(method, row=target, /, **data):
+        result = client.result(method, {"window": row, **data})
         assert result["ok"] and result["delivery"]["delivered"] == "background", result
         return result
 
