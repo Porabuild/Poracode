@@ -174,6 +174,7 @@ def verify_cli():
     with linux_linker() if sys.platform == "linux" else contextlib.nullcontext() as linker:
         env["BLOOD_CC"] = linker or shutil.which("clang") or "clang"
         run(sys.executable, "scripts/rust_contracts.py", "poracode-cli", **env)
+        run(sys.executable, "scripts/test_cli_lab.py", **env)
         run(sys.executable, "scripts/verify_poracode_cli.py", **env)
 
 
