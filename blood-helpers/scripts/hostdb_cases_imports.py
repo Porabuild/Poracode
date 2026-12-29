@@ -199,7 +199,7 @@ def run(rust, blood, folder):
     def call(binary, home, *arguments, data=b""):
         code, out, err = hostdb_run.launch(binary, [str(a) for a in arguments], data, expect=hostdb_run.ANY, timeout=240)
         peak = PEAK.search(out)
-        if peak and not 1 << 20 < int(peak[1]) < 1 << 31:
+        if peak and not (int(peak[1]) == 0 if os.name == "nt" else 1 << 20 < int(peak[1]) < 1 << 31):  # Windows has no such number
             problems.append(f"peak {peak[1]}")
         out = PEAK.sub(b'"peakRssBytes":0', out)
         return code, out, err.replace(str(home).encode(), b"<home>")

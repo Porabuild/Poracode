@@ -30,10 +30,11 @@ int32_t pc_os_text(int32_t code, uint8_t *out, size_t room) {
 #endif
 }
 
-// Windows tells a missing folder (3) from a missing file (2).
+// Windows tells a missing folder (3) from a missing file (2). An empty path is the former.
 int32_t pc_os_not_found(const uint8_t *path, size_t size) {
 #ifdef _WIN32
     wchar_t wide[4096];
+    if (!size) return 3;
     while (size && path[size - 1] != '\\' && path[size - 1] != '/') --size;
     if (!size) return 2;
     int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)size, wide, 4095);
