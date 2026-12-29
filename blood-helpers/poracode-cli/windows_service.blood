@@ -112,8 +112,9 @@ pub fn TaskService.release(s: TaskService) needs { Os } { close(s.launcher); s.i
 
 priv fn TaskService.current(s: TaskService) -> TaskRecord { TaskRecord { binding: s.images.binding(), ..s.record.clone() } }
 
-priv fn open_task(root: str, prefix: str, upgrading: bool) -> TaskService needs { Os, oscrypto.Native } fails { Failure } {
+priv fn open_task(root: str, prefix: str, upgrading: bool) -> TaskService needs { Sys } fails { Failure } {
     let record = task_record(root, prefix)?
+    warm_scheduler()
     let images = inspect_images(prefix)?
     let launcher = images.verify_launcher(prefix) catch { e => { images.release(); fail e } }
     let s = TaskService { record, images, launcher }
@@ -233,6 +234,7 @@ pub fn complete_task(r: TaskRecord, images: Images) needs { Os, oscrypto.Native,
 // The registration of a new or an interrupted installation, with its programs
 // held in place from the first check to the start.
 priv fn installed_task(root: str, prefix: str) -> TaskService needs { Sys, Scheduler } fails { Failure } {
+    warm_scheduler()
     let images = inspect_images(prefix)?
     let pending = present(join(root, SERVICE_RECORD)) catch { e => { images.release(); fail e } }
     if pending {
@@ -273,6 +275,7 @@ pub fn verify_startup_log(path: str) needs { Os } fails { Failure } {
 pub fn task_uninstall(given: str, lock: PrefixLock) needs { Sys } fails { Failure } {
     let service = task_prepare(given)?
     task_stopped(service.root)?
+    warm_scheduler()
     let images = inspect_images(service.definitions)?
     defer images.release()
     provide { SystemScheduler } {

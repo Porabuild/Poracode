@@ -213,7 +213,7 @@ priv fn prune_releases(prefix: str, release: str, active: Option<str>) -> u64 ne
 
 priv fn own_home() -> Option<str> needs { std.sys.Env } { setting(if windows() { "USERPROFILE" } else { "HOME" }) }
 
-// Where src/server/cliTuiDownload.ts keeps the terminal UI of each version.
+// Where `tui.blood` keeps the terminal UI of each version.
 pub fn tui_cache() -> Option<str> needs { Os, std.sys.Env } {
     if setting("PORACODE_TUI_CACHE_DIR") is .Some(path) { return .Some(against_current(path)) }
     let cache = match std.os.target() {

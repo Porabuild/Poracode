@@ -8,8 +8,8 @@ Package {
     caps: [.Env, .Clock, .Scheduler]
     ffi: Ffi {
         symbols: ["pc_cli_*"]
-        macos: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c", "leftovers.c", "exchange.c", "terminal.c", "digest.c", "signing.c", "wait_macos.c"], frameworks: ["CoreFoundation", "Security"] }
-        linux: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c", "leftovers.c", "exchange.c", "terminal.c", "digest.c", "signing.c"] }
-        windows: Link { c_sources: ["files_windows.c", "children_windows.c", "native_windows.c", "leftovers.c", "exchange.c", "terminal.c", "digest.c", "signing.c"], libs: ["ws2_32", "bcrypt", "advapi32"] }
+        macos: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c", "leftovers.c", "exchange.c", "terminal.c", "digest.c", "signing.c", "session.c", "wait_macos.c"] }
+        linux: Link { c_sources: ["files_posix.c", "children_posix.c", "native_posix.c", "leftovers.c", "exchange.c", "terminal.c", "digest.c", "signing.c", "session.c"] }
+        windows: Link { c_sources: ["files_windows.c", "children_windows.c", "native_windows.c", "leftovers.c", "exchange.c", "terminal.c", "digest.c", "signing.c", "session.c"], libs: ["ws2_32", "bcrypt", "advapi32"] }
     }
 }

@@ -53,7 +53,7 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 | `up`                                                       | `up`, `reachability`, `certificate`                                                                                            |
 | Upgrades and updates                                       | `prefix_lock`, `journal`, `release`, `archive`, `candidate`, `recovery`, `upgrade`, `owner`, `update`, `uninstall`             |
 | Services                                                   | `service`, `service_commands`, `service_files`, `launchd_job`, `launchd`, `launchd_agent`, `systemd`, `scheduler`, `windows_*` |
-| System boundary, returns the error numbers that Rust shows | `system`, `system.h`, `files_*.c`, `children_*.c`, `native_*.c`, `leftovers.c`, `wait_macos.c`                                 |
+| System boundary, returns the error numbers that Rust shows | `system`, `system.h`, `files_*.c`, `children_*.c`, `native_*.c`, `leftovers.c`, `session.c`, `wait_macos.c`                    |
 
 **How it was compared.** [verify_poracode_cli.py](scripts/verify_poracode_cli.py) runs every command of both programs at the same paths and compares output, exit code, files, permissions and the arguments of each started program. A small fixture host answers for `poracode-hostd`. The systemd and launchd modules of both programs also run against a scripted service manager. Behavior that no command shows, such as a failure between two writes, is covered by pairs: the unmodified Rust unit test and the Blood test of the same scenario must both pass.
 
@@ -135,7 +135,16 @@ The real terminal UI of a published Nightly was downloaded by the CLI, checked, 
 | Clean release build, s           |      8.77 |      2.08 |   -76% |
 | Repeated check, ms               |     148.1 |      48.0 |   -68% |
 
-The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. The program is now built with `--opt s`. With all commands it has 1,772,160 bytes stripped, 6% less than Rust, against 2,134,624 with the default options. It starts as fast (5.7 ms against 5.9 ms) and prints the last 20,000 lines of a long log in 114 ms against 123 ms. `--opt z` saves another 176 KB and needs 158 ms for the log. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `a7f9a6bdb0e1386cf2250ed3a000ef927c1b347f1392bcb8a0cbff9bec52abb3`.
+The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. The program is now built with `--opt s`. With all commands it has 1,770,832 bytes stripped, 6% less than Rust. `--opt z` saves another 176 KB, but printed long logs 40% slower. Four changes followed, each measured before and after on the same machine:
+
+| Medians                                         |            Before |             After | Reason                                                                          |
+| ----------------------------------------------- | ----------------: | ----------------: | ------------------------------------------------------------------------------- |
+| `--version` on macOS (an empty C program: 4 ms) |            8.2 ms |            5.0 ms | Security and CoreFoundation are loaded by `init-tls` only                       |
+| `logs --lines 20000`                            |            191 ms |             12 ms | Lines without a secret take one pass and no copies; many lines share a write    |
+| `doctor` with nine helpers on macOS / Windows   |       46 / 145 ms |        19 / 35 ms | The helpers are asked at the same time                                          |
+| `service restart` / `start` / `stop` on Windows | 4.6 / 3.3 / 1.6 s | 2.5 / 1.6 / 1.0 s | One PowerShell process answers all requests of a command, see `scheduler.blood` |
+
+Commands that ask a running host take 5.5 ms. What is left of a Windows service command is mostly the start of PowerShell. The task script is still the one of Rust, word for word, because it holds the checks of ownership. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `263c3f205c0528e12b1970dc94206219c49a0777b0d47e3b312c22d641b674a9`.
 
 ## Verified ledger and paired comparisons
 
@@ -204,7 +213,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `67b022ecfc7efae1a58a03333513789a533bd988ba758c2fbeeaf43e1bb435e6` |
+| macOS arm64     | poracode-cli       | `924cc835d67d6de09efb7d39d945fc86ebaf50818800585985a544abdd11594f` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |

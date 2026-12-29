@@ -51,8 +51,6 @@ int64_t pc_cli_spawn(const uint8_t *program, size_t program_len, const uint8_t *
                      const uint8_t *env, size_t env_len, uint8_t clear, const uint8_t *folder, size_t folder_len,
                      const uint8_t *streams, size_t stream_count, uint8_t group, uint32_t creation,
                      int64_t *handles, size_t handle_count);
-int64_t pc_cli_replace(const uint8_t *program, size_t program_len, const uint8_t *args, size_t args_len,
-                       const uint8_t *env, size_t env_len);
 int64_t pc_cli_ready(const int64_t *files, size_t count, uint32_t wait_ms);
 int64_t pc_cli_wait(int64_t child, int64_t wait_ms, int64_t *status, size_t count);
 int64_t pc_cli_kill(int64_t child);

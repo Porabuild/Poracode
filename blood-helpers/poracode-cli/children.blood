@@ -264,15 +264,3 @@ pub fn exchange(p: Program, request: [u8], wait_ms: Option<u64>, most: u64) -> R
     let .Ok(done) = (try runs.pop()) else { fail Fault { code: 0, note: "program was lost" } }
     done.result()
 }
-
-// Give a program this terminal and answer its exit code. Only on Windows does
-// this process stay to wait for it.
-pub fn run_in_foreground(p: Program) -> i64 needs { Os, std.sys.Env } {
-    let result: Result<i64, Fault> = try {
-        if windows() {
-            let _ = checked(Os.forward_start())?
-            wait(start(p)?)?.code_or(1)
-        } else { checked(Os.replace(p.path, block(p.args), block(p.env)))? }
-    }
-    match result { .Ok(code) => code, .Err(e) => { warn("could not run ${p.path}: ${e.show()}"); 1 } }
-}

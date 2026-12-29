@@ -248,6 +248,31 @@ test "an interrupted junction switch is repaired from its journal" {
     }
 }
 
+// One request to a process of its own, and everything that it prints.
+priv fn run_script(script: str, request: str) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let done = told(try exchange(powershell(session_command(script))?, std.bytes.of_str("$request\n"), .Some(30000), 65536))?
+    let .Ok(output) = done else { fail Failure { text: "no answer" } }
+    if !output.exit.ok() { fail Failure { text: "refused" } }
+    output.out.clone()
+}
+
+@target(os: "windows")
+test "one process answers several requests until it refuses one" {
+    let script = "$$request = [Console]::In.ReadToEnd()\nif ($$request -eq 'no') { exit 1 }\n$$seen = if (Get-Variable count -ErrorAction SilentlyContinue) { 'kept' } else { 'fresh' }\n$$count = 1\n[Console]::Out.WriteLine(\"$$PID $$seen $$request\")\n"
+    provide { Os, oscrypto.Native, std.sys.SystemEnv, std.sys.Clock.Live } {
+        end_session()
+        defer end_session()
+        open_session(script)
+        let first = std.text.from_utf8_lossy(ask_scheduler("a é")?).split(" ")
+        let second = std.text.from_utf8_lossy(ask_scheduler("b")?).split(" ")
+        assert first[0] == second[0] && first[1] == "fresh" && second[1] == "fresh" && wire.trim(first[3]) == "é" && wire.trim(second[2]) == "b"
+        assert (try ask_scheduler("no")).is_err() && Os.session(0) < 0
+        open_session(script)
+        let third = std.text.from_utf8_lossy(ask_scheduler("c")?).split(" ")
+        assert third[0] != first[0] && wire.trim(third[2]) == "c"
+    }
+}
+
 @target(os: "windows")
 test "PowerShell answers through UTF-8 with a byte order mark" {
     let script = "[Console]::InputEncoding = [Text.UTF8Encoding]::new($$false)\n[Console]::OutputEncoding = [Text.UTF8Encoding]::new($$false)\n$$request = [Console]::In.ReadToEnd() | ConvertFrom-Json\nif ($$request.version -ne 2 -or $$request.operation -ne 'context') { exit 1 }\n[Console]::Out.Write([char]0xfeff)\n[Console]::Out.Write('{\"accountSid\":\"S-1-5-18\",\"task\":null}')\n"

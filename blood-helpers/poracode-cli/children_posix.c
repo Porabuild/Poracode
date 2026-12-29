@@ -148,26 +148,6 @@ int64_t pc_cli_spawn(const uint8_t *program, size_t program_len, const uint8_t *
     return pid;
 }
 
-int64_t pc_cli_replace(const uint8_t *program, size_t program_len, const uint8_t *args, size_t args_len,
-                       const uint8_t *env, size_t env_len) {
-    struct program p = {0};
-    int code = fill(&p, program, program_len, args, args_len, env, env_len, 0, NULL, 0);
-    if (!code) {
-        char **before = environ;
-        sigset_t none;
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        signal(SIGPIPE, SIG_DFL);
-        environ = p.envp;
-        execvp(p.name, p.argv);
-        code = errno;
-        environ = before;
-        signal(SIGPIPE, SIG_IGN);
-    }
-    drop(&p);
-    return -code;
-}
-
 // One bit for each stream with data or an end.
 int64_t pc_cli_ready(const int64_t *files, size_t count, uint32_t wait_ms) {
     struct pollfd list[62];

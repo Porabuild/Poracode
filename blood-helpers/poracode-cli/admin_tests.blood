@@ -21,6 +21,7 @@ test "a reply must have its form, and prints in the order of the form" {
 test "messages show no credential and no control character" {
     assert redacted("open poracode://pair?x=1 now") == "open poracode://[redacted] now" && redacted("Authorization: Bearer abc.def x") == "Authorization: Bearer [redacted] x"
     assert redacted("authorization='abcdefghijklmnop' x") == "authorization='[redacted]' x" && redacted("authorization: short") == "authorization: short"
+    assert redacted("AUTHORIZATION: BEARER abc.def x") == "AUTHORIZATION: BEARER [redacted] x" && redacted("Open PORACODE://pair now") == "Open PORACODE://[redacted] now" && redacted("é authoriza bearer") == "é authoriza bearer"
     assert redacted(std.text.repeat("k", 43)) == "[redacted]" && redacted(std.text.repeat("k", 42)).len() == 42 && redacted("PORACODE_SECRET_STORAGE_KEY=abc d") == "PORACODE_SECRET_STORAGE_KEY=[redacted] d"
     assert terminal_text("a\u{7}\n\u{2028}é") == "a\\u0007\\u000a\\u2028é"
 }

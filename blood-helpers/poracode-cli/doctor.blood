@@ -43,16 +43,37 @@ priv fn computer_use(roots: Vec<str>) -> (bool, str) needs { Os, std.sys.Env } {
 
 // Ask a program who it is, with limits for its time and its output.
 pub fn hello_output(path: str) -> Output needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
-    let program = Program { path: path.clone(), args: ["--hello"], input: .Null, output: .Pipe, errors: .Null, creation: DETACHED }
-    let result = told(try exchange(program, "", .Some(5000), 65536))?
+    hello_answer(told(try exchange(hello_program(path), "", .Some(HELLO_MS), HELLO_BYTES))?)?
+}
+priv const HELLO_MS: u64 = 5000
+priv const HELLO_BYTES: u64 = 65536
+priv fn hello_program(path: str) -> Program { Program { path: path.clone(), args: ["--hello"], input: .Null, output: .Pipe, errors: .Null, creation: DETACHED } }
+
+priv fn hello_answer(move result: Result<Output, Trouble>) -> Output fails { Failure } {
     match move result {
         .Ok(output) => output,
         .Err(trouble) => fail Failure { text: match trouble { .Late => "timed out", .TooMuch | .TooMuchError => "exceeded the output limit", .Lost => "helper stdout unavailable" } }
     }
 }
 
-priv fn read_hello(path: str) -> Json needs { Os, std.sys.Env, std.sys.Clock } fails { Failure } {
-    hello_of(hello_output(path) catch { Failure { text } => fail Failure { text: "--hello failed: $text" } })?
+// Ask all of them at once. The time counts from the last start, because a
+// scanner can hold up the first start of a new program.
+priv fn all_hellos(paths: Vec<Option<str>>) -> Vec<Result<Output, Failure>> needs { Os, std.sys.Env, std.sys.Clock } {
+    let runs: Vec<Running> = []
+    let places: Vec<u64> = []
+    let answers: Vec<Result<Output, Failure>> = []
+    for i in 0..paths.len() {
+        answers.push(.Err(Failure { text: "" }))
+        let .Some(path) = paths[i] else { continue }
+        match move (try start(hello_program(path))) {
+            .Ok(child) => { runs.push(follow(child, HELLO_BYTES)); places.push(i) },
+            .Err(e) => { answers[i] = .Err(Failure { text: e.show() }) }
+        }
+    }
+    drive(mut runs, .Some(wire.milliseconds() + HELLO_MS))
+    let at: u64 = 0
+    for run in move runs { answers[places[at]] = try hello_answer(run.result()); at += 1 }
+    answers
 }
 
 // The first line that is not blank introduces the program.
@@ -67,10 +88,11 @@ priv fn hello_of(output: Output) -> Json fails { Failure } {
     hello
 }
 
-priv fn probe(spec: HelperSpec, roots: Vec<str>) -> Report needs { Os, std.sys.Env, std.sys.Clock } {
-    let report = Report { name: spec.name.clone(), path: resolve_helper(spec, roots) }
-    let .Some(path) = report.path else { report.error = .Some("not found; set ${spec.env} or stage resources/${spec.resource}"); return report }
-    let hello = read_hello(path) catch { Failure { text } => { report.error = .Some(text); return report } }
+priv fn report_of(spec: HelperSpec, move path: Option<str>, answer: Result<Output, Failure>) -> Report {
+    let report = Report { name: spec.name.clone(), path }
+    if report.path.is_none() { report.error = .Some("not found; set ${spec.env} or stage resources/${spec.resource}"); return report }
+    let output = match answer { .Ok(output) => output.clone(), .Err(Failure { text }) => { report.error = .Some("--hello failed: $text"); return report } }
+    let hello = hello_of(output) catch { Failure { text } => { report.error = .Some(text); return report } }
     report.version = hello.text("helperVersion")
     let protocol = hello.count("protocolVersion")
     report.protocol = if protocol.is_some() { protocol } else { hello.count("relayConfigVersion") }
@@ -90,9 +112,12 @@ pub fn run_doctor(options: DoctorOptions) -> i64 needs { Sys } {
     let version = release_version() ?? HELPER_VERSION
     let remote = REMOTE_PROTOCOL
     let reports: Vec<Report> = []
-    for spec in helpers() {
-        let report = probe(spec, roots)
-        if spec.name == "poracode-hostd" && report.remote is .Some(found) { remote = found }
+    let specs = helpers()
+    let paths = specs.map(|spec| resolve_helper(spec, roots))
+    let answers = all_hellos(paths)
+    for i in 0..specs.len() {
+        let report = report_of(specs[i], paths[i].clone(), answers[i])
+        if specs[i].name == "poracode-hostd" && report.remote is .Some(found) { remote = found }
         reports.push(report)
     }
     let checks = doctor_checks(root, reports)

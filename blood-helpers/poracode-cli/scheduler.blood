@@ -7,7 +7,7 @@ pub struct Task { pub enabled: bool, pub instances: u64, pub wrapper: u32, pub h
 pub struct TaskAnswer { pub account: str, pub task: Option<Task> }
 
 pub service Scheduler { fn run(request: Json) -> TaskAnswer fails { Failure } }
-pub layer SystemScheduler: Scheduler needs { Sys } { fn run(request: Json) -> TaskAnswer fails { Failure } { task_answer(run_script(TASK_SCRIPT, request.compact())?)? } }
+pub layer SystemScheduler: Scheduler needs { Sys } { fn run(request: Json) -> TaskAnswer fails { Failure } { task_answer(ask_scheduler(request.compact())?)? } }
 
 pub fn task_answer(bytes: [u8]) -> TaskAnswer fails { Failure } {
     let invalid = "Invalid Windows scheduler response."
@@ -24,21 +24,80 @@ pub fn task_answer(bytes: [u8]) -> TaskAnswer fails { Failure } {
         wrapper: (task.count("wrapperPid") ?? 0).to_u32(), host: (task.count("hostPid") ?? 0).to_u32() }) }
 }
 
-pub fn run_script(script: str, request: str) -> std.bytes.Bytes needs { Sys } fails { Failure } {
-    if request.len() > 65536 { fail Failure { text: "Windows scheduler request is too large." } }
-    let command = "[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${std.enc.base64_str(std.bytes.of_str(script), .Standard)}'))).Invoke()"
+priv const ANSWER_MS: u64 = 30000
+priv const ANSWER_BYTES: u64 = 65536
+
+// PowerShell needs most of a second for its start and the first use of its
+// modules, so one process answers all requests of this program, a line for
+// each. The script itself is unchanged and runs from its start every time. It
+// ends the process when it refuses a request, and the next one gets a new
+// process. The process also ends with its input, however this program ends.
+priv const SESSION: str = r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+$script = [scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('SCRIPT')))
+Import-Module CimCmdlets, Microsoft.PowerShell.Utility
+while ($null -ne ($line = [Console]::In.ReadLine())) { & $script }"#
+
+pub fn session_command(script: str) -> str {
+    let body = script.replace("[Console]::In.ReadToEnd()", "$$line")
+    SESSION.replace("SCRIPT", std.enc.base64_str(std.bytes.of_str(body), .Standard))
+}
+
+// Start the process early: it gets ready while this program checks files.
+pub fn warm_scheduler() needs { Sys } { open_session(TASK_SCRIPT) }
+
+pub fn open_session(script: str) needs { Sys } {
+    if Os.session(0) >= 0 { return }
+    let child = start(powershell(session_command(script)) catch { Failure { .. } => return }) catch { Fault { .. } => return }
+    Os.session_set(child.handle, child.input, child.output)
+}
+
+pub fn end_session() needs { Os } {
+    let handle = Os.session(0)
+    if handle < 0 { return }
+    close(Os.session(1))
+    close(Os.session(2))
+    Os.session_set(-1, -1, -1)
+    let _ = Os.kill(handle)
+    let _ = ended(handle, -1) catch { Fault { .. } => return }
+}
+
+pub fn ask_scheduler(request: str) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    if request.len() > ANSWER_BYTES { fail Failure { text: "Windows scheduler request is too large." } }
+    warm_scheduler()
+    if Os.session(0) < 0 { fail Failure { text: "Cannot start Windows PowerShell." } }
+    let answer = try session_line(request)
+    if answer.is_err() { end_session() }
+    answer?
+}
+
+priv fn session_line(request: str) -> std.bytes.Bytes needs { Os, std.sys.Clock } fails { Failure } {
+    let deadline = wire.milliseconds() + ANSWER_MS
+    let lost = "Windows scheduler operation failed."
+    if (try write_all(Os.session(1), std.bytes.of_str("$request\n"))).is_err() { fail Failure { text: lost } }
+    let answer = std.bytes.Bytes.new()
+    let chunk = Vec.filled<u8>(4096, 0)
+    loop {
+        let left = deadline.saturating_sub(wire.milliseconds())
+        if left == 0 { fail Failure { text: "Windows scheduler operation timed out." } }
+        if Os.ready([Os.session(2)], std.num.min(left, 1000).to_u32()) == 0 { continue }
+        let count = read_some(Os.session(2), mut chunk) catch { Fault { .. } => fail Failure { text: "Cannot read scheduler response." } }
+        if count == 0 { fail Failure { text: lost } }
+        answer.push_bytes(chunk[0..count])
+        if answer.len() > ANSWER_BYTES { fail Failure { text: "Windows scheduler response is too large." } }
+        if chunk[count - 1] == 10 { return answer }
+    }
+}
+
+pub fn powershell(move command: str) -> Program needs { Os } fails { Failure } {
     let system = system_folder() catch { Fault { .. } => fail Failure { text: "Cannot locate Windows PowerShell." } }
     let folder = join_all(system, ["WindowsPowerShell", "v1.0"])
     let path = join(folder, "powershell.exe")
     // The complete command line has a limit of 32,767 UTF-16 units.
     if units(command) + units(path) + 128 >= 32767 { fail Failure { text: "Windows scheduler script exceeds the command limit." } }
-    let program = Program { path, args: ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command], env: ["PSModulePath=${join(folder, "Modules")}"],
-        input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
-    let result = exchange(program, request, .Some(30000), 65536) catch { Fault { .. } => fail Failure { text: "Cannot start Windows PowerShell." } }
-    match move result {
-        .Ok(output) => { if !output.exit.ok() { fail Failure { text: "Windows scheduler operation failed." } }; output.out.clone() },
-        .Err(.Late) => fail Failure { text: "Windows scheduler operation timed out." },
-        .Err(.TooMuch | .TooMuchError) => fail Failure { text: "Windows scheduler response is too large." },
-        .Err(.Lost) => fail Failure { text: "Cannot read scheduler response." }
-    }
+    // It works in the system folder, so that it holds no other one open.
+    Program { path, args: ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command], env: ["PSModulePath=${join(folder, "Modules")}"],
+        folder: system, input: .Pipe, output: .Pipe, errors: .Null, creation: NO_WINDOW }
 }

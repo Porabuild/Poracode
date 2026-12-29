@@ -2,6 +2,7 @@
 // A key is 97 bytes: 4, X, Y and the secret number, each of 32 bytes.
 #ifdef __APPLE__
 #include <Security/Security.h>
+#include <dlfcn.h>
 #include <string.h>
 #elif defined(_WIN32)
 #include "win32.h"
@@ -23,48 +24,73 @@ int64_t pc_cli_restrict(const uint8_t *path, size_t len, uint8_t folder) { retur
 #endif
 
 #ifdef __APPLE__
+// Only a new certificate needs these libraries. Loading them takes a third of
+// the time in which this program starts, so nothing else waits for them.
+#define FUNCTIONS(use) \
+    use(CFDictionaryCreateMutable) use(CFDictionarySetValue) use(CFNumberCreate) use(CFRelease) use(CFDataCreate) use(CFDataGetLength) \
+    use(CFDataGetBytePtr) use(SecKeyCreateRandomKey) use(SecKeyCreateWithData) use(SecKeyCopyExternalRepresentation) use(SecKeyCreateSignature)
+#define VALUES(use) \
+    use(kCFTypeDictionaryKeyCallBacks) use(kCFTypeDictionaryValueCallBacks) use(kSecAttrKeyType) use(kSecAttrKeyTypeECSECPrimeRandom) \
+    use(kSecAttrKeySizeInBits) use(kSecAttrKeyClass) use(kSecAttrKeyClassPrivate) use(kSecKeyAlgorithmECDSASignatureMessageX962SHA256)
+#define PLACE(name) static __typeof__(&name) at_##name;
+FUNCTIONS(PLACE)
+VALUES(PLACE)
+
+static int loaded(void) {
+    static int state;
+    if (state) return state > 0;
+    void *library = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY | RTLD_LOCAL);
+    state = library ? 1 : -1;
+#define FIND(name) if (library && !(at_##name = (__typeof__(&name))dlsym(library, #name))) state = -1;
+    FUNCTIONS(FIND)
+    VALUES(FIND)
+    return state > 0;
+}
+
 static CFMutableDictionaryRef traits(int secret) {
     int bits = 256;
-    CFMutableDictionaryRef out = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFNumberRef size = CFNumberCreate(NULL, kCFNumberIntType, &bits);
+    CFMutableDictionaryRef out = at_CFDictionaryCreateMutable(NULL, 0, at_kCFTypeDictionaryKeyCallBacks, at_kCFTypeDictionaryValueCallBacks);
+    CFNumberRef size = at_CFNumberCreate(NULL, kCFNumberIntType, &bits);
     if (out && size) {
-        CFDictionarySetValue(out, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom);
-        CFDictionarySetValue(out, kSecAttrKeySizeInBits, size);
-        if (secret) CFDictionarySetValue(out, kSecAttrKeyClass, kSecAttrKeyClassPrivate);
+        at_CFDictionarySetValue(out, *at_kSecAttrKeyType, *at_kSecAttrKeyTypeECSECPrimeRandom);
+        at_CFDictionarySetValue(out, *at_kSecAttrKeySizeInBits, size);
+        if (secret) at_CFDictionarySetValue(out, *at_kSecAttrKeyClass, *at_kSecAttrKeyClassPrivate);
     }
-    if (size) CFRelease(size);
+    if (size) at_CFRelease(size);
     return out;
 }
 
 // The bytes of the data when they fit, which is released.
 static int64_t give(CFDataRef data, uint8_t *out, size_t size) {
     if (!data) return -1;
-    CFIndex count = CFDataGetLength(data);
+    CFIndex count = at_CFDataGetLength(data);
     int64_t result = -1;
-    if (count > 0 && (size_t)count <= size) { memcpy(out, CFDataGetBytePtr(data), (size_t)count); result = count; }
-    CFRelease(data);
+    if (count > 0 && (size_t)count <= size) { memcpy(out, at_CFDataGetBytePtr(data), (size_t)count); result = count; }
+    at_CFRelease(data);
     return result;
 }
 
 int64_t pc_cli_key_new(uint8_t *out, size_t size) {
+    if (!loaded()) return -1;
     CFMutableDictionaryRef wanted = traits(0);
     // Without a place in the keychain the key exists only here.
-    SecKeyRef key = wanted ? SecKeyCreateRandomKey(wanted, NULL) : NULL;
-    int64_t result = key ? give(SecKeyCopyExternalRepresentation(key, NULL), out, size) : -1;
-    if (key) CFRelease(key);
-    if (wanted) CFRelease(wanted);
+    SecKeyRef key = wanted ? at_SecKeyCreateRandomKey(wanted, NULL) : NULL;
+    int64_t result = key ? give(at_SecKeyCopyExternalRepresentation(key, NULL), out, size) : -1;
+    if (key) at_CFRelease(key);
+    if (wanted) at_CFRelease(wanted);
     return result == KEY_SIZE ? result : -1;
 }
 
 int64_t pc_cli_key_sign(const uint8_t *key, size_t key_size, const uint8_t *data, size_t count, uint8_t *out, size_t size) {
+    if (!loaded()) return -1;
     CFMutableDictionaryRef wanted = traits(1);
-    CFDataRef raw = CFDataCreate(NULL, key, (CFIndex)key_size), text = CFDataCreate(NULL, data, (CFIndex)count);
-    SecKeyRef secret = wanted && raw ? SecKeyCreateWithData(raw, wanted, NULL) : NULL;
-    int64_t result = secret && text ? give(SecKeyCreateSignature(secret, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, text, NULL), out, size) : -1;
-    if (secret) CFRelease(secret);
-    if (text) CFRelease(text);
-    if (raw) CFRelease(raw);
-    if (wanted) CFRelease(wanted);
+    CFDataRef raw = at_CFDataCreate(NULL, key, (CFIndex)key_size), text = at_CFDataCreate(NULL, data, (CFIndex)count);
+    SecKeyRef secret = wanted && raw ? at_SecKeyCreateWithData(raw, wanted, NULL) : NULL;
+    int64_t result = secret && text ? give(at_SecKeyCreateSignature(secret, *at_kSecKeyAlgorithmECDSASignatureMessageX962SHA256, text, NULL), out, size) : -1;
+    if (secret) at_CFRelease(secret);
+    if (text) at_CFRelease(text);
+    if (raw) at_CFRelease(raw);
+    if (wanted) at_CFRelease(wanted);
     return result;
 }
 #elif defined(_WIN32)

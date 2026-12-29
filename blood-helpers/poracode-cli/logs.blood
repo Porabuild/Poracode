@@ -50,12 +50,26 @@ priv fn without_return(line: str) -> str { if line.ends_with("\r") { line[0..lin
 @derive(Copy, Eq)
 priv enum Note { Line, Notice }
 
-priv fn emit(json: bool, kind: Note, line_text: str) -> bool needs { Os } {
+priv fn emit(json: bool, kind: Note, line_text: str) -> bool needs { Os } { Os.print(1, "${shown_line(json, kind, line_text)}\n") >= 0 }
+
+// Many lines with few writes.
+priv fn emit_all(json: bool, lines: Vec<str>) -> bool needs { Os } {
+    let out = ""
+    for line in lines {
+        out.push(shown_line(json, .Line, line))
+        out.push("\n")
+        if out.len() >= FOLLOW_CHUNK { if Os.print(1, out) < 0 { return false }; out = "" }
+    }
+    out.is_empty() || Os.print(1, out) >= 0
+}
+
+priv fn shown_line(json: bool, kind: Note, line_text: str) -> str {
     let text = redacted(line_text)
-    let line = if json {
+    if json {
         object([("formatVersion", number(1)), ("view", .Str("local-log")), ("kind", .Str(if kind == .Line { "line" } else { "notice" })), ("text", quoted(text))]).compact()
-    } else if kind == .Notice { "[logs] $text" } else { text.clone() }
-    Os.print(1, "$line\n") >= 0
+    } else if kind == .Notice { "[logs] $text" }
+    // The console of Windows refuses a text with this character, which a crash can leave in a log.
+    else if windows() { text.replace("\0", "\u{fffd}") } else { text }
 }
 
 // Complete lines that are added to a log, across its rotation. The file stays
@@ -123,7 +137,7 @@ pub fn run_logs(options: LogsOptions) -> i64 needs { Sys } {
     // Taken before the tail, so that nothing written in between is missed.
     let follow = if options.follow { Follow.at_end(path) } else { Follow { path: path.clone() } }
     match try tail_lines(path, options.lines) {
-        .Ok(lines) => { for line in lines { if !emit(options.json, .Line, line) { return 1 } } },
+        .Ok(lines) => { if !emit_all(options.json, lines) { return 1 } },
         .Err(e) => {
             if !e.missing() { warn("could not read $path: ${e.show()}"); return 1 }
             if !options.follow { warn("no host log at $path; start the host with `poracode serve` or pass --root"); return 1 }
@@ -134,7 +148,7 @@ pub fn run_logs(options: LogsOptions) -> i64 needs { Sys } {
         sleep_ms(250)
         let step = follow.poll() catch { e => { warn("could not read $path: ${e.show()}"); return 1 } }
         if step.replaced && !emit(options.json, .Notice, "Log replaced or truncated; reading the new file.") { return 1 }
-        for line in step.lines { if !emit(options.json, .Line, line) { return 1 } }
+        if !emit_all(options.json, step.lines) { return 1 }
     }
     0
 }

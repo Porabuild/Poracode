@@ -181,6 +181,8 @@ test "answers of the task script are strict" {
         assert (try task_answer(bad)).is_err()
     }
     assert units("a\u{1f600}é") == 4 && TASK_SCRIPT.contains("accountSid") && !TASK_SCRIPT.starts_with("\n")
+    // The session puts its line in place of the only read, and fits a command line.
+    assert TASK_SCRIPT.split("[Console]::In.ReadToEnd()").len() == 2 && !TASK_SCRIPT.contains("$$line") && units(session_command(TASK_SCRIPT)) < 32000
 }
 
 priv fn sample_record() -> TaskRecord {

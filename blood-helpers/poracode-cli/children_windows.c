@@ -118,11 +118,6 @@ int64_t pc_cli_spawn(const uint8_t *program, size_t program_len, const uint8_t *
     return (int64_t)(intptr_t)child.hProcess;
 }
 
-int64_t pc_cli_replace(const uint8_t *program, size_t program_len, const uint8_t *args, size_t args_len, const uint8_t *env, size_t env_len) {
-    (void)program; (void)program_len; (void)args; (void)args_len; (void)env; (void)env_len;
-    return -ERROR_NOT_SUPPORTED;
-}
-
 int64_t pc_cli_ready(const int64_t *files, size_t count, uint32_t wait_ms) {
     ULONGLONG start = GetTickCount64();
     if (count > 62) return -ERROR_INVALID_PARAMETER;
