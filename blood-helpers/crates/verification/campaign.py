@@ -1,0 +1,103 @@
+"""Check the size and membership of the deterministic test campaigns."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from functools import cache
+
+from eligibility import applicable
+from inventory import BLOOD_TEST, NAMESPACE, rust_tests
+from reference import CRATES
+from workspace import packages
+
+TEST = re.compile(r'^(?:@target\(([^\n]*)\)\n)?test "([^"]+)"(.*)', re.MULTILINE)
+OS = {"darwin": "macos", "win32": "windows", "linux": "linux"}
+
+
+@cache
+def guards(platform, staged):
+    """Discover guards from package source, separately from Blood's runner."""
+    targets, properties = set(), set()
+    files = [src for package in packages().values() for src in (CRATES / package).glob("*_tests.blood")]
+    if staged:
+        files.append(CRATES / "contracts/helpers/staged_tests.blood")
+    for src in files:
+        text = src.read_text(encoding="utf-8")
+        ns = NAMESPACE.search(text)[1]
+        for target, name, suffix in TEST.findall(text):
+            if target and f'"{OS[platform]}"' not in target:
+                continue
+            key = f"{ns}.{name}"
+            if key in targets:
+                raise ValueError(f"duplicate guard {key}")
+            targets.add(key)
+            if "(seed:" in suffix:
+                properties.add(key)
+    return targets, properties
+
+
+def tape_names(groups):
+    names = set()
+    for group in groups:
+        for path in (CRATES / "fuzz" / group).glob("*.blood"):
+            text = path.read_text(encoding="utf-8")
+            ns = NAMESPACE.search(text)[1]
+            for test in BLOOD_TEST.findall(text):
+                name = ns + "." + test
+                if name in names:
+                    raise ValueError(f"duplicate tape {name}")
+                names.add(name)
+    return names
+
+
+def minimum_pairs(group, platform, staged):
+    # The static transcript file and the generated campaign are additive.
+    # These independent floors stop an early return in a fixture generator
+    # from silently certifying a smaller matrix. Extra comparisons are fine.
+    file = CRATES / "contracts" / group / "cases.jsonl"
+    fixed = len(file.read_bytes().splitlines()) if file.is_file() else 0
+    posix = platform != "win32"
+    generated = {
+        "acp": 231,
+        "base": 1763,
+        "codex": 3000,
+        "control": 330,
+        "muse": 96,
+        "stdio": 0,
+        "terminal": 1468,
+        "webstream": 355,
+        "workflow": 667,
+        "transport": 39 + 2 * posix,
+        "trees": 735 + 7 * posix,
+        # Includes 12 invocations of the independent distro executable.
+        "helpers": 46 + 3 * posix + (5 + 2 * posix) * staged,
+    }
+    return fixed + generated[group]
+
+
+def reference_count(platform, staged, passed=None):
+    expected = Counter(test for key, (_, _, test) in rust_tests().items() if applicable(key, platform, staged))
+    if passed is not None and (expected - passed or passed - expected):
+        raise ValueError(
+            f"Rust run differs from inventory. Missing {expected - passed}, extra {passed - expected}"
+        )
+    return expected.total()
+
+
+def check_campaign(result, groups):
+    if result["rustTests"] != reference_count(result["platform"], result["staged"]):
+        raise ValueError("incomplete named Rust baseline")
+    guarded, properties = guards(result["platform"], result["staged"])
+    if (
+        result["seeds"] < 150
+        or result["casesPerTape"] < 250
+        or result["properties"] != len(properties)
+        or result["guarded"] != len(guarded)
+        or result["tapes"] != len(tape_names(groups))
+    ):
+        raise ValueError("incomplete guard, property or fuzz campaign")
+    for group in groups:
+        minimum = minimum_pairs(group, result["platform"], result["staged"])
+        if type(result["pairs"][group]) is not int or result["pairs"][group] < minimum:
+            raise ValueError(f"expected at least {minimum} paired cases for {group}")

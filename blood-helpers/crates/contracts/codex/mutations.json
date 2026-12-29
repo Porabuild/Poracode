@@ -1,0 +1,252 @@
+[
+  {
+    "path": "supervisor/providers/codex/envelope.blood",
+    "before": "&& !name.is_empty()",
+    "after": "&& name.len() <= 1024",
+    "tests": ["accepts_versionless_app_server_messages_and_checks_response_shape"]
+  },
+  {
+    "path": "supervisor/providers/codex/client.blood",
+    "before": "else { 30000 }",
+    "after": "else { 30001 }",
+    "tests": ["a_request_left_unanswered_times_out_and_its_late_reply_is_dropped"]
+  },
+  {
+    "path": "supervisor/providers/codex/params.blood",
+    "before": "id != thread_id",
+    "after": "id == thread_id",
+    "tests": ["resume_rejects_a_different_thread"]
+  },
+  {
+    "path": "supervisor/providers/codex/responses.blood",
+    "before": "(\"method\", .Str(\"initialized\"))",
+    "after": "(\"method\", .Str(\"initialize\"))",
+    "tests": ["initialize_sends_client_info_capabilities_and_the_initialized_notification"]
+  },
+  {
+    "path": "supervisor/providers/codex/envelope.blood",
+    "before": "\"id\", \"params\", \"result\", \"error\"",
+    "after": "\"id\", \"params\", \"error\"",
+    "tests": ["tracing_output_does_not_consume_or_mask_rpc_responses"]
+  },
+  {
+    "path": "supervisor/providers/codex/responses.blood",
+    "before": ".Ok(value) => .Ok(value),",
+    "after": ".Ok(value) => .Err(value.encode()),",
+    "tests": ["idle_oob_response_is_delivered_without_consuming_the_next_response"]
+  },
+  {
+    "path": "supervisor/providers/codex/errors.blood",
+    "before": "data: (try error.get(\"data\"))",
+    "after": "data: (try error.get(\"detail\"))",
+    "tests": ["initialize_reports_a_json_rpc_error", "turn_start_reports_a_json_rpc_error"]
+  },
+  {
+    "path": "supervisor/providers/codex/params.blood",
+    "before": "(\"approvalsReviewer\", .Str(reviewer.clone()))",
+    "after": "(\"reviewer\", .Str(reviewer.clone()))",
+    "tests": ["thread_start_returns_the_thread_id_and_sends_the_thread_params"]
+  },
+  {
+    "path": "supervisor/providers/codex/client.blood",
+    "before": "while c.pending.pop_front()",
+    "after": "while c.pending.len() > 1 && c.pending.pop_front()",
+    "tests": ["thread_start_notifications_are_delivered_before_the_next_turn"]
+  },
+  {
+    "path": "supervisor/providers/codex/params.blood",
+    "before": "if start.settings.get_view(key) is .Some(v) {",
+    "after": "if start.settings.get_view(key) is .Some(v) && !v.is_null() {",
+    "tests": ["turn_settings_only_send_supported_keys_and_preserve_null_tier"]
+  },
+  {
+    "path": "supervisor/providers/codex/errors.blood",
+    "before": "if wire.trim(value).is_empty()",
+    "after": "if value.is_empty()",
+    "tests": [
+      "thread_start_rejects_an_empty_cwd_without_writing",
+      "turn_start_rejects_empty_thread_ids_and_empty_input",
+      "turn_interrupt_rejects_empty_ids_without_writing"
+    ]
+  },
+  {
+    "path": "supervisor/providers/codex/params.blood",
+    "before": "required(thread, \"id\", \"thread/start response thread\")?",
+    "after": "required(thread, \"id\", \"thread/start response thread\") ?? \"unknown\"",
+    "tests": ["thread_start_rejects_a_response_without_a_thread_id"]
+  },
+  {
+    "path": "supervisor/providers/codex/notifications.blood",
+    "before": "\"item/agentMessage/delta\" =>",
+    "after": "\"item/agentMessage/update\" =>",
+    "tests": [
+      "turn_start_streams_deltas_tool_calls_and_turn_completion",
+      "accepts_versionless_codex_app_server_responses_notifications_and_requests"
+    ]
+  },
+  {
+    "path": "supervisor/providers/codex/turn.blood",
+    "before": "interrupt_params(follow.thread_id, retry.replacement)",
+    "after": "interrupt_params(follow.thread_id, retry.attempted)",
+    "tests": [
+      "turn_start_retargets_a_rejected_interrupt_before_settlement",
+      "turn_start_handles_interrupt_rejection_before_start_response"
+    ]
+  },
+  {
+    "path": "supervisor/providers/codex/turn.blood",
+    "before": "retry.attempted != expected",
+    "after": "retry.attempted == expected",
+    "tests": ["early_interrupt_rejection_cannot_override_a_different_start_response"]
+  },
+  {
+    "path": "supervisor/providers/codex/turn.blood",
+    "before": "!handler.can_retarget(",
+    "after": "handler.can_retarget(",
+    "tests": ["turn_start_does_not_retarget_an_unowned_interrupt"]
+  },
+  {
+    "path": "supervisor/providers/codex/turn.blood",
+    "before": "if thread_id == follow.thread_id &&\n            (follow.expected",
+    "after": "if !thread_id.is_empty() &&\n            (follow.expected",
+    "tests": ["turn_start_ignores_completions_for_another_thread"]
+  },
+  {
+    "path": "supervisor/providers/codex/turn.blood",
+    "before": "if !matches_completion(follow, turn.id)",
+    "after": "if matches_completion(follow, turn.id)",
+    "tests": ["turn_start_reports_remote_id_before_processing_interrupt_response"]
+  },
+  {
+    "path": "supervisor/providers/codex/errors.blood",
+    "before": "RpcError { code: -32601,",
+    "after": "RpcError { code: -32602,",
+    "tests": ["turn_start_answers_server_requests_and_keeps_streaming"]
+  },
+  {
+    "path": "supervisor/providers/codex/handler.blood",
+    "before": "streams.success(id, move value)",
+    "after": "streams.success(.Null, move value)",
+    "tests": ["turn_start_with_handler_answers_an_approval_request_mid_turn"]
+  },
+  {
+    "path": "supervisor/providers/codex/handler.blood",
+    "before": "std.json.Value.from_i64(error.code)",
+    "after": "std.json.Value.from_i64(-32601)",
+    "tests": ["turn_start_with_handler_sends_handler_errors_as_json_rpc_errors"]
+  },
+  {
+    "path": "supervisor/providers/codex/responses.blood",
+    "before": "request.id == number",
+    "after": "request.id <= number",
+    "tests": ["turn_start_rejects_an_unexpected_response_id"]
+  },
+  {
+    "path": "supervisor/providers/codex/errors.blood",
+    "before": "let prefix = \"app-server JSON-RPC error \"",
+    "after": "let prefix = \"app-server RPC error \"",
+    "tests": ["server_error_text_is_what_the_app_server_said"]
+  },
+  {
+    "path": "supervisor/providers/codex/responses.blood",
+    "before": "if call.attempts == 0 { 100 }",
+    "after": "if call.attempts == 0 { 200 }",
+    "tests": ["a_busy_server_is_asked_again_and_the_time_is_told"]
+  },
+  {
+    "path": "supervisor/providers/codex/params.blood",
+    "before": "(\"turnId\", .Str(turn_id.clone()))",
+    "after": "(\"turn\", .Str(turn_id.clone()))",
+    "tests": ["turn_interrupt_sends_ids_and_next_notification_reports_completion"]
+  },
+  {
+    "path": "supervisor/providers/codex/inbound.blood",
+    "before": "line: error.line, message: error.message",
+    "after": "line: error.message, message: error.line",
+    "tests": ["malformed_json_lines_are_reported_with_the_offending_line"]
+  },
+  {
+    "path": "supervisor/providers/codex/envelope.blood",
+    "before": "!= .Some(\"2.0\") {\n        fail .Invalid",
+    "after": "!= .Some(\"1.0\") {\n        fail .Invalid",
+    "tests": ["invalid_json_rpc_envelopes_are_protocol_errors"]
+  },
+  {
+    "path": "supervisor/providers/codex/history.blood",
+    "before": "i < queued ||",
+    "after": "i > queued ||",
+    "tests": ["context_reload_discards_only_its_replay_and_restores_on_failure"]
+  },
+  {
+    "path": "supervisor/providers/codex/inbound.blood",
+    "before": "MAX_NOTIFICATIONS: u64 = 16384",
+    "after": "MAX_NOTIFICATIONS: u64 = 16385",
+    "tests": ["pending_notifications_are_bounded_during_requests"]
+  },
+  {
+    "path": "supervisor/providers/codex/inbound.blood",
+    "before": "if eof && c.busy()",
+    "after": "if eof && !c.busy()",
+    "tests": ["a_closed_stream_is_reported_before_a_response_arrives"]
+  },
+  {
+    "path": "supervisor/providers/codex/notifications.blood",
+    "before": "\"detailedExplanation\"",
+    "after": "\"explanation\"",
+    "tests": ["a_blocked_turn_without_a_message_gives_its_misalignment_explanation"]
+  },
+  {
+    "path": "supervisor/providers/codex/channels.blood",
+    "before": "length > MAX_INPUT_BYTES - reg.reserved",
+    "after": "length >= MAX_INPUT_BYTES - reg.reserved",
+    "tests": ["codex_input_budget_follows_queued_bytes_until_writer_drops_command"]
+  },
+  {
+    "path": "supervisor/providers/codex/channels.blood",
+    "before": "\"kind\":\"rpcResult\"",
+    "after": "\"kind\":\"result\"",
+    "tests": ["codex_rpc_result_frames_keep_one_original_response_payload"]
+  },
+  {
+    "path": "supervisor/providers/codex/channels.blood",
+    "before": "reg.pending.remove(id)",
+    "after": "reg.pending.lookup(id)",
+    "tests": ["codex_stdout_routes_responses_to_correlation_without_duplicate_messages"]
+  },
+  {
+    "path": "supervisor/providers/codex/client.blood",
+    "before": "{ 120000 } else { 30000 }",
+    "after": "{ 30000 } else { 30000 }",
+    "tests": ["a_resume_is_given_longer_and_a_started_turn_has_no_limit"]
+  },
+  {
+    "path": "supervisor/providers/codex/client.blood",
+    "before": "writer.newline()",
+    "after": "writer.reserve(1)",
+    "tests": ["writes_each_rpc_frame_in_one_call"]
+  },
+  {
+    "path": "supervisor/providers/codex/inbound.blood",
+    "before": "10) < unread.len()",
+    "after": "10) > unread.len()",
+    "tests": ["idle_notification_after_goal_ack_is_pumped"]
+  },
+  {
+    "path": "supervisor/providers/codex/inbound.blood",
+    "before": "10) < unread.len()",
+    "after": "10) <= unread.len()",
+    "tests": ["idle_reader_does_not_report_partial_lines_as_ready"]
+  },
+  {
+    "path": "supervisor/providers/codex/inbound.blood",
+    "before": "move decoded else { return Step {} }",
+    "after": "move decoded else { at = chunk.len(); return Step {} }",
+    "tests": ["idle_blank_line_does_not_read_the_following_frame"]
+  },
+  {
+    "path": "supervisor/providers/codex/responses.blood",
+    "before": "keys.get(i) == \"excludeTurns\"",
+    "after": "keys.get(i) == \"excludeTurn\"",
+    "tests": ["thread_resume_sends_exclude_turns_and_falls_back_on_legacy_servers"]
+  }
+]

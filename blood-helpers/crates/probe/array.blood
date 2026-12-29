@@ -1,0 +1,8 @@
+namespace probe
+
+pub fn array(move values: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(values.len())
+    for item in move values { items.push(move item) }
+    .List(items)
+}

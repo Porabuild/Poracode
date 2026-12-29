@@ -1,0 +1,15 @@
+Package {
+    name: "workflow_driver"
+    entry: "workflow_driver.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "probe", caps: [.Stdio] }
+        Dep { name: "paths", caps: [], allow_ffi: true }
+        Dep { name: "skills", caps: [], allow_ffi: true }
+        Dep { name: "subagents", caps: [] }
+        Dep { name: "workflow", caps: [] }
+        Dep { name: "sidecar", caps: [] }
+        Dep { name: "tool_filter", caps: [] }
+    ]
+}

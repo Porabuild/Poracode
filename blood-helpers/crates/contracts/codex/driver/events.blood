@@ -1,0 +1,77 @@
+namespace codex_driver
+
+priv fn optional(value: Option<str>) -> std.json.Value {
+    if value is .Some(text) { .Str(text.clone()) } else { .Null }
+}
+
+priv fn item_value(item: codex.Item) -> std.json.Value {
+    let kind = match item.kind {
+        .AgentMessage(text) => probe.array([.Str("agentMessage"), .Str(text.clone())]),
+        .Reasoning => probe.array([.Str("reasoning")]),
+        .ToolCall { tool, status } => probe.array([.Str("tool"), .Str(tool.clone()), optional(status)]),
+        .Other(name) => probe.array([.Str("other"), .Str(name.clone())])
+    }
+    probe.array([.Str(item.id.clone()), kind, item.raw.clone()])
+}
+
+priv fn event(n: codex.Notification) -> std.json.Value {
+    match n {
+        .ThreadStarted { thread_id, thread } => probe.array([.Str("thread"), .Str(thread_id.clone()), thread.clone()]),
+        .TurnStarted { thread_id, turn_id } => probe.array([.Str("started"), .Str(thread_id.clone()), .Str(turn_id.clone())]),
+        .AgentMessageDelta { thread_id, turn_id, item_id, delta } =>
+            probe.array([.Str("delta"), .Str(thread_id.clone()), .Str(turn_id.clone()), .Str(item_id.clone()), .Str(delta.clone())]),
+        .ItemStarted { thread_id, turn_id, item } =>
+            probe.array([.Str("item"), .Str(thread_id.clone()), .Str(turn_id.clone()), item_value(item)]),
+        .ItemCompleted { thread_id, turn_id, item } =>
+            probe.array([.Str("done"), .Str(thread_id.clone()), .Str(turn_id.clone()), item_value(item)]),
+        .TurnCompleted { thread_id, turn } =>
+            probe.array([.Str("completed"), .Str(thread_id.clone()), turn.raw.clone(), optional(turn.error)]),
+        .Error { thread_id, turn_id, message, error, will_retry } =>
+            probe.array([.Str("error"), .Str(thread_id.clone()), .Str(turn_id.clone()), .Str(message.clone()), error.clone(), .Bool(will_retry)]),
+        .Other { method, params } => probe.array([.Str("other"), .Str(method.clone()), params.clone()])
+    }
+}
+
+priv struct Script {
+    answer: str,
+    own: bool,
+    events: Vec<std.json.Value> = [],
+    started_ids: Vec<std.json.Value> = [],
+    retargets: Vec<std.json.Value> = [],
+    writes: Vec<std.json.Value> = []
+}
+
+impl codex.Handler for Script {
+    fn notify(mut script: Script, move n: codex.Notification) { script.events.push(event(n)) }
+    fn started(mut script: Script, id: str) { script.started_ids.push(.Str(id.clone())) }
+    fn can_retarget(mut script: Script, previous: str, replacement: str) -> bool {
+        script.retargets.push(probe.array([.Str(previous.clone()), .Str(replacement.clone())]))
+        script.own
+    }
+    fn answer(mut script: Script, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, codex.RpcError>> {
+        match script.answer {
+            "defer" => .None,
+            "approve" => .Some(.Ok(streams.object([("decision", .Str("approved"))]))),
+            "deny" => .Some(.Err(codex.RpcError { code: -32000, message: "denied",
+                data: .Some(streams.object([("reason", .Str("denied"))])) })),
+            _ => .Some(.Err(codex.RpcError.method_not_found(method)))
+        }
+    }
+}
+
+priv fn result_value(move outcome: codex.Outcome) -> std.json.Value {
+    match move outcome {
+        .Initialized(init) => probe.array([.Str(init.user_agent), .Str(init.codex_home), .Str(init.platform_family), .Str(init.platform_os)]),
+        .Thread(thread) => thread.raw,
+        .Turn { thread_id, turn } => probe.array([.Str(thread_id), turn.raw, optional(turn.error)]),
+        .Recent(ids) => {
+            let entries: Vec<std.json.Value> = []
+            for id in move ids { entries.push(.Str(id)) }
+            probe.array(move entries)
+        },
+        .Reloaded(applied) => .Bool(applied),
+        .Returned(value) => value,
+        .Acknowledged => .Null
+    }
+}

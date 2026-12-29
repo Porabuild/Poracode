@@ -1,0 +1,13 @@
+Package {
+    name: "transport_driver"
+    entry: "transport_driver.main"
+    deps: [
+        Dep { name: "provider_child", caps: [], allow_ffi: true }
+        Dep { name: "wire", caps: [] }
+        Dep { name: "router", caps: [], allow_ffi: true }
+        Dep { name: "provider_transport", caps: [], allow_ffi: true }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Stdio, .Process, .Env, .Clock, .Fs]
+    ffi: Ffi {}
+}

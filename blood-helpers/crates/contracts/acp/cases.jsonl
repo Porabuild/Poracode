@@ -1,0 +1,81 @@
+{"op":"envelope","message":null}
+{"op":"envelope","message":false}
+{"op":"envelope","message":[]}
+{"op":"envelope","message":{}}
+{"op":"envelope","message":{"jsonrpc":"1.0","method":"x"}}
+{"op":"envelope","message":{"method":""}}
+{"op":"envelope","message":{"method":"x"}}
+{"op":"envelope","message":{"method":true}}
+{"op":"envelope","message":{"jsonrpc":"2.0","method":"session/new","id":0}}
+{"op":"envelope","message":{"jsonrpc":"2.0","method":"session/update"}}
+{"op":"envelope","message":{"id":1,"result":null,"error":{}}}
+{"op":"envelope","message":{"id":1,"error":{}}}
+{"op":"envelope","message":{"id":"skills-reload","result":{}}}
+{"op":"envelope","message":{"id":"other","result":{}}}
+{"op":"envelope","message":{"id":2,"method":"terminal/create","params":{"args":["a",1,"b"],"env":[{"name":"K","value":"V"},{"name":"skip"}],"cwd":false,"outputByteLimit":-1,"extra":{"x":2}}}}
+{"op":"envelope","message":{"method":"terminal/create","params":{"args":5,"env":null}}}
+{"op":"envelope","message":{"id":null,"method":"terminal/create","params":{"args":5,"env":null,"outputByteLimit":1.0}}}
+{"op":"envelope","message":{"id":3,"method":"fs/read_text_file","params":{"path":"/x","line":4294967295,"limit":4294967296,"extra":true}}}
+{"op":"envelope","message":{"id":4,"method":"fs/read_text_file","params":{"path":"/x","line":null,"limit":null}}}
+{"op":"envelope","message":{"id":null,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":0,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":1.0,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":1.25,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":4e+40,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":18446744073709551615,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":false,"method":"session/prompt"}}
+{"op":"envelope","message":{"id":{},"method":"session/prompt"}}
+{"op":"envelope","message":{"id":[],"method":"session/prompt"}}
+{"op":"envelope","message":{"id":"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n","method":"session/prompt"}}
+{"op":"envelope","message":{"id":"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n","method":"session/prompt"}}
+{"op":"envelope","message":{"id":"🇲🇹","method":"session/prompt"}}
+{"op":"registry","steps":[["register","x"],["register","y"],["register","x"],["register","x"],["resolve","x"],["resolve","x"],["register","x"],["resolve","x"],["resolve","y"]]}
+{"op":"version","version":"1.5.4"}
+{"op":"version","version":"1.5.3"}
+{"op":"version","version":"1.4.99"}
+{"op":"version","version":"1.5.32"}
+{"op":"version","version":"2.0.0"}
+{"op":"version","version":"1.05.4"}
+{"op":"version","version":"01.1.1"}
+{"op":"version","version":"1.5.4-beta"}
+{"op":"version","version":" 1.5.4"}
+{"op":"version","version":"1.5.18446744073709551616"}
+{"op":"version","version":"1.5"}
+{"op":"version","version":"v1.5.4"}
+{"op":"version","version":""}
+{"op":"launch","provider":"antigravity"}
+{"op":"launch","provider":"antigravity","binary":"/path with spaces/bin","cwd":"/checkout","model":"  model  ","effort":"  high  ","approve":true,"rules":"Keep whitespace "}
+{"op":"launch","provider":"grok"}
+{"op":"launch","provider":"grok","binary":"/path with spaces/bin","cwd":"/checkout","model":"  model  ","effort":"  high  ","approve":true,"rules":"Keep whitespace "}
+{"op":"launch","provider":"grok","model":"  ","effort":"\n\t"}
+{"op":"transcript","action":"initialize","lines":["Banner","","﻿  {\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {\"protocolVersion\": 1, \"agentInfo\": {\"name\": \"fake\", \"version\": \"1\"}, \"agentCapabilities\": {\"loadSession\": true, \"promptCapabilities\": {\"image\": true}, \"sessionCapabilities\": {\"resume\": {}, \"close\": {}}}, \"_meta\": {\"topic\": 7}, \"authMethods\": [{\"id\": \"test\"}]}}"]}
+{"op":"transcript","action":"initialize","lines":[{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":0}}]}
+{"op":"transcript","action":"initialize","lines":[{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}]}
+{"op":"transcript","action":"initialize","lines":[{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}]}
+{"op":"transcript","action":"initialize","lines":["{not json"]}
+{"op":"transcript","action":"initialize","lines":[{"id":1,"result":{}}]}
+{"op":"transcript","action":"initialize","lines":[{"jsonrpc":"2.0","id":2,"result":{}}]}
+{"op":"transcript","action":"initialize","lines":[{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":{"field":"cwd"}}}]}
+{"op":"transcript","action":"new","lines":[{"jsonrpc":"2.0","id":1,"result":{"sessionId":"new","modes":{},"configOptions":[]}}]}
+{"op":"transcript","action":"new","lines":[{"jsonrpc":"2.0","id":1,"result":{"sessionId":""}}]}
+{"op":"transcript","action":"new","lines":[],"cwd":""}
+{"op":"transcript","action":"load","lines":[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}}}},{"jsonrpc":"2.0","id":1,"result":{"modes":{"currentModeId":"default"}}}]}
+{"op":"transcript","action":"resume","lines":[{"jsonrpc":"2.0","id":1,"result":{}}]}
+{"op":"transcript","action":"resume","lines":[{"jsonrpc":"2.0","id":1,"result":{"sessionId":"changed"}}]}
+{"op":"transcript","action":"resume","lines":[{"jsonrpc":"2.0","id":1,"result":{"sessionId":3}}]}
+{"op":"transcript","action":"resume","lines":[{"jsonrpc":"2.0","id":1,"result":null}]}
+{"op":"transcript","action":"close","lines":[{"jsonrpc":"2.0","id":1,"result":{"configOptions":[]}}]}
+{"op":"transcript","action":"model","lines":[{"jsonrpc":"2.0","id":1,"result":{"configOptions":[]}}]}
+{"op":"transcript","action":"mode","lines":[{"jsonrpc":"2.0","id":1,"result":{"configOptions":[]}}]}
+{"op":"transcript","action":"config","lines":[{"jsonrpc":"2.0","id":1,"result":{"configOptions":[]}}]}
+{"op":"transcript","action":"cancel","lines":[]}
+{"op":"transcript","action":"cancel","lines":[],"session":""}
+{"op":"transcript","action":"prompt","lines":[]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","id":"skills-reload","result":{}},{"jsonrpc":"2.0","id":"poracode-steer-3","result":{}},{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{"totalTokens":42},"_meta":{"source":1}}}]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking"}}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t","status":"pending"}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"future","q":1}}}},{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{"totalTokens":42},"_meta":{"source":1}}}]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"audio","mimeType":"audio/wav","data":"AA=="}}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/webp","data":"AA==","uri":"test"}}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"resource","resource":{"uri":"file:///x","text":"hi"}}}}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"resource_link","name":"x","uri":"file:///x","size":1}}}},{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{"totalTokens":42},"_meta":{"source":1}}}]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":""}}},{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{"totalTokens":42},"_meta":{"source":1}}}]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","method":"session/update"}]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","method":"session/update","params":{}}]}
+{"op":"transcript","action":"prompt","lines":[{"jsonrpc":"2.0","method":"session/request_permission","id":100,"params":{"sessionId":"s"}},{"jsonrpc":"2.0","method":"fs/read_text_file","id":101,"params":{"sessionId":"s"}},{"jsonrpc":"2.0","method":"terminal/create","id":102,"params":{"sessionId":"s"}},{"jsonrpc":"2.0","method":"terminal/output","id":103,"params":{"sessionId":"s"}},{"jsonrpc":"2.0","method":"elicitation/create","id":104,"params":{"sessionId":"s"}},{"jsonrpc":"2.0","method":"unknown","id":105,"params":{"sessionId":"s"}},{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{"totalTokens":42},"_meta":{"source":1}}}]}
+{"op":"transcript","action":"conversation","lines":[{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"resume":{},"close":{}}},"_meta":{"topic":7},"authMethods":[{"id":"test"}]}},{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}},{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello 👋"}}}},{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}]}

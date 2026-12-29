@@ -1,0 +1,51 @@
+namespace webstream_driver
+
+priv fn array(move values: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(values.len())
+    for item in move values { items.push(item) }
+    .List { items }
+}
+
+priv fn optional(value: Option<str>) -> std.json.Value {
+    if value is .Some(s) { return .Str(s.clone()) }
+    .Null
+}
+
+priv fn number(value: Option<u64>) -> std.json.Value {
+    if value is .Some(n) { return std.json.Value.from_u64(n) }
+    .Null
+}
+
+priv fn texts(values: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for s in values { items.push(.Str(s.clone())) }
+    .List { items }
+}
+
+priv fn field(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(item) = value.get_view(key) else { return .None }
+    item.as_str()
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value needs { opencode.Network } {
+    let operation = wire.string(input, "op")
+    if operation == "http" || operation == "chunks" || operation == "sse" {
+        return open_code(input, operation) catch { error => failure(error) }
+    }
+    cli(input, operation)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, opencode.Network } {
+    let input = std.sys.Stdio.read_all_bytes(128 * 1024 * 1024) catch { std.sys.IoError { .. } => return 2 }
+    let bytes = input.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        if start == end { continue }
+        let value = wire.parse(bytes[start..end]) catch { std.json.Bad { .. } => return 3 }
+        if wire.emit(run(value).encode()) != 0 { return 1 }
+    }
+    0
+}

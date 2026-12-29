@@ -1,0 +1,83 @@
+namespace owner_contract
+
+// Exercise only public APIs available to a future in-process owner. The
+// runtime outlives its observers. Reattaching can obtain a fresh snapshot,
+// while a detached snapshot cannot alter the registry or issue a generation.
+test "the owner admits and advances a thread with zero or multiple observers" {
+    let dispatch = provider_registry.dispatcher("[]", false)?
+    let plan = dispatch.resolve("pi:work")?
+    let owner = supervisor.CustodyGuard.new(.{ bytes: [9u8; 32] }, .{ value: 4 })
+    let gate = supervisor.SupervisorAdmissionGuard.new(owner)
+    let request = gate.admit(.{ thread_id: "a", command: "agent", cwd: "/project" })?
+    let sessions = supervisor.SupervisorSessionRegistry.new()
+    defer supervisor.SupervisorSessionRegistry.close(move sessions)
+    let generation = request.execution_generation()
+    let registered = sessions.register(.{
+        thread_id: "a", provider_id: plan.provider_id.clone(), instance_id: plan.instance_id.clone(),
+        runtime_lane: plan.lane.clone(), generation, started_at_ms: 10
+    })?
+    assert registered.status == .Launching && registered.instance_id == .Some("work")
+
+    let hook = supervisor.HookCoordinator.accept(r#"{"protocolVersion":1,"agentKind":"worker","threadId":"a","sessionId":"old","pluginVersion":"0.1.0","ts":14,"intent":"session.turn_started"}"#)?
+    let .Some(.Thread(id)) = hook.routing_key() else { assert false; return }
+    let .Some(change) = hook.transition else { assert false; return }
+    let active = sessions.update_state(id.to_owned(), generation, change.status, change.attention, hook.envelope.ts)?
+    assert active.status == .Working && active.updated_at_ms == 14
+
+    let .Some(snapshot) = sessions.get("a") else { assert false; return }
+    let observers = sessions.list()
+    assert observers.len() == 1 && observers[0] == snapshot
+    snapshot.status = .Finished
+    assert sessions.get("a") == .Some(active.clone())
+    assert gate.issued() == 1
+    let retired = sessions.remove("a", generation)?
+    assert retired == active && sessions.is_empty()
+    let next = gate.admit(.{ thread_id: "a", command: "agent", cwd: "/project" })?
+    let current = next.execution_generation()
+    let live = sessions.register(.{
+        thread_id: "a", provider_id: plan.provider_id, instance_id: plan.instance_id,
+        runtime_lane: plan.lane, generation: current, started_at_ms: 22
+    })?
+    assert !gate.is_current(generation) && gate.is_current(current)
+    assert (try sessions.update_state("a", generation, .Error, .Error, 100)) is .Err(.GenerationMismatch { .. })
+    assert (try sessions.remove("a", generation)) is .Err(.GenerationMismatch { .. })
+    assert sessions.list() == [live.clone()]
+    assert sessions.get("a") == .Some(live)
+}
+
+test "one slow client can backpressure its queue without losing the next receipt" {
+    let fast = supervisor.RuntimeEventBuffer.new(.{})
+    let slow = supervisor.RuntimeEventBuffer.new(.{ max_pending_events_per_thread: 1 })
+    defer supervisor.RuntimeEventBuffer.close(move fast)
+    defer supervisor.RuntimeEventBuffer.close(move slow)
+    let event = wire.parse(r#"{"type":"delta","text":"🌊"}"#)?
+    let last = wire.parse(r#"{"type":"end"}"#)?
+    let _ = fast.append("a", event.clone())?
+    let _ = slow.append("a", event.clone())?
+    assert fast.append("a", last.clone())?.seq == 2
+    assert (try slow.enqueue("a", mut last)) is .Err(.Backpressure { scope: .Thread, .. })
+    let .Some(batch) = fast.drain_thread("a") else { assert false; return }
+    assert batch.events.len() == 2 && batch.events[0].event == event && batch.events[1].event == last
+    let .Some(pending) = slow.drain_thread_limited("a", 1, 0) else { assert false; return }
+    assert pending.events[0].seq == 1
+    slow.enqueue("a", mut last)?
+    assert last.is_null()
+    let .Some(retried) = slow.drain_thread("a") else { assert false; return }
+    assert retried.events[0].seq == 2 && retried.events[0].event == batch.events[1].event
+    assert slow.pending_bytes() == 0 && fast.pending_events() == 0
+}
+
+test "terminal presentation retains arbitrary bytes and the original generation" {
+    let guard = supervisor.SupervisorAdmissionGuard.new(supervisor.CustodyGuard.new(.{ bytes: [0u8; 32] }, .{ value: 2 }))
+    let launch = guard.admit(.{ thread_id: "t", command: "shell", cwd: "/work", cols: 97, rows: 39 })?
+    assert wire.field(launch.to_exec_json(), "cols").as_u64() == .Some(97)
+    let id = launch.execution_generation_hex()
+    let limit = framing.FrameLimit { max_bytes: 4096 }
+    let data: Vec<u8> = [0, 27, 128, 255]
+    let frame = framing.encode_pty_output_frame(limit, id, 100, 104, data)?
+    let d = framing.FrameDecoder.new(limit)
+    d.push(frame)
+    let .Some(.PtyOutput(msg)) = d.next()? else { assert false; return }
+    assert std.bytes.cmp(msg.exec_id, id) == .Equal && std.bytes.cmp(msg.data, data) == .Equal
+    assert msg.to_byte == msg.from_byte + data.len()
+}

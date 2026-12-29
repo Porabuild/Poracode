@@ -1,0 +1,28 @@
+namespace bench
+
+priv fn schedule(input: [u8], passes: u64) -> Totals fails { Invalid } {
+    let stages = std.json.decode_bytes<Vec<workflow.Stage>>(input) catch {
+        std.json.Bad { .. } => fail Invalid { reason: "invalid workflow" }
+    }
+    let out = Totals {}
+    let batch = Vec.with_capacity<str>(8)
+    for _ in 0..passes {
+        let dag = workflow.Dag.new(stages.clone()) catch { error => fail Invalid { reason: error.message() } }
+        let run = workflow.Execution.new(move dag)
+        while !run.is_finished() {
+            batch.clear()
+            for node in run.ready_stages(8) { batch.push(node.id.clone()) }
+            if batch.is_empty() { fail Invalid { reason: "deadlocked workflow" } }
+            out.mix(batch.len())
+            for id in batch {
+                run.mark_running(id) catch { error => fail Invalid { reason: error.message() } }
+                out.sample(id)
+                out.items += 1
+            }
+            for id in batch {
+                run.mark_completed(id) catch { error => fail Invalid { reason: error.message() } }
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "owner_contract"
+    caps: []
+    test_deps: [
+        Dep { name: "supervisor", caps: [] }
+        Dep { name: "provider_registry", caps: [] }
+        Dep { name: "hook_contract", caps: [] }
+        Dep { name: "custody", caps: [] }
+        Dep { name: "framing", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+}

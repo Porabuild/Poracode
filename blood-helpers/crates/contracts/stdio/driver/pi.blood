@@ -1,0 +1,97 @@
+namespace stdio_driver
+
+priv fn registry(input: std.json.Value) -> std.json.Value {
+    let rpc = pi.PiRpcRegistry.new()
+    let results: Vec<std.json.Value> = []
+    for step in values(input, "steps") {
+        let now = wire.field(step, "ms").as_u64() ?? 0
+        let frame = wire.field(step, "frame")
+        let dir = wire.string(step, "dir")
+        let value: std.json.Value = match dir {
+            "send" => {
+                let sent = rpc.outbound(frame, now) catch { pi.RpcError { message } => .Some(problem(message)) }
+                sent ?? .Null
+            },
+            "tick" => {
+                let expired = rpc.timeouts(now)
+                expired.sort_by_key { msg => wire.field(msg, "id").encode() }
+                probe.array(move expired)
+            },
+            _ => rpc.translate(dir, move frame, now) ?? .Null
+        }
+        let next = if rpc.next_deadline() is .Some(ms) { std.json.Value.from_u64(ms) } else { std.json.Value.Null }
+        results.push(probe.array([value, next]))
+    }
+    probe.array(move results)
+}
+
+priv fn pi_error(error: pi.PiClientError) -> std.json.Value {
+    match error {
+        .MalformedJson { line, message } => streams.object([("line", string(line)), ("malformed", string(message))]),
+        .Rejected { message, data } => streams.object([("rejected", string(message)), ("data", data.clone() ?? .Null)]),
+        _ => problem(error.describe())
+    }
+}
+
+priv fn pi_event(event: pi.PiEvent) -> std.json.Value {
+    match event {
+        .MessageUpdate(update) => {
+            let raw = update.raw.clone()
+            match update.assistant_message_event {
+                .TextDelta => probe.array([string("text"), maybe_text(update.delta()), raw]),
+                .ThinkingDelta => probe.array([string("thinking"), maybe_text(update.delta()), raw]),
+                .Error => probe.array([string("error"), maybe(update.error_message()), raw]),
+                .Other => probe.array([string("other"), wire.field(wire.field(update.raw, "assistantMessageEvent"), "type"), raw])
+            }
+        },
+        .ToolExecutionStart(t) => probe.array([string("start"), string(t.tool_call_id), string(t.tool_name), maybe_value(t.args()), t.raw.clone()]),
+        .ToolExecutionEnd(t) => probe.array([string("end"), string(t.tool_call_id), string(t.tool_name), .Bool(t.is_error), maybe_value(t.result()), t.raw.clone()]),
+        .AgentEnd(end) => probe.array([string("agent_end"), .Bool(end.will_retry), maybe(end.final_error()), end.raw.clone()]),
+        .Other { event_type, raw } => probe.array([string("event"), string(event_type), raw.clone()])
+    }
+}
+
+priv fn run_pi(input: std.json.Value, op: str, mut trace: Trace)
+    -> std.json.Value fails { pi.PiClientError } {
+    let client = pi.PiClient.new()
+    client.extensions = input.get_view("extensionReply").is_some()
+    match op {
+        "pi_prompt" => trace.writes.push(client.prompt(wire.string(input, "message"), values(input, "images"))?),
+        "pi_request" => trace.writes.push(client.request(wire.string(input, "command"), wire.field(input, "params"))?),
+        "pi_stats" => trace.writes.push(client.get_session_id()?),
+        "pi_switch" => trace.writes.push(client.switch_session(wire.string(input, "path"))?),
+        "pi_stop" => trace.writes.push(client.abort_request()?),
+        "pi_abort" => { trace.writes.push(pi.abort()); return .Null },
+        "pi_next" => {},
+        _ => return .Null
+    }
+    for line in lines(input) {
+        let outcome = client.receive_line(line, 0) { event => trace.events.push(pi_event(event)) }?
+        match move outcome {
+            .Command(data) => {
+                let value = data ?? std.json.Value.Null
+                if op == "pi_stats" { return string(pi.session_id(value)?) }
+                if op == "pi_request" { return value }
+                return .Null
+            },
+            .Extension(_) => {
+                let reply = wire.field(input, "extensionReply")
+                if !reply.is_null() { trace.writes.push(reply) }
+            },
+            .Prompt(end) => {
+                if move end is .Some(last) { return last.raw }
+                return .Null
+            },
+            .Waiting => { if op == "pi_next" && !trace.events.is_empty() { return .Null } },
+            .Closed => return .Null
+        }
+    }
+    if wire.field(input, "quiet").as_bool() == .Some(true) {
+        if client.prompt_until(false, { _ => true }) is .Prompt(end) {
+            if move end is .Some(last) { return last.raw }
+            return .Null
+        }
+    }
+    let _ = client.closed(0) { event => trace.events.push(pi_event(event)) }?
+    .Null
+}

@@ -1,0 +1,94 @@
+namespace stdio_driver
+
+priv fn devin_error(error: devin.DevinClientError) -> std.json.Value {
+    match error {
+        .MalformedJson { line, message } => streams.object([("line", string(line)), ("malformed", string(message))]),
+        .Rpc(e) => streams.object([("rpc", probe.array([string(e.method), std.json.Value.from_i64(e.code),
+            string(e.message), e.data.clone() ?? .Null]))]),
+        _ => problem(error.describe())
+    }
+}
+
+priv fn devin_event(event: devin.DevinEvent) -> std.json.Value {
+    match event {
+        .TextDelta { text, raw } => probe.array([string("text"), string(text), raw.to_owned()]),
+        .ReasoningDelta { text, raw } => probe.array([string("reasoning"), string(text), raw.to_owned()]),
+        .ToolCall(t) => {
+            let locations: Vec<std.json.Value> = []
+            for location in t.locations { locations.push(string(location)) }
+            let phase = if t.phase == .Started { "Started" } else { "Updated" }
+            probe.array([string("tool"), string(phase), string(t.tool_call_id), maybe_text(t.title), maybe_text(t.kind),
+                maybe_text(t.status), .Bool(t.is_terminal()), maybe_value(t.raw_input), maybe(t.content_text),
+                probe.array(move locations), t.raw.to_owned()])
+        },
+        .TurnCompleted(t) => {
+            let status = match t.status {
+                .Completed => "completed", .Cancelled => "cancelled", .Refused => "refused", .Other => "other"
+            }
+            probe.array([string("completed"), string(status), t.raw.clone()])
+        },
+        .Error { failure, raw } => probe.array([string("error"), std.json.Value.from_i64(failure.code),
+            string(failure.message), failure.data.clone() ?? .Null, raw.to_owned()]),
+        .ServerRequest(r) => probe.array([string("request"), r.id.clone(), string(r.method), r.params(), r.raw.clone()]),
+        .SessionUpdate { kind, raw } => probe.array([string("update"), string(kind), raw.to_owned()]),
+        .Notification { method, params } => probe.array([string("notification"), string(method), params.to_owned()])
+    }
+}
+
+priv fn answer(input: std.json.Value, req: devin.AgentRequest) -> devin.Answer {
+    let .Some(handlers) = input.get_view("handlers") else { return .Unknown }
+    let .Some(value) = handlers.get_view(req.method) else { return .Unknown }
+    if value.get_view("error") is .Some(e) {
+        return .Error(devin.DevinRequestError {
+            code: wire.field(e, "code").as_i64() ?? -32603, message: wire.string(e, "message")
+        })
+    }
+    .Result(wire.field(value, "result"))
+}
+
+priv fn run_devin(input: std.json.Value, op: str, mut trace: Trace)
+    -> std.json.Value fails { devin.DevinClientError } {
+    let client = devin.DevinClient.new()
+    client.capability_meta = wire.field(input, "caps")
+    let request = devin.DevinStartSession {
+        cwd: wire.string(input, "cwd"), mcp_servers: values(input, "servers"), meta: (try input.get("meta")).ok()
+    }
+    let id = wire.string(input, "session")
+    match op {
+        "devin_initialize" => trace.writes.push(client.initialize(wire.string(input, "name"), wire.string(input, "version"))?),
+        "devin_start" => trace.writes.push(client.start_session(request)?),
+        "devin_load" => trace.writes.push(client.load_session(id, request)?),
+        "devin_resume" => trace.writes.push(client.resume_session(id, request)?),
+        "devin_prompt" => trace.writes.push(client.send_prompt(id, wire.string(input, "message"))?),
+        "devin_external" => client.session_prompt_reply(id, wire.string(input, "requestId"))?,
+        "devin_config" => trace.writes.push(client.set_config_option(id, wire.string(input, "config"), wire.string(input, "value"))?),
+        "devin_close" => trace.writes.push(client.close_session(id)?),
+        "devin_cancel" => { trace.writes.push(devin.cancel(id)?); return .Null },
+        "devin_idle" => {},
+        _ => return .Null
+    }
+    if !trace.writes.is_empty() { let _ = client.sent()? }
+    for line in lines(input) {
+        let outcome = if op == "devin_idle" {
+            client.pump_idle(id, .Some(line.clone())) { event => trace.events.push(devin_event(event)) }?
+        } else {
+            client.receive_line(line) { event => trace.events.push(devin_event(event)) }?
+        }
+        match move outcome {
+            .Initialized(i) => return probe.array([maybe(i.agent_name), maybe(i.agent_version), .Bool(i.load_session), .Bool(i.supports_resume), i.raw]),
+            .Session(s) => return probe.array([string(s.session_id), s.raw]),
+            .Config(data) => return data,
+            .SessionClosed => return .Null,
+            .Turn(turn) => return turn.raw,
+            .Request(req) => {
+                trace.writes.push(req.answer(answer(input, req)))
+                devin.AgentRequest.answered(move req) { event => trace.events.push(devin_event(event)) }
+            },
+            .Waiting => {},
+            .Closed => return .Bool(false)
+        }
+        if op == "devin_idle" { return .Bool(true) }
+    }
+    let _ = client.closed() { event => trace.events.push(devin_event(event)) }?
+    .Bool(false)
+}

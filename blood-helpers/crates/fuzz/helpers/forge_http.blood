@@ -1,0 +1,29 @@
+namespace forge_http
+
+test "only unambiguous HTTPS authorities survive request parsing" (seed: u64, mut tape: std.Tape) {
+    let pieces = ["https://", "http://", "https:", "//", "/", "\\", "host", "user", "@", ":443", ":0",
+        "#", "?", "%00", "\r", "\t", " ", "127.0.0.1", "localhost", "\0"]
+    let text = ""
+    if seed % 2 == 0 { text.push("https://forge.example") }
+    for i in 0..tape.pick(12) { text.push(pieces[tape.pick(pieces.len())]) }
+    let raw = "{\"url\":${std.json.encode(text)},\"method\":\"GET\",\"headers\":{}}"
+    let request = parse_request(raw)?
+    if (try validate(request)) is .Ok(url) {
+        assert url.scheme == "https"
+        assert !url.host.is_empty() && url.userinfo.is_empty()
+        assert url.fragment.is_none() && !url.text.contains("\0")
+    }
+}
+
+test "port-qualified proxy bypass never reaches an adjacent port" (seed: u64, mut tape: std.Tape) {
+    let port = tape.pick(65534) + 1
+    let adjacent = port + 1
+    let target = std.url.parse("https://h$seed.invalid:$port/")?
+    let bypass = "h$seed.invalid:$adjacent,other:$port"
+    let .Some(proxy) = proxy_for(target, .Some("https://proxy.invalid"), .Some(bypass))? else {
+        assert false
+        return
+    }
+    assert !proxy.is_no_proxy(target.host)
+    assert proxy.is_no_proxy("other")
+}

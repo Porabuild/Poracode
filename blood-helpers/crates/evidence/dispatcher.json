@@ -1,0 +1,558 @@
+{
+  "runs": 9,
+  "compiler": "Blood 0.0.25",
+  "profile": "blood build --release",
+  "test": "100,000 route lookups, alternating execution order",
+  "implementations": {
+    "before": {
+      "lookup": "resolve",
+      "image_sha256": "35cc91deec093790be610cd60a36933df888b49bcbbe1f8397ff2436812115be",
+      "sources": {
+        "bench/routing.blood": "9159021b318d1ca33e417c40253f4bedf0d16c38df102e23802cc80c3c29b563",
+        "supervisor/core/dispatcher.blood": "ceda0fc8fce5008651cca23988a0d42b0fe848fafd3f3ef94688aa88c3e98d88"
+      }
+    },
+    "after": {
+      "lookup": "route",
+      "image_sha256": "335762cfcdb5c3470ab92a52671615857b6e3bde00bebaf06b41b0cf96096adb",
+      "sources": {
+        "bench/routing.blood": "b9c4c21d59eabe7b6d174a0951de3185df6615cc71f1baaaac81da12a4a44c52",
+        "supervisor/core/dispatcher.blood": "afe6e433ef3e1262922f0cf9cf43f306ae032764bbb1a08734bd313c9a10e19a"
+      }
+    }
+  },
+  "workloads": {
+    "dispatch": {
+      "passes": 100,
+      "pairs": 9,
+      "unit": "decisions/s",
+      "input_sha256": "bd6b7a7b1784ea46acd320a6a71f317c910614a34a53c3738a68bd0c96c26aee",
+      "checksum": 9167362431121099297,
+      "warmup_checksums": [6104029132656062289, 45451260500670690],
+      "samples": {
+        "before": [
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.206125,
+            "wall_ms": 9.349791,
+            "cpu_ms": 7.842,
+            "user_ms": 6.671,
+            "system_ms": 1.171,
+            "peak_bytes": 2883584,
+            "ns_per_item": 62.06125,
+            "rate": 16113114.060706157
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.150625,
+            "wall_ms": 10.416792,
+            "cpu_ms": 7.887999999999999,
+            "user_ms": 6.464999999999999,
+            "system_ms": 1.423,
+            "peak_bytes": 2883584,
+            "ns_per_item": 61.50625,
+            "rate": 16258510.31399248
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.51125,
+            "wall_ms": 9.583208,
+            "cpu_ms": 7.478,
+            "user_ms": 6.3759999999999994,
+            "system_ms": 1.1019999999999999,
+            "peak_bytes": 2883584,
+            "ns_per_item": 65.1125,
+            "rate": 15358034.171626031
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.599125,
+            "wall_ms": 10.574,
+            "cpu_ms": 8.306999999999999,
+            "user_ms": 6.699999999999999,
+            "system_ms": 1.607,
+            "peak_bytes": 2867200,
+            "ns_per_item": 65.99125,
+            "rate": 15153524.141458148
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.580208,
+            "wall_ms": 10.138583,
+            "cpu_ms": 8.293,
+            "user_ms": 6.609999999999999,
+            "system_ms": 1.6829999999999998,
+            "peak_bytes": 2883584,
+            "ns_per_item": 65.80208,
+            "rate": 15197087.994786792
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.642542,
+            "wall_ms": 10.52975,
+            "cpu_ms": 8.426,
+            "user_ms": 6.765999999999999,
+            "system_ms": 1.66,
+            "peak_bytes": 2883584,
+            "ns_per_item": 66.42542,
+            "rate": 15054477.638229461
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 5.879875,
+            "wall_ms": 9.4705,
+            "cpu_ms": 7.481,
+            "user_ms": 6.311,
+            "system_ms": 1.17,
+            "peak_bytes": 2899968,
+            "ns_per_item": 58.79875,
+            "rate": 17007164.26794787
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.520625,
+            "wall_ms": 9.750042,
+            "cpu_ms": 8.163,
+            "user_ms": 6.980999999999999,
+            "system_ms": 1.182,
+            "peak_bytes": 2883584,
+            "ns_per_item": 65.20625,
+            "rate": 15335953.225342663
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 6.616,
+            "wall_ms": 9.898,
+            "cpu_ms": 8.046999999999999,
+            "user_ms": 6.962,
+            "system_ms": 1.085,
+            "peak_bytes": 2916352,
+            "ns_per_item": 66.16,
+            "rate": 15114873.035066506
+          }
+        ],
+        "after": [
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 3.73025,
+            "wall_ms": 7.147416,
+            "cpu_ms": 5.657,
+            "user_ms": 4.358,
+            "system_ms": 1.299,
+            "peak_bytes": 2916352,
+            "ns_per_item": 37.3025,
+            "rate": 26807854.70142752
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 4.134,
+            "wall_ms": 8.188166,
+            "cpu_ms": 5.972999999999999,
+            "user_ms": 4.492999999999999,
+            "system_ms": 1.48,
+            "peak_bytes": 2949120,
+            "ns_per_item": 41.34,
+            "rate": 24189646.831156265
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 3.847167,
+            "wall_ms": 7.046917,
+            "cpu_ms": 5.182,
+            "user_ms": 4.0889999999999995,
+            "system_ms": 1.093,
+            "peak_bytes": 2883584,
+            "ns_per_item": 38.47167,
+            "rate": 25993152.883667383
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 3.147333,
+            "wall_ms": 6.776125,
+            "cpu_ms": 4.9239999999999995,
+            "user_ms": 3.8069999999999995,
+            "system_ms": 1.117,
+            "peak_bytes": 2899968,
+            "ns_per_item": 31.47333,
+            "rate": 31772932.829160437
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 3.834542,
+            "wall_ms": 7.774416,
+            "cpu_ms": 6.078,
+            "user_ms": 4.5329999999999995,
+            "system_ms": 1.545,
+            "peak_bytes": 2899968,
+            "ns_per_item": 38.34542,
+            "rate": 26078733.783591364
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 3.758958,
+            "wall_ms": 6.967166,
+            "cpu_ms": 5.343,
+            "user_ms": 4.253,
+            "system_ms": 1.09,
+            "peak_bytes": 2899968,
+            "ns_per_item": 37.58958,
+            "rate": 26603117.14044158
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 3.707375,
+            "wall_ms": 7.282125,
+            "cpu_ms": 5.76,
+            "user_ms": 4.449,
+            "system_ms": 1.311,
+            "peak_bytes": 2916352,
+            "ns_per_item": 37.07375,
+            "rate": 26973262.753295794
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 4.125208,
+            "wall_ms": 7.918667,
+            "cpu_ms": 5.799,
+            "user_ms": 4.319,
+            "system_ms": 1.48,
+            "peak_bytes": 2899968,
+            "ns_per_item": 41.25208,
+            "rate": 24241201.898183074
+          },
+          {
+            "items": 100000,
+            "bytes": 0,
+            "checksum": 9167362431121099297,
+            "work_ms": 4.105792,
+            "wall_ms": 8.659416,
+            "cpu_ms": 5.9239999999999995,
+            "user_ms": 4.351,
+            "system_ms": 1.573,
+            "peak_bytes": 2916352,
+            "ns_per_item": 41.05792,
+            "rate": 24355836.827584058
+          }
+        ]
+      },
+      "median": {
+        "before": {
+          "wall_ms": 9.898,
+          "cpu_ms": 8.046999999999999,
+          "peak_bytes": 2883584,
+          "work_ms": 6.520625,
+          "ns_per_item": 65.20625,
+          "rate": 15335953.225342663
+        },
+        "after": {
+          "wall_ms": 7.282125,
+          "cpu_ms": 5.76,
+          "peak_bytes": 2899968,
+          "work_ms": 3.834542,
+          "ns_per_item": 38.34542,
+          "rate": 26078733.783591364
+        }
+      }
+    },
+    "fanout": {
+      "passes": 100,
+      "pairs": 9,
+      "unit": "deliveries/s",
+      "input_sha256": "bd6b7a7b1784ea46acd320a6a71f317c910614a34a53c3738a68bd0c96c26aee",
+      "checksum": 11004987883041612204,
+      "warmup_checksums": [10256914223406001022, 17935387998510616938],
+      "samples": {
+        "before": [
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 119.049209,
+            "wall_ms": 123.01275,
+            "cpu_ms": 115.43999999999998,
+            "user_ms": 111.75299999999999,
+            "system_ms": 3.687,
+            "peak_bytes": 5881856,
+            "ns_per_item": 297.6230225,
+            "rate": 3359955.125783322
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 138.195458,
+            "wall_ms": 142.013042,
+            "cpu_ms": 132.43499999999997,
+            "user_ms": 128.83899999999997,
+            "system_ms": 3.5959999999999996,
+            "peak_bytes": 5898240,
+            "ns_per_item": 345.488645,
+            "rate": 2894451.133119006
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 92.995125,
+            "wall_ms": 97.194125,
+            "cpu_ms": 93.667,
+            "user_ms": 90.947,
+            "system_ms": 2.7199999999999998,
+            "peak_bytes": 5931008,
+            "ns_per_item": 232.4878125,
+            "rate": 4301300.740226975
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 119.38325,
+            "wall_ms": 123.087417,
+            "cpu_ms": 117.25699999999999,
+            "user_ms": 114.13699999999999,
+            "system_ms": 3.12,
+            "peak_bytes": 5881856,
+            "ns_per_item": 298.458125,
+            "rate": 3350553.7837175652
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 109.113083,
+            "wall_ms": 112.53725,
+            "cpu_ms": 106.90899999999999,
+            "user_ms": 104.27399999999999,
+            "system_ms": 2.635,
+            "peak_bytes": 5816320,
+            "ns_per_item": 272.7827075,
+            "rate": 3665921.528401869
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 86.414292,
+            "wall_ms": 90.298,
+            "cpu_ms": 87.842,
+            "user_ms": 85.726,
+            "system_ms": 2.1159999999999997,
+            "peak_bytes": 5881856,
+            "ns_per_item": 216.03573,
+            "rate": 4628863.938386488
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 114.025875,
+            "wall_ms": 117.842416,
+            "cpu_ms": 111.03999999999999,
+            "user_ms": 107.103,
+            "system_ms": 3.9369999999999994,
+            "peak_bytes": 5914624,
+            "ns_per_item": 285.0646875,
+            "rate": 3507975.7116531665
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 77.921375,
+            "wall_ms": 81.274,
+            "cpu_ms": 79.14099999999999,
+            "user_ms": 77.758,
+            "system_ms": 1.383,
+            "peak_bytes": 5816320,
+            "ns_per_item": 194.8034375,
+            "rate": 5133379.640695509
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 78.953209,
+            "wall_ms": 83.532333,
+            "cpu_ms": 80.431,
+            "user_ms": 78.968,
+            "system_ms": 1.4629999999999999,
+            "peak_bytes": 5832704,
+            "ns_per_item": 197.3830225,
+            "rate": 5066291.859017408
+          }
+        ],
+        "after": [
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 136.089833,
+            "wall_ms": 139.754083,
+            "cpu_ms": 128.47199999999998,
+            "user_ms": 123.89299999999999,
+            "system_ms": 4.579,
+            "peak_bytes": 5931008,
+            "ns_per_item": 340.2245825,
+            "rate": 2939234.9978120704
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 121.177083,
+            "wall_ms": 125.308334,
+            "cpu_ms": 117.73899999999999,
+            "user_ms": 113.393,
+            "system_ms": 4.346,
+            "peak_bytes": 5914624,
+            "ns_per_item": 302.9427075,
+            "rate": 3300954.1911485028
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 112.684167,
+            "wall_ms": 118.134208,
+            "cpu_ms": 110.56299999999999,
+            "user_ms": 107.13499999999999,
+            "system_ms": 3.428,
+            "peak_bytes": 5849088,
+            "ns_per_item": 281.7104175,
+            "rate": 3549744.4818489896
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 110.123208,
+            "wall_ms": 113.528083,
+            "cpu_ms": 108.18799999999999,
+            "user_ms": 105.106,
+            "system_ms": 3.082,
+            "peak_bytes": 5881856,
+            "ns_per_item": 275.30802,
+            "rate": 3632295.2015709532
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 95.6805,
+            "wall_ms": 99.112167,
+            "cpu_ms": 94.829,
+            "user_ms": 92.542,
+            "system_ms": 2.287,
+            "peak_bytes": 5881856,
+            "ns_per_item": 239.20125,
+            "rate": 4180580.1600117055
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 117.798708,
+            "wall_ms": 122.016209,
+            "cpu_ms": 114.04099999999998,
+            "user_ms": 110.398,
+            "system_ms": 3.643,
+            "peak_bytes": 5914624,
+            "ns_per_item": 294.49677,
+            "rate": 3395622.9808564624
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 84.510875,
+            "wall_ms": 87.607458,
+            "cpu_ms": 85.53399999999999,
+            "user_ms": 83.54299999999999,
+            "system_ms": 1.9909999999999997,
+            "peak_bytes": 5849088,
+            "ns_per_item": 211.2771875,
+            "rate": 4733118.666680472
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 76.370666,
+            "wall_ms": 79.952583,
+            "cpu_ms": 78.101,
+            "user_ms": 76.502,
+            "system_ms": 1.599,
+            "peak_bytes": 5881856,
+            "ns_per_item": 190.926665,
+            "rate": 5237613.090869209
+          },
+          {
+            "items": 400000,
+            "bytes": 54400000,
+            "checksum": 11004987883041612204,
+            "work_ms": 76.993166,
+            "wall_ms": 80.515708,
+            "cpu_ms": 78.286,
+            "user_ms": 76.99099999999999,
+            "system_ms": 1.295,
+            "peak_bytes": 5881856,
+            "ns_per_item": 192.482915,
+            "rate": 5195266.291556318
+          }
+        ]
+      },
+      "median": {
+        "before": {
+          "wall_ms": 112.53725,
+          "cpu_ms": 106.90899999999999,
+          "peak_bytes": 5881856,
+          "work_ms": 109.113083,
+          "ns_per_item": 272.7827075,
+          "rate": 3665921.528401869
+        },
+        "after": {
+          "wall_ms": 113.528083,
+          "cpu_ms": 108.18799999999999,
+          "peak_bytes": 5881856,
+          "work_ms": 110.123208,
+          "ns_per_item": 275.30802,
+          "rate": 3632295.2015709532
+        }
+      }
+    }
+  }
+}

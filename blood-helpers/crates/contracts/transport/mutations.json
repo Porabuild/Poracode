@@ -1,0 +1,56 @@
+[
+  {
+    "path": "supervisor/transport/launch.blood",
+    "before": "wire.string(value, \"role\") == \"host\"",
+    "after": "wire.string(value, \"role\") == \"supervisor\"",
+    "tests": ["validates_only_the_versioned_host_hello"]
+  },
+  {
+    "path": "supervisor/transport/envelopes.blood",
+    "before": "out.push_str(r#\"{\"kind\":\"message\",\"classification\":\"#)",
+    "after": "out.push_str(r#\"{\"kind\":\"event\",\"classification\":\"#)",
+    "tests": ["typed_frames_preserve_original_json_and_multibyte_lengths"]
+  },
+  {
+    "path": "supervisor/transport/launch.blood",
+    "before": "timeout > MAX_TIMEOUT_MS",
+    "after": "timeout > MAX_TIMEOUT_MS + 1",
+    "tests": ["one_shot_timeout_is_optional_bounded_and_scoped_to_one_shot"]
+  },
+  {
+    "path": "supervisor/transport/launch.blood",
+    "before": "timeout.is_some() && explicit_end",
+    "after": "timeout.is_some() || explicit_end",
+    "tests": ["sync_one_shot_host_eof_keeps_output_relay_only_after_explicit_stdin_end"]
+  },
+  {
+    "path": "supervisor/transport/launch.blood",
+    "before": "if graceful && mode != .OneShot",
+    "after": "if graceful && mode == .Terminal",
+    "tests": ["graceful_stdin_eof_is_opt_in_and_scoped_to_one_shot"]
+  },
+  {
+    "path": "supervisor/acp/transport.blood",
+    "before": "let changed = normalize_legacy_client_request(mut message)",
+    "after": "let changed = false",
+    "tests": ["acp_jsonl_transport_normalizes_requests_and_preserves_event_order"]
+  },
+  {
+    "path": "supervisor/acp/transport.blood",
+    "before": "if requests.resolve(key) != .Matched",
+    "after": "if requests.resolve(key) == .Suppressed",
+    "tests": ["acp_stdout_drops_responses_with_uncorrelatable_or_oversized_ids"]
+  },
+  {
+    "path": "supervisor/transport/session.blood",
+    "before": "bytes.push_str(reply)",
+    "after": "bytes.push_str(\"{}\")",
+    "tests": ["acp_parse_error_round_trips_before_normalized_stdio_messages"]
+  },
+  {
+    "path": "supervisor/transport/lifecycle.blood",
+    "before": "if !s.options.graceful_stdin_eof { return .Retire }",
+    "after": "if s.options.graceful_stdin_eof { return .Retire }",
+    "tests": ["opt_in_transport_eof_closes_stdin_before_killing_child"]
+  }
+]

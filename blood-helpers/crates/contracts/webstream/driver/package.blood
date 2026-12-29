@@ -1,0 +1,10 @@
+Package {
+    name: "webstream_driver"
+    entry: "webstream_driver.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "opencode", caps: [] }
+        Dep { name: "claude_stream", caps: [] }
+    ]
+    caps: [.Stdio, .Net, .Clock, .Scheduler]
+}

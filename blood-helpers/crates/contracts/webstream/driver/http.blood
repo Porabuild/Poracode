@@ -1,0 +1,93 @@
+namespace webstream_driver
+
+priv fn event(item: opencode.SseEvent) -> std.json.Value {
+    array([optional(item.event), .Str(item.data.clone()), optional(item.id), number(item.retry)])
+}
+
+priv fn failure(error: opencode.OpenCodeClientError) -> std.json.Value {
+    match error {
+        .Io { .. } => array([.Str("io")]),
+        .MalformedResponse(message) => array([.Str("http"), .Str(message.clone())]),
+        .HttpStatus { status, body } => array([.Str("status"), std.json.Value.from_u64(status.to_u64()), .Str(body.clone())]),
+        .MalformedJson { context, body, .. } => array([.Str("json"), .Str(context.clone()), .Str(body.clone())]),
+        .InvalidMessage(message) => array([.Str("invalid"), .Str(message.clone())])
+    }
+}
+
+priv fn values(input: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let result: Vec<std.json.Value> = []
+    if input.get_view(key) is .Some(value) && value is .List { items } {
+        for i in 0..items.len() { result.push(items[i].clone()) }
+    }
+    result
+}
+
+priv fn session(move value: opencode.OpenCodeSession) -> std.json.Value {
+    array([.Str(value.id), value.raw])
+}
+
+priv fn http(input: std.json.Value) -> std.json.Value needs { opencode.Network } fails { opencode.OpenCodeClientError } {
+    let port = wire.field(input, "port").as_u64() ?? 0
+    if port == 0 || port > 65535 { return .Null }
+    let address = std.sys.SocketAddr.localhost(port.to_u16())
+    let timeout = wire.field(input, "timeout").as_u64() ?? 3000
+    let client = opencode.OpenCodeClient.new(address).with_authorization("Basic Zml4dHVyZQ==").with_timeout(timeout)
+    let id = wire.string(input, "id")
+    let name = wire.string(input, "name")
+    let text = wire.string(input, "text")
+    let dir = wire.string(input, "dir")
+    let steer = wire.field(input, "steer").as_bool() ?? false
+    match wire.string(input, "action") {
+        "create" => return session(client.create_session(.{ title: field(input, "text"), directory: field(input, "dir") })?),
+        "resume" => return session(client.get_session(id)?),
+        "interrupt" => return .Bool(client.interrupt_session(id)?),
+        "model" => client.switch_model(id, name, text, field(input, "variant"))?,
+        "agent" => client.switch_agent(id, name)?,
+        "rules" => client.set_permissions(id, values(input, "rules"))?,
+        "ready" => return .Bool(client.plugins_ready(dir)?),
+        "generate" => return .Str(client.generate(id, text)?),
+        "delete" => client.delete_session(id)?,
+        "send" => client.send_prompt(id, text)?,
+        "steer" => client.steer_prompt(id, text)?,
+        "prompt" => client.send_prompt_with_attachments(id, text, values(input, "files"), values(input, "skills"), steer)?,
+        "compact" => client.compact_session(id, steer)?,
+        "models" => return client.list_models(dir)?,
+        "commands" => return client.list_commands(dir)?,
+        "skills" => return client.list_skills(dir)?,
+        "agents" => return client.list_agents(dir)?,
+        "config" => return client.goal_config(dir)?,
+        "goal" => return client.native_goal(dir, id)? ?? .Null,
+        "command" => client.session_command(id, name, text)?,
+        "command_files" => client.session_command_with_attachments(id, name, text, values(input, "files"), values(input, "skills"), steer)?,
+        "permission" => client.reply_permission(id, name, wire.field(input, "response"))?,
+        "form" => client.reply_form(id, name, wire.field(input, "response"), wire.field(input, "reject").as_bool() ?? false)?,
+        "rollback" => return optional(client.rollback_boundary(id, wire.field(input, "turns").as_u64() ?? 0)?),
+        "revert" => client.revert_session(id, name)?,
+        "events" => {
+            let stream = client.subscribe_events()?
+            defer opencode.OpenCodeEventStream.close(move stream)
+            let out: Vec<std.json.Value> = []
+            while stream.next_event()? is .Some(item) { out.push(event(item)) }
+            return array(move out)
+        },
+        _ => return .Null
+    }
+    .Bool(true)
+}
+
+priv fn open_code(input: std.json.Value, op: str)
+    -> std.json.Value needs { opencode.Network } fails { opencode.OpenCodeClientError } {
+    if op == "http" { return http(input)? }
+    let raw = wire.string(input, "input")
+    let at: u64 = 0
+    if op == "sse" {
+        let reader = opencode.SseReader.new()
+        let out: Vec<std.json.Value> = []
+        while reader.next_event(raw, mut at, true)? is .Some(item) { out.push(event(item)) }
+        return array(move out)
+    }
+    let decoded = std.bytes.Bytes.new()
+    let reader = opencode.ChunkedReader.new()
+    while !reader.finished() { reader.read(raw, mut at, true, mut decoded)? }
+    .Str(std.bytes.Bytes.into_str_lossy(move decoded))
+}

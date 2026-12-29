@@ -1,0 +1,117 @@
+[
+  {
+    "path": "hello/probe.blood",
+    "before": "identity.protocol_version == version",
+    "after": "identity.protocol_version >= version",
+    "tests": ["protocol_compatibility_is_exact"]
+  },
+  {
+    "path": "hello/probe.blood",
+    "before": "provider_child.Child.spawn_probe(cmd) catch { std.sys.IoError { kind, .. } => fail .Io(kind) }",
+    "after": "provider_child.Child.spawn_probe(cmd) catch { std.sys.IoError { kind: .NotFound, .. } => fail .Io(.Invalid), std.sys.IoError { kind, .. } => fail .Io(kind) }",
+    "tests": ["probe_from_runtime_reports_missing_executable"]
+  },
+  {
+    "path": "hello/probe.blood",
+    "before": "if pending.bytes.len() > limit",
+    "after": "if pending.bytes.len() > limit.saturating_add(131072)",
+    "tests": [
+      "hello_drains_output_and_rejects_oversized_output",
+      "windows_probe_is_hidden_and_bounds_output_and_exit"
+    ]
+  },
+  {
+    "path": "hello/probe.blood",
+    "before": "if remaining == 0 { fail .TimedOut }",
+    "after": "if remaining == 0 { fail .InvalidData }",
+    "tests": ["hello_timeout_includes_stdout_held_by_a_descendant"]
+  },
+  {
+    "path": "hello/launch.blood",
+    "before": "if name == \"resources\"",
+    "after": "if name == \"resource\"",
+    "tests": ["only_a_packaged_owner_identifies_an_implicit_resources_root"]
+  },
+  {
+    "path": "hello/manifest.blood",
+    "before": "wire.string(settings, \"bloodHelpersBackend\") == \"blood\"",
+    "after": "wire.string(settings, \"bloodHelpersBackend\") != \"rust\"",
+    "tests": ["old_unknown_and_invalid_settings_never_request_blood"]
+  },
+  {
+    "path": "hello/selection.blood",
+    "before": "result.fallback(.Unavailable, .None)",
+    "after": "result.fallback(.Missing, .None)",
+    "tests": ["absent_installation_is_a_reversible_rust_fallback"]
+  },
+  {
+    "path": "hello/validation.blood",
+    "before": "executor-inventory-pages-v1",
+    "after": "executor-inventory-pages-v2",
+    "tests": [
+      "verifies_every_slot_including_config_version_and_inventory_capability",
+      "all_or_nothing_preflight_has_no_sibling_or_raw_error_leaks",
+      "staged_bundle_matches_host_contract"
+    ]
+  },
+  {
+    "path": "hello/catalog.blood",
+    "before": "slot: \"wslfs\", dir: \"wsl-helpers/wslfs\", platform: \"linux\"",
+    "after": "slot: \"wslfs\", dir: \"wsl-helpers/wslfs\", platform: \"win32\"",
+    "tests": ["each_platform_requires_its_own_programs"]
+  },
+  {
+    "path": "hello/manifest.blood",
+    "before": "digest == wire.string(record, \"sha256\")",
+    "after": "!digest.is_empty() && !wire.string(record, \"sha256\").is_empty()",
+    "tests": ["wsl_programs_are_optional_together_and_never_run_unverified"]
+  },
+  {
+    "path": "hello/inventory.blood",
+    "before": "if slot == name { return true }",
+    "after": "if slot == name && slot != \"execd\" { return true }",
+    "tests": ["the_rust_inventory_starts_only_what_the_host_starts_itself"]
+  },
+  {
+    "path": "hello/batch.blood",
+    "before": ".TimedOut => .Timeout",
+    "after": ".TimedOut => .Invalid",
+    "tests": ["preflight_uses_one_deadline_and_rust_does_not_run_blood"]
+  },
+  {
+    "path": "forge-http/request.blood",
+    "before": "url.scheme != \"https\"",
+    "after": "url.scheme != \"https\" && url.scheme != \"http\"",
+    "tests": ["rejects_non_https_and_credential_bearing_urls"]
+  },
+  {
+    "path": "forge-http/request.blood",
+    "before": "\"GET\" | \"HEAD\" | \"OPTIONS\" => { if request.body.is_some()",
+    "after": "\"GET\" | \"HEAD\" | \"OPTIONS\" => { if request.body.is_none()",
+    "tests": ["a_delete_may_carry_a_body_and_a_read_may_not"]
+  },
+  {
+    "path": "forge-http/proxy.blood",
+    "before": "parsed.scheme != \"http\" && parsed.scheme != \"https\"",
+    "after": "parsed.scheme != \"http\" && parsed.scheme != \"https\" && parsed.scheme != \"socks5\"",
+    "tests": ["rejects_unsupported_proxy_schemes"]
+  },
+  {
+    "path": "forge-http/proxy.blood",
+    "before": "valid_port(suffix)? == default_port(target)",
+    "after": "valid_port(suffix)? != default_port(target)",
+    "tests": ["matches_port_qualified_no_proxy_entries_to_the_target_port"]
+  },
+  {
+    "path": "forge-http/proxy.blood",
+    "before": "a <= address && address <= b",
+    "after": "a <= address && address >= b",
+    "tests": ["bypasses_proxy_for_ip_ranges"]
+  },
+  {
+    "path": "forge-http/request.blood",
+    "before": "request.proxy_url.is_some() || request.no_proxy.is_some()",
+    "after": "request.proxy_url.is_some() && request.no_proxy.is_some()",
+    "tests": ["distro_helper_rejects_caller_supplied_proxy_configuration"]
+  }
+]

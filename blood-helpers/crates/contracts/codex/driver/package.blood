@@ -1,0 +1,11 @@
+Package {
+    name: "codex_driver"
+    entry: "codex_driver.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "codex", caps: [] }
+        Dep { name: "probe", caps: [.Stdio] }
+    ]
+    caps: [.Stdio]
+}

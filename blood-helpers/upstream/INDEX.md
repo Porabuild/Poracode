@@ -17,6 +17,17 @@ git grep -n "UPSTREAM(blood/"
 | [007](blood/007-packed-relocations-linker.md)  | `packed-relocations-linker`  | The default linker ignores packed relocations                | Linux (glibc) | Seen with 0.0.23 on Ubuntu 24.04. Not retested without LLD on 0.0.25. |
 | [008](blood/008-macos-deployment-floor.md)     | `macos-deployment-floor`     | The macOS deployment target is fixed                         | macOS         | Reproduced on 0.0.25.                                                 |
 
+## Supervisor and runtime libraries
+
+| Note                                        | Slug                      | Problem                                             | Platforms | State                             |
+| ------------------------------------------- | ------------------------- | --------------------------------------------------- | --------- | --------------------------------- |
+| [021](blood/021-str-clear-vm.md)            | `str-clear-vm`            | The VM refuses pure string clearing                 | VM        | Reproduced on 0.0.25.             |
+| [022](blood/022-inotify-errno.md)           | `inotify-errno`           | Watch registration and reads lose errno             | Linux     | Confirmed in the 0.0.25 source.   |
+| [023](blood/023-windows-resource-export.md) | `windows-resource-export` | IR exports carry bootstrap resources                | Windows   | Reproduced for x64 MSVC on macOS. |
+| [024](blood/024-windows-child-exit.md)      | `windows-child-exit`      | Windows exit codes are narrowed to a byte           | Windows   | Reproduced on 0.0.25.             |
+| [025](blood/025-windows-pipe-write.md)      | `windows-pipe-write`      | Child stdin writes can wait indefinitely            | Windows   | Confirmed in the 0.0.25 source.   |
+| [026](blood/026-dirfd-layer-windows.md)     | `dirfd-layer-windows`     | Windows rejects a layer using directory descriptors | Windows   | Reproduced on 0.0.25.             |
+
 ## Removed
 
 | Slug              | Problem                                                                                                           | Removed with |

@@ -1,0 +1,199 @@
+namespace muse_driver
+
+priv fn registry(input: std.json.Value) -> std.json.Value {
+    let r = muse.MuseRpcRegistry.new()
+    let trace: Vec<std.json.Value> = []
+    let .List { items } = wire.field(input,"steps") else { return .Null }
+    for step in items.view_of() {
+        let now = wire.field(step,"ms").as_u64() ?? 0
+        let frame = wire.field(step,"frame")
+        let dir = wire.string(step,"dir")
+        let value: std.json.Value = try {
+            match dir {
+                "send" => r.outbound(frame,now)? ?? .Null,
+                "tick" => {
+                    let replies = r.timeouts(now)
+                    replies.sort_by_key { msg => wire.field(msg,"id").encode() }
+                    probe.array(move replies)
+                },
+                _ => r.translate(dir,move frame,now)? ?? .Null
+            }
+        } catch { muse.ProtocolError { message } => streams.object([("error",.Str(message))]) }
+        let next: std.json.Value = .Null
+        if r.next_deadline() is .Some(ms) { next = std.json.Value.from_u64(ms) }
+        trace.push(probe.array([value,next]))
+    }
+    probe.array(move trace)
+}
+
+priv fn option(obj: std.json.Value, field: str) -> Option<str> {
+    obj.get_view(field)?.as_str()
+}
+
+priv fn flag(obj: std.json.Value, field: str) -> bool { wire.field(obj, field).as_bool() == .Some(true) }
+
+priv fn start(mut c: muse.MuseClient, input: std.json.Value, op: str)
+    -> Option<std.json.Value> needs { std.sys.Clock, std.sys.Random } fails { muse.MuseClientError } {
+    let model = wire.string(input,"model")
+    let session = wire.string(input,"session")
+    let approval: muse.MuseApprovalMode = match wire.string(input,"approval") {
+        "allowAll" => .AllowAll, "promptUnmatched" => .PromptUnmatched, _ => .OnRequest
+    }
+    let servers: Option<std.json.Value> = .None
+    if input.get_view("servers") is .Some(value) { servers = .Some(value.to_owned()) }
+    match op {
+        "initialize" => {
+            let capabilities: Vec<str> = []
+            if wire.field(input,"caps") is .List { items } {
+                for item in items.view_of() { if item.as_str() is .Some(cap) { capabilities.push(cap) } }
+            }
+            .Some(c.initialize_with_capabilities(wire.string(input,"name"),wire.string(input,"version"),
+                capabilities,flag(input,"experimental"))?)
+        },
+        "start" => .Some(c.start_session(muse.MuseStartSession {
+            workspace_root: wire.string(input,"root"), model, approval_mode: approval, provider_id: option(input,"provider"),
+            permission_profile: option(input,"profile"), previous_session_id: option(input,"previous"), mcp_servers: servers
+        })?),
+        "resume" => .Some(c.resume_session(muse.MuseResumeSession {
+            session_id: session, model: option(input,"model"), permission_profile: option(input,"profile"), mcp_servers: servers
+        })?),
+        "profile" => .Some(c.read_only_profile()?),
+        "provider" => .Some(c.resolve_provider_id(model)?),
+        "approval" => .Some(c.set_approval_mode(session,approval)?),
+        "setModel" => c.set_model(session,model)?,
+        "cancel" => .Some(c.cancel(session,option(input,"turn"))?),
+        "command" => .Some(c.session_command(wire.string(input,"method"),wire.field(input,"params"))?),
+        "prompt" => {
+            let prompt = wire.string(input,"prompt")
+            .Some(c.send_prompt_with_effort(session,prompt,option(input,"display") ?? prompt.clone(),option(input,"effort"))?)
+        },
+        _ => .None
+    }
+}
+
+priv struct Trace {
+    output: Vec<std.json.Value> = [],
+    events: Vec<std.json.Value> = [],
+    result: std.json.Value = .Null,
+    error: std.json.Value = .Null
+}
+
+priv fn transact(mut c: muse.MuseClient, input: std.json.Value, mut t: Trace)
+    needs { std.sys.Clock, std.sys.Random } fails { muse.MuseClientError } {
+    let op = wire.string(input,"op")
+    if start(mut c,input,op)? is .Some(msg) { t.output.push(normalize(msg,false)) }
+    let data = std.bytes.Bytes.new()
+    if wire.field(input,"frames") is .List { items } {
+        for frame in items.view_of() { data.push_bytes(streams.encode_line(frame)) }
+    }
+    data.push_str(wire.string(input,"raw"))
+    if wire.field(input,"bytes") is .List { items } {
+        for byte in items.view_of() {
+            let .Some(n) = byte.as_u64() else { fail .InvalidMessage("expected u8") }
+            if n > 255 { fail .InvalidMessage("expected u8") }
+            data.push_byte(n.to_u8())
+        }
+    }
+    let at: u64 = 0
+    let session = wire.string(input,"session")
+    if op == "pump" {
+        let goals: Vec<std.json.Value> = []
+        while at < data.len() {
+            let step = c.pump_event_batch(session,data,mut at,true)?
+            if step.outbound is .Some(msg) { t.output.push(normalize(msg,false)) }
+            for item in step.events { t.events.push(event(item)) }
+            goals.push(optional_value(step.goal))
+        }
+        t.result = probe.array(move goals)
+        return
+    }
+    loop {
+        let step = c.next_event(data,mut at,true)?
+        if step.closed { break }
+        if step.outbound is .Some(msg) { t.output.push(normalize(msg,false)) }
+        for item in step.events {
+            t.events.push(event(item))
+            if op == "prompt" && item is .TurnCompleted(turn) {
+                if flag(input,"drainGoal") {
+                    let pending = c.pump_event_batch(session,data,mut at,true)?
+                    for ev in pending.events { t.events.push(event(ev)) }
+                    t.result = probe.array([string(turn.turn_id),optional_value(pending.goal)])
+                } else { t.result = string(turn.turn_id) }
+                return
+            }
+        }
+        if step.reply is .Some(value) {
+            t.result = reply(value)
+            if op != "command" && op != "cancel" { return }
+        }
+    }
+}
+
+priv fn startup_after_timeout(input: std.json.Value) -> std.json.Value
+    needs { std.sys.Random, std.sys.Clock } fails { muse.MuseClientError } {
+    let c = muse.MuseClient.new(.Standard)
+    let _ = c.resolve_provider_id("muse-x")?
+    let _ = c.transport_error(true, "timed out")?
+    let _ = c.start_session(muse.MuseStartSession { workspace_root: "/tmp", model: "muse-x" })?
+    let late = streams.success(wire.field(input, "id"), streams.object([]))
+    let started = streams.success(std.json.Value.from_u64(2),
+        streams.object([("session", streams.object([("sessionId", .Str("s"))]))]))
+    let bytes = streams.encode_line(late)
+    bytes.push_bytes(streams.encode_line(started))
+    let at: u64 = 0
+    while at < bytes.len() {
+        let step = c.next_event(bytes, mut at, true)?
+        if step.reply is .Some(.Session(s)) { return streams.object([("session", string(s.session_id))]) }
+    }
+    fail .Closed
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value {
+    let model = wire.string(input,"model")
+    match wire.string(input,"op") {
+        "startupAfterTimeout" => {
+            provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+                return startup_after_timeout(input) catch { error => streams.object([("error", .Str(error.describe()))]) }
+            }
+        },
+        "registry" => return registry(input),
+        "classify" => {
+            let tag = muse.classify_transport_message(wire.field(input,"frame")) catch { muse.ProtocolError { message } => message }
+            return .Str(tag)
+        },
+        "history" => return probe.array(muse.history_items(wire.field(input,"result"))),
+        "mode" => {
+            let mode = muse.MuseMode.for_model(model, flag(input,"consent"))
+            return probe.array([.Str(mode.env_value()),.Str(mode.outbound_model_id(model))])
+        },
+        "access" => {
+            let verdict = muse.classify_model_access_failure(wire.string(input,"kind"),wire.string(input,"message"),
+                wire.field(input,"retryable").as_bool(),option(input,"model"))
+            if verdict is .Some(v) { return probe.array([string(v.model_id),string(v.message)]) }
+            return .Null
+        },
+        _ => {}
+    }
+    let c = muse.MuseClient.new(if flag(input,"contributor") { .Contributor } else { .Standard })
+    let t = Trace {}
+    if option(input,"wait") is .Some(key) { let _ = c.waiters.register(key) }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        transact(mut c,input,mut t) catch {
+            error => {
+                t.error = .Str(error.describe())
+                t.result = .Null
+            }
+        }
+    }
+    let outcome: std.json.Value = .Null
+    if option(input,"wait") is .Some(key) && c.waiters.take(key) is .Some(result) {
+        outcome = match move result {
+            .Ok(value) => probe.array([.Str("ok"),value]),
+            .Err(message) => probe.array([.Str("err"),.Str(message)])
+        }
+    }
+    streams.object([("output",probe.array(move t.output)),("events",probe.array(move t.events)),("result",t.result),
+        ("error",t.error),("selected",optional(c.selected_model())),("outcome",outcome)])
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

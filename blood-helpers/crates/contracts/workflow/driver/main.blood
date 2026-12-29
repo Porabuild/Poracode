@@ -1,0 +1,93 @@
+namespace workflow_driver
+
+priv fn strings(input: std.json.Value, key: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let .Some(list) = input.get_view(key) else { return result }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { result.push(item.as_str() ?? "") }
+    }
+    result
+}
+
+priv fn name(input: std.json.Value, i: u64) -> str {
+    let .Some(item) = input.at_view(i) else { return "" }
+    item.as_str() ?? ""
+}
+
+priv fn count(input: std.json.Value, i: u64) -> u64 {
+    let .Some(item) = input.at_view(i) else { return 0 }
+    item.as_u64() ?? 0
+}
+
+priv fn failure(mut out: std.json.Writer, message: str) {
+    out.begin_object()
+    out.field_str("error", message)
+    out.end_object()
+}
+
+priv fn compare_frame(mut out: std.json.Writer, line: str, request: bool) {
+    if request {
+        let value = sidecar.Request.parse_line(line) catch { error => { failure(mut out, error.message()); return } }
+        out.begin_object()
+        out.field_str("line", value.to_line())
+        out.field_str("debug", std.text.show(value))
+    } else {
+        let value = sidecar.Event.parse_line(line) catch { error => { failure(mut out, error.message()); return } }
+        out.begin_object()
+        out.field_str("line", value.to_line())
+    }
+    out.end_object()
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value needs { paths.Native } {
+    let out = std.json.Writer.new()
+    let op = wire.string(input, "op")
+    let line = wire.string(input, "line")
+    match op {
+        "graph" => graph(mut out, input),
+        "children" => children(mut out, input),
+        "filter" => {
+            let policy = tool_filter.McpToolFilterPolicy.new(strings(input, "allow"), strings(input, "deny"))
+            out.begin_array()
+            for item in strings(input, "names") { out.bool(policy.is_allowed(item)) }
+            out.end_array()
+        },
+        "lifecycle" => lifecycle(mut out, input),
+        "request" | "event" => compare_frame(mut out, line, op == "request"),
+        "usage" => {
+            let value = sidecar.Usage.parse_line(line) catch { sidecar.WireError.MalformedJson { .. } | sidecar.WireError.Encode => return .Null }
+            return wire.parse(value.to_line()) ?? .Null
+        },
+        "context" => {
+            let value = sidecar.ContextUsage.parse_line(line) catch { sidecar.WireError.MalformedJson { .. } | sidecar.WireError.Encode => return .Null }
+            return wire.parse(value.to_line()) ?? .Null
+        },
+        "fields" => {
+            out.begin_array()
+            for field in skills.frontmatter_fields(line) {
+                out.begin_array()
+                out.str(field.key)
+                out.str(field.value)
+                out.end_array()
+            }
+            out.end_array()
+        },
+        "scan" => out.value(skills.scan_skills(strings(input, "roots"))),
+        "page" => {
+            let root = wire.string(input, "root")
+            let offset = wire.field(input, "offset").as_u64() ?? 0
+            let limit = wire.field(input, "limit").as_u64() ?? 0
+            let page = skills.scan_skill_root_page(root, offset, limit) catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => return .Null }
+            out.begin_object()
+            out.field("entries", page.entries)
+            out.field("next_offset", page.next_offset)
+            out.end_object()
+        },
+        _ => return .Null
+    }
+    wire.parse(out.view_of()) ?? .Null
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { paths.Native } { probe.serve { input => run(input) } }
+}

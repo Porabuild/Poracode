@@ -1,0 +1,68 @@
+namespace stdio_driver
+
+priv struct Trace {
+    events: Vec<std.json.Value> = [],
+    writes: Vec<std.json.Value> = []
+}
+
+priv fn string(s: view str) -> std.json.Value from {} { .Str(s.to_owned()) }
+
+priv fn maybe(value: Option<str>) -> std.json.Value {
+    if value is .Some(s) { return string(s) }
+    .Null
+}
+
+priv fn maybe_text(value: Option<view str>) -> std.json.Value {
+    if value is .Some(s) { return .Str(s.to_owned()) }
+    .Null
+}
+
+priv fn maybe_value(value: Option<view std.json.Value>) -> std.json.Value {
+    if value is .Some(v) { return v.to_owned() }
+    .Null
+}
+
+priv fn values(input: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let result: Vec<std.json.Value> = []
+    if input.get_view(key) is .Some(v) && v is .List { items } {
+        for item in items.view_of() { result.push(item.clone()) }
+    }
+    result
+}
+
+priv fn lines(input: std.json.Value) -> Vec<str> {
+    let result: Vec<str> = []
+    if input.get_view("raw") is .Some(raw) && raw.as_str_view() is .Some(s) {
+        let start: u64 = 0
+        while start < s.len() {
+            let end = std.num.min(s.len(), std.bytes.find_byte(s, start, s.len(), 10) + 1)
+            result.push(s[start..end].clone())
+            start = end
+        }
+    } else if input.get_view("frames") is .Some(list) && list is .List { items } {
+        for frame in items.view_of() { result.push("${frame.encode()}\n") }
+    }
+    result
+}
+
+priv fn problem(message: str) -> std.json.Value { streams.object([("error", string(message))]) }
+
+priv fn run(input: std.json.Value) -> std.json.Value {
+    let op = wire.string(input, "op")
+    if op == "pi_rpc" { return registry(input) }
+    if op == "pi_classify" {
+        let kind = pi.classify_transport_message(wire.field(input, "frame")) catch {
+            pi.RpcError { message } => return problem(message)
+        }
+        return string(kind)
+    }
+    let trace = Trace {}
+    let result = if op.starts_with("pi_") {
+        run_pi(input, op, mut trace) catch { error => pi_error(error) }
+    } else {
+        run_devin(input, op, mut trace) catch { error => devin_error(error) }
+    }
+    probe.array([result, probe.array(move trace.events), probe.array(move trace.writes)])
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

@@ -1,0 +1,10 @@
+Package {
+    name: "terminal_driver"
+    entry: "terminal_driver.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "terminal", caps: [], allow_ffi: true }
+        Dep { name: "probe", caps: [.Stdio] }
+    ]
+}

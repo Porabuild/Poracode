@@ -1,0 +1,47 @@
+namespace opencode
+
+test "chunk boundaries preserve complete SSE values and UTF-8" (seed: u64, mut tape: std.Tape) {
+    let source = std.bytes.Bytes.new()
+    let expected: Vec<str> = []
+    let pieces = ["a", "☃", "😀", " ", ":", "#", "9", "λ", "\t"]
+    let n = 1 + tape.pick(8)
+    for i in 0..n {
+        let data = ""
+        let count = tape.pick(14)
+        for j in 0..count { data.push(pieces[tape.pick(pieces.len())]) }
+        source.push_str(": ignored\r\n")
+        source.push_str("data: $data\r\n\r\n")
+        expected.push(data)
+    }
+    let encoded = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < source.len() {
+        let size = std.num.min(source.len() - at, 1 + tape.pick(20))
+        encoded.push_hex(size, 2, .Upper)
+        encoded.push_str(";ext=x\r\n")
+        encoded.push_bytes(source.view_range(at, at + size))
+        encoded.push_str("\r\n")
+        at += size
+    }
+    encoded.push_str("0\r\n\r\n")
+    let reader = ChunkedReader.new()
+    let decoded = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    let width = 1 + seed % 27
+    while !reader.finished() {
+        let end = std.num.min(offset + width, encoded.len())
+        let cursor: u64 = 0
+        reader.read(encoded.view_range(offset, end), mut cursor, end == encoded.len(), mut decoded)?
+        assert cursor > 0 || reader.finished()
+        offset += cursor
+    }
+    assert std.bytes.cmp(decoded, source) == .Equal
+    let sse = SseReader.new()
+    at = 0
+    let idx: u64 = 0
+    while sse.next_event(decoded, mut at, true)? is .Some(item) {
+        assert idx < n && item.data == expected[idx]
+        idx += 1
+    }
+    assert idx == n
+}

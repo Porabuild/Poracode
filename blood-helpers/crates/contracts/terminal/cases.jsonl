@@ -1,0 +1,9 @@
+{"op":"decode","utf16":5,"bytes":10,"chunks":[[228],[184,173,240],[159,152],[128],[],[237,160],[128,226,130,65],[237,160]]}
+{"op":"decode","utf16":18446744073709551614,"bytes":18446744073709551614,"chunks":[[65,66],[255],[226]]}
+{"op":"strip","layout":true,"chunks":["\u001b[1;2Habc\u001b[","4C\u001b[0m","🧑\u001b]0;title\u0007\u001b]7;file://host/a%20b\u001b","\\\u001b]9; {\"agent\":3} \u0007"]}
+{"op":"strip","chunks":["\u001b]133;A\u0007\u001b]133;D;137\u0007","\u001b]633;E;echo\\x20a\\x3bb;token\u0007\u001b]633;P;Cwd=/test\u0007","\u001b]7501;state=blocked:kind=approval:app=x\u0007"]}
+{"op":"strip","chunks":["\u001b]99;x=0;p=title:test\u0007\u001b]777;notify;subject;body\u0007\u001b]9;[1,2]\u0007","\u001bPignored\u001b\\plain"]}
+{"op":"rules","kind":"regex","pattern":"(?i)^approve\\?","chunks":["","APPROVE?\r\nnext","no","approve?"]}
+{"op":"rules","kind":"regex","pattern":"(","chunks":["no"]}
+{"op":"rules","kind":"substring","pattern":"retry","chunks":["retry\r","please retry\r\n","erRor"]}
+{"op":"advance","bytes":2,"utf16":4,"chunks":[{"delta":1,"units":[55357]},{"delta":2,"units":[56832,65]},{"delta":0,"units":[]}]}

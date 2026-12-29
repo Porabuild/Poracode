@@ -1,0 +1,10 @@
+namespace control_driver
+
+// Negative compile fixture. A client must obtain the specification from
+// SupervisorAdmissionGuard.admit, even if it knows every field value.
+pub fn forged() -> supervisor.ExecdSpawnSpec {
+    supervisor.ExecdSpawnSpec {
+        generation: .{ bytes: [0u8; 16] },
+        input: .{ thread_id: "unadmitted", command: "agent", cwd: "/tmp" }
+    }
+}

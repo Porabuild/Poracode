@@ -1,0 +1,12 @@
+{"op":"admit","steps":[{"thread":" ","command":"shell","cwd":"/work"},{"thread":"α","command":"worker","cwd":"C:\\work dir","env":{"MODE":"test"},"args":["worker.js","--stream"],"cols":100,"rows":40},{"thread":"α","command":"worker","cwd":"/work","env":{"A=B":"bad"}},{"thread":"β","command":"worker","cwd":"/work"}]}
+{"op":"sessions","steps":[{"action":"open","thread":"b","gen":1,"ms":1000},{"action":"open","thread":"a","gen":2,"ms":900},{"action":"open","thread":"a","gen":3},{"action":"work","thread":"b","gen":1,"ms":500},{"action":"list"},{"action":"close","thread":"a","gen":2},{"action":"open","thread":"a","gen":3,"ms":1100},{"action":"close","thread":"a","gen":2},{"action":"work","thread":"a","gen":2,"ms":1300},{"action":"list"}]}
+{"op":"buffer","threadEvents":2,"events":3,"threadBytes":48,"bytes":64,"steps":[{"action":"add","thread":"z","event":"data"},{"action":"add","thread":"a","event":{"status":"working"}},{"action":"add","thread":"a","event":[true,false,null]},{"action":"add","thread":"a","event":false},{"action":"add","thread":"b","event":0},{"action":"ready","events":3,"bytes":1},{"action":"discard","thread":"a"},{"action":"clear"},{"action":"add","thread":"b","event":"next"},{"action":"ready"}]}
+{"op":"buffer","steps":[{"action":"add","thread":"t","event":{"type":"content.delta","delta":"\n\t\u0000😀"}},{"action":"drain","thread":"t","events":0},{"action":"drain","thread":"t","bytes":0},{"action":"drain","thread":"t"}]}
+{"op":"hook","body":"{\"protocolVersion\":1,\"ts\":1.7e12,\"agentKind\":\"sample\",\"pluginVersion\":\"1\",\"intent\":\"session.started\",\"threadId\":\"T\",\"change\":{\"status\":\"error\"}}"}
+{"op":"hook","body":"{\"protocolVersion\":2,\"ts\":0,\"agentKind\":\"demo\",\"pluginVersion\":\"2\",\"intent\":\"session.turn_started\",\"threadId\":\"thread\",\"sessionId\":\"fallback\",\"extra\":{\"nested\":[null,{\"x\":1}]}}"}
+{"op":"hook","body":"{\"protocolVersion\":0,\"sessionId\":null}"}
+{"op":"hook","body":"{\"protocolVersion\":0}"}
+{"op":"hook","body":"{oops"}
+{"op":"manifest","body":"{\"id\":\"agent\",\"displayName\":\"Agent\",\"binary\":\"\",\"acpArgs\":[],\"supportsMcp\":false,\"supportsSteering\":false,\"supportsSessionResume\":true,\"hookSupported\":false}"}
+{"op":"dispatch","body":"[]","steps":["codex","opencode","muse","pi","devin","antigravity","grok","cursor","claude","claude:team:eu",":instance","unknown","codex:  work"]}
+{"op":"dispatch","body":"[]","spike":true,"steps":["claude:work","cursor","codex:dev","codex:"]}

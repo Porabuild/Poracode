@@ -1,0 +1,114 @@
+namespace trees_driver
+
+priv fn error_value(error: paths.ContainmentError) -> std.json.Value {
+    match error {
+        .Refused(reason) => .Str(reason.message()),
+        .Io(code) => {
+            if std.os.target() is .Windows { return .Str("io") }
+            let b = std.json.object()
+            b.push("io", std.json.Value.from_i64(code))
+            std.json.ObjectBuilder.finish(move b)
+        }
+    }
+}
+
+priv fn list(move dir: paths.ContainedDir) -> std.json.Value needs { paths.Native } fails { paths.ContainmentError } {
+    defer paths.ContainedDir.close(move dir)
+    let names: Vec<str> = []
+    for item in dir.entries()? {
+        let kind = match item.kind { .File => "file", .Directory => "dir", .Symlink => "link", .Other => "other" }
+        names.push("$kind/${item.name}")
+    }
+    names.sort()
+    let out = std.buf.new<std.json.Value>()
+    for name in move names { out.push(.Str(move name)) }
+    .List(out)
+}
+
+priv fn operation(root: paths.ContainedRoot, step: std.json.Value)
+    -> std.json.Value needs { paths.Native } fails { paths.ContainmentError } {
+    let path = wire.string(step, "path")
+    let to = wire.string(step, "to")
+    let data = wire.string(step, "data")
+    let follow = wire.field(step, "follow").as_bool() ?? false
+    match wire.string(step, "cmd") {
+        "read" => {
+            let file = if follow { root.open_file_follow_contained(path)? } else { root.open_file(path)? }
+            defer paths.ContainedFile.close(move file)
+            let buf = [0u8; 4096]
+            let n = file.read(mut buf)?
+            return .Str(paths.path_text(buf[0..n])?)
+        },
+        "raw" => {
+            let bytes: Vec<u8> = []
+            let raw = wire.field(step, "raw")
+            for i in 0..raw.len() {
+                let v = raw.at(i) ?? std.json.Value.Null
+                let n = v.as_u64() ?? 256
+                if n > 255 { return .Null }
+                bytes.push(n.to_u8())
+            }
+            paths.ContainedFile.close(root.open_file(paths.path_text(bytes)?)?)
+        },
+        "list" => {
+            if path.is_empty() { return list(root.root_dir()?)? }
+            return list(root.open_dir(path, if follow { .FollowContained } else { .Reject })?)?
+        },
+        "stat" => {
+            let kind = root.stat_no_follow(path)?.kind
+            return booleans([kind == .File, kind == .Directory, kind == .Symlink])
+        },
+        "write" => {
+            let file = root.open_file_write(path)?
+            defer paths.ContainedFile.close(move file)
+            let previous = file.metadata()?.size
+            file.write_all(data)?
+            file.set_len(data.len())?
+            return std.json.Value.from_u64(previous)
+        },
+        "new" => {
+            let file = root.create_file_new(path)?
+            defer paths.ContainedFile.close(move file)
+            file.write_all(data)?
+        },
+        "mkdir" => root.create_dir(path, wire.field(step, "recursive").as_bool() ?? false)?,
+        "unlink" => root.remove_file(path)?,
+        "rmdir" => root.remove_dir(path)?,
+        "tree" => root.remove_dir_all(path)?,
+        "rename" => root.rename(path, to)?,
+        "move" => root.move_no_replace(path, to)?,
+        _ => return .Null
+    }
+    .Bool(true)
+}
+
+// All writable paths are anchored inside a fresh fixture. The input never
+// chooses a root. The sentinel guards against writes via an escaping link.
+priv fn filesystem(steps: std.json.Value) -> std.json.Value
+    needs { paths.Native, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { paths.ContainmentError, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let tmp = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move tmp)?
+    let base = tmp.join("root")?
+    std.sys.Fs.make_dir_all("$base/sub/deep")?
+    std.sys.Fs.write("$base/sub/file", b"hello")?
+    std.sys.Fs.write("$base/shadow", b"old")?
+    std.sys.Fs.write(tmp.join("sentinel")?, b"outside")?
+    if !(std.os.target() is .Windows) {
+        std.os.symlink("../sub/file", "$base/sub/relative")?
+        std.os.symlink("$base/sub/relative", "$base/absolute")?
+        std.os.symlink("sub", "$base/link")?
+        std.os.symlink("../sentinel", "$base/escape")?
+        std.os.symlink("loop", "$base/loop")?
+    }
+    let root = paths.ContainedRoot.open(base)?
+    defer paths.ContainedRoot.close(move root)
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let value = operation(root, step) catch { error => error_value(error) }
+        out.push(value)
+    }
+    out.push(.Str(std.sys.Fs.read_text(tmp.join("sentinel")?)?))
+    .List(out)
+}

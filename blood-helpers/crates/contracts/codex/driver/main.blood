@@ -1,0 +1,77 @@
+namespace codex_driver
+
+priv fn start(mut c: codex.Client, input: std.json.Value, mut script: Script) -> codex.Step fails { codex.ClientError } {
+    let op = wire.string(input, "op")
+    let id = wire.string(input, "thread")
+    let cwd = wire.string(input, "cwd")
+    let count = wire.field(input, "count").as_u64() ?? 0
+    let options = codex.ThreadResume { thread_id: id.clone(), cwd: wire.field(input, "cwd").as_str(),
+        exclude_turns: wire.field(input, "exclude").as_bool() ?? true }
+    match op {
+        "initialize" => c.initialize(codex.ClientInfo { name: "poracode", version: "0.1.0" },
+            codex.Capabilities { experimental_api: true }, 0)?,
+        "start" => c.thread_start(codex.ThreadStart { cwd }, 0)?,
+        "resume" => c.thread_resume(options, 0)?,
+        "fork" => c.thread_fork(options, wire.string(input, "turn"), 0)?,
+        "recent" => c.recent_turn_ids(id, count, 0)?,
+        "reload" => c.reload_context_window(options, codex.ThreadResume { thread_id: id }, 0)?,
+        "config" => c.read_config(cwd, 0)?,
+        "unsubscribe" => c.thread_unsubscribe(id, 0)?,
+        "rollback" => c.thread_rollback(id, count, 0)?,
+        "steer" => c.turn_steer(id, wire.string(input, "turn"), wire.string(input, "text"), 0)?,
+        "interrupt" => c.turn_interrupt(id, wire.string(input, "turn"), 0)?,
+        "idle" => codex.Step {},
+        _ => {
+            let turn = codex.TurnStart.text(id, wire.string(input, "text"))
+            turn.settings = wire.field(input, "settings")
+            c.turn_start(turn, 0, mut script)?
+        }
+    }
+}
+
+priv fn run_script(input: std.json.Value, mut script: Script) -> std.json.Value fails { codex.ClientError } {
+    let c = codex.Client.new()
+    let step = start(mut c, input, mut script)?
+    let bytes = std.bytes.Bytes.new()
+    if input.get_view("raw") is .Some(raw) && raw.as_str_view() is .Some(text) {
+        bytes.push_str(text)
+    } else if input.get_view("messages") is .Some(messages) {
+        for i in 0..messages.len() {
+            if messages.at_view(i) is .Some(message) { bytes.push_bytes(streams.encode_line(message)) }
+        }
+    }
+    let at: u64 = 0
+    let time = codex.Time { now_ms: 0, unix_seconds: 0 }
+    loop {
+        if step.write is .Some(frame) {
+            let message = wire.parse(frame) catch { std.json.Bad { .. } => fail .Invalid("invalid client frame") }
+            script.writes.push(message)
+        }
+        if move step.done is .Some(outcome) { return result_value(move outcome) }
+        if step.closed { return .Null }
+        if c.next_deadline() is .Some(retry) {
+            time.now_ms = retry
+            step = c.tick(retry)?
+        } else {
+            step = c.pump(bytes, mut at, true, time, mut script)?
+        }
+    }
+}
+
+pub fn run(input: std.json.Value) -> std.json.Value {
+    if wire.string(input, "op") == "classify" {
+        return match try codex.classify_transport_message(wire.field(input, "message")) {
+            .Ok(name) => streams.object([("class", .Str(name))]),
+            .Err(error) => streams.object([("error", .Str(error.reason))])
+        }
+    }
+    let script = Script { answer: wire.string(input, "answer"), own: wire.field(input, "own").as_bool() ?? false }
+    let result = match try run_script(input, mut script) {
+        .Ok(value) => streams.object([("ok", value)]),
+        .Err(error) => streams.object([("error", .Str(error.describe()))])
+    }
+    streams.object([("result", result), ("events", probe.array(move script.events)), ("started", probe.array(move script.started_ids)),
+        ("retargets", probe.array(move script.retargets)), ("writes", probe.array(move script.writes))])
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

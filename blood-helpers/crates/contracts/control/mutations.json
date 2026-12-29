@@ -1,0 +1,299 @@
+[
+  {
+    "path": "supervisor/core/acp_manifest.blood",
+    "before": "m.binary = read_text(bytes, node, end)?",
+    "after": "m.binary = m.id.clone()",
+    "tests": [
+      "a_full_manifest_parses_and_round_trips",
+      "the_generic_acp_driver_uses_an_empty_binary_sentinel"
+    ]
+  },
+  {
+    "path": "supervisor/core/acp_manifest.blood",
+    "before": "missing field ${wire.quoted(key)}",
+    "after": "missing member ${wire.quoted(key)}",
+    "tests": ["every_mirrored_field_is_required_and_unknown_fields_are_refused"]
+  },
+  {
+    "path": "supervisor/core/acp_manifest.blood",
+    "before": "if !seen.insert(m.id.clone())",
+    "after": "if seen.contains(m.id)",
+    "tests": ["the_exported_array_parses_and_duplicate_ids_are_refused"]
+  },
+  {
+    "path": "supervisor/core/acp_manifest.blood",
+    "before": "if wire.trim(m.id).is_empty()",
+    "after": "if m.id.is_empty()",
+    "tests": ["blank_ids_and_names_and_nul_bytes_are_refused"]
+  },
+  {
+    "path": "supervisor/core/admission.blood",
+    "before": "let next = seen + 1",
+    "after": "let next = seen + 2",
+    "tests": ["admission_assigns_strictly_increasing_generations"]
+  },
+  {
+    "path": "supervisor/core/admission.blood",
+    "before": "body.push(\"cols\", std.json.Value.from_u64(req.cols.to_u64()))",
+    "after": "body.push(\"cols\", std.json.Value.from_u64(req.rows.to_u64()))",
+    "tests": ["admitted_spec_carries_the_request_and_exec_wire_shape"]
+  },
+  {
+    "path": "supervisor/core/admission.blood",
+    "before": "req.cols == 0 || req.rows == 0",
+    "after": "req.cols == 0 && req.rows == 0",
+    "tests": ["admission_refuses_invalid_text_and_dimensions_without_consuming_a_generation"]
+  },
+  {
+    "path": "supervisor/core/admission.blood",
+    "before": "-> custody.FencingEpoch { guard.epoch }",
+    "after": "-> custody.FencingEpoch { .{ value: guard.epoch.value + 1 } }",
+    "tests": ["custody_binding_is_preserved_for_the_guard_lifetime"]
+  },
+  {
+    "path": "supervisor/core/event_buffer.blood",
+    "before": "state.sequence += 1",
+    "after": "state.sequence += 2",
+    "tests": [
+      "admitted_size_is_the_serialized_size_computed_once",
+      "batch_drain_preserves_order_and_resets_accounting"
+    ]
+  },
+  {
+    "path": "supervisor/core/event_limits.blood",
+    "before": "pending_events >= max_events",
+    "after": "pending_events > max_events",
+    "tests": ["per_thread_count_cap_refuses_without_queueing", "global_caps_refuse_across_threads"]
+  },
+  {
+    "path": "supervisor/core/event_limits.blood",
+    "before": "bytes > max_bytes.saturating_sub(pending_bytes)",
+    "after": "bytes > max_bytes",
+    "tests": ["per_thread_byte_cap_refuses_and_oversized_events_are_explicit"]
+  },
+  {
+    "path": "supervisor/core/event_buffer.blood",
+    "before": "if !events.is_empty() && front.bytes >",
+    "after": "if front.bytes >",
+    "tests": ["limited_drain_makes_progress_on_one_oversize_batch_budget"]
+  },
+  {
+    "path": "supervisor/core/event_buffer.blood",
+    "before": "ids.sort()",
+    "after": "ids.sort_by { a, b => std.text.cmp(b, a) }",
+    "tests": ["drain_ready_is_stable_and_bounded"]
+  },
+  {
+    "path": "supervisor/core/event_buffer.blood",
+    "before": "wire.trim(thread).is_empty()",
+    "after": "thread.is_empty()",
+    "tests": ["empty_thread_ids_and_discard_are_handled"]
+  },
+  {
+    "path": "hook-contract/intent.blood",
+    "before": ".Started => .None,",
+    "after": ".Started => .Some(.{ status: .Launching, attention: .None }),",
+    "tests": [
+      "every_intent_validates_and_maps_to_the_shared_state_table",
+      "session_started_is_bookkeeping_only"
+    ]
+  },
+  {
+    "path": "hook-contract/envelope.blood",
+    "before": ".Some(.Thread(id))",
+    "after": ".Some(.Session(id))",
+    "tests": ["thread_or_session_identity_is_required_and_thread_id_routes_first"]
+  },
+  {
+    "path": "hook-contract/validate.blood",
+    "before": "if event.agent_kind.is_empty()",
+    "after": "if event.agent_kind == \" \"",
+    "tests": ["empty_identifiers_are_refused"]
+  },
+  {
+    "path": "hook-contract/validate.blood",
+    "before": "[\"threadId\", \"sessionId\", \"extra\"]",
+    "after": "[\"sessionId\", \"extra\"]",
+    "tests": ["explicit_null_optionals_are_refused"]
+  },
+  {
+    "path": "hook-contract/envelope.blood",
+    "before": "HTTP_UPGRADE_REQUIRED: u16 = 426",
+    "after": "HTTP_UPGRADE_REQUIRED: u16 = 400",
+    "tests": ["old_protocol_versions_require_an_upgrade"]
+  },
+  {
+    "path": "hook-contract/envelope.blood",
+    "before": ".AcceptedDowngraded(_) => 200",
+    "after": ".AcceptedDowngraded(_) => 202",
+    "tests": [
+      "newer_protocol_versions_are_accepted_as_downgraded",
+      "accepts_integral_exponents_and_rejects_unsafe_protocol_versions"
+    ]
+  },
+  {
+    "path": "hook-contract/validate.blood",
+    "before": " || value.trunc() != value",
+    "after": "",
+    "tests": [
+      "missing_and_fractional_protocol_versions_are_refused",
+      "timestamps_must_be_non_negative_integers"
+    ]
+  },
+  {
+    "path": "hook-contract/intent.blood",
+    "before": "    .None\n}\n\n// The envelope",
+    "after": "    .Some(.Started)\n}\n\n// The envelope",
+    "tests": ["unknown_intents_are_refused"]
+  },
+  {
+    "path": "hook-contract/validate.blood",
+    "before": "body.len() > MAX_BODY_BYTES",
+    "after": "body.len() >= MAX_BODY_BYTES",
+    "tests": ["malformed_and_oversized_bodies_are_refused_before_schema_parsing"]
+  },
+  {
+    "path": "hook-contract/envelope.blood",
+    "before": "output.push(\"pluginVersion\",",
+    "after": "output.push(\"plugin\",",
+    "tests": ["optional_fields_default_and_extra_is_preserved"]
+  },
+  {
+    "path": "hook-contract/envelope.blood",
+    "before": "output.push(\"extra\", extra)",
+    "after": "output.push(\"change\", extra)",
+    "tests": ["unknown_top_level_fields_are_stripped"]
+  },
+  {
+    "path": "hook-contract/intent.blood",
+    "before": ".NeedsReply => \"needs_reply\",\n        .Error => \"error\"\n    }\n}\n\n@derive(Copy, Eq)\npub struct AgentEventStateChange",
+    "after": ".NeedsReply => \"needsReply\",\n        .Error => \"error\"\n    }\n}\n\n@derive(Copy, Eq)\npub struct AgentEventStateChange",
+    "tests": ["status_and_attention_wire_spellings_match_the_renderer_contract"]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "status: .Launching,",
+    "after": "status: .Idle,",
+    "tests": [
+      "registration_records_every_field_and_starts_launching",
+      "updates_and_removals_for_unknown_threads_do_not_mutate_the_registry"
+    ]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "std.num.max(rows[index].updated_at_ms, now_ms)",
+    "after": "std.num.min(rows[index].updated_at_ms, now_ms)",
+    "tests": [
+      "status_and_attention_updates_advance_without_touching_the_start",
+      "the_update_timestamp_never_moves_backwards"
+    ]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "if sessions.contains(snapshot.thread_id) { false }",
+    "after": "if sessions.contains(snapshot.thread_id) { true }",
+    "tests": [
+      "duplicate_threads_are_refused_until_the_live_session_is_removed",
+      "concurrent_duplicate_registration_admits_one_writer"
+    ]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "let actual = sessions.values_view()[index].generation",
+    "after": "let actual = expected",
+    "tests": ["a_stale_generation_cannot_update_or_remove_its_replacement"]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "std.text.cmp(a.thread_id, b.thread_id)",
+    "after": "std.text.cmp(b.thread_id, a.thread_id)",
+    "tests": ["list_returns_thread_sorted_snapshots"]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "if trimmed != id",
+    "after": "if id.starts_with(\":\")",
+    "tests": ["blank_or_padded_identifiers_are_refused"]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "sessions.insert(snapshot.thread_id.clone(), snapshot.clone())",
+    "after": "sessions.insert(snapshot.provider_id.clone(), snapshot.clone())",
+    "tests": ["concurrent_registrations_are_thread_safe"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "class: .Class1Acp, lane: .Acp",
+    "after": "class: .Class1Acp, lane: .NodeSidecar",
+    "tests": ["every_class1_manifest_resolves_to_the_shared_acp_lane"]
+  },
+  {
+    "path": "supervisor/providers/registry/defaults.blood",
+    "before": "adapter: \"codex_json_rpc\"",
+    "after": "adapter: \"codex_rpc\"",
+    "tests": [
+      "every_class2_native_provider_resolves_to_its_dedicated_lane",
+      "instance_scoped_ids_resolve_against_their_base_provider"
+    ]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "else { RuntimeLane.NodeSidecar }",
+    "after": "else { RuntimeLane.Acp }",
+    "tests": ["class3_providers_default_to_the_node_sidecar"]
+  },
+  {
+    "path": "supervisor/providers/registry/defaults.blood",
+    "before": "if claude_stream_enabled",
+    "after": "if !claude_stream_enabled",
+    "tests": ["decision_9_claude_spike_is_opt_in_and_only_moves_claude"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "\"unknown provider id ${wire.debug_text(id)}\"",
+    "after": "\"unknown provider id $id\"",
+    "tests": ["unknown_provider_ids_are_rejected_cleanly"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "if previous.manifest.is_none()",
+    "after": "if previous.manifest.is_some()",
+    "tests": ["class1_manifests_cannot_shadow_native_or_sidecar_ids"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "if wire.trim(id) != id",
+    "after": "if id.starts_with(\":\")",
+    "tests": ["padded_class1_ids_are_refused_instead_of_slipping_past_reservation"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "if id.contains(\":\")",
+    "after": "if id.contains(\"::\")",
+    "tests": ["class1_ids_with_the_instance_separator_are_refused"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": " || wire.trim(instance) != instance",
+    "after": "",
+    "tests": ["padded_instance_ids_are_refused"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": " || instance.is_empty()",
+    "after": "",
+    "tests": ["half_specified_instance_ids_are_rejected"]
+  },
+  {
+    "path": "supervisor/core/dispatcher.blood",
+    "before": "if providers.get_view(m.id) is .Some(previous)",
+    "after": "if providers.get_view(m.display_name) is .Some(previous)",
+    "tests": ["programmatic_manifests_are_validated_and_duplicates_are_refused"]
+  },
+  {
+    "path": "supervisor/core/session_registry.blood",
+    "before": "runtime_lane: entry.runtime_lane,",
+    "after": "runtime_lane: .NodeSidecar,",
+    "tests": ["every_runtime_lane_round_trips"]
+  }
+]

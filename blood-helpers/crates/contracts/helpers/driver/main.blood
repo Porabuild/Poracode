@@ -1,0 +1,89 @@
+namespace helpers_driver
+
+priv fn enabled(input: std.json.Value, key: str) -> bool {
+    wire.field(input, key).as_bool() ?? false
+}
+
+priv fn number(input: std.json.Value, key: str) -> u32 {
+    ((wire.field(input, key).as_u64() ?? 0) % 4294967296).to_u32()
+}
+
+priv fn selection(input: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, std.sys.ProcSys, std.sys.Env, oscrypto.Native, hello.Platform } {
+    let launch = hello.capture()
+    let forced: Option<hello.Reason> = if enabled(input, "forced") { .Some(.Credentials) } else { .None }
+    let plan = hello.resolve(wire.field(input, "path").as_str(), enabled(input, "requested"), forced)
+    if enabled(input, "inventory") { plan.record_rust_identities(launch) }
+    if enabled(input, "fallback") { plan.fallback(.Initialization, .Some("relay")) }
+    let result = std.json.object()
+    result.push("status", plan.status(launch))
+    let paths = std.json.object()
+    for (name, path) in plan.paths().entries() { paths.push(name, .Str(path.clone())) }
+    result.push("paths", std.json.ObjectBuilder.finish(move paths))
+    std.json.ObjectBuilder.finish(move result)
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, provider_child.Native, std.sys.ProcSys, std.sys.Env, oscrypto.Native, hello.Platform } {
+    let path = wire.string(input, "path")
+    match wire.string(input, "op") {
+        "launch" => {
+            let result = std.json.object()
+            let root: std.json.Value = if hello.resources_dir(path) is .Some(dir) { .Str(dir) } else { .Null }
+            result.push("resources", root)
+            result.push("blood", .Bool(hello.blood_path(path)))
+            result.push("hostOnly", .Bool(hello.host_only(wire.string(input, "name"))))
+            result.push("known", .Bool(hello.known_slot(wire.string(input, "slot"))))
+            std.json.ObjectBuilder.finish(move result)
+        },
+        "resolve" => selection(input),
+        "probe" => {
+            let limit = wire.field(input, "max").as_u64() ?? 65536
+            let output = hello.probe(path, limit) catch {
+                hello.ProbeError.Io(.NotFound) => return .Str("missing"),
+                hello.ProbeError.InvalidData => return .Str("large"),
+                hello.ProbeError.TimedOut => return .Str("timeout"),
+                hello.ProbeError.Io(_) => return .Str("invalid")
+            }
+            let result = std.json.object()
+            result.push("ok", .Bool(output.status is .Code(0)))
+            result.push("stdout", .Str(std.text.from_utf8_lossy(output.stdout)))
+            std.json.ObjectBuilder.finish(move result)
+        },
+        "saved" => .Bool(hello.saved_blood(path)),
+        "protocol" => {
+            let id = hello.Hello { helper_version: "0.1.0", protocol_version: number(input, "version") }
+            .Bool(id.supports_protocol(number(input, "expected")))
+        },
+        "proxy" => {
+            let target = std.url.parse(wire.string(input, "url")) catch { std.Malformed { .. } => return .Str("invalid") }
+            let proxy = wire.field(input, "proxyUrl").as_str()
+            let bypass = wire.field(input, "noProxy").as_str()
+            let .Ok(route) = (try forge_http.proxy_for(target, proxy, bypass)) else { return .Str("invalid") }
+            .Str(if route.is_some() { "configured" } else { "direct" })
+        },
+        _ => .Null
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let args = std.os.args()
+    if args == ["forge"] || args == ["forge-distro"] {
+        provide { forge_http.Native, transport.Native, std.sys.TlsRoots.Live } {
+            if args[0] == "forge" { return if (try forge_http.serve()).is_ok() { 0 } else { 1 } }
+            return if (try forge_http.serve_distro_stdio()).is_ok() { 0 } else { 1 }
+        }
+    }
+    let input = std.sys.Stdio.read_all_bytes(8 * 1024 * 1024) catch { std.sys.IoError { .. } => return 2 }
+    let bytes = input.view_of()
+    let at: u64 = 0
+    provide { oscrypto.Native, hello.Platform, provider_child.Native, std.sys.ProcSys } {
+        while at < bytes.len() {
+            let start = at
+            let end = std.bytes.next_line(bytes, mut at)
+            let value = wire.parse(bytes[start..end]) catch { std.json.Bad { .. } => return 3 }
+            if wire.emit(run(value).encode()) != 0 { return 1 }
+        }
+    }
+    0
+}

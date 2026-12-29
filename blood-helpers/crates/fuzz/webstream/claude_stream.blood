@@ -1,0 +1,33 @@
+namespace claude_stream
+
+test "control subtypes cannot become credentials in error replies" (seed: u64, mut tape: std.Tape) {
+    let pieces = ["a", "😀", " ", "\r", "\t", "\n", "\0", "\\", "λ", "\""]
+    let secret = "marker-$seed"
+    let len = tape.pick(64)
+    for i in 0..len { secret.push(pieces[tape.pick(pieces.len())]) }
+    let writer = std.json.Writer.new()
+    writer.begin_object()
+    writer.field_str("type", "control_request")
+    writer.field_str("request_id", "incoming")
+    writer.key("request")
+    writer.begin_object()
+    writer.field_str("subtype", secret)
+    writer.end_object()
+    writer.end_object()
+    writer.newline()
+    let input = writer.finish_bytes()
+    let split = tape.pick(input.len())
+    let at: u64 = 0
+    let client = ClaudeStreamClient.new()
+    let handler = DenyTools {}
+    assert client.next_frame(input.view_range(0, split), mut at, false)?.is_none()
+    let frame = client.next_frame(input, mut at, true)?
+    assert frame is .Some(.ControlRequest(_)) && at == input.len()
+    if frame is .Some(.ControlRequest(request)) {
+        let reply = answer_control_request(request, mut handler)
+        assert !reply.to_str()?.contains("marker-")
+        let response = wire.field(wire.parse(reply)?, "response")
+        assert wire.string(response, "request_id") == "incoming"
+        assert wire.string(response, "subtype") == "error"
+    }
+}

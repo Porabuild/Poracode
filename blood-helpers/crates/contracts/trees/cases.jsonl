@@ -1,0 +1,11 @@
+{"path":".git"}
+{"path":"a//b/./c"}
+{"path":"../escape"}
+{"path":".git/worktrees/topic"}
+{"path":"worktrees/topic"}
+{"path":"poracode-heavy-gate/slot-0/heartbeat"}
+{"path":"target/aarch64-linux/release/build"}
+{"op":"fs","steps":[{"cmd":"list"},{"cmd":"list","path":"sub"},{"cmd":"read","path":"sub/file"},{"cmd":"stat","path":"sub/file"},{"cmd":"read","path":"sub//./file"},{"cmd":"read","path":"../sentinel"}]}
+{"op":"fs","steps":[{"cmd":"mkdir","path":"staging/a/b","recursive":true},{"cmd":"new","path":"staging/a/b/é","data":"α😀"},{"cmd":"rename","path":"staging/a/b/é","to":"shadow"},{"cmd":"read","path":"shadow"},{"cmd":"tree","path":"staging"},{"cmd":"list"}]}
+{"op":"fs","steps":[{"cmd":"new","path":"shadow"},{"cmd":"write","path":"shadow","data":"x"},{"cmd":"read","path":"shadow"},{"cmd":"unlink","path":"shadow"},{"cmd":"read","path":"shadow"}]}
+{"op":"live"}

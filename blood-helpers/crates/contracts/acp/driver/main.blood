@@ -1,0 +1,100 @@
+namespace acp_driver
+
+priv fn string(value: str) -> std.json.Value { .Str(value.clone()) }
+priv fn boolean(value: bool) -> std.json.Value { .Bool(value) }
+priv fn option(v: Option<str>) -> std.json.Value {
+    if v is .Some(s) { return string(s) }
+    .Null
+}
+
+priv fn pair(kind: str, move value: std.json.Value) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.push(string(kind))
+    items.push(move value)
+    .List(items)
+}
+
+priv fn failure(reason: str) -> std.json.Value { streams.object([("error", string(reason))]) }
+
+priv fn envelope(input: std.json.Value) -> std.json.Value {
+    let msg = wire.field(input, "message")
+    let profile = grok.compatibility()
+    let class = profile.classify_transport_message(msg)
+    let invalid = match try acp.validate_transport_message(msg) {
+        .Ok(_) => std.json.Value.Null, .Err(problem) => string(problem.reason)
+    }
+    let id = if msg.get_view("id") is .Some(v) { option(acp.id_key(v)) } else { std.json.Value.Null }
+    let outbound = match try acp.outbound_request_id(msg) {
+        .Ok(.Some((key, raw))) => pair(key, raw.clone()),
+        .Ok(.None) => std.json.Value.Null,
+        .Err(problem) => failure(problem.reason)
+    }
+    let changed = acp.normalize_legacy_client_request(mut msg)
+    streams.object([
+        ("class", string(class)), ("invalid", move invalid), ("id", move id), ("outbound", move outbound),
+        ("changed", boolean(changed)), ("message", move msg)
+    ])
+}
+
+priv fn registry(input: std.json.Value) -> std.json.Value {
+    let r = acp.RequestRegistry.new()
+    let items = std.buf.new<std.json.Value>()
+    let steps = wire.field(input, "steps")
+    for i in 0..steps.len() {
+        let .Some(step) = steps.at_view(i) else { continue }
+        let key = (step.at(1) ?? std.json.Value.Null).as_str() ?? ""
+        let decision = if (step.at(0) ?? std.json.Value.Null).as_str() == .Some("register") {
+            match r.register(move key) {
+                .Registered => "Registered", .Duplicate => "Duplicate", .AtCapacity => "AtCapacity"
+            }
+        } else {
+            match r.resolve(key) {
+                .Matched => "Matched", .Suppressed => "Suppressed", .Unmatched => "Unmatched"
+            }
+        }
+        items.push(string(decision))
+    }
+    .List(items)
+}
+
+priv fn launch(input: std.json.Value) -> std.json.Value {
+    let bin = wire.field(input, "binary").as_str()
+    let cwd = wire.field(input, "cwd").as_str()
+    let launch = if wire.string(input, "provider") == "antigravity" {
+        let cfg = antigravity.LaunchConfig { binary: bin ?? antigravity.ACP_COMMAND.clone(), cwd }
+        cfg.command()
+    } else {
+        let cfg = grok.LaunchConfig {
+            binary: bin ?? grok.ACP_COMMAND.clone(), cwd,
+            model: wire.field(input, "model").as_str(),
+            reasoning_effort: wire.field(input, "effort").as_str(),
+            always_approve: wire.field(input, "approve").as_bool() ?? false,
+            rules: wire.field(input, "rules").as_str()
+        }
+        cfg.command()
+    }
+    let args = std.buf.new<std.json.Value>()
+    for arg in launch.args { args.push(string(arg)) }
+    let env = std.json.object()
+    for (key, value) in launch.env.entries() { env.push(key, string(value)) }
+    streams.object([
+        ("binary", string(launch.binary)), ("args", .List(args)),
+        ("cwd", option(launch.cwd)), ("env", std.json.ObjectBuilder.finish(move env))
+    ])
+}
+
+priv fn run(input: std.json.Value) -> std.json.Value {
+    match wire.string(input, "op") {
+        "envelope" => envelope(input),
+        "registry" => registry(input),
+        "launch" => launch(input),
+        "version" => match try antigravity.validate_agy_version(wire.string(input, "version")) {
+            .Ok(_) => .Null,
+            .Err(error) => string(error.describe())
+        },
+        "transcript" => transcript(input),
+        _ => .Null
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } { probe.serve(run) }

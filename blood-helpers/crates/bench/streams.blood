@@ -1,0 +1,78 @@
+namespace bench
+
+priv fn lines(input: [u8], passes: u64, protocol: bool) -> Totals fails { Invalid } {
+    let out = Totals {}
+    let waiters = streams.OobResponseWaiters.new()
+    let mode = if protocol { streams.Mode.Object } else { streams.Mode.Any }
+    for _ in 0..passes {
+        let reader = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES)
+        let start = 0u64
+        while start < input.len() {
+            let end = std.num.min(start + 4093, input.len())
+            let chunk = input[start..end]
+            let offset = 0u64
+            while offset < chunk.len() {
+                let next = reader.next(chunk, mut offset, false, mode) catch {
+                    error => fail Invalid { reason: error.message }
+                }
+                let .Some(value) = next else { break }
+                if protocol {
+                    let kind = acp.classify_transport_message(value)
+                    out.sample(kind)
+                    if kind == "response" {
+                        let id = wire.field(value, "id")
+                        let delivered = waiters.deliver(id, .Ok(.Null))
+                        out.mix(if delivered { 1 } else { 0 })
+                    }
+                }
+                let .Some(field) = value.get_view("stamp") else { fail Invalid { reason: "missing stamp" } }
+                let .Some(stamp) = field.as_str_view() else { fail Invalid { reason: "invalid stamp" } }
+                out.sample(stamp)
+                out.items += 1
+            }
+            start = end
+        }
+        if reader.buffered_len() != 0 { fail Invalid { reason: "partial line" } }
+        out.bytes += input.len()
+    }
+    out
+}
+
+priv fn chunks(input: [u8], passes: u64, ansi: bool) -> Totals fails { Invalid } {
+    let out = Totals {}
+    let decoder = terminal.Utf8StreamDecoder.new()
+    let strip = terminal.AnsiStripper.new_preserving_layout()
+    let text = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => fail Invalid { reason: "invalid UTF-8" } }
+    for _ in 0..passes {
+        let start = 0u64
+        while start < input.len() {
+            let end = std.num.min(start + 4093, input.len())
+            if ansi {
+                end = std.text.floor_char_boundary(text, end)
+                let chunk = strip.push(text[start..end])
+                out.sample(chunk.text)
+                out.mix(chunk.events.len())
+                for event in chunk.events {
+                    if event is .Title { code, text: title } {
+                        out.mix(code.to_u64())
+                        out.sample(title)
+                    }
+                }
+            } else {
+                let units = decoder.push(input[start..end])
+                out.mix(units.len())
+                if !units.is_empty() { out.mix(units[out.items % units.len()].to_u64()) }
+            }
+            start = end
+            out.items += 1
+        }
+        out.bytes += input.len()
+    }
+    if !ansi {
+        if !decoder.finish().is_empty() || decoder.cursor().bytes.value != out.bytes {
+            fail Invalid { reason: "UTF-8 cursor mismatch" }
+        }
+        out.mix(decoder.cursor().utf16.value)
+    }
+    out
+}
