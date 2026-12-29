@@ -20,7 +20,7 @@ def sources(machine):
             "paths/posix.c",
             "terminal/session_linux.c",
         ]
-    shared = ("tls/http.c", "process/input.c", "crypto/platform.c")
+    shared = ("tls/http.c", "process/input.c", "crypto/platform.c", "crypto/stream.c")
     return [CRATES / src for src in project] + [HELPERS / src for src in shared]
 
 
