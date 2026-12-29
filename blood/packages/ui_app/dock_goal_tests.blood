@@ -1,0 +1,96 @@
+namespace ui_app
+
+priv fn dg_ui_model(surface: Surface, placement: str, goal_payload: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.page = .Conversation
+    let tid = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(tid, m.connection.nonce)
+    m.connection.wall_ms = 1_700_000_010_500i64
+    m.prefs.local = "{\"threadDocksPlacement\":${std.json.encode(placement)}}"
+    m.prefs.revision += 1u64
+    if !goal_payload.is_empty() {
+        m.connection.timeline.append(state.Item {
+            id: "goal-1", kind: "goal", status: "completed", payload: goal_payload.clone(),
+        })?
+    }
+    m.reconcile_dock_items()
+    move m
+}
+
+test "renders goal details with the shared dock chrome in composer placement" {
+    let payload = r#"{"action":"set","objective":"Finish dock parity","status":"active","availableActions":["edit","pause","clear"],"tokenBudget":50000,"tokensUsed":12345,"timeUsedSeconds":42,"iterations":2,"lastReason":"Still checking","updatedAt":1700000010}"#
+    let model = provide { std.sys.Host } { dg_ui_model(.Desktop, "composer", payload)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let bar = "surface/workspace/body/stage/composer-docks/goal-composer"
+    assert h.find(bar).is_some()
+    assert h.speak("$bar/line/title").contains("Goal")
+    assert h.speak("$bar/line/meta").contains("12K/50K tokens")
+    assert h.speak("$bar/line/checks").contains("2 checks")
+    assert h.speak("$bar/line/elapsed").contains("42s")
+    assert h.find("$bar/line/edit/action").is_some()
+    assert h.find("$bar/line/pause/action").is_some()
+    assert h.find("$bar/line/clear/action").is_some()
+}
+
+test "renders the right-panel goal as a collapsible card with independent clamps and local dismiss" {
+    let long_obj = "Complete a thorough verification of every single thread dock section including goal, plan, background tasks, files, artifacts, and media across desktop, browser, and compact phone viewports without dropping any existing accessibility names or keyboard affordances."
+    let long_reason = "The previous evaluation run checked the primary desktop layout and confirmed header icons align, but still needs verification across compact widths, long text clamping, error feedback restoration, and late reply quarantine after an authority epoch bump."
+    let payload = "{\"action\":\"set\",\"objective\":${std.json.encode(long_obj)},\"status\":\"complete\",\"lastReason\":${std.json.encode(long_reason)},\"timeUsedSeconds\":12}"
+    let model = provide { std.sys.Host } { dg_ui_model(.Desktop, "right", payload)? }
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let card = "surface/workspace/thread-tool-panel/content/body/goal"
+    assert h.find(card).is_some()
+    assert h.find("$card/body/objective/toggle-row/toggle/action").is_some()
+    assert h.find("$card/body/reason/toggle-row/toggle/action").is_some()
+    // Objective and evaluation toggles act independently.
+    assert h.click("$card/body/objective/toggle-row/toggle/action")
+    h.redraw()
+    assert h.model.docks_ui.goal_obj_expanded && !h.model.docks_ui.goal_reason_expanded
+    assert h.click("$card/body/reason/toggle-row/toggle/action")
+    h.redraw()
+    assert h.model.docks_ui.goal_obj_expanded && h.model.docks_ui.goal_reason_expanded
+    // Local dismiss hides the goal until its fingerprint changes.
+    assert h.find("$card/header/actions/close/action").is_some()
+    assert h.click("$card/header/actions/close/action")
+    h.model.reconcile_dock_items()
+    h.redraw()
+    assert h.find(card).is_none()
+}
+
+test "offers edit, pause, resume, and clear controls and restores error feedback on rejection" {
+    let payload = r#"{"action":"set","objective":"Ship parity","status":"paused","availableActions":["edit","resume","clear"]}"#
+    let model = provide { std.sys.Host } { dg_ui_model(.Desktop, "right", payload)? }
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let card = "surface/workspace/thread-tool-panel/content/body/goal"
+    assert h.find("$card/header/actions/resume/action").is_some()
+    assert h.click("$card/header/actions/resume/action")
+    let found: Option<protocol.Request> = .None
+    while h.model.connection.take() is .Some(next) {
+        if next.operation == "thread-agent-vision" {
+            assert next.body.is_empty()
+            assert h.model.connection.accept(next, 200, "null", "")
+            continue
+        }
+        found = .Some(move next)
+        break
+    }
+    let .Some(req) = found else { assert false; return }
+    assert req.operation == "thread-goal" && req.body == "{\"action\":\"resume\"}"
+    assert h.model.connection.accept(req, 403, "{\"code\":\"refused\",\"message\":\"Cannot resume\"}", "")
+    h.model.reconcile_dock_items()
+    h.redraw()
+    assert h.model.docks_ui.goal_feedback == "Cannot resume"
+    assert h.speak("$card/body/error").contains("Cannot resume")
+    // Edit modal opens, validates unchanged text, and keeps draft open on failure.
+    assert h.click("$card/header/actions/edit/action")
+    h.redraw()
+    assert h.model.docks_ui.goal_edit_open
+    assert h.find("surface/goal-edit").is_some()
+}

@@ -153,11 +153,12 @@ test "workspaces selectors: shows every group on compact web and restores deskto
     assert w.filter.select("work", false)
     assert !w.visible_project("side-project", false)
     assert w.visible_project("unfiled", false)
+    assert !w.visible_thread("__lightcode_home__", "personal", false)
     assert w.filter.current(true).is_empty()
     assert w.visible_project("side-project", true)
     assert w.visible_thread("__lightcode_home__", "personal", true)
-    assert w.filter.select("work", false)
     assert !w.visible_project("side-project", false)
+    assert !w.visible_thread("__lightcode_home__", "personal", false)
     let _ = c
 }
 
@@ -345,6 +346,11 @@ test "workspaces store: keeps the update when the persist write is rejected" {
     let stale = "{\"workspaces\":[{\"id\":\"work\",\"name\":\"Work\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"icon\":\"briefcase\"}]}"
     assert !w.sync_preferences(stale, false)
     assert w.filter.names.len() == 3 && w.filter.current(false) == "ws-client"
+    assert w.filter.select_persisting("personal", true, { _ => .Some("QuotaExceededError") })
+    assert w.filter.compact == "personal" && w.filter.current(true) == "personal"
+    assert w.filter.persist_error == "QuotaExceededError"
+    assert w.filter.select_persisting("work", true, { _ => .None })
+    assert w.filter.compact == "work" && w.filter.persist_error.is_empty()
 }
 
 test "workspaces: assignment commands are fenced, retryable and roll back on failure" {

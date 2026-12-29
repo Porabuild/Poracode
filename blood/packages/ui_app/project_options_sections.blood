@@ -16,10 +16,10 @@ pub fn po_error_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         else { "" }
     if error.is_empty() { return }
     v.row("error", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style {
-        bg: .Some(hero.ink(css_over(t.background,hero.core.rgba32(s.appearance_ui.css.paint.inline_alert_danger_bg)))),
-        border: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.inline_alert_danger_border))), border_w: 1.0, radius: 8.0
+        bg: .Some(hero.ink(css_over(t.background,hero.core.rgba32(s.appearance_ui.css.view().paint.inline_alert_danger_bg)))),
+        border: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.inline_alert_danger_border))), border_w: 1.0, radius: 8.0
     }) }) { mut v =>
-        hero.text(mut v, "message", s.catalog.text(error), t, hero.Text { size: 12.0, line_height: 18.0, color: .Some(hero.core.rgba32(s.appearance_ui.css.paint.inline_alert_danger_fg)), width: .Fill })
+        hero.text(mut v, "message", s.catalog.text(error), t, hero.Text { size: 12.0, line_height: 18.0, color: .Some(hero.core.rgba32(s.appearance_ui.css.view().paint.inline_alert_danger_fg)), width: .Fill })
         if p.retry_kind != 0 || !p.repos_error.is_empty() || !p.mcp_error.is_empty() {
             let label = s.catalog.text("Retry")
             po_text_button(mut v, "retry", label, t, 56.0, 28.0, .ProjectOptions(.Retry))

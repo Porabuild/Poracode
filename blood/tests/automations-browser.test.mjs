@@ -82,7 +82,8 @@ await test("automation snapshots and suggestions use the selected device zone wi
           if (phone) assert.match(resolved, /^Asia\/Kath?mandu$/u);
           else assert.equal(resolved, timezoneId);
           await page.mouse.move(width * 0.6, 683);
-          await page.mouse.wheel(0, 344);
+          // Chromium divides mouse.wheel deltaY by deviceScaleFactor (3 on compact phone).
+          await page.mouse.wheel(0, phone ? 344 * 3 : 344);
           const zone = target("Time zone");
           await zone.waitFor();
           assert.ok(await zone.isEnabled());

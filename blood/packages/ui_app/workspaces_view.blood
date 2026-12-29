@@ -48,7 +48,7 @@ pub fn workspace_switcher(s: Model, mut v: ui.View<Msg>, icon_only: bool) {
     let label=s.catalog.text("Switch workspace")
     let entry=if icon_only {
         ActionStyle {width:32.0,height:32.0,inset:0.0,center:true,label:false,muted:true,
-            radius:s.appearance_ui.css.metrics.thread_row_radius,glyph:16.0}
+            radius:s.appearance_ui.css.view().metrics.thread_row_radius,glyph:16.0}
     } else {
         sidebar_entry(s,ActionStyle {inline_trailing:true,trailing:.Some(.ChevronsUpDown),trailing_size:14.0})
     }

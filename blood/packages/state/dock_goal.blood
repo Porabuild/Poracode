@@ -1,0 +1,481 @@
+/// Pure thread goal dock projection, timing anchors, token formatting, and
+/// `controlThreadGoal` request/receipt lifecycle (`route: "thread-goal"`).
+namespace state
+
+pub const GOAL_MAX_OBJECTIVE_LENGTH: u64 = 4000
+pub const GOAL_CACHE_MAX_ENTRIES: u64 = 200
+
+pub struct GoalDockState {
+    pub source_item_id: str = ""
+    pub item_state: str = ""
+    pub objective: str = ""
+    /// "active" | "paused" | "budget_limited" | "complete" | "failed" | "cancelled"
+    pub status: str = "active"
+    /// "set" | "updated" | "cleared" | "viewed" | ""
+    pub action: str = ""
+    pub available_actions: Vec<str> = []
+    pub has_token_budget: bool = false
+    pub token_budget: u64 = 0
+    pub has_tokens_used: bool = false
+    pub tokens_used: u64 = 0
+    pub has_time_used: bool = false
+    pub time_used_seconds: f64 = 0.0
+    pub has_iterations: bool = false
+    pub iterations: u64 = 0
+    pub last_reason: str = ""
+    pub has_updated_at: bool = false
+    pub updated_at: f64 = 0.0
+}
+
+pub struct GoalDismissal {
+    pub source_item_id: str = ""
+    pub fingerprint: str = ""
+}
+
+pub struct GoalAnchorEntry {
+    pub item_id: str = ""
+    pub time_used_seconds: f64 = 0.0
+    pub anchor_seconds: f64 = 0.0
+}
+
+pub struct GoalTimingCache {
+    pub entries: Vec<GoalAnchorEntry> = []
+}
+
+priv struct GoalDockCacheEntry {
+    thread_id: str = ""
+    ids_token: u64 = 0
+    index_token: u64 = 0
+    latest_goal: Option<ContextRowsItem> = .None
+    state: Option<GoalDockState> = .None
+}
+
+pub struct GoalDockCache {
+    entries: Vec<GoalDockCacheEntry> = []
+}
+
+pub struct GoalDockSelection {
+    pub state: Option<GoalDockState> = .None
+    pub item: Option<ContextRowsItem> = .None
+    pub cache_hit: bool = false
+}
+
+pub struct GoalCommandState {
+    pub pending: bool = false
+    pub action: str = ""
+    pub token: u64 = 0
+    pub thread: str = ""
+    pub objective: str = ""
+    pub error: str = ""
+    pub owner: TreeAuthority = TreeAuthority {}
+}
+
+pub fn GoalDockCache.new() -> GoalDockCache { GoalDockCache {} }
+
+pub fn GoalDockCache.clear(mut cache: GoalDockCache, thread_id: str) {
+    let .Some(idx) = cache.entries.find_index { e => e.thread_id == thread_id } else { return }
+    let _ = cache.entries.try_remove(idx)
+}
+
+/// Compact token formatting matching `formatTokenCount.ts`:
+/// `595` -> `"595"`, `8400` -> `"8.4K"`, `200000` -> `"200K"`,
+/// `1000000` -> `"1M"`, `24767000` -> `"24.8M"`.
+pub fn goal_format_token_count(tokens: u64) -> str {
+    if tokens >= 1_000_000u64 {
+        let tenths = (tokens + 50_000u64) / 100_000u64
+        let whole = tenths / 10u64
+        let frac = tenths % 10u64
+        return if frac == 0u64 { "${whole}M" } else { "${whole}.${frac}M" }
+    }
+    if tokens >= 10_000u64 {
+        let whole = (tokens + 500u64) / 1_000u64
+        return "${whole}K"
+    }
+    if tokens >= 1_000u64 {
+        let tenths = (tokens + 50u64) / 100u64
+        let whole = tenths / 10u64
+        let frac = tenths % 10u64
+        return if frac == 0u64 { "${whole}K" } else { "${whole}.${frac}K" }
+    }
+    "$tokens"
+}
+
+pub fn goal_status_label(status: str, catalog: Catalog) -> str {
+    match status {
+        "active" => catalog.text("Active").to_owned()
+        "paused" => catalog.text("Paused").to_owned()
+        "budget_limited" => catalog.text("Budget limit reached").to_owned()
+        "complete" => catalog.text("Complete").to_owned()
+        "failed" => catalog.text("Failed").to_owned()
+        "cancelled" => catalog.text("Cancelled").to_owned()
+        _ => catalog.text("Active").to_owned()
+    }
+}
+
+pub fn goal_meta_parts(g: GoalDockState, catalog: Catalog) -> Vec<str> {
+    let out: Vec<str> = []
+    if g.status != "active" {
+        out.push(goal_status_label(g.status, catalog))
+    }
+    if g.has_token_budget {
+        let used = goal_format_token_count(if g.has_tokens_used { g.tokens_used } else { 0u64 })
+        let budget = goal_format_token_count(g.token_budget)
+        out.push(catalog.text("{used}/{budget} tokens").to_owned()
+            .replace("{used}", used)
+            .replace("{budget}", budget))
+    } else if g.has_tokens_used && g.tokens_used > 0u64 {
+        let used = goal_format_token_count(g.tokens_used)
+        out.push(catalog.text("{used} tokens").to_owned().replace("{used}", used))
+    }
+    move out
+}
+
+pub fn goal_checks_label(iterations: u64, catalog: Catalog) -> str {
+    plural_text(catalog, "{0, plural, one {# check} other {# checks}}", iterations)
+}
+
+pub fn goal_dock_allows_action(g: GoalDockState, action: str) -> bool {
+    g.available_actions.contains(action)
+}
+
+pub fn goal_dock_fingerprint(item: ContextRowsItem) -> str {
+    "${std.json.encode(item.id)}|${std.json.encode(item.status)}|${item.payload}"
+}
+
+pub fn goal_dock_states_equal(a: Option<GoalDockState>, b: Option<GoalDockState>) -> bool {
+    if a.is_none() && b.is_none() { return true }
+    let .Some(x) = a else { return false }
+    let .Some(y) = b else { return false }
+    if x.source_item_id != y.source_item_id || x.item_state != y.item_state ||
+        x.objective != y.objective || x.status != y.status || x.action != y.action ||
+        x.has_token_budget != y.has_token_budget || x.token_budget != y.token_budget ||
+        x.has_tokens_used != y.has_tokens_used || x.tokens_used != y.tokens_used ||
+        x.has_time_used != y.has_time_used || x.time_used_seconds != y.time_used_seconds ||
+        x.has_iterations != y.has_iterations || x.iterations != y.iterations ||
+        x.last_reason != y.last_reason ||
+        x.has_updated_at != y.has_updated_at || x.updated_at != y.updated_at {
+        return false
+    }
+    if x.available_actions.len() != y.available_actions.len() { return false }
+    for i in 0..x.available_actions.len() {
+        if x.available_actions[i] != y.available_actions[i] { return false }
+    }
+    true
+}
+
+priv fn goal_parse_payload(item: ContextRowsItem) -> Option<GoalDockState> fails { std.json.Bad } {
+    if protocol.trim_js(item.payload).is_empty() { return .None }
+    let root = std.json.Cursor.new(item.payload)
+    if !(root.kind()? is .Object) { return .None }
+    let action = root.str_or("action", "")?
+    if action == "cleared" { return .None }
+    let raw_obj = root.str_or("objective", "")?
+    let objective = protocol.crew_policy_collapse_whitespace(raw_obj)
+    if objective.is_empty() { return .None }
+    let status = root.str_or("status", "active")?
+    if status.is_empty() { status = "active" }
+    let available: Vec<str> = []
+    if root.opt_field("availableActions")? is .Some(arr) && arr.kind()? is .Array {
+        let items = arr
+        while items.next_elem()? is .Some(entry) {
+            if entry.kind()? is .Str {
+                available.push(entry.as_str()?)
+            }
+        }
+    }
+    let has_token_budget = false
+    let token_budget = 0u64
+    if root.opt_field("tokenBudget")? is .Some(field) && !(field.kind()? is .Null) {
+        token_budget = field.as_u64()?
+        has_token_budget = true
+    }
+    let has_tokens_used = false
+    let tokens_used = 0u64
+    if root.opt_field("tokensUsed")? is .Some(field) && !(field.kind()? is .Null) {
+        tokens_used = field.as_u64()?
+        has_tokens_used = true
+    }
+    let has_time_used = false
+    let time_used_seconds = 0.0
+    if root.opt_field("timeUsedSeconds")? is .Some(field) && !(field.kind()? is .Null) {
+        let value = field.as_f64()?
+        if std.f64.is_finite(value) && value >= 0.0 {
+            time_used_seconds = value
+            has_time_used = true
+        }
+    }
+    let has_iterations = false
+    let iterations = 0u64
+    if root.opt_field("iterations")? is .Some(field) && !(field.kind()? is .Null) {
+        iterations = field.as_u64()?
+        has_iterations = true
+    }
+    let last_reason = root.str_or("lastReason", "")?
+    let has_updated_at = false
+    let updated_at = 0.0
+    if root.opt_field("updatedAt")? is .Some(field) && !(field.kind()? is .Null) {
+        let value = field.as_f64()?
+        if std.f64.is_finite(value) {
+            updated_at = value
+            has_updated_at = true
+        }
+    }
+    .Some(GoalDockState {
+        source_item_id: item.id.clone(),
+        item_state: item.status.clone(),
+        objective,
+        status,
+        action,
+        available_actions: move available,
+        has_token_budget,
+        token_budget,
+        has_tokens_used,
+        tokens_used,
+        has_time_used,
+        time_used_seconds,
+        has_iterations,
+        iterations,
+        last_reason,
+        has_updated_at,
+        updated_at,
+    })
+}
+
+priv fn goal_latest_item_in_snapshot(snapshot: ContextRowsThreadSnapshot) -> Option<ContextRowsItem> {
+    if snapshot.item_ids.is_empty() { return .None }
+    let start = ctxr_current_provider_start(snapshot)
+    let i = snapshot.item_ids.len()
+    while i > start {
+        i -= 1
+        let .Some(item) = snapshot.items_by_id.get_cloned(snapshot.item_ids[i].clone()) else { continue }
+        if item.kind == "goal" { return .Some(item) }
+    }
+    .None
+}
+
+pub fn goal_dock_state_from_item(item: ContextRowsItem) -> Option<GoalDockState> {
+    if item.kind != "goal" { return .None }
+    goal_parse_payload(item) catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Latest goal in the current provider era (after the last `provider_handoff`).
+/// Returns `.None` when absent, cleared, or blank.
+pub fn goal_dock_state_from_snapshot(snapshot: ContextRowsThreadSnapshot) -> Option<GoalDockState> {
+    let .Some(item) = goal_latest_item_in_snapshot(snapshot) else { return .None }
+    goal_dock_state_from_item(item)
+}
+
+/// Direct reverse scan over `Timeline.items` with zero map allocation.
+pub fn goal_dock_item_from_timeline(timeline: Timeline) -> Option<ContextRowsItem> {
+    let i = timeline.items.len()
+    while i > 0u64 {
+        i -= 1
+        let kind = timeline.items[i].kind
+        if kind == "provider_handoff" { return .None }
+        if kind == "goal" {
+            return .Some(context_rows_item_from_state(timeline.items[i]))
+        }
+    }
+    .None
+}
+
+pub fn goal_dock_state_from_timeline(timeline: Timeline) -> Option<GoalDockState> {
+    let .Some(item) = goal_dock_item_from_timeline(timeline) else { return .None }
+    goal_dock_state_from_item(item)
+}
+
+pub fn GoalDockCache.select(
+    mut cache: GoalDockCache,
+    thread_id: str,
+    ids_token: u64,
+    index_token: u64,
+    thread_changed: bool,
+    snapshot: ContextRowsThreadSnapshot,
+) -> GoalDockSelection {
+    let found = cache.entries.find_index { e => e.thread_id == thread_id }
+    if found is .Some(idx) {
+        if cache.entries[idx].ids_token == ids_token && cache.entries[idx].index_token == index_token {
+            let st = cache.entries[idx].state.clone()
+            let item: Option<ContextRowsItem> = if st is .Some(g) { snapshot.items_by_id.get_cloned(g.source_item_id.clone()) } else { .None }
+            return GoalDockSelection { state: st, item, cache_hit: true }
+        }
+        if cache.entries[idx].ids_token == ids_token && !thread_changed {
+            cache.entries[idx].index_token = index_token
+            let st = cache.entries[idx].state.clone()
+            let item: Option<ContextRowsItem> = if st is .Some(g) { snapshot.items_by_id.get_cloned(g.source_item_id.clone()) } else { .None }
+            return GoalDockSelection { state: st, item, cache_hit: true }
+        }
+    }
+    let latest_goal = goal_latest_item_in_snapshot(snapshot)
+    if found is .Some(idx) && cache.entries[idx].ids_token == ids_token &&
+        cache.entries[idx].latest_goal == latest_goal {
+        cache.entries[idx].index_token = index_token
+        let st = cache.entries[idx].state.clone()
+        let item: Option<ContextRowsItem> = if st is .Some(g) { snapshot.items_by_id.get_cloned(g.source_item_id.clone()) } else { .None }
+        return GoalDockSelection { state: st, item, cache_hit: true }
+    }
+    let fresh: Option<GoalDockState> = if latest_goal is .Some(item) { goal_dock_state_from_item(item) } else { .None }
+    let stable = if found is .Some(idx) && goal_dock_states_equal(cache.entries[idx].state, fresh) {
+        cache.entries[idx].state.clone()
+    } else {
+        fresh
+    }
+    let item: Option<ContextRowsItem> = if stable is .Some(g) { snapshot.items_by_id.get_cloned(g.source_item_id.clone()) } else { .None }
+    if cache.entries.len() > GOAL_CACHE_MAX_ENTRIES { cache.entries.clear() }
+    let entry = GoalDockCacheEntry {
+        thread_id: thread_id.clone(),
+        ids_token,
+        index_token,
+        latest_goal,
+        state: stable.clone(),
+    }
+    if found is .Some(idx) { cache.entries[idx] = entry }
+    else { cache.entries.push(entry) }
+    GoalDockSelection { state: stable, item, cache_hit: false }
+}
+
+pub fn goal_dock_visible(
+    goal: Option<GoalDockState>,
+    item: Option<ContextRowsItem>,
+    dismissed: Option<GoalDismissal>,
+) -> Option<GoalDockState> {
+    let .Some(g) = goal else { return Option<GoalDockState>.None }
+    if item is .Some(row) && dismissed is .Some(d) {
+        if row.id == d.source_item_id && goal_dock_fingerprint(row) == d.fingerprint {
+            return Option<GoalDockState>.None
+        }
+    }
+    .Some(g.clone())
+}
+
+pub fn goal_normalize_timestamp_seconds(ts: f64) -> f64 {
+    if ts > 1_000_000_000_000.0 { ts / 1000.0 } else { ts }
+}
+
+/// Wall-clock anchor for an active goal without `updatedAt`: remembers when we
+/// first saw the current `time_used_seconds` so remounts stay continuous.
+pub fn goal_resolve_local_anchor(mut cache: GoalTimingCache, g: GoalDockState, now_seconds: f64) -> f64 {
+    if g.status != "active" || g.has_updated_at { return now_seconds }
+    let base = if g.has_time_used { g.time_used_seconds } else { 0.0 }
+    if (cache.entries.find_index { e => e.item_id == g.source_item_id }) is .Some(idx) {
+        if cache.entries[idx].time_used_seconds == base {
+            return cache.entries[idx].anchor_seconds
+        }
+        cache.entries[idx].time_used_seconds = base
+        cache.entries[idx].anchor_seconds = now_seconds
+        return now_seconds
+    }
+    if cache.entries.len() > GOAL_CACHE_MAX_ENTRIES { cache.entries.clear() }
+    cache.entries.push(GoalAnchorEntry {
+        item_id: g.source_item_id.clone(),
+        time_used_seconds: base,
+        anchor_seconds: now_seconds,
+    })
+    now_seconds
+}
+
+/// Floor (never round) elapsed seconds so the clock never flips early.
+pub fn goal_resolve_elapsed_seconds(g: GoalDockState, now_seconds: f64, local_anchor_seconds: f64) -> u64 {
+    let base = if g.has_time_used { g.time_used_seconds } else { 0.0 }
+    if g.status != "active" {
+        if base <= 0.0 { return 0u64 }
+        return std.f64.floor(base).to_u64()
+    }
+    let anchor = if g.has_updated_at { goal_normalize_timestamp_seconds(g.updated_at) } else { local_anchor_seconds }
+    let delta = std.f64.max(0.0, now_seconds - anchor)
+    let total = base + delta
+    if total <= 0.0 { return 0u64 }
+    std.f64.floor(total).to_u64()
+}
+
+pub fn goal_control_path(thread_id: str) -> str {
+    "/api/threads/${protocol.encode_param(thread_id)}/goal"
+}
+
+/// Wire body matching `route.thread-goal.request` (`controlThreadGoal`).
+pub fn goal_control_body(action: str, objective: str) -> Option<str> {
+    if action == "edit" {
+        let trimmed = protocol.trim_js(objective)
+        if trimmed.is_empty() || protocol.utf16_len(trimmed) > GOAL_MAX_OBJECTIVE_LENGTH {
+            return .None
+        }
+        return .Some("{\"action\":\"edit\",\"objective\":${std.json.encode(trimmed)}}")
+    }
+    if action == "pause" || action == "resume" || action == "clear" {
+        return .Some("{\"action\":${std.json.encode(action)}}")
+    }
+    .None
+}
+
+pub fn goal_command_start(
+    mut cmd: GoalCommandState,
+    mut c: Connection,
+    thread_id: str,
+    action: str,
+    objective: str,
+) -> bool {
+    if cmd.pending || thread_id.is_empty() { return false }
+    let .Some(body) = goal_control_body(action, objective) else {
+        cmd.error = "invalid"
+        return false
+    }
+    if c.phase != .Live || !c.permits("thread-goal") {
+        cmd.error = "unavailable"
+        return false
+    }
+    let path = goal_control_path(thread_id)
+    let owner = tree_authority_capture(c)
+    let token: Option<u64> = try c.request_json("thread-goal", Command { path: move path, body })
+    let .Some(id) = token else {
+        cmd.error = "request-failed"
+        return false
+    }
+    cmd.pending = true
+    cmd.action = action.clone()
+    cmd.token = id
+    cmd.thread = thread_id.clone()
+    cmd.objective = if action == "edit" { protocol.trim_js(objective) } else { "" }
+    cmd.error = ""
+    cmd.owner = move owner
+    true
+}
+
+/// Poll in-flight goal control receipt. Returns `1` on confirmed success,
+/// `-1` on failure/refusal/stale-owner, and `0` while still pending or idle.
+pub fn goal_command_poll(mut cmd: GoalCommandState, mut c: Connection) -> i64 {
+    if !cmd.pending || cmd.token == 0u64 { return 0i64 }
+    if !tree_authority_matches(cmd.owner, c) {
+        if cmd.owner.epoch == c.epoch {
+            let _ = c.retract(cmd.token)
+        } else {
+            c.retire_epoch(cmd.token, cmd.owner.epoch)
+        }
+        cmd.pending = false
+        cmd.token = 0u64
+        cmd.owner = TreeAuthority {}
+        cmd.error = "owner-changed"
+        return -1i64
+    }
+    if c.receipt(cmd.token) is .Some(receipt) {
+        cmd.pending = false
+        cmd.token = 0u64
+        cmd.owner = TreeAuthority {}
+        if receipt.ok() {
+            cmd.error = ""
+            return 1i64
+        }
+        let reason = receipt.explanation().to_owned()
+        cmd.error = if reason.is_empty() { "request-failed" } else { reason }
+        return -1i64
+    }
+    if !(c.jobs.any { job => job.token == cmd.token }) {
+        cmd.pending = false
+        cmd.token = 0u64
+        cmd.owner = TreeAuthority {}
+        cmd.error = "request-failed"
+        return -1i64
+    }
+    0i64
+}

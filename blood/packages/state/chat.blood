@@ -23,16 +23,20 @@ pub struct Draft {
 }
 
 priv const AUX_FOLLOW_LIMIT: u64 = 4
+pub const INTEREST_RELEASE_GRACE_MS: u64 = 250
 
 priv fn Connection.interest_ids_json(s: Connection, primary: str) -> str {
     let out = "["
     let count = 0u64
-    if !primary.is_empty() {
-        out.push(std.json.encode(primary))
+    let head = if !primary.is_empty() { primary.clone() }
+        else if s.interest_release_due != 0 { s.interest_held_thread.clone() }
+        else { "" }
+    if !head.is_empty() {
+        out.push(std.json.encode(head))
         count += 1
     }
     for tid in s.aux_threads {
-        if tid.is_empty() || tid == primary { continue }
+        if tid.is_empty() || tid == head { continue }
         if count >= protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { break }
         if count > 0 { out.push(",") }
         out.push(std.json.encode(tid))
@@ -43,9 +47,27 @@ priv fn Connection.interest_ids_json(s: Connection, primary: str) -> str {
 }
 
 pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if !id.is_empty() {
+        s.interest_release_due = 0
+        s.interest_held_thread = ""
+    }
     let ids = s.interest_ids_json(id)
     s.send_frame("{\"type\":\"thread-item-interests\",\"threadIds\":$ids}")?
     s.aux_interests_dirty = false
+}
+
+pub fn Connection.interest_release_deadline(s: Connection) -> u64 {
+    if s.socket == 0 || s.phase != .Live { return 0 }
+    s.interest_release_due
+}
+
+pub fn Connection.tick_interest_release(mut s: Connection) fails { protocol.Rejection } {
+    if s.socket == 0 || s.phase != .Live || s.interest_release_due == 0 { return }
+    if s.clock() < s.interest_release_due { return }
+    s.interest_release_due = 0
+    s.interest_held_thread = ""
+    let primary = s.timeline.thread.clone()
+    s.follow(primary)?
 }
 
 pub fn Connection.aux_following(s: Connection, id: str) -> bool {
@@ -128,11 +150,19 @@ pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejec
 pub fn Connection.select_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
     if s.phase != .Live || !s.permits("thread-history") { fail .Scopes }
     if id.is_empty() {
-        s.progress.park(s.timeline.thread,s.task_sequence)
-        s.task_sequence=0
+        let previous = s.timeline.thread.clone()
+        s.progress.park(previous, s.task_sequence)
+        s.task_sequence = 0
         s.timeline = Timeline.new("", s.nonce)
         s.history_read = 0
         s.backlog.clear()
+        if !previous.is_empty() && s.socket != 0 {
+            s.interest_held_thread = previous
+            s.interest_release_due = s.clock().saturating_add(INTEREST_RELEASE_GRACE_MS)
+            return
+        }
+        s.interest_release_due = 0
+        s.interest_held_thread = ""
         s.follow("")?
         return
     }
@@ -191,6 +221,11 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
     if history_seq>=s.task_sequence {
         task_progress_apply_snapshot(mut s.progress,next.thread,active,wall)
         s.task_sequence=history_seq
+    }
+    if std.json.Cursor.new(data).field("thread")?.opt_str("title")? is .Some(title) && !title.is_empty() {
+        for row in mut s.workspace.threads {
+            if row.id == next.thread { row.title = move title; break }
+        }
     }
     next.project_tools(s.tools)
     s.timeline = move next

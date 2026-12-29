@@ -1,0 +1,307 @@
+/// Host catalog reorder recovery helpers, capability-gated flat-move
+/// advancement, and project/thread reorder dispatch operations.
+namespace state
+
+priv fn hr_fail_after_paint(
+    mut s: HostReorder, mut c: Connection, mut walk: CatalogWalk,
+    intent: HostReorderIntent, error: str,
+) {
+    hr_restore_paint(mut c, intent)
+    hr_settle_fence(mut walk, intent)
+    hr_release_pin(mut s, intent.pinned_thread_id)
+    s.recovered_orders += 1
+    hr_danger(mut s, error)
+    hr_refresh(mut walk, intent)
+    hr_push_outcome(mut s, HostReorderOutcome {
+        id: intent.id, token: intent.token, kind: intent.kind, scope: intent.scope,
+        source_id: intent.source_id.clone(), target_id: intent.target_id.clone(),
+        placement: intent.placement.clone(), ok: false, recovered: true, refused: true,
+        error: error.clone(), order_revision: intent.order_revision
+    })
+}
+
+priv fn hr_fail_flat(
+    mut s: HostReorder, mut walk: CatalogWalk, intent: HostReorderIntent, message: str,
+) {
+    hr_settle_fence(mut walk, intent)
+    hr_release_pin(mut s, intent.pinned_thread_id)
+    if !message.is_empty() { hr_danger(mut s, message) }
+    s.recovered_orders += 1
+    hr_refresh(mut walk, intent)
+    hr_push_outcome(mut s, HostReorderOutcome {
+        id: intent.id, token: intent.token, kind: intent.kind, scope: intent.scope,
+        source_id: intent.source_id.clone(), target_id: intent.target_id.clone(),
+        placement: intent.placement.clone(), ok: false, recovered: true, refused: true,
+        error: message.clone(), order_revision: intent.order_revision
+    })
+}
+
+priv fn hr_drop_stale(
+    mut s: HostReorder, mut c: Connection, mut walk: CatalogWalk,
+    intent: HostReorderIntent, same_family: bool,
+) {
+    hr_retire_receipt(mut c, intent)
+    hr_settle_fence(mut walk, intent)
+    hr_release_pin(mut s, intent.pinned_thread_id)
+    if same_family { hr_restore_paint(mut c, intent) }
+    s.stale_replies += 1
+    hr_danger(mut s, HOST_REORDER_CONNECTION_FAILED)
+    hr_push_outcome(mut s, HostReorderOutcome {
+        id: intent.id, token: intent.token, kind: intent.kind, scope: intent.scope,
+        source_id: intent.source_id.clone(), target_id: intent.target_id.clone(),
+        placement: intent.placement.clone(), ok: false, stale: true,
+        error: HOST_REORDER_CONNECTION_FAILED, order_revision: intent.order_revision
+    })
+}
+
+/// Re-check that a staged flat move still names the same source project and
+/// both rows remain owned by this host before the command is sent.
+priv fn hr_flat_still_valid(s: HostReorder, c: Connection, intent: HostReorderIntent) -> bool {
+    let source_found = c.workspace.threads.find_index { row => row.id == intent.source_id }
+    let target_found = c.workspace.threads.find_index { row => row.id == intent.target_id }
+    if source_found is .None || target_found is .None { return false }
+    let .Some(si) = source_found else { return false }
+    let .Some(ti) = target_found else { return false }
+    let source = c.workspace.threads[si]
+    let target = c.workspace.threads[ti]
+    if source.project != intent.source_project { return false }
+    if !hr_thread_owned(s, source) || !hr_thread_owned(s, target) { return false }
+    if handoff_outcome_thread_host_id(source) != intent.host_source_id { return false }
+    if handoff_outcome_thread_host_id(target) != intent.host_target_id { return false }
+    let .Some(value) = hr_project_host_id(s, c, source.project) else { return false }
+    value == intent.host_project_id
+}
+
+/// Resolve one capability-gated flat move: verify authority and rows, require
+/// the host's flat reorder capability, send the command first and paint only
+/// after the request is accepted by the transport.
+priv fn hr_advance_flat(
+    mut s: HostReorder, mut c: Connection, mut walk: CatalogWalk, intent: HostReorderIntent,
+) -> Option<HostReorderIntent> {
+    if !hr_authority_matches(s, c) || !CatalogAuthority.matches(intent.authority, c) {
+        hr_fail_flat(mut s, mut walk, intent, HOST_REORDER_CONNECTION_FAILED)
+        return .None
+    }
+    let supported = hr_persists_order(s, c) && hr_flat_supported(c)
+    if !hr_flat_still_valid(s, c, intent) || !supported {
+        let message = s.flat_refusal_message.clone()
+        hr_fail_flat(mut s, mut walk, intent, message)
+        return .None
+    }
+    let command_id = c.identity("host-reorder")
+    let sent: Option<u64> = try c.request_json(intent.operation, Command {
+        path: intent.path.clone(), body: intent.body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = sent else {
+        hr_fail_flat(mut s, mut walk, intent, HOST_REORDER_SAVE_ERROR)
+        return .None
+    }
+    let previous = catalog_walk_thread_ids(c.workspace.threads)
+    let _ = hr_paint_threads(
+        mut s, mut c, .ThreadCatalog, intent.source_id, intent.target_id,
+        intent.placement
+    )
+    let next = intent.clone()
+    next.token = token
+    next.command_id = command_id
+    next.previous_order = previous
+    next.awaiting_capability = false
+    next.painted = true
+    .Some(next)
+}
+
+/// Dispatch one relative project reorder to its owning host. Returns true when
+/// the host command was sent or staged; false keeps a local-only move or drops
+/// a cross-host/refused move.
+pub fn HostReorder.dispatch_project_reorder(
+    mut s: HostReorder, mut c: Connection, mut walk: CatalogWalk,
+    request: HostReorderProjectRequest,
+) -> bool {
+    if !protocol.host_reorder_valid_placement(request.placement) { return false }
+    let source_found = c.workspace.projects.find_index { row => row.id == request.project_id }
+    let .Some(source_index) = source_found else { return false }
+    let source = c.workspace.projects[source_index].clone()
+    if !hr_project_owned(s, source) {
+        let _ = hr_paint_projects(
+            mut s, mut c, request.project_id, request.target_project_id,
+            request.placement
+        )
+        return false
+    }
+    hr_bind_once(mut s, c)
+    if !hr_authority_matches(s, c) {
+        hr_danger(mut s, HOST_REORDER_CONNECTION_FAILED)
+        return false
+    }
+    let .Some(host_target_id) = hr_project_host_id(s, c, request.target_project_id) else {
+        hr_warn_cross_host(mut s)
+        return false
+    }
+    if host_target_id.is_empty() {
+        hr_warn_cross_host(mut s)
+        return false
+    }
+    let host_source_id = project_sync_row_host_id(project_sync_row(source))
+    if host_source_id.is_empty() { return false }
+    if !hr_persists_order(s, c) {
+        let _ = hr_paint_projects(
+            mut s, mut c, request.project_id, request.target_project_id,
+            request.placement
+        )
+        return false
+    }
+    let body_opt: Option<str> = try protocol.host_reorder_project_body(
+        host_source_id, host_target_id, request.placement
+    )
+    let .Some(body) = body_opt else { return false }
+    let id = s.next_id
+    s.next_id += 1
+    let _ = walk.begin_order_intent(s.fence_key, .Projects)
+    let revision = walk.order_generation(s.fence_key, .Projects)
+    let previous = catalog_walk_project_ids(c.workspace.projects)
+    let painted = hr_paint_projects(
+        mut s, mut c, request.project_id, request.target_project_id,
+        request.placement
+    )
+    let command_id = c.identity("host-reorder")
+    let token_opt: Option<u64> = try c.request_json("project-command", Command {
+        body: body.clone(), id: command_id.clone()
+    })
+    let intent = HostReorderIntent {
+        id, authority: s.owner.clone(), fence_key: s.fence_key.clone(), kind: .Projects,
+        scope: .Project, placement: request.placement.clone(),
+        source_id: request.project_id.clone(), target_id: request.target_project_id.clone(),
+        host_source_id, host_project_id: "", host_target_id, source_project: "",
+        previous_order: previous, operation: "project-command", path: "", body,
+        order_revision: revision, painted, command_id
+    }
+    let .Some(token) = token_opt else {
+        hr_fail_after_paint(mut s, mut c, mut walk, intent.clone(), HOST_REORDER_SAVE_ERROR)
+        return true
+    }
+    intent.token = token
+    s.intents.push(move intent)
+    true
+}
+
+/// Dispatch one relative thread reorder. Project scope persists immediately;
+/// catalog scope (flat list) stages a capability-gated intent resolved on the
+/// next `reconcile` after the host's descriptor capabilities are available.
+pub fn HostReorder.dispatch_thread_reorder(
+    mut s: HostReorder, mut c: Connection, mut walk: CatalogWalk,
+    request: HostReorderThreadRequest,
+) -> bool {
+    let scope_str = request.scope.clone()
+    if scope_str != "project" && scope_str != "catalog" { return false }
+    if !protocol.host_reorder_valid_placement(request.placement) { return false }
+    let source_found = c.workspace.threads.find_index { row => row.id == request.thread_id }
+    let .Some(source_index) = source_found else {
+        let _ = hr_paint_local_threads(
+            mut s, mut c, HrLocalThreadMove {
+                scope: scope_str.clone(), source_id: request.thread_id.clone(),
+                target_id: request.target_thread_id.clone(), placement: request.placement.clone()
+            }
+        )
+        return false
+    }
+    let source = c.workspace.threads[source_index].clone()
+    let scope: HostReorderScope = if scope_str == "catalog" { .ThreadCatalog } else { .ThreadProject }
+    if !hr_thread_owned(s, source) {
+        let _ = hr_paint_local_threads(
+            mut s, mut c, HrLocalThreadMove {
+                scope: scope_str.clone(), source_id: request.thread_id.clone(),
+                target_id: request.target_thread_id.clone(), placement: request.placement.clone()
+            }
+        )
+        return false
+    }
+    hr_bind_once(mut s, c)
+    if scope == .ThreadProject && !hr_authority_matches(s, c) {
+        hr_danger(mut s, HOST_REORDER_CONNECTION_FAILED)
+        return false
+    }
+    let .Some(host_target_id) = hr_thread_host_id(s, c, request.target_thread_id) else {
+        hr_warn_cross_host(mut s)
+        return false
+    }
+    if host_target_id.is_empty() {
+        hr_warn_cross_host(mut s)
+        return false
+    }
+    let .Some(host_project_id) = hr_project_host_id(s, c, source.project) else {
+        let _ = hr_paint_local_threads(
+            mut s, mut c, HrLocalThreadMove {
+                scope: scope_str.clone(), source_id: request.thread_id.clone(),
+                target_id: request.target_thread_id.clone(), placement: request.placement.clone()
+            }
+        )
+        return false
+    }
+    let target_mismatch = false
+    let target_found = c.workspace.threads.find_index { row => row.id == request.target_thread_id }
+    if target_found is .Some(ti) {
+        if c.workspace.threads[ti].project != source.project { target_mismatch = true }
+    }
+    if scope == .ThreadProject {
+        if target_mismatch || !hr_persists_order(s, c) {
+            let _ = hr_paint_local_threads(
+                mut s, mut c, HrLocalThreadMove {
+                    scope: scope_str.clone(), source_id: request.thread_id.clone(),
+                    target_id: request.target_thread_id.clone(), placement: request.placement.clone()
+                }
+            )
+            return false
+        }
+    }
+    let host_source_id = handoff_outcome_thread_host_id(source)
+    if host_source_id.is_empty() || host_project_id.is_empty() { return false }
+    let body_opt: Option<str> = if scope == .ThreadProject {
+        let moved_ids: Vec<str> = [host_source_id.clone()]
+        try protocol.host_reorder_thread_body(
+            host_project_id, moved_ids, host_target_id, request.placement
+        )
+    } else {
+        try protocol.host_reorder_flat_thread_body(
+            host_project_id, host_target_id, request.placement
+        )
+    }
+    let .Some(body) = body_opt else { return false }
+    let path = protocol.catalog_walk_thread_command_path(host_source_id)
+    let id = s.next_id
+    s.next_id += 1
+    let _ = walk.begin_order_intent(s.fence_key, .Threads)
+    let revision = walk.order_generation(s.fence_key, .Threads)
+    hr_pin(mut s, request.thread_id)
+    let intent = HostReorderIntent {
+        id, authority: s.owner.clone(), fence_key: s.fence_key.clone(), kind: .Threads,
+        scope, placement: request.placement.clone(),
+        source_id: request.thread_id.clone(), target_id: request.target_thread_id.clone(),
+        host_source_id, host_project_id, host_target_id, source_project: source.project.clone(),
+        operation: "thread-command", path, body,
+        order_revision: revision, awaiting_capability: scope == .ThreadCatalog,
+        pinned_thread_id: request.thread_id.clone()
+    }
+    if scope == .ThreadCatalog {
+        s.intents.push(intent.clone())
+        return true
+    }
+    let previous = catalog_walk_thread_ids(c.workspace.threads)
+    let painted = hr_paint_threads(
+        mut s, mut c, scope, request.thread_id, request.target_thread_id,
+        request.placement
+    )
+    intent.previous_order = previous
+    intent.painted = painted
+    let command_id = c.identity("host-reorder")
+    let token_opt: Option<u64> = try c.request_json("thread-command", Command {
+        path: intent.path.clone(), body: intent.body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = token_opt else {
+        hr_fail_after_paint(mut s, mut c, mut walk, intent.clone(), HOST_REORDER_SAVE_ERROR)
+        return true
+    }
+    intent.token = token
+    intent.command_id = command_id
+    s.intents.push(move intent)
+    true
+}

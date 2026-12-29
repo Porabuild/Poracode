@@ -3,21 +3,24 @@ namespace ui_app
 fn automation_apply_pick(mut s: Model, field: str, index: u64) {
     let options = automation_options(s, field)
     if index >= options.len() {
-        s.automations.data.pick = ""
+        let data = s.automations.data.view_of_mut()
+        data[0].pick = ""
         return
     }
     let id = options[index].id.clone()
     if field == "filter" {
-        s.automations.data.set_result_filter(mut s.connection, id)
-        s.automations.data.pick = ""
+        let data = s.automations.data.view_of_mut()
+        data[0].set_result_filter(mut s.connection, id)
+        data[0].pick = ""
         return
     }
     if field == "machine" {
-        s.automations.data.pick = ""
-        s.automations.data.revision += 1
+        let data = s.automations.data.view_of_mut()
+        data[0].pick = ""
+        data[0].revision += 1
         return
     }
-    let draft = s.automations.data.draft.clone()
+    let draft = s.automations.data.view().draft.clone()
     if field == "project" {
         if id.is_empty() || id == protocol.AUTOMATION_HOME_PROJECT { draft.project_id = .None }
         else { draft.project_id = .Some(id) }
@@ -71,13 +74,14 @@ fn automation_apply_pick(mut s: Model, field: str, index: u64) {
             draft.ends_on = ""
         }
     }
-    s.automations.data.draft = move draft
-    s.automations.data.pick = ""
-    s.automations.data.revision += 1
+    let data = s.automations.data.view_of_mut()
+    data[0].draft = move draft
+    data[0].pick = ""
+    data[0].revision += 1
 }
 
 fn automation_options(s: Model, field: str) -> Vec<AutoOption> {
-    let draft = s.automations.data.draft.clone()
+    let draft = s.automations.data.view().draft.clone()
     let out: Vec<AutoOption> = []
     if field == "filter" {
         out.push(AutoOption { id: "unread", label: s.catalog.text("Unread").to_owned() })
@@ -202,7 +206,7 @@ fn automation_pick_label(s: Model, field: str) -> str {
         "agent" => s.catalog.text("Agent").to_owned()
         "effort" => s.catalog.text("Effort levels").to_owned()
         "repeat" => s.catalog.text("Repeat").to_owned()
-        "time" => s.catalog.text(if s.automations.data.draft.repeat_mode == "hourly" { "Minute" } else { "Time" }).to_owned()
+        "time" => s.catalog.text(if s.automations.data.view().draft.repeat_mode == "hourly" { "Minute" } else { "Time" }).to_owned()
         "timezone" => s.catalog.text("Time zone").to_owned()
         "interval_unit" => s.catalog.text("Interval unit").to_owned()
         "automation_mode" => s.catalog.text("Execution mode").to_owned()
@@ -215,7 +219,7 @@ fn automation_pick_label(s: Model, field: str) -> str {
 }
 
 fn automation_pick_value(s: Model, field: str) -> str {
-    let draft = s.automations.data.draft.clone()
+    let draft = s.automations.data.view().draft.clone()
     match field {
         "machine" => s.connection.host_id.clone()
         "project" => if draft.project_id is .Some(id) { id.clone() } else { protocol.AUTOMATION_HOME_PROJECT.clone() }
@@ -232,7 +236,7 @@ fn automation_pick_value(s: Model, field: str) -> str {
         "misfire" => draft.misfire.clone()
         "retry_kind" => draft.retry_kind.clone()
         "ends" => if draft.ends_on.is_empty() { "never" } else { "date" }
-        "filter" => s.automations.data.result_filter.clone()
+        "filter" => s.automations.data.view().result_filter.clone()
         _ => ""
     }
 }
@@ -268,10 +272,12 @@ fn automation_start_preset(mut s: Model, id: str, empty: bool) {
     if empty {
         let initial = automation_blank_draft(s)
         let key = protocol.draft_key(initial)
-        s.automations.data.start_new(draft, key)
-        s.automations.data.opened_run = ""
+        let data = s.automations.data.view_of_mut()
+        data[0].start_new(draft, key)
+        data[0].opened_run = ""
     } else {
-        s.automations.data.update_draft(draft)
+        let data = s.automations.data.view_of_mut()
+        data[0].update_draft(draft)
     }
     s.sync_automation_docs()
 }

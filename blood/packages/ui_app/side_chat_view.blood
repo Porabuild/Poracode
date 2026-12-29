@@ -4,7 +4,7 @@ namespace ui_app
 
 priv fn side_chat_composer_controls(s: Model, mut v: ui.View<Msg>, width: f32, disabled: bool) {
     let t = page_theme(s)
-    let sel = s.side_chat.selection
+    let sel = s.side_chat.selection.view()
     let slot = s.connection.control_key(sel)
     let button = ActionStyle { center: true, height: 28.0, trailing: .Some(.ChevronDown), inset: 5.0, disabled }
     if slot is .Some(key) {
@@ -109,9 +109,9 @@ priv fn side_chat_body(s: Model, mut v: ui.View<Msg>, entry: protocol.SideChatBo
             }
             content_divider(s, mut v, "rule")
         }
-        let has_messages = !entry.existing_thread_id.is_empty() || !s.side_chat.transcript.timeline.items.is_empty()
+        let has_messages = !entry.existing_thread_id.is_empty() || !s.side_chat.transcript.view().timeline.items.is_empty()
         if has_messages {
-            draw_aux_transcript(s, mut v, s.side_chat.transcript, FEED_SIDE_CHAT, width, .SideChat(.RetryHistory))
+            draw_aux_transcript(s, mut v, s.side_chat.transcript.view(), FEED_SIDE_CHAT, width, .SideChat(.RetryHistory))
         } else {
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.all(20.0) }) { mut v =>
                 draw_lucide(mut v, "icon", .Extra(.MessagesSquare), 22.0, t.muted)
@@ -123,7 +123,7 @@ priv fn side_chat_body(s: Model, mut v: ui.View<Msg>, entry: protocol.SideChatBo
 }
 
 pub fn side_chat_panel_desktop(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let .Some(entry) = s.side_chat.actions.panels.entry else { return }
+    let .Some(entry) = s.side_chat.actions.view().panels.entry else { return }
     let t = right_panel_theme(s)
     v.col("side-chat-panel", ui.Box {
         w: .Fixed(width), h: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }
@@ -147,7 +147,7 @@ pub fn side_chat_overlay(s: Model, mut v: ui.View<Msg>) {
 }
 
 pub fn side_chat_compact_page(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let .Some(entry) = s.side_chat.actions.panels.entry else { return }
+    let .Some(entry) = s.side_chat.actions.view().panels.entry else { return }
     let t = phone_theme(s)
     v.col("side-chat-page", ui.Box {
         w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
@@ -177,14 +177,14 @@ pub fn side_chat_compact_page(s: Model, mut v: ui.View<Msg>, width: f32) {
 /// True when the open conversation has a side chat to return to.
 fn side_chat_offered(s: Model) -> bool {
     s.page == .Conversation && !s.connection.timeline.thread.is_empty() &&
-        state.side_chat_find_entry(s.side_chat.actions.panels, s.connection.timeline.thread).is_some()
+        state.side_chat_find_entry(s.side_chat.actions.view().panels, s.connection.timeline.thread).is_some()
 }
 
 pub fn side_chat_bubble(s: Model, mut v: ui.View<Msg>) {
     if !side_chat_offered(s) { return }
     let active_thread = s.connection.timeline.thread
     let t = page_theme(s)
-    let selected = s.side_chat.actions.panels.entry is .Some(e) && e.source.id == active_thread
+    let selected = s.side_chat.actions.view().panels.entry is .Some(e) && e.source.id == active_thread
     let pressed = selected && s.side_chat_open()
     let running = selected && s.side_chat_running()
     let unread = selected && s.side_chat.unread
@@ -218,7 +218,7 @@ pub fn side_chat_bubble(s: Model, mut v: ui.View<Msg>) {
 priv fn side_chat_picker_rows(s: Model, mut v: ui.View<Msg>, height: f32) {
     let t = page_theme(s)
     let menu = s.side_chat.menu
-    let sel = s.side_chat.selection
+    let sel = s.side_chat.selection.view()
     let small = compact(s.surface, v.width())
     let row_style = menu_row_style(s, small)
     v.scroll("items", ui.Box { max_h: std.f32.max(1.0, height - 16.0), gap: 2.0 }) { mut v =>

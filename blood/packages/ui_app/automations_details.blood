@@ -8,7 +8,7 @@ fn automation_fact(mut v: ui.View<Msg>, key: str, label: str, value: str, t: her
 }
 
 fn automation_detail(s: Model, mut v: ui.View<Msg>, task: protocol.ScheduledTask, t: hero.theme.Theme, small: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let now_ms = automation_now(s)
     let running = protocol.is_running_task(task)
     let group = protocol.group_id(task, now_ms)

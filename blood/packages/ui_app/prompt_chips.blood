@@ -38,7 +38,7 @@ priv fn prompt_chip_mark(s:Model,mut v:ui.View<Msg>,part:state.RichPiece,kind:pr
 
 priv fn prompt_chip(s:Model,mut v:ui.View<Msg>,ordinal:u64,part:state.RichPiece,kind:protocol.PromptChip,width:f32,base:f32) {
     let em=base*0.875
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let ground=content_fill(s)
     let paint=ui.Style {bg:.Some(hero.ink(css_over(ground,hero.core.rgba32(p.prompt_chip_fill)))),radius:4.0,clip_children:true}
     let height=prompt_chip_font(base).line_height+em*0.16

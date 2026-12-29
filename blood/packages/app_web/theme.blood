@@ -33,8 +33,8 @@ pub fn browser_theme(handle:u64,mut out:[u8]) -> u32 {
         terminal:protocol.resolve_terminal_font_family(terminal.font_family)
         terminalFamily:if terminal.font_family.is_empty() {""} else {protocol.quote_terminal_font_family(terminal.font_family)}
         terminalAgentSize:terminal.agent_font_size,terminalPanelSize:terminal.panel_font_size
-        paint:s.model.appearance_ui.css.paint.clone(),compact:s.model.appearance_ui.phone
-        background:s.model.appearance_ui.css.paint.content_background,foreground:s.model.theme.foreground.packed(),
+        paint:s.model.appearance_ui.css.view().paint.clone(),compact:s.model.appearance_ui.phone
+        background:s.model.appearance_ui.css.view().paint.content_background,foreground:s.model.theme.foreground.packed(),
         dark:s.model.theme.is_dark(),contrast,lines:[soft,regular,strong]
         width:s.model.chat_width.clone(),density:s.model.appearance.density.clone(),wrap:s.model.code_wrap
     })

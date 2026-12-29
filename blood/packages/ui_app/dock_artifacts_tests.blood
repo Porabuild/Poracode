@@ -1,0 +1,68 @@
+namespace ui_app
+
+priv fn da_ui_model() -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(.Desktop, true)?
+    m.page = .Conversation
+    let tid = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(tid, m.connection.nonce)
+    let links = "[f1](a.pdf) [f2](b.pdf) [c1](src/1.ts) [c2](src/2.ts) [c3](src/3.ts) [c4](src/4.ts) [c5](src/5.ts) [c6](src/6.ts)"
+    m.connection.timeline.append(state.Item {
+        id: "u1", kind: "user_message", status: "completed",
+        payload: r#"{"content":[{"kind":"image","source":"attachment","path":"/tmp/one.png","name":"one.png","mimeType":"image/png"},{"kind":"file","source":"attachment","path":"/tmp/demo.mp4","name":"demo.mp4","mimeType":"video/mp4"}]}"#,
+    })?
+    m.connection.timeline.append(state.Item {
+        id: "a1", kind: "assistant_message", status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(links)}}]}",
+    })?
+    m.reconcile_dock_items()
+    move m
+}
+
+test "renders Media, Files, and collapsed Artifacts with Show more toggle" {
+    let model = provide { std.sys.Host } { da_ui_model()? }
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let body = "surface/workspace/thread-tool-panel/content/body"
+    assert h.find("$body/images").is_some()
+    assert h.find("$body/images/mosaic/col/#0/video/#0").is_some()
+    assert h.find("$body/images/mosaic/col/#0/image/#0").is_some()
+    assert h.find("$body/files").is_some()
+    assert h.find("$body/files/body/row/#0").is_some()
+    assert h.find("$body/artifacts").is_some()
+    assert h.model.docks_ui.artifacts_collapsed
+    assert h.find("$body/artifacts/body").is_none()
+    // Expanding Artifacts shows first 5 rows and a Show more toggle.
+    assert h.click("$body/artifacts/header/toggle/action")
+    h.redraw()
+    assert h.find("$body/artifacts/body/row/#0").is_some()
+    assert h.find("$body/artifacts/body/row/#4").is_some()
+    assert h.find("$body/artifacts/body/row/#5").is_none()
+    assert h.speak("$body/artifacts/body/more/action").contains("Show 1 more")
+    assert h.click("$body/artifacts/body/more/action")
+    h.redraw()
+    assert h.find("$body/artifacts/body/row/#5").is_some()
+    assert h.speak("$body/artifacts/body/more/action").contains("Show fewer")
+}
+
+test "opens Artifacts on bubble request and toggles Media collapse across updates" {
+    let model = provide { std.sys.Host } { da_ui_model()? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let chips = "surface/workspace/body/stage/chips"
+    assert h.speak("$chips/images/target").contains("Show media")
+    assert h.speak("$chips/files/target").contains("Show files & artifacts")
+    assert h.click("$chips/files/target")
+    h.model.reconcile_dock_items()
+    h.redraw()
+    assert h.model.thread_docks.panel == "thread-info"
+    let media = "surface/workspace/thread-tool-panel/content/body/images"
+    assert h.click("$media/header/toggle/action")
+    h.redraw()
+    assert h.model.docks_ui.media_collapsed && h.find("$media/mosaic").is_none()
+    // Clicking the same bubble again closes the panel.
+    assert h.click("$chips/images/target")
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty()
+}

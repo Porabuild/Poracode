@@ -52,7 +52,7 @@ test "icon control default is a 24px rounded ghost with one row wash and subtle 
         let style=icon_style(h,"icons/normal/action")
         assert style.radius==6.0 && item.radius==6.0
         assert style.bg==.Some(hero.ink(t.background))
-        let wash=hero.core.rgba32(s.appearance_ui.css.paint.row_hover)
+        let wash=hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover)
         assert item.hover==.Some(wash)
         assert style.hover_bg==.Some(hero.ink(css_over(t.background,wash)))
         assert (item.ink.a-0.60).abs()<0.01
@@ -95,7 +95,7 @@ test "raw icon material shares the regular 24px geometry and removes hover when 
     let standard=raw_icon_material(s,t)
     let dense=raw_icon_material(s,t,IconOptions {size:.Xs,hover_wash:false})
     assert standard.side==24.0 && standard.radius==6.0
-    assert standard.hover==.Some(hero.core.rgba32(s.appearance_ui.css.paint.row_hover))
+    assert standard.hover==.Some(hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
     assert standard.ink==t.muted
     assert dense.side==20.0 && dense.hover.is_none()
 }

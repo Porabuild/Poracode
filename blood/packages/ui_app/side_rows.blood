@@ -31,7 +31,7 @@ priv fn side_focus(s: Model, row: ui.Id) -> bool {
 priv fn side_control(s: Model, mut v: ui.View<Msg>, key: str, name: str, part: SidePart, pen: SidePen, wide: f32,
     captioned: bool, paint: (mut ui.View<Msg>, bool) -> ()) {
     let clear = ui.Color.clear()
-    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_hover))
+    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
     let owner = v.scope_id().child(key).child("action")
     let over = v.is_hovered(owner)
     v.stack(key, ui.Box { w: if wide > 0.0 { .Fixed(wide) } else { .Hug }, h: .Fixed(SIDE_CONTROL) }) { mut v =>
@@ -117,7 +117,7 @@ priv fn side_sync(s: Model, mut v: ui.View<Msg>, row: SideRow, pen: SidePen) {
 }
 
 priv fn side_branch_ink(s: Model, t: hero.theme.Theme) -> hero.core.RgbaColor {
-    if t.is_dark() { t.muted } else { hero.core.rgba32(s.appearance_ui.css.paint.git_branch_tone) }
+    if t.is_dark() { t.muted } else { hero.core.rgba32(s.appearance_ui.css.view().paint.git_branch_tone) }
 }
 
 /// Changes, the branch's pull request, or a quiet way into the Git panel.
@@ -251,10 +251,10 @@ priv fn side_selected(s: Model, row: SideRow) -> bool {
 priv fn side_quiet_row(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot, id: ui.Id, t: hero.theme.Theme) {
     let name = s.catalog.text(if row.kind == .New { "New thread" } else { "See more" })
     let on = side_selected(s, row)
-    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_hover))
+    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
     v.button_box("open", name, .Fill, .Fill, v.style(ui.Style {
-        color: .Some(ui.Color.clear()), hover_bg: .Some(hover), pressed_bg: .Some(hover), pad: ui.Insets.zero(), radius: s.appearance_ui.css.metrics.thread_row_radius
-        bg: .Some(if on { hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_active)) } else { ui.Color.clear() })
+        color: .Some(ui.Color.clear()), hover_bg: .Some(hover), pressed_bg: .Some(hover), pad: ui.Insets.zero(), radius: s.appearance_ui.css.view().metrics.thread_row_radius
+        bg: .Some(if on { hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_active)) } else { ui.Color.clear() })
     }), .Side(.Press { slot, part: .Row, row: id }))
     v.row("item", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.decorative()
@@ -267,7 +267,7 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
     let t = page_theme(s)
     let id = v.scope_id()
     if row.kind == .New || row.kind == .More { side_quiet_row(s, mut v, row, slot, id, t); return }
-    let paint = s.appearance_ui.css.paint
+    let paint = s.appearance_ui.css.view().paint
     let on = side_selected(s, row)
     let clear = ui.Color.clear()
     let hover = if row.disabled { clear } else { hero.ink(hero.core.rgba32(paint.sidebar_row_hover)) }
@@ -275,7 +275,7 @@ priv fn side_row_body(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlo
     let pen = SidePen { slot, row: id, near: !row.disabled && (v.hover_within(id) || side_focus(s, id)), t: t.clone(), faint }
     v.button_box("open", row.title, .Fill, .Fill, v.style(ui.Style {
         color: .Some(clear), bg: .Some(if on { hero.ink(hero.core.rgba32(paint.sidebar_row_active)) } else { clear })
-        hover_bg: .Some(hover), pressed_bg: .Some(hover), pad: ui.Insets.zero(), radius: s.appearance_ui.css.metrics.thread_row_radius
+        hover_bg: .Some(hover), pressed_bg: .Some(hover), pad: ui.Insets.zero(), radius: s.appearance_ui.css.view().metrics.thread_row_radius
     }), if row.kind == .Thread { Msg.Thread(row.thread) } else { Msg.Side(.Press { slot, part: .Row, row: id }) })
     let flags = if row.kind == .Thread { ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }) }
         else if row.disabled { ui.DISABLED } else if row.collapsed { 0u8 } else { ui.EXPANDED }
@@ -361,13 +361,13 @@ fn count_badge(s: Model, mut v: ui.View<Msg>, key: str, text: str, t: hero.theme
 priv fn side_done_header(s: Model, mut v: ui.View<Msg>, row: SideRow, slot: SideSlot) {
     let t = page_theme(s)
     let id = v.scope_id()
-    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_hover))
+    let hover = hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_hover))
     let near = v.hover_within(id) || s.side.focused == id.child("item").child("clear").child("action")
     let bright = !row.collapsed || s.side.confirm_done || near
     let shown = !row.members.is_empty() && (near || !row.collapsed || s.side.confirm_done)
     v.button_box("open", row.title, .Fill, .Fill, v.style(ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(if s.side.confirm_done { hover } else { ui.Color.clear() }), hover_bg: .Some(hover), pressed_bg: .Some(hover)
-        pad: ui.Insets.zero(), radius: s.appearance_ui.css.metrics.thread_row_radius
+        pad: ui.Insets.zero(), radius: s.appearance_ui.css.view().metrics.thread_row_radius
     }), .Side(.Press { slot, part: .Row, row: id }))
     v.describe(if row.collapsed { 0u8 } else { ui.EXPANDED }, "")
     v.row("item", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>

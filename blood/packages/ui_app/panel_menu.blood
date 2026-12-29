@@ -92,7 +92,7 @@ fn Model.panel_menu_event(mut s:Model,event:PanelMenuEvent,mut cmds:ui.Cmds<Msg>
 fn overflow_choices(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,strip:state.PanelStrip,
     send:(state.PanelNav)->Msg) {
     let menu=s.panel_menu
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let metrics=menu_row_style(s,false)
     let color=menu_choice_theme(s,t,false)
     let popup=hero.Popover {

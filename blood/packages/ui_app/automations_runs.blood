@@ -17,7 +17,7 @@ fn automation_run_reason(s: Model, reason: str) -> str {
 }
 
 fn automation_run_detail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let .Some(run) = data.detail else {
         hero.text(mut v, "empty", s.catalog.text("Loading results"), t, hero.Text { size: 12.0, muted: true })
         return

@@ -13,18 +13,23 @@ priv fn discovery_news_sync_stream(stream: NewsStream, sources: NewsSources, tar
 }
 
 priv fn discovery_news_paused(s: DiscoveryNewsState) -> bool {
-    s.visit.paused || s.interacting || s.typing || s.page_hidden || s.open_highlight.is_some()
+    s.visit.view().paused || s.interacting || s.typing || s.page_hidden || s.open_highlight.is_some()
 }
 
 priv fn discovery_news_rotate_ms(s: DiscoveryNewsState) -> u64 {
-    if s.current is .Some(item) && item.long_dwell { DISCOVERY_NEWS_LONG_DWELL_MS }
+    if s.current is .Some(item) && item.view().long_dwell { DISCOVERY_NEWS_LONG_DWELL_MS }
     else { DISCOVERY_NEWS_ROTATE_MS }
 }
 
 priv fn discovery_news_remember(mut s: DiscoveryNewsState) {
     if s.visit_key is .Some(key) {
-        if s.remembered is .Some(prev) && prev.key == key {
-            s.remembered = .Some(DiscoveryNewsRemembered { key, visit: s.visit.clone() })
+        if s.remembered.take() is .Some(prev) {
+            if prev.view().key == key {
+                let copied = s.visit.get()
+                let slot = prev.view_of_mut()
+                slot[0].visit = move copied
+            }
+            s.remembered = .Some(move prev)
         }
     }
 }
@@ -48,8 +53,8 @@ priv fn discovery_news_update_timer(mut s: DiscoveryNewsState, now_ms: u64) {
 priv fn discovery_news_mark_shown(mut s: DiscoveryNewsState, item: DiscoveryNewsItem, now_ms: u64) {
     if item.kind == "changelog" && item.highlight is .Some(highlight) {
         let pool_ids: Vec<str> = []
-        for row in s.pool.highlights.clone() { pool_ids.push(row.id.clone()) }
-        s.memory.highlight_history.record(highlight.id, s.pool.raw_highlights)
+        for row in s.pool.view().highlights { pool_ids.push(row.id.clone()) }
+        s.memory.highlight_history.record(highlight.id, s.pool.view().raw_highlights)
         s.effects.push(.MarkHighlightShown { id: highlight.id.clone(), pool_ids })
         s.effects.push(.PersistHighlights { json: s.memory.highlight_history.json() })
     } else if item.kind == "discovery" && !item.feature_id.is_empty() {
@@ -82,8 +87,8 @@ priv fn discovery_news_render_sync(mut s: DiscoveryNewsState, now_ms: u64) {
         if found >= 0i64 { found.to_u64() } else { s.cursor.index }
     } else { s.cursor.index }
     let target = news_target(preliminary)
-    let synced = discovery_news_sync_stream(s.base_stream, s.pool.sources, target, s.highest_viewed)
-    s.entries = discovery_pool_resolve(s.pool, synced.slots)
+    let synced = discovery_news_sync_stream(s.base_stream, s.pool.view().sources, target, s.highest_viewed)
+    s.entries = discovery_pool_resolve(s.pool.view(), synced.slots)
     let found = discovery_news_entry_index(s)
     let index = if found >= 0i64 { found.to_u64() } else {
         let max_index = if s.entries.is_empty() { 0u64 } else { s.entries.len() - 1u64 }
@@ -95,37 +100,41 @@ priv fn discovery_news_render_sync(mut s: DiscoveryNewsState, now_ms: u64) {
         s.current_slot_key = ""
     } else {
         let entry = s.entries[index].clone()
-        s.current = .Some(entry.item.clone())
+        s.current = .Some(std.Box.new(entry.item.clone()))
         s.current_slot_key = entry.slot_key.clone()
-        if !s.visit.counted.contains(entry.item.id) {
-            s.visit.counted.push(entry.item.id.clone())
+        if !s.visit.view().counted.contains(entry.item.id) {
+            let visit = s.visit.view_of_mut()
+            visit[0].counted.push(entry.item.id.clone())
             discovery_news_mark_shown(mut s, entry.item, now_ms)
         }
-        let entering = if s.visit.on_screen.slot_key is .Some(prev_slot) {
+        let entering = if s.visit.view().on_screen.slot_key is .Some(prev_slot) {
             prev_slot != entry.slot_key
-        } else if s.visit.on_screen.id is .Some(prev_id) {
+        } else if s.visit.view().on_screen.id is .Some(prev_id) {
             prev_id != entry.item.id
         } else { true }
-        s.visit.on_screen = DiscoveryNewsCursor {
+        let visit = s.visit.view_of_mut()
+        visit[0].on_screen = DiscoveryNewsCursor {
             id: .Some(entry.item.id.clone()), slot_key: .Some(entry.slot_key.clone()), index
         }
-        if index > s.visit.highest_viewed_index { s.visit.highest_viewed_index = index }
-        if entering && s.world.animation_available && !s.world.reduced_motion {
+        if index > visit[0].highest_viewed_index { visit[0].highest_viewed_index = index }
+        if entering && s.world.view().animation_available && !s.world.view().reduced_motion {
             s.entrance_count += 1u64
             s.effects.push(.Entrance { slot_key: entry.slot_key.clone() })
         }
     }
     s.active_stream = move synced
-    s.visit.stream = s.active_stream.clone()
+    let visit = s.visit.view_of_mut()
+    visit[0].stream = s.active_stream.clone()
     discovery_news_update_timer(mut s, now_ms)
     discovery_news_remember(mut s)
 }
 
 priv fn discovery_news_rebuild(mut s: DiscoveryNewsState, now_ms: u64) {
-    let enabled = discovery_should_show(s.world)
+    let enabled = discovery_should_show(s.world.view())
     if !enabled {
         s.enabled = false
-        s.pool = DiscoveryNewsPool {}
+        let p_slot = s.pool.view_of_mut()
+    p_slot[0] = DiscoveryNewsPool {}
         s.entries = []
         s.current = .None
         s.current_slot_key = ""
@@ -139,10 +148,12 @@ priv fn discovery_news_rebuild(mut s: DiscoveryNewsState, now_ms: u64) {
     }
     let was_enabled = s.enabled
     s.enabled = true
-    s.pool = discovery_build_pool(s.world, s.labels, s.visit, s.memory)
+    let next_pool = discovery_build_pool(s.world.view(), s.labels.view(), s.visit.view(), s.memory)
+    let p_slot = s.pool.view_of_mut()
+    p_slot[0] = move next_pool
     if !was_enabled {
-        s.base_stream = discovery_news_sync_stream(s.visit.stream, s.pool.sources,
-            news_target(s.visit.on_screen.index), s.visit.highest_viewed_index)
+        s.base_stream = discovery_news_sync_stream(s.visit.view().stream, s.pool.view().sources,
+            news_target(s.visit.view().on_screen.index), s.visit.view().highest_viewed_index)
     }
     discovery_news_render_sync(mut s, now_ms)
 }
@@ -152,10 +163,13 @@ pub fn discovery_news_mount(mut s: DiscoveryNewsState, visit_key: Option<u64>, s
     s.effects = []
     s.mounted = true
     s.visit_key = visit_key
-    s.world = world.clone()
-    s.labels = labels.clone()
+    let w_slot = s.world.view_of_mut()
+    w_slot[0] = world.clone()
+    let l_slot = s.labels.view_of_mut()
+    l_slot[0] = labels.clone()
     s.enabled = false
-    s.pool = DiscoveryNewsPool {}
+    let p_slot = s.pool.view_of_mut()
+    p_slot[0] = DiscoveryNewsPool {}
     s.entries = []
     s.current = .None
     s.current_slot_key = ""
@@ -167,7 +181,7 @@ pub fn discovery_news_mount(mut s: DiscoveryNewsState, visit_key: Option<u64>, s
     s.interacting = false
     s.typing = false
     s.typing_deadline = 0u64
-    s.page_hidden = s.world.start_page_hidden
+    s.page_hidden = s.world.view().start_page_hidden
     s.open_highlight = .None
     s.rotation_deadline = 0u64
     s.has_rotation_deadline = false
@@ -177,8 +191,8 @@ pub fn discovery_news_mount(mut s: DiscoveryNewsState, visit_key: Option<u64>, s
     let reused = false
     let visit = DiscoveryNewsVisit {}
     if visit_key is .Some(key) {
-        if s.remembered is .Some(prev) && prev.key == key {
-            visit = prev.visit.clone()
+        if s.remembered is .Some(prev) && prev.view().key == key {
+            visit = prev.view().visit.clone()
             reused = true
         }
     }
@@ -190,17 +204,19 @@ pub fn discovery_news_mount(mut s: DiscoveryNewsState, visit_key: Option<u64>, s
             stream: discovery_stream_new(seed)
         }
         if visit_key is .Some(key) {
-            s.remembered = .Some(DiscoveryNewsRemembered { key, visit: visit.clone() })
+            s.remembered = .Some(std.Box.new(DiscoveryNewsRemembered { key, visit: visit.clone() }))
         }
     }
-    s.visit = move visit
-    s.cursor = s.visit.on_screen.clone()
-    s.highest_viewed = s.visit.highest_viewed_index
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0] = move visit
+    s.cursor = v_slot[0].on_screen.clone()
+    s.highest_viewed = v_slot[0].highest_viewed_index
     discovery_news_rebuild(mut s, now_ms)
     if s.enabled {
+        let w = s.world.view()
         let cache = DiscoveryFeedCache {
-            feed: s.world.feed.clone(), fetched_at: s.world.feed_fetched_at
-            failed_at: s.world.feed_failed_at, in_flight: s.world.feed_in_flight
+            feed: w.feed.clone(), fetched_at: w.feed_fetched_at
+            failed_at: w.feed_failed_at, in_flight: w.feed_in_flight
         }
         if discovery_feed_should_refresh(cache, now_ms, false) {
             s.effects.push(.RefreshNewsFeed)
@@ -215,7 +231,8 @@ pub fn discovery_news_unmount(mut s: DiscoveryNewsState) {
     s.mounted = false
     s.enabled = false
     s.visit_key = .None
-    s.pool = DiscoveryNewsPool {}
+    let p_slot = s.pool.view_of_mut()
+    p_slot[0] = DiscoveryNewsPool {}
     s.entries = []
     s.current = .None
     s.current_slot_key = ""
@@ -237,8 +254,10 @@ pub fn discovery_news_reset_visits(mut s: DiscoveryNewsState) {
 }
 
 pub fn discovery_news_set_world(mut s: DiscoveryNewsState, world: DiscoveryNewsWorld, labels: Catalog, now_ms: u64) -> DiscoveryNewsView {
-    s.world = world.clone()
-    s.labels = labels.clone()
+    let w_slot = s.world.view_of_mut()
+    w_slot[0] = world.clone()
+    let l_slot = s.labels.view_of_mut()
+    l_slot[0] = labels.clone()
     if s.mounted { discovery_news_rebuild(mut s, now_ms) }
     discovery_news_view(s)
 }
@@ -250,7 +269,9 @@ pub fn discovery_news_refresh(mut s: DiscoveryNewsState, now_ms: u64) -> Discove
 
 pub fn discovery_news_toggle_pause(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
     if !s.mounted || !s.enabled || s.entries.len() < 2u64 { return discovery_news_view(s) }
-    s.visit.paused = !s.visit.paused
+    let paused = s.visit.view().paused
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0].paused = !paused
     discovery_news_update_timer(mut s, now_ms)
     discovery_news_remember(mut s)
     discovery_news_view(s)
@@ -265,11 +286,12 @@ pub fn discovery_news_step(mut s: DiscoveryNewsState, delta: i64, now_ms: u64) -
     let next_u = next_index.to_u64()
     let next_highest = std.num.max(s.highest_viewed, next_u)
     s.highest_viewed = next_highest
-    let extended = discovery_news_sync_stream(s.active_stream, s.pool.sources,
+    let extended = discovery_news_sync_stream(s.active_stream, s.pool.view().sources,
         news_target(next_u), next_highest)
     s.base_stream = extended.clone()
-    s.visit.stream = extended.clone()
-    let resolved = discovery_pool_resolve(s.pool, extended.slots)
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0].stream = extended.clone()
+    let resolved = discovery_pool_resolve(s.pool.view(), extended.slots)
     let clamped = std.num.min(next_u, if resolved.is_empty() { 0u64 } else { resolved.len() - 1u64 })
     if resolved.is_empty() {
         s.cursor = DiscoveryNewsCursor {}
@@ -291,11 +313,12 @@ priv fn discovery_news_auto_advance(mut s: DiscoveryNewsState, at_ms: u64) {
     }
     let raw_next = if from >= 0i64 { (from + 1i64).to_u64() } else { 0u64 }
     let next_highest = std.num.max(s.highest_viewed, raw_next)
-    let extended = discovery_news_sync_stream(s.active_stream, s.pool.sources,
+    let extended = discovery_news_sync_stream(s.active_stream, s.pool.view().sources,
         news_target(raw_next), next_highest)
     s.base_stream = extended.clone()
-    s.visit.stream = extended.clone()
-    let resolved = discovery_pool_resolve(s.pool, extended.slots)
+    let v_slot = s.visit.view_of_mut()
+    v_slot[0].stream = extended.clone()
+    let resolved = discovery_pool_resolve(s.pool.view(), extended.slots)
     let target_index = if raw_next < resolved.len() { raw_next } else { 0u64 }
     if resolved.is_empty() {
         s.cursor = DiscoveryNewsCursor {}

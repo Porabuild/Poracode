@@ -31,9 +31,14 @@ priv fn news_flow_world(now_ms: u64) -> DiscoveryNewsWorld {
     }
 }
 
+priv fn news_flow_item_id(v: DiscoveryNewsView) -> str {
+    if v.item is .Some(item) { return item.view().id.clone() }
+    ""
+}
+
 priv fn news_flow_kind(s: DiscoveryNewsState) -> str {
     let view = discovery_news_view(s)
-    if view.item is .Some(item) { return item.kind.clone() }
+    if view.item is .Some(item) { return item.view().kind.clone() }
     ""
 }
 
@@ -107,9 +112,10 @@ test "newsline: shows remote announcements, opens their feature, and hides them 
     let _ = discovery_news_take_effects(mut state)
     assert news_flow_advance_to(mut state, "announcement", now)
     let view = discovery_news_view(state)
-    let .Some(item) = view.item.clone() else { assert false; return }
+    let .Some(item_box) = view.item else { assert false; return }
+    let item = item_box.view()
     assert item.text.contains("Chrome Web Store")
-    assert item.action.is_some() && item.action.clone().unwrap_or(DiscoveryActionView {}).label_key == "Get the extension"
+    assert item.action is .Some(action) && action.label_key == "Get the extension"
     let _ = discovery_news_action(mut state, now)
     let effects = discovery_news_take_effects(mut state)
     let opened = false
@@ -124,7 +130,7 @@ test "newsline: shows remote announcements, opens their feature, and hides them 
     assert opened && hidden
     assert state.memory.hidden_ids.contains("remote:chrome-extension-store-launch")
     let found_blocked = false
-    for row in state.pool.items { if row.text.contains("Never shown") { found_blocked = true } }
+    for row in state.pool.view().items { if row.text.contains("Never shown") { found_blocked = true } }
     assert !found_blocked
 }
 
@@ -142,8 +148,8 @@ test "newsline: opens announcement URLs in the system browser and hides them" {
         let _ = discovery_news_take_effects(mut state)
         assert news_flow_advance_to(mut state, "announcement", now)
         let view = discovery_news_view(state)
-        let .Some(item) = view.item else { assert false; return }
-        let .Some(action) = item.action else { assert false; return }
+        let .Some(item_box) = view.item else { assert false; return }
+        let .Some(action) = item_box.view().action else { assert false; return }
         assert action.label_text == "Read more" && action.external
         let _ = discovery_news_action(mut state, now)
         let effects = discovery_news_take_effects(mut state)
@@ -161,7 +167,7 @@ test "newsline: opens announcement URLs in the system browser and hides them" {
         }
         assert opened && opens == 1u64
         assert state.memory.hidden_ids.contains("remote:latest-news")
-        assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != "remote:latest-news"
+        assert news_flow_item_id(discovery_news_view(state)) != "remote:latest-news"
     }
 }
 
@@ -173,14 +179,14 @@ test "newsline: resumes the item on screen without replaying its entrance when r
     let _ = discovery_news_take_effects(mut state)
     let _ = discovery_news_step(mut state, 1i64, now)
     let _ = discovery_news_step(mut state, 1i64, now)
-    let id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let id = news_flow_item_id(discovery_news_view(state))
     let _ = discovery_news_take_effects(mut state)
     discovery_news_unmount(mut state)
     let remount = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
-    assert remount.item.clone().unwrap_or(DiscoveryNewsItem {}).id == id
+    assert news_flow_item_id(remount) == id
     assert news_flow_entrances(discovery_news_take_effects(mut state)) == 0u64
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != id
+    assert news_flow_item_id(discovery_news_view(state)) != id
     assert news_flow_entrances(discovery_news_take_effects(mut state)) >= 1u64
 }
 
@@ -205,7 +211,7 @@ test "newsline: counts each showing once per visit across remounts" {
     let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     assert news_flow_advance_to(mut state, "changelog", now)
-    let item_id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let item_id = news_flow_item_id(discovery_news_view(state))
     let highlight_id = item_id["changelog:".len()..item_id.len()].clone()
     let effects = discovery_news_take_effects(mut state)
     let marked = false
@@ -227,10 +233,10 @@ test "newsline: counts each showing once per visit across remounts" {
         return
     }
     assert shown_entry == 1.0
-    assert state.visit.highlight_history.shown.lookup(highlight_id).is_none()
+    assert state.visit.view().highlight_history.shown.lookup(highlight_id).is_none()
     discovery_news_unmount(mut state)
     let remount = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
-    assert remount.item.clone().unwrap_or(DiscoveryNewsItem {}).id == item_id
+    assert news_flow_item_id(remount) == item_id
     assert news_flow_marks(discovery_news_take_effects(mut state)) == 0u64
     let .Some(still) = state.memory.highlight_history.shown.lookup(item_id["changelog:".len()..item_id.len()].clone()) else {
         assert false
@@ -246,13 +252,13 @@ test "newsline: keeps the user's pause across a remount within the visit" {
     let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     let _ = discovery_news_toggle_pause(mut state, now)
-    let id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let id = news_flow_item_id(discovery_news_view(state))
     discovery_news_unmount(mut state)
     let _ = discovery_news_take_effects(mut state)
     let remount = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
     assert remount.pause_pressed && remount.pause_label_key == "Resume news"
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS * 2u64)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id == id
+    assert news_flow_item_id(discovery_news_view(state)) == id
 }
 
 test "newsline: shows the next item with one entrance when the resumed item is gone" {
@@ -262,12 +268,12 @@ test "newsline: shows the next item with one entrance when the resumed item is g
     let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     assert news_flow_advance_to(mut state, "tip", now)
-    let gone = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let gone = news_flow_item_id(discovery_news_view(state))
     discovery_news_unmount(mut state)
     state.memory.hidden_ids = discovery_hide_id(state.memory.hidden_ids, gone)
     let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
     let view = discovery_news_view(state)
-    assert view.has_item && view.item.clone().unwrap_or(DiscoveryNewsItem {}).id != gone
+    assert view.has_item && news_flow_item_id(view) != gone
     assert news_flow_entrances(discovery_news_take_effects(mut state)) == 1u64
     state.memory.session_hidden_ids = ["unrelated"]
     let _ = discovery_news_refresh(mut state, now)
@@ -287,7 +293,8 @@ test "newsline: extends infinitely in 5-item batches while repeating promotions 
     let promos = 0u64
     for step in 0..14u64 {
         let view = discovery_news_view(state)
-        let .Some(item) = view.item.clone() else { assert false; return }
+        let .Some(item_box) = view.item else { assert false; return }
+        let item = item_box.view()
         assert !seen_slots.contains(view.slot_key)
         let _ = seen_slots.insert(view.slot_key.clone())
         if item.kind == "promotion" { promos += 1u64 }
@@ -314,8 +321,8 @@ test "newsline: shows remaining usage percent in the news line when usageDisplay
         let _ = discovery_news_take_effects(mut state)
         assert news_flow_advance_to(mut state, "usage", now)
         let view = discovery_news_view(state)
-        let .Some(item) = view.item.clone() else { assert false; return }
-        let .Some(u) = item.usage else { assert false; return }
+        let .Some(item_box) = view.item else { assert false; return }
+        let .Some(u) = item_box.view().usage else { assert false; return }
         if mode == "remaining" {
             assert u.display_percent == 20u64 && u.percent_key == "{percent}% left"
         } else {
@@ -376,16 +383,16 @@ test "newsline: frozen visit histories keep picks stable while new visits consum
     let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     assert news_flow_advance_to(mut state, "changelog", now)
-    let current_id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let current_id = news_flow_item_id(discovery_news_view(state))
     let _ = discovery_news_take_effects(mut state)
     assert state.memory.highlight_history.shown.len() == 1u64
-    assert state.visit.highlight_history.shown.is_empty()
+    assert state.visit.view().highlight_history.shown.is_empty()
     discovery_news_unmount(mut state)
     let second = discovery_news_mount(mut state, .Some(2u64), 9u32, world, Catalog.source(), now)
-    assert state.visit.highlight_history.shown.len() == 1u64
+    assert state.visit.view().highlight_history.shown.len() == 1u64
     assert second.has_item
     let _ = discovery_news_take_effects(mut state)
-    assert state.visit.highlight_history.shown.len() == 1u64
+    assert state.visit.view().highlight_history.shown.len() == 1u64
     assert current_id.starts_with("changelog:")
 }
 
@@ -396,13 +403,13 @@ test "newsline: previous and next controls update dots, index and boundaries" {
     let initial = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
     assert initial.index == 0u64 && !initial.can_prev && initial.show_controls
     assert initial.dot_count == 5u64 && initial.position == 0u64 && initial.next_label_key == "Next"
-    let first_id = initial.item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let first_id = news_flow_item_id(initial)
     let forward = discovery_news_step(mut state, 1i64, now)
     assert forward.index == 1u64 && forward.can_prev && forward.position == 1u64
     let back = discovery_news_step(mut state, -1i64, now)
-    assert back.index == 0u64 && back.item.clone().unwrap_or(DiscoveryNewsItem {}).id == first_id
+    assert back.index == 0u64 && news_flow_item_id(back) == first_id
     let same = discovery_news_step(mut state, -1i64, now)
-    assert same.index == 0u64 && same.item.clone().unwrap_or(DiscoveryNewsItem {}).id == first_id
+    assert same.index == 0u64 && news_flow_item_id(same) == first_id
 }
 
 test "newsline: reduced motion or missing animate capability suppresses entrance effects" {
@@ -449,7 +456,7 @@ test "newsline: device, session and shared hiding scopes stay distinct and persi
     let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     assert news_flow_advance_to(mut state, "usage", now)
-    let usage_id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let usage_id = news_flow_item_id(discovery_news_view(state))
     let _ = discovery_news_dismiss(mut state, now)
     let effects = discovery_news_take_effects(mut state)
     let session_marked = false
@@ -464,16 +471,18 @@ test "newsline: device, session and shared hiding scopes stay distinct and persi
     assert session_marked && !persisted_hidden
     assert state.memory.session_hidden_ids.contains(usage_id.clone())
     assert !state.memory.hidden_ids.contains(usage_id)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != usage_id
+    assert news_flow_item_id(discovery_news_view(state)) != usage_id
     let _ = discovery_news_take_effects(mut state)
     assert news_flow_advance_to(mut state, "changelog", now)
-    let changelog_item = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {})
+    let cl_view = discovery_news_view(state)
+    let .Some(cl_box) = cl_view.item else { assert false; return }
+    let changelog_item = cl_box.view()
     let .Some(highlight) = changelog_item.highlight else { assert false; return }
     let _ = discovery_news_take_effects(mut state)
     let _ = discovery_news_dismiss(mut state, now)
-    assert state.memory.session_hidden_ids.contains(changelog_item.id)
-    assert state.memory.highlight_history.retired.contains(highlight.id)
-    assert !state.memory.hidden_ids.contains(changelog_item.id)
+    assert state.memory.session_hidden_ids.contains(changelog_item.id.clone())
+    assert state.memory.highlight_history.retired.contains(highlight.id.clone())
+    assert !state.memory.hidden_ids.contains(changelog_item.id.clone())
 }
 
 test "newsline: persisted discovery history is consumed by the next visit and picks respect it" {
@@ -486,7 +495,7 @@ test "newsline: persisted discovery history is consumed by the next visit and pi
     }
     state.memory.discovery_history = blocked
     let _ = discovery_news_mount(mut state, .Some(1u64), 7u32, world, Catalog.source(), now)
-    for item in state.pool.items { assert item.kind != "discovery" }
+    for item in state.pool.view().items { assert item.kind != "discovery" }
     discovery_news_unmount(mut state)
     let allowed = DiscoveryHistory {}
     allowed.entries.insert("crews", DiscoveryHistoryEntry {
@@ -495,11 +504,11 @@ test "newsline: persisted discovery history is consumed by the next visit and pi
     state.memory.discovery_history = allowed
     let _ = discovery_news_mount(mut state, .Some(2u64), 7u32, world, Catalog.source(), now)
     let found = false
-    for item in state.pool.items {
+    for item in state.pool.view().items {
         if item.id == "discover:crews" { found = true }
     }
     assert found
-    assert state.visit.discovery_history.entries.len() == 1u64
-    let .Some(entry) = state.visit.discovery_history.entries.lookup("crews") else { assert false; return }
+    assert state.visit.view().discovery_history.entries.len() == 1u64
+    let .Some(entry) = state.visit.view().discovery_history.entries.lookup("crews") else { assert false; return }
     assert entry.count == 1.0
 }

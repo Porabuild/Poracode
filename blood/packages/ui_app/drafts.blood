@@ -485,6 +485,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.connection.timeline.write_notes(s.catalog, s.connection.note_names(), place, s.code_wrap)
         s.refresh_inline_images()
         s.find_sync_chat()
+        s.reconcile_prompt_rail()
         for item in mut s.connection.timeline.items {
             item.typeset(s.code_wrap)
             if !item.elapsed.is_empty() && item.worked_label.is_empty() {
@@ -506,6 +507,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_project_notes()
     s.reconcile_devices()
     s.reconcile_vision()
+    s.reconcile_dock_items()
     s.reconcile_side_chat()
     s.sync_pictures()
     s.sync_mobile()

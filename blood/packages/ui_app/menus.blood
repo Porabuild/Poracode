@@ -157,7 +157,7 @@ priv fn choice_theme(s:Model,small:bool)->hero.theme.Theme {
         let surface=popover_theme(s,t)
         return hero.theme.Theme {default:control_tint(surface.overlay,t.foreground,0.06),..surface}
     }
-    hero.theme.Theme {default:css_over(t.overlay,hero.core.rgba32(s.appearance_ui.css.paint.row_active)),..t}
+    hero.theme.Theme {default:css_over(t.overlay,hero.core.rgba32(s.appearance_ui.css.view().paint.row_active)),..t}
 }
 
 /// Selected model rows use the stronger foreground wash on the parent
@@ -300,7 +300,7 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
                 let surface=s.connection.providers[slot.provider].surfaces[slot.surface]
                 if menu==.Effort {surface.reasoning(slot,s.composer.current.selection.model).len()} else if menu==.Permissions {permission_rows(s,slot)} else {surface.modes.len()}
             } else {0u64}
-        let css=s.appearance_ui.css.metrics
+        let css=s.appearance_ui.css.view().metrics
         let (inset,gap)=composer_sheet_insets(css)
         let wanted=if menu==.Models {v.height()} else {
             let gaps=if menu==.Project || menu==.Permissions {css.sheet_row_gap*rows.saturating_sub(1).to_f32()} else {0.0f32}

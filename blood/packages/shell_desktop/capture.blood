@@ -186,10 +186,10 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             let _=copy.sync_news(size.width.to_f32(),copy.connection.clock())
             if !copy.news.act(.Pause,copy.news.sequence) {fail .Bootstrap}
             for _i in 0..96u64 {
-                if copy.news.view.item is .Some(item) && item.id=="tip:palette.open" {break}
+                if copy.news.view.item is .Some(item) && item.view().id=="tip:palette.open" {break}
                 if !copy.news.act(.Next,copy.news.sequence) {fail .Bootstrap}
             }
-            if !(copy.news.view.item is .Some(item) && item.id=="tip:palette.open") {fail .Bootstrap}
+            if !(copy.news.view.item is .Some(item) && item.view().id=="tip:palette.open") {fail .Bootstrap}
         }
         let section=capture_settings_section(shot.scene)
         if shot.scene.starts_with("settings-") && shot.scene!="settings-appearance" && shot.scene!="settings-general" &&

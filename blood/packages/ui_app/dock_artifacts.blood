@@ -1,0 +1,241 @@
+namespace ui_app
+
+// Right-panel Files, Artifacts, and Media (images + videos) sections
+// (`ThreadArtifactsDock.tsx`, `ThreadImagesDock.tsx`).
+
+priv const DOCK_MEDIA_TILE_W: f32 = 160.0
+priv const DOCK_MEDIA_TILE_H: f32 = 96.0
+priv const DOCK_MEDIA_TILE_GAP: f32 = 6.0
+
+priv fn dock_file_collection_section(
+    s: Model,
+    mut v: ui.View<Msg>,
+    kind: str,
+    title: str,
+    mark: Lucide,
+    items: [state.ThreadArtifact],
+    collapsed: bool,
+    expanded_list: bool,
+    from: u64,
+    is_files: bool,
+) {
+    if items.is_empty() { return }
+    let t = right_panel_theme(s)
+    let expanded = !collapsed
+    let collapse_label = s.catalog.text(if collapsed { "Expand {label}" } else { "Collapse {label}" }).to_owned().replace("{label}", title)
+    let hidden = if items.len() > state.DOCK_ARTIFACTS_COLLAPSED_COUNT {
+        items.len() - state.DOCK_ARTIFACTS_COLLAPSED_COUNT
+    } else { 0u64 }
+    let shown_count = if expanded_list { items.len() } else { std.num.min(items.len(), state.DOCK_ARTIFACTS_COLLAPSED_COUNT) }
+    let toggle_msg: Msg = if is_files { .DockItem(.FilesToggleCollapse) } else { .DockItem(.ArtifactsToggleCollapse) }
+    let more_msg: Msg = if is_files { .DockItem(.FilesToggleMore) } else { .DockItem(.ArtifactsToggleMore) }
+    let count_text = "${items.len()}"
+    v.col(kind, ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, title.clone())
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: kind.clone(), title: title.clone(), collapse_label, icon: mark,
+            expanded, can_collapse: true, from,
+            use_custom_toggle: true, toggle_msg, right_card: true,
+        }, { mut _v => () }, { mut v =>
+            dock_count_badge(mut v, "count", count_text, t)
+        }, { mut _v => () })
+        if expanded {
+            dock_divider(s, mut v, "rule", t)
+            v.col("body", ui.Box { gap: 2.0, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
+                for i in 0..shown_count {
+                    let item = items[i].clone()
+                    let row_mark: Lucide = if item.external { .Builtin(.ExternalLink) } else { mark }
+                    let row_style = ui.Style {
+                        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(hero.ink(t.default)), radius: 12.0, pad: ui.Insets.zero()
+                    }
+                    v.stack_at("row", i, ui.Box { w: .Fill, min_h: 40.0 }) { mut v =>
+                        v.button_box("action", item.name.clone(), .Fill, .Fill, v.style(row_style),
+                            .DockItem(.OpenArtifact { files: is_files, index: i }))
+                        v.describe(0u8, item.target.clone())
+                        v.row("inner", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                            v.decorative()
+                            draw_lucide(mut v, "icon", row_mark, 14.0, t.muted)
+                            v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                hero.text(mut v, "name", item.name, t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
+                                hero.text(mut v, "target", item.target, t, hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                            }
+                        }
+                    }
+                }
+                if hidden > 0u64 {
+                    let more_label = if expanded_list {
+                        s.catalog.text("Show fewer").to_owned()
+                    } else {
+                        state.plural_text(s.catalog, "{hidden, plural, other {Show # more}}", hidden)
+                    }
+                    let btn_style = ui.Style {
+                        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(hero.ink(t.default)), radius: 12.0, pad: ui.Insets.zero()
+                    }
+                    v.stack("more", ui.Box { w: .Fill, h: .Fixed(28.0) }) { mut v =>
+                        v.button_box("action", more_label.clone(), .Fill, .Fill, v.style(btn_style), more_msg)
+                        v.describe(if expanded_list { ui.EXPANDED } else { 0u8 }, "")
+                        v.row("inner", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            v.decorative()
+                            hero.text(mut v, "label", more_label, t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                        }
+                    }
+                }
+                if !s.docks_ui.artifact_feedback.is_empty() && is_files {
+                    hero.text(mut v, "error", s.docks_ui.artifact_feedback, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                }
+            }
+        }
+    }
+}
+
+pub fn dock_files_section(s: Model, mut v: ui.View<Msg>, from: u64) {
+    dock_file_collection_section(
+        s, mut v, "files", s.catalog.text("Files").to_owned(), .Builtin(.FileText),
+        s.docks_ui.artifacts_split.files.view_of(),
+        s.docks_ui.files_collapsed, s.docks_ui.files_expanded, from, true,
+    )
+}
+
+pub fn dock_artifacts_section(s: Model, mut v: ui.View<Msg>, from: u64) {
+    dock_file_collection_section(
+        s, mut v, "artifacts", s.catalog.text("Artifacts").to_owned(), .Extra(.FileCode2),
+        s.docks_ui.artifacts_split.artifacts.view_of(),
+        s.docks_ui.artifacts_collapsed, s.docks_ui.artifacts_expanded, from, false,
+    )
+}
+
+priv fn dock_media_tile_video(
+    s: Model,
+    mut v: ui.View<Msg>,
+    video: state.ThreadVideo,
+    video_index: u64,
+    total_videos: u64,
+    t: hero.theme.Theme,
+) {
+    let label = s.catalog.text("Open video {0} of {1}: {2}").to_owned()
+        .replace("{0}", "${video_index + 1u64}")
+        .replace("{1}", "$total_videos")
+        .replace("{2}", video.name)
+    let tile_style = content_surface_style(s, ui.Style { clip_children: true, radius: 8.0 })
+    v.stack_at("video", video_index, ui.Box { w: .Fixed(DOCK_MEDIA_TILE_W), h: .Fixed(DOCK_MEDIA_TILE_H), style: v.style(tile_style) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(dock_plain_button()), .DockItem(.OpenMedia { index: video_index }))
+        v.col("content", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            v.row("play-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                let badge = ui.Style {
+                    bg: .Some(hero.ink(hero.core.with_alpha(t.background, 0.80)))
+                    border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.15)))
+                    border_w: 1.0, radius: 16.0
+                }
+                v.row("badge", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(badge) }) { mut v =>
+                    draw_lucide(mut v, "play", .Builtin(.Play), 14.0, t.foreground)
+                }
+            }
+            v.row("caption", ui.Box {
+                w: .Fill, h: .Fixed(22.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(6.0, 0.0)
+                style: v.style(ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.background, 0.72))) })
+            }) { mut v =>
+                draw_lucide(mut v, "film", .Builtin(.Film), 12.0, t.foreground)
+                hero.text(mut v, "name", video.name, t, hero.Text { size: 11.0, line_height: 14.0, face: ui.FACE_MEDIUM, width: .Fill })
+            }
+        }
+    }
+}
+
+priv fn dock_media_tile_image(
+    s: Model,
+    mut v: ui.View<Msg>,
+    image: state.GalleryItemsImage,
+    image_index: u64,
+    total_images: u64,
+    media_index: u64,
+    t: hero.theme.Theme,
+) {
+    let label = s.catalog.text("Open image {0} of {1}").to_owned()
+        .replace("{0}", "${image_index + 1u64}")
+        .replace("{1}", "$total_images")
+    let key = picture_key(state.gallery_items_image_key(image))
+    let tile_style = content_surface_style(s, ui.Style { clip_children: true, radius: 8.0 })
+    v.stack_at("image", image_index, ui.Box { w: .Fixed(DOCK_MEDIA_TILE_W), h: .Fixed(DOCK_MEDIA_TILE_H), style: v.style(tile_style) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, v.style(dock_plain_button()), .DockItem(.OpenMedia { index: media_index }))
+        v.describe(0u8, if image.alt.is_empty() { s.catalog.text("Open image preview").to_owned() } else { image.alt.clone() })
+        v.row("preview", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if (try s.image_viewer.textures.get(key)) is .Ok(tx) {
+                let fitted = fit_picture(tx.width, tx.height, ui.Size { w: DOCK_MEDIA_TILE_W, h: DOCK_MEDIA_TILE_H })
+                v.image("bitmap", fitted, tx.image)
+            } else {
+                let caption = if !image.alt.is_empty() { image.alt.clone() }
+                    else if !image.file_name.is_empty() { image.file_name.clone() }
+                    else { s.catalog.text("Media").to_owned() }
+                draw_lucide(mut v, "icon", .Extra(.Images), 16.0, t.muted)
+                hero.text(mut v, "caption", caption, t, hero.Text { size: 11.0, muted: true, width: .Hug })
+            }
+        }
+    }
+}
+
+/// Right-panel "Media" section: 2-row column-major chronological mosaic
+/// (videos before images, earliest left, latest right), anchored to the
+/// trailing newest edge with prev/next step controls when overflowing.
+pub fn dock_images_section(s: Model, mut v: ui.View<Msg>, width: f32, from: u64) {
+    let media = s.docks_ui.media_proj.clone()
+    if media.total == 0u64 { return }
+    let t = right_panel_theme(s)
+    let collapsed = s.docks_ui.media_collapsed
+    let expanded = !collapsed
+    let title = s.catalog.text("Media").to_owned()
+    let collapse_label = s.catalog.text(if collapsed { "Expand media" } else { "Collapse media" }).to_owned()
+    let count_text = "${media.total}"
+    let video_count = media.videos.len()
+    let image_count = media.images.len()
+    let columns = (media.total + 1u64) / 2u64
+    let inner_w = std.f32.max(DOCK_MEDIA_TILE_W, width - 20.0)
+    let visible_cols = std.num.max(1u64, std.f32.floor((inner_w + DOCK_MEDIA_TILE_GAP) / (DOCK_MEDIA_TILE_W + DOCK_MEDIA_TILE_GAP)).to_u64())
+    let max_offset = if columns > visible_cols { columns - visible_cols } else { 0u64 }
+    let start_col = if s.docks_ui.media_pinned_end { max_offset }
+        else { std.num.min(s.docks_ui.media_col_offset, max_offset) }
+    let end_col = std.num.min(columns, start_col + visible_cols)
+    v.col("images", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, title.clone())
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "images", title, collapse_label, icon: .Extra(.Images),
+            expanded, can_collapse: true, from,
+            use_custom_toggle: true, toggle_msg: .DockItem(.MediaToggleCollapse),
+            right_card: true,
+        }, { mut _v => () }, { mut v =>
+            dock_count_badge(mut v, "count", count_text, t)
+        }, { mut v =>
+            if expanded && max_offset > 0u64 {
+                dock_icon_button(mut v, "prev", s.catalog.text("Previous").to_owned(), .Builtin(.ChevronLeft),
+                    t, false, start_col == 0u64, true, .None, .DockItem(.MediaScroll { delta: -1i64 }))
+                dock_icon_button(mut v, "next", s.catalog.text("Next").to_owned(), .Builtin(.ChevronRight),
+                    t, false, start_col >= max_offset, true, .None, .DockItem(.MediaScroll { delta: 1i64 }))
+            }
+        })
+        if expanded {
+            dock_divider(s, mut v, "rule", t)
+            v.row("mosaic", ui.Box { gap: DOCK_MEDIA_TILE_GAP, pad: ui.Insets.all(10.0) }) { mut v =>
+                v.describe(0u8, s.catalog.text("Thread media").to_owned())
+                for col in start_col..end_col {
+                    v.col_at("col", col, ui.Box { w: .Fixed(DOCK_MEDIA_TILE_W), gap: DOCK_MEDIA_TILE_GAP }) { mut v =>
+                        for row in 0..2u64 {
+                            let idx = col * 2u64 + row
+                            if idx >= media.total { break }
+                            if idx < video_count {
+                                let v_rev = video_count - 1u64 - idx
+                                dock_media_tile_video(s, mut v, media.videos[v_rev].clone(), idx, video_count, t)
+                            } else {
+                                let img_idx = idx - video_count
+                                let i_rev = image_count - 1u64 - img_idx
+                                dock_media_tile_image(s, mut v, media.images[i_rev].clone(), img_idx, image_count, idx, t)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

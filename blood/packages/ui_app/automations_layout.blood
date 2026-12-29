@@ -15,7 +15,7 @@ fn automation_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, title: 
 
 fn automation_section_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let rows=s.automations.tabs
-    let selected=if s.automations.data.section=="results" {1u64} else {0u64}
+    let selected=if s.automations.data.view().section=="results" {1u64} else {0u64}
     let small=compact(s.surface,v.width())
     let theme=hero.theme.Theme {
         default:if small {t.field} else {t.surface}
@@ -27,7 +27,7 @@ fn automation_section_tabs(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 }
 
 fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     v.col("controls", ui.Box { gap: 0.0 }) { mut v =>
         v.row("row",ui.Box {gap:0.0,h:.Fixed(40.0),align:.Center}) {mut v=>
             automation_section_tabs(s,mut v,t)
@@ -62,7 +62,7 @@ fn automation_list_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, sm
 }
 
 fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let bg=sidebar_color(s)
     v.col("sidebar",ui.Box {h:.Fill,gap:0.0,pad:ui.Insets {left:8.0,right:9.0,bottom:8.0},style:v.style(ui.Style {bg:.Some(hero.ink(bg))})}) {mut v=>
         v.row("head",ui.Box {h:.Fixed(28.0),align:.Center,pad:ui.Insets {
@@ -88,7 +88,7 @@ fn automation_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 }
 
 fn automation_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     v.col("rail", ui.Box { w: .Fixed(48.0), h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { top:if s.surface==.Desktop {32.0} else {8.0},bottom:8.0,left:8.0,right:8.0 },style:v.style(ui.Style {bg:.Some(hero.ink(t.background))}) }) { mut v =>
         v.scroll("tasks", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
             if data.schedules.is_empty() {
@@ -122,7 +122,7 @@ fn automation_rail(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 }
 
 fn automation_body_pane(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool, pane_width: f32) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let content_w=std.f32.max(1.0,pane_width-48.0)
     v.col("page",ui.Box {h:.Hug,gap:12.0,pad:ui.Insets.xy(24.0,16.0),align:.Center}) { mut v =>
         automation_errors(s, mut v, t, small)
@@ -169,7 +169,7 @@ fn automation_compact_toolbar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
 }
 
 pub fn automations_view(s: Model, mut v: ui.View<Msg>) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let small = compact(s.surface, v.width())
     let collapsed = if v.width() < 890.0 { !s.automations.sidebar_open } else { s.automations.sidebar_hidden }
     let t = if small { phone_theme(s) } else { page_theme(s) }

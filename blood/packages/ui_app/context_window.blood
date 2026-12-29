@@ -42,7 +42,7 @@ fn composer_context(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     let value:Option<f32> = if data.summary.percent is .Some(n) {.Some(n.to_f32())} else {.None}
     let label=s.catalog.text(if data.expanded {"Hide context usage details"} else {"Show context usage details"})
     context_indicator(mut v,"context",ContextIndicatorData {open:data.expanded,percent:value},
-        t,label,data.spoken,s.appearance_ui.css.metrics,.ContextToggle(data.revision),.Some(s.context_hover),data.revision)
+        t,label,data.spoken,s.appearance_ui.css.view().metrics,.ContextToggle(data.revision),.Some(s.context_hover),data.revision)
 }
 
 fn context_dock(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
@@ -51,7 +51,7 @@ fn context_dock(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
     let ink=if data.critical {t.danger} else if data.warn {t.warning} else {t.foreground}
     let size=12.0f32
     let pad=12.0f32
-    let width_inner=std.f32.max(1.0,width-2.0*(pad+s.appearance_ui.css.metrics.card_border))
+    let width_inner=std.f32.max(1.0,width-2.0*(pad+s.appearance_ui.css.view().metrics.card_border))
     content_panel(s,mut v,"context-window",ui.Box {w:.Fixed(width),h:.Hug,pad:ui.Insets.all(pad),gap:8.0}) {mut v=>
         v.describe(ui.READ_ONLY,s.catalog.text("Thread context usage"))
         v.row("header",ui.Box {align:.Center,gap:6.0}) {mut v=>

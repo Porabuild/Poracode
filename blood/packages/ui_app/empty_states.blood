@@ -119,7 +119,7 @@ priv fn empty_dashed_border(mut ctx:ui.canvas.Ctx,w:f32,h:f32,tint:hero.core.Rgb
 priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: hero.theme.Theme,
     inner_w: f32, desc_w: f32, title_lines: u64, desc_lines: u64, title:view str, description:view str,
     action_height:f32,actions:(mut ui.View<Msg>)->()) {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let icon_size=if spec.icon_size>0.0 {spec.icon_size} else {m.empty_icon_size}
     if spec.icon is .Some(icon) {
         v.row("icon", ui.Box { w: .Fill, h: .Fixed(icon_size), align: .Center, justify: .Center }) { mut v =>
@@ -161,7 +161,7 @@ pub fn empty_state(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f32,
 fn empty_with_actions(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f32,
     title:view str,description:view str,action_height:f32,actions:(mut ui.View<Msg>)->()) {
     let t = page_theme(s)
-    let m = s.appearance_ui.css.metrics
+    let m = s.appearance_ui.css.view().metrics
     let (pad_x,pad_y)=match spec.density {
         .Compact=>(m.empty_compact_px,m.empty_compact_py)
         .Spacious=>(m.empty_spacious_px,m.empty_spacious_py)
@@ -192,7 +192,7 @@ fn empty_with_actions(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f
     let height=pad_y*2.0+border*2.0+content_h
     if spec.framed {
         let ground = spec.ground ?? control_ground(mut v,t.background)
-        let edge = css_over(ground, hero.core.rgba32(s.appearance_ui.css.paint.hairline))
+        let edge = css_over(ground, hero.core.rgba32(s.appearance_ui.css.view().paint.hairline))
         v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
             v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
                 empty_dashed_border(mut ctx,width,height,edge,m.card_radius,border)

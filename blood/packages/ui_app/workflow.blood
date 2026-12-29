@@ -66,11 +66,13 @@ pub fn Model.deadline(s:Model) -> u64 {
 priv fn Model.live_deadline(s:Model) -> u64 {
     if s.connection.phase != .Live { return 0 }
     let run=s.workflow.deadline()
-    for due in [s.notes_deadline(),devices_deadline(s),s.vision_deadline()] {
+    for due in [s.notes_deadline(),devices_deadline(s),s.vision_deadline(),s.dock_items_deadline()] {
         if due!=0 && (run==0 || due<run) {run=due}
     }
     let terminal=s.connection.terminal_deadline()
     if terminal!=0 && (run==0 || terminal<run) {run=terminal}
+    let release=s.connection.interest_release_deadline()
+    if release!=0 && (run==0 || release<run) {run=release}
     let notification=s.notices.deadline()
     if notification!=0 && (run==0 || notification<run) {run=notification}
     let clock=s.terminal_hub.next_wakeup()
@@ -94,7 +96,7 @@ priv fn Model.live_deadline(s:Model) -> u64 {
     if actions!=0 && (run==0 || actions<run) {run=actions}
     let checks=s.pullreq.check_due
     if checks!=0 && (run==0 || checks<run) {run=checks}
-    let schedule=s.automations.data.deadline()
+    let schedule=s.automations.data.view().deadline()
     if schedule!=0 && (run==0 || schedule<run) {run=schedule}
     let upload=s.media.transfer.deadline()
     if upload!=0 && (run==0 || upload<run) {run=upload}
@@ -111,6 +113,8 @@ priv fn Model.live_deadline(s:Model) -> u64 {
     if viewer!=0 && (run==0 || viewer<run) {run=viewer}
     let ss=s.speech_setup_deadline()
     if ss!=0 && (run==0 || ss<run) {run=ss}
+    let rail=s.prompt_rail_deadline()
+    if rail!=0 && (run==0 || rail<run) {run=rail}
     if run==0 {return speech}
     if speech==0 {return run}
     std.num.min(run,speech)
@@ -123,6 +127,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.unsent.store.tick(now)
     if s.connection.phase!=.Live {return}
     if (try s.connection.tick_terminals()).is_err() {s.invalid=true}
+    if (try s.connection.tick_interest_release()).is_err() {s.invalid=true}
     s.login_terminal_refresh()
     s.terminal_hub.advance(mut s.connection,now)
     s.notices.tick(now)
@@ -135,6 +140,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.update_project_notes()
     s.reconcile_devices()
     s.reconcile_vision()
+    s.dock_items_tick(now)
     s.sync_pictures()
     s.reconcile_gh_actions()
     s.update_automations()
@@ -146,6 +152,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.speech_setup_reconcile()
     s.transfer_tick()
     s.tick_pending_queue(now)
+    s.prompt_rail_tick(now)
 }
 
 priv fn agent_icon(status:str) -> hero.theme.IconName {

@@ -367,6 +367,7 @@ pub fn terminal_hub_bottom(s: Model, mut v: ui.View<Msg>, layout: state.Terminal
                 }
                 terminal_hub_add_row(s, mut v, model.add, "bottom", .Fill, 28.0, 8.0)
             }
+            v.describe(0u8, model.tablist_label)
         }
         v.stack("separator", ui.Box { w: .Fixed(6.0), h: .Fill }) { mut v =>
             let style = ui.Style {

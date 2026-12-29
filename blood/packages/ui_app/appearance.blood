@@ -44,7 +44,7 @@ pub struct AppearanceUi {
     /// The offscreen native renderer can project the desktop owner's
     /// material without acquiring its session or local privileges.
     pub capture_material:bool=false
-    pub css:protocol.ThemeDefaults=protocol.theme_defaults(.Electron,true,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
+    pub css:std.Box<protocol.ThemeDefaults>
     pub held:ui.Id=ui.Id.none()
     pub editor_trigger:ui.Id=ui.Id.none()
     pub faces:u16=0
@@ -62,6 +62,7 @@ pub struct AppearanceUi {
 
 pub fn AppearanceUi.new() -> AppearanceUi {
     AppearanceUi {
+        css:std.Box.new(protocol.theme_defaults(.Electron,true,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)),
         font_ui:empty_picker(),font_code:empty_picker(),font_size:empty_picker(),palette_mode:empty_picker()
     }
 }

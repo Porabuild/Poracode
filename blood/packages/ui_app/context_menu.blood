@@ -309,7 +309,7 @@ pub fn context_menu(s: Model, mut v: ui.View<Msg>) {
     let phone = compact(s.surface, v.width())
     let t = page_theme(s)
     let close = Msg.ContextMenu(.Close)
-    let m = s.appearance_ui.css.metrics
+    let m = s.appearance_ui.css.view().metrics
     let row = menu_row_style(s, phone)
     let most = std.f32.max(120.0, v.height() - 24.0)
     if phone {

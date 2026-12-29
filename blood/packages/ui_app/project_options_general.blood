@@ -40,8 +40,8 @@ priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_
             po_pill_button(mut v, "icon", label, t, field_width, 36.0, .ProjectOptions(.ToggleIcon)) { mut v =>
                 let icon=protocol.project_icon_parse(if data.has_icon {.Some(data.icon.clone())} else {.None})
                 if icon is .Some(.Lucide {name,color}) && project_glyph(name) is .Some(mark) {
-                    let tint=project_icon_color(s.appearance_ui.css.paint,color) ?? t.foreground
-                    draw_lucide(mut v,"avatar",mark,s.appearance_ui.css.metrics.avatar_md_side,tint)
+                    let tint=project_icon_color(s.appearance_ui.css.view().paint,color) ?? t.foreground
+                    draw_lucide(mut v,"avatar",mark,s.appearance_ui.css.view().metrics.avatar_md_side,tint)
                 } else {
                     let initial=state.monogram(data.name)
                     project_monogram(s,mut v,"avatar",initial,protocol.badge_slot(p.project_id),t,false)

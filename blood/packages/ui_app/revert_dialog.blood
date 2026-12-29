@@ -76,7 +76,7 @@ fn prompt_sheet(s:Model,mut v:ui.View<Msg>) {
     let text=protocol.user_prompt_text(item.blocks)
     let first=text[0..text.find_from("\n",0) ?? text.len()].trim_view()
     let title=if first.is_empty() {s.catalog.text("Message actions")} else {first}
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let rows=if s.prompts.rows.allows(index) {2.0f32} else {1.0f32}
     let height=compact_sheet_insets(m)+rows*m.sheet_row_h+(rows-1.0)*m.sheet_row_gap+m.sheet_list_after
     compact_layer(s,mut v,"message-actions",title,t,hero.Panel {height,gap:m.sheet_row_gap},true,Msg.Prompt {action:.CloseSheet}) {mut v=>

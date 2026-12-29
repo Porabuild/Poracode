@@ -1,7 +1,7 @@
 namespace ui_app
 
 fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let groups = protocol.group_tasks(data.schedules, data.query, automation_now(s))
     if groups.is_empty() {
         if !data.query.trim().is_empty() {
@@ -70,7 +70,7 @@ fn automation_list(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bo
 }
 
 fn automation_results(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     if !data.loaded && data.runs.is_empty() {
         hero.text(mut v, "loading", s.catalog.text("Loading results"), t, hero.Text { size: 12.0, muted: true, width: .Fill, align: .Center })
         return

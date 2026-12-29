@@ -4,9 +4,9 @@ namespace ui_app
 
 /// One turn of the ring around the running clock.
 priv const RING_SECONDS: f32 = 1.6
-priv const BUBBLE_SIDE: f32 = 28.0
+const BUBBLE_SIDE: f32 = 28.0
 /// Free space between the scroll button and its neighbours.
-priv const BUBBLE_GAP: f32 = 6.0
+const BUBBLE_GAP: f32 = 6.0
 
 @derive(Copy, Eq)
 priv enum BubbleStatus { None, Preparing, Starting, Waiting, Counting }
@@ -194,6 +194,7 @@ pub fn bubbles_reach_center(width: f32, leading: f32, trailing: f32) -> bool {
 fn bubbles_lift_control(s: Model, mut v: ui.View<Msg>, width: f32) -> bool {
     let trailing = changes_width(s, mut v)
     if side_chat_offered(s) { trailing += BUBBLE_SIDE + (if trailing > 0.0 { BUBBLE_GAP } else { 0.0 }) }
+    trailing += dock_bubbles_width(s, mut v)
     if trailing > 0.0 { trailing += 12.0 }
     bubbles_reach_center(width, status_width(s, mut v, width), trailing)
 }
@@ -210,6 +211,7 @@ fn composer_bubbles(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
         v.spacer("space", .Fill, .Hug)
         side_chat_bubble(s, mut v)
+        dock_bubbles_row(s, mut v)
         let w = changes_width(s, mut v)
         if w > 0.0 { changes_bubble(s, mut v, w, t) }
     }

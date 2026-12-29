@@ -122,6 +122,8 @@ test "workspaces switcher: switches directly to the other workspace when there a
     assert h.click(trigger)
     ws_ui_redraw(mut h)
     assert h.model.workspaces.filter.current(false) == "work"
+    assert h.speak(trigger).contains("Work")
+    assert h.find("surface/workspace-switcher").is_none()
 }
 
 test "workspaces switcher: opens a workspace-only picker when there are more than two" {

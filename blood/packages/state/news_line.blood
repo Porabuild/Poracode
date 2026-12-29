@@ -9,7 +9,7 @@ pub struct News {
     pub state:DiscoveryNewsState=DiscoveryNewsState {}
     pub view:DiscoveryNewsView=DiscoveryNewsView {}
     pub caption:NewsCaption=NewsCaption {}
-    pub inputs:NewsInputs=NewsInputs {}
+    pub inputs:std.Box<NewsInputs>=std.Box.new(NewsInputs {})
     pub device:NewsDevice=NewsDevice {}
     pub visit:u64=1
     pub sequence:u64=0
@@ -71,7 +71,7 @@ pub fn News.suspend(mut n:News) {
 /// identity for gesture fencing; hover and focus never invalidate a click.
 priv fn News.publish(mut n:News,move next:DiscoveryNewsView) {
     if n.view.slot_key!=next.slot_key || n.view.has_item!=next.has_item {n.sequence+=1;n.entrance=false}
-    n.caption=news_caption(next,n.state.labels)
+    n.caption=news_caption(next,n.state.labels.view())
     n.view=move next
     n.revision+=1
     let events=discovery_news_take_effects(mut n.state)
@@ -114,7 +114,8 @@ pub fn News.act(mut n:News,action:NewsIntent,sequence:u64) -> bool {
         .NextNote=>discovery_news_highlight_next(mut n.state,n.now)
         .CloseNote=>discovery_news_highlight_close(mut n.state,n.now)
         .AllNotes | .Feature=>{
-            let .Some(card)=n.view.card else {return false}
+            let .Some(card_box)=n.view.card else {return false}
+            let card=card_box.view()
             n.open=if action==.AllNotes {.Some(.OpenWhatsNew)} else {discovery_feature_effect(card.feature_id)}
             discovery_news_highlight_close(mut n.state,n.now)
         }

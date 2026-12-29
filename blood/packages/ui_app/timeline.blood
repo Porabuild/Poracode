@@ -144,7 +144,7 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
     let small = compact(s.surface, v.width())
     let foot = transcript_foot(small)
     let plan = s.transcript.plan(data, true, width, v.height(), foot)
-    v.scroll("timeline", ui.Box { h: .Fill, pad: ui.Insets { left: inset, top: if small { 4.0 } else { 6.0 }, bottom: foot } }) { mut v =>
+    v.scroll("timeline", ui.Box { h: .Fill, pad: ui.Insets { left: inset, top: if small { 4.0 } else { 6.0 }, bottom: foot }, style: v.style(ui.Style { opacity: s.prompt_rail_transcript_opacity() }) }) { mut v =>
         v.col("transcript", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
             if data.loading && data.items.is_empty() {
                 hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
@@ -185,6 +185,7 @@ pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
         if !draft {
             if small { phone_chat(s, mut v, width); return }
             composer_bubbles(s, mut v, width)
+            dock_composer_sections(s, mut v, width)
         }
         let full=draft && !small && !s.quick_drawing
         if full {v.spacer("upper",.Fixed(width),.Fill)}

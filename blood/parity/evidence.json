@@ -4520,7 +4520,7 @@
       "packages/state/canvas_marks_tests.blood#commits from a quarter of the width",
       "packages/state/canvas_marks_tests.blood#commits a flick only when it is fast, long enough and agrees with the drag",
       "packages/state/canvas_marks_tests.blood#never commits without a measurable width",
-      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160\u2013320 ms",
+      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160–320 ms",
       "packages/state/canvas_marks_tests.blood#measures over the samples of the last 100 ms",
       "packages/state/canvas_marks_tests.blood#ignores samples older than the window",
       "packages/state/canvas_marks_tests.blood#has no velocity from a single sample or a zero time span",
@@ -4635,7 +4635,7 @@
     }
   },
   "row-window-timelinemeasurementcache-1": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/row_window_measurement_cache.blood"],
     "checks": [
@@ -9536,7 +9536,7 @@
       "packages/state/shell_summary_tests.blood#shell summary: resolves Join-Path variable assignments into a ranged view",
       "packages/state/shell_summary_tests.blood#shell summary: resolves environment variable paths literally with filePath disabled",
       "packages/state/shell_summary_tests.blood#shell summary: skips shell redirections when locating the head file operand",
-      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd \u2026; before intent",
+      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd …; before intent",
       "packages/state/shell_summary_tests.blood#shell summary: summarizes mixed actions as first title plus a count",
       "packages/state/shell_summary_tests.blood#shell summary: undefined",
       "packages/state/shell_summary_tests.blood#shell summary: unescapes double-quoted -Command without mangling backslash paths",
@@ -11649,7 +11649,7 @@
     }
   },
   "pr-actions-prviewedfiles": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/pr_actions.blood",
@@ -11673,7 +11673,7 @@
     }
   },
   "pr-actions-usesyncedprviewedfiles": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/pr_actions.blood",
@@ -11701,7 +11701,7 @@
     }
   },
   "pr-actions-prreviewdraftstore": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/pr_actions.blood",
@@ -11728,7 +11728,7 @@
     }
   },
   "pr-actions-placecomments": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/pr_actions.blood",
@@ -16338,7 +16338,7 @@
       "packages/state/request_elicitation_tests.blood#always steps optional text fields and Enter submits only on the last step",
       "packages/state/request_elicitation_tests.blood#can clear an optional choice by pressing its selected row again",
       "packages/state/request_elicitation_tests.blood#disables question navigation along with the answer controls",
-      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key \u2014 array included \u2014 is filled",
+      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key — array included — is filled",
       "packages/state/request_elicitation_tests.blood#keeps disabled answer rows from changing their value",
       "packages/state/request_elicitation_tests.blood#keeps multi-select answers while navigating and validates every step",
       "packages/state/request_elicitation_tests.blood#keeps the server's request text visible while a field is active",
@@ -17423,7 +17423,7 @@
     }
   },
   "context-rows-threadResumeState-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17437,7 +17437,7 @@
     }
   },
   "context-rows-threadResumeState-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17451,7 +17451,7 @@
     }
   },
   "context-rows-threadResumeState-25-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17465,7 +17465,7 @@
     }
   },
   "context-rows-threadResumeState-26-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17479,7 +17479,7 @@
     }
   },
   "context-rows-threadResumeState-27-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17493,7 +17493,7 @@
     }
   },
   "context-rows-threadResumeState-28-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17507,7 +17507,7 @@
     }
   },
   "context-rows-threadResumeState-29-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17521,7 +17521,7 @@
     }
   },
   "context-rows-threadResumeState-30-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17535,7 +17535,7 @@
     }
   },
   "context-rows-threadResumeState-31-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17549,7 +17549,7 @@
     }
   },
   "context-rows-threadResumeState-32-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17563,7 +17563,7 @@
     }
   },
   "context-rows-threadResumeState-33-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17577,7 +17577,7 @@
     }
   },
   "context-rows-threadResumeState-34-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17591,7 +17591,7 @@
     }
   },
   "context-rows-threadResumeState-35-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17605,7 +17605,7 @@
     }
   },
   "context-rows-threadResumeState-36-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/context_rows_resume.blood"],
     "checks": [
@@ -17946,7 +17946,7 @@
     }
   },
   "chat-window-toolCallWindowShift-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/chat_window_shift.blood"],
     "checks": [
@@ -23488,7 +23488,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23512,7 +23512,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23534,7 +23534,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23558,7 +23558,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23582,7 +23582,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23603,7 +23603,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23624,7 +23624,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23645,7 +23645,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23666,7 +23666,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23687,7 +23687,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23708,7 +23708,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-11-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23729,7 +23729,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-12-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23751,7 +23751,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-13-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23774,7 +23774,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-14-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23795,7 +23795,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-15-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23816,7 +23816,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-16-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23836,7 +23836,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-17-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23856,7 +23856,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-18-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23877,7 +23877,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-19-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23900,7 +23900,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-20-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23920,7 +23920,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-21-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23942,7 +23942,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-22-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23962,7 +23962,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -23982,7 +23982,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -24003,7 +24003,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-25-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -24023,7 +24023,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-26-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -24043,7 +24043,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-27-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -24066,7 +24066,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-28-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -24086,7 +24086,7 @@
     }
   },
   "bridge-prefs-remoteSettingsSync-29-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/bridge_prefs.blood",
@@ -24105,7 +24105,7 @@
     }
   },
   "preference-owner-sharedSettingsAuthority-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24122,7 +24122,7 @@
     }
   },
   "preference-owner-sharedSettingsAuthority-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24139,7 +24139,7 @@
     }
   },
   "preference-owner-sharedSettingsAuthority-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24156,7 +24156,7 @@
     }
   },
   "preference-owner-sharedSettingsAuthority-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24173,7 +24173,7 @@
     }
   },
   "preference-owner-sharedSettingsAuthority-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24190,7 +24190,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24207,7 +24207,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24224,7 +24224,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24258,7 +24258,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24275,7 +24275,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24292,7 +24292,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-11-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24309,7 +24309,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-12-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24327,7 +24327,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-13-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24344,7 +24344,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-14-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24362,7 +24362,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-15-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24379,7 +24379,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-16-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24396,7 +24396,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-17-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24413,7 +24413,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-18-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24430,7 +24430,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-19-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24447,7 +24447,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-20-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24464,7 +24464,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-21-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24481,7 +24481,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-22-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24498,7 +24498,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24515,7 +24515,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24532,7 +24532,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-25-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24550,7 +24550,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-26-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24567,7 +24567,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-27-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24584,7 +24584,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-28-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24601,7 +24601,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-29-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24618,7 +24618,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-30-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24636,7 +24636,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-31-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24653,7 +24653,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-32-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24670,7 +24670,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-33-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24688,7 +24688,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-34-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -24705,7 +24705,7 @@
     }
   },
   "preference-owner-sharedSettingsStore-35-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/preference_owner.blood",
@@ -26152,7 +26152,7 @@
     }
   },
   "input-status-threadInputWorkingState-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26247,7 +26247,7 @@
     }
   },
   "input-status-threadInputWorkingState-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26266,7 +26266,7 @@
     }
   },
   "input-status-threadInputWorkingState-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26285,7 +26285,7 @@
     }
   },
   "input-status-threadInputWorkingState-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26304,7 +26304,7 @@
     }
   },
   "input-status-threadInputWorkingState-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26323,7 +26323,7 @@
     }
   },
   "input-status-threadInputWorkingState-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26361,7 +26361,7 @@
     }
   },
   "input-status-threadInputWorkingState-12-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26380,7 +26380,7 @@
     }
   },
   "input-status-threadInputWorkingState-13-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26475,7 +26475,7 @@
     }
   },
   "input-status-threadInputWorkingState-18-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26514,7 +26514,7 @@
     }
   },
   "input-status-threadInputWorkingState-20-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26533,7 +26533,7 @@
     }
   },
   "input-status-threadInputWorkingState-21-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26552,7 +26552,7 @@
     }
   },
   "input-status-threadInputWorkingState-22-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26571,7 +26571,7 @@
     }
   },
   "input-status-threadInputWorkingState-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26590,7 +26590,7 @@
     }
   },
   "input-status-threadInputWorkingState-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26609,7 +26609,7 @@
     }
   },
   "input-status-threadInputWorkingState-25-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26628,7 +26628,7 @@
     }
   },
   "input-status-threadInputWorkingState-26-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26648,7 +26648,7 @@
     }
   },
   "input-status-threadInputWorkingState-27-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26667,7 +26667,7 @@
     }
   },
   "input-status-threadInputWorkingState-28-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26686,7 +26686,7 @@
     }
   },
   "input-status-threadInputWorkingState-29-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26705,7 +26705,7 @@
     }
   },
   "input-status-threadInputWorkingState-30-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26724,7 +26724,7 @@
     }
   },
   "input-status-threadInputWorkingState-31-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26743,7 +26743,7 @@
     }
   },
   "input-status-threadInputWorkingState-32-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -26781,7 +26781,7 @@
     }
   },
   "input-status-threadInputWorkingState-34-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/input_status.blood",
@@ -28436,7 +28436,7 @@
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.code and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.take and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Research Notes and a second repository without merging them",
-      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of \u00c9tude C\u0153ur and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Étude Cœur and a second repository without merging them",
       "packages/state/group_index_catalog_tests.blood#project group catalog: groups renamed environments by origin and splits names with different origins",
       "packages/state/group_index_catalog_tests.blood#project group catalog: keeps a manual separation after an SSH alias becomes unknown",
       "packages/state/group_index_catalog_tests.blood#project group catalog: never syncs one alias text across hosts before each authority is confirmed",
@@ -28792,6 +28792,306 @@
       "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorkspaceSwitcher.test.tsx": {
         "digest": "39bcd246f7ff3f6aca1500de7b200d45ecff678f355bb45c301aa01b07c987b8",
         "cases": [3, 5]
+      }
+    }
+  },
+  "m2c1-proof80b-remote-thread-state": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/chat.blood",
+      "packages/ui_app/workflow.blood"
+    ],
+    "checks": [
+      "packages/state/chat_tests.blood#remote thread forwards thread-state and delays empty thread-item-interests release by 250ms"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServersStore.test.ts": {
+        "digest": "93f0e80bf270179f7a76058e967f04963aa1da9711ee9ccc71dfed23290fec4d",
+        "cases": [107]
+      }
+    }
+  },
+  "m2c1-proof80b-remote-resync-history": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/connection.blood"],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#an idle replay refusal schedules an owner snapshot before ordinary reads and rejoins active history"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServersStore.test.ts": {
+        "digest": "93f0e80bf270179f7a76058e967f04963aa1da9711ee9ccc71dfed23290fec4d",
+        "cases": [120]
+      }
+    }
+  },
+  "m2c1-proof80b-bg-tasks-store": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/dock_tasks.blood",
+      "packages/state/task_progress.blood",
+      "packages/ui_app/dock_tasks.blood"
+    ],
+    "checks": [
+      "packages/state/task_progress_tests.blood#identifies whether two live background tasks belong to the same run",
+      "packages/state/task_progress_tests.blood#collects finished tasks across batched background_tasks.changed and session.exited events",
+      "packages/state/task_progress_tests.blood#records finished tasks newest-first, distinguishes stopped runs, and handles repeated taskIds",
+      "packages/state/task_progress_tests.blood#enforces per-thread, thread-count, and surrogate-safe string caps",
+      "packages/state/task_progress_tests.blood#manages ephemeral output cache LRU and per-row/thread/dismissal cleanup",
+      "packages/state/dock_tasks_tests.blood#dock_tasks facade drives live c.progress sync, toggle, dismiss, show, and row semantics",
+      "packages/state/dock_tasks_tests.blood#dock_tasks facade handles live output polling, retry, stop action, and state key changes"
+    ],
+    "suites": {
+      "src/renderer/state/threadBackgroundTasksDockStore.test.ts": {
+        "digest": "b7bf7d5dd24d47afd649f3564c07fa53448449f50e58a6cc18c7ca86b4a468a1",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "m2c1-proof80b-workspace-selectors-compact": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/workspace_filters.blood"],
+    "checks": [
+      "packages/state/workspaces_tests.blood#workspaces selectors: shows every group on compact web and restores desktop filtering after resize"
+    ],
+    "suites": {
+      "src/renderer/state/workspaceSelectors.test.ts": {
+        "digest": "eb44631bca32e879953695b25c3cfa77081951f0eef4252f590dc454e3d09bd3",
+        "cases": [3]
+      }
+    }
+  },
+  "m2c1-proof80b-workspace-store-rejected": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/workspace_filters.blood"],
+    "checks": [
+      "packages/state/workspaces_tests.blood#workspaces store: keeps the update when the persist write is rejected"
+    ],
+    "suites": {
+      "src/renderer/state/workspaceStore.test.ts": {
+        "digest": "947d347daa0632017baacdab9563ae5c372a5d66e6a17a9e850c551af24e0f13",
+        "cases": [14]
+      }
+    }
+  },
+  "m2c1-proof80b-aux-panel-thread-info": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/thread_docks.blood"],
+    "checks": [
+      "packages/ui_app/thread_docks_tests.blood#unopened thread exposes Thread info tab from Files and activates Thread info"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.test.tsx": {
+        "digest": "292ebfb373b6fa0ddd9d4f4196c5cea7b1d862d9cf3de49de8ab376e471c20da",
+        "cases": [22]
+      }
+    }
+  },
+  "m2c1-proof80b-bottom-terminal-collapse": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/terminal_hub.blood"],
+    "checks": [
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom layout renders scope, tabs, add/select/close, opaque collapse and persisted sidebar resize"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx": {
+        "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+        "cases": [3]
+      }
+    }
+  },
+  "m2c1-proof80b-workspace-switcher-two": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/workspaces.blood"],
+    "checks": [
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: switches directly to the other workspace when there are exactly two"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorkspaceSwitcher.test.tsx": {
+        "digest": "39bcd246f7ff3f6aca1500de7b200d45ecff678f355bb45c301aa01b07c987b8",
+        "cases": [2]
+      }
+    }
+  },
+  "m2c1-shortcut-catalog": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/shortcut_settings.blood",
+      "packages/protocol/key_catalog.blood"
+    ],
+    "checks": [
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping registry registers workspace chat commands without default chords or collisions",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping registry keeps workspace chat commands in the same scope as next/previous chat",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping thread.star command names both chat pin and model favorite and stays searchable by star",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog lists Shift+F5 for browser hard reload on every platform",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog finds thread.star by keywords omitted from its title and description",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes composer controls as editable store-backed rows",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes quick composer with platform-specific default keys",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes browser.focus-address-bar as an editable browser row",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes browser.tab.new as an editable browser row",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes files.toggle as an editable project row",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes project.add as an editable project row",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes sidebar.toggle as an editable general row",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes next and previous chat as editable thread rows",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes workspace chat commands as editable unbound thread rows",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog exposes next and previous tab as editable general rows scoped to editor and terminal",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog documents browser back and forward as read-only keyboard rows",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog documents the editor close-tab key once without duplicates",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog has no duplicate titles inside any context across all platforms",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog detects command contexts independent of the active locale",
+      "packages/ui_app/shortcut_catalog_tests.blood#shipping catalog has no conflicting shortcuts inside any context across all platforms"
+    ],
+    "suites": {
+      "src/renderer/commands/defaultKeybindings.test.ts": {
+        "digest": "c14cfb7102523a10c2b0051b1d460db35e5d456ec2d2858c85b7641ad131b7f4",
+        "cases": [3, 4]
+      },
+      "src/renderer/commands/registry.test.ts": {
+        "digest": "776a43e3d96ad9ffb00d0aa0ee134f5a9e53c8f62e314a5f4ed90929b64aaa7f",
+        "cases": [1]
+      },
+      "src/renderer/commands/shortcutCatalog.test.ts": {
+        "digest": "b6246984b8520a607cbb7c5e157550ea4ef01f1044fb7e4535a71267f59a1abc",
+        "cases": [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    }
+  },
+  "m2c1-dock-goal-state": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/dock_goal.blood"],
+    "checks": [
+      "packages/state/dock_goal_tests.blood#selects the latest active goal as a composer dock state",
+      "packages/state/dock_goal_tests.blood#keeps a stable dock-state reference when unrelated chat items arrive",
+      "packages/state/dock_goal_tests.blood#returns a new reference when the goal itself updates",
+      "packages/state/dock_goal_tests.blood#removes the dock when the latest goal state is cleared",
+      "packages/state/dock_goal_tests.blood#drops a goal the previous provider left behind on the other side of a handoff",
+      "packages/state/dock_goal_tests.blood#keeps a goal the incoming provider set after the handoff",
+      "packages/state/dock_goal_tests.blood#holds the current second until a full second elapses and freezes inactive goals without rounding up"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadGoalState.test.ts": {
+        "digest": "4b921440a364041df9b72afe28787134bf4a7490e4f323925289646e29077bb4",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/components/thread/threadGoalTiming.test.ts": {
+        "digest": "a5fd73bdea803a3b4db2993035d98c04f8404cdb572ad33d8558fcd5155cff8c",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "m2c1-dock-goal-ui": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/dock_goal.blood", "packages/state/dock_goal.blood"],
+    "checks": [
+      "packages/ui_app/dock_goal_tests.blood#renders goal details with the shared dock chrome in composer placement",
+      "packages/ui_app/dock_goal_tests.blood#renders the right-panel goal as a collapsible card with independent clamps and local dismiss",
+      "packages/ui_app/dock_goal_tests.blood#offers edit, pause, resume, and clear controls and restores error feedback on rejection",
+      "packages/state/dock_goal_tests.blood#selects the latest active goal as a composer dock state"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadGoalDock.test.tsx": {
+        "digest": "dd7e998d69ac1e97ae7de9b624cc7f3b41a2389effaa34e4de920a3ab3f54c5c",
+        "cases": [1, 2, 7, 9, 10]
+      }
+    }
+  },
+  "m2c1-dock-artifacts-state": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/dock_artifacts.blood"],
+    "checks": [
+      "packages/state/dock_artifacts_tests.blood#normalizes slash-prefixed Windows links and attachments before display and deduplication",
+      "packages/state/dock_artifacts_tests.blood#uses the provider transcript formatter and keeps formatter caches separate",
+      "packages/state/dock_artifacts_tests.blood#collects attachments and output links newest first without duplicate files, images, or videos",
+      "packages/state/dock_artifacts_tests.blood#supports reference links, encoded file names, Windows paths, internal path links, and external deliverables",
+      "packages/state/dock_artifacts_tests.blood#ignores code spans, fenced blocks, unfinished messages, delegated messages, and non-link brackets"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadArtifacts.test.ts": {
+        "digest": "2090c498c2d10088c7ed501dbf8a9166e6c713ca3393ca94457e2d941c746698",
+        "cases": [1, 3, 4, 6, 7]
+      }
+    }
+  },
+  "m2c1-dock-tasks-ui": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/ui_app/dock_tasks.blood", "packages/state/dock_tasks.blood"],
+    "checks": [
+      "packages/ui_app/dock_tasks_tests.blood#starts collapsed for finished tasks in right panel, expands 4 inline + More, removes and clears"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadBackgroundTasksDock.test.tsx": {
+        "digest": "a15deef3a508d5b7ab70ea5bca456e6a5aa29eb516e35fd4ede49caa47f94d18",
+        "cases": [4]
+      }
+    }
+  },
+  "m2c1-dock-docks-panel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/thread_docks.blood",
+      "packages/ui_app/dock_plan.blood",
+      "packages/ui_app/dock_tasks.blood",
+      "packages/ui_app/dock_artifacts.blood"
+    ],
+    "checks": [
+      "packages/ui_app/dock_tasks_tests.blood#hides active background tasks while keeping the recovery bubble and stops on command",
+      "packages/ui_app/thread_docks_tests.blood#thread docks panel includes backgroundTasks and plan docks in default order",
+      "packages/ui_app/dock_artifacts_tests.blood#opens Artifacts on bubble request and toggles Media collapse across updates",
+      "packages/ui_app/dock_artifacts_tests.blood#renders Media, Files, and collapsed Artifacts with Show more toggle"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadDocksPanel.test.tsx": {
+        "digest": "27feb9ab8fec07c082f84fe0483fb94186991678a6bc4f7b4609730ba5746f07",
+        "cases": [1, 8, 9, 10]
+      }
+    }
+  },
+  "m2c1-prompt-rail": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/prompt_rail.blood",
+      "packages/ui_app/prompt_rail_state.blood",
+      "packages/ui_app/prompt_rail_jump.blood"
+    ],
+    "checks": [
+      "packages/ui_app/prompt_rail_tests.blood#ChatPromptRail: waits for index, strips selector payloads, ignores unreachable newer prompts, falls back when unavailable",
+      "packages/ui_app/prompt_rail_tests.blood#ChatPromptRail: wheel distance accumulation, long-thread browse, short-thread forward, and arrow window slide",
+      "packages/ui_app/prompt_rail_tests.blood#ChatPromptRail: hidden when no gutter, coarse pointer, single prompt, unsettled, or Find open",
+      "packages/ui_app/prompt_rail_tests.blood#StickyPrompt: keeps prior prompt across later prompt, omits single-prompt ordinals, handles chips, attachments, publishStickyPrompt=false, and animate flag",
+      "packages/ui_app/prompt_rail_tests.blood#ChatPromptOverlays: retains warm preview across snapshot drop, falls back to Prompt on empty text, hides without index",
+      "packages/ui_app/prompt_rail_tests.blood#usePromptJump: loaded jumps skip paging, unloaded pages freeze and land, failures toast, thread switch/scroll cancel"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/ChatPromptRail.test.tsx": {
+        "digest": "f14d78c544fbcbae07d11103b6dfab5f9e71df8816137a460a796092e342f95c",
+        "cases": [1, 2, 4, 7, 8, 10, 12, 13, 15, 18, 19, 20, 24, 26]
+      },
+      "src/renderer/components/thread/ChatPane/StickyPrompt.test.tsx": {
+        "digest": "c0f55d934bdce9d44da15b3407daeec03dc65707a15f11c7a079866492d11ae0",
+        "cases": [1, 3, 4, 5, 10, 11, 12]
+      },
+      "src/renderer/components/thread/ChatPane/ChatPromptOverlays.test.tsx": {
+        "digest": "cfdf02f63763fb0494353494fa41bd7972b216f78bc9e0049e9804c304436eef",
+        "cases": [6, 7]
+      },
+      "src/renderer/components/thread/ChatPane/usePromptJump.test.tsx": {
+        "digest": "9f9c22ac91acc2d88414938d2627536e2b020632a40921f7ded99695225f3cf9",
+        "cases": [1, 2, 3, 4, 5, 6]
       }
     }
   }

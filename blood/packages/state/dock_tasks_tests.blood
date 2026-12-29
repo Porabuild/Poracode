@@ -1,0 +1,97 @@
+namespace state
+
+priv fn dt_task(id: str, desc: str, started: f64) -> protocol.Task {
+    protocol.Task {
+        task_id: id.clone(), kind: "command", category: .Some("command"),
+        description: desc.clone(), command: .Some("run $id"), started_at: .Some(started),
+        stop_action: .Some(protocol.TaskAction {
+            id: "stop", payload: [protocol.TaskActionField { key: "id", value: id.clone() }]
+        }),
+        output_action: .Some(protocol.TaskAction {
+            id: "out", payload: [protocol.TaskActionField { key: "id", value: id.clone() }]
+        }),
+    }
+}
+
+priv fn dt_test_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "tasks-device"
+    c.grant = protocol.Tokens { access: "token" }
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+test "dock_tasks facade drives live c.progress sync, toggle, dismiss, show, and row semantics" {
+    let c = provide { std.sys.Host } { dt_test_connection()? }
+    let t1 = dt_task("a", "Build", 1000.0)
+    let t2 = dt_task("b", "Watch", 2000.0)
+    assert c.apply_task_snapshot("t1", [t1.clone(), t2.clone()], 3000, 1)
+    assert dock_tasks_active(c, "t1").len() == 2
+    assert dock_tasks_has_visible(c, "t1", "right")
+    let view = TaskDockViewState {}
+    dock_tasks_sync(mut c, mut view, "t1", "right")
+    let proj = dock_tasks_projection(c, view, "t1", "right")
+    assert proj.visible && proj.has_active && proj.header_count == 2 && !proj.collapsed
+    dock_tasks_toggle(mut c, mut view, "t1", "right")
+    assert dock_tasks_projection(c, view, "t1", "right").collapsed
+    dock_tasks_close(mut c, mut view, "t1", "right")
+    assert dock_tasks_visible_active(c, "t1").is_empty() && !dock_tasks_has_visible(c, "t1", "composer")
+    dock_tasks_show(mut c, "t1")
+    assert dock_tasks_visible_active(c, "t1").len() == 2
+    let sem = dock_tasks_row_semantics(t1, false, true, false, .None)
+    assert sem.can_stop && sem.can_read_output && sem.title == "Build"
+    let finished_sem = dock_tasks_row_semantics(dock_tasks_finished_as_task(protocol.FinishedTask {
+        id: "a:1000", task_id: "a", kind: "command", description: "Build", finished_at: 5000.0, status: "completed"
+    }), false, true, false, .Some("completed"))
+    assert !finished_sem.can_stop && !finished_sem.can_read_output
+    let cat = Catalog.source()
+    assert dock_tasks_overflow_label(cat, "older", 1, 0) == "Older, 1 task"
+    assert dock_tasks_overflow_label(cat, "more", 3, 2) == "More, 3 tasks, 2 failed"
+}
+
+test "dock_tasks facade handles live output polling, retry, stop action, and state key changes" {
+    let c = provide { std.sys.Host } { dt_test_connection()? }
+    let t1 = dt_task("a", "Build", 1000.0)
+    assert c.apply_task_snapshot("t1", [t1.clone()], 2000, 1)
+    let key1 = dock_tasks_state_key(c, "t1", "right")
+    let slot = dock_tasks_active_row_slot("t1", t1)
+    dock_tasks_output_sync(mut c, slot, "t1", t1, true, true, 100)
+    assert dock_tasks_output_view(c, slot).status == "loading"
+    let .Some(out_req) = c.take() else { assert false; return }
+    assert protocol.call_name(out_req.body)? == "invokeThreadSessionAction"
+    assert c.accept(out_req, 200, "{\"result\":{\"output\":\"hello\",\"totalBytes\":5,\"truncated\":false}}", "")
+    dock_tasks_tick(mut c)
+    let out_view = dock_tasks_output_view(c, slot)
+    assert out_view.status == "ready" && out_view.output == "hello"
+    let key2 = dock_tasks_state_key(c, "t1", "right")
+    assert key1 != key2
+    // Retry triggers a fresh read.
+    dock_tasks_output_retry(mut c, slot, "t1", t1, true, true, 3000)
+    let .Some(retry_req) = c.take() else { assert false; return }
+    assert c.accept(retry_req, 200, "{\"result\":{\"output\":\"hello2\",\"totalBytes\":6,\"truncated\":false}}", "")
+    dock_tasks_tick(mut c)
+    assert dock_tasks_output_view(c, slot).output == "hello2"
+    // Stop marks pending and clears on refusal.
+    assert dock_tasks_request_stop(mut c, "t1", t1)
+    assert dock_tasks_stop_view(c, "t1", t1).stopping
+    let .Some(stop_req) = c.take() else { assert false; return }
+    assert c.accept(stop_req, 403, "{\"code\":\"refused\",\"message\":\"Cannot stop\"}", "")
+    dock_tasks_tick(mut c)
+    let stopped = dock_tasks_stop_view(c, "t1", t1)
+    assert !stopped.stopping && stopped.error == "Cannot stop"
+    // Removing from active finishes the task and exposes cached output.
+    assert c.apply_task_snapshot("t1", [], 5000, 2)
+    let finished = dock_tasks_visible_finished(c, "t1")
+    assert finished.len() == 1
+    let body = dock_tasks_finished_output(c, "t1", finished[0].id)
+    assert body.state == "body" && body.output == "hello2"
+    dock_tasks_remove_finished(mut c, "t1", finished[0].id)
+    assert dock_tasks_visible_finished(c, "t1").is_empty()
+}

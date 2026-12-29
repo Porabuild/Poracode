@@ -4,7 +4,7 @@ namespace ui_app
 @budget(max_heap_allocs:0)
 fn popover_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let overlay=s.theme.overlay
-    hero.theme.Theme {radius:s.appearance_ui.css.metrics.popover_radius/3.0,overlay,overlay_hairline:overlay,..t}
+    hero.theme.Theme {radius:s.appearance_ui.css.view().metrics.popover_radius/3.0,overlay,overlay_hairline:overlay,..t}
 }
 
 /// Keep the selected palette as the source for foreground and selection
@@ -12,7 +12,7 @@ fn popover_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
 @budget(max_heap_allocs:0)
 fn floating_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let source=popover_theme(s,t)
-    let alpha=hero.core.rgba32(s.appearance_ui.css.paint.popover_surface).a
+    let alpha=hero.core.rgba32(s.appearance_ui.css.view().paint.popover_surface).a
     let overlay=css_over(t.background,hero.core.with_alpha(source.overlay,alpha))
     hero.theme.Theme {overlay,overlay_hairline:overlay,..source}
 }
@@ -23,7 +23,7 @@ fn floating_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
 // UPSTREAM(bloodheroui/canvas-scrim): tooltip_paint preserves a translucent overlay over text as well as over uniform panels.
 @budget(max_heap_allocs:0)
 fn tooltip_paint(s:Model,t:hero.theme.Theme) -> hero.core.RgbaColor {
-    let source=hero.core.rgba32(s.appearance_ui.css.paint.popover_surface)
+    let source=hero.core.rgba32(s.appearance_ui.css.view().paint.popover_surface)
     let paint=hero.core.with_alpha(s.theme.overlay,source.a)
     if s.surface==.Browser || paint.a<=0.0 || paint.a>=1.0 {return paint}
     let page=t.background
@@ -47,7 +47,7 @@ fn tooltip_paint(s:Model,t:hero.theme.Theme) -> hero.core.RgbaColor {
 /// Selector lists and command menus share the same label line box.
 /// Compact sheets use the renderer's larger touch target and regular face.
 fn menu_row_style(s:Model,phone:bool) -> ActionStyle {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let font=if phone {m.sheet_action} else {m.menu_label}
     ActionStyle {
         height:if phone {m.sheet_row_h} else {m.menu_height},
@@ -62,7 +62,7 @@ fn menu_row_style(s:Model,phone:bool) -> ActionStyle {
 }
 
 fn menu_choice_theme(s:Model,t:hero.theme.Theme,phone:bool) -> hero.theme.Theme {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let fill=if phone {hero.core.rgba32(p.m_sheet_surface)} else {floating_theme(s,t).overlay}
     let hover=hero.core.rgba32(if phone {p.sheet_hover} else {p.row_hover})
     let press=hero.core.rgba32(if phone {p.sheet_active} else {p.row_active})
@@ -88,7 +88,7 @@ fn composer_sheet_insets(m:protocol.ThemeMetrics) -> (f32,f32) {
 }
 
 fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let overlay=s.theme.overlay
     let muted=hero.core.rgba32(p.modal_muted)
     hero.theme.Theme {
@@ -99,7 +99,7 @@ fn dialog_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
 }
 
 fn dialog_icon(s:Model,tone:hero.core.Color) -> (hero.core.RgbaColor,hero.core.RgbaColor) {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let (bg,fg)=match tone {
         .Default=>(p.dialog_icon_default_bg,p.dialog_icon_default_fg)
         .Accent=>(p.dialog_icon_accent_bg,p.dialog_icon_accent_fg)
@@ -173,7 +173,7 @@ fn dialog_heading(s:Model,mut v:ui.View<Msg>,title:view str,description:view str
             dialog_title(mut v,title,t,text,lift+center)
         }
         if spec.close_button {
-            let close=hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.paint.modal_close),..t}
+            let close=hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.view().paint.modal_close),..t}
             action(mut v,"close",s.catalog.text("Close"),"",close,ActionStyle {
                 icon:.Some(.X),height:side,width:side,center:true,label:false,inset:0.0,muted:true,
                 glyph:m.modal_close_glyph,radius:std.f32.min(side*0.5,m.modal_close_radius),disabled:locked
@@ -218,7 +218,7 @@ fn dialog_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme
 /// when the underlying page is a tinted workspace or a compact sheet.
 fn dialog_input_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
     let colors=dialog_theme(s,t)
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let fill=css_over(colors.overlay,s.theme.field)
     hero.theme.Theme {field:fill,field_border_width:m.input_border,field_radius:m.field_radius,field_placeholder:colors.muted,..colors}
 }

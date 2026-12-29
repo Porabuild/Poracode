@@ -15,7 +15,7 @@ fn editor_line(s:Model,mut v:ui.View<Msg>,key:str,text:str,ink:hero.core.RgbaCol
 
 pub fn editor_input(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,field_h:f32) {
     let e=s.explorer
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let busy=!s.explorer.session.current(s.connection)
     let editor = hero.theme.Theme {
         field: t.background, field_foreground: t.foreground, field_radius: 0.0

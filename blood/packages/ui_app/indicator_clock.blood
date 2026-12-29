@@ -62,6 +62,7 @@ pub fn prepare_frame(mut s:Model,mut scene:ui.Scene<Msg>) {
     s.reveal_mentions(mut scene)
     s.prepare_transcript(mut scene)
     s.reveal_find(mut scene)
+    s.prepare_prompt_rail(mut scene)
     s.image_viewer_track(scene)
 }
 

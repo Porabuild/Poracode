@@ -21,7 +21,7 @@ test "CSS foundation resolves every semantic paint for each renderer and scheme 
             model.apply_theme()
             let t=model.theme
             let p=protocol.theme_paint(surface,dark)
-            assert std.json.encode(model.appearance_ui.css.paint)==std.json.encode(p)
+            assert std.json.encode(model.appearance_ui.css.view().paint)==std.json.encode(p)
             assert t.is_dark()==dark
             assert css_matches(t.background,p.background)
             assert css_matches(t.surface,p.surface)
@@ -55,7 +55,7 @@ test "CSS foundation resolves every semantic paint for each renderer and scheme 
             assert css_matches(right_panel_theme(model).overlay,p.right_panel)
             assert css_matches(switch_theme(model,t).default,p.switch_track)
             assert p.surface!=p.content_surface_fill && p.overlay!=p.right_panel
-            let metrics=model.appearance_ui.css.metrics
+            let metrics=model.appearance_ui.css.view().metrics
             assert metrics.card_radius==8.0 && metrics.switch_width==40.0 && metrics.switch_height==20.0
             assert (metrics.modal_radius==0.0)==compact_view
             assert metrics.disabled_opacity==t.disabled_opacity && t.disabled_opacity==0.5
@@ -174,7 +174,7 @@ test "sidebar tooltip keeps its authored wash across background and foreground o
         let desktop=new(.Desktop,dark)
         let browser=new(.Browser,dark)
         let t=page_theme(desktop)
-        let authored=hero.core.rgba32(desktop.appearance_ui.css.paint.popover_surface)
+        let authored=hero.core.rgba32(desktop.appearance_ui.css.view().paint.popover_surface)
         let source=hero.core.with_alpha(t.overlay,authored.a)
         let native=tooltip_paint(desktop,t)
         assert native.a>0.0 && native.a<1.0

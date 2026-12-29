@@ -12,7 +12,7 @@ priv fn control_height_at(mut v:ui.View<Msg>,id:ui.Id,height:f32) {
 }
 
 priv fn field_surface(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,font:f32) -> hero.theme.Theme {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let base=control_ground(mut v,t.background)
     let field=css_over(base,t.field)
     hero.theme.Theme {
@@ -29,8 +29,8 @@ priv fn field_material(s:Model,mut v:ui.View<Msg>,id:ui.Id,t:hero.theme.Theme,sp
     inset:ui.Insets,height:f32,plain:bool=false) {
     let .Some(index)=v.decl.find(id) else {return}
     let i=index.to_u64()
-    let p=s.appearance_ui.css.paint
-    let m=s.appearance_ui.css.metrics
+    let p=s.appearance_ui.css.view().paint
+    let m=s.appearance_ui.css.view().metrics
     let style=v.decl.styles[v.decl.style[i].to_u64()]
     style.shadow_alpha=0.0
     style.shadow_blur=0.0
@@ -181,7 +181,7 @@ pub fn app_search(s:Model,mut v:ui.View<Msg>,key:str,label:str,value:str,t:hero.
     spec:hero.Input,hint:str,send:(move SearchChange)->Msg) {
     let width=v.width()
     let m=control_metrics(s,width)
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let font=m.form_search
     let h=if spec.size!=.Md {input_height(s,width,spec.size)}
         else {m.search_height}
@@ -240,12 +240,12 @@ fn Model.resize_area(mut s:Model,id:ui.Id,kind:ui.DragKind,y:f32,initial:f32) {
     let anchor=s.area_sizes[hit].start
     let height=anchor+y-s.area_sizes[hit].origin
     s.area_sizes[hit].current=if kind==.Cancel {anchor}
-        else {std.f32.max(s.appearance_ui.css.metrics.area_min_height,height)}
+        else {std.f32.max(s.appearance_ui.css.view().metrics.area_min_height,height)}
     s.area_sizes[hit].active=kind==.Move
 }
 
 priv fn resize_gesture(s:Model,id:ui.Id,ev:ui.InputEvent) -> Option<ui.DragKind> {
-    let edge=s.appearance_ui.css.metrics.area_grip_size
+    let edge=s.appearance_ui.css.view().metrics.area_grip_size
     if ev.kind is .Down {button:.Left,..} && ev.x>=ev.rect.w-edge && ev.y>=ev.rect.h-edge {
         return .Some(.Start)
     }
@@ -259,7 +259,7 @@ priv fn resize_gesture(s:Model,id:ui.Id,ev:ui.InputEvent) -> Option<ui.DragKind>
 }
 
 priv fn area_grip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
-    let metric=s.appearance_ui.css.metrics
+    let metric=s.appearance_ui.css.view().metrics
     let size=metric.area_grip_size
     v.row("resize",ui.Box {w:.Fill,h:.Fill,align:.End,justify:.End}) {mut v=>
         v.canvas_static("grip",ui.Size {w:size,h:size}) {mut ctx=>

@@ -7,14 +7,16 @@ pub fn Model.open_automations(mut s: Model) {
     if s.workflow.open {s.workflow_action(.Close)}
     s.composer.menu = .Closed
     let project = s.selected_project.clone()
-    s.automations.data.open_view(mut s.connection, project, true)
+    let data = s.automations.data.view_of_mut()
+    data[0].open_view(mut s.connection, project, true)
     s.automations.open = true
-    s.automations.data.draft.device_zone=s.device_zone.clone()
+    data[0].draft.device_zone=s.device_zone.clone()
     s.sync_automation_docs()
 }
 
 pub fn Model.close_automations(mut s: Model) {
-    s.automations.data.close(mut s.connection)
+    let data = s.automations.data.view_of_mut()
+    data[0].close(mut s.connection)
     s.automations.open = false
     s.automations.prompt_doc = hero.TextAreaState.new("")
     s.automations.command_doc = hero.TextAreaState.new("")
@@ -22,15 +24,15 @@ pub fn Model.close_automations(mut s: Model) {
 }
 
 priv fn present_automations(mut s:Model) {
-    if !s.automations.tabs.is_empty() && s.automations.list_revision==s.automations.data.revision &&
+    if !s.automations.tabs.is_empty() && s.automations.list_revision==s.automations.data.view().revision &&
         s.automations.locale==s.catalog.locale && s.automations.agent_revision==s.connection.model_revision {return}
     s.automations.locale=s.catalog.locale.clone()
-    s.automations.list_revision=s.automations.data.revision
+    s.automations.list_revision=s.automations.data.view().revision
     s.automations.agent_revision=s.connection.model_revision
     s.automations.title=std.text.upper(s.catalog.text("Automations").to_owned())
     s.automations.has_agent=!automation_agents(s).is_empty()
     let results=s.catalog.text("Results").to_owned()
-    if s.automations.data.unread>0 {results.push(" ${s.automations.data.unread}")}
+    if s.automations.data.view().unread>0 {results.push(" ${s.automations.data.view().unread}")}
     s.automations.tabs=[
         hero.Item {key:"scheduled",label:s.catalog.text("Scheduled").to_owned()},
         hero.Item {key:"results",label:move results}
@@ -49,8 +51,11 @@ priv fn present_automations(mut s:Model) {
 
 pub fn Model.sync_automation_docs(mut s: Model) {
     present_automations(mut s)
-    let data = s.automations.data
-    if !data.editing {
+    let (editing, form_id, draft_id, draft_prompt, draft_command) = {
+        let data = s.automations.data.view()
+        (data.editing, data.form_id, data.draft.id.clone(), data.draft.prompt.clone(), data.draft.command.clone())
+    }
+    if !editing {
         if !s.automations.docs_key.is_empty() {
             s.automations.docs_key = ""
             s.automations.prompt_doc = hero.TextAreaState.new("")
@@ -58,36 +63,46 @@ pub fn Model.sync_automation_docs(mut s: Model) {
         }
         return
     }
-    let key = "${data.form_id}|${data.draft.id}"
-    if s.automations.docs_key != key || s.automations.prompt_doc.value() != data.draft.prompt {
-        s.automations.prompt_doc = hero.TextAreaState.new(data.draft.prompt.clone())
+    let key = "$form_id|$draft_id"
+    if s.automations.docs_key != key || s.automations.prompt_doc.value() != draft_prompt {
+        s.automations.prompt_doc = hero.TextAreaState.new(draft_prompt)
     }
-    if s.automations.docs_key != key || s.automations.command_doc.value() != data.draft.command {
-        s.automations.command_doc = hero.TextAreaState.new(data.draft.command.clone())
+    if s.automations.docs_key != key || s.automations.command_doc.value() != draft_command {
+        s.automations.command_doc = hero.TextAreaState.new(draft_command)
     }
     s.automations.docs_key = move key
 }
 
 pub fn Model.update_automations(mut s: Model) {
     if s.automations.open {
-        if s.automations.data.host != s.connection.host_id && !s.automations.data.host.is_empty() {
+        let host_changed = {
+            let data = s.automations.data.view()
+            data.host != s.connection.host_id && !data.host.is_empty()
+        }
+        if host_changed {
             s.automations.open = false
-            s.automations.data = state.Automations.new()
+            let data = s.automations.data.view_of_mut()
+            data[0] = state.Automations.new()
             s.automations.prompt_doc = hero.TextAreaState.new("")
             s.automations.command_doc = hero.TextAreaState.new("")
             s.automations.docs_key = ""
             return
         }
-        s.automations.data.open = true
-        s.automations.data.update(mut s.connection)
-        if !s.automations.data.open { s.automations.open = false }
+        {
+            let data = s.automations.data.view_of_mut()
+            data[0].open = true
+            data[0].update(mut s.connection)
+        }
+        if !s.automations.data.view().open { s.automations.open = false }
         s.sync_automation_docs()
-    } else if s.automations.data.open {
-        s.automations.data.close(mut s.connection)
+    } else if s.automations.data.view().open {
+        let data = s.automations.data.view_of_mut()
+    data[0].close(mut s.connection)
     }
 }
 
 pub fn Model.notify_automations(mut s: Model) {
     if !s.automations.open { return }
-    s.automations.data.notify(mut s.connection)
+    let data = s.automations.data.view_of_mut()
+    data[0].notify(mut s.connection)
 }

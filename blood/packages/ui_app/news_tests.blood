@@ -124,7 +124,7 @@ test "release points expand, move forward and close back to the original news ac
     let m=provide {std.sys.Host} {news_model(.Desktop)?}
     assert m.sync_news(1280.0,500)
     for _i in 0..50u64 {
-        if m.news.view.item is .Some(item) && item.kind=="changelog" {break}
+        if m.news.view.item is .Some(item) && item.view().kind=="changelog" {break}
         assert m.news.act(.Next,m.news.sequence)
     }
     let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
@@ -136,12 +136,16 @@ test "release points expand, move forward and close back to the original news ac
     h.redraw()
     let _=h.settle(110)
     assert h.model.news.deadline()==0
-    let .Some(first)=h.model.news.view.card.clone() else {assert false;return}
-    assert !first.text.is_empty() && first.has_next
+    let first_id: str = if h.model.news.view.card is .Some(first_box) {
+        assert !first_box.view().text.is_empty() && first_box.view().has_next
+        first_box.view().id.clone()
+    } else { assert false; return }
     assert h.click("surface/workspace/body/stage/news/rows/note/card/footer/next")
     h.redraw()
-    let .Some(second)=h.model.news.view.card else {assert false;return}
-    assert second.id!=first.id
+    let second_id: str = if h.model.news.view.card is .Some(second_box) {
+        second_box.view().id.clone()
+    } else { assert false; return }
+    assert second_id!=first_id
     assert h.click("surface/workspace/body/stage/news/rows/note/card/heading/close/action")
     h.redraw()
     let _=h.settle(110)

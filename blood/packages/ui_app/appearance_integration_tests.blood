@@ -147,11 +147,11 @@ test "sidebar color keeps browser rows on the generated panel background with na
         let s=for_platform(.Browser,dark,"darwin")
         s.appearance.translucent=true
         s.apply_theme()
-        let p=s.appearance_ui.css.paint
+        let css=s.appearance_ui.css.view()
         assert !glass_enabled(s)
-        assert sidebar_color(s).packed()==p.sidebar_panel_background
+        assert sidebar_color(s).packed()==css.paint.sidebar_panel_background
         assert chrome_row_theme(s,page_theme(s),true).default.packed()==
-            css_over(hero.core.rgba32(p.sidebar_panel_background),hero.core.rgba32(p.sidebar_row_active)).packed()
+            css_over(hero.core.rgba32(css.paint.sidebar_panel_background),hero.core.rgba32(css.paint.sidebar_row_active)).packed()
     }
 }
 
@@ -159,13 +159,13 @@ test "panel sheet controls composite hover and pressed states on the sheet inste
     for surface in [Surface.Browser,Surface.Desktop] {
         for dark in [false,true] {
             let model=new(surface,dark)
-            let p=model.appearance_ui.css.paint
+            let css=model.appearance_ui.css.view()
             let sheet=panel_sheet_theme(model,page_theme(model))
             let colors=chrome_row_theme(model,sheet,false)
             let .Some(hover)=colors.default_hover else {assert false;return}
-            assert sheet.background.packed()==p.right_panel
-            assert hover.packed()==css_over(sheet.background,hero.core.rgba32(p.row_hover)).packed()
-            assert colors.default.packed()==css_over(sheet.background,hero.core.rgba32(p.row_active)).packed()
+            assert sheet.background.packed()==css.paint.right_panel
+            assert hover.packed()==css_over(sheet.background,hero.core.rgba32(css.paint.row_hover)).packed()
+            assert colors.default.packed()==css_over(sheet.background,hero.core.rgba32(css.paint.row_active)).packed()
             assert hover.packed()!=sheet.background.packed()
             assert hover.packed()!=colors.default.packed()
         }

@@ -1,0 +1,250 @@
+/// Connection-facing facade over `state/task_progress_{view,output,stop}.blood`.
+/// Exposes the package-internal `priv fn` helpers so `ui_app/` drives live
+/// `c.progress` directly without duplicating task logic.
+namespace state
+
+pub fn dock_tasks_active(c: Connection, thread: str) -> Vec<protocol.Task> {
+    task_progress_active_tasks(c.progress, thread)
+}
+
+pub fn dock_tasks_visible_active(c: Connection, thread: str) -> Vec<protocol.Task> {
+    task_progress_visible_active(c.progress, thread)
+}
+
+pub fn dock_tasks_visible_finished(c: Connection, thread: str) -> Vec<protocol.FinishedTask> {
+    task_progress_visible_finished(c.progress, thread)
+}
+
+pub fn dock_tasks_has_visible(c: Connection, thread: str, placement: str) -> bool {
+    if !task_progress_visible_active(c.progress, thread).is_empty() { return true }
+    if placement == "right" {
+        return !task_progress_visible_finished(c.progress, thread).is_empty()
+    }
+    false
+}
+
+pub fn dock_tasks_set_collapsed(mut c: Connection, collapsed: bool) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_set_collapsed(mut p, collapsed)
+    c.progress = move p
+}
+
+pub fn dock_tasks_sync(mut c: Connection, mut view: TaskDockViewState, thread: str, placement: str) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_dock_sync(mut p, mut view, thread, placement)
+    c.progress = move p
+}
+
+pub fn dock_tasks_projection(
+    c: Connection,
+    view: TaskDockViewState,
+    thread: str,
+    placement: str,
+) -> TaskDockProjection {
+    task_progress_dock_projection(c.progress, view, thread, placement)
+}
+
+pub fn dock_tasks_toggle(mut c: Connection, mut view: TaskDockViewState, thread: str, placement: str) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_dock_toggle(mut p, mut view, thread, placement)
+    c.progress = move p
+}
+
+pub fn dock_tasks_close(mut c: Connection, mut view: TaskDockViewState, thread: str, placement: str) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_dock_close(mut p, mut view, thread, placement)
+    c.progress = move p
+}
+
+pub fn dock_tasks_show(mut c: Connection, thread: str) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_show(mut p, thread)
+    c.progress = move p
+}
+
+pub fn dock_tasks_remove_finished(mut c: Connection, thread: str, finished_id: str) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_remove_finished(mut p, thread, finished_id)
+    c.progress = move p
+}
+
+/// Calls package-internal `task_progress_row_semantics` for `ui_app`.
+pub fn dock_tasks_row_semantics(
+    task: protocol.Task,
+    expanded: bool,
+    in_panel: bool,
+    no_hover: bool,
+    finished_status: Option<str>,
+) -> TaskRowSemantics {
+    task_progress_row_semantics(task, expanded, in_panel, no_hover, finished_status)
+}
+
+pub fn dock_tasks_finished_output(c: Connection, thread: str, finished_id: str) -> TaskOutputBodyView {
+    let cached = task_progress_get_finished_output(c.progress, thread, finished_id)
+    task_progress_finished_output_body(cached)
+}
+
+pub fn dock_tasks_output_view(c: Connection, slot: str) -> TaskOutputView {
+    task_progress_output_view(c.progress, slot)
+}
+
+/// Calls package-internal `task_progress_output_sync` directly on `c.progress`.
+pub fn dock_tasks_output_sync(
+    mut c: Connection,
+    slot: str,
+    thread: str,
+    task: protocol.Task,
+    expanded: bool,
+    visible: bool,
+    now_ms: u64,
+) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_output_sync(mut p, mut c, slot, thread, task, expanded, visible, now_ms)
+    c.progress = move p
+}
+
+/// Calls package-internal `task_progress_output_retry` directly on `c.progress`.
+pub fn dock_tasks_output_retry(
+    mut c: Connection,
+    slot: str,
+    thread: str,
+    task: protocol.Task,
+    expanded: bool,
+    visible: bool,
+    now_ms: u64,
+) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_output_retry(mut p, mut c, slot, thread, task, expanded, visible, now_ms)
+    c.progress = move p
+}
+
+pub fn dock_tasks_output_forget(mut c: Connection, slot: str) {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_output_forget(mut p, mut c, slot)
+    c.progress = move p
+}
+
+pub fn dock_tasks_stop_view(c: Connection, thread: str, task: protocol.Task) -> TaskStopView {
+    task_progress_stop_view(c.progress, thread, task)
+}
+
+pub fn dock_tasks_request_stop(mut c: Connection, thread: str, task: protocol.Task) -> bool {
+    let p = std.mem.replace(mut c.progress, TaskProgress {})
+    let ok = task_progress_request_stop(mut p, mut c, thread, task)
+    c.progress = move p
+    ok
+}
+
+pub fn dock_tasks_tick(mut c: Connection) {
+    c.progress_tick()
+}
+
+/// Canonical active-row key matching `ThreadBackgroundTasksDock.tsx`.
+pub fn dock_tasks_active_row_slot(thread: str, task: protocol.Task) -> str {
+    let action_key = if task.stop_action is .Some(action) {
+        protocol.task_action_key(action)
+    } else if task.output_action is .Some(action) {
+        protocol.task_action_key(action)
+    } else {
+        ""
+    }
+    let started = protocol.task_progress_opt_number_text(task.started_at)
+    "[${std.json.encode(thread)},${std.json.encode(task.task_id)},$started,${std.json.encode(action_key)}]"
+}
+
+/// Convert a finished row into a `protocol.Task` without actions so shared row
+/// semantics never offer Stop or live output polling for settled work.
+pub fn dock_tasks_finished_as_task(item: protocol.FinishedTask) -> protocol.Task {
+    protocol.Task {
+        task_id: item.task_id.clone(),
+        kind: item.kind.clone(),
+        category: item.category.clone(),
+        description: item.description.clone(),
+        command: item.command.clone(),
+        started_at: item.started_at,
+        last_progress_at: item.last_progress_at,
+        progress: item.progress.clone(),
+    }
+}
+
+/// Cheap change token for `reconcile_dock_items` so steady frames skip rebuilding.
+pub fn dock_tasks_state_key(c: Connection, thread: str, placement: str) -> str {
+    let active = task_progress_active_tasks(c.progress, thread)
+    let finished = task_progress_finished_for_thread(c.progress, thread)
+    let collapsed_tag: str = if c.progress.collapsed { "1" } else { "0" }
+    let out = "p=$placement;c=$collapsed_tag;dt=${task_progress_dismissed_tasks_key(c.progress, thread) ?? ""};df=${task_progress_dismissed_finished_key(c.progress, thread) ?? ""};a=${active.len()}:"
+    for t in active {
+        let stop_key = if t.stop_action is .Some(a) { protocol.task_action_key(a) } else { "" }
+        let out_key = if t.output_action is .Some(a) { protocol.task_action_key(a) } else { "" }
+        out.push("${t.task_id}|${t.description}|${t.command ?? ""}|${t.progress ?? ""}|${protocol.task_progress_opt_number_text(t.started_at)}|${protocol.task_progress_opt_number_text(t.last_progress_at)}|$stop_key|$out_key,")
+    }
+    out.push(";f=${finished.len()}:")
+    for f in finished {
+        out.push("${f.id}|${f.status}|${f.progress ?? ""},")
+    }
+    out.push(";o=${c.progress.output_rows.len()}:")
+    for r in c.progress.output_rows {
+        if r.thread != thread { continue }
+        let refreshing_tag: str = if r.refreshing { "1" } else { "0" }
+        let truncated_tag: str = if r.truncated { "1" } else { "0" }
+        out.push("${r.slot}|${r.state_status}|$refreshing_tag|${r.output.len()}|${r.total_bytes}|$truncated_tag|${r.error_kind}|${r.error},")
+    }
+    out.push(";s=${c.progress.stop_attempts.len()}:")
+    for s in c.progress.stop_attempts {
+        if s.thread != thread { continue }
+        let pending_tag: str = if s.pending { "1" } else { "0" }
+        out.push("${s.identity}|$pending_tag|${s.error_kind}|${s.error},")
+    }
+    move out
+}
+
+/// Earliest wakeup (ms) for active-task elapsed ticks or output poll timers.
+pub fn dock_tasks_next_deadline(c: Connection, thread: str, now_ms: u64) -> u64 {
+    let due = 0u64
+    for row in c.progress.output_rows {
+        if row.thread != thread { continue }
+        if row.next_at_ms is .Some(at) && (due == 0u64 || at < due) {
+            due = at
+        }
+    }
+    let visible_active = task_progress_visible_active(c.progress, thread)
+    for task in visible_active {
+        if task.started_at is .Some(_) || task.last_progress_at is .Some(_) {
+            let next_sec = now_ms + 1000u64
+            if due == 0u64 || next_sec < due { due = next_sec }
+            break
+        }
+    }
+    due
+}
+
+/// Exact React `ThreadDockOlderRows` accessible name using catalog plural keys.
+pub fn dock_tasks_overflow_label(
+    catalog: Catalog,
+    variant: str,
+    count: u64,
+    failed_count: u64,
+) -> str {
+    if variant == "more" {
+        if failed_count > 0u64 {
+            let raw = plural_text(catalog,
+                "More, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}",
+                count)
+            return raw.replace(
+                "{failedCount, plural, one {# failed} other {# failed}}",
+                "${format_number(failed_count)} failed",
+            )
+        }
+        return plural_text(catalog, "More, {count, plural, one {# task} other {# tasks}}", count)
+    }
+    if failed_count > 0u64 {
+        let raw = plural_text(catalog,
+            "Older, {count, plural, one {# task} other {# tasks}}, {failedCount, plural, one {# failed} other {# failed}}",
+            count)
+        return raw.replace(
+            "{failedCount, plural, one {# failed} other {# failed}}",
+            "${format_number(failed_count)} failed",
+        )
+    }
+    plural_text(catalog, "Older, {count, plural, one {# task} other {# tasks}}", count)
+}

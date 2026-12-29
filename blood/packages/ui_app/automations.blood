@@ -20,7 +20,7 @@ pub struct Automations {
     pub machine_toolbar: bool = true
     pub sidebar_open: bool = false
     pub sidebar_hidden: bool = false
-    pub data: state.Automations = state.Automations.new()
+    pub data: std.Box<state.Automations> = std.Box.new(state.Automations.new())
     pub prompt_doc: hero.TextAreaState = hero.TextAreaState.new("")
     pub command_doc: hero.TextAreaState = hero.TextAreaState.new("")
     pub docs_key: str = ""

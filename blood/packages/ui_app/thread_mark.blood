@@ -3,9 +3,9 @@ namespace ui_app
 /// Resolve the renderer's status tints once for the rail, project groups
 /// and header. Marks still come from the connected host's descriptor.
 fn status_ink(s:Model,t:hero.theme.Theme,tone:state.ThreadTone) -> hero.core.RgbaColor {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     match tone {
-        .Inactive=>hero.core.with_alpha(hero.core.rgba32(p.mark_inactive),s.appearance_ui.css.metrics.mark_opacity)
+        .Inactive=>hero.core.with_alpha(hero.core.rgba32(p.mark_inactive),s.appearance_ui.css.view().metrics.mark_opacity)
         .Working=>hero.core.rgba32(p.mark_working)
         .Finished=>hero.core.rgba32(p.mark_finished)
         .Error=>t.danger

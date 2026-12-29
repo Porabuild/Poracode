@@ -1,7 +1,7 @@
 namespace ui_app
 
 fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     let draft = data.draft
     let shell = draft.action == "shell"
     let heartbeat = draft.action == "agent" && draft.automation_mode == "heartbeat"

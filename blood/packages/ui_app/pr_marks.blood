@@ -43,9 +43,9 @@ pub fn pr_mark_resolve(state:str,flags:PrStateFlags,tone:str) -> PrMarkResolved 
 
 pub fn pr_mark_tint(s: Model, t: hero.theme.Theme, tone: PrMarkTone) -> hero.core.RgbaColor {
     match tone {
-        .Merged => hero.core.rgba32(s.appearance_ui.css.paint.pr_merged)
+        .Merged => hero.core.rgba32(s.appearance_ui.css.view().paint.pr_merged)
         .Muted => t.muted
-        .Draft => hero.core.rgba32(s.appearance_ui.css.paint.pr_draft)
+        .Draft => hero.core.rgba32(s.appearance_ui.css.view().paint.pr_draft)
         .Danger => t.danger
         .Warning => t.warning
         .Success => t.success

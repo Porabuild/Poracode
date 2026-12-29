@@ -155,7 +155,7 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
                 control.reserved=control.reserved|4096u16
                 if decl.font[i].face==ui.FACE_MONO {
                     control.reserved=control.reserved|128u16
-                    if decl.font[i].size_pt==s.model.appearance_ui.css.metrics.text_xs.size {
+                    if decl.font[i].size_pt==s.model.appearance_ui.css.view().metrics.text_xs.size {
                         control.reserved=control.reserved|SECONDARY
                     }
                 }
@@ -251,7 +251,7 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     if s.model.workflow.open || s.model.automations.open || s.model.gh_actions.open ||
         s.model.page==.Draft || s.model.page==.Start {
         for node in mut s.surface.controls {
-            if node.id==ui_app.news_action_id().bits && s.model.news.view.item is .Some(item) && item.highlight.is_some() {
+            if node.id==ui_app.news_action_id().bits && s.model.news.view.item is .Some(item) && item.view().highlight.is_some() {
                 node.reserved=node.reserved|8192u16
             } else if node.role==7u8 && (node.flags & ui.SELECTABLE)!=0 &&
                 ui_app.presentation_tab(ui.Id {bits:node.id}) {

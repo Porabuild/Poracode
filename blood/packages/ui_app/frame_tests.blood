@@ -75,7 +75,7 @@ test "detached paint applies the measured opacity once and dialog ghost actions 
         for dark in [true,false] {
             let model=new(surface,dark)
             let t=page_theme(model)
-            let css=model.appearance_ui.css
+            let css=model.appearance_ui.css.view()
             let popup=floating_theme(model,t)
             assert popup.overlay.packed()==css_over(t.background,hero.core.rgba32(css.paint.popover_surface)).packed()
             assert popup.overlay_hairline==popup.overlay

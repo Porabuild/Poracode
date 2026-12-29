@@ -258,51 +258,56 @@ pub fn Model.apply_theme(mut s:Model) {
     let t=resolved_palette(source,appearance_dark(s),s.appearance.contrast)
     t.spacing=appearance_spacing(s.appearance.density)
     s.theme=t
-    s.appearance_ui.css=move source
+    let css_slot=s.appearance_ui.css.view_of_mut()
+    css_slot[0]=move source
     s.appearance_ui.sidebar_color=.None
     if s.appearance.preset!=protocol.DEFAULT_THEME_ID {
-        s.appearance_ui.sidebar_color=.Some(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_panel_background))
+        s.appearance_ui.sidebar_color=.Some(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background))
     }
 }
 
 /// Most application views paint over the content canvas using an elevated
 /// content-surface card. Fields and switches still have access to raw surface.
 pub fn page_theme(s:Model) -> hero.theme.Theme {
-    let p=s.appearance_ui.css.paint
-    hero.theme.Theme {background:hero.core.rgba32(p.content_background),surface:hero.core.rgba32(p.content_surface_fill),..s.theme}
+    let css=s.appearance_ui.css.view()
+    hero.theme.Theme {background:hero.core.rgba32(css.paint.content_background),surface:hero.core.rgba32(css.paint.content_surface_fill),..s.theme}
 }
 
 /// This projection also works in previews rendered before the first resize.
 fn phone_theme(s:Model) -> hero.theme.Theme {
-    let p=if s.appearance_ui.phone || s.appearance.preset!=protocol.DEFAULT_THEME_ID {
-        s.appearance_ui.css.paint.clone()
-    } else {protocol.theme_paint(.MobilePwa,s.theme.is_dark())}
-    let page=hero.core.rgba32(p.content_background)
-    let glass=css_over(page,hero.core.rgba32(p.m_glass_surface))
+    let css=s.appearance_ui.css.view()
+    let (page_u,glass_u,row_u,edge_u)=if s.appearance_ui.phone || s.appearance.preset!=protocol.DEFAULT_THEME_ID {
+        (css.paint.content_background,css.paint.m_glass_surface,css.paint.m_list_row_surface,css.paint.m_glass_border)
+    } else {
+        let p=protocol.theme_paint(.MobilePwa,s.theme.is_dark())
+        (p.content_background,p.m_glass_surface,p.m_list_row_surface,p.m_glass_border)
+    }
+    let page=hero.core.rgba32(page_u)
+    let glass=css_over(page,hero.core.rgba32(glass_u))
     hero.theme.Theme {
-        background:page,surface:hero.core.rgba32(p.m_list_row_surface),default:glass
-        border:css_over(glass,hero.core.rgba32(p.m_glass_border)),..s.theme
+        background:page,surface:hero.core.rgba32(row_u),default:glass
+        border:css_over(glass,hero.core.rgba32(edge_u)),..s.theme
     }
 }
 
 fn drawer_theme(s:Model) -> hero.theme.Theme {
     let t=page_theme(s)
-    hero.theme.Theme {overlay:t.background,backdrop:hero.core.rgba32(s.appearance_ui.css.paint.drawer_scrim),radius:0.0,..t}
+    hero.theme.Theme {overlay:t.background,backdrop:hero.core.rgba32(s.appearance_ui.css.view().paint.drawer_scrim),radius:0.0,..t}
 }
 
 fn right_panel_theme(s:Model) -> hero.theme.Theme {
-    let panel=hero.core.rgba32(s.appearance_ui.css.paint.right_panel)
+    let panel=hero.core.rgba32(s.appearance_ui.css.view().paint.right_panel)
     hero.theme.Theme {overlay:panel,..page_theme(s)}
 }
 
 /// Floating sheets have their own surface. All transparent row paints,
 /// including a title and its close button, resolve on this same ground.
 fn panel_sheet_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
-    hero.theme.Theme {background:hero.core.rgba32(s.appearance_ui.css.paint.right_panel),..t}
+    hero.theme.Theme {background:hero.core.rgba32(s.appearance_ui.css.view().paint.right_panel),..t}
 }
 
 pub fn app_composer_color(s:Model) -> hero.core.RgbaColor {
-    hero.core.rgba32(s.appearance_ui.css.paint.composer_surface)
+    hero.core.rgba32(s.appearance_ui.css.view().paint.composer_surface)
 }
 
 fn settings_controls(s:Model) -> hero.theme.Theme {page_theme(s)}
@@ -348,7 +353,7 @@ pub fn glass_enabled(s:Model) -> bool {
 
 fn sidebar_color(s:Model) -> hero.core.RgbaColor {
     let t=s.theme
-    let base=s.appearance_ui.sidebar_color??hero.core.rgba32(s.appearance_ui.css.paint.sidebar_panel_background)
+    let base=s.appearance_ui.sidebar_color??hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_panel_background)
     if glass_enabled(s) {
         let amount=s.appearance.effective_tint(t.is_dark(),s.platform)
         return hero.core.with_alpha(base,amount.to_f32()/100.0)
@@ -371,9 +376,9 @@ pub fn glass_width(scene:ui.Scene<Msg>) -> f32 {
 
 /// Previews use the same video canvas and controls in both color schemes.
 fn preview_ground(s:Model)->hero.core.RgbaColor {
-    hero.core.rgba32(s.appearance_ui.css.paint.black)
+    hero.core.rgba32(s.appearance_ui.css.view().paint.black)
 }
 
 fn preview_ink(s:Model,alpha:f32)->hero.core.RgbaColor {
-    hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.paint.white),alpha)
+    hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.view().paint.white),alpha)
 }

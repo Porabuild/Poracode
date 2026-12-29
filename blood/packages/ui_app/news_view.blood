@@ -28,7 +28,7 @@ fn Model.news_focus(mut s:Model,scene:ui.Scene<Msg>) {
     s.news.focus(news_control(scene.focused()))
 }
 
-priv fn news_icon(item:state.DiscoveryNewsItem) -> hero.theme.IconName {
+priv fn news_icon(item:view state.DiscoveryNewsItem) -> hero.theme.IconName {
     if hero.theme.IconName.parse(item.icon) is .Some(named) {return named}
     match item.icon {
         "calendar-clock"=>.Calendar, "network"=>.Share2, "app-window"=>.Globe,
@@ -37,7 +37,7 @@ priv fn news_icon(item:state.DiscoveryNewsItem) -> hero.theme.IconName {
     }
 }
 
-priv fn news_tone(item:state.DiscoveryNewsItem,t:hero.theme.Theme) -> hero.core.RgbaColor {
+priv fn news_tone(item:view state.DiscoveryNewsItem,t:hero.theme.Theme) -> hero.core.RgbaColor {
     match item.tone {
         "foreground"=>t.foreground,"success"=>t.success,_=>pv_tone_ink(item.tone,t)
     }
@@ -51,7 +51,7 @@ priv fn news_chip(s:Model,mut v:ui.View<Msg>,value:view str,cap:f32,t:hero.theme
     }
 }
 
-priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:state.DiscoveryNewsItem,width:f32,t:hero.theme.Theme) {
+priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:view state.DiscoveryNewsItem,width:f32,t:hero.theme.Theme) {
     let caption=s.news.caption
     let has_action=!caption.action.is_empty()
     let content=ui.Font {size_pt:12.5,face:ui.FACE_REGULAR,explicit_face:true}
@@ -150,7 +150,8 @@ fn news_line(s:Model,mut v:ui.View<Msg>,width:f32) {
     v.stack("news",ui.Box {w:.Fixed(width),h:.Fill,pad:ui.Insets {top:6.0},
         style:v.style(ui.Style {clip_children:true})}) {mut v=>
         if width<190.0 || !s.news.view.has_item {return}
-        let .Some(item)=s.news.view.item else {return}
+        let .Some(item_box)=s.news.view.item else {return}
+        let item=item_box.view()
         v.spacer("hit",.Fill,.Fixed(56.0))
         v.decorative()
         news_hover_target(s,mut v)
@@ -166,7 +167,8 @@ fn news_line(s:Model,mut v:ui.View<Msg>,width:f32) {
 }
 
 priv fn news_note(s:Model,mut v:ui.View<Msg>,width:f32) {
-    let .Some(card)=s.news.view.card else {return}
+    let .Some(card_box)=s.news.view.card else {return}
+    let card=card_box.view()
     let t=page_theme(s)
     // Release details stay in the slack below their trigger. A long note
     // scrolls independently instead of covering the composer.

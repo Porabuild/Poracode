@@ -54,6 +54,8 @@ pub struct Connection {
     priv aux_events: Vec<AuxEventBatch> = []
     priv aux_overflow: Vec<str> = []
     priv aux_interests_dirty: bool = false
+    priv interest_release_due: u64 = 0
+    priv interest_held_thread: str = ""
     pub requests: Vec<protocol.RuntimeEvent> = []
     pub opened_requests:u64=0
     pub controls: Vec<ThreadControl> = []

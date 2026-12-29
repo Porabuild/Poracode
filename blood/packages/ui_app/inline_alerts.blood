@@ -57,8 +57,8 @@ fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.B
     message:view str,title:view str,has_actions:bool,actions:(mut ui.View<Msg>)->()) {
     let role=alert_role(spec)
     let t = page_theme(s)
-    let p = s.appearance_ui.css.paint
-    let m = s.appearance_ui.css.metrics
+    let p = s.appearance_ui.css.view().paint
+    let m = s.appearance_ui.css.view().metrics
     let (bg, fg, border) = match spec.tone {
         .Danger => (p.inline_alert_danger_bg, p.inline_alert_danger_fg, p.inline_alert_danger_border),
         .Warning => (p.inline_alert_warning_bg, p.inline_alert_warning_fg, p.inline_alert_warning_border),

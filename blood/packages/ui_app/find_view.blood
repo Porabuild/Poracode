@@ -58,7 +58,7 @@ priv fn find_bar_button(
     let active = pressed == .Some(true)
     let base = popover_theme(s, t)
     let fill = if active { hero.core.with_alpha(t.accent, 0.16) } else { hero.core.with_alpha(t.foreground, 0.0) }
-    let hover = if disabled { fill } else { css_over(base.overlay, hero.core.rgba32(s.appearance_ui.css.paint.row_hover)) }
+    let hover = if disabled { fill } else { css_over(base.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
     let ink = if disabled { hero.core.with_alpha(t.muted, 0.4) } else if active { t.accent } else { t.muted }
     let style = ui.Style {
         color: .Some(ui.Color.clear())

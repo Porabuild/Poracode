@@ -1,0 +1,338 @@
+/// Pull-request checks ETA estimation, run-id URL parsing, and host workflow
+/// response JSON decoding.
+namespace protocol
+
+priv fn prf_chk_trimmed_average(samples: Vec<i64>) -> Option<i64> {
+    let valid: Vec<i64> = []
+    for value in samples {
+        if value > 0 && value <= PR_FLOW_CHECK_MAX_DURATION_MS { valid.push(value) }
+    }
+    if valid.is_empty() { return .None }
+    // Insertion sort ascending.
+    let count = valid.len()
+    let i = 1u64
+    while i < count {
+        let current = valid[i]
+        let mut_j = i
+        while mut_j > 0 {
+            if valid[mut_j - 1] <= current { break }
+            valid[mut_j] = valid[mut_j - 1]
+            mut_j -= 1
+        }
+        valid[mut_j] = current
+        i += 1
+    }
+    if count == 1 { return .Some(valid[0]) }
+    if count == 2 {
+        let sum = valid[0] + valid[1]
+        return .Some((sum + 1) / 2)
+    }
+    let mid = count / 2
+    let median = if count % 2 == 1 { valid[mid].to_f64() } else {
+        (valid[mid - 1].to_f64() + valid[mid].to_f64()) / 2.0
+    }
+    let filtered: Vec<i64> = []
+    for value in valid.clone() {
+        let f = value.to_f64()
+        if f >= median * 0.2 && f <= median * 2.5 { filtered.push(value) }
+    }
+    let pool = if filtered.len() >= 2 { filtered } else { valid }
+    let mut_sum = 0i64
+    for value in pool { mut_sum += value }
+    let avg = mut_sum.to_f64() / pool.len().to_f64()
+    .Some(std.f64.floor(avg + 0.5).to_i64())
+}
+
+@derive(Copy)
+struct PrfChkRunStats {
+    avg_ms: i64
+    count: u64
+}
+
+priv fn prf_chk_workflow_average(runs: Vec<PrFlowWorkflowRun>, workflow_id: u64, workflow_name: str,
+    preferred_event: str) -> Option<PrfChkRunStats> {
+    let completed: Vec<PrFlowWorkflowRun> = []
+    for run in runs.clone() {
+        if std.text.lower(run.status) != "completed" { continue }
+        let id_match = workflow_id != 0 && run.workflow_id == workflow_id
+        let name_match = !workflow_name.is_empty() && run.workflow_name == workflow_name
+        if !id_match && !name_match { continue }
+        completed.push(run.clone())
+    }
+    if completed.is_empty() { return .None }
+    let successful: Vec<PrFlowWorkflowRun> = []
+    for run in completed.clone() {
+        if std.text.lower(run.conclusion) == "success" { successful.push(run.clone()) }
+    }
+    let outcome = if successful.len() >= 2 { successful } else { completed.clone() }
+    let event_matches: Vec<PrFlowWorkflowRun> = []
+    if !preferred_event.is_empty() {
+        for run in outcome.clone() {
+            if run.event == preferred_event { event_matches.push(run.clone()) }
+        }
+    }
+    let event_pool = if !preferred_event.is_empty() && event_matches.len() >= 2 { event_matches } else { outcome }
+    let durations: Vec<i64> = []
+    for i in 0..event_pool.len() {
+        if durations.len() >= 12 { break }
+        let run = event_pool[i].clone()
+        let start_ms = prf_chk_parse_ms(run.started_at)
+        let end_ms = prf_chk_parse_ms(run.updated_at)
+        if start_ms > 0 && end_ms > 0 && end_ms > start_ms && end_ms - start_ms <= PR_FLOW_CHECK_MAX_DURATION_MS {
+            durations.push(end_ms - start_ms)
+        }
+    }
+    let avg = prf_chk_trimmed_average(durations)
+    let .Some(value) = avg else { return .None }
+    .Some(PrfChkRunStats { avg_ms: value, count: durations.len() })
+}
+
+pub fn pr_flow_parse_run_id(url: str) -> Option<u64> {
+    let marker = "/actions/runs/"
+    let at = url.find(marker) ?? url.len()
+    if at + marker.len() >= url.len() { return .None }
+    let start = at + marker.len()
+    if start >= url.len() { return .None }
+    let mut_end = start
+    while mut_end < url.len() {
+        let b = url.byte(mut_end)
+        if b < 48 || b > 57 { break }
+        mut_end += 1
+    }
+    if mut_end == start { return .None }
+    if mut_end < url.len() && url.byte(mut_end) != 47 { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(url[start..mut_end].clone())
+    let .Some(value) = parsed else { return .None }
+    if value == 0 || value > 9007199254740991 { return .None }
+    .Some(value)
+}
+
+pub fn pr_flow_checks_history_estimate(history: PrFlowChecksHistory, history_key: str,
+    checks: Vec<Check>, workflow_runs: Vec<PrFlowWorkflowRun>, now_ms: i64) -> Option<PrFlowChecksEtaEstimate> {
+    let active_checks: Vec<Check> = []
+    for check in checks.clone() {
+        if check.display().active() { active_checks.push(check.clone()) }
+    }
+    if active_checks.is_empty() { return .None }
+    let bucket_idx = prf_chk_bucket_index(history, history_key)
+    let check_samples: Vec<PrFlowCheckSamples> = if bucket_idx >= 0 {
+        history.buckets[bucket_idx.to_u64()].checks.clone()
+    } else { [] }
+    let suite_samples: Vec<PrFlowCheckSamples> = if bucket_idx >= 0 {
+        history.buckets[bucket_idx.to_u64()].suites.clone()
+    } else { [] }
+    let running_ends: Vec<i64> = []
+    let mut_sample_count = 0u64
+    let mut_all_running_estimate = true
+    for check in active_checks.clone() {
+        let mut_avg: Option<i64> = .None
+        for ci in 0..check_samples.len() {
+            let item = check_samples[ci].clone()
+            if item.name == check.name {
+                mut_avg = prf_chk_trimmed_average(item.samples)
+                if item.samples.len() > mut_sample_count { mut_sample_count = item.samples.len() }
+                break
+            }
+        }
+        let start_ms = prf_chk_parse_ms(check.started_at)
+        if mut_avg is .Some(avg) {
+            if start_ms > 0 {
+                running_ends.push(start_ms + avg)
+            } else {
+                mut_all_running_estimate = false
+            }
+        } else {
+            mut_all_running_estimate = false
+        }
+    }
+    let group_ids: Vec<Option<u64>> = []
+    let group_names: Vec<str> = []
+    let group_keys: Vec<str> = []
+    for check in active_checks.clone() {
+        let run_id = pr_flow_parse_run_id(check.url)
+        let wf_name = check.workflow_name.clone()
+        let key = if run_id is .Some(value) { "run:$value" } else if !wf_name.is_empty() { "wf:$wf_name" } else { "__all__" }
+        if group_keys.contains(key.clone()) { continue }
+        group_keys.push(key)
+        group_ids.push(run_id)
+        group_names.push(wf_name)
+    }
+    let workflow_ends: Vec<i64> = []
+    let mut_workflow_samples = 0u64
+    for gi in 0..group_keys.len() {
+        let group_run_id = group_ids[gi]
+        let group_name = group_names[gi].clone()
+        let mut_active_run: Option<PrFlowWorkflowRun> = .None
+        if group_run_id is .Some(wanted) {
+            for ri in 0..workflow_runs.len() {
+                let run = workflow_runs[ri].clone()
+                if run.id == wanted { mut_active_run = .Some(run.clone()); break }
+            }
+        } else if !group_name.is_empty() {
+            for ri in 0..workflow_runs.len() {
+                let run = workflow_runs[ri].clone()
+                if run.workflow_name == group_name && std.text.lower(run.status) != "completed" {
+                    mut_active_run = .Some(run.clone()); break
+                }
+            }
+        }
+        let mut_group_start = 0i64
+        if mut_active_run is .Some(run) {
+            mut_group_start = prf_chk_parse_ms(run.started_at)
+            if mut_group_start == 0 { mut_group_start = prf_chk_parse_ms(run.created_at) }
+        }
+        if mut_group_start == 0 {
+            for chi in 0..checks.len() {
+                let check = checks[chi].clone()
+                if check.display() == .Skipped { continue }
+                let check_run_id = pr_flow_parse_run_id(check.url)
+                let mut_matches = false
+                if group_run_id is .Some(wanted) {
+                    if check_run_id is .Some(found) && found == wanted { mut_matches = true }
+                } else if !group_name.is_empty() {
+                    if check.workflow_name == group_name { mut_matches = true }
+                } else { mut_matches = true }
+                if !mut_matches { continue }
+                let start_ms = prf_chk_parse_ms(check.started_at)
+                if start_ms > 0 && (mut_group_start == 0 || start_ms < mut_group_start) { mut_group_start = start_ms }
+            }
+        }
+        if mut_group_start == 0 { continue }
+        let mut_wf_name = group_name.clone()
+        let mut_workflow_id = 0u64
+        let mut_event = ""
+        if mut_active_run is .Some(run) {
+            if !run.workflow_name.is_empty() { mut_wf_name = run.workflow_name.clone() }
+            mut_workflow_id = run.workflow_id
+            mut_event = run.event.clone()
+        }
+        let stats = prf_chk_workflow_average(workflow_runs, mut_workflow_id, mut_wf_name, mut_event)
+        if stats is .Some(pair) {
+            workflow_ends.push(mut_group_start + pair.avg_ms)
+            if pair.count > mut_workflow_samples { mut_workflow_samples = pair.count }
+            continue
+        }
+        let mut_suite: Option<Vec<i64>> = .None
+        if !mut_wf_name.is_empty() {
+            for si in 0..suite_samples.len() {
+                let item = suite_samples[si].clone()
+                if item.name == mut_wf_name { mut_suite = .Some(item.samples.clone()); break }
+            }
+        }
+        if mut_suite is .None {
+            for si in 0..suite_samples.len() {
+                let item = suite_samples[si].clone()
+                if item.name == "__all__" { mut_suite = .Some(item.samples.clone()); break }
+            }
+        }
+        if mut_suite is .Some(samples) {
+            let avg = prf_chk_trimmed_average(samples)
+            if avg is .Some(value) {
+                workflow_ends.push(mut_group_start + value)
+                if samples.len() > mut_workflow_samples { mut_workflow_samples = samples.len() }
+            }
+        }
+    }
+    let mut_estimated_end: Option<i64> = .None
+    if mut_all_running_estimate && !running_ends.is_empty() {
+        let mut_max = running_ends[0]
+        for value in running_ends.clone() { if value > mut_max { mut_max = value } }
+        mut_estimated_end = .Some(mut_max)
+    } else if !workflow_ends.is_empty() || !running_ends.is_empty() {
+        let mut_max = -9223372036854775807i64
+        for value in workflow_ends { if value > mut_max { mut_max = value } }
+        for value in running_ends { if value > mut_max { mut_max = value } }
+        mut_estimated_end = .Some(mut_max)
+    }
+    let .Some(estimated_end) = mut_estimated_end else { return .None }
+    let remaining = if estimated_end > now_ms { estimated_end - now_ms } else { 0 }
+    .Some(PrFlowChecksEtaEstimate {
+        estimated_end_ms: estimated_end,
+        remaining_ms: remaining,
+        overdue: estimated_end <= now_ms,
+        sample_count: std.num.max(mut_sample_count, mut_workflow_samples)
+    })
+}
+
+// ---- Host response decoding ----
+
+priv fn prf_chk_opt_text(row: std.json.Cursor, key: str) -> str {
+    let value: Option<str> = try prf_chk_opt_text_inner(row, key)
+    value ?? ""
+}
+
+priv fn prf_chk_opt_text_inner(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(value) {
+        if value.kind()? is .Str { return value.as_str()? }
+    }
+    ""
+}
+
+priv fn prf_chk_job(row: std.json.Cursor) -> PrFlowWorkflowJob {
+    PrFlowWorkflowJob {
+        name: prf_chk_opt_text(row, "name"),
+        status: prf_chk_opt_text(row, "status"),
+        conclusion: prf_chk_opt_text(row, "conclusion"),
+        started_at: prf_chk_opt_text(row, "startedAt"),
+        completed_at: prf_chk_opt_text(row, "completedAt")
+    }
+}
+
+priv fn prf_chk_run(row: std.json.Cursor) -> PrFlowWorkflowRun fails { std.json.Bad, Rejection } {
+    let id = row.field("id")?.as_u64()?
+    if id == 0 { fail .Invalid }
+    let jobs: Vec<PrFlowWorkflowJob> = []
+    let jobs_field = row.opt_field("jobs")?
+    if jobs_field is .Some(found) {
+        let items = found
+        if items.kind()? is .Array {
+            loop {
+                let next = items.next_elem() catch { std.json.Bad { .. } => break }
+                let .Some(item) = next else { break }
+                if jobs.len() >= 1000 { break }
+                jobs.push(prf_chk_job(item))
+            }
+        }
+    }
+    PrFlowWorkflowRun {
+        id,
+        workflow_id: row.u64_or("workflowId", 0)?,
+        workflow_name: prf_chk_opt_text(row, "workflowName"),
+        name: prf_chk_opt_text(row, "name"),
+        event: prf_chk_opt_text(row, "event"),
+        status: prf_chk_opt_text(row, "status"),
+        conclusion: prf_chk_opt_text(row, "conclusion"),
+        created_at: prf_chk_opt_text(row, "createdAt"),
+        started_at: prf_chk_opt_text(row, "startedAt"),
+        updated_at: prf_chk_opt_text(row, "updatedAt"),
+        jobs: move jobs
+    }
+}
+
+pub fn pr_flow_decode_workflow_runs(data: str) -> Option<Vec<PrFlowWorkflowRun>> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<Vec<PrFlowWorkflowRun>> = try prf_chk_decode_runs(data)
+    parsed
+}
+
+priv fn prf_chk_decode_runs(data: str) -> Vec<PrFlowWorkflowRun> fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    let runs: Vec<PrFlowWorkflowRun> = []
+    let list = row.field("runs")?
+    while list.next_elem()? is .Some(item) {
+        if runs.len() >= 500 { break }
+        runs.push(prf_chk_run(item)?)
+    }
+    move runs
+}
+
+pub fn pr_flow_decode_workflow_run(data: str) -> Option<PrFlowWorkflowRun> {
+    if data.len() > DECODE_LIMIT { return .None }
+    let parsed: Option<PrFlowWorkflowRun> = try prf_chk_decode_run(data)
+    parsed
+}
+
+priv fn prf_chk_decode_run(data: str) -> PrFlowWorkflowRun fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(data)
+    prf_chk_run(row.field("run")?)?
+}

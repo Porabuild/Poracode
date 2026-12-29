@@ -99,7 +99,7 @@ fn rail_trigger(mut v:ui.View<Msg>,target:RailTrigger) {
 }
 fn rail_button(s:Model,mut v:ui.View<Msg>,key:str,item:RailItem,t:hero.theme.Theme,
     move msg:Msg,visual:RailAppearance=RailAppearance {}) {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let active=visual.active
     let disabled=visual.disabled
     let owner=v.scope_id().child(key).child("action")

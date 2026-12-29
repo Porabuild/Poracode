@@ -1,0 +1,87 @@
+namespace ui_app
+
+priv fn dt_ui_task(id: str, desc: str, started: f64) -> protocol.Task {
+    protocol.Task {
+        task_id: id.clone(), kind: "command", category: .Some("command"),
+        description: desc.clone(), command: .Some("cmd-$id"), started_at: .Some(started),
+        stop_action: .Some(protocol.TaskAction {
+            id: "stop", payload: [protocol.TaskActionField { key: "id", value: id.clone() }]
+        }),
+        output_action: .Some(protocol.TaskAction {
+            id: "out", payload: [protocol.TaskActionField { key: "id", value: id.clone() }]
+        }),
+    }
+}
+
+priv fn dt_ui_model(surface: Surface, placement: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.page = .Conversation
+    let tid = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(tid, m.connection.nonce)
+    m.connection.wall_ms = 10_000i64
+    m.prefs.local = "{\"threadDocksPlacement\":${std.json.encode(placement)}}"
+    m.prefs.revision += 1u64
+    move m
+}
+
+test "starts collapsed for finished tasks in right panel, expands 4 inline + More, removes and clears" {
+    let model = provide { std.sys.Host } { dt_ui_model(.Desktop, "right")? }
+    let tid = model.connection.workspace.threads[0].id.clone()
+    let tasks: Vec<protocol.Task> = []
+    for i in 1..=6u64 { tasks.push(dt_ui_task("t$i", "Task $i", 1000.0)) }
+    assert model.connection.apply_task_snapshot(tid, tasks, 5000, 1)
+    assert model.connection.apply_task_snapshot(tid, [], 8000, 2)
+    model.reconcile_dock_items()
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let card = "surface/workspace/thread-tool-panel/content/body/backgroundTasks"
+    assert h.find(card).is_some()
+    assert h.model.docks_ui.tasks_proj.collapsed && h.model.docks_ui.tasks_proj.header_count == 6
+    assert h.click("$card/header/toggle/action")
+    h.redraw()
+    assert !h.model.docks_ui.tasks_proj.collapsed
+    assert h.find("$card/list/inline/#0").is_some() && h.find("$card/list/inline/#3").is_some()
+    assert h.find("$card/list/older-toggle/action").is_some()
+    assert h.click("$card/list/older-toggle/action")
+    h.redraw()
+    assert h.find("$card/list/older/#0").is_some() && h.find("$card/list/older/#1").is_some()
+    assert h.click("$card/header/actions/close/action")
+    h.redraw()
+    assert h.find(card).is_none()
+}
+
+test "hides active background tasks while keeping the recovery bubble and stops on command" {
+    let model = provide { std.sys.Host } { dt_ui_model(.Desktop, "right")? }
+    let tid = model.connection.workspace.threads[0].id.clone()
+    let t1 = dt_ui_task("run-1", "Dev server", 1000.0)
+    assert model.connection.apply_task_snapshot(tid, [t1], 2000, 1)
+    model.reconcile_dock_items()
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let card = "surface/workspace/thread-tool-panel/content/body/backgroundTasks"
+    assert h.find(card).is_some()
+    assert h.click("$card/list/active/#0/summary/stop/action")
+    let found: Option<protocol.Request> = .None
+    while h.model.connection.take() is .Some(next) {
+        if next.operation == "thread-agent-vision" {
+            assert next.body.is_empty()
+            assert h.model.connection.accept(next, 200, "null", "")
+            continue
+        }
+        found = .Some(move next)
+        break
+    }
+    let .Some(stop_req) = found else { assert false; return }
+    assert protocol.call_name(stop_req.body)? == "invokeThreadSessionAction"
+    assert h.model.connection.accept(stop_req, 200, "{\"result\":{}}", "")
+    state.dock_tasks_tick(mut h.model.connection)
+    // Dismissing hides the dock card but leaves the live bubble count intact.
+    assert h.click("$card/header/actions/close/action")
+    h.redraw()
+    assert h.find(card).is_none()
+    assert h.model.docks_ui.tasks_live_count == 1
+    assert h.find("surface/workspace/body/stage/chips/backgroundTasks").is_some()
+}

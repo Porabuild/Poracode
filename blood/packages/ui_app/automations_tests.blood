@@ -110,7 +110,7 @@ priv fn open_automation_view(mut h: hero.scene.Harness<Model, Msg>, snapshot: st
     assert request.operation == "automations-snapshot" && request.method == "GET"
     assert h.model.connection.accept(request, 200, snapshot, "")
     h.model.update_automations()
-    if h.model.automations.data.history_ticket != 0 {
+    if h.model.automations.data.view().history_ticket != 0 {
         let .Some(read) = h.model.connection.take() else { assert false; return }
         assert read.operation == "schedule-runs-read"
         assert h.model.connection.accept(read, 200, history, "")
@@ -126,7 +126,7 @@ test "automations show the paired empty state across desktop split, desktop rail
             let h = hero.scene.Harness.open<Model, Msg>(move model, width, 844.0, true)
             h.redraw()
             open_automation_view(mut h, automation_snapshot("", "", 0), automation_runs(""))
-            assert h.model.automations.open && h.model.automations.data.loaded && h.model.automations.data.schedules.is_empty()
+            assert h.model.automations.open && h.model.automations.data.view().loaded && h.model.automations.data.view().schedules.is_empty()
             let small = surface == .Browser && width < 768.0
             let rail = !small && width < 890.0
             if small {
@@ -153,11 +153,11 @@ test "automations show the paired empty state across desktop split, desktop rail
                 h.redraw()
                 let _ = h.settle(90)
                 h.redraw()
-                assert h.model.automations.data.editing
+                assert h.model.automations.data.view().editing
                 assert h.find("surface/automations/toolbar").is_none()
                 assert h.click("surface/automations/header/back/action")
                 h.redraw()
-                assert !h.model.automations.data.editing
+                assert !h.model.automations.data.view().editing
                 assert h.find("surface/automations/toolbar/new/action").is_some()
                 let _ = h.settle(90)
                 h.redraw()
@@ -179,7 +179,7 @@ test "automations show the paired empty state across desktop split, desktop rail
             }
             h.redraw()
             assert !h.model.automations.open
-            assert !h.model.automations.data.open
+            assert !h.model.automations.data.view().open
         }
     }
 }
@@ -189,7 +189,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
     h.redraw()
     open_automation_view(mut h, automation_snapshot(automation_task_json(), automation_unread_result_json(), 1), automation_runs(automation_run_json()))
-    assert h.model.automations.data.schedules.len() == 1 && h.model.automations.data.selected == automation_task_id()
+    assert h.model.automations.data.view().schedules.len() == 1 && h.model.automations.data.view().selected == automation_task_id()
     let base = "surface/automations/layout"
     let detail = "$base/content/page/detail"
     let editor = "$base/content/page/editor"
@@ -204,8 +204,8 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     // Pausing is optimistic; a failed host reply restores the row and shows the error.
     assert h.click("$detail/header/actions/toggle/action")
     h.redraw()
-    assert !h.model.automations.data.schedules[0].enabled
-    assert h.model.automations.data.schedules[0].name == "Daily brief"
+    assert !h.model.automations.data.view().schedules[0].enabled
+    assert h.model.automations.data.view().schedules[0].name == "Daily brief"
     let .Some(pause) = h.model.connection.take() else { assert false; return }
     assert pause.operation == "schedules-command" && pause.method == "POST"
     let pause_body = std.json.Cursor.new(pause.body)
@@ -214,8 +214,8 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     assert h.model.connection.accept(pause, 403, "{\"code\":\"Host unreachable\"}", "")
     h.model.update_automations()
     h.redraw()
-    assert h.model.automations.data.schedules[0].enabled
-    assert h.model.automations.data.error == "Host unreachable"
+    assert h.model.automations.data.view().schedules[0].enabled
+    assert h.model.automations.data.view().error == "Host unreachable"
     assert h.find("$base/content/page/error").is_some()
 
     // Run now sends the exact v3 command and clears the prior error.
@@ -227,21 +227,21 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     assert h.model.connection.accept(run, 200, automation_schedules_response(automation_task_json()), "")
     h.model.update_automations()
     h.redraw()
-    assert h.model.automations.data.error.is_empty()
+    assert h.model.automations.data.view().error.is_empty()
 
     // An untouched editor closes without a discard prompt.
     assert h.click("$detail/header/actions/edit/action")
     h.redraw()
-    assert h.model.automations.data.editing
+    assert h.model.automations.data.view().editing
     assert h.find("$editor/header/title").is_some()
     assert h.find("$editor/name/input/edit").is_some()
-    assert h.find("$editor/instructions/input/#${h.model.automations.data.form_id}/field").is_some()
+    assert h.find("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field").is_some()
     assert h.find("$editor/actions/agent/action").is_some()
     assert h.find("$editor/actions/shell/action").is_some()
     assert h.find("$editor/frequency/ends/value/select/action").is_some()
     assert h.click("$editor/header/actions/cancel/action")
     h.redraw()
-    assert !h.model.automations.data.editing
+    assert !h.model.automations.data.view().editing
     assert h.find("surface/automations/discard-automation/place/panel").is_none()
 
     // Editing then cancelling asks first; keeping the form preserves edits, discarding closes it.
@@ -250,19 +250,19 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     h.input(.Focus(hero.scene.id("$editor/name/input/edit")))
     h.input(.Commit { text: "Renamed brief" })
     h.redraw()
-    assert h.model.automations.data.draft.name.contains("Renamed") && h.model.automations.data.dirty()
+    assert h.model.automations.data.view().draft.name.contains("Renamed") && h.model.automations.data.view().dirty()
     assert h.click("$editor/header/actions/cancel/action")
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
     let discard = "surface/automations/discard-automation/place/panel"
-    assert h.model.automations.data.leaving && h.find(discard).is_some()
+    assert h.model.automations.data.view().leaving && h.find(discard).is_some()
     assert h.click("$discard/actions/cancel/action")
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    assert !h.model.automations.data.leaving && h.model.automations.data.editing
-    assert h.model.automations.data.draft.name.contains("Renamed")
+    assert !h.model.automations.data.view().leaving && h.model.automations.data.view().editing
+    assert h.model.automations.data.view().draft.name.contains("Renamed")
     assert h.click("$editor/header/actions/cancel/action")
     h.redraw()
     let _ = h.settle(90)
@@ -271,7 +271,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    assert !h.model.automations.data.editing && !h.model.automations.data.leaving
+    assert !h.model.automations.data.view().editing && !h.model.automations.data.view().leaving
 
     // Delete confirms, sends the v3 delete command, refreshes the inbox and shows the empty state.
     assert h.click("$detail/header/actions/delete/action")
@@ -284,7 +284,7 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    assert h.find(remove).is_none() && h.model.automations.data.deleting.is_empty()
+    assert h.find(remove).is_none() && h.model.automations.data.view().deleting.is_empty()
     assert h.click("$detail/header/actions/delete/action")
     h.redraw()
     let _ = h.settle(90)
@@ -304,22 +304,22 @@ test "automations desktop detail runs optimistic toggles, editor guards, delete 
     assert h.model.connection.accept(refresh, 200, automation_snapshot("", "", 0), "")
     h.model.update_automations()
     h.redraw()
-    assert h.model.automations.data.schedules.is_empty() && h.model.automations.data.selected.is_empty()
+    assert h.model.automations.data.view().schedules.is_empty() && h.model.automations.data.view().selected.is_empty()
     assert h.find("$base/content/page/empty-state/title").is_some()
 
     // Without host option support, the editor hides action tabs and end-date controls.
     let env=provide {std.sys.Host} {std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?}
     h.model.connection.descriptor=.Some(protocol.environment(env)?)
-    assert h.model.automations.data.supports_options
+    assert h.model.automations.data.view().supports_options
     h.model.open_automations()
-    assert !h.model.automations.data.supports_options
+    assert !h.model.automations.data.view().supports_options
     let .Some(reopen) = h.model.connection.take() else { assert false; return }
     assert h.model.connection.accept(reopen, 200, automation_snapshot("", "", 0), "")
     h.model.update_automations()
     h.redraw()
     assert h.click("$base/left/sidebar/controls/row/new/action")
     h.redraw()
-    assert h.model.automations.data.editing
+    assert h.model.automations.data.view().editing
     assert h.find("$editor/actions").is_none()
     assert h.find("$editor/frequency/ends").is_none()
     assert h.find("$editor/name/input/edit").is_some()
@@ -332,7 +332,7 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     h.redraw()
     open_automation_view(mut h, automation_snapshot(automation_task_json(), automation_unread_result_json(), 1), automation_runs(automation_run_json()))
     let list = "surface/automations/list-page"
-    assert h.model.automations.data.auto_selected
+    assert h.model.automations.data.view().auto_selected
     assert h.find("surface/automations/header/title").is_some()
     assert h.find("surface/automations/toolbar").is_none()
     assert h.find("$list/controls/row/new/action").is_some()
@@ -343,7 +343,7 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     // Tapping a task opens the detail pane; Back returns to the list.
     assert h.click("$list/list/#0/task/#0/open")
     h.redraw()
-    assert h.model.automations.data.selected == automation_task_id() && !h.model.automations.data.auto_selected
+    assert h.model.automations.data.view().selected == automation_task_id() && !h.model.automations.data.view().auto_selected
     let pane = "surface/automations/page/page"
     assert h.find("$pane/detail/header/title/name").is_some()
     assert h.find("surface/automations/header/back/action").is_some()
@@ -351,7 +351,7 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     assert detail_box.x >= 0.0 && detail_box.x + detail_box.w <= 390.0
     assert h.click("surface/automations/header/back/action")
     h.redraw()
-    assert h.model.automations.data.selected.is_empty() && h.find(list).is_some()
+    assert h.model.automations.data.view().selected.is_empty() && h.find(list).is_some()
 
     // Results list and result detail: reading marks the result read and refreshes the inbox.
     assert h.click("$list/controls/row/sections/items/#1")
@@ -394,7 +394,7 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     assert h.model.connection.accept(archive_refresh, 200, automation_snapshot(automation_task_json(), "", 0), "")
     h.model.update_automations()
     h.redraw()
-    assert h.model.automations.data.opened_run.is_empty() && h.model.automations.data.detail.is_none()
+    assert h.model.automations.data.view().opened_run.is_empty() && h.model.automations.data.view().detail.is_none()
     assert h.find(list).is_some() && h.find("$list/list/empty").is_some()
 
     // Back to Scheduled, create from the compact editor with stacked full-width rows.
@@ -403,20 +403,20 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     assert h.click("$list/controls/row/new/action")
     h.redraw()
     let editor = "$pane/editor"
-    assert h.model.automations.data.editing && h.find(editor).is_some()
+    assert h.model.automations.data.view().editing && h.find(editor).is_some()
     assert h.find("$editor/name/input/edit").is_some()
-    assert h.find("$editor/instructions/input/#${h.model.automations.data.form_id}/field").is_some()
+    assert h.find("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field").is_some()
     let .Some(enabled) = h.find("$editor/enabled/toggle/action") else { assert false; return }
     assert enabled.x >= 0.0 && enabled.x + enabled.w <= 390.0
     let .Some(name_box) = h.find("$editor/name/input/edit") else { assert false; return }
     assert name_box.w > 250.0 && name_box.x >= 0.0 && name_box.x + name_box.w <= 390.0
     h.input(.Focus(hero.scene.id("$editor/name/input/edit")))
     h.input(.Commit { text: "Compact check" })
-    h.input(.Focus(hero.scene.id("$editor/instructions/input/#${h.model.automations.data.form_id}/field")))
+    h.input(.Focus(hero.scene.id("$editor/instructions/input/#${h.model.automations.data.view().form_id}/field")))
     h.input(.Commit { text: "Check the build." })
     h.redraw()
-    assert h.model.automations.data.draft.name == "Compact check"
-    assert h.model.automations.data.draft.prompt == "Check the build."
+    assert h.model.automations.data.view().draft.name == "Compact check"
+    assert h.model.automations.data.view().draft.prompt == "Check the build."
     assert h.find("$editor/header/actions/save/action").is_some()
     assert h.click("$editor/header/actions/save/action")
     let .Some(create) = h.model.connection.take() else { assert false; return }
@@ -435,7 +435,7 @@ test "automations compact keeps one pane, opens result triage and lays out the p
     assert h.model.connection.accept(history, 200, automation_runs(""), "")
     h.model.update_automations()
     h.redraw()
-    assert !h.model.automations.data.editing && h.model.automations.data.schedules[0].name == "Compact check"
+    assert !h.model.automations.data.view().editing && h.model.automations.data.view().schedules[0].name == "Compact check"
     assert h.find("$pane/detail/header/title/name").is_some()
     assert h.find("surface/automations/header/back/action").is_some()
 }
@@ -454,11 +454,11 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let pane = "surface/automations/page/page"
     let editor = "$pane/editor"
-    assert h.model.automations.data.editing && h.model.automations.data.schedules.is_empty()
-    assert h.model.automations.data.draft.name == "Daily brief"
-    assert h.model.automations.data.draft.prompt.contains("priorities")
-    assert h.model.automations.data.schedules.is_empty()
-    assert h.model.automations.data.jobs.is_empty()
+    assert h.model.automations.data.view().editing && h.model.automations.data.view().schedules.is_empty()
+    assert h.model.automations.data.view().draft.name == "Daily brief"
+    assert h.model.automations.data.view().draft.prompt.contains("priorities")
+    assert h.model.automations.data.view().schedules.is_empty()
+    assert h.model.automations.data.view().jobs.is_empty()
     let .Some(heading)=h.find("$editor/header/title") else {assert false;return}
     let .Some(create_button)=h.find("$editor/header/actions/save/action") else {assert false;return}
     assert heading.w>=250.0 && heading.y+heading.h<=create_button.y
@@ -474,8 +474,8 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    assert !h.model.automations.data.leaving
-    assert h.model.automations.data.editing && h.model.automations.data.draft.name == "Daily brief"
+    assert !h.model.automations.data.view().leaving
+    assert h.model.automations.data.view().editing && h.model.automations.data.view().draft.name == "Daily brief"
     // Opening a picker uses the full compact viewport.
     assert h.click("$editor/frequency/repeat/select/action")
     h.redraw()
@@ -489,7 +489,7 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    assert h.model.automations.data.draft.repeat_mode == "interval" && h.model.automations.data.pick.is_empty()
+    assert h.model.automations.data.view().draft.repeat_mode == "interval" && h.model.automations.data.view().pick.is_empty()
     assert h.find("$editor/frequency/every/row/amount/edit").is_some()
     assert h.find("$editor/frequency/every/row/select/action").is_some()
     // Discarding the suggested form closes the editor without creating anything.
@@ -503,8 +503,8 @@ test "automations suggestions, command output and saved result details stay hone
     h.redraw()
     let _ = h.settle(90)
     h.redraw()
-    assert !h.model.automations.data.editing && h.model.automations.data.schedules.is_empty()
-    assert h.model.automations.data.jobs.is_empty()
+    assert !h.model.automations.data.view().editing && h.model.automations.data.view().schedules.is_empty()
+    assert h.model.automations.data.view().jobs.is_empty()
 
     // A shell automation shows its command output and offers no conversation link.
     let shell_model = provide { std.sys.Host } { automation_ui_model(.Browser)? }
@@ -572,7 +572,7 @@ test "automations split menu starts an agent chat, filters duplicate suggestions
     h.redraw()
     assert !h.model.automations.open && h.model.page == .Draft
     assert h.model.composer.current.doc.value().contains("Help me create an automation")
-    assert h.model.automations.data.jobs.is_empty()
+    assert h.model.automations.data.view().jobs.is_empty()
 
     // Suggestions already present as schedules are hidden; the remaining ones open prefilled forms.
     let with_task = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
@@ -587,9 +587,9 @@ test "automations split menu starts an agent chat, filters duplicate suggestions
     assert th.find("$editor/presets/group/item/#2/open").is_none()
     assert th.click("$editor/presets/group/item/#0/open")
     th.redraw()
-    assert th.model.automations.data.draft.name == "Weekly review"
-    assert th.model.automations.data.draft.repeat_mode == "weekly"
-    assert th.model.automations.data.schedules.len() == 1
+    assert th.model.automations.data.view().draft.name == "Weekly review"
+    assert th.model.automations.data.view().draft.repeat_mode == "weekly"
+    assert th.model.automations.data.view().schedules.len() == 1
 
     // Opening a recent run's linked thread closes Automations and selects that conversation.
     let linked = provide { std.sys.Host } { automation_ui_model(.Desktop)? }
@@ -613,21 +613,22 @@ test "automations split menu starts an agent chat, filters duplicate suggestions
 test "the end date field survives an empty edit until a complete local date is entered" {
     let model=provide {std.sys.Host} {automation_ui_model(.Desktop)?}
     model.open_automations()
-    model.automations.data.supports_options=true
+    let a_data = model.automations.data.view_of_mut()
+    a_data[0].supports_options=true
     model.automations_action(.New)
     model.automations_action(.EndsOn {value:"2030-05-04"})
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,1220.0,true)
     h.redraw()
     let path="surface/automations/layout/content/page/editor/frequency/ends/value/end-date"
     assert h.find(path).is_some()
-    let version=h.model.automations.data.revision
+    let version=h.model.automations.data.view().revision
     h.model.automations_action(.EndsOn {value:""})
     h.redraw()
     assert h.find(path).is_some()
-    assert h.model.automations.data.revision==version && h.model.automations.data.draft.ends_on=="2030-05-04"
+    assert h.model.automations.data.view().revision==version && h.model.automations.data.view().draft.ends_on=="2030-05-04"
     h.model.automations_action(.EndsOn {value:"2030-06-04"})
     h.redraw()
-    assert h.model.automations.data.revision==version+1 && h.model.automations.data.draft.ends_on=="2030-06-04"
+    assert h.model.automations.data.view().revision==version+1 && h.model.automations.data.view().draft.ends_on=="2030-06-04"
 }
 
 priv fn automation_conversation(id:str,title:str,updated:str) -> state.Thread {
@@ -647,7 +648,8 @@ test "execution guardrails follow mode and scope and select the newest eligible 
         state.Thread {id:"archived",archived:true,..newer}]
     let draft=protocol.new_draft("atlas:home","model","",false,"UTC",0)
     draft.heartbeat_target="stale-thread"
-    model.automations.data.start_new(draft,protocol.draft_key(draft))
+    let a_data = model.automations.data.view_of_mut()
+    a_data[0].start_new(draft,protocol.draft_key(draft))
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,2100.0,true)
     h.redraw()
     let base="surface/automations/layout/content/page/editor/execution"
@@ -665,13 +667,14 @@ test "execution guardrails follow mode and scope and select the newest eligible 
     assert h.click("surface/automations/automation-pick/place/panel/choices/#1/pick/action")
     h.redraw()
     let _=h.settle(90)
-    assert h.model.automations.data.draft.automation_mode=="heartbeat"
-    assert h.model.automations.data.draft.heartbeat_target=="newer"
-    let candidates=automation_heartbeat_threads(h.model,h.model.automations.data.draft)
+    assert h.model.automations.data.view().draft.automation_mode=="heartbeat"
+    assert h.model.automations.data.view().draft.heartbeat_target=="newer"
+    let candidates=automation_heartbeat_threads(h.model,h.model.automations.data.view().draft)
     assert candidates.len()==2 && candidates[0].id=="newer" && candidates[1].id=="older"
-    h.model.automations.data.draft.retry_kind="exponential"
-    h.model.automations.data.draft.completion_kind="ai-evaluated"
-    h.model.automations.data.draft.stop_when="The release is ready."
+    let a_data = h.model.automations.data.view_of_mut()
+    a_data[0].draft.retry_kind="exponential"
+    a_data[0].draft.completion_kind="ai-evaluated"
+    a_data[0].draft.stop_when="The release is ready."
     h.redraw()
     for field in ["conversation/select/action","attempts/input/edit","initial/input/edit","max-delay/input/edit",
                   "iterations/input/edit","stop-on-error/toggle/action","ai-stop/toggle/action","stop-when/input/edit","confidence/input/edit"] {
@@ -679,12 +682,12 @@ test "execution guardrails follow mode and scope and select the newest eligible 
     }
     assert automation_pick_label(h.model,"heartbeat_target")=="Conversation"
     assert automation_pick_display(h.model,"heartbeat_target")=="Release preparation"
-    assert h.model.automations.data.draft.stop_when=="The release is ready."
+    assert h.model.automations.data.view().draft.stop_when=="The release is ready."
     h.model.connection.workspace.threads=[terminal]
     h.redraw()
     assert h.find("$base/conversation/none").is_some()
     assert h.find("$base/conversation/select/action").is_none()
-    assert !automation_heartbeat_valid(h.model,h.model.automations.data.draft)
+    assert !automation_heartbeat_valid(h.model,h.model.automations.data.view().draft)
 }
 
 test "form document delivery rejects old automation editors and updates only the selected mode" {
@@ -692,9 +695,10 @@ test "form document delivery rejects old automation editors and updates only the
         let model=provide {std.sys.Host} {automation_ui_model(.Browser)?}
         let _=model.theme_viewport(width)
         model.open_automations()
-        model.automations.data.loaded=true
-        model.automations.data.loading=false
-        model.automations.data.start_new(protocol.ScheduleDraft {action:"agent"},"initial")
+        let a_data = model.automations.data.view_of_mut()
+        a_data[0].loaded=true
+        a_data[0].loading=false
+        a_data[0].start_new(protocol.ScheduleDraft {action:"agent"},"initial")
         model.sync_automation_docs()
         let h=hero.scene.Harness.open<Model,Msg>(move model,width,900.0,true)
         h.redraw()
@@ -704,22 +708,26 @@ test "form document delivery rejects old automation editors and updates only the
             selection:ui.FieldSelection {anchor:0,caret:0}}
         assert !h.model.edit_document(automation_form_id(h.model,true),edit)
         assert h.model.edit_document(id,edit)
-        assert h.model.automations.data.draft.prompt==edit.text
+        assert h.model.automations.data.view().draft.prompt==edit.text
         assert !h.model.edit_document(id,edit)
         assert h.model.composer.current.doc.value().is_empty()
-        h.model.automations.data.start_new(protocol.ScheduleDraft {action:"agent"},"next")
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].start_new(protocol.ScheduleDraft {action:"agent"},"next")
         h.model.sync_automation_docs()
         assert !h.model.edit_document(id,edit)
-        assert h.model.automations.data.draft.prompt.is_empty()
-        h.model.automations.data.start_new(protocol.ScheduleDraft {action:"shell"},"command")
+        assert h.model.automations.data.view().draft.prompt.is_empty()
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].start_new(protocol.ScheduleDraft {action:"shell"},"command")
         h.model.sync_automation_docs()
         let command=automation_form_id(h.model,true)
         assert h.model.edit_document(command,edit)
-        assert h.model.automations.data.draft.command==edit.text && h.model.automations.data.draft.prompt.is_empty()
+        assert h.model.automations.data.view().draft.command==edit.text && h.model.automations.data.view().draft.prompt.is_empty()
         let later=ui.FieldChange {operation:.Type,text:"late",selection:ui.FieldSelection {anchor:0,caret:0}}
-        h.model.automations.data.saving=true
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].saving=true
         assert !h.model.edit_document(command,later)
-        h.model.automations.data.saving=false
+        let a_data = h.model.automations.data.view_of_mut()
+        a_data[0].saving=false
         h.model.connection.epoch+=1
         assert !h.model.edit_document(command,later)
     }

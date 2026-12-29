@@ -9,6 +9,7 @@ pub struct WorkspaceFilter {
     pub names:Vec<WorkspaceName> = []
     pub picks:std.OrderedMap<str,str> = std.OrderedMap.new<str,str>()
     pub revision:u64=0
+    pub persist_error:str=""
 }
 
 @derive(std.Json)
@@ -66,6 +67,19 @@ pub fn WorkspaceFilter.select(mut w:WorkspaceFilter,id:str,small:bool) -> bool {
     if small {w.compact=id.clone()}
     if !small || !id.is_empty() {w.active=id.clone()}
     w.revision+=1
+    true
+}
+
+/// Apply a selection and attempt storage persistence. A rejected write is
+/// recorded on `persist_error` while keeping the updated in-memory selection.
+pub fn WorkspaceFilter.select_persisting(mut w:WorkspaceFilter,id:str,small:bool,write:(str)->Option<str>) -> bool {
+    if !w.select(id,small) {return false}
+    let payload=w.saved()
+    if write(payload) is .Some(err) {
+        w.persist_error=err
+    } else {
+        w.persist_error=""
+    }
     true
 }
 

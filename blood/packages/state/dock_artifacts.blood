@@ -1,0 +1,591 @@
+/// Pure thread files & artifacts extraction (port of `threadArtifacts.ts`)
+/// plus gallery/video adapter reusing `state/gallery_items*.blood` and
+/// `state/gallery_cache*.blood`.
+namespace state
+
+pub const DOCK_ARTIFACTS_COLLAPSED_COUNT: u64 = 5
+
+@derive(Copy, Eq)
+pub enum ThreadArtifactCategory { File, Artifact }
+
+@derive(Eq)
+pub struct ThreadArtifact {
+    pub target: str = ""
+    pub name: str = ""
+    pub external: bool = false
+    pub category: ThreadArtifactCategory = .Artifact
+}
+
+@derive(Eq)
+pub struct ThreadFilesAndArtifacts {
+    pub files: Vec<ThreadArtifact> = []
+    pub artifacts: Vec<ThreadArtifact> = []
+}
+
+priv struct ArtifactCacheEntry {
+    thread_id: str = ""
+    structural_version: u64 = 0
+    formatter_key: str = ""
+    all: Vec<ThreadArtifact> = []
+    split: ThreadFilesAndArtifacts = ThreadFilesAndArtifacts {}
+}
+
+pub struct ThreadArtifactCache {
+    entries: Vec<ArtifactCacheEntry> = []
+}
+
+@derive(Eq)
+pub struct ThreadVideo {
+    pub target: str = ""
+    pub name: str = ""
+    pub mime: str = ""
+}
+
+pub struct DockMediaProjection {
+    pub images: Vec<GalleryItemsImage> = []
+    pub videos: Vec<ThreadVideo> = []
+    pub total: u64 = 0
+    pub collection: GalleryItemsCollection = GalleryItemsCollection {}
+}
+
+pub fn ThreadArtifactCache.new() -> ThreadArtifactCache { ThreadArtifactCache {} }
+
+pub fn ThreadArtifactCache.clear(mut cache: ThreadArtifactCache, thread_id: str) {
+    let .Some(idx) = cache.entries.find_index { e => e.thread_id == thread_id } else { return }
+    let _ = cache.entries.try_remove(idx)
+}
+
+priv fn art_has_ext_ci(path: str, exts: [str]) -> bool {
+    let base = gallery_items_file_name_from_path(gallery_items_strip_url_suffix(path))
+    let i = base.len()
+    let dot = base.len()
+    while i > 0u64 {
+        i -= 1
+        if base.byte(i) == '.' { dot = i; break }
+    }
+    if dot + 1u64 >= base.len() { return false }
+    let ext = std.text.ascii_lower_str(base[dot + 1u64..base.len()].clone())
+    for candidate in exts {
+        if ext == candidate { return true }
+    }
+    false
+}
+
+priv fn art_is_deliverable_ext(path: str) -> bool {
+    art_has_ext_ci(path, [
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "tsv",
+        "zip", "gz", "tar", "7z", "rar", "mp3", "wav", "ogg", "m4a", "flac",
+        "epub", "rtf",
+    ])
+}
+
+priv fn art_is_external_extra_ext(path: str) -> bool {
+    art_has_ext_ci(path, ["json", "txt", "md", "htm", "html"])
+}
+
+priv fn art_ends_with_file_ext(path: str) -> bool {
+    let base = gallery_items_file_name_from_path(path)
+    let i = base.len()
+    let dot = base.len()
+    while i > 0u64 {
+        i -= 1
+        if base.byte(i) == '.' { dot = i; break }
+    }
+    if dot + 1u64 >= base.len() { return false }
+    let ext_len = base.len() - dot - 1u64
+    if ext_len == 0u64 || ext_len > 12u64 { return false }
+    for j in (dot + 1u64)..base.len() {
+        let b = base.byte(j)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn art_starts_with_ci(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if std.text.ascii_lower(text.byte(i)) != std.text.ascii_lower(prefix.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn art_is_drive_path(href: str) -> bool {
+    href.len() >= 3u64 &&
+        ((href.byte(0u64) >= 'a' && href.byte(0u64) <= 'z') || (href.byte(0u64) >= 'A' && href.byte(0u64) <= 'Z')) &&
+        href.byte(1u64) == ':' && (href.byte(2u64) == '/' || href.byte(2u64) == '\\')
+}
+
+priv fn art_has_scheme(href: str) -> bool {
+    if href.is_empty() { return false }
+    let b0 = std.text.ascii_lower(href.byte(0u64))
+    if b0 < 'a' || b0 > 'z' { return false }
+    let i = 1u64
+    while i < href.len() {
+        let b = std.text.ascii_lower(href.byte(i))
+        if b == ':' { return true }
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '.' || b == '-') {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn art_is_version_marker(encoded: str) -> bool {
+    if encoded.len() < 3u64 || encoded.byte(0u64) != 'v' { return false }
+    let i = 1u64
+    while i < encoded.len() && encoded.byte(i) >= '0' && encoded.byte(i) <= '9' { i += 1 }
+    i > 1u64 && i < encoded.len() && (encoded.byte(i) == '/' || encoded.byte(i) == '?')
+}
+
+priv fn art_parse_positive_u64(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    let val: Option<u64> = try std.num.parse_u64(raw)
+    val
+}
+
+priv struct ArtPathRef {
+    is_folder: bool = false
+    path: str = ""
+    has_line: bool = false
+}
+
+priv fn art_parse_path_ref_url(href: str) -> Option<ArtPathRef> {
+    let is_folder = false
+    let encoded = ""
+    if href.starts_with("https://poracode.local/path/") {
+        encoded = href[28..href.len()].clone()
+    } else if href.starts_with("https://poracode.local/folder/") {
+        is_folder = true
+        encoded = href[30..href.len()].clone()
+    } else if href.starts_with("poracode:path:") {
+        encoded = href[14..href.len()].clone()
+    } else if href.starts_with("poracode:folder:") {
+        is_folder = true
+        encoded = href[16..href.len()].clone()
+    } else {
+        return .None
+    }
+    if encoded.starts_with("v2/") {
+        let q = encoded.find("?") ?? encoded.len()
+        let enc_path = encoded[3..q].clone()
+        if enc_path.is_empty() || enc_path.contains("#") { return .None }
+        let .Some(path) = gallery_items_percent_decode_safe(enc_path) else { return .None }
+        if path.is_empty() { return .None }
+        if q >= encoded.len() { return .Some(ArtPathRef { is_folder, path }) }
+        if is_folder { return .None }
+        let query = encoded[q + 1u64..encoded.len()].clone()
+        let has_line = false
+        let has_end = false
+        for pair in query.split("&") {
+            let eq = pair.find("=") ?? pair.len()
+            let key = pair[0..eq].clone()
+            let val = if eq < pair.len() { pair[eq + 1u64..pair.len()].clone() } else { "" }
+            if key == "line" {
+                if art_parse_positive_u64(val).is_none() { return .None }
+                has_line = true
+            } else if key == "endLine" {
+                if art_parse_positive_u64(val).is_none() { return .None }
+                has_end = true
+            } else {
+                return .None
+            }
+        }
+        if has_end && !has_line { return .None }
+        return .Some(ArtPathRef { is_folder: false, path, has_line })
+    }
+    if art_is_version_marker(encoded) { return .None }
+    let decoded = gallery_items_percent_decode_safe(encoded) ?? encoded
+    if decoded.is_empty() { return .None }
+    if is_folder { return .Some(ArtPathRef { is_folder: true, path: decoded }) }
+    let parsed = protocol.parse_project_path_ref(decoded, .None)
+    if parsed is .Some(ref) && ref.kind == .File {
+        return .Some(ArtPathRef { is_folder: false, path: ref.path.clone(), has_line: ref.line.is_some() })
+    }
+    .Some(ArtPathRef { is_folder: false, path: decoded })
+}
+
+priv fn art_http_pathname(href: str) -> Option<str> {
+    let scheme_end = href.find("://") ?? return .None
+    let rest = href[scheme_end + 3u64..href.len()].clone()
+    let slash = rest.find("/") ?? return .Some("/")
+    let path_and_more = rest[slash..rest.len()].clone()
+    .Some(gallery_items_strip_url_suffix(path_and_more))
+}
+
+priv fn art_from_href(href: str) -> Option<ThreadArtifact> {
+    if href.is_empty() { return .None }
+    let explicit = art_parse_path_ref_url(href)
+    if explicit is .Some(ref) && ref.is_folder { return .None }
+    if explicit.is_none() && (href.starts_with("https://poracode.local/path/") || href.starts_with("https://poracode.local/folder/")) {
+        return .None
+    }
+    if explicit.is_none() && (art_starts_with_ci(href, "http://") || art_starts_with_ci(href, "https://")) {
+        let .Some(pathname) = art_http_pathname(href) else { return .None }
+        if !art_is_deliverable_ext(pathname) && !art_is_external_extra_ext(pathname) { return .None }
+        let decoded = gallery_items_percent_decode_safe(pathname) ?? return .None
+        return .Some(ThreadArtifact {
+            target: href.clone(),
+            name: gallery_items_file_name_from_path(decoded),
+            external: true,
+            category: .File,
+        })
+    }
+    if explicit.is_none() && art_has_scheme(href) && !art_starts_with_ci(href, "file://") && !art_is_drive_path(href) {
+        return .None
+    }
+    let path = if explicit is .Some(ref) { ref.path.clone() } else { href.clone() }
+    if art_starts_with_ci(path, "file://") {
+        let .Some(resolved) = gallery_items_resolve_file_url_path(path) else { return .None }
+        path = resolved
+    } else if explicit.is_none() {
+        let .Some(decoded) = gallery_items_percent_decode_safe(path) else { return .None }
+        path = decoded
+    }
+    let parsed = protocol.parse_project_path_ref(path, .None)
+    let file_path = if explicit is .Some(ref) { ref.path.clone() }
+        else if parsed is .Some(p) && p.kind == .File { p.path.clone() }
+        else if art_ends_with_file_ext(path) { path.clone() }
+        else { return .None }
+    if file_path.is_empty() || gallery_items_is_image_path(file_path, "") || gallery_items_is_video_path(file_path, "") {
+        return .None
+    }
+    let has_line = (explicit is .Some(ref) && ref.has_line) || (parsed is .Some(p) && p.line.is_some())
+    let category: ThreadArtifactCategory = if !has_line && art_is_deliverable_ext(file_path) { .File } else { .Artifact }
+    let normalized = chat_window_normalize_windows_drive_path(file_path)
+    .Some(ThreadArtifact {
+        target: normalized.clone(),
+        name: gallery_items_file_name_from_path(normalized),
+        external: false,
+        category,
+    })
+}
+
+/// Strip fenced code blocks and inline code spans while collecting markdown
+/// link hrefs (definitions first, then inline and reference links).
+priv fn art_extract_markdown_hrefs(text: str) -> Vec<str> {
+    let hrefs: Vec<str> = []
+    if !text.contains("](") && !text.contains("]:") { return move hrefs }
+    let defs: Map<str, str> = Map.new<str, str>()
+    let cleaned = ""
+    let n = text.len()
+    let i = 0u64
+    let at_line_start = true
+    let fence_char: u8 = 0u8
+    let fence_len = 0u64
+    while i < n {
+        if at_line_start {
+            let line_end = text.find_from("\n", i) ?? n
+            let raw_line = text[i..line_end].clone()
+            let trimmed = protocol.trim_js(raw_line)
+            if fence_char != 0u8 {
+                let count = 0u64
+                while count < trimmed.len() && trimmed.byte(count) == fence_char { count += 1 }
+                if count >= fence_len && protocol.trim_js(trimmed[count..trimmed.len()].clone()).is_empty() {
+                    fence_char = 0u8
+                    fence_len = 0u64
+                }
+                i = if line_end < n { line_end + 1u64 } else { n }
+                continue
+            }
+            if trimmed.len() >= 3u64 && (trimmed.byte(0u64) == '`' || trimmed.byte(0u64) == '~') {
+                let ch = trimmed.byte(0u64)
+                let count = 0u64
+                while count < trimmed.len() && trimmed.byte(count) == ch { count += 1 }
+                if count >= 3u64 {
+                    fence_char = ch
+                    fence_len = count
+                    i = if line_end < n { line_end + 1u64 } else { n }
+                    continue
+                }
+            }
+            if trimmed.starts_with("[") {
+                let sep_opt: Option<u64> = try { .Some(trimmed.find("]:")?) } catch { std.NotFound { .. } => .None }
+                if sep_opt is .Some(sep) && sep > 1u64 {
+                    let id = std.text.lower(protocol.crew_policy_collapse_whitespace(trimmed[1..sep].clone()))
+                    let dest = protocol.trim_js(trimmed[sep + 2u64..trimmed.len()].clone())
+                    if !dest.is_empty() {
+                        if dest.starts_with("<") {
+                            let gt_opt: Option<u64> = try { .Some(dest.find(">")?) } catch { std.NotFound { .. } => .None }
+                            if gt_opt is .Some(gt) { dest = dest[1..gt].clone() }
+                        } else {
+                            let sp = try { dest.find(" ")? } catch { std.NotFound { .. } => dest.len() }
+                            let tab = try { dest.find("\t")? } catch { std.NotFound { .. } => dest.len() }
+                            let end = std.num.min(sp, tab)
+                            dest = dest[0..end].clone()
+                        }
+                        if !id.is_empty() && !dest.is_empty() && !defs.contains(id) {
+                            defs.insert(move id, move dest)
+                        }
+                        i = if line_end < n { line_end + 1u64 } else { n }
+                        continue
+                    }
+                }
+            }
+            cleaned.push(raw_line)
+            if line_end < n { cleaned.push("\n") }
+            i = if line_end < n { line_end + 1u64 } else { n }
+            at_line_start = true
+        } else {
+            break
+        }
+    }
+    let m = cleaned.len()
+    let k = 0u64
+    while k < m {
+        let b = cleaned.byte(k)
+        if b == '`' {
+            let ticks = 0u64
+            while k + ticks < m && cleaned.byte(k + ticks) == '`' { ticks += 1 }
+            let close = k + ticks
+            let matched = false
+            while close < m {
+                if cleaned.byte(close) == '`' {
+                    let run = 0u64
+                    while close + run < m && cleaned.byte(close + run) == '`' { run += 1 }
+                    if run == ticks { k = close + run; matched = true; break }
+                    close += run
+                } else { close += 1 }
+            }
+            if !matched { k += ticks }
+            continue
+        }
+        if b == '!' && k + 1u64 < m && cleaned.byte(k + 1u64) == '[' {
+            k += 2u64
+            while k < m && cleaned.byte(k) != ']' { k += 1 }
+            if k < m { k += 1u64 }
+            if k < m && cleaned.byte(k) == '(' {
+                while k < m && cleaned.byte(k) != ')' { k += 1 }
+                if k < m { k += 1u64 }
+            }
+            continue
+        }
+        if b == '[' {
+            let close = try { cleaned.find_from("]", k + 1u64)? } catch { std.NotFound { .. } => m }
+            if close >= m { break }
+            let label = cleaned[k + 1u64..close].clone()
+            let after = close + 1u64
+            if after < m && cleaned.byte(after) == '(' {
+                let ustart = after + 1u64
+                if ustart < m && cleaned.byte(ustart) == '<' {
+                    let gt_opt: Option<u64> = try { .Some(cleaned.find_from(">", ustart + 1u64)?) } catch { std.NotFound { .. } => .None }
+                    if gt_opt is .Some(gt) && gt + 1u64 < m && cleaned.byte(gt + 1u64) == ')' {
+                        hrefs.push(protocol.trim_js(cleaned[ustart + 1u64..gt].clone()))
+                        k = gt + 2u64
+                        continue
+                    }
+                } else {
+                    let rp_opt: Option<u64> = try { .Some(cleaned.find_from(")", ustart)?) } catch { std.NotFound { .. } => .None }
+                    if rp_opt is .Some(rp) {
+                        let raw = protocol.trim_js(cleaned[ustart..rp].clone())
+                        let nl = try { raw.find("\n")? } catch { std.NotFound { .. } => raw.len() }
+                        if nl == raw.len() {
+                            let sp = try { raw.find(" ")? } catch { std.NotFound { .. } => raw.len() }
+                            hrefs.push(raw[0..sp].clone())
+                            k = rp + 1u64
+                            continue
+                        }
+                    }
+                }
+            } else if after < m && cleaned.byte(after) == '[' {
+                let ref_end_opt: Option<u64> = try { .Some(cleaned.find_from("]", after + 1u64)?) } catch { std.NotFound { .. } => .None }
+                if ref_end_opt is .Some(ref_end) {
+                    let raw_ref = cleaned[after + 1u64..ref_end].clone()
+                    let id = std.text.lower(protocol.crew_policy_collapse_whitespace(if raw_ref.is_empty() { label } else { raw_ref }))
+                    if defs.get_cloned(id) is .Some(url) { hrefs.push(move url) }
+                    k = ref_end + 1u64
+                    continue
+                }
+            } else if !defs.is_empty() {
+                let id = std.text.lower(protocol.crew_policy_collapse_whitespace(label))
+                if defs.get_cloned(id) is .Some(url) { hrefs.push(move url) }
+            }
+            k = after
+            continue
+        }
+        k += 1
+    }
+    move hrefs
+}
+
+priv fn art_item_artifacts(item: Item, formatter: Option<fn(str) -> str>) -> Vec<ThreadArtifact> {
+    let out: Vec<ThreadArtifact> = []
+    if !item.parent.is_empty() || item.status != "completed" { return move out }
+    if item.kind != "assistant_message" && item.kind != "user_message" { return move out }
+    if !item.payload.is_empty() {
+        let _parsed: Option<()> = try {
+            let root = std.json.Cursor.new(item.payload)
+            if root.kind()? is .Object {
+                if root.opt_field("content")? is .Some(content) && content.kind()? is .Array {
+                    let blocks = content
+                    while blocks.next_elem()? is .Some(entry) {
+                        if !(entry.kind()? is .Object) { continue }
+                        if entry.str_or("kind", "")? != "file" { continue }
+                        let path = entry.str_or("path", "")?
+                        if path.is_empty() { continue }
+                        let mime = entry.str_or("mimeType", "")?
+                        if gallery_items_is_image_path(path, mime) || gallery_items_is_video_path(path, mime) {
+                            continue
+                        }
+                        let normalized = chat_window_normalize_windows_drive_path(path)
+                        let raw_name = entry.str_or("name", "")?
+                        let name = if raw_name.is_empty() { gallery_items_file_name_from_path(normalized) } else { raw_name }
+                        out.push(ThreadArtifact {
+                            target: normalized, name, external: false, category: .File,
+                        })
+                    }
+                }
+            }
+            .Some(())
+        } catch { std.json.Bad { .. } => .None }
+    }
+    if item.kind == "assistant_message" {
+        let raw_text = find_assistant_display_text(item)
+        let hrefs: Vec<str> = if formatter is .Some(fmt) {
+            art_extract_markdown_hrefs(fmt(raw_text))
+        } else {
+            art_extract_markdown_hrefs(raw_text)
+        }
+        for href in hrefs {
+            if art_from_href(href) is .Some(artifact) {
+                out.push(move artifact)
+            }
+        }
+    }
+    move out
+}
+
+pub fn collect_thread_artifacts(items: [Item], formatter: Option<fn(str) -> str> = .None) -> Vec<ThreadArtifact> {
+    let out: Vec<ThreadArtifact> = []
+    let index_by_target: Map<str, u64> = Map.new<str, u64>()
+    let i = items.len()
+    while i > 0u64 {
+        i -= 1
+        let found = art_item_artifacts(items[i], formatter)
+        for artifact in found {
+            if index_by_target.get_cloned(artifact.target) is .Some(pos) {
+                let existing = out[pos].clone()
+                let category = if existing.category != .File && artifact.category == .File { ThreadArtifactCategory.File } else { existing.category }
+                let default_name = gallery_items_file_name_from_path(existing.target)
+                let incoming_custom = artifact.category == .File && artifact.name != gallery_items_file_name_from_path(artifact.target)
+                let name = if existing.name == default_name && incoming_custom { artifact.name.clone() } else { existing.name.clone() }
+                if category != existing.category || name != existing.name {
+                    out[pos] = ThreadArtifact { target: existing.target.clone(), name, external: existing.external, category }
+                }
+                continue
+            }
+            index_by_target.insert(artifact.target.clone(), out.len())
+            out.push(artifact.clone())
+        }
+    }
+    move out
+}
+
+pub fn split_thread_artifacts(items: [ThreadArtifact]) -> ThreadFilesAndArtifacts {
+    let files: Vec<ThreadArtifact> = []
+    let artifacts: Vec<ThreadArtifact> = []
+    for item in items {
+        if item.category == .File { files.push(item.clone()) }
+        else { artifacts.push(item.clone()) }
+    }
+    ThreadFilesAndArtifacts { files, artifacts }
+}
+
+pub fn collect_thread_files_and_artifacts(items: [Item], formatter: Option<fn(str) -> str> = .None) -> ThreadFilesAndArtifacts {
+    split_thread_artifacts(collect_thread_artifacts(items, formatter))
+}
+
+pub fn ThreadArtifactCache.select(
+    mut cache: ThreadArtifactCache,
+    thread_id: str,
+    structural_version: u64,
+    formatter_key: str,
+    items: [Item],
+    formatter: Option<fn(str) -> str> = .None,
+) -> ThreadFilesAndArtifacts {
+    if (cache.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        if cache.entries[idx].structural_version == structural_version &&
+            cache.entries[idx].formatter_key == formatter_key {
+            return cache.entries[idx].split.clone()
+        }
+    }
+    let all = collect_thread_artifacts(items, formatter)
+    let split = split_thread_artifacts(all)
+    if cache.entries.len() > 200u64 { cache.entries.clear() }
+    let entry = ArtifactCacheEntry {
+        thread_id: thread_id.clone(),
+        structural_version,
+        formatter_key: formatter_key.clone(),
+        all,
+        split: split.clone(),
+    }
+    if (cache.entries.find_index { e => e.thread_id == thread_id }) is .Some(idx) {
+        cache.entries[idx] = entry
+    } else {
+        cache.entries.push(entry)
+    }
+    move split
+}
+
+/// Collect video attachments newest-first alongside gallery images.
+pub fn collect_thread_videos(items: [Item]) -> Vec<ThreadVideo> {
+    let out: Vec<ThreadVideo> = []
+    let seen: Set<str> = Set.new<str>()
+    let i = items.len()
+    while i > 0u64 {
+        i -= 1
+        let item = items[i]
+        if !item.parent.is_empty() || item.payload.is_empty() { continue }
+        if item.kind != "user_message" && item.kind != "assistant_message" { continue }
+        let _parsed: Option<()> = try {
+            let root = std.json.Cursor.new(item.payload)
+            if root.kind()? is .Object {
+                if root.opt_field("content")? is .Some(content) && content.kind()? is .Array {
+                    let blocks = content
+                    while blocks.next_elem()? is .Some(entry) {
+                        if !(entry.kind()? is .Object) { continue }
+                        let kind = entry.str_or("kind", "")?
+                        if kind != "file" && kind != "video" { continue }
+                        let path = entry.str_or("path", "")?
+                        if path.is_empty() { continue }
+                        let mime = entry.str_or("mimeType", "")?
+                        if !gallery_items_is_video_path(path, mime) { continue }
+                        let target = chat_window_normalize_windows_drive_path(path)
+                        if !seen.insert(target.clone()) { continue }
+                        let raw_name = entry.str_or("name", "")?
+                        let name = if raw_name.is_empty() { gallery_items_file_name_from_path(target) } else { raw_name }
+                        out.push(ThreadVideo { target, name, mime })
+                    }
+                }
+            }
+            .Some(())
+        } catch { std.json.Bad { .. } => .None }
+    }
+    move out
+}
+
+/// Combined Media dock projection reusing `gallery_cache_fetch` and
+/// returning images and videos newest-first (chronological view helpers live
+/// in `gallery_items_ordered`).
+pub fn dock_media_collect(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    items: [Item],
+    resolvers: GalleryItemsResolvers,
+) -> DockMediaProjection {
+    let videos = collect_thread_videos(items)
+    let fetched: Option<GalleryCacheFetch> = try {
+        .Some(gallery_cache_fetch(mut cache, query, items, resolvers, .None)?)
+    } catch { GalleryItemsResolveError { .. } => .None }
+    let collection = if fetched is .Some(f) { f.collection } else { GalleryItemsCollection { scope: resolvers.scope.clone() } }
+    let images = collection.images.clone()
+    let total = images.len() + videos.len()
+    DockMediaProjection { images, videos, total, collection }
+}

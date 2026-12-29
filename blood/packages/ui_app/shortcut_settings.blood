@@ -77,7 +77,7 @@ pub fn shortcut_row_differs(row: protocol.KeyCatalogRow) -> bool {
     shortcut_fingerprint(row.bindings) != shortcut_fingerprint(row.default_bindings)
 }
 
-priv fn shortcut_catalog_commands(s: Model) -> Vec<protocol.KeyCatalogCommand> {
+fn shortcut_catalog_commands(s: Model) -> Vec<protocol.KeyCatalogCommand> {
     let c = s.catalog
     let out: Vec<protocol.KeyCatalogCommand> = [
         protocol.KeyCatalogCommand { id: "palette.open", title: c.text("Search").to_owned(), description: "Poracode", group: "Poracode", show_in_palette: false },
@@ -134,7 +134,7 @@ priv fn shortcut_catalog_commands(s: Model) -> Vec<protocol.KeyCatalogCommand> {
     move out
 }
 
-priv fn shortcut_composer_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFixedCommand> {
+fn shortcut_composer_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFixedCommand> {
     let controls = c.text("Composer controls").to_owned()
     [
         protocol.KeyCatalogFixedCommand { id: "composer.toggle-work-plan", title: c.text("Toggle Work or Plan").to_owned(), description: controls.clone() },
@@ -146,7 +146,7 @@ priv fn shortcut_composer_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogF
     ]
 }
 
-priv fn shortcut_system_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFixedCommand> {
+fn shortcut_system_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFixedCommand> {
     [
         protocol.KeyCatalogFixedCommand {
             id: QUICK_COMPOSER_COMMAND_ID
@@ -156,7 +156,7 @@ priv fn shortcut_system_commands(c: state.Catalog) -> Vec<protocol.KeyCatalogFix
     ]
 }
 
-priv fn shortcut_local_items(c: state.Catalog) -> Vec<protocol.KeyCatalogLocalShortcut> {
+fn shortcut_local_items(c: state.Catalog) -> Vec<protocol.KeyCatalogLocalShortcut> {
     [
         protocol.KeyCatalogLocalShortcut { id: "composer.send", title: c.text("Send message").to_owned(), description: c.text("Composer").to_owned(), group: "Composer", when: "composerFocus", keys: ["Enter"] },
         protocol.KeyCatalogLocalShortcut { id: "composer.new-line", title: c.text("New line").to_owned(), description: c.text("Composer").to_owned(), group: "Composer", when: "composerFocus", keys: ["Shift+Enter"] },

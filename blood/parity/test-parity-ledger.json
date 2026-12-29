@@ -3988,7 +3988,7 @@
         "33": ["input-status-threadInputWorkingState-33-integration"],
         "34": ["input-status-threadInputWorkingState-34-covered"]
       },
-      "verifiedCases": 23,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -4769,8 +4769,8 @@
         "28": ["bridge-prefs-remoteSettingsSync-28-covered"],
         "29": ["bridge-prefs-remoteSettingsSync-29-covered"]
       },
-      "verifiedCases": 29,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/browser/runtimeHydrationCache.test.ts",
@@ -4933,9 +4933,11 @@
       "mapped": {
         "5": ["reviewed-key-catalog"],
         "6": ["reviewed-key-catalog"],
-        "7": ["reviewed-key-catalog"]
+        "7": ["reviewed-key-catalog"],
+        "3": ["m2c1-shortcut-catalog"],
+        "4": ["m2c1-shortcut-catalog"]
       },
-      "verifiedCases": 3,
+      "verifiedCases": 5,
       "status": "partial"
     },
     {
@@ -5038,10 +5040,11 @@
         "reports $message when the chat's starred flag was $starred"
       ],
       "mapped": {
-        "2": ["reviewed-key-catalog"]
+        "2": ["reviewed-key-catalog"],
+        "1": ["m2c1-shortcut-catalog"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/searchNavigation.test.ts",
@@ -5098,10 +5101,27 @@
       ],
       "mapped": {
         "5": ["reviewed-key-catalog"],
-        "6": ["reviewed-key-catalog"]
+        "6": ["reviewed-key-catalog"],
+        "1": ["m2c1-shortcut-catalog"],
+        "2": ["m2c1-shortcut-catalog"],
+        "3": ["m2c1-shortcut-catalog"],
+        "4": ["m2c1-shortcut-catalog"],
+        "7": ["m2c1-shortcut-catalog"],
+        "8": ["m2c1-shortcut-catalog"],
+        "9": ["m2c1-shortcut-catalog"],
+        "10": ["m2c1-shortcut-catalog"],
+        "11": ["m2c1-shortcut-catalog"],
+        "12": ["m2c1-shortcut-catalog"],
+        "13": ["m2c1-shortcut-catalog"],
+        "14": ["m2c1-shortcut-catalog"],
+        "15": ["m2c1-shortcut-catalog"],
+        "16": ["m2c1-shortcut-catalog"],
+        "17": ["m2c1-shortcut-catalog"],
+        "18": ["m2c1-shortcut-catalog"],
+        "19": ["m2c1-shortcut-catalog"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 19,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/useConversationSearch.test.tsx",
@@ -11856,9 +11876,12 @@
         "resolves measured indices directly and remaps ids when the timeline changes",
         "keeps the visible range across item-to-group and group-to-item transitions without dropping to null"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "6": ["m2c1-prompt-rail"],
+        "7": ["m2c1-prompt-rail"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/ChatPromptRail.test.tsx",
@@ -11892,9 +11915,24 @@
         "hides while Find in chat is open and before the initial scroll settles",
         "forwards wheel gestures over the rail to the transcript"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-prompt-rail"],
+        "2": ["m2c1-prompt-rail"],
+        "4": ["m2c1-prompt-rail"],
+        "7": ["m2c1-prompt-rail"],
+        "8": ["m2c1-prompt-rail"],
+        "10": ["m2c1-prompt-rail"],
+        "12": ["m2c1-prompt-rail"],
+        "13": ["m2c1-prompt-rail"],
+        "15": ["m2c1-prompt-rail"],
+        "18": ["m2c1-prompt-rail"],
+        "19": ["m2c1-prompt-rail"],
+        "20": ["m2c1-prompt-rail"],
+        "24": ["m2c1-prompt-rail"],
+        "26": ["m2c1-prompt-rail"]
+      },
+      "verifiedCases": 14,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/ChatScrollControls.programmaticScroll.test.tsx",
@@ -12043,9 +12081,17 @@
         "marks settlement at scroll top so scrolling down afterwards animates",
         "does not clear or re-animate the header prompt on follow-up tool grouping or ephemeral tail removal"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-prompt-rail"],
+        "3": ["m2c1-prompt-rail"],
+        "4": ["m2c1-prompt-rail"],
+        "5": ["m2c1-prompt-rail"],
+        "10": ["m2c1-prompt-rail"],
+        "11": ["m2c1-prompt-rail"],
+        "12": ["m2c1-prompt-rail"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/UserMessageActionsSheet.test.tsx",
@@ -14851,7 +14897,7 @@
         "9": ["chat-window-toolCallWindowShift-3-integration"],
         "10": ["chat-window-toolCallWindowShift-3-integration"]
       },
-      "verifiedCases": 18,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -15110,8 +15156,8 @@
         "2": ["row-window-timelinemeasurementcache-1"],
         "3": ["row-window-timelinemeasurementcache-1"]
       },
-      "verifiedCases": 3,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/underfilledHistory.test.ts",
@@ -15404,9 +15450,16 @@
         "keeps the first jump's snapshot when a second unloaded jump starts mid-paging",
         "lets a newer jump supersede one still paging"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-prompt-rail"],
+        "2": ["m2c1-prompt-rail"],
+        "3": ["m2c1-prompt-rail"],
+        "4": ["m2c1-prompt-rail"],
+        "5": ["m2c1-prompt-rail"],
+        "6": ["m2c1-prompt-rail"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/useThreadPromptIndex.test.tsx",
@@ -16122,9 +16175,11 @@
         "preserves collapsed across thread switches and keeps finished row state isolated per thread",
         "excludes finished tasks and Older disclosure when placement is composer even alongside active tasks"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "4": ["m2c1-dock-tasks-ui"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadBackgroundTasksPreview.test.tsx",
@@ -16598,9 +16653,14 @@
         "starts loading the thread history index when the docks panel opens",
         "does not re-render useThreadDocksPanelAvailable on background task progress updates or extra finished tasks"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-dock-docks-panel"],
+        "8": ["m2c1-dock-docks-panel"],
+        "9": ["m2c1-dock-docks-panel"],
+        "10": ["m2c1-dock-docks-panel"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadDraftCheckpoint.test.tsx",
@@ -16957,9 +17017,15 @@
         "advances active goal elapsed time locally between server updates",
         "keeps active goal elapsed time across dock remounts without a server timestamp"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-dock-goal-ui"],
+        "2": ["m2c1-dock-goal-ui"],
+        "7": ["m2c1-dock-goal-ui"],
+        "9": ["m2c1-dock-goal-ui"],
+        "10": ["m2c1-dock-goal-ui"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadHandoffMenuButton.test.tsx",
@@ -18252,9 +18318,15 @@
         "includes the older prefix newest-first, and a stale generation excludes it",
         "skips markdown parsing on thousands of bracketed non-link markers while still collecting inline and reference links"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-dock-artifacts-state"],
+        "3": ["m2c1-dock-artifacts-state"],
+        "4": ["m2c1-dock-artifacts-state"],
+        "6": ["m2c1-dock-artifacts-state"],
+        "7": ["m2c1-dock-artifacts-state"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/threadComposerShortcuts.test.ts",
@@ -18546,9 +18618,16 @@
         "drops a goal the previous provider left behind on the other side of a handoff",
         "keeps a goal the incoming provider set after the handoff"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-dock-goal-state"],
+        "2": ["m2c1-dock-goal-state"],
+        "3": ["m2c1-dock-goal-state"],
+        "4": ["m2c1-dock-goal-state"],
+        "5": ["m2c1-dock-goal-state"],
+        "6": ["m2c1-dock-goal-state"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadGoalTiming.test.ts",
@@ -18558,9 +18637,12 @@
         "holds the current second until a full second elapses (no early flip)",
         "freezes an inactive goal at its reported total without rounding up"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-dock-goal-state"],
+        "2": ["m2c1-dock-goal-state"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadImageAuthority.test.ts",
@@ -18669,8 +18751,8 @@
         "13": ["context-rows-threadResumeState-35-covered"],
         "14": ["context-rows-threadResumeState-36-covered"]
       },
-      "verifiedCases": 14,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/threadSlashCommands.sideChat.test.ts",
@@ -25696,9 +25778,12 @@
         "renames an environment record by its connection key (C1 F8)",
         "restores an environment reconnect under its own connection key without clobbering the same child's direct row (C1 F3)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "107": ["m2c1-proof80b-remote-thread-state"],
+        "120": ["m2c1-proof80b-remote-resync-history"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/rendererActionStore.test.ts",
@@ -25906,8 +25991,8 @@
         "20": ["preference-owner-sharedSettingsAuthority-5-covered"],
         "21": ["preference-owner-sharedSettingsAuthority-5-covered"]
       },
-      "verifiedCases": 21,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/sharedSettingsStore.hydration.test.ts",
@@ -25956,7 +26041,7 @@
         "19": ["preference-owner-sharedSettingsStore-15-covered"],
         "20": ["preference-owner-sharedSettingsStore-16-covered"]
       },
-      "verifiedCases": 17,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -26049,7 +26134,7 @@
         "49": ["preference-owner-sharedSettingsStore-36-integration"],
         "50": ["preference-owner-sharedSettingsStore-37-integration"]
       },
-      "verifiedCases": 30,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -26448,9 +26533,15 @@
         "preserves persisted finished tasks across pre-hydration mutations in browser IndexedDB mode",
         "handles overlapping rehydrate(), persist.clearStorage(), and reset during in-flight hydration"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["m2c1-proof80b-bg-tasks-store"],
+        "2": ["m2c1-proof80b-bg-tasks-store"],
+        "3": ["m2c1-proof80b-bg-tasks-store"],
+        "4": ["m2c1-proof80b-bg-tasks-store"],
+        "5": ["m2c1-proof80b-bg-tasks-store"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/threadCreation.test.ts",
@@ -26869,10 +26960,11 @@
       "mapped": {
         "1": ["reviewed-workspace-rows"],
         "2": ["reviewed-workspace-rows"],
-        "4": ["reviewed-workspace-rows"]
+        "4": ["reviewed-workspace-rows"],
+        "3": ["m2c1-proof80b-workspace-selectors-compact"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/workspaceStore.test.ts",
@@ -26907,10 +26999,11 @@
         "10": ["reviewed-workspace-rows"],
         "11": ["reviewed-workspace-rows"],
         "12": ["reviewed-workspace-rows"],
-        "13": ["reviewed-workspace-rows"]
+        "13": ["reviewed-workspace-rows"],
+        "14": ["m2c1-proof80b-workspace-store-rejected"]
       },
-      "verifiedCases": 13,
-      "status": "partial"
+      "verifiedCases": 14,
+      "status": "verified"
     },
     {
       "source": "src/renderer/streamdownStyles.test.ts",
@@ -29595,9 +29688,11 @@
         "keeps Notes on the terminal's project when it takes over from the terminal's split",
         "moves Notes off the terminal's project when that project is removed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "22": ["m2c1-proof80b-aux-panel-thread-info"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.test.tsx",
@@ -29876,10 +29971,11 @@
         "2": ["reviewed-b-terminal_tabs"],
         "4": ["reviewed-b-terminal_tabs"],
         "5": ["reviewed-b-terminal_tabs"],
-        "8": ["reviewed-b-terminal_tabs"]
+        "8": ["reviewed-b-terminal_tabs"],
+        "3": ["m2c1-proof80b-bottom-terminal-collapse"]
       },
-      "verifiedCases": 7,
-      "status": "partial"
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.test.tsx",
@@ -30702,10 +30798,11 @@
         "1": ["reviewed-workspace-rows"],
         "4": ["reviewed-workspace-rows"],
         "3": ["reviewed-b-workspace_hub"],
-        "5": ["reviewed-b-workspace_hub"]
+        "5": ["reviewed-b-workspace_hub"],
+        "2": ["m2c1-proof80b-workspace-switcher-two"]
       },
-      "verifiedCases": 4,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.test.tsx",
@@ -31586,8 +31683,8 @@
         "4": ["pr-actions-placecomments"],
         "5": ["pr-actions-placecomments"]
       },
-      "verifiedCases": 5,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/prReviewDraftStore.test.ts",
@@ -31607,8 +31704,8 @@
         "4": ["pr-actions-prreviewdraftstore"],
         "5": ["pr-actions-prreviewdraftstore"]
       },
-      "verifiedCases": 5,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/changes/unifiedPatch.test.ts",
@@ -32755,8 +32852,8 @@
         "2": ["pr-actions-prviewedfiles"],
         "3": ["pr-actions-prviewedfiles"]
       },
-      "verifiedCases": 3,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsOverlay/viewed/useSyncedPrViewedFiles.test.tsx",
@@ -32776,8 +32873,8 @@
         "4": ["pr-actions-usesyncedprviewedfiles"],
         "5": ["pr-actions-usesyncedprviewedfiles"]
       },
-      "verifiedCases": 5,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/PullRequestsView/PullRequestsView.test.tsx",

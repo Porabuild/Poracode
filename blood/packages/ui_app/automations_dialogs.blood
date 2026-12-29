@@ -1,7 +1,7 @@
 namespace ui_app
 
 fn automation_modals(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     if !data.deleting.is_empty() {
         modal(s, mut v, "delete-automation", s.catalog.text("Delete automation?"), t,
             hero.Panel { header_icon: .Some(.Trash2) }, .Automations(.DeleteCancel)) { mut v =>

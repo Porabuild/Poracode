@@ -746,6 +746,16 @@ test "an idle replay refusal schedules an owner snapshot before ordinary reads a
     assert c.cursor==6 && c.origin=="e1" && c.refresh_serial==0
     assert c.socket==ws.serial && c.phase==.Live
     assert c.timeline.loading && se_queued(c,"thread-history") && !se_queued(c,"websocket-ticket")
+    let .Some(interest)=c.take() else {assert false;return}
+    assert interest.method=="SEND" && interest.body.contains("thread-item-interests")
+    let .Some(hist)=c.take() else {assert false;return}
+    assert hist.operation=="thread-history"
+    let base_hist=provide {std.sys.Host} {se_read_case("thread-history")?}
+    let updated=base_hist.replace("\"snapshotSeq\": 42","\"snapshotSeq\": 9").replace("\"title\": \"Fixture thread\"","\"title\": \"Remote thread resynced\"").replace("Fixture response","Resynced response")
+    assert c.accept(hist,200,updated,"")
+    assert !c.timeline.loading && c.timeline.seq==9 && c.timeline.cut==9
+    assert c.timeline.items.len()==1 && c.timeline.items[0].body()=="Resynced response"
+    assert c.workspace.threads[0].title=="Remote thread resynced"
 }
 
 test "a raced in-place catalog response never rolls back the socket or silently replaces its origin" {

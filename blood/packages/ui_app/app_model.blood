@@ -52,6 +52,7 @@ pub enum Msg {
     ThreadRename(ThreadRenameEvent)
     ThreadRemoval(ThreadRemovalEvent)
     Docks {action:DockAction}
+    DockItem {action:DockItemAction}
     ToolRail {action:ToolRailAction}
     Notes {action:ProjectNotesAction}
     Devices {action:DeviceAction}
@@ -76,6 +77,7 @@ pub enum Msg {
     JumpToEnd
     RetryOlder
     Prompt {action:PromptAction}
+    PromptRail {action:PromptRailAction}
     ExpandGroup { index: u64, revision: u64 }
     AllSegments { index: u64, revision: u64 }
     ExpandSegment { index: u64, revision: u64, part: u64 }
@@ -227,6 +229,7 @@ pub struct Model {
     pub notes:ProjectNotesUi=ProjectNotesUi {}
     pub devices:DevicesUi=devices_ui_new()
     pub vision:AgentVisionUi=vision_ui_new()
+    pub docks_ui:ThreadDocksUi=ThreadDocksUi {}
     pub browser:state.BrowserPane=state.BrowserPane.new()
     pub browser_image:BrowserTexture=BrowserTexture {}
     pub device_picture:LivePicture=LivePicture {}
@@ -321,6 +324,7 @@ pub struct Model {
     pub pending_ui: PendingQueueUi = PendingQueueUi {}
     pub find: FindUi = FindUi {}
     pub transcript: TranscriptView = TranscriptView {}
+    pub prompt_rail: PromptRailUi = PromptRailUi {}
     transcript_sending: bool = false
     pub older: state.OlderHistory = state.OlderHistory.new()
     pub image_viewer: ImageViewerUi = ImageViewerUi {}

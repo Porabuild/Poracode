@@ -1,19 +1,20 @@
 namespace state
 
-priv fn discovery_news_card_view(s: DiscoveryNewsState) -> Option<DiscoveryNewsCardView> {
+priv fn discovery_news_card_view(s: DiscoveryNewsState) -> Option<std.Box<DiscoveryNewsCardView>> {
     let .Some(open_id) = s.open_highlight else { return .None }
     if !s.mounted || !s.enabled { return .None }
+    let pool = s.pool.view()
     let index: i64 = -1i64
-    for i in 0..s.pool.highlights.len() {
-        if s.pool.highlights[i].id == open_id { index = i.to_i64(); break }
+    for i in 0..pool.highlights.len() {
+        if pool.highlights[i].id == open_id { index = i.to_i64(); break }
     }
     if index < 0i64 { return .None }
-    let highlight = s.pool.highlights[index.to_u64()].clone()
+    let highlight = pool.highlights[index.to_u64()]
     let next_id = ""
     let has_next = false
-    if s.pool.highlights.len() > 1u64 {
-        let next_index = (index.to_u64() + 1u64) % s.pool.highlights.len()
-        next_id = s.pool.highlights[next_index].id.clone()
+    if pool.highlights.len() > 1u64 {
+        let next_index = (index.to_u64() + 1u64) % pool.highlights.len()
+        next_id = pool.highlights[next_index].id.clone()
         has_next = true
     }
     let card = DiscoveryNewsCardView {
@@ -27,7 +28,7 @@ priv fn discovery_news_card_view(s: DiscoveryNewsState) -> Option<DiscoveryNewsC
             card.feature_action_key = feature.action_key.clone()
         }
     }
-    .Some(card)
+    .Some(std.Box.new(move card))
 }
 
 pub fn discovery_news_view(s: DiscoveryNewsState) -> DiscoveryNewsView {
@@ -40,16 +41,16 @@ pub fn discovery_news_view(s: DiscoveryNewsState) -> DiscoveryNewsView {
     }
     view.dot_count = std.num.min(5u64, view.entry_count)
     view.position = if view.dot_count > 0u64 { view.index % view.dot_count } else { 0u64 }
-    view.pause_pressed = s.visit.paused
-    view.pause_label_key = if s.visit.paused { "Resume news" } else { "Pause news" }
+    view.pause_pressed = s.visit.view().paused
+    view.pause_label_key = if view.pause_pressed { "Resume news" } else { "Pause news" }
     view.paused = discovery_news_paused(s)
     view.aria_live = if view.paused { "polite" } else { "off" }
     view.rotate_ms = discovery_news_rotate_ms(s)
     view.deadline_ms = if s.typing && s.typing_deadline != 0u64 { .Some(s.typing_deadline) }
         else if s.has_rotation_deadline && !view.paused { .Some(s.rotation_deadline) }
         else { .None }
-    if s.mounted && s.enabled && s.current is .Some(current) {
-        let item = current.clone()
+    if s.mounted && s.enabled && s.current is .Some(current_box) {
+        let item = current_box.get()
         view.has_item = true
         view.show_controls = s.entries.len() > 1u64
         view.can_prev = view.show_controls && view.index > 0u64
@@ -58,7 +59,7 @@ pub fn discovery_news_view(s: DiscoveryNewsState) -> DiscoveryNewsView {
             updated.expanded = s.open_highlight.is_some()
             item.action = .Some(updated)
         }
-        view.item = .Some(item)
+        view.item = .Some(std.Box.new(move item))
         view.slot_key = s.current_slot_key.clone()
     }
     view.card = discovery_news_card_view(s)

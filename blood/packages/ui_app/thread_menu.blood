@@ -346,7 +346,7 @@ pub fn thread_removal_dialog(s: Model, mut v: ui.View<Msg>) {
     let extra = std.f32.min(264.0, shown)
     let phone = compact(s.surface, v.width())
     if phone {
-        let height = compact_sheet_insets(s.appearance_ui.css.metrics) + 168.0 + extra
+        let height = compact_sheet_insets(s.appearance_ui.css.view().metrics) + 168.0 + extra
         compact_layer(s, mut v, "delete-thread", title, t, hero.Panel { height, padding: 10.0, gap: 8.0 }, true, .ThreadRemoval(.Close)) { mut v =>
             removal_body(s, mut v, t, true)
         }

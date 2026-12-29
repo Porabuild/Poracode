@@ -12,7 +12,7 @@ fn automation_dropdown(mut v: ui.View<Msg>, s: Model, key: str, field: str, t: h
     let label = automation_pick_display(s, field)
     automation_action_button(mut v, key, automation_pick_label(s, field), label, t, ActionStyle {
         width: if small { 0.0 } else { 260.0 }, height: 32.0, size: 12.0, trailing: .Some(.ChevronDown)
-        active: s.automations.data.pick == field
+        active: s.automations.data.view().pick == field
     }, .PickOpen { field: field.clone() })
 }
 
@@ -64,7 +64,7 @@ fn automation_run_icon(s: Model, mut v: ui.View<Msg>, key: str, status: str, t: 
 }
 
 fn automation_errors(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
-    let data = s.automations.data
+    let data = s.automations.data.view()
     if !data.error.is_empty() {
         hero.text(mut v, "error", data.error, t, hero.Text { size: 12.0, color: .Some(t.danger), width: .Fill })
     }

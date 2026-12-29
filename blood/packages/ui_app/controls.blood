@@ -139,7 +139,7 @@ priv fn switch_theme(s: Model, t: hero.theme.Theme) -> hero.theme.Theme {
     let hover = hero.core.rgba32(paint.switch_track_hover)
     if s.appearance.preset != protocol.DEFAULT_THEME_ID {
         // Embedded previews may supply a different, unsaved surface.
-        let base = if t.surface == hero.core.rgba32(s.appearance_ui.css.paint.content_surface_fill) {
+        let base = if t.surface == hero.core.rgba32(s.appearance_ui.css.view().paint.content_surface_fill) {
             s.theme.surface
         } else { t.surface }
         track = if dark { hero.core.mix_oklab(base, t.foreground, 0.30) }
@@ -162,7 +162,7 @@ pub fn app_select(s:Model,mut v:ui.View<Msg>,key:str,label:str,picker:hero.Picke
     let h=m.trigger_height
     let offset=m.trigger_glyph_end
     let ft=field_surface(s,mut v,t,font.size)
-    let theme=hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.paint.trigger_glyph),..ft}
+    let theme=hero.theme.Theme {muted:hero.core.rgba32(s.appearance_ui.css.view().paint.trigger_glyph),..ft}
     let base=v.scope_id().child(key)
     let control=base.child("field").child("control")
     hero.select(mut v,key,label,picker,theme,spec,send)
@@ -236,7 +236,7 @@ priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked:
 priv fn app_checkbox(s:Model,mut v:ui.View<Msg>,key:str,label:str,checked:bool,t:hero.theme.Theme,
     spec:hero.Choice,move change:Msg,full_width:bool=false) {
     let m=control_metrics(s,v.width())
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let id=v.scope_id().child(key)
     let fill=hero.core.rgba32(p.checkbox_fill)
     let theme=hero.theme.Theme {

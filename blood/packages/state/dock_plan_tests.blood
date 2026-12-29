@@ -1,0 +1,69 @@
+namespace state
+
+priv fn dp_plan_item(id: str, steps_json: str, status: str = "completed") -> ContextRowsItem {
+    ContextRowsItem { id: id.clone(), kind: "plan", status: status.clone(), payload: "{\"steps\":$steps_json}" }
+}
+
+priv fn dp_plan_stream_item(id: str, text: str) -> ContextRowsItem {
+    ContextRowsItem {
+        id: id.clone(), kind: "plan", status: "updated", payload: "{}",
+        streams: [ContextRowsStream { role: "plan_text", text: text.clone() }],
+    }
+}
+
+test "selects the latest structured plan item and tracks the active step" {
+    let store = PlanDockStore.new()
+    let p1 = dp_plan_item("p1", r#"[{"step":"Read code","status":"completed"},{"step":"Edit file","status":"in_progress"},{"step":"Run tests","status":"pending"}]"#)
+    let snap = context_rows_snapshot(["p1"], [p1])
+    let .Some(dock) = store.select_from_snapshot("t1", 1, 1, false, snap) else { assert false; return }
+    assert dock.source_item_id == "p1" && dock.active_index == 1 && dock.steps.len() == 3
+    assert plan_dock_completed_count(dock) == 1
+    assert plan_dock_progress_percent(dock) == 33
+    assert plan_dock_has_in_progress(dock)
+    assert plan_dock_displayed_indices(dock, true) == [1u64]
+    assert plan_dock_displayed_indices(dock, false) == [0u64, 1u64, 2u64]
+}
+
+test "carries forward completion status from compatible plans and retires when completed" {
+    let store = PlanDockStore.new()
+    let p1 = dp_plan_item("p1", r#"[{"step":"A","status":"completed"},{"step":"B","status":"pending"},{"step":"C","status":"pending"}]"#)
+    let p2 = dp_plan_item("p2", r#"[{"step":"A","status":"pending"},{"step":"B","status":"in_progress"},{"step":"C","status":"pending"}]"#)
+    let snap = context_rows_snapshot(["p1", "p2"], [p1, p2])
+    let .Some(dock) = store.select_from_snapshot("t1", 1, 1, false, snap) else { assert false; return }
+    assert dock.source_item_id == "p2"
+    assert dock.steps[0].status == .Completed && dock.steps[1].status == .InProgress
+    let done = dp_plan_item("p3", r#"[{"step":"A","status":"completed"},{"step":"B","status":"completed"}]"#)
+    assert store.select_from_snapshot("t1", 2, 2, true, context_rows_snapshot(["p3"], [done])).is_none()
+}
+
+test "retires and un-retires a plan when the same source item updates" {
+    let store = PlanDockStore.new()
+    let p1 = dp_plan_item("p1", r#"[{"step":"A","status":"in_progress"},{"step":"B","status":"pending"}]"#)
+    let snap1 = context_rows_snapshot(["p1"], [p1])
+    assert store.select_from_snapshot("t1", 1, 1, false, snap1).is_some()
+    store.retire("t1", "p1")
+    assert store.select_from_snapshot("t1", 1, 1, false, snap1).is_none()
+    let p1_updated = dp_plan_item("p1", r#"[{"step":"A","status":"completed"},{"step":"B","status":"in_progress"}]"#)
+    let snap2 = context_rows_snapshot(["p1"], [p1_updated])
+    let .Some(restored) = store.select_from_snapshot("t1", 1, 2, true, snap2) else { assert false; return }
+    assert restored.source_item_id == "p1" && restored.steps[0].status == .Completed
+    store.set_collapsed("t1", true)
+    assert store.is_collapsed("t1") && !store.is_collapsed("t2")
+}
+
+test "parses streamed plan_text and respects provider handoff boundaries" {
+    let store = PlanDockStore.new()
+    let old = dp_plan_item("p0", r#"[{"step":"Old","status":"pending"}]"#)
+    let handoff = ContextRowsItem { id: "h1", kind: "provider_handoff", status: "completed", payload: "{}" }
+    let stream = dp_plan_stream_item("p1", "- [x] Done step\n- [>] Active step\n- [ ] Next step")
+    let snap = context_rows_snapshot(["p0", "h1", "p1"], [old, handoff, stream])
+    let .Some(dock) = store.select_from_snapshot("t1", 1, 1, false, snap) else { assert false; return }
+    assert dock.source_item_id == "p1" && dock.source_kind == "plan_text"
+    assert dock.steps.len() == 3 && dock.steps[0].status == .Completed
+    assert dock.steps[1].status == .InProgress && dock.steps[2].status == .Pending
+    let retained = plan_dock_retained_ids(snap)
+    assert retained.contains("p1") && !retained.contains("p0")
+    assert plan_dock_states_equal(.Some(dock.clone()), .Some(dock))
+    let tl = Timeline.new("t1", "")
+    assert store.select_from_timeline(tl).is_none()
+}

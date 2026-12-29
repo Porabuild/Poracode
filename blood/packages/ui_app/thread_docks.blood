@@ -126,6 +126,7 @@ pub fn Model.dock_available_sections(s: Model, thread: state.Thread) -> Vec<str>
     out.push("info")
     out.push("context")
     if s.dock_usage_view(thread).visible { out.push("usage") }
+    for kind in s.dock_items_available_sections() { out.push(kind.clone()) }
     move out
 }
 
@@ -135,7 +136,8 @@ pub fn Model.dock_visible_sections(s: Model, thread: state.Thread) -> Vec<str> {
 
 pub fn Model.dock_worktree_pending(s:Model) -> bool {
     let c=s.connection
-    if s.checkout.launch.provisioning() && s.checkout.launch.thread==c.timeline.thread {return true}
+    let launch = s.checkout.launch.view()
+    if launch.provisioning() && launch.thread==c.timeline.thread {return true}
     if c.timeline.thread.is_empty() || !(s.thread_commands.provisioning.any {id=>id==c.timeline.thread}) {return false}
     c.workspace.threads.any {row=>row.id==c.timeline.thread && row.status=="launching" && row.worktree.is_empty()}
 }
@@ -161,7 +163,7 @@ pub fn Model.clear_right_panel_for_tools(mut s: Model) {
     if s.ports.open { s.ports.close(mut s.connection) }
     if s.workflow.open { s.workflow_action(.Close) }
     if s.browser.requested {s.browser.close(mut s.connection)}
-    if s.side_chat_open() {state.side_chat_close_all_panels(mut s.side_chat.actions.panels)}
+    if s.side_chat_open() { let actions = s.side_chat.actions.view_of_mut(); state.side_chat_close_all_panels(mut actions[0].panels) }
     if s.notes.open {s.close_project_notes()}
     if s.devices.open {s.close_devices()}
     s.close_navigation()

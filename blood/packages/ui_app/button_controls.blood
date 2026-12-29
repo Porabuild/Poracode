@@ -47,7 +47,7 @@ priv fn composer_button(role:ButtonUse) -> bool {
 /// Toolbar colors are element colors. Resolve each wash on this exact
 /// editor or collapsed pill before applying any group opacity.
 priv fn composer_button_paint(s:Model,base:hero.core.RgbaColor,spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let blocked=spec.disabled || spec.pending
     let (fill,over,down,ink)=if usage==.ComposerAdd {
         (p.composer_add_bg,p.composer_add_hovered,p.composer_add_pressed,p.composer_add_fg)
@@ -63,7 +63,7 @@ priv fn composer_button_paint(s:Model,base:hero.core.RgbaColor,spec:hero.Button,
     let rest=css_over(base,hero.core.rgba32(fill))
     let label=css_over(rest,hero.core.rgba32(ink))
     if blocked {
-        let opacity=if usage==.Composer {s.appearance_ui.css.metrics.composer_disabled_alpha} else {s.theme.disabled_opacity}
+        let opacity=if usage==.Composer {s.appearance_ui.css.view().metrics.composer_disabled_alpha} else {s.theme.disabled_opacity}
         let muted=control_tint(base,rest,opacity.to_f64())
         return ButtonPaint {bg:muted,hover:muted,down:muted,ink:control_tint(base,label,opacity.to_f64())}
     }
@@ -76,7 +76,7 @@ priv fn composer_button_paint(s:Model,base:hero.core.RgbaColor,spec:hero.Button,
 
 priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
     spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
-    let p=s.appearance_ui.css.paint
+    let p=s.appearance_ui.css.view().paint
     let fill=hero.core.rgba32(p.button_bg)
     let hover=hero.core.rgba32(p.button_bg_hover)
     let down=hero.core.rgba32(p.button_bg_pressed)

@@ -202,7 +202,7 @@ priv fn tool_height(s:Model,layout:ToolLayout,pane:state.AddPane) -> f32 {
     }
     if !small && pane==.Root && (m.available || s.connection.can_plan(s.composer.current.selection)) {notes+=3.0}
     if small {
-        let css=s.appearance_ui.css.metrics
+        let css=s.appearance_ui.css.view().metrics
         let (inset,_)=composer_sheet_insets(css)
         return inset+rows.to_f32()*css.sheet_row_h+rows.saturating_sub(1).to_f32()*css.sheet_row_gap+notes
     }
@@ -236,7 +236,7 @@ pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     let desired=tool_height(s,layout,pane)
     let h=std.f32.max(86.0,std.f32.min(v.height()-24.0,desired))
     if small {
-        let (inset,gap)=composer_sheet_insets(s.appearance_ui.css.metrics)
+        let (inset,gap)=composer_sheet_insets(s.appearance_ui.css.view().metrics)
         compact_layer(s,mut v,"add-menu",s.catalog.text("Add to composer"),t,
             hero.Panel {width:320.0,height:h,gap,dismiss_outside:true},true,.Media(.Close)) {mut v=>
             add_content(s,mut v,t,layout,std.f32.max(1.0,h-inset))

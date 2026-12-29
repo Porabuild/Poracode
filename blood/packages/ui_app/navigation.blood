@@ -183,7 +183,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
     }
     if s.page == .Draft {
         let w=std.f32.max(1.0,v.width()-2.0*(m.page_inset+6.0*m.unit+m.composer_outer_edge))
-        let p=s.appearance_ui.css.paint
+        let p=s.appearance_ui.css.view().paint
         let fill=css_over(t.background,hero.core.rgba32(p.composer_outer_fill))
         let border=css_over(fill,hero.core.rgba32(p.composer_outer_edge))
         let style=ui.Style {bg:.Some(hero.ink(fill)),radius:m.composer_outer_radius,border:.Some(hero.ink(border)),border_w:m.composer_outer_edge,

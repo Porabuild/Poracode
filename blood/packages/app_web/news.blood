@@ -47,7 +47,8 @@ pub fn news_output(handle:u64,mode:u32,mut out:[u8]) -> u32 {
             let current=s.model.news
             let name=s.model.catalog.text(current.view.section_label_key)
             let description=s.model.catalog.text(current.view.roledescription_key)
-            let details=if current.view.card is .Some(card) {
+            let details=if current.view.card is .Some(card_box) {
+                let card=card_box.view()
                 let name=s.model.catalog.text(card.card_label_key)
                 let value="${current.caption.point} ${card.label} ${card.text} ${current.caption.position}"
                 "{\"label\":${std.json.encode(name)},\"text\":${std.json.encode(value)}}"

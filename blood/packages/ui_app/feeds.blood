@@ -20,14 +20,14 @@ pub fn feed_local(index: u64) -> u64 {
 pub fn Model.feed_revision(s: Model, index: u64) -> u64 {
     let feed = feed_of(index)
     if feed == FEED_MAIN { return s.connection.timeline.revision }
-    if feed == FEED_SIDE_CHAT { return s.side_chat.transcript.timeline.revision }
+    if feed == FEED_SIDE_CHAT { return s.side_chat.transcript.view().timeline.revision }
     if feed == FEED_PR_ASK { return s.pr_ask.transcript.timeline.revision }
     0
 }
 
 pub fn Model.feed_latest(s: Model, feed: u64) -> Option<u64> {
     if feed == FEED_MAIN { return s.connection.timeline.latest }
-    if feed == FEED_SIDE_CHAT { return s.side_chat.transcript.timeline.latest }
+    if feed == FEED_SIDE_CHAT { return s.side_chat.transcript.view().timeline.latest }
     if feed == FEED_PR_ASK { return s.pr_ask.transcript.timeline.latest }
     .None
 }
@@ -46,7 +46,8 @@ pub fn Model.feed_item_id(s: Model, index: u64) -> str {
         return if local < s.connection.timeline.items.len() { s.connection.timeline.items[local].id.clone() } else { "" }
     }
     if feed == FEED_SIDE_CHAT {
-        return if local < s.side_chat.transcript.timeline.items.len() { s.side_chat.transcript.timeline.items[local].id.clone() } else { "" }
+        let tr = s.side_chat.transcript.view()
+        return if local < tr.timeline.items.len() { tr.timeline.items[local].id.clone() } else { "" }
     }
     if feed == FEED_PR_ASK {
         return if local < s.pr_ask.transcript.timeline.items.len() { s.pr_ask.transcript.timeline.items[local].id.clone() } else { "" }
@@ -60,9 +61,11 @@ pub fn Model.feed_expand_tool(mut s: Model, position: u64, revision: u64) {
     if feed == FEED_MAIN {
         s.connection.expand_tool(local, revision)
     } else if feed == FEED_SIDE_CHAT {
-        s.side_chat.transcript.timeline.expand_tool(s.connection.tools, local, revision)
-        s.side_chat.transcript.timeline.title_calls(s.catalog, s.call_place())
-        s.side_chat.transcript.typeset_revision = 0
+        let place = s.call_place()
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.expand_tool(s.connection.tools, local, revision)
+        tr[0].timeline.title_calls(s.catalog, place)
+        tr[0].typeset_revision = 0
     } else if feed == FEED_PR_ASK {
         s.pr_ask.transcript.timeline.expand_tool(s.connection.tools, local, revision)
         s.pr_ask.transcript.timeline.title_calls(s.catalog, s.call_place())
@@ -76,7 +79,8 @@ pub fn Model.feed_reveal_tool(mut s: Model, position: u64, revision: u64, row: O
     if feed == FEED_MAIN {
         s.connection.timeline.reveal(local, revision, row)
     } else if feed == FEED_SIDE_CHAT {
-        s.side_chat.transcript.timeline.reveal(local, revision, row)
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.reveal(local, revision, row)
     } else if feed == FEED_PR_ASK {
         s.pr_ask.transcript.timeline.reveal(local, revision, row)
     }
@@ -89,8 +93,9 @@ pub fn Model.feed_unfold(mut s: Model, index: u64, revision: u64) {
         if s.connection.timeline.revision != revision || local >= s.connection.timeline.items.len() { return }
         s.connection.timeline.items[local].unfolded = !s.connection.timeline.items[local].unfolded
     } else if feed == FEED_SIDE_CHAT {
-        if s.side_chat.transcript.timeline.revision != revision || local >= s.side_chat.transcript.timeline.items.len() { return }
-        s.side_chat.transcript.timeline.items[local].unfolded = !s.side_chat.transcript.timeline.items[local].unfolded
+        let tr = s.side_chat.transcript.view_of_mut()
+        if tr[0].timeline.revision != revision || local >= tr[0].timeline.items.len() { return }
+        tr[0].timeline.items[local].unfolded = !tr[0].timeline.items[local].unfolded
     } else if feed == FEED_PR_ASK {
         if s.pr_ask.transcript.timeline.revision != revision || local >= s.pr_ask.transcript.timeline.items.len() { return }
         s.pr_ask.transcript.timeline.items[local].unfolded = !s.pr_ask.transcript.timeline.items[local].unfolded
@@ -103,7 +108,8 @@ pub fn Model.feed_pan_code(mut s: Model, item: u64, revision: u64, block: u64, l
     if feed == FEED_MAIN {
         s.connection.timeline.pan_code(local, revision, block, limit, amount, mode)
     } else if feed == FEED_SIDE_CHAT {
-        s.side_chat.transcript.timeline.pan_code(local, revision, block, limit, amount, mode)
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.pan_code(local, revision, block, limit, amount, mode)
     } else if feed == FEED_PR_ASK {
         s.pr_ask.transcript.timeline.pan_code(local, revision, block, limit, amount, mode)
     }
@@ -115,7 +121,8 @@ pub fn Model.feed_wrap_code(mut s: Model, item: u64, revision: u64, block: u64) 
     if feed == FEED_MAIN {
         s.connection.timeline.wrap_code(local, revision, block)
     } else if feed == FEED_SIDE_CHAT {
-        s.side_chat.transcript.timeline.wrap_code(local, revision, block)
+        let tr = s.side_chat.transcript.view_of_mut()
+        tr[0].timeline.wrap_code(local, revision, block)
     } else if feed == FEED_PR_ASK {
         s.pr_ask.transcript.timeline.wrap_code(local, revision, block)
     }
@@ -163,7 +170,7 @@ pub fn Model.feed_copy_action(mut s: Model, action: TranscriptAction) {
     if feed == FEED_MAIN {
         offer_from_timeline(s.connection.timeline, mut s.selection, working, action)
     } else if feed == FEED_SIDE_CHAT {
-        offer_from_timeline(s.side_chat.transcript.timeline, mut s.selection, working, action)
+        offer_from_timeline(s.side_chat.transcript.view().timeline, mut s.selection, working, action)
     } else if feed == FEED_PR_ASK {
         offer_from_timeline(s.pr_ask.transcript.timeline, mut s.selection, working, action)
     }

@@ -58,7 +58,7 @@ fn Model.login_terminal_track(mut s: Model, scene: ui.Scene<Msg>) {
 }
 
 priv fn login_header(s: Model, mut v: ui.View<Msg>, active: state.LoginSessionActive, t: hero.theme.Theme) {
-    let m = s.appearance_ui.css.metrics
+    let m = s.appearance_ui.css.view().metrics
     let noun = s.catalog.text(if active.purpose == "install" { "install" } else if active.purpose == "update" { "update" } else { "login" })
     let title = "${active.label} $noun"
     let failed = active.failed_exit_code.is_some()
@@ -93,13 +93,13 @@ priv fn login_header(s: Model, mut v: ui.View<Msg>, active: state.LoginSessionAc
 pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
     let .Some(active) = s.login_terminal.session.active else { return }
     let t = page_theme(s)
-    let m = s.appearance_ui.css.metrics
+    let m = s.appearance_ui.css.view().metrics
     let inset = m.unit * 8.0
     let width = std.f32.max(1.0, std.f32.min(640.0, v.width() - inset * 2.0))
     let clear = ui.Color.clear()
     let scrim = ui.Style {
         overlay: true, blocks_input: true, fade_enter: true, fade_exit: true, transition: .Curve(motion.GLIDE.enter)
-        bg: .Some(hero.ink(hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.paint.black), 0.4)))
+        bg: .Some(hero.ink(hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.view().paint.black), 0.4)))
     }
     v.stack_at("login-terminal", 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
         v.button_box("backdrop", s.catalog.text("Dismiss"), .Fill, .Fill, v.style(ui.Style {
@@ -117,10 +117,10 @@ pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
                 bg: .Some(hero.ink(t.background)), border: .Some(hero.ink(t.border)), border_w: 1.0
             }) }) { mut v =>
                 v.describe_dialog()
-                surface_elevation(s, mut v, s.appearance_ui.css.effects.modal)
+                surface_elevation(s, mut v, s.appearance_ui.css.view().effects.modal)
                 login_header(s, mut v, active, t)
                 v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(m.unit * 2.0), style: v.style(ui.Style {
-                    bg: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.content_background)))
+                    bg: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.content_background)))
                 }) }) { mut v =>
                     if terminal_hub_tape_index(s, active.shell_id).is_some() {
                         terminal_surface_grid(s, mut v, active.shell_id, true, false)

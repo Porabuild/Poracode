@@ -81,7 +81,7 @@ pub struct DiscoveryNewsCardView {
 pub struct DiscoveryNewsView {
     pub enabled: bool = false
     pub has_item: bool = false
-    pub item: Option<DiscoveryNewsItem> = .None
+    pub item: Option<std.Box<DiscoveryNewsItem>> = .None
     pub slot_key: str = ""
     pub index: u64 = 0
     pub entry_count: u64 = 0
@@ -100,28 +100,28 @@ pub struct DiscoveryNewsView {
     pub hide_label_key: str = "Hide this"
     pub rotate_ms: u64 = DISCOVERY_NEWS_ROTATE_MS
     pub deadline_ms: Option<u64> = .None
-    pub card: Option<DiscoveryNewsCardView> = .None
+    pub card: Option<std.Box<DiscoveryNewsCardView>> = .None
     pub focus_request: u64 = 0
     pub entrance_count: u64 = 0
 }
 
 pub struct DiscoveryNewsState {
     pub memory: DiscoveryNewsMemory = DiscoveryNewsMemory {}
-    pub remembered: Option<DiscoveryNewsRemembered> = .None
+    pub remembered: Option<std.Box<DiscoveryNewsRemembered>> = .None
     pub mounted: bool = false
     pub visit_key: Option<u64> = .None
-    pub visit: DiscoveryNewsVisit = DiscoveryNewsVisit {}
+    pub visit: std.Box<DiscoveryNewsVisit> = std.Box.new(DiscoveryNewsVisit {})
     /// React cursor state; visit.on_screen holds the last recorded position.
     pub cursor: DiscoveryNewsCursor = DiscoveryNewsCursor {}
     pub highest_viewed: u64 = 0
-    pub world: DiscoveryNewsWorld = DiscoveryNewsWorld {}
-    pub labels: Catalog = Catalog.source()
-    pub pool: DiscoveryNewsPool = DiscoveryNewsPool {}
+    pub world: std.Box<DiscoveryNewsWorld> = std.Box.new(DiscoveryNewsWorld {})
+    pub labels: std.Box<Catalog> = std.Box.new(Catalog.source())
+    pub pool: std.Box<DiscoveryNewsPool> = std.Box.new(DiscoveryNewsPool {})
     pub base_stream: NewsStream = NewsStream.new(1)
     pub active_stream: NewsStream = NewsStream.new(1)
     pub entries: Vec<DiscoveryNewsResolved> = []
     pub current_index: u64 = 0
-    pub current: Option<DiscoveryNewsItem> = .None
+    pub current: Option<std.Box<DiscoveryNewsItem>> = .None
     pub current_slot_key: str = ""
     pub pointer_inside: bool = false
     pub focus_inside: bool = false

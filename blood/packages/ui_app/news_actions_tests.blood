@@ -2,7 +2,10 @@ namespace ui_app
 
 priv fn news_walk(mut s:Model,key:str) -> bool {
     for _i in 0..100u64 {
-        if s.news.view.item is .Some(item) && (item.id==key || item.kind==key) {return true}
+        if s.news.view.item is .Some(item_box) {
+            let item=item_box.view()
+            if item.id==key || item.kind==key {return true}
+        }
         if !s.news.act(.Next,s.news.sequence) {break}
     }
     false
@@ -34,7 +37,7 @@ test "discovery settings actions are selected from the current host and never re
         let restored=state.News {}
         restored.load(serialized,"",1000,113)
         restored.present(world,model.model.catalog)
-        assert !(restored.state.pool.items.any {row=>row.id==key})
+        assert !(restored.state.pool.view().items.any {row=>row.id==key})
     }
 }
 
@@ -57,10 +60,10 @@ test "personal activity routes to Profile while the same visit can turn off both
     assert h.model.page==.Settings && h.model.directory.active=="profile" && h.model.profile.open
     world.activity_enabled=false
     h.model.news.present(world,h.model.catalog)
-    assert !(h.model.news.state.pool.items.any {row=>row.kind=="insight" || row.kind=="usage"})
+    assert !(h.model.news.state.pool.view().items.any {row=>row.kind=="insight" || row.kind=="usage"})
     for _i in 0..8u64 {
         assert h.model.news.act(.Next,h.model.news.sequence)
-        assert !(h.model.news.view.item is .Some(item) && item.kind=="insight")
+        assert !(h.model.news.view.item is .Some(item) && item.view().kind=="insight")
     }
 }
 
@@ -102,7 +105,7 @@ test "a keyboard tip dispatches the same command as the palette shortcut and its
     fresh.load(saved,"",1000,109)
     fresh.present(world,h.model.catalog)
     assert fresh.state.memory.hidden_ids.contains("tip:palette.open")
-    assert !(fresh.state.pool.items.any {item=>item.kind=="tip"})
+    assert !(fresh.state.pool.view().items.any {item=>item.kind=="tip"})
 }
 
 test "a promotion is consumed once by the correct shell without opening a browser from the reducer" {

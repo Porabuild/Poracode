@@ -632,3 +632,55 @@ test "the mounted header protects experiment candidates during load and after ho
     let .Some(next)=h.model.connection.take() else {assert false;return}
     assert next.operation=="experiment-state" && next.serial!=req.serial
 }
+
+test "unopened thread exposes Thread info tab from Files and activates Thread info" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    // Reset to an unopened thread view before switching straight to Files.
+    model.connection.timeline.items = []
+    model.connection.timeline.loading = false
+    model.open_dock_tool("files")
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.thread_docks.panel == "files"
+    let docks_tab = "surface/workspace/thread-tool-panel/tabs/group/docks/action"
+    assert h.find(docks_tab).is_some()
+    assert h.click(docks_tab)
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.thread_docks.panel == "thread-info"
+    assert h.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+}
+
+test "thread docks panel includes backgroundTasks and plan docks in default order" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let plan_item = state.Item {
+        id: "plan-1"
+        kind: "plan"
+        status: "in_progress"
+        text: "1. First step"
+        payload: r#"{"type":"plan","steps":[{"step":"Inspect","status":"in_progress"},{"step":"Verify","status":"pending"}]}"#
+    }
+    model.connection.timeline.items.push(plan_item)
+    model.connection.timeline.revision += 1
+    let bg_task = protocol.Task {
+        task_id: "bg-1", kind: "command", category: .Some("command"),
+        description: "Run suite", command: .Some("bun test"), started_at: .Some(1000.0),
+    }
+    let _ = state.task_progress_apply_snapshot(mut model.connection.progress, "t1", [bg_task], 1, 1500)
+    model.reconcile_dock_items()
+    let available = model.dock_available_sections(model.connection.workspace.threads[0])
+    assert available.any { k => k == "plan" }
+    assert available.any { k => k == "backgroundTasks" }
+    let ordered = model.dock_visible_sections(model.connection.workspace.threads[0])
+    let plan_ix = ordered.find_index { k => k == "plan" } ?? 99u64
+    let bg_ix = ordered.find_index { k => k == "backgroundTasks" } ?? 99u64
+    let info_ix = ordered.find_index { k => k == "info" } ?? 0u64
+    assert plan_ix < bg_ix && bg_ix < info_ix
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find("surface/workspace/thread-tool-panel/content/body/plan").is_some()
+    assert h.find("surface/workspace/thread-tool-panel/content/body/backgroundTasks").is_some()
+}

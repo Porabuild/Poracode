@@ -23,15 +23,18 @@ priv fn discovery_news_hide_session(mut s: DiscoveryNewsState, id: str) -> bool 
 }
 
 priv fn discovery_news_dismiss_promotion(mut s: DiscoveryNewsState, id: str) -> bool {
-    if id.is_empty() || s.world.dismissed_promotions.contains(id) { return false }
-    s.world.dismissed_promotions = discovery_dismiss_promotion(s.world.dismissed_promotions, id)
+    if id.is_empty() || s.world.view().dismissed_promotions.contains(id) { return false }
+    let next = discovery_dismiss_promotion(s.world.view().dismissed_promotions, id)
+    let w = s.world.view_of_mut()
+    w[0].dismissed_promotions = move next
     s.effects.push(.DismissPromotion { promotion_id: id.clone() })
     true
 }
 
 pub fn discovery_news_action(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
     if !s.mounted || !s.enabled { return discovery_news_view(s) }
-    let .Some(current) = s.current.clone() else { return discovery_news_view(s) }
+    let .Some(current_box) = s.current else { return discovery_news_view(s) }
+    let current = current_box.view().clone()
     if current.highlight is .Some(highlight) {
         if s.open_highlight.is_some() {
             s.open_highlight = .None
@@ -50,7 +53,7 @@ pub fn discovery_news_action(mut s: DiscoveryNewsState, now_ms: u64) -> Discover
     match current.kind {
         "promotion" => {
             let url = discovery_promotion_url(current.promotion_id)
-            let .Some(route) = discovery_external_route(url, s.world.browser_client) else {
+            let .Some(route) = discovery_external_route(url, s.world.view().browser_client) else {
                 return discovery_news_view(s)
             }
             s.effects.push(route)
@@ -60,7 +63,7 @@ pub fn discovery_news_action(mut s: DiscoveryNewsState, now_ms: u64) -> Discover
         "announcement" => {
             if current.remote_action_kind == "url" {
                 let .Some(route) = discovery_external_route(current.remote_action_destination,
-                    s.world.browser_client) else { return discovery_news_view(s) }
+                    s.world.view().browser_client) else { return discovery_news_view(s) }
                 s.effects.push(route)
                 discovery_news_hide_device(mut s, current.id)
                 discovery_news_rebuild(mut s, now_ms)
@@ -101,7 +104,8 @@ pub fn discovery_news_action(mut s: DiscoveryNewsState, now_ms: u64) -> Discover
 
 pub fn discovery_news_dismiss(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
     if !s.mounted || !s.enabled { return discovery_news_view(s) }
-    let .Some(current) = s.current.clone() else { return discovery_news_view(s) }
+    let .Some(current_box) = s.current else { return discovery_news_view(s) }
+    let current = current_box.view().clone()
     if current.highlight is .Some(_) { s.open_highlight = .None }
     if current.kind == "changelog" {
         if current.highlight is .Some(highlight) {
@@ -123,16 +127,17 @@ pub fn discovery_news_dismiss(mut s: DiscoveryNewsState, now_ms: u64) -> Discove
 pub fn discovery_news_highlight_next(mut s: DiscoveryNewsState, now_ms: u64) -> DiscoveryNewsView {
     if !s.mounted || !s.enabled { return discovery_news_view(s) }
     let .Some(open_id) = s.open_highlight else { return discovery_news_view(s) }
-    if s.pool.highlights.len() <= 1u64 { return discovery_news_view(s) }
+    let len = s.pool.view().highlights.len()
+    if len <= 1u64 { return discovery_news_view(s) }
     let index: i64 = -1i64
-    for i in 0..s.pool.highlights.len() {
-        if s.pool.highlights[i].id == open_id { index = i.to_i64(); break }
+    for i in 0..len {
+        if s.pool.view().highlights[i].id == open_id { index = i.to_i64(); break }
     }
     if index < 0i64 { return discovery_news_view(s) }
-    let next_index = (index.to_u64() + 1u64) % s.pool.highlights.len()
-    let next = s.pool.highlights[next_index].clone()
-    discovery_news_retire(mut s, next.id)
-    s.open_highlight = .Some(next.id.clone())
+    let next_index = (index.to_u64() + 1u64) % len
+    let next_id = s.pool.view().highlights[next_index].id.clone()
+    discovery_news_retire(mut s, next_id)
+    s.open_highlight = .Some(move next_id)
     discovery_news_update_timer(mut s, now_ms)
     discovery_news_remember(mut s)
     discovery_news_view(s)

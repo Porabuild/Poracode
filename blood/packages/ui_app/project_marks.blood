@@ -34,7 +34,7 @@ pub fn project_icon_color(paint: protocol.ThemePaint, id: str) -> Option<hero.co
 /// The same component is used in the header, picker, and compact metadata.
 fn project_monogram(s:Model,mut v:ui.View<Msg>,key:str,initial:view str,slot:u64,
     t:hero.theme.Theme,small:bool) {
-    let css=s.appearance_ui.css
+    let css=s.appearance_ui.css.view()
     let metrics=css.metrics
     let paint=css.paint
     let side=if small {metrics.avatar_xs_side} else {metrics.avatar_md_side}
@@ -74,10 +74,10 @@ fn project_monogram(s:Model,mut v:ui.View<Msg>,key:str,initial:view str,slot:u64
 /// or treat a file path received from another host as a local image.
 pub fn project_avatar(s:Model,mut v:ui.View<Msg>,key:str,p:state.Project,
     t:hero.theme.Theme,small:bool=false,texture:Option<ui.ImageId> = .None) {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let side=if small {m.avatar_xs_side} else {m.avatar_md_side}
     if p.mark is .Glyph {name,color} && project_glyph(name) is .Some(mark) {
-        let tint=project_icon_color(s.appearance_ui.css.paint,color) ?? t.foreground
+        let tint=project_icon_color(s.appearance_ui.css.view().paint,color) ?? t.foreground
         draw_lucide(mut v,key,mark,side,tint)
         return
     }

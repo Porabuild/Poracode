@@ -69,7 +69,7 @@ test "a launch creates the thread, makes the worktree, records it and then start
     h.model.checkout_event(.Mode(.WorktreeWithChanges))
     let project = h.model.selected_project.clone()
     dc_send(mut h, "Fix the sidebar")
-    let thread = h.model.checkout.launch.thread.clone()
+    let thread = h.model.checkout.launch.view().thread.clone()
     assert !thread.is_empty() && h.model.page == .Conversation && h.model.connection.timeline.thread == thread
     assert h.model.dock_worktree_pending() && h.model.composer.current.doc.value().is_empty()
     assert h.speak("$DC/timeline/transcript/pending").contains("Fix the sidebar") ||
@@ -106,7 +106,7 @@ test "a launch creates the thread, makes the worktree, records it and then start
     assert body.field("projectLocation")?.field("path")?.as_str()? == "/wt/new"
     assert h.model.connection.accept(start, 200, "{\"threadId\":\"$thread\"}", "")
     h.model.reconcile()
-    assert !h.model.checkout.launch.active()
+    assert !h.model.checkout.launch.view().active()
     let .Some(row) = h.model.connection.workspace.threads.find_index { row => row.id == thread } else { assert false; return }
     assert h.model.connection.workspace.threads[row].worktree == "/wt/new"
     // The next draft of the project keeps the mode and its default base.
@@ -119,14 +119,14 @@ test "a worktree that cannot be made gives the prompt back and starts no agent" 
     h.model.checkout_event(.Toggle)
     let project = h.model.selected_project.clone()
     dc_send(mut h, "Keep my words")
-    let thread = h.model.checkout.launch.thread.clone()
+    let thread = h.model.checkout.launch.view().thread.clone()
     let .Some(create) = dc_next(mut h, "thread-command") else { assert false; return }
     assert h.model.connection.accept(create, 200, "{\"ok\":true}", "")
     h.model.reconcile()
     let .Some(add) = dc_next(mut h, "gitAddWorktree") else { assert false; return }
     assert h.model.connection.accept(add, 422, r#"{"error":{"code":"git_failed","message":"The branch exists."}}"#, "")
     h.model.reconcile()
-    assert !h.model.checkout.launch.active() && dc_next(mut h, "thread-start-existing").is_none()
+    assert !h.model.checkout.launch.view().active() && dc_next(mut h, "thread-start-existing").is_none()
     let .Some(row) = h.model.connection.workspace.threads.find_index { row => row.id == thread } else { assert false; return }
     assert h.model.connection.workspace.threads[row].status == "error"
     h.model.draft(project)
@@ -137,7 +137,7 @@ test "a conversation deleted while its worktree is made takes the worktree with 
     let h = provide { std.sys.Host } { dc_open(false)? }
     h.model.checkout_event(.Toggle)
     dc_send(mut h, "Never mind")
-    let thread = h.model.checkout.launch.thread.clone()
+    let thread = h.model.checkout.launch.view().thread.clone()
     let .Some(create) = dc_next(mut h, "thread-command") else { assert false; return }
     assert h.model.connection.accept(create, 200, "{\"ok\":true}", "")
     h.model.reconcile()
@@ -149,7 +149,7 @@ test "a conversation deleted while its worktree is made takes the worktree with 
     let .Some(remove) = dc_next(mut h, "gitRemoveWorktree") else { assert false; return }
     let payload = std.json.Cursor.new(remove.body).field("payload")?
     assert payload.field("path")?.as_str()? == "/wt/new" && !payload.field("deleteBranch")?.as_bool()?
-    assert !h.model.checkout.launch.active()
+    assert !h.model.checkout.launch.view().active()
 }
 
 test "a draft in an existing worktree adds none and keeps its branch" {

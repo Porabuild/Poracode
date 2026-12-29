@@ -26,7 +26,7 @@ impl ui.App<Msg> for FeedbackProbe {
             empty_state(s,mut v,"compact",EmptyState {body:true,density:.Compact},400.0,"No results")
             empty_state(s,mut v,"spacious",EmptyState {body:true,density:.Spacious},400.0,"No results")
             empty_with_actions(s,mut v,"framed",EmptyState {framed:true,icon:.Some(.Box),icon_size:24.0},
-                400.0,"No skills found","Add a skill to .agents/skills.",s.appearance_ui.css.metrics.button_sm_height) {mut v=>
+                400.0,"No skills found","Add a skill to .agents/skills.",s.appearance_ui.css.view().metrics.button_sm_height) {mut v=>
                 app_button(s,mut v,"browse","Browse",t,hero.Button {size:.Sm},.Home)
             }
         }
@@ -54,7 +54,7 @@ priv fn feedback_style(h:hero.scene.Harness<FeedbackProbe,Msg>,path:str) -> ui.S
 test "inline alerts default to urgent danger and polite warning, success and information" {
     for dark in [true,false] {
         let h=feedback_probe(dark)
-        let p=h.model.model.appearance_ui.css.paint
+        let p=h.model.model.appearance_ui.css.view().paint
         for (box,label,expected,color) in [
             ("failure","alert-copy",InlineAlertRole.Alert,p.inline_alert_danger_fg)
             ("fine","status-copy",.Status,p.inline_alert_success_fg)

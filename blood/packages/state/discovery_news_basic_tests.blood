@@ -32,10 +32,18 @@ priv fn news_basic_world(now_ms: u64) -> DiscoveryNewsWorld {
     }
 }
 
-priv fn news_basic_kind(s: DiscoveryNewsState) -> str {
-    let view = discovery_news_view(s)
-    if view.item is .Some(item) { return item.kind.clone() }
+priv fn news_basic_item_id(v: DiscoveryNewsView) -> str {
+    if v.item is .Some(item) { return item.view().id.clone() }
     ""
+}
+
+priv fn news_basic_item_kind(v: DiscoveryNewsView) -> str {
+    if v.item is .Some(item) { return item.view().kind.clone() }
+    ""
+}
+
+priv fn news_basic_kind(s: DiscoveryNewsState) -> str {
+    news_basic_item_kind(discovery_news_view(s))
 }
 
 priv fn news_basic_advance_to(mut s: DiscoveryNewsState, kind: str, now_ms: u64) -> bool {
@@ -67,7 +75,8 @@ test "newsline: shows an activity insight and opens Profile from it" {
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "insight", now)
     let view = discovery_news_view(state)
-    let .Some(item) = view.item else { assert false; return }
+    let .Some(item_box) = view.item else { assert false; return }
+    let item = item_box.view()
     assert item.text == "6 days in a row · your best is 11"
     let .Some(action) = item.action else { assert false; return }
     assert action.label_key == "View profile"
@@ -97,7 +106,7 @@ test "newsline: leaves out personal stats when activity highlights are off" {
         assert news_basic_kind(state) != "insight"
         let _ = discovery_news_step(mut state, 1i64, now)
     }
-    for item in state.pool.items {
+    for item in state.pool.view().items {
         assert item.kind != "insight" && item.kind != "usage"
     }
 }
@@ -107,21 +116,21 @@ test "newsline: rotates on a timer and stops while paused" {
     let world = news_basic_world(now)
     let state = discovery_news_state()
     let view = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
-    let first = view.item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let first = news_basic_item_id(view)
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_ROTATE_MS)
-    let second = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let second = news_basic_item_id(discovery_news_view(state))
     assert second != first
     let _ = discovery_news_toggle_pause(mut state, now)
     let paused_view = discovery_news_view(state)
     assert paused_view.deadline_ms.is_none() && paused_view.pause_pressed
     assert paused_view.pause_label_key == "Resume news"
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS * 2u64)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id == second
+    assert news_basic_item_id(discovery_news_view(state)) == second
     let _ = discovery_news_toggle_pause(mut state, now + 50_000u64)
     let resumed = discovery_news_view(state)
     assert !resumed.pause_pressed && resumed.pause_label_key == "Pause news"
     let _ = discovery_news_tick(mut state, now + 70_000u64)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != second
+    assert news_basic_item_id(discovery_news_view(state)) != second
 }
 
 test "newsline: pauses for a while after a keystroke in the draft's composer" {
@@ -129,14 +138,14 @@ test "newsline: pauses for a while after a keystroke in the draft's composer" {
     let world = news_basic_world(now)
     let state = discovery_news_state()
     let view = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
-    let before = view.item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    let before = news_basic_item_id(view)
     let typing_view = discovery_news_composer_activity(mut state, now)
     assert typing_view.deadline_ms == .Some(now + DISCOVERY_NEWS_TYPING_PAUSE_MS)
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_ROTATE_MS * 2u64)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id == before
+    assert news_basic_item_id(discovery_news_view(state)) == before
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_ROTATE_MS * 2u64 + DISCOVERY_NEWS_TYPING_PAUSE_MS)
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_ROTATE_MS * 3u64 + DISCOVERY_NEWS_TYPING_PAUSE_MS)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != before
+    assert news_basic_item_id(discovery_news_view(state)) != before
 }
 
 test "newsline: promotes star differently, opens URLs in the system browser and hides everywhere" {
@@ -148,15 +157,16 @@ test "newsline: promotes star differently, opens URLs in the system browser and 
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "promotion", now)
     let mut_view = discovery_news_view(state)
-    let .Some(promo) = mut_view.item else { assert false; return }
+    let .Some(promo_box) = mut_view.item else { assert false; return }
+    let promo = promo_box.view()
     assert promo.long_dwell && promo.rotation_ms == DISCOVERY_NEWS_LONG_DWELL_MS
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_ROTATE_MS)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id == promo.id
+    assert news_basic_item_id(discovery_news_view(state)) == promo.id
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).kind != "promotion"
-    let next_id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
+    assert news_basic_item_kind(discovery_news_view(state)) != "promotion"
+    let next_id = news_basic_item_id(discovery_news_view(state))
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_LONG_DWELL_MS + DISCOVERY_NEWS_ROTATE_MS)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != next_id
+    assert news_basic_item_id(discovery_news_view(state)) != next_id
     for id in discovery_promotion_ids() {
         assert discovery_promotion_long_dwell(id) == (id == "github-star" || id == "x-poracode")
     }
@@ -168,7 +178,8 @@ test "newsline: promotes star differently, opens URLs in the system browser and 
         let _ = discovery_news_mount(mut s, .None, 7u32, w, Catalog.source(), now)
         let _ = discovery_news_take_effects(mut s)
         assert news_basic_advance_to(mut s, "promotion", now)
-        let .Some(item) = discovery_news_view(s).item else { assert false; return }
+        let .Some(item_box) = discovery_news_view(s).item else { assert false; return }
+        let item = item_box.view()
         let _ = discovery_news_action(mut s, now)
         let effects = discovery_news_take_effects(mut s)
         let opened = false
@@ -185,8 +196,8 @@ test "newsline: promotes star differently, opens URLs in the system browser and 
             }
         }
         assert opened && dismissed
-        assert s.world.dismissed_promotions.contains(item.promotion_id.clone())
-        assert discovery_news_view(s).item.clone().unwrap_or(DiscoveryNewsItem {}).id != item.id
+        assert s.world.view().dismissed_promotions.contains(item.promotion_id.clone())
+        assert news_basic_item_id(discovery_news_view(s)) != item.id
     }
 }
 
@@ -198,10 +209,12 @@ test "newsline: gives the creator promotion the regular interval" {
     let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "promotion", now)
-    let promo = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {})
+    let promo_view = discovery_news_view(state)
+    let .Some(promo_box) = promo_view.item else { assert false; return }
+    let promo = promo_box.view()
     assert promo.promotion_id == "x-creator" && !promo.long_dwell && promo.rotation_ms == DISCOVERY_NEWS_ROTATE_MS
     let _ = discovery_news_tick(mut state, now + DISCOVERY_NEWS_ROTATE_MS)
-    assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != promo.id
+    assert news_basic_item_id(discovery_news_view(state)) != promo.id
 }
 
 test "newsline: shows the short headline, expands the point, and steps to the next one" {
@@ -212,20 +225,22 @@ test "newsline: shows the short headline, expands the point, and steps to the ne
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "changelog", now)
     let view = discovery_news_view(state)
-    let .Some(item) = view.item.clone() else { assert false; return }
+    let .Some(item_box) = view.item else { assert false; return }
+    let item = item_box.view()
     let .Some(highlight) = item.highlight else { assert false; return }
     assert !item.text.is_empty() && item.text == highlight.headline
     assert view.card.is_none()
     let opened = discovery_news_action(mut state, now)
     assert opened.card.is_some() && opened.item.is_some()
-    let .Some(card) = opened.card else { assert false; return }
+    let .Some(card_box) = opened.card else { assert false; return }
+    let card = card_box.view()
     assert card.point_key == "Point {position} of {total} in {version}" && card.total == 2u64
     assert card.version == "1.8.2" && card.position >= 1u64 && card.position <= 2u64
     let _ = discovery_news_take_effects(mut state)
     let first_card_id = card.id.clone()
     let next_view = discovery_news_highlight_next(mut state, now)
-    let .Some(next_card) = next_view.card else { assert false; return }
-    assert next_card.id != first_card_id
+    let .Some(next_card_box) = next_view.card else { assert false; return }
+    assert next_card_box.view().id != first_card_id
     assert state.memory.highlight_history.retired.contains(highlight.id)
     let closed = discovery_news_highlight_close(mut state, now)
     assert closed.card.is_none()
@@ -249,7 +264,8 @@ test "newsline: runs a tip's command and remembers a closed tip on this device" 
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "tip", now)
     let view = discovery_news_view(state)
-    let .Some(item) = view.item else { assert false; return }
+    let .Some(item_box) = view.item else { assert false; return }
+    let item = item_box.view()
     assert item.tip_keys == "Ctrl+K" && item.text_key == "Run any command from the command palette"
     let _ = discovery_news_action(mut state, now)
     let effects = discovery_news_take_effects(mut state)
@@ -277,9 +293,10 @@ test "newsline: suggests an unused feature and stops once it is opened" {
     let _ = discovery_news_mount(mut state, .None, 7u32, world, Catalog.source(), now)
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "discovery", now)
-    let id = discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id
-    let .Some(item) = discovery_news_view(state).item else { assert false; return }
-    assert id.starts_with("discover:") && !item.feature_id.is_empty()
+    let disc_view = discovery_news_view(state)
+    let .Some(item_box) = disc_view.item else { assert false; return }
+    let id = item_box.view().id.clone()
+    assert id.starts_with("discover:") && !item_box.view().feature_id.is_empty()
     let _ = discovery_news_action(mut state, now)
     assert state.memory.hidden_ids.contains(id.clone())
     let effects = discovery_news_take_effects(mut state)
@@ -294,7 +311,7 @@ test "newsline: suggests an unused feature and stops once it is opened" {
     }
     assert opened
     for _step in 0..10u64 {
-        assert discovery_news_view(state).item.clone().unwrap_or(DiscoveryNewsItem {}).id != id
+        assert news_basic_item_id(discovery_news_view(state)) != id
         let _ = discovery_news_step(mut state, 1i64, now)
     }
 }
@@ -331,12 +348,12 @@ test "newsline: returns focus to the trigger when the release note card closes" 
     let _ = discovery_news_take_effects(mut state)
     assert news_basic_advance_to(mut state, "changelog", now)
     let opened = discovery_news_action(mut state, now)
-    let .Some(item) = opened.item else { assert false; return }
-    let .Some(action) = item.action else { assert false; return }
+    let .Some(item_box) = opened.item else { assert false; return }
+    let .Some(action) = item_box.view().action else { assert false; return }
     assert action.expanded
     let next = discovery_news_highlight_next(mut state, now)
-    let .Some(next_item) = next.item else { assert false; return }
-    let .Some(next_action) = next_item.action else { assert false; return }
+    let .Some(next_item_box) = next.item else { assert false; return }
+    let .Some(next_action) = next_item_box.view().action else { assert false; return }
     assert next_action.expanded
     let closed = discovery_news_highlight_close(mut state, now)
     assert closed.card.is_none() && closed.focus_request == 1u64

@@ -11,17 +11,20 @@ priv struct SideChatFailedSend {
 
 fn Model.side_chat_recover_failed_send(mut s: Model, fail: SideChatFailedSend) {
     if !fail.msg_id.is_empty() {
-        let _ = s.side_chat.transcript.timeline.remove_item(fail.msg_id)
+        let tr = s.side_chat.transcript.view_of_mut()
+        let _ = tr[0].timeline.remove_item(fail.msg_id)
     }
     if !fail.sub_id.is_empty() {
-        let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, fail.sub_id, "failed")
+        let comp = s.side_chat.composer.view_of_mut()
+        let _ = state.side_chat_outbox_update(mut comp[0].outbox, fail.sub_id, "failed")
     }
     s.side_chat.error = if fail.error.is_empty() { "Could not open this thread. Try again." } else { fail.error.clone() }
     if s.side_chat.doc.value().trim_view().is_empty() && !fail.prompt.is_empty() {
         s.side_chat.doc = hero.TextAreaState.new(fail.prompt.clone())
         s.side_chat.generation += 1
-        if s.side_chat.actions.panels.entry.clone() is .Some(entry) {
-            state.side_chat_update_draft(mut s.side_chat.actions.panels, entry.id,
+        let act = s.side_chat.actions.view_of_mut()
+        if act[0].panels.entry.clone() is .Some(entry) {
+            state.side_chat_update_draft(mut act[0].panels, entry.id,
                 fail.prompt, .None, .None, entry.existing_thread_id)
         }
     }
@@ -32,10 +35,11 @@ fn Model.side_chat_recover_failed_send(mut s: Model, fail: SideChatFailedSend) {
 
 fn Model.side_chat_start_disposal(mut s: Model, tid: str) -> bool {
     if tid.is_empty() { return false }
-    state.side_chat_queue_disposal(mut s.side_chat.actions.panels, tid)
+    let act = s.side_chat.actions.view_of_mut()
+    state.side_chat_queue_disposal(mut act[0].panels, tid)
     let fallback = s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.").to_owned()
     if s.connection.phase != .Live || !s.connection.permits("thread-command") {
-        state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid)
+        state.side_chat_disposal_failed(mut act[0].panels, tid)
         s.side_chat.delete_error = fallback.clone()
         s.side_chat.delete_failed_thread = tid.clone()
         s.side_chat.delete_retry_epoch = s.connection.epoch
@@ -56,7 +60,7 @@ fn Model.side_chat_start_disposal(mut s: Model, tid: str) -> bool {
             true
         }
         .None => {
-            state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid)
+            state.side_chat_disposal_failed(mut act[0].panels, tid)
             s.side_chat.delete_error = fallback.clone()
             s.side_chat.delete_failed_thread = tid.clone()
             s.side_chat.delete_retry_epoch = s.connection.epoch
@@ -73,7 +77,7 @@ fn Model.side_chat_dispatch_after_context(mut s: Model, client_context: str) {
     let msg_id = s.side_chat.pending_msg_id.clone()
     let sub_id = s.side_chat.pending_sub_id.clone()
     s.side_chat.pending_mode = ""
-    let .Some(entry) = s.side_chat.actions.panels.entry.clone() else { return }
+    let .Some(entry) = s.side_chat.actions.view().panels.entry.clone() else { return }
     let config = s.side_chat_config_json(entry)
     if mode == "launch" {
         let project_loc = ""
@@ -85,7 +89,7 @@ fn Model.side_chat_dispatch_after_context(mut s: Model, client_context: str) {
             return
         }
         let thread_id = s.connection.identity("side-chat")
-        let agent = if s.side_chat.selection.provider.is_empty() { entry.source.provider.clone() } else { s.side_chat.selection.provider.clone() }
+        let agent = if s.side_chat.selection.view().provider.is_empty() { entry.source.provider.clone() } else { s.side_chat.selection.view().provider.clone() }
         let launch_input = protocol.SideChatLaunchInput {
             prompt: prompt.clone(), segments: segments.clone()
             has_context: !client_context.is_empty(), client_context: client_context.clone()
@@ -95,14 +99,18 @@ fn Model.side_chat_dispatch_after_context(mut s: Model, client_context: str) {
             thread_id, agent_kind: move agent, config_json: move config
             user_message_item_id: move msg_id.clone(), has_segments: !segments.is_empty()
         }, launch_input)
-        if !state.side_chat_launch_start(mut s.side_chat.launch, mut s.connection, payload) {
-            let err = s.side_chat.launch.error.clone()
-            if !s.side_chat.launch.uncertain {
+        let launch = s.side_chat.launch.view_of_mut()
+        let started = state.side_chat_launch_start(mut launch[0], mut s.connection, payload)
+        if !started {
+            let err = launch[0].error.clone()
+            let uncertain = launch[0].uncertain
+            if !uncertain {
+                state.side_chat_launch_reset(mut launch[0])
                 s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: err })
-                state.side_chat_launch_reset(mut s.side_chat.launch)
             } else {
                 s.side_chat.error = err
-                let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, sub_id, "uncertain")
+                let comp = s.side_chat.composer.view_of_mut()
+                let _ = state.side_chat_outbox_update(mut comp[0].outbox, sub_id, "uncertain")
             }
         }
         return
@@ -126,18 +134,27 @@ fn Model.side_chat_dispatch_after_context(mut s: Model, client_context: str) {
 }
 
 pub fn Model.reconcile_side_chat(mut s: Model) {
-    if s.side_chat.actions.panels.entry.is_none() && s.side_chat.pending_mode.is_empty() &&
-        s.side_chat.launch.status == "idle" && s.side_chat.send_token == 0 &&
-        s.side_chat.interrupt_token == 0 && s.side_chat.delete_token == 0 &&
-        s.side_chat.actions.panels.pending_disposals.is_empty() &&
-        s.side_chat.actions.host == s.connection.host_id && s.side_chat.actions.epoch == s.connection.epoch {
-        return
+    let idle = {
+        let actions = s.side_chat.actions.view()
+        actions.panels.entry.is_none() && s.side_chat.pending_mode.is_empty() &&
+            s.side_chat.launch.view().status == "idle" && s.side_chat.send_token == 0 &&
+            s.side_chat.interrupt_token == 0 && s.side_chat.delete_token == 0 &&
+            actions.panels.pending_disposals.is_empty() &&
+            actions.host == s.connection.host_id && actions.epoch == s.connection.epoch
     }
-    let _ = state.side_chat_bind(mut s.side_chat.actions, s.connection)
-    if s.side_chat.turn.active && !s.side_chat.turn.completed {
-        if state.side_chat_turn_update(mut s.side_chat.turn, mut s.connection) && s.side_chat.turn.completed {
-            if !s.side_chat.turn.error.is_empty() || s.side_chat.turn.context.failed {
-                let err = if !s.side_chat.turn.error.is_empty() { s.side_chat.turn.error.clone() }
+    if idle { return }
+    let act = s.side_chat.actions.view_of_mut()
+    let _ = state.side_chat_bind(mut act[0], s.connection)
+    if s.side_chat.turn.view().active && !s.side_chat.turn.view().completed {
+        let turn_slot = s.side_chat.turn.view_of_mut()
+        if state.side_chat_turn_update(mut turn_slot[0], mut s.connection) && turn_slot[0].completed {
+            let (turn_failed, turn_err, turn_ctx) = (
+                !turn_slot[0].error.is_empty() || turn_slot[0].context.failed,
+                turn_slot[0].error.clone(),
+                turn_slot[0].result.clone() ?? ""
+            )
+            if turn_failed {
+                let err = if !turn_err.is_empty() { move turn_err }
                     else { "Could not read the thread context for side chat. Try again." }
                 let msg_id = s.side_chat.pending_msg_id.clone()
                 let prompt = s.side_chat.pending_prompt.clone()
@@ -145,42 +162,47 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
                 s.side_chat.pending_mode = ""
                 s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: err })
             } else {
-                let ctx = s.side_chat.turn.result ?? ""
-                s.side_chat_dispatch_after_context(ctx)
+                s.side_chat_dispatch_after_context(turn_ctx)
             }
         }
     }
-    if s.side_chat.launch.status == "requested" {
-        let status = state.side_chat_launch_update(mut s.side_chat.launch, mut s.connection)
+    if s.side_chat.launch.view().status == "requested" {
+        let launch_slot = s.side_chat.launch.view_of_mut()
+        let status = state.side_chat_launch_update(mut launch_slot[0], mut s.connection)
         if status == "succeeded" {
-            let tid = s.side_chat.launch.thread_id.clone()
-            let _ = state.side_chat_outbox_accept(mut s.side_chat.composer.outbox, s.side_chat.pending_sub_id)
+            let tid = launch_slot[0].thread_id.clone()
+            state.side_chat_launch_reset(mut launch_slot[0])
+            let comp = s.side_chat.composer.view_of_mut()
+            let _ = state.side_chat_outbox_accept(mut comp[0].outbox, s.side_chat.pending_sub_id)
             s.side_chat.pending_msg_id = ""
             s.side_chat.pending_prompt = ""
             s.side_chat.pending_sub_id = ""
-            if s.side_chat.actions.panels.entry.clone() is .Some(entry) {
-                state.side_chat_update_draft(mut s.side_chat.actions.panels, entry.id, "", .None, .None, tid.clone())
+            let act2 = s.side_chat.actions.view_of_mut()
+            if act2[0].panels.entry.clone() is .Some(entry) {
+                state.side_chat_update_draft(mut act2[0].panels, entry.id, "", .None, .None, tid.clone())
             }
-            s.side_chat.transcript.bind(mut s.connection, tid)
+            let tr = s.side_chat.transcript.view_of_mut()
+            tr[0].bind(mut s.connection, tid)
             s.side_chat_refresh_caption()
-            state.side_chat_launch_reset(mut s.side_chat.launch)
-        } else if status == "uncertain" || (status == "failed" && s.side_chat.launch.uncertain) {
+        } else if status == "uncertain" || (status == "failed" && launch_slot[0].uncertain) {
             // Keep the optimistic user row painted and do not restore the
             // prompt into the composer so the user cannot blindly send twice.
-            s.side_chat.error = if s.side_chat.launch.error.is_empty() {
+            let launch_err = launch_slot[0].error.clone()
+            s.side_chat.error = if launch_err.is_empty() {
                 "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."
-            } else { s.side_chat.launch.error.clone() }
-            let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, s.side_chat.pending_sub_id, "uncertain")
+            } else { move launch_err }
+            let comp = s.side_chat.composer.view_of_mut()
+            let _ = state.side_chat_outbox_update(mut comp[0].outbox, s.side_chat.pending_sub_id, "uncertain")
             s.side_chat.pending_msg_id = ""
             s.side_chat.pending_prompt = ""
             s.side_chat.pending_sub_id = ""
         } else if status == "failed" {
-            let err = s.side_chat.launch.error.clone()
+            let err = launch_slot[0].error.clone()
             let msg_id = s.side_chat.pending_msg_id.clone()
             let prompt = s.side_chat.pending_prompt.clone()
             let sub_id = s.side_chat.pending_sub_id.clone()
+            state.side_chat_launch_reset(mut launch_slot[0])
             s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: err })
-            state.side_chat_launch_reset(mut s.side_chat.launch)
         }
     }
     if s.side_chat.send_token != 0 {
@@ -189,7 +211,8 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
         if !bound {
             s.side_chat.send_token = 0
             s.side_chat.error = "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."
-            let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, s.side_chat.pending_sub_id, "uncertain")
+            let comp = s.side_chat.composer.view_of_mut()
+            let _ = state.side_chat_outbox_update(mut comp[0].outbox, s.side_chat.pending_sub_id, "uncertain")
             s.side_chat.pending_msg_id = ""
             s.side_chat.pending_prompt = ""
             s.side_chat.pending_sub_id = ""
@@ -199,16 +222,19 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
             let prompt = s.side_chat.pending_prompt.clone()
             let sub_id = s.side_chat.pending_sub_id.clone()
             if reply.ok() {
-                let _ = state.side_chat_outbox_accept(mut s.side_chat.composer.outbox, sub_id)
+                let comp = s.side_chat.composer.view_of_mut()
+                let _ = state.side_chat_outbox_accept(mut comp[0].outbox, sub_id)
                 s.side_chat.pending_msg_id = ""
                 s.side_chat.pending_prompt = ""
                 s.side_chat.pending_sub_id = ""
-                let _ = s.side_chat.transcript.load(mut s.connection)
+                let tr = s.side_chat.transcript.view_of_mut()
+                let _ = tr[0].load(mut s.connection)
             } else if reply.possibly_applied() {
                 let detail = reply.explanation().to_owned()
                 s.side_chat.error = if !detail.is_empty() { move detail }
                     else { "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again." }
-                let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, sub_id, "uncertain")
+                let comp = s.side_chat.composer.view_of_mut()
+                let _ = state.side_chat_outbox_update(mut comp[0].outbox, sub_id, "uncertain")
                 s.side_chat.pending_msg_id = ""
                 s.side_chat.pending_prompt = ""
                 s.side_chat.pending_sub_id = ""
@@ -232,7 +258,8 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
             s.side_chat.delete_token = 0
             s.side_chat.delete_thread = ""
             if !tid.is_empty() {
-                state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid.clone())
+                let act2 = s.side_chat.actions.view_of_mut()
+                state.side_chat_disposal_failed(mut act2[0].panels, tid.clone())
                 let msg = s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.").to_owned()
                 s.side_chat.delete_error = msg.clone()
                 s.side_chat.delete_failed_thread = tid
@@ -244,17 +271,19 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
             s.side_chat.delete_token = 0
             s.side_chat.delete_thread = ""
             if reply.ok() || reply.code == 404 {
-                state.side_chat_disposal_complete(mut s.side_chat.actions.panels, tid)
+                let act2 = s.side_chat.actions.view_of_mut()
+                state.side_chat_disposal_complete(mut act2[0].panels, tid)
                 if !s.side_chat.delete_error.is_empty() && s.command_feedback == s.side_chat.delete_error {
                     s.command_feedback = ""
                 }
                 s.side_chat.delete_error = ""
                 s.side_chat.delete_failed_thread = ""
-                if state.side_chat_next_disposal(s.side_chat.actions.panels) is .Some(next) {
+                if state.side_chat_next_disposal(act2[0].panels) is .Some(next) {
                     let _ = s.side_chat_start_disposal(next)
                 }
             } else {
-                state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid.clone())
+                let act2 = s.side_chat.actions.view_of_mut()
+                state.side_chat_disposal_failed(mut act2[0].panels, tid.clone())
                 let detail = reply.explanation().to_owned()
                 let msg = if !detail.is_empty() { move detail }
                     else { s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.").to_owned() }
@@ -264,17 +293,18 @@ pub fn Model.reconcile_side_chat(mut s: Model) {
                 s.command_feedback = move msg
             }
         }
-    } else if !s.side_chat.actions.panels.pending_disposals.is_empty() &&
+    } else if !s.side_chat.actions.view().panels.pending_disposals.is_empty() &&
         s.connection.phase == .Live && s.connection.permits("thread-command") &&
         s.side_chat.delete_retry_epoch != s.connection.epoch {
-        if state.side_chat_next_disposal(s.side_chat.actions.panels) is .Some(tid) {
+        if state.side_chat_next_disposal(s.side_chat.actions.view().panels) is .Some(tid) {
             let _ = s.side_chat_start_disposal(tid)
         }
     }
-    if s.side_chat.actions.panels.entry.clone() is .Some(entry) {
+    if s.side_chat.actions.view().panels.entry.clone() is .Some(entry) {
         if !entry.existing_thread_id.is_empty() && s.side_chat_open() {
             let place = s.call_place()
-            let _ = s.side_chat.transcript.update(mut s.connection, s.catalog, place, s.code_wrap)
+            let tr = s.side_chat.transcript.view_of_mut()
+            let _ = tr[0].update(mut s.connection, s.catalog, place, s.code_wrap)
         }
         let running = s.side_chat_running()
         let ended = ""

@@ -7,21 +7,22 @@ fn automation_form_id(s:Model,command:bool) -> ui.Id {
     let root=ui.Id.root().child("surface").child("automations")
     let pane=if s.appearance_ui.phone {root.child("page")} else {root.child("layout").child("content")}
     pane.child("page").child("editor").child(if command {"command"} else {"instructions"})
-        .child("input").index(s.automations.data.form_id).child("field")
+        .child("input").index(s.automations.data.view().form_id).child("field")
 }
 
 fn Model.automation_text(mut s:Model,command:bool,change:ui.FieldChange) -> bool {
-    let current=s.automations.data
+    let current=s.automations.data.view()
     if !s.automations.open || !current.open || !current.editing || current.saving ||
         current.leaving || current.host!=s.connection.host_id || current.epoch!=s.connection.epoch ||
         s.connection.phase!=.Live || command!=(current.draft.action=="shell") {return false}
     let updated=if command {s.automations.command_doc.apply(change)}
         else {s.automations.prompt_doc.apply(change)}
     if !updated || change.operation is .Select {return updated}
-    let draft=s.automations.data.draft.clone()
+    let draft=s.automations.data.view().draft.clone()
     if command {draft.command=s.automations.command_doc.value().to_owned()}
     else {draft.prompt=s.automations.prompt_doc.value().to_owned()}
-    s.automations.data.update_draft(draft)
+    let auto_data = s.automations.data.view_of_mut()
+    auto_data[0].update_draft(draft)
     true
 }
 
@@ -63,7 +64,7 @@ fn Model.edit_suggestion(mut s:Model,change:ui.FieldChange) -> bool {
 
 fn Model.edit_form_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
     if s.automations.open {
-        let shell=s.automations.data.draft.action=="shell"
+        let shell=s.automations.data.view().draft.action=="shell"
         return id==automation_form_id(s,shell) && s.automation_text(shell,change)
     }
     if s.crew_page.routing.open_modal || s.server_page.crossagent_modal {

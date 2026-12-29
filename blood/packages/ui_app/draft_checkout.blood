@@ -4,11 +4,11 @@ namespace ui_app
 /// is still making its worktree.
 pub struct DraftCheckout {
     pub choices: std.OrderedMap<str, state.CheckoutChoice> = std.OrderedMap.new<str, state.CheckoutChoice>()
-    pub launch: state.WorktreeLaunch = state.WorktreeLaunch.new()
+    pub launch: std.Box<state.WorktreeLaunch> = std.Box.new(state.WorktreeLaunch.new())
     pub menu: bool = false
     pub anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     /// The composer content of the launch, kept until the agent has it.
-    priv held: Option<Editor> = .None
+    priv held: Option<std.Box<Editor>> = .None
     priv refs: state.CheckoutRefs = state.CheckoutRefs.new()
     priv shown: CheckoutView = CheckoutView {}
 }
@@ -100,7 +100,8 @@ fn Model.start_in_checkout(mut s: Model, launch: state.Draft) -> bool {
         project: s.connection.workspace.projects[index].clone(), draft: launch.clone()
         choice: s.checkout_choice(), refs: s.checkout.refs.clone()
     }
-    if !s.checkout.launch.begin(mut s.connection, request) { return false }
+    let launch_slot = s.checkout.launch.view_of_mut()
+    if !launch_slot[0].begin(mut s.connection, request) { return false }
     let owner = s.composer.current.key.clone()
     s.composer.history.remember_checkout(s.connection, s.selected_project, s.composer.current.selection, request.choice.path.is_empty())
     s.composer.history.remember_mode(s.connection, s.composer.current.selection)
@@ -110,25 +111,26 @@ fn Model.start_in_checkout(mut s: Model, launch: state.Draft) -> bool {
         s.checkout.choices.insert(s.selected_project.clone(), state.CheckoutChoice { worktree: true })
     } else { let _ = s.checkout.choices.remove(s.selected_project) }
     let selection = s.composer.current.selection.clone()
-    s.checkout.held = .Some(std.mem.replace(mut s.composer.current, Editor { key: move owner, selection: move selection }))
+    s.checkout.held = .Some(std.Box.new(std.mem.replace(mut s.composer.current, Editor { key: move owner, selection: move selection })))
     s.composer.generation += 1
-    let thread = s.checkout.launch.thread.clone()
+    let thread = s.checkout.launch.view().thread.clone()
     if s.connection.workspace.threads.find_index({ row => row.id == thread }) is .Some(row) { s.conversation(row) }
     true
 }
 
 fn Model.update_checkout(mut s: Model) {
     s.refresh_checkout()
-    if !s.checkout.launch.active() { return }
-    let thread = s.checkout.launch.thread.clone()
-    let step = s.checkout.launch.update(mut s.connection)
+    if !s.checkout.launch.view().active() { return }
+    let thread = s.checkout.launch.view().thread.clone()
+    let launch_slot = s.checkout.launch.view_of_mut()
+    let step = launch_slot[0].update(mut s.connection)
     if step.left_changes {
         s.command_feedback = s.catalog.text("Couldn't copy your uncommitted changes into the new worktree — they remain on the current branch.").to_owned()
     }
     if step.setup is .Some(job) { s.terminal_hub_run_setup(job.project.id, job.path, job.script) }
     if step.outcome == .Pending { return }
     let .Some(kept) = std.mem.replace(mut s.checkout.held, .None) else { return }
-    let editor = move kept
+    let editor = kept.take()
     if step.outcome == .Accepted || step.outcome == .Cancelled {
         s.unsent_delivered(editor.key)
         s.palette.sent(editor.key)
@@ -160,7 +162,8 @@ priv fn Model.restore_held(mut s: Model, move editor: Editor) {
 
 /// The prompt of a conversation whose agent has not started yet.
 fn Model.checkout_prompt(s: Model, thread: str) -> view str from { s } {
-    if s.checkout.launch.thread == thread { s.checkout.launch.prompt } else { "" }
+    let launch = s.checkout.launch.view()
+    if launch.thread == thread { launch.prompt } else { "" }
 }
 
 fn checkout_row(s: Model, mut v: ui.View<Msg>, width: f32) {
@@ -248,8 +251,8 @@ pub fn checkout_mode_menu(s: Model, mut v: ui.View<Msg>) {
     let small = compact(s.surface, v.width())
     let t = popover_theme(s, page_theme(s))
     if small {
-        let css = s.appearance_ui.css.metrics
-        let panel = hero.Panel { height: compact_sheet_insets(css) + 3.0 * 52.0 + 4.0, padding: css.sheet_px, gap: 8.0, dismiss_outside: true }
+        let css = s.appearance_ui.css.view()
+        let panel = hero.Panel { height: compact_sheet_insets(css.metrics) + 3.0 * 52.0 + 4.0, padding: css.metrics.sheet_px, gap: 8.0, dismiss_outside: true }
         compact_layer(s, mut v, "checkout-menu", s.catalog.text("Worktree mode"), page_theme(s), panel, true, .Checkout(.Menu(false))) { mut v =>
             checkout_modes(s, mut v, page_theme(s), true)
         }

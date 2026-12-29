@@ -8,7 +8,8 @@ pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
     let appearance_ui=AppearanceUi.new()
     appearance_ui.system_dark=dark
     let context=theme_surface(surface,false)
-    appearance_ui.css=protocol.theme_defaults(context,dark,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
+    let css = appearance_ui.css.view_of_mut()
+    css[0]=protocol.theme_defaults(context,dark,"comfortable",protocol.INTERFACE_CONTRAST_DEFAULT)
     Model {surface,theme:palette(dark,context),appearance:state.Appearance {mode:if dark {"dark"} else {"light"}},
         keys:ShortcutMap.defaults(platform),platform:platform.clone(),appearance_ui}
 }
@@ -24,6 +25,7 @@ impl ui.App<Msg> for Model {
                 workspace(s, mut v)
                 find_bar_layer(s, mut v)
                 image_viewer_overlay(s, mut v)
+                dock_goal_edit_modal(s, mut v)
                 login_terminal_view(s, mut v)
                 login_toasts(s, mut v)
                 prompt_toasts(s, mut v)
@@ -141,7 +143,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TerminalHub(.OpenNewTab { .. }) | .TerminalHub(.RunProjectAction { .. }) |
         .Browser(.Toggle {..}) {
         s.close_conversation_tools()
-        if s.side_chat_open() { state.side_chat_close_all_panels(mut s.side_chat.actions.panels) }
+        if s.side_chat_open() { let actions = s.side_chat.actions.view_of_mut(); state.side_chat_close_all_panels(mut actions[0].panels) }
     }
     if s.browser.requested && (msg is .Settings | .ToggleFiles | .Git {..} | .UsageRail {..} |
         .Ports {..} | .Workflow {..} | .TerminalHub(.ToggleGlobal) | .ToggleTerminal |
@@ -174,6 +176,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ThreadRename(event)=>s.thread_rename_event(event,mut cmds)
         .ThreadRemoval(event)=>s.thread_removal_event(event,mut cmds)
         .Docks(action)=>s.dock_action(action,mut cmds)
+        .DockItem(action)=>s.dock_item_action(action,mut cmds)
         .ToolRail(action)=>s.tool_rail_action(action,mut cmds)
         .Notes(action)=>s.project_notes_action(action,mut cmds)
         .Devices(action)=>s.device_action(action,mut cmds)
@@ -278,6 +281,7 @@ priv fn Model.respond(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.Id.none())
         }
         .Transcript(action) => s.transcript_action(action,mut cmds)
+        .PromptRail { action } => s.prompt_rail_action(action,mut cmds)
         .AnswerHover {target,enter}=>{
             if enter {s.hovered_answer=target}
             else if s.hovered_answer==target {s.hovered_answer=ui.Id.none()}

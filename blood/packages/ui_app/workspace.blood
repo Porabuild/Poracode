@@ -84,7 +84,11 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         if !small && s.page==.Conversation {
             thread_status_button(s,mut v,24.0)
         }
-        v.text_box("title",heading(s),.Fill,.Fixed(21.0),v.style(ui.Style {font,color:.Some(hero.ink(t.foreground))}))
+        if !small && s.page == .Conversation && s.sticky_prompt_shown() {
+            sticky_prompt_desktop(s, mut v, t)
+        } else {
+            v.text_box("title",heading(s),.Fill,.Fixed(21.0),v.style(ui.Style {font,color:.Some(hero.ink(t.foreground))}))
+        }
         if small {compact_action(mut v,"more",s.catalog.text("More"),.Ellipsis,t,32.0,.Navigate(.More))}
         else if s.page==.Conversation {
             thread_done_control(s,mut v,t)
@@ -231,6 +235,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             else if s.git.visible {git_overlay(s,mut v)}
         }
         if s.tool_rail_visible(v.width()-sidebar,ToolRailContext {small,editing}) {thread_tool_rail(s,mut v)}
+        prompt_rail_overlay(s,mut v,sidebar,content)
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
         if !small {rail_tooltip(s,mut v,t);side_caption(s,mut v,t);alert_tooltip(s,mut v,t);worktree_tip(s,mut v,t)}
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
@@ -241,6 +246,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     if s.thread_docks.tool_menu {thread_tool_menu(s,mut v)}
     if s.thread_docks.tool_hover_visible {thread_tool_preview_card(s,mut v)}
     if s.thread_docks.status_open {thread_status_popover(s,mut v)}
+    if s.sticky_prompt_popover_shown() {sticky_prompt_popover(s,mut v)}
+    prompt_rail_toast(s,mut v,t)
     if !small && s.notes.open {notes_layers(s,mut v)}
     if s.devices.open && (s.devices.tools_open || s.devices.workspace.confirm_power_off) {devices_layers(s,mut v)}
     if s.vision.preview_open && state.device_vision_current(s.vision.state).is_some() {agent_vision_preview(s,mut v)}
@@ -254,7 +261,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let notice=hero.Toast {key:"command",title:s.command_feedback.clone(),color:.Danger}
         hero.toast_region(mut v,"thread-command",[notice],t) {_key=>.DismissThreadCommand}
     }
-    if !s.side_chat.delete_error.is_empty() && !s.side_chat.actions.panels.pending_disposals.is_empty() && s.side_chat.delete_token == 0 {
+    if !s.side_chat.delete_error.is_empty() && !s.side_chat.actions.view().panels.pending_disposals.is_empty() && s.side_chat.delete_token == 0 {
         v.col("side-chat-delete-retry", ui.Box {
             h: .Fill, w: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 68.0 }
             style: v.style(ui.Style { blocks_input: false })

@@ -146,7 +146,7 @@ priv fn command_list_id(s:Model,small:bool) -> ui.Id {
 /// Row top and total height, so the keyboard can bring a row into view
 /// without measuring text.
 priv fn command_extent(s:Model,index:u64) -> (f32,f32) {
-    let h=s.appearance_ui.css.metrics.unit*7.0
+    let h=s.appearance_ui.css.view().metrics.unit*7.0
     let top=0.0f32
     let y=0.0f32
     for i in 0..s.palette.rows.len() {
@@ -158,7 +158,7 @@ priv fn command_extent(s:Model,index:u64) -> (f32,f32) {
 }
 
 priv fn command_list_height(s:Model,total:f32,height:f32) -> f32 {
-    std.f32.min(total,std.f32.min(s.appearance_ui.css.metrics.unit*48.0,height*0.32))
+    std.f32.min(total,std.f32.min(s.appearance_ui.css.view().metrics.unit*48.0,height*0.32))
 }
 
 fn Model.reveal_palette(mut s:Model,mut scene:ui.Scene<Msg>) {
@@ -170,7 +170,7 @@ fn Model.reveal_palette(mut s:Model,mut scene:ui.Scene<Msg>) {
     let view=command_list_height(s,total,area.h)
     let id=command_list_id(s,compact(s.surface,area.w))
     let at=scene.eph.scroll_of(id)
-    let row=s.appearance_ui.css.metrics.unit*7.0
+    let row=s.appearance_ui.css.view().metrics.unit*7.0
     let delta=if top<at {top-at} else if top+row>at+view {top+row-at-view} else {0.0}
     if delta==0.0 && s.palette.active>0 {return}
     // The first row shows its heading too.
@@ -198,7 +198,7 @@ fn command_keys(s:Model,mut v:ui.View<Msg>) {
 }
 
 priv fn command_name(s:Model,mut v:ui.View<Msg>,row:protocol.SlashCommand,t:hero.theme.Theme) {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let font=ui.Font {size_pt:m.text_xs.size,face:ui.FACE_BOLD,explicit_face:true}
     let name=protocol.slash_command_display_id(row)
     let prefix=if protocol.is_skill_command(row) {""} else {"/"}
@@ -225,7 +225,7 @@ priv fn command_name(s:Model,mut v:ui.View<Msg>,row:protocol.SlashCommand,t:hero
 
 priv fn command_row(s:Model,mut v:ui.View<Msg>,index:u64,t:hero.theme.Theme) {
     let row=s.palette.rows[index]
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let revision=s.palette.revision
     let active=index==s.palette.active
     let clear=ui.Color.clear()
@@ -266,7 +266,7 @@ priv fn command_row(s:Model,mut v:ui.View<Msg>,index:u64,t:hero.theme.Theme) {
 fn command_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
     if !s.palette.open() {return}
     let t=page_theme(s)
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let (_,total)=command_extent(s,0)
     let height=command_list_height(s,total,v.height())
     v.col("commands",ui.Box {w:.Fixed(width)}) {mut v=>
@@ -292,7 +292,7 @@ fn command_panel(s:Model,mut v:ui.View<Msg>,width:f32) {
             }
         }
         v.spacer("bottom",.Fill,.Fixed(m.unit))
-        let line=ui.Style {bg:.Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.hairline_soft)))}
+        let line=ui.Style {bg:.Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.hairline_soft)))}
         v.row("rule",ui.Box {h:.Fixed(m.card_border),style:v.style(line)}) {mut _=>()}
     }
 }

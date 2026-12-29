@@ -1,0 +1,73 @@
+namespace state
+
+priv fn da_msg(id: str, kind: str, status: str, content_json: str, parent: str = "") -> Item {
+    Item { id: id.clone(), parent: parent.clone(), kind: kind.clone(), status: status.clone(), payload: "{\"content\":$content_json}" }
+}
+
+priv fn da_text(id: str, text: str, status: str = "completed", parent: str = "") -> Item {
+    da_msg(id, "assistant_message", status, "[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]", parent)
+}
+
+priv fn da_custom_formatter(text: str) -> str {
+    text.replace("<<doc>>", "[report.pdf](docs/report.pdf)")
+}
+
+test "normalizes slash-prefixed Windows links and attachments before display and deduplication" {
+    let a1 = da_msg("u1", "user_message", "completed", r#"[{"kind":"file","path":"/C:/work/notes.txt","name":"notes.txt"}]"#)
+    let a2 = da_text("a1", "See [win](/C:/work/notes.txt) and [other](/D:/dir/app.ts)")
+    let items = collect_thread_artifacts([a1, a2])
+    assert items.len() == 2
+    assert items[0].target == "C:/work/notes.txt" && items[0].category == .File
+    assert items[1].target == "D:/dir/app.ts" && items[1].category == .Artifact
+}
+
+test "uses the provider transcript formatter and keeps formatter caches separate" {
+    let cache = ThreadArtifactCache.new()
+    let m = da_text("a1", "Output: <<doc>>")
+    let raw = cache.select("t1", 1, "", [m.clone()])
+    assert raw.files.is_empty() && raw.artifacts.is_empty()
+    let formatted = cache.select("t1", 1, "custom", [m], .Some(da_custom_formatter))
+    assert formatted.files.len() == 1 && formatted.files[0].name == "report.pdf"
+}
+
+test "collects attachments and output links newest first without duplicate files, images, or videos" {
+    let u = da_msg("u1", "user_message", "completed", r#"[{"kind":"file","path":"/docs/spec.pdf","name":"Product Spec.pdf"},{"kind":"file","path":"/img/a.png","mimeType":"image/png"},{"kind":"file","path":"/vid/demo.mp4","mimeType":"video/mp4"}]"#)
+    let a = da_text("a1", "Links: [spec](/docs/spec.pdf), [pic](/img/b.jpg), [clip](/vid/b.webm), [src](src/main.ts)")
+    let split = collect_thread_files_and_artifacts([u, a])
+    assert split.files.len() == 1 && split.files[0].target == "/docs/spec.pdf"
+    assert split.files[0].name == "Product Spec.pdf"
+    assert split.artifacts.len() == 1 && split.artifacts[0].target == "src/main.ts"
+}
+
+test "supports reference links, encoded file names, Windows paths, internal path links, and external deliverables" {
+    let text = "Read [ref][r], [enc](file:///tmp/my%20report.pdf), [win](C:\\repo\\src\\index.ts), [v2](https://poracode.local/path/v2/src%2Ffile.ts?line=12), [ext](https://example.com/files/summary.csv), [web](https://example.com/page), [bad](javascript:alert(1)), [dir](https://poracode.local/folder/v2/src), [v9](https://poracode.local/path/v9/a.ts)\n\n[r]: docs/guide.md"
+    let a = da_text("a1", text)
+    let split = collect_thread_files_and_artifacts([a])
+    assert split.files.len() == 2
+    assert split.files[0].name == "my report.pdf" && !split.files[0].external
+    assert split.files[1].name == "summary.csv" && split.files[1].external
+    assert split.artifacts.len() == 3
+    assert split.artifacts[0].target == "docs/guide.md"
+    assert split.artifacts[1].target == "C:\\repo\\src\\index.ts"
+    assert split.artifacts[2].target == "src/file.ts"
+}
+
+test "ignores code spans, fenced blocks, unfinished messages, delegated messages, and non-link brackets" {
+    let text = "```\n[fenced](docs/a.pdf)\n```\nInline `[code](docs/b.pdf)` and many [x][y] markers [z]"
+    let a1 = da_text("a1", text)
+    let pending = da_text("a2", "[live](docs/live.pdf)", "updated")
+    let child = da_text("a3", "[child](docs/child.pdf)", "completed", "p1")
+    let items = collect_thread_artifacts([a1, pending, child])
+    assert items.is_empty()
+}
+
+test "dock_media_collect combines gallery images and video attachments" {
+    let u = da_msg("u1", "user_message", "completed", r#"[{"kind":"image","source":"attachment","path":"/tmp/one.png","name":"one.png","mimeType":"image/png"},{"kind":"file","source":"attachment","path":"/tmp/demo.mp4","name":"demo.mp4","mimeType":"video/mp4"}]"#)
+    let cache = gallery_cache_new()
+    let resolvers = GalleryItemsResolvers { scope: GalleryItemsScope { thread_id: "t1", owner_key: "local", epoch: 1 } }
+    let rev = gallery_cache_revision_for_scope(resolvers.scope, 1, "", "en", .Undefined)
+    let query = gallery_cache_query_for_resolvers("t1", GalleryCacheInputIds { item_ids: 1, items: 1 }, rev, resolvers)
+    let media = dock_media_collect(mut cache, query, [u], resolvers)
+    assert media.images.len() == 1 && media.videos.len() == 1 && media.total == 2
+    assert media.videos[0].name == "demo.mp4"
+}

@@ -1,0 +1,214 @@
+namespace ui_app
+
+// Composer dock pills (`ThreadDockBubbles.tsx`, `ThreadArtifactsBubble.tsx`,
+// `ThreadImagesBubble.tsx`), composer-placement renderer
+// (`ThreadComposerDocks.tsx`), and phone chips (`ComposerInfoChips.tsx`).
+// Reuses `bubble_style`, `bubble_font`, `BUBBLE_SIDE`, and `BUBBLE_GAP` from
+// `composer_bubbles.blood`.
+
+priv struct DockBubbleSpec {
+    active: bool
+    width: f32
+}
+
+priv fn dock_bubble_item(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    t: hero.theme.Theme,
+    name: str,
+    spec: DockBubbleSpec,
+    text: str,
+    move message: Msg,
+    draw_mark: (mut ui.View<Msg>) -> (),
+) {
+    v.stack(key, ui.Box { w: .Fixed(spec.width), h: .Fixed(BUBBLE_SIDE), style: v.style(bubble_style(s, t)) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("target", name, .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: BUBBLE_SIDE * 0.5
+        }), move message)
+        v.describe(ui.SELECTABLE | (if spec.active { ui.SELECTED } else { 0u8 }), text)
+        v.row("item", ui.Box { h: .Fill, gap: BUBBLE_GAP, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_mark(mut v)
+            if !text.is_empty() {
+                v.text_box("value", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(12.0), color: .Some(hero.ink(t.foreground)) }))
+            }
+        }
+    }
+}
+
+priv fn dock_single_bubble_width(s: Model, mut v: ui.View<Msg>, text: str) -> f32 {
+    if text.is_empty() { return BUBBLE_SIDE }
+    std.f32.ceil(14.0 + BUBBLE_GAP + advance(s, mut v, text, bubble_font(12.0))) + 20.0
+}
+
+pub fn dock_bubbles_width(s: Model, mut v: ui.View<Msg>) -> f32 {
+    let w: f32 = 0.0
+    let d = s.docks_ui
+    if d.goal.is_some() {
+        w += dock_single_bubble_width(s, mut v, d.goal_elapsed_label) + BUBBLE_GAP
+    }
+    if d.plan_dock.is_some() {
+        w += dock_single_bubble_width(s, mut v, d.plan_count_label) + BUBBLE_GAP
+    }
+    // Reserved slot between side chat pill and our pills for future agents pill.
+    if d.tasks_live_count > 0u64 && (d.placement != "composer" || d.tasks_hidden) {
+        w += dock_single_bubble_width(s, mut v, d.tasks_live_count_label) + BUBBLE_GAP
+    }
+    if d.media_proj.total > 0u64 {
+        w += dock_single_bubble_width(s, mut v, d.media_count_label) + BUBBLE_GAP
+    }
+    if d.artifacts_total > 0u64 {
+        w += dock_single_bubble_width(s, mut v, d.artifacts_count_label) + BUBBLE_GAP
+    }
+    w
+}
+
+/// Renders dock pills in cached persisted order between the side chat pill and changes pill.
+pub fn dock_bubbles_row(s: Model, mut v: ui.View<Msg>) {
+    let d = s.docks_ui
+    if d.goal.is_none() && d.plan_dock.is_none() && d.tasks_live_count == 0u64 &&
+        d.media_proj.total == 0u64 && d.artifacts_total == 0u64 { return }
+    let t = page_theme(s)
+    let panel_active = s.thread_docks.panel == "thread-info"
+    let tasks_hidden = d.tasks_hidden
+    let in_composer = d.placement == "composer"
+    for i in 0..d.bubble_order.len() {
+        match d.bubble_order[i] {
+            "goal" => if d.goal.is_some() {
+                let w = dock_single_bubble_width(s, mut v, d.goal_elapsed_label)
+                let name = if panel_active { d.goal_hide_label } else { d.goal_show_label }
+                dock_bubble_item(s, mut v, "goal", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.goal_elapsed_label, .DockItem(.BubblePress { kind: "goal" })) { mut v =>
+                    dock_goal_status_icon(mut v, "icon", d.goal_status, t)
+                }
+            }
+            "plan" => if d.plan_dock.is_some() {
+                let w = dock_single_bubble_width(s, mut v, d.plan_count_label)
+                let name = if panel_active { d.plan_hide_label } else { d.plan_show_label }
+                dock_bubble_item(s, mut v, "plan", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.plan_count_label, .DockItem(.BubblePress { kind: "plan" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.ListChecks), 14.0, t.muted)
+                }
+            }
+            // Reserved slot for future agents / crossagents / workflows pill.
+            "backgroundTasks" => if d.tasks_live_count > 0u64 && (!in_composer || tasks_hidden) {
+                let w = dock_single_bubble_width(s, mut v, d.tasks_live_count_label)
+                let active = !tasks_hidden && !in_composer && panel_active
+                let name = if active { d.tasks_hide_label } else { d.tasks_show_label }
+                dock_bubble_item(s, mut v, "backgroundTasks", t, name, DockBubbleSpec { active, width: w },
+                    d.tasks_live_count_label, .DockItem(.BubblePress { kind: "backgroundTasks" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.Activity), 14.0, t.muted)
+                }
+            }
+            "images" => if d.media_proj.total > 0u64 {
+                let w = dock_single_bubble_width(s, mut v, d.media_count_label)
+                let name = if panel_active { d.media_hide_label } else { d.media_show_label }
+                dock_bubble_item(s, mut v, "images", t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.media_count_label, .DockItem(.BubblePress { kind: "images" })) { mut v =>
+                    draw_lucide(mut v, "icon", .Extra(.Images), 14.0, t.muted)
+                }
+            }
+            "artifacts" => if d.artifacts_total > 0u64 {
+                let target_kind = if d.artifacts_target_kind == "files" { "files" } else { "artifacts" }
+                let press_kind = if d.artifacts_target_kind == "files" { "files" } else { "artifacts" }
+                let w = dock_single_bubble_width(s, mut v, d.artifacts_count_label)
+                let name = if panel_active { d.artifacts_hide_label } else { d.artifacts_show_label }
+                dock_bubble_item(s, mut v, target_kind, t, name, DockBubbleSpec { active: panel_active, width: w },
+                    d.artifacts_count_label, .DockItem(.BubblePress { kind: press_kind })) { mut v =>
+                    draw_lucide(mut v, "icon", .Builtin(.FileText), 14.0, t.muted)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn dock_composer_sections(s: Model, mut v: ui.View<Msg>, width: f32) {
+    if s.docks_ui.placement != "composer" { return }
+    let has_tasks = s.docks_ui.tasks_proj.visible
+    let has_goal = s.docks_ui.goal.is_some()
+    let has_plan = s.docks_ui.plan_dock.is_some()
+    if !has_tasks && !has_goal && !has_plan { return }
+    let first = if has_tasks { "backgroundTasks" } else if has_goal { "goal" } else { "plan" }
+    v.col("composer-docks", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+        if has_tasks { dock_tasks_composer(s, mut v, first == "backgroundTasks") }
+        if has_goal { dock_goal_composer(s, mut v, first == "goal") }
+        if has_plan { dock_plan_composer(s, mut v, first == "plan", false) }
+    }
+}
+
+priv fn dock_phone_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    open: bool,
+    label: str,
+    t: hero.theme.Theme,
+    text: str,
+    move message: Msg,
+    draw_mark: (mut ui.View<Msg>) -> (),
+) {
+    let style = ui.Style {
+        bg: .Some(hero.ink(if open { t.surface } else { t.default }))
+        border: .Some(hero.ink(t.border)), border_w: 1.0, radius: BUBBLE_SIDE * 0.5
+    }
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(BUBBLE_SIDE), style: v.style(style) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("target", label, .Fill, .Fill, v.style(ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }),
+            move message)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, text)
+        v.row("item", ui.Box { h: .Fill, gap: 4.0, align: .Center, justify: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.decorative()
+            draw_mark(mut v)
+            if !text.is_empty() {
+                v.text_box("count", text, .Hug, .Hug, v.style(ui.Style { font: bubble_font(11.0), color: .Some(hero.ink(t.foreground)) }))
+            }
+        }
+    }
+}
+
+pub fn dock_phone_chips(s: Model, mut v: ui.View<Msg>) {
+    let d = s.docks_ui
+    let t = phone_theme(s)
+    // Reserved slot for future phone agent chips (subagent / crossagent / workflow).
+    if d.tasks_live_count > 0u64 {
+        dock_phone_chip(mut v, "backgroundTasks", d.phone_chip == "backgroundTasks",
+            d.tasks_phone_label, t, d.tasks_live_count_label,
+            .DockItem(.PhoneChipPress { kind: "backgroundTasks" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.Activity), 14.0, t.foreground)
+        }
+    }
+    if d.plan_dock.is_some() {
+        dock_phone_chip(mut v, "plan", d.phone_chip == "plan",
+            d.plan_phone_label, t, d.plan_count_label,
+            .DockItem(.PhoneChipPress { kind: "plan" })) { mut v =>
+            draw_lucide(mut v, "icon", .Builtin(.ListChecks), 14.0, t.foreground)
+        }
+    }
+    if d.goal.is_some() {
+        dock_phone_chip(mut v, "goal", d.phone_chip == "goal",
+            d.goal_phone_label, t, d.goal_elapsed_label,
+            .DockItem(.PhoneChipPress { kind: "goal" })) { mut v =>
+            dock_goal_status_icon(mut v, "icon", d.goal_status, t)
+        }
+    }
+}
+
+pub fn dock_phone_sheet(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let chip = s.docks_ui.phone_chip
+    if chip.is_empty() { return }
+    let t = phone_theme(s)
+    let style = ui.Style {
+        bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border))
+        border_w: 1.0, radius: 12.0, clip_children: true
+    }
+    v.col("chip-panel", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(style) }) { mut v =>
+        match chip {
+            "goal" => dock_goal_composer(s, mut v, false)
+            "plan" => dock_plan_composer(s, mut v, false, true)
+            "backgroundTasks" => dock_tasks_composer(s, mut v, false)
+            _ => ()
+        }
+    }
+}

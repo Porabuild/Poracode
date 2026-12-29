@@ -1,0 +1,318 @@
+namespace ui_app
+
+// Background tasks dock (`ThreadBackgroundTasksDock.tsx`,
+// `ThreadBackgroundTaskRow.tsx`, `backgroundTaskPresentation.ts`). Reads live
+// task state through `state.dock_tasks_*` over `s.connection.progress`.
+
+priv fn dock_task_category_icon(category: str) -> Lucide {
+    match category {
+        "command" => .Builtin(.Terminal)
+        "monitor" => .Extra(.Radio)
+        "tool" => .Builtin(.Wrench)
+        "agent" => .Builtin(.Bot)
+        "workflow" => .Extra(.Workflow)
+        _ => .Builtin(.Activity)
+    }
+}
+
+priv fn dock_task_output_body(
+    s: Model,
+    mut v: ui.View<Msg>,
+    body: state.TaskOutputBodyView,
+    t: hero.theme.Theme,
+) {
+    if body.state == "unavailable" {
+        hero.text(mut v, "unavailable", s.catalog.text("Output isn’t available for this task."), t,
+            hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+        return
+    }
+    if body.truncated {
+        let note = s.catalog.text("Only the end of the output is shown ({0} bytes).").to_owned()
+            .replace("{0}", state.format_number(body.total_bytes))
+        hero.text(mut v, "truncated", note, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+    }
+    if body.empty {
+        let key = if body.empty_label_kind == "no-output-yet" { "No output yet" } else { "No output" }
+        hero.text(mut v, "empty", s.catalog.text(key), t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+    } else {
+        hero.text(mut v, "output", body.output, t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
+    }
+}
+
+priv fn dock_task_row(
+    s: Model,
+    mut v: ui.View<Msg>,
+    key: str,
+    slot: str,
+    task: protocol.Task,
+    finished: Option<protocol.FinishedTask>,
+    in_panel: bool,
+    index: u64,
+    t: hero.theme.Theme,
+) {
+    let thread_id = s.docks_ui.thread.clone()
+    let is_finished = finished is .Some(_)
+    let finished_status: Option<str> = if finished is .Some(f) { .Some(f.status.clone()) } else { .None }
+    let expanded = if finished is .Some(f) {
+        state.task_progress_dock_finished_expanded(s.docks_ui.tasks_view, thread_id, f.id)
+    } else {
+        s.docks_ui.tasks_expanded_active.contains(slot)
+    }
+    let no_hover = compact(s.surface, v.width()) || s.coarse_pointer
+    let sem = state.dock_tasks_row_semantics(task, expanded, in_panel, no_hover, finished_status)
+    let stop_view = if !is_finished { state.dock_tasks_stop_view(s.connection, thread_id, task) } else { state.TaskStopView {} }
+    let now_f64 = s.docks_ui.now_sec * 1000.0
+    let elapsed_label = if sem.has_timing {
+        let start = task.started_at ?? 0.0
+        if finished is .Some(f) { state.task_progress_frozen_elapsed_text(start, f.finished_at) }
+        else { state.task_progress_live_elapsed_text(start, now_f64) }
+    } else { "" }
+    let toggle_msg: Msg = if finished is .Some(f) {
+        .DockItem(.TaskToggleFinished { id: f.id.clone() })
+    } else {
+        .DockItem(.TaskToggleActive { slot: slot.clone() })
+    }
+    let title_text = if sem.command_in_metadata { s.catalog.text(sem.category_label).to_owned() } else { sem.title.clone() }
+    let meta_parts: Vec<str> = []
+    if sem.command_in_metadata {
+        meta_parts.push(sem.label.clone())
+    } else {
+        meta_parts.push(s.catalog.text(sem.category_label).to_owned())
+    }
+    if !elapsed_label.is_empty() { meta_parts.push(elapsed_label.clone()) }
+    if finished is .Some(f) && f.status == "stopped" {
+        meta_parts.push(s.catalog.text("Stopped").to_owned())
+    }
+    if sem.show_summary_progress {
+        if sem.genuine_progress is .Some(p) { meta_parts.push(p.clone()) }
+    }
+    let meta_line = std.text.join(meta_parts, " · ")
+
+    v.col_at(key, index, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("summary", ui.Box { min_h: 24.0, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+            if finished is .Some(f) {
+                if f.status == "stopped" {
+                    draw_lucide(mut v, "icon", .Extra(.CircleSlash), 14.0, hero.core.with_alpha(t.muted, 0.7), s.catalog.text("stopped"))
+                } else {
+                    draw_lucide(mut v, "icon", .Builtin(.Check), 14.0, t.muted, s.catalog.text("completed"))
+                }
+            } else {
+                draw_lucide(mut v, "icon", dock_task_category_icon(sem.category), 14.0, t.muted)
+            }
+            v.stack("toggle", ui.Box { w: .Fill, min_h: 20.0 }) { mut v =>
+                v.button_box("action", sem.label.clone(), .Fill, .Fill, v.style(dock_plain_button()), toggle_msg)
+                v.describe(if expanded { ui.EXPANDED } else { 0u8 }, meta_line.clone())
+                v.row("content", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                    v.decorative()
+                    v.col("labels", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        hero.text(mut v, "title", title_text, t, hero.Text {
+                            size: 12.0, line_height: 16.0,
+                            face: if sem.command_is_label && !in_panel { ui.FACE_MONO } else { ui.FACE_REGULAR },
+                            muted: is_finished, width: .Fill,
+                        })
+                        if in_panel {
+                            hero.text(mut v, "meta", meta_line.clone(), t, hero.Text { size: 11.0, line_height: 14.0, muted: true, width: .Fill })
+                        }
+                    }
+                    draw_lucide(mut v, "chev", if expanded { .Builtin(.ChevronDown) } else { .Builtin(.ChevronRight) }, 12.0, t.muted)
+                }
+            }
+            if !in_panel && !meta_line.is_empty() {
+                hero.text(mut v, "meta", meta_line, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Hug })
+            }
+            if !is_finished && sem.can_stop {
+                let stop_label = if stop_view.stopping {
+                    s.catalog.text("Stopping {label}…").to_owned().replace("{label}", sem.label)
+                } else {
+                    s.catalog.text("Stop {label}").to_owned().replace("{label}", sem.label)
+                }
+                if stop_view.stopping {
+                    v.row("stopping", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
+                        v.describe(ui.READ_ONLY, stop_label)
+                        pixel_loader(s, mut v, "loader", 12.0, t.muted)
+                    }
+                } else {
+                    dock_icon_button(mut v, "stop", stop_label, .Builtin(.Square), t,
+                        true, false, true, .None, .DockItem(.TaskStop { slot: slot.clone() }))
+                }
+            }
+            if finished is .Some(f) {
+                let remove_label = s.catalog.text("Remove {label} from panel").to_owned().replace("{label}", sem.label)
+                dock_icon_button(mut v, "remove", remove_label, .Builtin(.X), t,
+                    true, false, true, .None, .DockItem(.TaskRemoveFinished { id: f.id.clone() }))
+            }
+        }
+        if expanded {
+            v.col("details", ui.Box { gap: 6.0, pad: ui.Insets { left: 28.0, right: 12.0, top: 2.0, bottom: 6.0 } }) { mut v =>
+                if sem.show_details_description {
+                    hero.text(mut v, "description", task.description, t, hero.Text { size: 12.0, line_height: 16.0, width: .Fill })
+                }
+                if sem.show_details_command && task.command is .Some(cmd_text) {
+                    hero.text(mut v, "cmd-label", s.catalog.text("Command"), t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+                    hero.text(mut v, "cmd", cmd_text, t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
+                }
+                if sem.show_details_progress && sem.genuine_progress is .Some(prog_text) {
+                    hero.text(mut v, "progress", prog_text, t, hero.Text { size: 11.0, line_height: 16.0, muted: true, width: .Fill })
+                    if sem.progress_age_visible && task.last_progress_at is .Some(last_at) {
+                        let age = state.task_progress_live_elapsed_text(last_at, now_f64)
+                        let age_line = s.catalog.text("Last progress {elapsed} ago").to_owned().replace("{elapsed}", age)
+                        hero.text(mut v, "progress-age", age_line, t, hero.Text { size: 11.0, muted: true })
+                    }
+                }
+                if finished is .Some(f) {
+                    let body = state.dock_tasks_finished_output(s.connection, thread_id, f.id)
+                    dock_task_output_body(s, mut v, body, t)
+                } else if sem.can_read_output {
+                    let out_view = state.dock_tasks_output_view(s.connection, slot)
+                    if out_view.status == "loading" {
+                        v.row("loading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                            pixel_loader(s, mut v, "loader", 12.0, t.muted)
+                            hero.text(mut v, "text", s.catalog.text("Loading output…"), t, hero.Text { size: 11.0, muted: true })
+                        }
+                    } else if out_view.status == "error" {
+                        v.row("out-error", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            let msg = if out_view.error.is_empty() { s.catalog.text("Failed").to_owned() } else { out_view.error.clone() }
+                            hero.text(mut v, "msg", msg, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                            app_button(s, mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Ghost, size: .Sm },
+                                .DockItem(.TaskRetryOutput { slot: slot.clone() }))
+                        }
+                    } else if out_view.status == "ready" {
+                        dock_task_output_body(s, mut v, state.task_progress_live_output_body(protocol.TaskOutput {
+                            output: out_view.output, total_bytes: out_view.total_bytes, truncated: out_view.truncated
+                        }), t)
+                    }
+                } else {
+                    dock_task_output_body(s, mut v, state.TaskOutputBodyView { state: "unavailable" }, t)
+                }
+                if !stop_view.error.is_empty() {
+                    hero.text(mut v, "stop-error", stop_view.error, t, hero.Text { size: 11.0, color: .Some(t.danger), width: .Fill })
+                }
+            }
+        }
+    }
+}
+
+priv fn dock_tasks_draw_rows(
+    s: Model,
+    mut v: ui.View<Msg>,
+    proj: state.TaskDockProjection,
+    in_panel: bool,
+    t: hero.theme.Theme,
+) {
+    let thread_id = s.docks_ui.thread.clone()
+    if proj.show_last_active_only {
+        let last_idx = proj.active.len() - 1u64
+        let task = proj.active[last_idx].clone()
+        let slot = state.dock_tasks_active_row_slot(thread_id, task)
+        dock_task_row(s, mut v, "active", slot, task, .None, in_panel, last_idx, t)
+        return
+    }
+    if proj.has_active {
+        for i in 0..proj.active.len() {
+            let task = proj.active[i].clone()
+            let slot = state.dock_tasks_active_row_slot(thread_id, task)
+            dock_task_row(s, mut v, "active", slot, task, .None, in_panel, i, t)
+        }
+    } else {
+        for i in 0..proj.inline_finished.len() {
+            let item = proj.inline_finished[i].clone()
+            dock_task_row(s, mut v, "inline", item.id.clone(), state.dock_tasks_finished_as_task(item), .Some(item), in_panel, i, t)
+        }
+    }
+    if !proj.hidden_finished.is_empty() {
+        let open = s.docks_ui.tasks_older_open
+        let label = s.catalog.text(if proj.variant == "more" { "More" } else { "Older" }).to_owned()
+        let aria = state.dock_tasks_overflow_label(s.catalog, proj.variant, proj.hidden_finished.len(), 0u64)
+        v.stack("older-toggle", ui.Box { h: .Fixed(26.0), w: .Fill }) { mut v =>
+            v.button_box("action", aria, .Fill, .Fill, v.style(dock_plain_button()), .DockItem(.TaskToggleOlder))
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+            v.row("inner", ui.Box { h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.decorative()
+                draw_lucide(mut v, "chev", if open { .Builtin(.ChevronDown) } else { .Builtin(.ChevronRight) }, 12.0, t.muted)
+                hero.text(mut v, "label", "$label · ${proj.hidden_finished.len()}", t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true })
+            }
+        }
+        if open {
+            for j in 0..proj.hidden_finished.len() {
+                let item = proj.hidden_finished[j].clone()
+                dock_task_row(s, mut v, "older", item.id.clone(), state.dock_tasks_finished_as_task(item), .Some(item), in_panel, j, t)
+            }
+        }
+    }
+}
+
+priv fn dock_tasks_list(
+    s: Model,
+    mut v: ui.View<Msg>,
+    proj: state.TaskDockProjection,
+    in_panel: bool,
+    t: hero.theme.Theme,
+) {
+    let max_h: f32 = if in_panel { 480.0 } else { 288.0 }
+    if !proj.collapsed {
+        v.scroll("list", ui.Box { max_h, gap: 2.0, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+            dock_tasks_draw_rows(s, mut v, proj, in_panel, t)
+        }
+    } else if proj.show_last_active_only {
+        v.col("list", ui.Box { gap: 2.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+            dock_tasks_draw_rows(s, mut v, proj, in_panel, t)
+        }
+    }
+}
+
+pub fn dock_tasks_section(s: Model, mut v: ui.View<Msg>, from: u64) {
+    let proj = s.docks_ui.tasks_proj.clone()
+    if !proj.visible { return }
+    let t = right_panel_theme(s)
+    let expanded = !proj.collapsed
+    let title = s.catalog.text("Background tasks").to_owned()
+    let collapse_label = if proj.can_collapse {
+        s.catalog.text(if proj.collapsed { "Expand background tasks" } else { "Collapse background tasks" }).to_owned()
+    } else { "" }
+    let count_text = "${proj.header_count}"
+    v.col("backgroundTasks", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, title.clone())
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "backgroundTasks", title, collapse_label, icon: .Builtin(.Activity),
+            expanded, can_collapse: proj.can_collapse, from,
+            use_custom_toggle: true, toggle_msg: .DockItem(.TaskToggleCollapse),
+            right_card: true,
+        }, { mut _v => () }, { mut v =>
+            dock_count_badge(mut v, "count", count_text, t)
+        }, { mut v =>
+            dock_icon_button(mut v, "close", s.catalog.text("Close background tasks").to_owned(), .Builtin(.X),
+                t, false, false, false, .None, .DockItem(.TaskClose))
+        })
+        if !proj.collapsed || proj.show_last_active_only {
+            dock_divider(s, mut v, "rule", t)
+            dock_tasks_list(s, mut v, proj, true, t)
+        }
+    }
+}
+
+pub fn dock_tasks_composer(s: Model, mut v: ui.View<Msg>, show_placement: bool) {
+    let proj = s.docks_ui.tasks_proj.clone()
+    if !proj.visible { return }
+    let t = page_theme(s)
+    let title = s.catalog.text("Background tasks").to_owned()
+    let collapse_label = if proj.can_collapse {
+        s.catalog.text(if proj.collapsed { "Expand background tasks" } else { "Collapse background tasks" }).to_owned()
+    } else { "" }
+    v.col("tasks-composer", ui.Box { gap: 0.0, style: v.style(dock_composer_strip_style(s, t)) }) { mut v =>
+        v.describe(if !proj.collapsed { ui.EXPANDED } else { 0u8 }, title.clone())
+        dock_header(s, mut v, t, DockCardHeaderSpec {
+            kind: "backgroundTasks", title, icon: .Builtin(.Activity),
+            expanded: !proj.collapsed, can_collapse: false, right_card: false,
+        }, { mut _v => () }, { mut v =>
+            hero.text(mut v, "count", "${proj.header_count}", t, hero.Text { size: 11.0, muted: true, width: .Hug })
+        }, { mut v =>
+            if show_placement { dock_placement_toggle(s, mut v, true, t) }
+            if proj.can_collapse {
+                dock_collapse_button(mut v, "collapse", proj.collapsed, collapse_label, t, .DockItem(.TaskToggleCollapse))
+            }
+            dock_icon_button(mut v, "close", s.catalog.text("Close background tasks").to_owned(), .Builtin(.X),
+                t, false, false, false, .None, .DockItem(.TaskClose))
+        })
+        dock_tasks_list(s, mut v, proj, false, t)
+    }
+}

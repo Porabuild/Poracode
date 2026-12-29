@@ -26,8 +26,8 @@ pub struct IconMaterial {
 }
 
 fn icon_material(s:Model,t:hero.theme.Theme,options:IconOptions,raw:bool) -> IconMaterial {
-    let source=s.appearance_ui.css.paint
-    let m=s.appearance_ui.css.metrics
+    let source=s.appearance_ui.css.view().paint
+    let m=s.appearance_ui.css.view().metrics
     let side=if raw {
         match options.size {.Xs=>m.raw_icon_xs,.Sm=>m.raw_icon_sm,.Md=>m.raw_icon_md}
     } else if options.compact {m.icon_touch}

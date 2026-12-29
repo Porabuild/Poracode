@@ -94,7 +94,7 @@ fn automation_preset_list(s: Model) -> Vec<protocol.SchedulePreset> {
     let out: Vec<protocol.SchedulePreset> = []
     for preset in protocol.presets() {
         let title = s.catalog.text(preset.title).to_owned()
-        let exists = for task in s.automations.data.schedules {
+        let exists = for task in s.automations.data.view().schedules {
             if task.name == title { break true }
         } else { false }
         if !exists { out.push(preset.clone()) }
@@ -112,7 +112,7 @@ fn automation_blank_draft(s: Model) -> protocol.ScheduleDraft {
     } else {
         protocol.new_draft("", "", "", false, s.device_zone, automation_now(s))
     }
-    if agents.is_empty() && s.automations.data.supports_options {
+    if agents.is_empty() && s.automations.data.view().supports_options {
         return protocol.draft_with_action(draft, "shell", Option.None)
     }
     move draft
@@ -133,8 +133,9 @@ fn automation_create_with_agent(mut s: Model) {
             protocol.AUTOMATION_HOME_PROJECT.clone()
         } else { "" }
     if target.is_empty() {
-        s.automations.data.error = s.catalog.text("Add a project to start").to_owned()
-        s.automations.data.revision += 1
+        let data = s.automations.data.view_of_mut()
+        data[0].error = s.catalog.text("Add a project to start").to_owned()
+        data[0].revision += 1
         return
     }
     let seed = s.catalog.text("Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me.").to_owned()

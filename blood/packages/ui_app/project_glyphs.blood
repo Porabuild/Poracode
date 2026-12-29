@@ -55,7 +55,7 @@ fn po_icon_catalog(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
     }
     let base=control_ground(mut v,t.overlay)
     let selected=hero.ink(control_tint(base,t.accent,0.2))
-    let hover=hero.ink(css_over(base,hero.core.rgba32(s.appearance_ui.css.paint.row_active)))
+    let hover=hero.ink(css_over(base,hero.core.rgba32(s.appearance_ui.css.view().paint.row_active)))
     let style=ui.Style {bg:.Some(ui.Color.clear()),hover_bg:.Some(hover),color:.Some(ui.Color.clear()),
         pad:ui.Insets.zero(),radius:6.0}
     let idle=v.style(style)

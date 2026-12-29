@@ -87,7 +87,7 @@ priv fn lightbox_circle_button(
     let base = popover_theme(s, t)
     let fill = control_tint(base.overlay, t.foreground, 0.02)
     let border = css_over(fill, t.border)
-    let hover = if disabled { fill } else { css_over(fill, hero.core.rgba32(s.appearance_ui.css.paint.row_hover)) }
+    let hover = if disabled { fill } else { css_over(fill, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover)) }
     let ink = if disabled { hero.core.with_alpha(t.muted, 0.35) } else { t.muted }
     let style = floating_shadow(ui.Style {
         color: .Some(ui.Color.clear())
@@ -122,7 +122,7 @@ priv fn lightbox_bar_button(
 ) {
     let base = popover_theme(s, t)
     let clear = ui.Color.clear()
-    let hover = if disabled { clear } else { hero.ink(css_over(base.overlay, hero.core.rgba32(s.appearance_ui.css.paint.row_hover))) }
+    let hover = if disabled { clear } else { hero.ink(css_over(base.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))) }
     let ink = if disabled { hero.core.with_alpha(t.muted, 0.35) } else { t.muted }
     let style = ui.Style {
         color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hover), pressed_bg: .Some(hover)
@@ -244,7 +244,7 @@ priv fn lightbox_thumbnail_strip(s: Model, mut v: ui.View<Msg>, t: hero.theme.Th
                 .replace("{0}", "${i + 1}")
                 .replace("{1}", "$count")
             let border_ink = if active { hero.ink(t.foreground) } else { ui.Color.clear() }
-            let tile_bg = css_over(t.overlay, hero.core.rgba32(s.appearance_ui.css.paint.row_hover))
+            let tile_bg = css_over(t.overlay, hero.core.rgba32(s.appearance_ui.css.view().paint.row_hover))
             let style = ui.Style {
                 color: .Some(ui.Color.clear())
                 bg: .Some(hero.ink(tile_bg))
@@ -284,7 +284,7 @@ pub fn image_viewer_overlay(s: Model, mut v: ui.View<Msg>) {
     let motion = s.image_viewer.motion
     let dismiss_backdrop: f32 = if motion.dismiss.frame_active { motion.dismiss.frame.backdrop_opacity.to_f32() } else { 1.0 }
     let dismiss_chrome: f32 = if motion.dismiss.frame_active { motion.dismiss.frame.chrome_opacity.to_f32() } else { 1.0 }
-    let base_backdrop = hero.core.rgba32(s.appearance_ui.css.paint.lightbox_backdrop)
+    let base_backdrop = hero.core.rgba32(s.appearance_ui.css.view().paint.lightbox_backdrop)
     let backdrop = hero.ink(hero.core.with_alpha(base_backdrop, base_backdrop.a * dismiss_backdrop))
     let root_style = ui.Style {
         bg: .Some(backdrop)

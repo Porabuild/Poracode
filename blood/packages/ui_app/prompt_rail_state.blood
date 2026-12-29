@@ -1,0 +1,472 @@
+/// Types, text/preview helpers, host prompt-index synchronization and hover
+/// preview state for the transcript prompt rail and sticky prompt header.
+/// Reuses `state.prompt_index*` and `state.row_window_*` directly.
+namespace ui_app
+
+pub const PROMPT_RAIL_MIN_GUTTER_PX: f32 = 44.0
+pub const PROMPT_RAIL_PREVIEW_CLOSE_DELAY_NS: u64 = 100000000
+pub const PROMPT_RAIL_HEADER_HOVER_DELAY_NS: u64 = 180000000
+pub const PROMPT_RAIL_HEADER_CLOSE_DELAY_NS: u64 = 200000000
+pub const PROMPT_RAIL_COPY_CLEAR_NS: u64 = 1800000000
+pub const PROMPT_RAIL_JUMP_FADE_NS: u64 = 150000000
+pub const PROMPT_RAIL_WHEEL_PX_PER_TICK: f32 = 40.0
+pub const PROMPT_RAIL_PREVIEW_CACHE_MAX: u64 = 32
+priv const PROMPT_RAIL_REPLY_SOURCE_LIMIT: u64 = 1500
+priv const PROMPT_RAIL_PREVIEW_MAX_LEN: u64 = 400
+
+pub enum PromptRailAction {
+    HoverTick { position: u64 }
+    LeaveRail
+    ClosePreviewDue { serial: u64 }
+    FocusTick { position: u64 }
+    BlurTick
+    Arrow { down: bool, current: u64 }
+    Wheel { dy: f32, ctrl: bool }
+    Jump { item_id: str }
+    JumpFadeDone { token: u64 }
+    DismissToast
+    StickyPress
+    StickyHoverEnter
+    StickyHoverShow { serial: u64 }
+    StickyHoverLeave
+    StickyHoverClose { serial: u64 }
+    StickyFocus
+    StickyBlur
+    StickyPopoverEnter
+    StickyPopoverLeave
+    StickyPopoverEscape
+    StickyCopy
+    StickyCopyClear { serial: u64 }
+}
+
+pub struct StickyPromptPreviewEntry {
+    pub key: str = ""
+    pub preview: str = ""
+    pub copy_text: str = ""
+    pub has_copy_text: bool = false
+    pub pieces: Vec<protocol.PromptPiece> = []
+}
+
+pub struct StickyPromptState {
+    pub visible: bool = false
+    pub item_id: str = ""
+    pub preview: str = ""
+    pub copy_text: str = ""
+    pub has_copy_text: bool = false
+    pub pieces: Vec<protocol.PromptPiece> = []
+    pub prompt_number: Option<u64> = .None
+    pub total_prompts: Option<u64> = .None
+    pub animate: bool = false
+    pub swap_step: u64 = 0
+    pub popover_open: bool = false
+    pub popover_focus: bool = false
+    pub popover_item_id: str = ""
+    pub pointer_in_trigger: bool = false
+    pub pointer_in_popover: bool = false
+    pub trigger_anchor: ui.Rect = ui.Rect.zero()
+    pub hover_serial: u64 = 0
+    pub hover_item_id: str = ""
+    pub close_serial: u64 = 0
+    pub copy_serial: u64 = 0
+    pub settled_thread: str = ""
+    pub returning_focus: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum PromptJumpStage { Idle, Paging, Fading, Releasing, Landing }
+
+pub struct PromptJumpState {
+    pub stage: PromptJumpStage = .Idle
+    pub thread_id: str = ""
+    pub target_id: str = ""
+    pub token: u64 = 0
+    pub hidden: bool = false
+    pub frozen: bool = false
+    pub frozen_count: u64 = 0
+    pub sought: bool = false
+    pub last_top: f32 = -1.0
+    pub fade_at_ns: u64 = 0
+    pub wait_frames: u64 = 0
+    pub unavailable_count: u64 = 0
+}
+
+pub struct PromptRailUi {
+    pub engine: state.PromptIndexEngine = state.prompt_index_engine_new()
+    pub hook: state.PromptIndexHook = state.prompt_index_hook_new()
+    pub index_cache: state.RowWindowPromptIndexCache = state.RowWindowPromptIndexCache.new()
+    pub index_view: state.PromptIndexView = state.PromptIndexView {}
+    pub thread_id: str = ""
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub settled: bool = false
+    pub sticky_enabled: bool = true
+    pub publish_sticky: bool = true
+    pub pane_w: f32 = 0.0
+    pub pane_h: f32 = 0.0
+    pub gutter: f32 = 0.0
+    pub has_room: bool = false
+    pub rail_visible: bool = false
+    pub prompts: Vec<state.RowWindowRailPrompt> = []
+    pub loaded_indexes: Vec<Option<u64>> = []
+    pub active_position: i64 = -1
+    pub hovered_position: Option<u64> = .None
+    pub browse_center: Option<u64> = .None
+    pub focus_position: Option<u64> = .None
+    pub wheel_remainder: f32 = 0.0
+    pub wheel_forward_dy: f32 = 0.0
+    pub close_serial: u64 = 0
+    pub sticky: StickyPromptState = StickyPromptState {}
+    pub jump: PromptJumpState = PromptJumpState {}
+    pub last_preview_prompt: str = ""
+    pub last_preview_reply: str = ""
+    pub last_preview_has_reply: bool = false
+    pub toast_text: str = ""
+    pub toast_serial: u64 = 0
+    pub recompute_count: u64 = 0
+    pub prompt_build_count: u64 = 0
+    last_previews: Vec<StickyPromptPreviewEntry> = []
+    cached_thread: str = ""
+    cached_struct_ver: u64 = std.u64.MAX
+    cached_entry_count: u64 = std.u64.MAX
+    cached_first_vis: Option<u64> = .None
+    cached_last_vis: Option<u64> = .None
+    cached_has_vis: bool = false
+    cached_index_kind: state.PromptIndexViewKind = .Loading
+    cached_index_gen: u64 = 0
+    cached_find_open: bool = false
+    cached_settled: bool = false
+    cached_has_room: bool = false
+    cached_publish: bool = true
+    cached_sticky_enabled: bool = true
+    cached_preview_pos: Option<u64> = .None
+    cached_preview_rev: u64 = std.u64.MAX
+    cached_preview_thread: str = ""
+    prev_item_count: u64 = 0
+}
+
+priv struct PromptContentSummary {
+    preview: str = ""
+    copy_text: str = ""
+    has_copy_text: bool = false
+    pieces: Vec<protocol.PromptPiece> = []
+}
+
+priv fn prompt_rail_clip_utf16(text: str, limit: u64) -> str {
+    let units = 0u64
+    let out = ""
+    for cp in text.chars() {
+        let width = if cp > 65535 { 2u64 } else { 1u64 }
+        if units + width > limit { break }
+        out.push_scalar(cp)
+        units += width
+    }
+    move out
+}
+
+priv fn prompt_rail_collapse_ws(text: str) -> str {
+    let out = ""
+    let in_space = false
+    let i = 0u64
+    while i < text.len() {
+        let step = std.text.decode_char(text, i)
+        if protocol.js_space(step.c) {
+            if !out.is_empty() { in_space = true }
+        } else {
+            if in_space { out.push(" "); in_space = false }
+            out.push_scalar(step.c)
+        }
+        i += step.len
+    }
+    move out
+}
+
+/// Drops fenced browser-selector payloads (` ```lc-selector\n...\n``` `).
+priv fn prompt_rail_strip_selector_payloads(text: str) -> str {
+    let marker = "```lc-selector"
+    let close_mark = "\n```"
+    let out = ""
+    let copy = 0u64
+    let at = 0u64
+    let n = text.len()
+    while at < n {
+        let found = text.find_from(marker, at) ?? n
+        if found >= n { break }
+        let j = found + marker.len()
+        let last_nl: Option<u64> = .None
+        while j < n {
+            let step = std.text.decode_char(text, j)
+            if !protocol.js_space(step.c) { break }
+            if step.c == 10 { last_nl = .Some(j) }
+            j += step.len
+        }
+        let .Some(nl) = last_nl else { at = found + marker.len(); continue }
+        let close = text.find_from(close_mark, nl) ?? n
+        if close >= n { at = found + marker.len(); continue }
+        if found > copy { out.push(text[copy..found].clone()) }
+        copy = close + close_mark.len()
+        at = copy
+    }
+    if copy == 0 { return text.clone() }
+    if copy < n { out.push(text[copy..n].clone()) }
+    move out
+}
+
+pub fn prompt_rail_collapse_prompt_text(text: str) -> str {
+    let stripped = prompt_rail_strip_selector_payloads(text)
+    prompt_rail_collapse_ws(protocol.launch_intent_strip_canvas_area_headers(stripped))
+}
+
+priv fn prompt_rail_compact_pieces(pieces: [protocol.PromptPiece]) -> Vec<protocol.PromptPiece> {
+    let out: Vec<protocol.PromptPiece> = []
+    for piece in pieces {
+        if piece.chip.is_some() { out.push(piece.clone()); continue }
+        let text = prompt_rail_collapse_ws(piece.text)
+        if text.is_empty() { continue }
+        let lead = if !piece.text.is_empty() && protocol.js_space(std.text.decode_char(piece.text, 0).c) && !out.is_empty() { " " } else { "" }
+        let tail = if !piece.text.is_empty() {
+            let last = piece.text.len()
+            while last > 0 && !piece.text.is_char_boundary(last - 1) { last -= 1 }
+            if protocol.js_space(std.text.decode_char(piece.text, last - 1).c) { " " } else { "" }
+        } else { "" }
+        out.push(protocol.PromptPiece { text: "$lead$text$tail" })
+    }
+    move out
+}
+
+priv fn prompt_rail_item_summary(item: state.Item) -> PromptContentSummary {
+    let shown = protocol.without_canvas_areas(item.blocks)
+    let raw_copy = protocol.user_prompt_text(shown)
+    let has_copy = !protocol.trim_js(raw_copy).is_empty()
+    let collapsed = prompt_rail_collapse_prompt_text(raw_copy)
+    if collapsed.is_empty() {
+        for file in protocol.prompt_files(item.blocks) {
+            if !file.name.is_empty() { collapsed = file.name.clone(); break }
+        }
+    }
+    let pieces = prompt_rail_compact_pieces(protocol.prompt_pieces(shown))
+    PromptContentSummary {
+        preview: prompt_rail_clip_utf16(collapsed, PROMPT_RAIL_PREVIEW_MAX_LEN)
+        copy_text: if has_copy { move raw_copy } else { "" }
+        has_copy_text: has_copy
+        pieces: move pieces
+    }
+}
+
+priv fn prompt_rail_reply_preview(
+    timeline: state.Timeline,
+    prompt_index: u64,
+    next_prompt_index: Option<u64>,
+) -> str {
+    let end = next_prompt_index ?? timeline.items.len()
+    let i = end
+    while i > prompt_index + 1 {
+        i -= 1
+        let item = timeline.items[i]
+        if item.kind != "assistant_message" { continue }
+        let display = state.find_assistant_display_text(item)
+        if protocol.trim_js(display).is_empty() { continue }
+        return state.row_window_strip_markdown_preview(prompt_rail_clip_utf16(display, PROMPT_RAIL_REPLY_SOURCE_LIMIT))
+    }
+    ""
+}
+
+priv fn prompt_rail_entries(timeline: state.Timeline) -> Vec<state.RowWindowTimelineEntry> {
+    let entries: Vec<state.RowWindowTimelineEntry> = []
+    for item in timeline.items {
+        entries.push(state.RowWindowTimelineEntry { kind: "item", id: item.id.clone() })
+    }
+    move entries
+}
+
+priv fn prompt_rail_items_map(timeline: state.Timeline) -> Map<str, state.RowWindowPromptRuntimeItem> {
+    let map = Map.new<str, state.RowWindowPromptRuntimeItem>()
+    for item in timeline.items {
+        let automatic = protocol.prompt_index_payload_automatic(item.payload)
+        let _ = map.insert(item.id.clone(), state.RowWindowPromptRuntimeItem {
+            kind: item.kind.clone(), has_parent: !item.parent.is_empty(), automatic
+        })
+    }
+    move map
+}
+
+priv fn prompt_rail_compute_gutter(chat_width: str, pane_w: f32, coarse: bool, small: bool) -> f32 {
+    if coarse || small || pane_w <= 0.0 { return 0.0 }
+    let .Some(cap) = protocol.chat_column_width(chat_width) else { return 0.0 }
+    let available = std.f32.max(0.0, pane_w - 24.0)
+    let col_w = std.f32.min(available, cap.to_f32())
+    std.f32.max(0.0, (pane_w - col_w) * 0.5)
+}
+
+priv fn prompt_rail_now_ms(s: Model) -> u64 {
+    if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { s.connection.clock() }
+}
+
+priv fn prompt_rail_surface_eligible(s: Model) -> bool {
+    s.page == .Conversation && !s.terminal_open && !s.quick_drawing &&
+        !s.connection.timeline.thread.is_empty() && !terminal_thread_presentation(s)
+}
+
+pub fn Model.prompt_rail_shown(s: Model) -> bool {
+    s.prompt_rail.settled && s.prompt_rail.has_room && s.prompt_rail.rail_visible &&
+        !s.coarse_pointer && prompt_rail_surface_eligible(s) && !s.find_chat_open() &&
+        s.prompt_rail.prompts.len() >= 2
+}
+
+pub fn Model.sticky_prompt_shown(s: Model) -> bool {
+    s.prompt_rail.settled && s.prompt_rail.publish_sticky && s.prompt_rail.sticky.visible &&
+        prompt_rail_surface_eligible(s) && !s.find_chat_open()
+}
+
+pub fn Model.sticky_prompt_popover_shown(s: Model) -> bool {
+    s.sticky_prompt_shown() && s.prompt_rail.sticky.popover_open
+}
+
+pub fn Model.prompt_rail_transcript_opacity(s: Model) -> f32 {
+    if s.prompt_rail.jump.hidden { 0.0 } else { 1.0 }
+}
+
+pub fn Model.prompt_rail_deadline(s: Model) -> u64 {
+    state.prompt_index_hook_next_deadline(s.prompt_rail.hook) ?? 0u64
+}
+
+priv fn prompt_rail_reset_sticky_chrome(mut st: StickyPromptState) {
+    st.popover_open = false
+    st.popover_focus = false
+    st.popover_item_id = ""
+    st.pointer_in_trigger = false
+    st.pointer_in_popover = false
+    st.hover_serial += 1
+    st.hover_item_id = ""
+    st.close_serial += 1
+    st.returning_focus = false
+}
+
+priv fn prompt_rail_reset_host(mut s: Model) {
+    state.prompt_index_reader_dispose(mut s.prompt_rail.engine.reader, mut s.prompt_rail.engine.cache, mut s.connection)
+    state.prompt_index_cache_clear(mut s.prompt_rail.engine.cache)
+    let keep_sticky_enabled = s.prompt_rail.sticky_enabled
+    let keep_publish = s.prompt_rail.publish_sticky
+    let keep_pane_w = s.prompt_rail.pane_w
+    let keep_pane_h = s.prompt_rail.pane_h
+    let keep_recompute = s.prompt_rail.recompute_count
+    let keep_builds = s.prompt_rail.prompt_build_count
+    let token = s.prompt_rail.jump.token + 1
+    s.prompt_rail = PromptRailUi {
+        host_id: s.connection.host_id.clone()
+        epoch: s.connection.epoch
+        sticky_enabled: keep_sticky_enabled
+        publish_sticky: keep_publish
+        pane_w: keep_pane_w
+        pane_h: keep_pane_h
+        recompute_count: keep_recompute
+        prompt_build_count: keep_builds
+        jump: PromptJumpState { token }
+    }
+}
+
+priv fn prompt_rail_cancel_jump(mut s: Model) {
+    s.prompt_rail.jump.token += 1
+    s.prompt_rail.jump.stage = .Idle
+    s.prompt_rail.jump.thread_id = ""
+    s.prompt_rail.jump.target_id = ""
+    s.prompt_rail.jump.hidden = false
+    s.prompt_rail.jump.frozen = false
+    s.prompt_rail.jump.frozen_count = 0
+    s.prompt_rail.jump.sought = false
+    s.prompt_rail.jump.last_top = -1.0
+    s.prompt_rail.jump.fade_at_ns = 0
+    s.prompt_rail.jump.wait_frames = 0
+}
+
+priv fn prompt_rail_finish_jump(mut s: Model, unavailable: bool) {
+    prompt_rail_cancel_jump(mut s)
+    if unavailable {
+        s.prompt_rail.jump.unavailable_count += 1
+        s.prompt_rail.toast_serial += 1
+        s.prompt_rail.toast_text = s.catalog.text("That prompt is no longer available.").to_owned()
+    }
+}
+
+priv fn prompt_rail_remember_preview(mut s: Model, key: str, move entry: StickyPromptPreviewEntry) {
+    for i in 0..s.prompt_rail.last_previews.len() {
+        if s.prompt_rail.last_previews[i].key != key { continue }
+        s.prompt_rail.last_previews[i] = move entry
+        return
+    }
+    while s.prompt_rail.last_previews.len() >= PROMPT_RAIL_PREVIEW_CACHE_MAX {
+        let _ = s.prompt_rail.last_previews.try_remove(0)
+    }
+    s.prompt_rail.last_previews.push(move entry)
+}
+
+priv fn prompt_rail_lookup_preview(s: Model, key: str) -> Option<StickyPromptPreviewEntry> {
+    for entry in s.prompt_rail.last_previews {
+        if entry.key == key { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn prompt_rail_sync_index(mut s: Model, now_ms: u64, wants_index: bool) -> u64 {
+    let thread = s.connection.timeline.thread.clone()
+    let owner = state.prompt_index_authority(s.connection)
+    let host_owned = state.prompt_index_host_owned(s.connection, s.connection.host_id, thread)
+    let source = state.PromptIndexReadSource {
+        host_owned
+        account: s.connection.host_id.clone()
+        host_thread_id: state.prompt_index_host_thread_id(s.connection.host_id, thread) ?? ""
+    }
+    let enabled = wants_index && host_owned && s.connection.phase == .Live &&
+        s.connection.permits("thread-history-prompts") && !thread.is_empty()
+    let count = s.connection.timeline.items.len()
+    if !thread.is_empty() && s.prompt_rail.cached_thread == thread && count < s.prompt_rail.prev_item_count {
+        state.prompt_index_cache_apply_snapshot(mut s.prompt_rail.engine.cache, thread,
+            state.PromptIndexSnapshotReset {
+                ids_removed: true
+                bounded_cursor: s.connection.timeline.older_cursor().is_some()
+            })
+    }
+    s.prompt_rail.prev_item_count = count
+    if !host_owned && !thread.is_empty() {
+        s.prompt_rail.index_view = state.PromptIndexView { kind: .Unavailable, index: state.RowWindowPromptIndex {} }
+        return 0
+    }
+    s.prompt_rail.index_view = state.prompt_index_hook_render(mut s.prompt_rail.hook, mut s.prompt_rail.engine, thread, enabled, owner)
+    let updated = state.prompt_index_hook_update(mut s.prompt_rail.hook, mut s.prompt_rail.engine, mut s.connection, source, now_ms)
+    if updated {
+        s.prompt_rail.index_view = state.prompt_index_hook_render(mut s.prompt_rail.hook, mut s.prompt_rail.engine, thread, enabled, owner)
+    }
+    let read = state.prompt_index_cache_read(mut s.prompt_rail.engine.cache, thread, owner)
+    if read.index.is_some() { read.index_generation } else { 0u64 }
+}
+
+priv fn prompt_rail_sync_hover_preview(mut s: Model) {
+    let .Some(pos) = s.prompt_rail.hovered_position else {
+        s.prompt_rail.cached_preview_pos = .None
+        s.prompt_rail.last_preview_prompt = ""
+        s.prompt_rail.last_preview_reply = ""
+        s.prompt_rail.last_preview_has_reply = false
+        return
+    }
+    if pos >= s.prompt_rail.prompts.len() { return }
+    let rev = s.connection.timeline.revision
+    let thread = s.connection.timeline.thread.clone()
+    if s.prompt_rail.cached_preview_pos == .Some(pos) &&
+        s.prompt_rail.cached_preview_rev == rev &&
+        s.prompt_rail.cached_preview_thread == thread { return }
+    s.prompt_rail.cached_preview_pos = .Some(pos)
+    s.prompt_rail.cached_preview_rev = rev
+    s.prompt_rail.cached_preview_thread = move thread
+    let prompt = s.prompt_rail.prompts[pos]
+    let prompt_text = if prompt.loaded_index is .Some(idx) && idx < s.connection.timeline.items.len() {
+        prompt_rail_item_summary(s.connection.timeline.items[idx]).preview
+    } else {
+        prompt_rail_collapse_prompt_text(prompt.text)
+    }
+    let reply = if prompt.loaded_index is .Some(start) {
+        let next = state.row_window_next_loaded_index_after(s.prompt_rail.loaded_indexes, pos)
+        prompt_rail_reply_preview(s.connection.timeline, start, next)
+    } else { "" }
+    s.prompt_rail.last_preview_has_reply = !reply.is_empty()
+    s.prompt_rail.last_preview_prompt = move prompt_text
+    s.prompt_rail.last_preview_reply = move reply
+}

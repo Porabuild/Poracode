@@ -178,3 +178,39 @@ test "two stale history replies after an unknown checkpoint stop locally and ret
     assert c.socket==ws.serial && c.phase==.Live && c.grant.access==token
     assert c.history_read==0 && c.backlog.required_cut==0 && c.take().is_none()
 }
+
+test "remote thread forwards thread-state and delays empty thread-item-interests release by 250ms" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    let row = thread(std.json.Cursor.new(r#"{"id":"rt-1","projectId":"project-fixture-001","title":"Remote rt-1","status":"working","attention":"none"}"#))?
+    s.workspace.threads.push(move row)
+    s.select_thread("rt-1")?
+    let .Some(interest) = s.take() else { assert false; return }
+    assert interest.method == "SEND" && interest.serial == ws.serial
+    assert interest.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[\"rt-1\"]}"
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "thread-history"
+    let page = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(read, 200, page.replace("thread-fixture-001", "rt-1"), "")
+    assert !s.timeline.loading && s.timeline.thread == "rt-1" && s.socket == ws.serial
+    let state_event = r#"{"type":"event","seq":43,"event":{"type":"thread-state","threadId":"rt-1","status":"idle","attention":"none"}}"#
+    assert s.accept(ws, 101, state_event, "")
+    let .Some(idx) = s.workspace.threads.find_index { item => item.id == "rt-1" } else { assert false; return }
+    assert s.workspace.threads[idx].status == "idle" && s.thread_seq == 43
+    assert s.socket == ws.serial
+    s.select_thread("")?
+    assert s.timeline.thread.is_empty() && s.interest_release_deadline() == 250
+    assert s.take().is_none()
+    s.advance(249)
+    s.tick_interest_release()?
+    assert s.interest_release_deadline() == 250 && s.take().is_none()
+    assert s.socket == ws.serial && s.phase == .Live
+    s.advance(251)
+    s.tick_interest_release()?
+    assert s.interest_release_deadline() == 0
+    let .Some(release) = s.take() else { assert false; return }
+    assert release.method == "SEND" && release.serial == ws.serial
+    assert release.body == "{\"type\":\"thread-item-interests\",\"threadIds\":[]}"
+    assert s.socket == ws.serial && s.phase == .Live && s.timeline.thread.is_empty()
+}

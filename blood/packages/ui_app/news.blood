@@ -33,7 +33,7 @@ priv fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
     let disabled:Vec<str>=[]
     if (settings.opt_field("usage")??.None) is .Some(usage) {disabled=state.strings(usage,"disabledProviders")??Vec.new<str>()}
     let dismissed=state.strings(prefs,"dismissedPromotions")??Vec.new<str>()
-    for id in n.state.world.dismissed_promotions {
+    for id in n.state.world.view().dismissed_promotions {
         if !dismissed.contains(id) {dismissed.push(id.clone())}
     }
     let identities:Vec<state.UsageIdentity>=[]
@@ -41,6 +41,7 @@ priv fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
         identities.push(state.UsageIdentity {id:row.id.clone(),label:row.label.clone()})
     }
     let desktop=c.descriptor is .Some(env) && env.mode=="desktop"
+    let inputs=n.inputs.view()
     state.DiscoveryNewsWorld {
         activity_enabled:enabled,usage_display_mode:if s.usage_remaining {"remaining"} else {"used"},
         disabled_usage_providers:move disabled,dismissed_promotions:move dismissed,
@@ -48,7 +49,7 @@ priv fn Model.news_world(s:Model) -> state.DiscoveryNewsWorld {
         locale:s.catalog.locale.clone(),keybinding_platform:s.keys.platform.clone(),keybindings:s.keys.file.clone(),
         releases:s.releases.releases.clone(),feed:n.device.cache.feed.clone(),
         feed_fetched_at:n.device.cache.fetched_at,feed_failed_at:n.device.cache.failed_at,feed_in_flight:n.device.cache.in_flight,
-        context:n.inputs.context(c,n.device,s.prefs.local,desktop),tokens:n.inputs.tokens.clone(),
+        context:inputs.context(c,n.device,s.prefs.local,desktop),tokens:inputs.tokens.clone(),
         usage_snapshots:state.news_usage(c.usage),usage_labels:move identities,start_page_hidden:n.hidden
     }
 }
@@ -59,10 +60,12 @@ pub fn Model.sync_news(mut s:Model,width:f32,clock:u64) -> bool {
     if !s.news.device.loaded || s.quick_drawing {return false}
     let old=s.news.revision
     if !state.tree_authority_matches(s.news.scope,s.connection) {
-        s.news.inputs.reset(mut s.connection)
+        let inputs_slot=s.news.inputs.view_of_mut()
+        inputs_slot[0].reset(mut s.connection)
         s.news.suspend()
         state.discovery_news_reset_visits(mut s.news.state)
-        s.news.state.world=state.DiscoveryNewsWorld {}
+        let world_slot=s.news.state.world.view_of_mut()
+        world_slot[0]=state.DiscoveryNewsWorld {}
         s.news.scope=state.tree_authority_capture(s.connection)
         s.news.device.external=""
         s.news.open=.None
@@ -71,7 +74,8 @@ pub fn Model.sync_news(mut s:Model,width:f32,clock:u64) -> bool {
         s.news.dirty=true
     }
     s.news.advance(clock)
-    s.news.inputs.receive(mut s.connection)
+    let inputs_slot=s.news.inputs.view_of_mut()
+    inputs_slot[0].receive(mut s.connection)
     s.news.device.save_promotion(mut s.connection,mut s.prefs)
     if !news_panel_visible(s) || compact(s.surface,width) || !news_setting(s,"newsLineEnabled") {
         s.news.suspend()
@@ -80,12 +84,13 @@ pub fn Model.sync_news(mut s:Model,width:f32,clock:u64) -> bool {
     if !s.news.state.mounted {
         let wall=s.connection.wall_ms
         let offset=(protocol.wall_time(s.device_zone,wall)-wall)/60000
-        s.news.inputs.request(mut s.connection,offset)
+        let inputs_slot=s.news.inputs.view_of_mut()
+        inputs_slot[0].request(mut s.connection,offset)
     }
     if s.news.state.mounted && !s.news.dirty &&
         s.news.connection_revision==s.connection.revision && s.news.settings_revision==s.prefs.revision &&
         s.news.models_revision==s.connection.model_revision && s.news.usage_revision==s.connection.usage.revision &&
-        s.news.releases_revision==s.releases.revision && s.news.inputs_revision==s.news.inputs.revision &&
+        s.news.releases_revision==s.releases.revision && s.news.inputs_revision==s.news.inputs.view().revision &&
         s.news.locale==s.catalog.locale {return old!=s.news.revision}
     let world=s.news_world()
     s.news.connection_revision=s.connection.revision
@@ -93,7 +98,7 @@ pub fn Model.sync_news(mut s:Model,width:f32,clock:u64) -> bool {
     s.news.releases_revision=s.releases.revision
     s.news.usage_revision=s.connection.usage.revision
     s.news.models_revision=s.connection.model_revision
-    s.news.inputs_revision=s.news.inputs.revision
+    s.news.inputs_revision=s.news.inputs.view().revision
     s.news.locale=s.catalog.locale.clone()
     s.news.present(world,s.catalog)
     old!=s.news.revision

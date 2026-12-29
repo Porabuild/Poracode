@@ -1,0 +1,71 @@
+namespace ui_app
+
+priv fn db_ui_model(surface: Surface, placement: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.page = .Conversation
+    let tid = m.connection.workspace.threads[0].id.clone()
+    m.connection.timeline = state.Timeline.new(tid, m.connection.nonce)
+    m.connection.wall_ms = 1_700_000_010_000i64
+    m.prefs.local = "{\"threadDocksPlacement\":${std.json.encode(placement)}}"
+    m.prefs.revision += 1u64
+    m.connection.timeline.append(state.Item {
+        id: "g1", kind: "goal", status: "completed",
+        payload: r#"{"action":"set","objective":"Track work","status":"active","timeUsedSeconds":15,"updatedAt":1700000010}"#,
+    })?
+    m.connection.timeline.append(state.Item {
+        id: "p1", kind: "plan", status: "updated",
+        payload: r#"{"steps":[{"step":"One","status":"completed"},{"step":"Two","status":"in_progress"}]}"#,
+    })?
+    let t1 = protocol.Task {
+        task_id: "bg1", kind: "command", category: .Some("command"),
+        description: "Watch build", started_at: .Some(1_700_000_000_000.0),
+    }
+    assert m.connection.apply_task_snapshot(tid, [t1], 1_700_000_010_000, 1)
+    m.reconcile_dock_items()
+    move m
+}
+
+test "dock bubbles follow persisted order between side chat and changes pill and toggle right panel" {
+    let model = provide { std.sys.Host } { db_ui_model(.Desktop, "right")? }
+    model.thread_docks.order = protocol.thread_docks_normalize_order(["plan", "goal", "backgroundTasks"])
+    model.reconcile_dock_items()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let chips = "surface/workspace/body/stage/chips"
+    let .Some(plan_box) = h.find("$chips/plan") else { assert false; return }
+    let .Some(goal_box) = h.find("$chips/goal") else { assert false; return }
+    let .Some(task_box) = h.find("$chips/backgroundTasks") else { assert false; return }
+    assert plan_box.h == 28.0 && goal_box.h == 28.0 && task_box.h == 28.0
+    assert plan_box.x < goal_box.x && goal_box.x < task_box.x
+    assert h.speak("$chips/plan/target").contains("1/2")
+    assert h.speak("$chips/goal/target").contains("15s")
+    assert h.speak("$chips/backgroundTasks/target").contains("1")
+    assert h.click("$chips/goal/target")
+    h.redraw()
+    assert h.model.thread_docks.panel == "thread-info"
+    assert h.click("$chips/goal/target")
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty()
+}
+
+test "phone chips count only active tasks, render active goal elapsed, and open sheet" {
+    let model = provide { std.sys.Host } { db_ui_model(.Browser, "right")? }
+    let tid = model.connection.workspace.threads[0].id.clone()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    let chips = "surface/workspace/body/stage/chips"
+    assert h.find("$chips/backgroundTasks").is_some()
+    assert h.speak("$chips/backgroundTasks/target").contains("1")
+    assert h.find("$chips/goal").is_some()
+    assert h.speak("$chips/goal/target").contains("15s")
+    assert h.click("$chips/goal/target")
+    h.redraw()
+    assert h.model.docks_ui.phone_chip == "goal"
+    assert h.find("surface/workspace/body/stage/chip-panel/goal-composer").is_some()
+    // Finishing all tasks removes the phone tasks chip (finished-only ignored).
+    assert h.model.connection.apply_task_snapshot(tid, [], 1_700_000_012_000, 2)
+    h.model.reconcile_dock_items()
+    h.redraw()
+    assert h.find("$chips/backgroundTasks").is_none()
+}

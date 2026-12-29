@@ -60,8 +60,8 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             let name=s.catalog.text(if chat {"Chat"} else {"CLI"})
             let title:view str=if chat {s.catalog.thread_chat} else {s.catalog.thread_terminal}
             let target=s.connection.draft_surface(s.composer.current.selection,!chat)
-            let paint=s.appearance_ui.css.paint
-            let metrics=s.appearance_ui.css.metrics
+            let paint=s.appearance_ui.css.view().paint
+            let metrics=s.appearance_ui.css.view().metrics
             let ground=control_ground(mut v,t.background)
             let pill=hero.theme.Theme {
                 default:css_over(ground,hero.core.rgba32(paint.composer_mode_bg)),
@@ -80,7 +80,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             let supported=s.connection.draft_surface(s.composer.current.selection,gui).is_some()
             let tab_theme=if gui != chat {
                 let ground=control_ground(mut v,t.background)
-                let subtle=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.paint.icon_button_subtle).a),ground)
+                let subtle=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.view().paint.icon_button_subtle).a),ground)
                 hero.theme.Theme {muted:subtle,..t}
             } else {t}
             action(mut v,key,s.catalog.text("Thread mode"),name,tab_theme,ActionStyle {
@@ -174,7 +174,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 }
                 let mic=if !s.voice.enabled {0.0f32} else {m.composer_control_height+m.unit}
                 let add=if !s.media.available {0.0f32} else {m.composer_control_height+m.unit}
-                let gauge=if show_context {s.appearance_ui.css.metrics.context_trigger_width+4.0} else {0.0}
+                let gauge=if show_context {s.appearance_ui.css.view().metrics.context_trigger_width+4.0} else {0.0}
                 mode_controls(s,mut v,width-mic-add-gauge)
                 v.spacer("space", .Fill, .Hug)
                 if show_context {composer_context(s,mut v,t)}

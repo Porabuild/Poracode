@@ -29,7 +29,8 @@ priv fn news_template(labels:Catalog,item:DiscoveryNewsItem) -> str {
 }
 
 pub fn news_caption(view:DiscoveryNewsView,labels:Catalog) -> NewsCaption {
-    let .Some(item)=view.item else {return NewsCaption {}}
+    let .Some(item_box)=view.item else {return NewsCaption {}}
+    let item=item_box.view()
     let result=NewsCaption {}
     if item.highlight is .Some(note) {
         result.prefix=labels.text(news_highlight_key(note.kind)).to_owned().replace("{version}",note.version)
@@ -48,7 +49,8 @@ pub fn news_caption(view:DiscoveryNewsView,labels:Catalog) -> NewsCaption {
             labels.text(action.label_key).to_owned().replace("{0}",action.label_arg)
         } else {action.label_text.clone()}
     }
-    if view.card is .Some(card) {
+    if view.card is .Some(card_box) {
+        let card=card_box.view()
         let tag=match card.kind {"fixed"=>"Fixed","improved"=>"Improved",_=>"New"}
         result.point=std.text.upper(labels.text(tag).to_owned())
         result.position=labels.text(card.point_key).to_owned().replace("{version}",card.version)

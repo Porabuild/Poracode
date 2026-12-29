@@ -119,7 +119,7 @@ priv fn tree_choose_button(s: Model, mut v: ui.View<Msg>, value: str, disabled: 
 
 priv fn tree_restore_button(s: Model, mut v: ui.View<Msg>, disabled: bool, h: f32, move msg: Msg) {
     let t = page_theme(s)
-    let p = s.appearance_ui.css.paint
+    let p = s.appearance_ui.css.view().paint
     let fill = css_over(t.surface, hero.core.rgba32(p.button_bg))
     let hover = css_over(t.surface, hero.core.rgba32(p.button_bg_hover))
     let pressed = css_over(t.surface, hero.core.rgba32(p.button_bg_pressed))

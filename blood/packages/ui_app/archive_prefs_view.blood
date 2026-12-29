@@ -18,7 +18,7 @@ priv fn archive_error_banner(s: Model, mut v: ui.View<Msg>) {
 priv fn archive_unavailable_alert(s: Model, mut v: ui.View<Msg>) {
     inline_alert(s,mut v,"unavailable",InlineAlert {tone:.Warning},ui.Box {w:.Fill},
         s.catalog.text("The selected machine is unavailable. Reconnect it to manage archived threads."))
-    v.spacer("unavailable-gap",.Hug,.Fixed(s.appearance_ui.css.metrics.settings_section_gap))
+    v.spacer("unavailable-gap",.Hug,.Fixed(s.appearance_ui.css.view().metrics.settings_section_gap))
 }
 
 priv fn archive_empty_state(s: Model, mut v: ui.View<Msg>, width: f32) {

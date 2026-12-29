@@ -117,7 +117,7 @@ test "side chat full lifecycle via + menu: model picker, launch, transcript, fol
     h.redraw()
     assert h.click("surface/side-chat-picker/place/panel/items/model/#1/pick/action")
     h.redraw()
-    assert h.model.side_chat.selection.model == "pro-2"
+    assert h.model.side_chat.selection.view().model == "pro-2"
     assert h.model.composer.current.selection.model == "fast-1"
 
     h.input(.Focus(side_chat_prompt_id(h.model, 0)))
@@ -352,14 +352,14 @@ test "side chat transcript controls are isolated from main chat and never offer 
     // Expanding side chat tool row must mutate ONLY side chat, not main chat.
     assert h.click(side_tool_btn)
     h.redraw()
-    assert h.model.side_chat.transcript.timeline.items[1].tool is .Some(st) && st.expanded
+    assert h.model.side_chat.transcript.view().timeline.items[1].tool is .Some(st) && st.expanded
     assert h.model.connection.timeline.items[1].tool is .Some(mt) && !mt.expanded
 
     // Expanding main chat tool row must mutate ONLY main chat, not side chat.
     assert h.click(main_tool_btn)
     h.redraw()
     assert h.model.connection.timeline.items[1].tool is .Some(mt2) && mt2.expanded
-    assert h.model.side_chat.transcript.timeline.items[1].tool is .Some(st2) && st2.expanded
+    assert h.model.side_chat.transcript.view().timeline.items[1].tool is .Some(st2) && st2.expanded
 
     // Copy on side chat assistant message copies side chat text, not main chat text.
     let side_copy = "$panel_root/transcript/items/item/#2/time/actions/copy/action"
@@ -379,7 +379,7 @@ test "side chat transcript controls are isolated from main chat and never offer 
     h.redraw()
     assert h.model.selection.owner == "sc-u1" && h.model.selection.source == "What broke here?"
 
-    let sc_rev = h.model.side_chat.transcript.timeline.revision
+    let sc_rev = h.model.side_chat.transcript.view().timeline.revision
     let cmds = ui.Cmds.new<Msg>()
     h.model.prompt_action(.Revert { index: FEED_SIDE_CHAT, revision: sc_rev }, mut cmds)
     h.model.prompt_action(.Press { index: FEED_SIDE_CHAT, revision: sc_rev, x: 10.0, y: 10.0 }, mut cmds)
@@ -401,7 +401,7 @@ test "side chat failed launch restores prompt and drops optimistic row while unc
     h.redraw()
     h.key(.Enter)
     h.redraw()
-    assert h.model.side_chat.transcript.timeline.items.len() == 1
+    assert h.model.side_chat.transcript.view().timeline.items.len() == 1
 
     let .Some(ctx1) = side_chat_take_op(mut h.model, "thread-history-items") else { assert false; return }
     assert h.model.connection.accept(ctx1, 200, SIDE_CHAT_PARENT_PAGE, "")
@@ -412,7 +412,7 @@ test "side chat failed launch restores prompt and drops optimistic row while unc
     h.redraw()
 
     assert h.model.side_chat.doc.value() == "Retry me please"
-    assert h.model.side_chat.transcript.timeline.items.is_empty()
+    assert h.model.side_chat.transcript.view().timeline.items.is_empty()
     assert !h.model.side_chat.error.is_empty()
 
     // Resend and receive a 500 (uncertain outcome): keep optimistic row and do not restore composer.
@@ -428,7 +428,7 @@ test "side chat failed launch restores prompt and drops optimistic row while unc
     h.redraw()
 
     assert h.model.side_chat.doc.value().is_empty()
-    assert h.model.side_chat.transcript.timeline.items.len() == 1
+    assert h.model.side_chat.transcript.view().timeline.items.len() == 1
     assert !h.model.side_chat.error.is_empty()
 }
 
@@ -480,7 +480,7 @@ test "side chat failed delete keeps thread hidden from sidebar, surfaces error a
     h.redraw()
 
     assert h.model.is_auxiliary_thread(side_tid)
-    assert h.model.side_chat.actions.panels.pending_disposals.contains(side_tid)
+    assert h.model.side_chat.actions.view().panels.pending_disposals.contains(side_tid)
     assert !h.model.command_feedback.is_empty() && !h.model.side_chat.delete_error.is_empty()
     let retry_btn = "surface/side-chat-delete-retry/retry/action"
     assert h.find(retry_btn).is_some()
@@ -493,7 +493,7 @@ test "side chat failed delete keeps thread hidden from sidebar, surfaces error a
     h.model.reconcile()
     h.redraw()
 
-    assert !h.model.side_chat.actions.panels.pending_disposals.contains(side_tid)
+    assert !h.model.side_chat.actions.view().panels.pending_disposals.contains(side_tid)
     assert h.model.side_chat.delete_error.is_empty()
 }
 
@@ -513,8 +513,8 @@ test "side chat follows second thread via thread-item-interests, streams live de
     h.model.reconcile()
     h.redraw()
 
-    let .Some(live_idx) = h.model.side_chat.transcript.timeline.index("sc-live-1") else { assert false; return }
-    assert h.model.side_chat.transcript.timeline.items[live_idx].body() == "Live streamed chunk"
+    let .Some(live_idx) = h.model.side_chat.transcript.view().timeline.index("sc-live-1") else { assert false; return }
+    assert h.model.side_chat.transcript.view().timeline.items[live_idx].body() == "Live streamed chunk"
     assert h.model.connection.timeline.items.len() == main_len
 
     assert h.click("surface/workspace/side-chat-panel/sheet/body/title-row/hide/action")

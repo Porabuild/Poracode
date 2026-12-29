@@ -253,6 +253,12 @@ test "terminal hub bottom layout renders scope, tabs, add/select/close, opaque c
     th_attach(mut h, id, "hello\r\n")
     let root = "surface/workspace/body/terminal-hub/bottom"
     assert h.speak("$root/sidebar/header/scope").contains("Fixture Project")
+    assert h.speak("$root/sidebar/tabs").contains("Terminal tabs")
+    assert !h.speak("$root/sidebar").contains("Close terminal")
+    assert h.find("$root/sidebar/header/close").is_none()
+    let sidebar_style = th_style(h, "$root/sidebar")
+    assert sidebar_style.bg == .Some(hero.ink(content_fill(h.model)))
+    assert sidebar_style.border_w == h.model.appearance_ui.css.view().metrics.card_border
     assert h.speak("$root/sidebar/tabs/row/#0/select/action").contains("Fixture Project")
     assert h.speak("$root/sidebar/tabs/add/action").contains("New terminal")
     let grid = "$root/surfaces/frame/single/surface/#0/grid"
@@ -297,6 +303,7 @@ test "terminal hub bottom layout renders scope, tabs, add/select/close, opaque c
     assert collapse_style.bg == .Some(hero.ink(h.model.theme.surface))
     assert collapse_style.hover_bg == collapse_style.bg
     assert h.speak(collapse).contains("Collapse terminal")
+    assert !h.speak(collapse).contains("Close terminal")
     let sep = "$root/separator/handle"
     h.click(sep)
     h.model.terminal_hub.set_sidebar_width(140)
@@ -511,6 +518,31 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     assert h.click(keyboard)
     h.redraw()
     assert !h.model.terminal_hub.accessory.keyboard_open
+    assert h.scene.focused() == ui.Id.none()
+    // Multi-tab surface targets only the active pane's grid and never the sibling.
+    assert h.click("$root/dock/tabbar/add/action")
+    h.redraw()
+    let second = h.model.terminal_hub.tabs.dev.tabs[1].id.clone()
+    th_attach(mut h, second.clone(), "tab2\r\n")
+    let grid1 = "$root/surfaces/frame/single/surface/#1/grid"
+    assert h.model.terminal_hub.accessory.terminal_id == second
+    h.model.track_controls(h.scene)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == hero.scene.id(grid1)
+    assert h.scene.focused() != hero.scene.id(grid)
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == ui.Id.none()
+    assert h.click("$root/dock/tabbar/tabs/list/row/#0/select/action")
+    h.redraw()
+    assert h.model.terminal_hub.accessory.terminal_id == id
+    assert h.click(keyboard)
+    h.redraw()
+    assert h.scene.focused() == hero.scene.id(grid)
+    assert h.scene.focused() != hero.scene.id(grid1)
+    assert h.click(keyboard)
+    h.redraw()
     assert h.scene.focused() == ui.Id.none()
 }
 

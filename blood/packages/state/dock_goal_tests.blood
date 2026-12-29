@@ -1,0 +1,156 @@
+namespace state
+
+priv fn dg_goal_item(id: str, payload: str, status: str = "completed") -> ContextRowsItem {
+    ContextRowsItem { id: id.clone(), kind: "goal", status: status.clone(), payload: payload.clone() }
+}
+
+priv fn dg_msg_item(id: str, kind: str, text: str) -> ContextRowsItem {
+    ContextRowsItem { id: id.clone(), kind: kind.clone(), status: "completed", payload: "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}" }
+}
+
+priv fn dg_test_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "goal-device"
+    c.grant = protocol.Tokens { access: "token" }
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+test "selects the latest active goal as a composer dock state" {
+    let g1 = dg_goal_item("g1", r#"{"action":"set","objective":"First goal","status":"active"}"#)
+    let g2 = dg_goal_item("g2", r#"{"action":"updated","objective":"  Ship   dock parity\nnow  ","status":"paused","availableActions":["edit","resume","clear"],"tokenBudget":50000,"tokensUsed":12345,"timeUsedSeconds":65.9,"iterations":2,"lastReason":"Needs one more check","updatedAt":1700000000}"#)
+    let snap = context_rows_snapshot(["g1", "g2"], [g1, g2])
+    let .Some(dock) = goal_dock_state_from_snapshot(snap) else { assert false; return }
+    assert dock.source_item_id == "g2"
+    assert dock.objective == "Ship dock parity now"
+    assert dock.status == "paused"
+    assert dock.available_actions.len() == 3 && goal_dock_allows_action(dock, "resume")
+    assert dock.has_token_budget && dock.token_budget == 50000 && dock.tokens_used == 12345
+    assert dock.has_iterations && dock.iterations == 2
+    assert dock.last_reason == "Needs one more check"
+    assert goal_format_token_count(595) == "595"
+    assert goal_format_token_count(8400) == "8.4K"
+    assert goal_format_token_count(9950) == "10K"
+    assert goal_format_token_count(200000) == "200K"
+    assert goal_format_token_count(1000000) == "1M"
+    assert goal_format_token_count(24767000) == "24.8M"
+    let cat = Catalog.source()
+    let meta = goal_meta_parts(dock, cat)
+    assert meta.len() == 2 && meta[0] == "Paused" && meta[1] == "12K/50K tokens"
+    assert goal_checks_label(1, cat) == "1 check"
+    assert goal_checks_label(3, cat) == "3 checks"
+}
+
+test "keeps a stable dock-state reference when unrelated chat items arrive" {
+    let cache = GoalDockCache.new()
+    let g1 = dg_goal_item("g1", r#"{"action":"set","objective":"Track work","status":"active","tokensUsed":100}"#)
+    let s1 = context_rows_snapshot(["g1"], [g1.clone()])
+    let first = cache.select("t1", 1, 1, false, s1)
+    assert !first.cache_hit && first.state.is_some()
+    let m1 = dg_msg_item("m1", "assistant_message", "streaming...")
+    let s2 = context_rows_snapshot(["g1", "m1"], [g1.clone(), m1])
+    let second = cache.select("t1", 2, 2, true, s2)
+    assert !second.cache_hit && goal_dock_states_equal(first.state, second.state)
+    let third = cache.select("t1", 2, 3, false, s2)
+    assert third.cache_hit && goal_dock_states_equal(second.state, third.state)
+}
+
+test "returns a new reference when the goal itself updates" {
+    let cache = GoalDockCache.new()
+    let g1 = dg_goal_item("g1", r#"{"action":"set","objective":"Track work","status":"active","tokensUsed":100}"#)
+    let s1 = context_rows_snapshot(["g1"], [g1])
+    let first = cache.select("t1", 1, 1, false, s1)
+    let g1_next = dg_goal_item("g1", r#"{"action":"updated","objective":"Track work","status":"active","tokensUsed":250}"#)
+    let s2 = context_rows_snapshot(["g1"], [g1_next])
+    let second = cache.select("t1", 1, 2, true, s2)
+    assert !second.cache_hit && !goal_dock_states_equal(first.state, second.state)
+    let .Some(updated) = second.state else { assert false; return }
+    assert updated.tokens_used == 250
+}
+
+test "removes the dock when the latest goal state is cleared" {
+    let g1 = dg_goal_item("g1", r#"{"action":"set","objective":"Active objective","status":"active"}"#)
+    let g2 = dg_goal_item("g2", r#"{"action":"cleared"}"#)
+    let snap = context_rows_snapshot(["g1", "g2"], [g1, g2])
+    assert goal_dock_state_from_snapshot(snap).is_none()
+}
+
+test "drops a goal the previous provider left behind on the other side of a handoff" {
+    let g1 = dg_goal_item("g1", r#"{"action":"set","objective":"Old objective","status":"active"}"#)
+    let handoff = ContextRowsItem { id: "h1", kind: "provider_handoff", status: "completed", payload: "{}" }
+    let snap = context_rows_snapshot(["g1", "h1"], [g1, handoff])
+    assert goal_dock_state_from_snapshot(snap).is_none()
+}
+
+test "keeps a goal the incoming provider set after the handoff" {
+    let g1 = dg_goal_item("g1", r#"{"action":"set","objective":"Old objective","status":"active"}"#)
+    let handoff = ContextRowsItem { id: "h1", kind: "provider_handoff", status: "completed", payload: "{}" }
+    let g2 = dg_goal_item("g2", r#"{"action":"set","objective":"New objective","status":"active"}"#)
+    let snap = context_rows_snapshot(["g1", "h1", "g2"], [g1, handoff, g2])
+    let .Some(dock) = goal_dock_state_from_snapshot(snap) else { assert false; return }
+    assert dock.source_item_id == "g2" && dock.objective == "New objective"
+}
+
+test "holds the current second until a full second elapses and freezes inactive goals without rounding up" {
+    let active = GoalDockState {
+        source_item_id: "g1", objective: "Run", status: "active",
+        has_time_used: true, time_used_seconds: 10.0,
+        has_updated_at: true, updated_at: 100.0,
+    }
+    assert goal_resolve_elapsed_seconds(active, 100.9, 100.0) == 10
+    assert goal_resolve_elapsed_seconds(active, 101.0, 100.0) == 11
+    let ms_active = GoalDockState {
+        source_item_id: "g1", objective: "Run", status: "active",
+        has_time_used: true, time_used_seconds: 5.0,
+        has_updated_at: true, updated_at: 1_700_000_000_000.0,
+    }
+    assert goal_resolve_elapsed_seconds(ms_active, 1_700_000_002.4, 0.0) == 7
+    let paused = GoalDockState {
+        source_item_id: "g1", objective: "Run", status: "paused",
+        has_time_used: true, time_used_seconds: 10.9,
+        has_updated_at: true, updated_at: 100.0,
+    }
+    assert goal_resolve_elapsed_seconds(paused, 200.0, 100.0) == 10
+    let timing = GoalTimingCache {}
+    let no_ts = GoalDockState { source_item_id: "g2", objective: "Run", status: "active", has_time_used: true, time_used_seconds: 3.0 }
+    let a1 = goal_resolve_local_anchor(mut timing, no_ts, 50.0)
+    let a2 = goal_resolve_local_anchor(mut timing, no_ts, 55.0)
+    assert a1 == 50.0 && a2 == 50.0
+    assert goal_resolve_elapsed_seconds(no_ts, 55.9, a2) == 8
+}
+
+test "controlThreadGoal builds valid route bodies and fences stale replies" {
+    assert goal_control_body("pause", "") == .Some("{\"action\":\"pause\"}")
+    assert goal_control_body("resume", "") == .Some("{\"action\":\"resume\"}")
+    assert goal_control_body("clear", "") == .Some("{\"action\":\"clear\"}")
+    assert goal_control_body("edit", "  New text  ") == .Some("{\"action\":\"edit\",\"objective\":\"New text\"}")
+    assert goal_control_body("edit", "   ").is_none()
+    assert goal_control_body("bogus", "").is_none()
+    let c = provide { std.sys.Host } { dg_test_connection()? }
+    let cmd = GoalCommandState {}
+    assert goal_command_start(mut cmd, mut c, "t1", "pause", "")
+    assert cmd.pending && !goal_command_start(mut cmd, mut c, "t1", "resume", "")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-goal" && req.path == "/api/threads/t1/goal"
+    assert req.body == "{\"action\":\"pause\"}"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    assert goal_command_poll(mut cmd, mut c) == 1i64 && !cmd.pending && cmd.error.is_empty()
+    // Rejected write surfaces error and clears pending.
+    assert goal_command_start(mut cmd, mut c, "t1", "edit", "Updated")
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 409, "{\"code\":\"conflict\",\"message\":\"Goal locked\"}", "")
+    assert goal_command_poll(mut cmd, mut c) == -1i64 && !cmd.pending && cmd.error == "Goal locked"
+    // Owner change retires late reply without applying.
+    assert goal_command_start(mut cmd, mut c, "t1", "clear", "")
+    let .Some(req3) = c.take() else { assert false; return }
+    c.epoch += 1u64
+    assert goal_command_poll(mut cmd, mut c) == -1i64 && cmd.error == "owner-changed" && !cmd.pending
+    let _ = req3
+}

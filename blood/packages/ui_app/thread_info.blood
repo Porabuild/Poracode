@@ -1,49 +1,7 @@
 namespace ui_app
 
 // Thread info / context window / agent usage cards and the right-panel body.
-// Plain header buttons intentionally avoid HeroUI press effects and carry a
-// fixed centered 16px icon slot so collapsible headers align.
-
-priv fn td_dock_card_style(s: Model, t: hero.theme.Theme) -> ui.Style {
-    ui.Style {
-        bg: .Some(hero.ink(t.surface)), radius: 12.0
-        border: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true))), border_w: 1.0
-        clip_children: true
-    }
-}
-
-priv fn td_dock_plain_button() -> ui.Style {
-    let clear = ui.Color.clear()
-    ui.Style {
-        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
-        pad: ui.Insets.zero()
-    }
-}
-
-priv fn td_dock_tone_color(t: hero.theme.Theme, tone: str) -> hero.core.RgbaColor {
-    if tone == "danger" { return t.danger }
-    if tone == "warning" { return t.warning }
-    if tone == "unknown" { return t.muted }
-    t.foreground
-}
-
-priv fn td_dock_tone_ink(t: hero.theme.Theme, tone: str) -> ui.Color {
-    hero.ink(td_dock_tone_color(t, tone))
-}
-
-priv fn td_dock_ring_arc(mut ctx: ui.canvas.Ctx, center: ui.canvas.Pt, radius: f32, stroke: f32,
-    fraction: f32, tone: str, t: hero.theme.Theme, has_value: bool, exists: bool) {
-    let track = if exists { hero.core.with_alpha(t.foreground, 0.18) }
-        else if tone == "danger" && !exists { hero.core.with_alpha(t.danger, 0.38) }
-        else { hero.core.with_alpha(t.foreground, 0.18) }
-    ctx.arc(center, radius, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: stroke, ink: hero.ink(track) })
-    if !has_value { return }
-    let clamped = std.f32.clamp(fraction, 0.0, 1.0)
-    if clamped <= 0.0 { return }
-    let start = -std.f32.TAU * 0.25
-    ctx.arc(center, radius, start, start + clamped * std.f32.TAU,
-        ui.canvas.StrokeStyle { width: stroke, ink: hero.ink(td_dock_tone_color(t, tone)), caps: ui.CAP_ROUND })
-}
+// Shared card, header, ring, and tone chrome live in `dock_card.blood`.
 
 /// 18px circular context ring: track plus progress arc when a percentage is
 /// known. Tone thresholds match the renderer (>=90 danger, >=70 warning).
@@ -52,7 +10,7 @@ pub fn context_ring_draw(s: Model, mut v: ui.View<Msg>, percent: Option<u64>) {
     let tone = state.context_tone_for_percent(percent)
     let fraction = if percent is .Some(value) { value.to_f32() / 100.0 } else { 0.0 }
     v.canvas_static("ring", ui.Size { w: 18.0, h: 18.0 }) { mut ctx =>
-        td_dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
+        dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
             fraction, tone, t, percent is .Some(_), true)
     }
 }
@@ -64,99 +22,24 @@ priv fn td_usage_ring_draw(s: Model, mut v: ui.View<Msg>, view: state.AgentUsage
     v.canvas_static("ring", ui.Size { w: 18.0, h: 18.0 }) { mut ctx =>
         if has_windows {
             let pct = if view.windows.len() > 0u64 { view.windows[0].used_percent.to_f32() } else { 0.0 }
-            td_dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
+            dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
                 pct / 100.0, view.ring_tone, t, true, true)
             if view.windows.len() > 1u64 {
                 let inner = view.windows[1].used_percent.to_f32()
-                td_dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 5.0, 1.166,
+                dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 5.0, 1.166,
                     inner / 100.0, view.ring_tone, t, true, true)
             }
         } else {
-            td_dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
+            dock_ring_arc(mut ctx, ui.canvas.Pt.new(9.0, 9.0), 7.333, 1.166,
                 0.0, "unknown", t, false, false)
         }
         let _ = highest
     }
 }
 
-struct DockHeaderSpec {
-    kind: str
-    title: str
-    collapse_label: str
-    icon: hero.theme.IconName
-    provider: str = ""
-    provider_label: str = ""
-    expanded: bool = false
-    from: u64 = 0
-    description: str = ""
-    hover_usage: bool = false
-}
-
-priv fn td_dock_header(s: Model, mut v: ui.View<Msg>, spec: DockHeaderSpec, draw_summary: (mut ui.View<Msg>) -> ()) {
-    let t = s.theme
-    let expanded = spec.expanded
-    let flags = if expanded { ui.EXPANDED } else { 0u8 }
-    let plain = td_dock_plain_button()
-    v.row("header", ui.Box { h: .Fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
-        v.stack("toggle", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-            v.button_box("action", spec.title.clone(), .Fill, .Fill, v.style(plain), .Docks(.Toggle { kind: spec.kind.clone() }))
-            v.describe(flags, spec.description.clone())
-            if spec.hover_usage {
-                hero.hover_target(mut v, s.thread_docks.usage_hover_active) { event =>
-                    match event {
-                        .Enter(rect) => .Docks(.UsageHover { enter: true, rect: rect })
-                        .Leave => .Docks(.UsageHover { enter: false })
-                    }
-                }
-            }
-            v.on_drag { event =>
-                if event.kind == .Start || event.kind == .Move || event.kind == .End || event.kind == .Cancel {
-                    return .Some(.Docks(.Gesture { kind: spec.kind.clone(), from: spec.from, event }))
-                }
-                .None
-            }
-            v.row("content", ui.Box { h: .Fill, w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-                v.decorative()
-                if !spec.provider.is_empty() {
-                    v.stack("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
-                        v.col("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.decorative()
-                            agent_mark(s, mut v, "mark", spec.provider, 14.0, td_dock_tone_color(t, "normal"))
-                        }
-                    }
-                } else {
-                    v.stack("icon", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
-                        v.col("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.decorative()
-                            draw_icon(mut v, "mark", spec.icon, 14.0, t.muted, "")
-                        }
-                    }
-                }
-                hero.text(mut v, "title", spec.title.clone(), t, hero.Text {
-                    size: 12.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, width: .Hug
-                })
-                v.spacer("space", .Fill, .Hug)
-                draw_summary(mut v)
-            }
-        }
-        v.stack("collapse", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
-            let hover = ui.Style {
-                color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), radius: 12.0, pad: ui.Insets.zero()
-                hover_bg: .Some(hero.ink(t.default))
-            }
-            v.button_box("action", spec.collapse_label.clone(), .Fill, .Fill, v.style(hover), .Docks(.Toggle { kind: spec.kind.clone() }))
-            v.describe(flags, "")
-            v.row("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.decorative()
-                draw_icon(mut v, "mark", if expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted, "")
-            }
-        }
-    }
-}
-
 priv fn td_copy_value_button(s: Model, mut v: ui.View<Msg>, owner: str, value: str, t: hero.theme.Theme) {
     let copied = s.selection.owner == owner && s.selection.copied
-    let plain = td_dock_plain_button()
+    let plain = dock_plain_button()
     v.stack("copy", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
         v.button_box("action", s.catalog.text("Copy"), .Fill, .Fill, v.style(plain), .Docks(.Copy { owner: owner.clone(), value: value.clone() }))
         v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -174,12 +57,12 @@ pub fn thread_info_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, 
     let has_branch = !branch.is_empty()
     let rows = state.thread_info_rows(thread, project, branch, s.catalog)
     let summary = state.thread_info_summary(thread, project, branch)
-    v.col("info", ui.Box { gap: 0.0, style: v.style(td_dock_card_style(s, t)) }) { mut v =>
-        td_dock_header(s, mut v, DockHeaderSpec {
+    v.col("info", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
             kind: "info", title: move title, collapse_label: move collapse_label,
-            icon: .Info, expanded, from,
+            icon: .Builtin(.Info), expanded, from,
             description: if expanded { "" } else { summary.clone() }
-        }) { mut v =>
+        }, { mut _v => () }, { mut v =>
             if !expanded && !summary.is_empty() {
                 let pill = ui.Style {
                     bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.04))), radius: 12.0
@@ -197,7 +80,7 @@ pub fn thread_info_section(s: Model, mut v: ui.View<Msg>, thread: state.Thread, 
                     })
                 }
             }
-        }
+        }, { mut _v => () })
         if expanded {
             v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 } }) { mut v =>
                 if rows.is_empty() {
@@ -241,11 +124,11 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
     let summary = s.dock_context_summary(thread)
     let title = s.catalog.text("Context window").to_owned()
     let collapse_label = s.catalog.text(if expanded { "Collapse context window" } else { "Expand context window" }).to_owned()
-    v.col("context", ui.Box { gap: 0.0, style: v.style(td_dock_card_style(s, t)) }) { mut v =>
-        td_dock_header(s, mut v, DockHeaderSpec {
+    v.col("context", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
             kind: "context", title: move title, collapse_label: move collapse_label,
-            icon: .Activity, expanded, from, description: summary.detail.clone()
-        }) { mut v =>
+            icon: .Builtin(.Activity), expanded, from, description: summary.detail.clone()
+        }, { mut _v => () }, { mut v =>
             if !expanded {
                 v.row("summary", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, gap: 6.0 }) { mut v =>
                     v.decorative()
@@ -253,7 +136,7 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
                     if summary.percent is .Some(percent) {
                         hero.text(mut v, "percent", "${percent}%", t, hero.Text {
                             size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM,
-                            color: .Some(td_dock_tone_color(t, summary.tone))
+                            color: .Some(dock_tone_color(t, summary.tone))
                         })
                     } else if summary.has_used {
                         hero.text(mut v, "detail", summary.detail.clone(), t, hero.Text {
@@ -264,7 +147,7 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
                     }
                 }
             }
-        }
+        }, { mut _v => () })
         if expanded {
             let fill_fraction = if summary.has_used && summary.has_limit && summary.limit > 0u64 {
                 (summary.used.to_f64() / summary.limit.to_f64()).to_f32()
@@ -279,7 +162,7 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
                     if summary.percent is .Some(percent) {
                         hero.text(mut v, "percent", "${percent}%", t, hero.Text {
                             size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM,
-                            color: .Some(td_dock_tone_color(t, summary.tone))
+                            color: .Some(dock_tone_color(t, summary.tone))
                         })
                     }
                 }
@@ -289,7 +172,7 @@ pub fn context_window_section(s: Model, mut v: ui.View<Msg>, thread: state.Threa
                     if fill_fraction > 0.0 {
                         v.row("fill", ui.Box {
                             w: .Fixed(bar_w * std.f32.clamp(fill_fraction, 0.0, 1.0)), h: .Fill
-                            style: v.style(ui.Style { bg: .Some(hero.ink(td_dock_tone_color(t, summary.tone))), radius: 3.0 })
+                            style: v.style(ui.Style { bg: .Some(hero.ink(dock_tone_color(t, summary.tone))), radius: 3.0 })
                         }) { mut _v => () }
                     }
                 }
@@ -322,12 +205,12 @@ pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsage
     let description = if view.label.is_empty() { summary_text }
         else if summary_text.is_empty() { view.label.clone() }
         else { "${view.label} · $summary_text" }
-    v.col("usage", ui.Box { gap: 0.0, style: v.style(td_dock_card_style(s, t)) }) { mut v =>
-        td_dock_header(s, mut v, DockHeaderSpec {
+    v.col("usage", ui.Box { gap: 0.0, style: v.style(dock_card_style(s, t)) }) { mut v =>
+        dock_header(s, mut v, t, DockCardHeaderSpec {
             kind: "usage", title: move title, collapse_label: move collapse_label,
-            icon: .Activity, provider: view.provider_id.clone(), provider_label: view.label.clone(),
+            icon: .Builtin(.Activity), provider: view.provider_id.clone(), provider_label: view.label.clone(),
             expanded, from, description: description.clone(), hover_usage: !expanded && view.has_windows
-        }) { mut v =>
+        }, { mut _v => () }, { mut v =>
             if !expanded {
                 v.row("summary", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, gap: 6.0 }) { mut v =>
                     v.decorative()
@@ -335,7 +218,7 @@ pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsage
                         td_usage_ring_draw(s, mut v, view.clone())
                         hero.text(mut v, "values", view.ring_summary.clone(), t, hero.Text {
                             size: 11.0, line_height: 16.0, face: ui.FACE_MEDIUM,
-                            color: .Some(td_dock_tone_color(t, view.ring_tone))
+                            color: .Some(dock_tone_color(t, view.ring_tone))
                         })
                     } else if !view.nonwindow_summary.is_empty() {
                         hero.text(mut v, "values", view.nonwindow_summary.clone(), t, hero.Text {
@@ -344,7 +227,7 @@ pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsage
                     }
                 }
             }
-        }
+        }, { mut _v => () })
         if expanded {
             v.col("body", ui.Box { gap: 10.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 10.0 } }) { mut v =>
                 if !view.label.is_empty() || !view.plan.is_empty() {
@@ -372,7 +255,7 @@ pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsage
                                     }
                                     hero.text(mut v, "value", item.value_text.clone(), t, hero.Text {
                                         size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM,
-                                        color: .Some(td_dock_tone_color(t, item.tone))
+                                        color: .Some(dock_tone_color(t, item.tone))
                                     })
                                 }
                                 v.col("bar-wrap", ui.Box { gap: 0.0 }) { mut v =>
@@ -385,7 +268,7 @@ pub fn agent_usage_section(s: Model, mut v: ui.View<Msg>, view: state.AgentUsage
                                         if fraction > 0.0 {
                                             v.row("fill", ui.Box {
                                                 w: .Fixed(widest * fraction), h: .Fill
-                                                style: v.style(ui.Style { bg: .Some(hero.ink(td_dock_tone_color(t, item.tone))), radius: 3.0 })
+                                                style: v.style(ui.Style { bg: .Some(hero.ink(dock_tone_color(t, item.tone))), radius: 3.0 })
                                             }) { mut _v => () }
                                         }
                                     }
@@ -508,6 +391,8 @@ pub fn thread_info_panel_body(s: Model, mut v: ui.View<Msg>, width: f32) {
             } else if kind == "usage" {
                 let usage = s.dock_usage_view(thread)
                 if usage.visible { agent_usage_section(s, mut v, usage, i) }
+            } else {
+                let _ = s.dock_items_render_section(mut v, kind, std.f32.max(1.0, width - pad.left - pad.right), i)
             }
         }
     }

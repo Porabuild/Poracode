@@ -67,7 +67,7 @@ fn alert_tooltip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 
 priv fn alert_buttons(s:Model,mut v:ui.View<Msg>,item:state.ThreadAlert,t:hero.theme.Theme,
     action:state.ThreadAlertAction) {
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     // The generated tool role already measures the compact hit target.
     // Forcing touch size here caused 44px actions in a 32px desktop row.
     let icon=IconOptions {size:.Sm,tone:.Muted}
@@ -92,7 +92,7 @@ fn thread_alerts(s:Model,mut v:ui.View<Msg>,advisories:bool=false) {
     let dock=s.alerts
     if dock.rows.is_empty() {return}
     let t=page_theme(s)
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let gap=m.unit*2.0
     let small=compact(s.surface,v.width())
     if !advisories && !small && dock.auth.has_runtime_auth_error && dock.agent.is_some() {return}
@@ -167,7 +167,7 @@ fn thread_auth_dock(s:Model,mut v:ui.View<Msg>) {
     if !dock.show_auth() {return}
     let .Some(agent)=dock.agent else {return}
     let t=page_theme(s)
-    let m=s.appearance_ui.css.metrics
+    let m=s.appearance_ui.css.view().metrics
     let gap=m.unit*2.0
     let small=compact(s.surface,v.width())
     let browser=s.surface!=.Desktop || s.remote_session

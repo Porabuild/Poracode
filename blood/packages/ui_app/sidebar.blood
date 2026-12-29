@@ -29,7 +29,7 @@ fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> 
     let t=if small {phone_theme(s)} else {page_theme(s)}
     let row = s.connection.workspace.threads[i]
     let active = s.page == .Conversation && s.connection.timeline.thread == row.id
-    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.sidebar_row_active)) } else { ui.Color.clear() }
+    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(hero.core.rgba32(s.appearance_ui.css.view().paint.sidebar_row_active)) } else { ui.Color.clear() }
     let style = if small {mobile_thread_style(s,t,false)} else {ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default))
         pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius:6.0
@@ -109,7 +109,7 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = page_theme(s)
-    let side = s.appearance_ui.css.metrics.rail_side
+    let side = s.appearance_ui.css.view().metrics.rail_side
     v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         rail_button(s,mut v,"home",.Home,t,.Home)
         rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
@@ -190,12 +190,12 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         pad: ui.Insets { left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>
         let web = s.surface != .Desktop
-        let margin=s.appearance_ui.css.metrics.unit
+        let margin=s.appearance_ui.css.view().metrics.unit
         let browser=s.browser.available(s.connection)
         let inset=has_inset_chrome(s) && !floating
         let pad=if inset {ui.Insets {left:78.0,top:6.0}} else {ui.Insets.zero()}
         let count=3.0f32+(if browser {1.0} else {0.0})+(if web {0.0} else {2.0})
-        let title_width=s.appearance_ui.css.metrics.chrome_wordmark_width
+        let title_width=s.appearance_ui.css.view().metrics.chrome_wordmark_width
         let title_space=width-17.0-pad.left-count*30.0
         v.row("actions",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad}) {mut v=>
             if title_space<title_width {
@@ -271,8 +271,8 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
 /// vertical rail keeps its own thread, account and shortcut budget.
 priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating:bool) {
     let t=page_theme(s)
-    let side=s.appearance_ui.css.metrics.rail_side
-    let gap=s.appearance_ui.css.metrics.unit
+    let side=s.appearance_ui.css.view().metrics.rail_side
+    let gap=s.appearance_ui.css.view().metrics.unit
     let slots=std.f32.floor(std.f32.max(0.0,width+gap)/(side+gap)).to_u64()
     let reserved=3u64+(if forced {0u64} else {1u64})+
         (if s.workspaces.filter.names.len()>1 {1u64} else {0u64})+
