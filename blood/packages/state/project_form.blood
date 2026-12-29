@@ -265,19 +265,22 @@ pub fn ProjectForm.submit(mut s:ProjectForm,mut c:Connection,workspace:str) -> b
         s.submitted=s.controller.retry(mut c)
         return s.submitted
     }
+    // Workspace ids are owned by this device. A paired root registers
+    // paths in its own catalog, independent of the window's selection.
+    let filing=if s.local {workspace.clone()} else {""}
     let selected=s.runtime.clone()
     let name=s.name.clone()
     let parent=protocol.trim_js(s.parent)
     let sent=match s.page {
-        .Existing=>s.controller.commit_create(mut c,"existing",selected,parent,name,workspace)
+        .Existing=>s.controller.commit_create(mut c,"existing",selected,parent,name,filing)
         .New=>if s.members.is_empty() {
-            s.controller.commit_create(mut c,"scratch",selected,parent,name,workspace)
+            s.controller.commit_create(mut c,"scratch",selected,parent,name,filing)
         } else {
-            s.controller.project_from_folders(mut c,"",selected,name,s.members,workspace)
+            s.controller.project_from_folders(mut c,"",selected,name,s.members,filing)
         }
         .Clone=>{
             let .Some(source)=s.sources.source() else {return false}
-            s.controller.clone_project(mut c,selected,parent,name,source,workspace)
+            s.controller.clone_project(mut c,selected,parent,name,source,filing)
         }
         _=>false
     }

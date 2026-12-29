@@ -194,3 +194,32 @@ test "clone progress names the actual source without repeating URL secrets" {
         assert source.progress_target("chosen")=="chosen"
     }
 }
+
+test "only managed project registration files the new folder in this window's workspace" {
+    for local in [true,false] {
+        let c=provide {std.sys.Host} {pc_test_connection([])?}
+        let form=ProjectForm.new()
+        form.open(mut c,local,"linux")
+        let prefs=Preferences {}
+        assert prefs.accept_local(r#"{"lastUsedProjectDirs":{"native":"/local"}}"#)
+        assert form.begin(mut c,.Existing,prefs)
+        if local {
+            let _=form.controller.take_effects()
+            form.browse(mut c,.Existing)
+            let .Some(folder)=std.mem.replace(mut form.dialog,.None) else {assert false;return}
+            form.folder_result(mut c,folder,.Some("/projects/Second"),"ws-per-device-work")
+        } else {
+            let req=form_read(mut c,"browseHostDirectory")?
+            assert c.accept(req,200,"{\"result\":${pc_test_listing("/projects","/projects")}}","")
+            form.tick(mut c)
+            form.parent="/projects/Second"
+            form.changed()
+            assert form.submit(mut c,"ws-per-device-work")
+        }
+        let .Some(register)=c.take() else {assert false;return}
+        assert register.operation=="project-command"
+        let expect=if local {r#"{"kind":"add-existing","path":"/projects/Second","workspaceId":"ws-per-device-work"}"#}
+            else {r#"{"kind":"add-existing","path":"/projects/Second"}"#}
+        assert register.body==expect && c.take().is_none()
+    }
+}
