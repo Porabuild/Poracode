@@ -301,19 +301,20 @@ test "wide desktop draws the draggable side rail and compact layouts keep the he
     assert h.find("surface/thread-tool-rail-host").is_none()
     assert h.find("surface/workspace/body/top/tools/action").is_some()
 
-    // Compact web gets the phone header launcher and full-width panel.
+    // Compact web matches the React phone header: no header tools launcher,
+    // thread actions live behind the header Ellipsis sheet, and the panel opens full-width.
     let compact_model = provide { std.sys.Host } { tdt_model(.Browser)? }
     let c = hero.scene.Harness.open<Model, Msg>(move compact_model, 390.0, 844.0, true)
     c.redraw()
     let _ = c.settle(90)
-    let ctools = "surface/workspace/body/top/tools/action"
-    assert c.find(ctools).is_some()
+    assert c.find("surface/workspace/body/top/tools/action").is_none()
     assert c.find("surface/thread-tool-rail-host").is_none()
-    assert c.click(ctools)
+    assert c.click("surface/workspace/body/top/more/action")
     c.redraw()
     let _ = c.settle(120)
-    assert c.find("surface/thread-tools/place/panel/item/#5/action").is_some()
-    assert c.click("surface/thread-tools/place/panel/item/#5/action")
+    assert c.find("surface/context-menu/place/panel/items/notes/action").is_some()
+    c.model.close_navigation()
+    c.model.open_thread_info_panel()
     c.redraw()
     assert c.model.thread_docks.panel == "thread-info"
     let .Some(panel) = c.find("surface/workspace/thread-tool-panel") else { assert false; return }

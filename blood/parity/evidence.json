@@ -4520,7 +4520,7 @@
       "packages/state/canvas_marks_tests.blood#commits from a quarter of the width",
       "packages/state/canvas_marks_tests.blood#commits a flick only when it is fast, long enough and agrees with the drag",
       "packages/state/canvas_marks_tests.blood#never commits without a measurable width",
-      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160–320 ms",
+      "packages/state/canvas_marks_tests.blood#scales with distance over speed and clamps to 160\u2013320 ms",
       "packages/state/canvas_marks_tests.blood#measures over the samples of the last 100 ms",
       "packages/state/canvas_marks_tests.blood#ignores samples older than the window",
       "packages/state/canvas_marks_tests.blood#has no velocity from a single sample or a zero time span",
@@ -9536,7 +9536,7 @@
       "packages/state/shell_summary_tests.blood#shell summary: resolves Join-Path variable assignments into a ranged view",
       "packages/state/shell_summary_tests.blood#shell summary: resolves environment variable paths literally with filePath disabled",
       "packages/state/shell_summary_tests.blood#shell summary: skips shell redirections when locating the head file operand",
-      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd …; before intent",
+      "packages/state/shell_summary_tests.blood#shell summary: strips PowerShell cd \u2026; before intent",
       "packages/state/shell_summary_tests.blood#shell summary: summarizes mixed actions as first title plus a count",
       "packages/state/shell_summary_tests.blood#shell summary: undefined",
       "packages/state/shell_summary_tests.blood#shell summary: unescapes double-quoted -Command without mangling backslash paths",
@@ -16338,7 +16338,7 @@
       "packages/state/request_elicitation_tests.blood#always steps optional text fields and Enter submits only on the last step",
       "packages/state/request_elicitation_tests.blood#can clear an optional choice by pressing its selected row again",
       "packages/state/request_elicitation_tests.blood#disables question navigation along with the answer controls",
-      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key — array included — is filled",
+      "packages/state/request_elicitation_tests.blood#keeps Submit disabled until every required key \u2014 array included \u2014 is filled",
       "packages/state/request_elicitation_tests.blood#keeps disabled answer rows from changing their value",
       "packages/state/request_elicitation_tests.blood#keeps multi-select answers while navigating and validates every step",
       "packages/state/request_elicitation_tests.blood#keeps the server's request text visible while a field is active",
@@ -27870,6 +27870,928 @@
       "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorkspaceSwitcher.test.tsx": {
         "digest": "39bcd246f7ff3f6aca1500de7b200d45ecff678f355bb45c301aa01b07c987b8",
         "cases": [1, 4]
+      }
+    }
+  },
+  "reviewed-command-lifecycle": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/command_lifecycle.blood",
+      "packages/state/command_lifecycle.blood",
+      "packages/state/command_lifecycle_worktree.blood"
+    ],
+    "checks": [
+      "packages/state/command_lifecycle_tests.blood#clears visual inputs only after delete confirmation for the host captured before dispatch",
+      "packages/state/command_lifecycle_tests.blood#closes a deleted thread's own window without reopening it in the main window",
+      "packages/state/command_lifecycle_tests.blood#closes a live CLI thread when marking done even before a session ref is known",
+      "packages/state/command_lifecycle_tests.blood#closes the thread's own window when archiving or marking done",
+      "packages/state/command_lifecycle_tests.blood#deletes a provisional remote thread locally before the host row exists",
+      "packages/state/command_lifecycle_tests.blood#hides a deleted thread immediately, retaining its row and restoring the pane on refusal",
+      "packages/state/command_lifecycle_tests.blood#keeps remote sidebar state and surfaces the error when a command fails",
+      "packages/state/command_lifecycle_tests.blood#never overlays an acknowledged old completion on the next running turn",
+      "packages/state/command_lifecycle_tests.blood#paints a remote sidebar mutation while the host accepts it",
+      "packages/state/command_lifecycle_tests.blood#retains visual state after a rejected optimistic deletion",
+      "packages/state/command_lifecycle_tests.blood#retires the last done worktree's terminal tabs only after acceptance",
+      "packages/state/command_lifecycle_tests.blood#routes set-worktree through the host for remote threads before mirroring locally",
+      "packages/state/command_lifecycle_tests.blood#shows the placeholder without starting an inactive GUI thread that has its own window (cached=true and false)",
+      "packages/state/command_lifecycle_tests.blood#shows the placeholder without starting an inactive terminal thread that has its own window",
+      "packages/state/command_lifecycle_tests.blood#tags a local thread with worktree metadata in the store",
+      "packages/state/command_lifecycle_tests.blood#unloads a remote thread through the central bridge, then refreshes its host",
+      "packages/state/command_lifecycle_worktree_tests.blood#asks again for the legacy thread-only preference instead of deleting a worktree",
+      "packages/state/command_lifecycle_worktree_tests.blood#closes worktree dev terminals when marking a worktree thread done",
+      "packages/state/command_lifecycle_worktree_tests.blood#confirms a shared-worktree thread without promising to remove the worktree",
+      "packages/state/command_lifecycle_worktree_tests.blood#confirms a thread that has no worktree without naming one",
+      "packages/state/command_lifecycle_worktree_tests.blood#deletes a shared-worktree thread without prompting to remove the worktree",
+      "packages/state/command_lifecycle_worktree_tests.blood#forgets a hidden terminal's worktree scope when marking its last worktree thread done",
+      "packages/state/command_lifecycle_worktree_tests.blood#keeps a worktree when an unselected linked thread remains",
+      "packages/state/command_lifecycle_worktree_tests.blood#keeps the home terminal open when marking the last worktree thread done",
+      "packages/state/command_lifecycle_worktree_tests.blood#keeps worktree dev terminals open when marking one of multiple worktree threads done",
+      "packages/state/command_lifecycle_worktree_tests.blood#prompts to remove the worktree when deleting the sole thread using it",
+      "packages/state/command_lifecycle_worktree_tests.blood#removes a worktree once when every linked thread is selected",
+      "packages/state/command_lifecycle_worktree_tests.blood#routes local worktree deletion through the group action",
+      "packages/state/command_lifecycle_worktree_tests.blood#routes remote worktree deletion through the remote-aware group action",
+      "packages/state/command_lifecycle_worktree_tests.blood#skips the confirmation entirely once the user opted out"
+    ],
+    "suites": {
+      "src/renderer/actions/threadActions.test.ts": {
+        "digest": "4a8320288082483849137d7e529c29c0c671b559ecbd35c5a1286b7e8aef0ddf",
+        "cases": [41, 45, 67, 68, 69, 70]
+      }
+    }
+  },
+  "reviewed-command-palette": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/command_palette_invoke.blood",
+      "packages/protocol/command_palette_select.blood"
+    ],
+    "checks": [
+      "packages/protocol/command_palette_invoke_tests.blood#binds typed leading skill text to a skill segment with the provider invocation",
+      "packages/protocol/command_palette_invoke_tests.blood#leaves segments alone when no skill matches or a skill chip is already present",
+      "packages/protocol/command_palette_invoke_tests.blood#rebinds $pluginId with plugin label $pluginName to $expectedPluginName",
+      "packages/protocol/command_palette_invoke_tests.blood#rebinds a saved skill chip to the currently selected provider",
+      "packages/protocol/command_palette_select_tests.blood#dedupes same-named provider commands and lets the skill entry win the name",
+      "packages/protocol/command_palette_select_tests.blood#filters provider-native disabled skills from local discovery",
+      "packages/protocol/command_palette_select_tests.blood#finds ACP skill commands by their short display name",
+      "packages/protocol/command_palette_select_tests.blood#finds commands by a later word and ranks prefix matches first",
+      "packages/protocol/command_palette_select_tests.blood#keeps the SKILL.md path when a provider reports a locally scanned skill",
+      "packages/protocol/command_palette_select_tests.blood#prefers an ACP-provided skill command over the same locally scanned skill"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadSlashCommands.test.tsx": {
+        "digest": "20360c308cc3823d78b21fd5076ca3796051cea9c07a4decd85e98d4cf76d304",
+        "cases": [13, 14, 15, 16, 17, 18, 19, 20]
+      }
+    }
+  },
+  "reviewed-device-hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/device_vision.blood",
+      "packages/ui_app/agent_vision.blood",
+      "packages/ui_app/agent_vision_view.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/ui_app/workspace.blood"
+    ],
+    "checks": [
+      "packages/state/device_vision_tests.blood#agent vision shows reconnecting, recovers, clears on failure and stops when hidden",
+      "packages/ui_app/device_hub_tests.blood#agent vision dock polls, collapses, opens preview and follows reconnect grace"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadAgentVisionDock.test.tsx": {
+        "digest": "30980254b6b5df05d2b85f69db86368ff2c8766297c3939e6c7df93dbfa8b5a5",
+        "cases": [9]
+      }
+    }
+  },
+  "reviewed-draft-journal": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/draft_journal_model.blood",
+      "packages/state/draft_journal.blood"
+    ],
+    "checks": [
+      "packages/protocol/draft_journal_model_tests.blood#draft journal protocol keys and record JSON match persisted shapes",
+      "packages/protocol/draft_journal_model_tests.blood#draft journal protocol rejects malformed records and invalid selections",
+      "packages/protocol/draft_journal_model_tests.blood#draft journal protocol serializes close-time entries and parses exact bases",
+      "packages/state/draft_journal_tests.blood#draft journal acknowledges only the exact captured revision and preserves newer typing",
+      "packages/state/draft_journal_tests.blood#draft journal adopts a draft another window changed after this window cached it",
+      "packages/state/draft_journal_tests.blood#draft journal adopts exact-base close-time journals and preserves stale-base ones",
+      "packages/state/draft_journal_tests.blood#draft journal clears a draft's text but keeps its selection",
+      "packages/state/draft_journal_tests.blood#draft journal coalesces rapid typing and flushes the latest content on pagehide",
+      "packages/state/draft_journal_tests.blood#draft journal does not resurrect a sent or discarded draft from a queued checkpoint",
+      "packages/state/draft_journal_tests.blood#draft journal drops a write this window still had queued when the draft comes back",
+      "packages/state/draft_journal_tests.blood#draft journal handles malformed data and storage authority events",
+      "packages/state/draft_journal_tests.blood#draft journal keeps different servers projects and windows from overwriting unrelated drafts",
+      "packages/state/draft_journal_tests.blood#draft journal keeps old text drafts and selection metadata across reloads",
+      "packages/state/draft_journal_tests.blood#draft journal makes room from disposable caches and retries a draft rejected by the quota",
+      "packages/state/draft_journal_tests.blood#draft journal migrates legacy records once and keeps later legacy edits",
+      "packages/state/draft_journal_tests.blood#draft journal recovers serialized text and durable attachments in a new client instance",
+      "packages/state/draft_journal_tests.blood#draft journal recovery backs up stale writers and merges explicit recovery",
+      "packages/state/draft_journal_tests.blood#draft journal reports a cross-window conflict and keeps both windows' drafts",
+      "packages/state/draft_journal_tests.blood#draft journal starts without drafts for a previous-version profile and isolates corrupt records",
+      "packages/state/draft_journal_tests.blood#draft journal still reports the failure when nothing disposable can be freed",
+      "packages/state/draft_journal_tests.blood#draft journal transfers identity and retains attachment bar and segment asset references"
+    ],
+    "suites": {
+      "src/renderer/state/composerDraftStorage.test.ts": {
+        "digest": "de5673a302607415b5df3c1c157193f3a19ed102688a67c0764f843cad50b9d4",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 11]
+      }
+    }
+  },
+  "reviewed-key-catalog": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/key_catalog.blood",
+      "packages/protocol/key_catalog_checks.blood",
+      "packages/state/key_catalog_commands.blood",
+      "packages/state/key_catalog_store.blood",
+      "packages/state/key_catalog_trigger.blood"
+    ],
+    "checks": [
+      "packages/protocol/key_catalog_tests.blood#detects command contexts independent of the active locale",
+      "packages/protocol/key_catalog_tests.blood#do not collide on any supported platform within a keyspace",
+      "packages/protocol/key_catalog_tests.blood#documents browser back/forward as read-only keyboard rows",
+      "packages/protocol/key_catalog_tests.blood#documents the editor close-tab key once, without a duplicate row",
+      "packages/protocol/key_catalog_tests.blood#does not expose chat slash commands as shortcut rows",
+      "packages/protocol/key_catalog_tests.blood#does not expose inactive project script bindings as custom rows",
+      "packages/protocol/key_catalog_tests.blood#does not list two rows with the same title in a single context",
+      "packages/protocol/key_catalog_tests.blood#does not show conflicting shortcuts inside a context",
+      "packages/protocol/key_catalog_tests.blood#exposes composer controls as editable, store-backed rows",
+      "packages/protocol/key_catalog_tests.blood#exposes next/previous chat as editable Thread rows",
+      "packages/protocol/key_catalog_tests.blood#exposes next/previous tab as editable general rows scoped to editor and terminal",
+      "packages/protocol/key_catalog_tests.blood#exposes the add-project command as an editable project row",
+      "packages/protocol/key_catalog_tests.blood#exposes the browser focus-address-bar command as an editable browser row",
+      "packages/protocol/key_catalog_tests.blood#exposes the global quick composer binding with platform-specific keys",
+      "packages/protocol/key_catalog_tests.blood#exposes the new-browser-tab command as an editable browser row",
+      "packages/protocol/key_catalog_tests.blood#exposes the toggle-file-tree command as an editable project row",
+      "packages/protocol/key_catalog_tests.blood#exposes the toggle-side-panel command as an editable general row",
+      "packages/protocol/key_catalog_tests.blood#exposes workspace chat commands as editable, unbound Thread rows",
+      "packages/protocol/key_catalog_tests.blood#finds a command by keywords its title and description leave out",
+      "packages/protocol/key_catalog_tests.blood#lists Shift+F5 for browser hard reload",
+      "packages/protocol/key_catalog_tests.blood#match intended app contexts",
+      "packages/protocol/key_catalog_tests.blood#names both the chat pin and the model favorite, and stays searchable by star",
+      "packages/protocol/key_catalog_tests.blood#registers workspace chat commands without default chords or collisions",
+      "packages/state/key_catalog_commands_tests.blood#reports $message when the chat's starred flag was $starred",
+      "packages/state/key_catalog_store_tests.blood#reconciles the shortcut file returned by main",
+      "packages/state/key_catalog_store_tests.blood#rolls back an optimistic shortcut update when native registration fails",
+      "packages/state/key_catalog_trigger_tests.blood#keeps the markdown preview toggle unavailable while the editor surface is closed",
+      "packages/state/key_catalog_trigger_tests.blood#keeps workspace chat commands in the same key routing scope as next/previous chat",
+      "packages/state/key_catalog_trigger_tests.blood#treats the focused split draft pane as draft context"
+    ],
+    "suites": {
+      "src/renderer/commands/defaultKeybindings.test.ts": {
+        "digest": "c14cfb7102523a10c2b0051b1d460db35e5d456ec2d2858c85b7641ad131b7f4",
+        "cases": [5, 6, 7]
+      },
+      "src/renderer/commands/keybindingStore.test.ts": {
+        "digest": "68f2473b5b9de9d984d217eb1929d3977ddb238bbc925585779451e1d2ae8880",
+        "cases": [2]
+      },
+      "src/renderer/commands/registry.test.ts": {
+        "digest": "776a43e3d96ad9ffb00d0aa0ee134f5a9e53c8f62e314a5f4ed90929b64aaa7f",
+        "cases": [2]
+      },
+      "src/renderer/commands/shortcutCatalog.test.ts": {
+        "digest": "b6246984b8520a607cbb7c5e157550ea4ef01f1044fb7e4535a71267f59a1abc",
+        "cases": [5, 6]
+      }
+    }
+  },
+  "reviewed-lanes": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/followup_queue.blood",
+      "packages/state/followup_queue_controller.blood",
+      "packages/state/followup_queue_store.blood",
+      "packages/ui_app/pending_queue.blood"
+    ],
+    "checks": [
+      "packages/protocol/followup_queue_tests.blood#follow-up queue preview strips generated canvas headers and trims",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue blocks other row actions and a save after remote resume without losing text",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue cancel edit discards the draft without changing the message or calling edit",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue drag end sends stable before-IDs after a remote append without replacing the snapshot",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue drag end uses a null anchor for the tail and ignores cancelled or unchanged drags",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue edit preserves attachment metadata, rich parts and FIFO identity",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue editing keeps rich token rows while changing only text",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue editor opens before pause settles and closes when pausing fails",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue keeps dirty text when the last queued message disappears on another client",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue keeps queued content visible when cancellation fails",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue offers an explicit resume action when paused",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue pause request disables saving until it settles",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue preserves dirty text and blocks a stale save after a remote edit",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue removal and steer clear the last row for view focus fallback",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue remove cancels only the chosen item through the host procedure",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue removes the row at once and a host event replaces the local view",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue reorders rows at once and lets a host event replace the local view",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue restores the row and reports the error when removal fails",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue retains the edited text and retries when saving fails",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue snaps back and reports the error when reordering fails",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue steer converges through pending-steer and queue events with rich parts",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue steers the selected item without removing it optimistically",
+      "packages/state/followup_queue_tests.blood#follow-up queue drag derives stable before-IDs from the live ordering",
+      "packages/state/followup_queue_tests.blood#single queued message disables reorder until another row exists",
+      "packages/ui_app/pending_queue_tests.blood#cancellation failures restore queued content while stale events cannot undo optimistic removal",
+      "packages/ui_app/pending_queue_tests.blood#dirty editor text survives a remote removal, a remote resume blocks row actions, and a failed pause closes the editor",
+      "packages/ui_app/pending_queue_tests.blood#follow-up queue renders rows, strips canvas headers, pauses, resumes, steers and cancels through host procedures",
+      "packages/ui_app/pending_queue_tests.blood#follow-up queue reorders optimistically from the keyboard, snaps back on failure and disables single rows",
+      "packages/ui_app/pending_queue_tests.blood#in-place editor focuses after pause, previews attachments, saves rich segments and preserves dirty text on remote changes"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadFollowUpQueue.reorder.test.tsx": {
+        "digest": "5efc058d3f99bb592c9e53494e28945e6ab96a288358a302be69d73b634a9181",
+        "cases": [1, 6, 7]
+      },
+      "src/renderer/components/thread/ThreadFollowUpQueue.test.tsx": {
+        "digest": "2f64116e4a677adac6264b12d227c625ace26c7e19404838ca2f5e61201d6ba9",
+        "cases": [3, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      }
+    }
+  },
+  "reviewed-notes-hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/project_notes_seed.blood",
+      "packages/ui_app/project_notes.blood"
+    ],
+    "checks": [
+      "packages/state/project_notes_seed_tests.blood#bumps the nonce on repeated seeds so the consumer re-fires",
+      "packages/state/project_notes_seed_tests.blood#ignores blank text",
+      "packages/state/project_notes_seed_tests.blood#marks seeds whose leading skill should render as a chip",
+      "packages/state/project_notes_seed_tests.blood#seeds the composer with trimmed text and opens a new thread",
+      "packages/ui_app/project_notes_tests.blood#editor fields edit prose, toggle marks over a selection and seed a new thread"
+    ],
+    "suites": {
+      "src/renderer/actions/notesActions.test.ts": {
+        "digest": "ead3d563eacc3657f8bfb56dc51bf75cd73a1484b7dc28e3fa23b2977049e5f2",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "reviewed-pending-hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/followup_queue.blood",
+      "packages/state/pending_steer.blood",
+      "packages/ui_app/pending_queue.blood"
+    ],
+    "checks": [
+      "packages/state/pending_steer_host_tests.blood#pending steer clear hides the strip before the host answers and releases the receipt",
+      "packages/state/pending_steer_host_tests.blood#pending steer clear never overwrites a newer message staged while the request is in flight",
+      "packages/state/pending_steer_host_tests.blood#pending steer clear restores the message and reports the host error on failure",
+      "packages/state/pending_steer_host_tests.blood#pending steer set forwards without a provisional strip and preserves an authoritative event",
+      "packages/state/pending_steer_host_tests.blood#pending steer set keeps a preexisting host steer intact when the request fails",
+      "packages/ui_app/pending_queue_tests.blood#pending steer cancel clears immediately, restores on failure, and keeps a newer host steer",
+      "packages/ui_app/pending_queue_tests.blood#pending steer set preserves a preexisting host steer and reports a failure",
+      "packages/ui_app/pending_queue_tests.blood#working composer steers or queues immediately with inline segments and restores the draft on failure"
+    ],
+    "suites": {
+      "src/renderer/actions/threadRuntimeActions.pendingSteer.test.ts": {
+        "digest": "4d0f56e1525cc00ebb5ca013123997d536c5d30e74449e0150bdbb799922e1bf",
+        "cases": [2, 5, 6]
+      }
+    }
+  },
+  "reviewed-speech-setup": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/speech_setup.blood",
+      "packages/protocol/speech_setup_text.blood",
+      "packages/state/speech_setup.blood",
+      "packages/state/speech_setup_commands.blood",
+      "packages/state/speech_setup_flow.blood",
+      "packages/state/speech_setup_view.blood"
+    ],
+    "checks": [
+      "packages/protocol/speech_setup_tests.blood#speech setup error messages keep the built-in backend only in builds that include it",
+      "packages/state/speech_setup_lifecycle_tests.blood#speech setup surfaces unavailable and not-ready host errors without silently switching backend"
+    ],
+    "suites": {
+      "src/renderer/speech/hexVoice.test.ts": {
+        "digest": "97bf387feb5876eed875b12104de576c76f6ba3608b0db323b583eee6ead7a2d",
+        "cases": [16, 17, 18]
+      }
+    }
+  },
+  "reviewed-terminal-hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/terminal_feed_hosting.blood",
+      "packages/state/terminal_feed_status.blood",
+      "packages/state/terminal_hub_ui.blood",
+      "packages/ui_app/terminal_hub.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_feed_hosting_tests.blood#terminal-feed-pane: enables immediately for a non-inactive thread and starts visible",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: hides connecting states while the grace window is open",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: lifts the card above a visible scroll-to-bottom button",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: never shows a status that clears within the grace window",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: shows a connecting status that outlasts the grace window",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: shows a real failure at once after a hidden connecting status",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: shows real failures immediately with their exact msgid",
+      "packages/state/terminal_hub_tests.blood#terminal-hub: connection sync derives loading, forbidden, retryable and input-failed cards",
+      "packages/state/terminal_hub_tests.blood#terminal-hub: status cards hide connecting states through grace and recover without leftovers",
+      "packages/ui_app/terminal_hub_tests.blood#terminal feed status card hides connecting states through grace, shows exact failures on the raised corner surface and lifts above scroll",
+      "packages/ui_app/terminal_hub_tests.blood#terminal pane opacity follows inactive, launching and reset states and launching keeps input enabled"
+    ],
+    "suites": {
+      "src/renderer/components/terminal/TerminalFeedStatus.test.tsx": {
+        "digest": "9813922cbb2366bad46598de39b3a1263c3ba26cb7ac8b29098ee6125efbd8c3",
+        "cases": [2, 4, 5, 6]
+      },
+      "src/renderer/components/terminal/XTermSurface.test.tsx": {
+        "digest": "dfc72141fc6d3d7c8ea3acd8c7b861a3984b67d82aa58397fe499104fe4fc5c7",
+        "cases": [71]
+      },
+      "src/renderer/components/thread/TerminalPane.test.tsx": {
+        "digest": "a6e948a86d2e2d932e1249507fd2fd7b028a24ba895d9853ae8841bc3a312bdf",
+        "cases": [6]
+      }
+    }
+  },
+  "reviewed-terminal-tabs": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/terminal_tabs_actions.blood",
+      "packages/state/terminal_tabs_global.blood",
+      "packages/state/terminal_tabs_run_actions.blood",
+      "packages/state/terminal_tabs_state.blood",
+      "packages/state/terminal_tabs_types.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: action run writes on prompt, keeps output on failure marker and closes shell once",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: closing global tabs keeps panel for siblings and projects while promoting splits",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: openNewTerminalTab shows scope panel on first tab and adds another when scope has tabs",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: rerun clears output and stop action removes tab, output and closes shell",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: run action restarts in existing tracked tab and scopes worktrees separately",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: startup failure clears running marker and older failed restart cannot clear newer run",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: exited shell removes tab, keeps panel for siblings or last scope rules",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: right panel preserves sibling surfaces and context scopes",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: action tabs tag running markers and clear on removal or exit",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: cycles visible scope strip, wraps and bumps focus",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: explicit open marker, re-scope and global source independence",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: tab, project, worktree, split and reset forget launch marks",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs global: lazy first tab, preserved selection and cycle boundaries"
+    ],
+    "suites": {
+      "src/renderer/actions/terminalActions.test.ts": {
+        "digest": "fda3f896df4b93adba295d0371b7c0782652d091df97e91c6e867fec6ba7fde0",
+        "cases": [6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+      },
+      "src/renderer/actions/terminalTabActions.test.ts": {
+        "digest": "507f6e70330d9fef58cf5ee56043f6868557e09a73c6debbd5e3b95d0271997f",
+        "cases": [6, 8, 10, 11, 12]
+      },
+      "src/renderer/state/devTerminalStore.test.ts": {
+        "digest": "5339ce837136b44530c9b6fd8f1079ace8e2798c51ee1f5e6c69222c94635d0a",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15, 16, 18]
+      },
+      "src/renderer/state/globalTerminalStore.test.ts": {
+        "digest": "bfe1b15ada756550de7d7f0a5b97b625c35807f9fa70c88c76e0568ada175c7d",
+        "cases": [1, 6, 7]
+      }
+    }
+  },
+  "reviewed-thread-hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/thread_docks_rules.blood",
+      "packages/state/thread_docks.blood",
+      "packages/ui_app/thread_docks.blood",
+      "packages/ui_app/thread_info.blood",
+      "packages/ui_app/thread_tool_rail.blood"
+    ],
+    "checks": [
+      "packages/state/thread_docks_tests.blood#agent usage ignores local snapshots for remote threads and other profiles and labels cached offline usage",
+      "packages/state/thread_docks_tests.blood#agent usage respects estimates, zero tokens, window bars, reset countdowns and paces",
+      "packages/state/thread_docks_tests.blood#configured model context limit resolves from host capabilities without provider names",
+      "packages/state/thread_docks_tests.blood#context summary reports formatted usage, breakdown, tones, zeroes and configured model limits",
+      "packages/state/thread_docks_tests.blood#thread dock order normalizes legacy files and reorders visible slots without moving hidden ones",
+      "packages/state/thread_docks_tests.blood#thread status labels, tones and error dock fallbacks match runtime state",
+      "packages/ui_app/thread_docks_tests.blood#collapsible dock headers share a fixed centered icon slot and a missing thread leaves no cards",
+      "packages/ui_app/thread_docks_tests.blood#context and usage summary states reflect reported zeros, hidden estimates and configured limits",
+      "packages/ui_app/thread_docks_tests.blood#conversation header status reflects idle, working, waiting and opens status details",
+      "packages/ui_app/thread_docks_tests.blood#hovering the collapsed usage summary reveals the detailed card until expanded",
+      "packages/ui_app/thread_docks_tests.blood#thread dock headers drag to reorder visible sections and persist order",
+      "packages/ui_app/thread_docks_tests.blood#thread info and context window cards expand independently and copy metadata"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ThreadDetailsDocks.test.tsx": {
+        "digest": "ae9c5d688947b145f2577335b60c3ec8f0962460c70ac2b20026e711741c406b",
+        "cases": [1, 3, 4, 5, 7, 8, 9, 10, 14, 16, 17, 18, 19, 20, 21, 22, 23]
+      },
+      "src/renderer/components/thread/ThreadDocksPanel.reorder.test.tsx": {
+        "digest": "78ecc7d00eeef29072be5b16c25be4e0d7f66ec4f858bfc731535ddba9e45818",
+        "cases": [1]
+      },
+      "src/renderer/components/thread/ThreadHeaderStatus.test.tsx": {
+        "digest": "7f13443d4a0a1c5405b4cd2c2d825663e182887ba98ebcab0a203ef414dc7b77",
+        "cases": [1]
+      }
+    }
+  },
+  "reviewed-usage-format": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/usage_prefs_format.blood"],
+    "checks": [
+      "packages/state/usage_format_tests.blood#usage format window values keep percent primary and fold request counts"
+    ],
+    "suites": {
+      "src/renderer/components/providers/usageFormat.test.ts": {
+        "digest": "b28244dd25f1614baa74c0c600897895b46366b5c7b86336027f1db6861c2eba",
+        "cases": [8, 11, 13]
+      }
+    }
+  },
+  "reviewed-vision-stream": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/vision_stream.blood",
+      "packages/state/vision_stream.blood"
+    ],
+    "checks": [
+      "packages/state/vision_stream_tests.blood#clears the view on time while reconnects keep failing",
+      "packages/state/vision_stream_tests.blood#keeps managed and paired owners distinct for the same thread",
+      "packages/state/vision_stream_tests.blood#rides out a short connection loss and clears the view after a long one",
+      "packages/state/vision_stream_tests.blood#shares a watch between panel and popout, fences owners, and restores it on reconnect"
+    ],
+    "suites": {
+      "src/renderer/browser/agentVisionStream.test.ts": {
+        "digest": "1fda2720529c7668a0587fba8b3979071996c0e6b22eab8508d59a84b0d67ca4",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "reviewed-workspace-hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/workspaces.blood",
+      "packages/state/workspace_filters.blood",
+      "packages/state/workspaces.blood",
+      "packages/ui_app/workspaces.blood",
+      "packages/ui_app/workspaces_view.blood"
+    ],
+    "checks": [
+      "packages/state/workspaces_tests.blood#workspaces: creates a workspace and switches to it",
+      "packages/state/workspaces_tests.blood#workspaces: follows a project filed in another workspace",
+      "packages/state/workspaces_tests.blood#workspaces: moves projects to another workspace when one is deleted",
+      "packages/state/workspaces_tests.blood#workspaces: moves the active workspace off a deleted one",
+      "packages/state/workspaces_tests.blood#workspaces: refuses a blank name",
+      "packages/state/workspaces_tests.blood#workspaces: refuses to delete the last workspace",
+      "packages/state/workspaces_tests.blood#workspaces: stays put for projects the active workspace already shows",
+      "packages/state/workspaces_tests.blood#workspaces: trims names on create and rename"
+    ],
+    "suites": {
+      "src/renderer/actions/workspaceActions.test.ts": {
+        "digest": "e5f49c1f2f73566065d0b60882515136d9580b668edf48038f92f2751816326c",
+        "cases": [1]
+      }
+    }
+  },
+  "reviewed-scoped-shell-rail": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/rail_button.blood"
+    ],
+    "checks": [
+      "packages/ui_app/project_runtime_tests.blood#wide desktop expands a manually collapsed sidebar when Show sidebar is pressed",
+      "packages/ui_app/project_runtime_tests.blood#narrow desktop reveals the full sidebar and anchors Project actions there without entering compact web",
+      "tests/pull-requests.test.mjs#pull requests retain one selected owner across compact, rail and full-width layouts"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.test.tsx": {
+        "digest": "7775ae5f460c6b5433e758c5b1e7b2fd9ed94474fef751bbddbfb57b86020073",
+        "cases": [5]
+      }
+    }
+  },
+  "reviewed-b-gallery_cache": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/gallery_cache.blood",
+      "packages/state/gallery_cache_admission.blood"
+    ],
+    "checks": [
+      "packages/state/gallery_cache_tests.blood#charges borrowed metadata to aggregate eviction and releases replacement/forget/reset",
+      "packages/state/gallery_cache_tests.blood#copies revision scalars (borrowed: false and true)",
+      "packages/state/gallery_cache_tests.blood#does not inspect or strongly snapshot mutable history inputs",
+      "packages/state/gallery_cache_tests.blood#does not refresh a stale miss",
+      "packages/state/gallery_cache_tests.blood#enforces aggregate logical bytes and refreshes only hits",
+      "packages/state/gallery_cache_tests.blood#forgets exact owners, permits later recomputation and clears document-local state",
+      "packages/state/gallery_cache_tests.blood#holds exactly 200 owners and refreshes successful hits without clearing survivors",
+      "packages/state/gallery_cache_tests.blood#misses a cleared weak input or authority handle without forced GC",
+      "packages/state/gallery_cache_tests.blood#misses a lost borrowed result without refreshing its LRU, then rebuilds",
+      "packages/state/gallery_cache_tests.blood#never matches lost authority to absent (borrowed: false and true)",
+      "packages/state/gallery_cache_tests.blood#refuses a collection with changed freshness",
+      "packages/state/gallery_cache_tests.blood#releases aggregate charge on replacement, forget and reset",
+      "packages/state/gallery_cache_tests.blood#retains the exact aggregate byte boundary then evicts the oldest (borrowed: false and true)",
+      "packages/state/gallery_cache_tests.blood#retires a warm pre-upgrade collection format without serving its old shape",
+      "packages/state/gallery_cache_tests.blood#retires invalid predecessors and weakly shares validated overflow unchanged",
+      "packages/state/gallery_cache_tests.blood#retires the predecessor before replacement and counts the owner once",
+      "packages/state/gallery_cache_tests.blood#returns original uncached output and retires the predecessor when WeakRef is absent",
+      "packages/state/gallery_cache_tests.blood#shares the exact collection only for matching input identities and resolver roots"
+    ],
+    "suites": {
+      "src/renderer/state/threadGalleryCache.test.ts": {
+        "digest": "71757ee1b1533825e6b9dcb794375c4f22d5dc20f9dd50dfb589b1fcb90fd27c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+      }
+    }
+  },
+  "reviewed-b-group_index": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/group_index.blood",
+      "packages/state/group_index_catalog.blood"
+    ],
+    "checks": [
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups an unresolved SSH alias by name without sharing settings until the host confirms it",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of HeroGPUI and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.build and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.code and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Pora.take and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of Research Notes and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups every environment of \u00c9tude C\u0153ur and a second repository without merging them",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: groups renamed environments by origin and splits names with different origins",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: keeps a manual separation after an SSH alias becomes unknown",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: never syncs one alias text across hosts before each authority is confirmed",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: regroups once origins load, and on manual overrides",
+      "packages/state/group_index_catalog_tests.blood#project group catalog: returns the same index until an input changes",
+      "packages/state/group_index_tests.blood#project group index: a WSL checkout environment key",
+      "packages/state/group_index_tests.blood#project group index: a local fallback with no recent choices",
+      "packages/state/group_index_tests.blood#project group index: a solo override for the current anchor",
+      "packages/state/group_index_tests.blood#project group index: all listed members in group order",
+      "packages/state/group_index_tests.blood#project group index: falls back to the name when only one side's origin is known",
+      "packages/state/group_index_tests.blood#project group index: groups Home rows from distinct machines with null sync keys",
+      "packages/state/group_index_tests.blood#project group index: groups the same project name across environments, local first",
+      "packages/state/group_index_tests.blood#project group index: honors separate and join overrides",
+      "packages/state/group_index_tests.blood#project group index: ignores repository identity and manual tokens for Home",
+      "packages/state/group_index_tests.blood#project group index: keeps a WSL checkout as its own environment",
+      "packages/state/group_index_tests.blood#project group index: keeps a manual group to one row per environment",
+      "packages/state/group_index_tests.blood#project group index: keeps a same-machine Home row separate instead of merging environments",
+      "packages/state/group_index_tests.blood#project group index: keeps the earliest member's position in the input order",
+      "packages/state/group_index_tests.blood#project group index: lets known origins override names in both directions",
+      "packages/state/group_index_tests.blood#project group index: links members only by a shared known origin or a manual group",
+      "packages/state/group_index_tests.blood#project group index: matches names regardless of case and surrounding spaces, never empty names",
+      "packages/state/group_index_tests.blood#project group index: moves the group id to the next member when the anchor is separated",
+      "packages/state/group_index_tests.blood#project group index: never merges a real home-folder project or ordinary project named Home into Home",
+      "packages/state/group_index_tests.blood#project group index: never puts two rows from one environment in a group",
+      "packages/state/group_index_tests.blood#project group index: never re-links a separated row when its old group is linked again",
+      "packages/state/group_index_tests.blood#project group index: no member passes the usability predicate",
+      "packages/state/group_index_tests.blood#project group index: only the remote member is listed",
+      "packages/state/group_index_tests.blood#project group index: orders environments like the machine list: Local, WSL, then paired machines",
+      "packages/state/group_index_tests.blood#project group index: the most recent usable member",
+      "packages/state/group_index_tests.blood#project group index: the next usable member after the most recent one",
+      "packages/state/group_index_tests.blood#project group index: the three-project fixture used by the row list",
+      "packages/state/group_index_tests.blood#project group index: two groups sharing the same paired environment",
+      "packages/state/group_index_tests.blood#project group index: two possible groups from the overlapping environment fixture"
+    ],
+    "suites": {
+      "src/renderer/state/projectGroups/projectGroups.test.ts": {
+        "digest": "41b577523b374d7040e8eed091fc760500f21c5f737eb1e9a5858378562eaf82",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28
+        ]
+      },
+      "src/renderer/state/projectGroups/useProjectGroups.test.ts": {
+        "digest": "2655150d837cdca27363773ccebeaaeec1112af666d783d0c0f625eb31a8398f",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "reviewed-b-mobile_hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/mobile_actions.blood",
+      "packages/state/mobile_history.blood",
+      "packages/state/mobile_home.blood",
+      "packages/state/mobile_pages.blood",
+      "packages/state/mobile_subagent.blood",
+      "packages/ui_app/app.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/menus.blood",
+      "packages/ui_app/mobile_home.blood",
+      "packages/ui_app/mobile_pages.blood",
+      "packages/ui_app/mobile_workspace.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/new_thread_button.blood",
+      "packages/ui_app/repository.blood"
+    ],
+    "checks": [
+      "packages/state/mobile_history_tests.blood#mobile history closes terminal state when backing out of the terminal utility page",
+      "packages/state/mobile_history_tests.blood#mobile history consumes an internal settings back handler before closing Settings",
+      "packages/state/mobile_history_tests.blood#mobile history does not wedge after a cold-start browser reset when opening a thread next",
+      "packages/state/mobile_history_tests.blood#mobile history ignores delayed stale popstate after a new route displaces programmatic back",
+      "packages/state/mobile_history_tests.blood#mobile history pops nested subagents step by step before leaving the subagent page",
+      "packages/state/mobile_history_tests.blood#mobile history preserves explicit push notification thread deep links on launch",
+      "packages/state/mobile_history_tests.blood#mobile history re-pushes the slot when a back handler vetoes dismissal",
+      "packages/state/mobile_history_tests.blood#mobile history replaces lateral thread switches so swipe-back returns straight to Home",
+      "packages/state/mobile_history_tests.blood#mobile history resets stale entries and opens Home on cold start reload in compact browser mode",
+      "packages/state/mobile_history_tests.blood#mobile history skips hidden-pane handlers while allowing portal overlays",
+      "packages/state/mobile_history_tests.blood#mobile history steps sheet utility page thread and Home on swipe-back and ignores forward",
+      "packages/state/mobile_history_tests.blood#mobile history synchronizes in-app Back closing of workspace without orphan entries",
+      "packages/state/mobile_history_tests.blood#mobile history walks multi-step popstate back without phantom pushes or back calls",
+      "packages/state/mobile_hub_state_tests.blood#compact home applies the project filter to active and done views",
+      "packages/state/mobile_hub_state_tests.blood#compact home explains an empty list for each view",
+      "packages/state/mobile_hub_state_tests.blood#compact home keeps cached threads from unavailable machines and targets a reachable project",
+      "packages/state/mobile_hub_state_tests.blood#compact home lists active threads flat without done grouping or section labels",
+      "packages/state/mobile_hub_state_tests.blood#compact home pages long active lists behind See more",
+      "packages/state/mobile_hub_state_tests.blood#compact home pages the Done view on its own and keeps starred rows past the limit",
+      "packages/state/mobile_hub_state_tests.blood#compact home points at Done when every thread is done",
+      "packages/state/mobile_hub_state_tests.blood#compact home puts starred first and honors created and manual sort modes",
+      "packages/state/mobile_hub_state_tests.blood#compact home shows only done threads newest first and keeps the compose target",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent cancels a past-window read on target switch and reuses the owning reader",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent clears a queued nested action when the page is dismissed",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent keeps a missing context as a Back-dismissable unavailable page",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent keeps a temporarily missing owner recoverable instead of auto-popping",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent mounts once and owns the parent reader",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent pages older targets through bounded history before showing them",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent routes nested rows and pops them step by step",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent shows an exhausted target without starting an unrelated read",
+      "packages/state/mobile_hub_state_tests.blood#compact subagent waits for authoritative hydration after void reader resolution",
+      "packages/state/mobile_hub_state_tests.blood#mobile More sheet keeps the nightly order and enables paired offline destinations",
+      "packages/state/mobile_hub_state_tests.blood#mobile New thread model keeps inline label pairs flat projects and drag payloads",
+      "packages/state/mobile_hub_state_tests.blood#mobile Notes target selects projects offline and switches scope",
+      "packages/state/mobile_hub_state_tests.blood#mobile workspace tabs derive effective git context and keyboard lift",
+      "packages/ui_app/mobile_home_tests.blood#compact More sheet is a bottom sheet with Notes and Settings",
+      "packages/ui_app/mobile_home_tests.blood#compact More sheet keeps offline paired destinations enabled",
+      "packages/ui_app/mobile_home_tests.blood#compact More sheet keeps the shared order and opens Projects full-screen",
+      "packages/ui_app/mobile_home_tests.blood#compact More sheet opens restored PWA tools from the sheet",
+      "packages/ui_app/mobile_home_tests.blood#compact More sheet opens the mobile Settings list without changing the sidebar preference",
+      "packages/ui_app/mobile_home_tests.blood#compact More sheet opens the pinned Profile page once without a paired desktop",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness applies the project filter to active and done views",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness explains empty lists and shows Done rows from the filter sheet",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness explains filtered and done empty views",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness keeps cached remote threads and targets a reachable project",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness keeps starred rows first with a gap and honors created and manual sort",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness lists active threads flat and opens one through its control",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness pages Done separately and keeps starred rows past the limit",
+      "packages/ui_app/mobile_home_tests.blood#compact home harness pages long active lists behind See more",
+      "packages/ui_app/mobile_home_tests.blood#compact home steady redraw keeps rendering free of heap allocations",
+      "packages/ui_app/mobile_home_tests.blood#compact quick compose expands around the canonical draft and launches through current actions",
+      "packages/ui_app/mobile_home_tests.blood#compact quick compose keeps a newer draft when returning to the launching project",
+      "packages/ui_app/mobile_home_tests.blood#compact quick compose keeps another project's editor when an earlier launch finishes",
+      "packages/ui_app/mobile_home_tests.blood#compact quick compose preserves an unsent editor when the dock is collapsed and reopened",
+      "packages/ui_app/mobile_home_tests.blood#compact quick compose retains the editor and prompt when launch fails",
+      "packages/ui_app/mobile_home_tests.blood#compact quick compose starts a fresh editor after a successful launch in the same project",
+      "packages/ui_app/mobile_home_tests.blood#shared New thread button renders a single labelled row by default",
+      "packages/ui_app/mobile_home_tests.blood#shared New thread button renders labelled and icon controls when inline and creates from either",
+      "packages/ui_app/mobile_home_tests.blood#shared New thread context menu keeps Open as Panel and flat project items",
+      "packages/ui_app/mobile_pages_tests.blood#compact Browser header identifies the active connection",
+      "packages/ui_app/mobile_pages_tests.blood#compact Git and Files behave as a top-level mobile page and close",
+      "packages/ui_app/mobile_pages_tests.blood#compact Notes mounts a remote project page while its cached runtime is offline",
+      "packages/ui_app/mobile_pages_tests.blood#compact Notes switches between project-scoped notes from the bottom selector",
+      "packages/ui_app/mobile_pages_tests.blood#compact Projects bottom controls identify the active remote",
+      "packages/ui_app/mobile_pages_tests.blood#compact Terminal opens as a dedicated page and closes through Back",
+      "packages/ui_app/mobile_pages_tests.blood#compact project settings page renders and closes through its back action",
+      "packages/ui_app/mobile_pages_tests.blood#compact settings consumes the internal section back before closing Settings",
+      "packages/ui_app/mobile_pages_tests.blood#compact subagent page keeps missing context and missing owner dismissable or retryable",
+      "packages/ui_app/mobile_pages_tests.blood#compact utility page is hidden from keyboard and screen readers while covered",
+      "packages/ui_app/mobile_pages_tests.blood#compact workspace close clears desktop panel visibility",
+      "packages/ui_app/mobile_pages_tests.blood#compact workspace harness switches Git and Files panes",
+      "packages/ui_app/mobile_pages_tests.blood#compact workspace lifts bottom padding while an input is focused and drops it when the keyboard closes",
+      "packages/ui_app/mobile_pages_tests.blood#compact workspace opens Files from files context and derives Git context on switch"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/MobileTopLevelPage.test.tsx": {
+        "digest": "be4f06bfcfd3661b6019d57a6fae0a028030f6f656470d70fb9af934c66a623f",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/views/MainView/parts/MobileUtilityPage.test.tsx": {
+        "digest": "13636bc5aebdc203e6c544e637fe4550f185eab7aab7defe4c9330e9355504cc",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+      },
+      "src/renderer/views/MainView/parts/MobileWorkspacePage.test.tsx": {
+        "digest": "3eee34282bc5960de93fa52e3c23e41d005bac09327880ede48b411f8b9e7567",
+        "cases": [1, 2, 4, 5, 6]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.test.tsx": {
+        "digest": "baece6f11dba6b8060eccd5c06a6dd195d266aa6fca1b81f3518d9472ecce3ba",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.test.tsx": {
+        "digest": "4daf2f12d0aa2137c7d35b7430bc8ace7083d7110b668e42e50dea7498e523b5",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.test.tsx": {
+        "digest": "b45d67f5e300d1c38e640c933adb014999e942cb0b305447fb45768446954890",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/NewThreadButton.test.tsx": {
+        "digest": "2a67aa0bec453a34f334e80f39a9817e37e0a44ef5d22f334689c4c391ab68cd",
+        "cases": [1, 2, 3, 4, 5, 6]
+      },
+      "src/renderer/views/MainView/parts/mobilePageHistory.test.ts": {
+        "digest": "399723d5509649e6f3aa6e2ea22f34f9ce5bd57eac5f90ccdd84d62a0715645c",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "reviewed-b-notes_hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/project_notes.blood",
+      "packages/protocol/project_notes_doc.blood",
+      "packages/state/project_notes_store.blood",
+      "packages/state/project_notes_sync.blood",
+      "packages/state/project_notes_write.blood",
+      "packages/ui_app/project_notes.blood",
+      "packages/ui_app/project_notes_editor.blood",
+      "packages/ui_app/project_notes_todo.blood",
+      "packages/ui_app/project_notes_view.blood"
+    ],
+    "checks": [
+      "packages/protocol/project_notes_doc_tests.blood#round-trips the saved document shape from Tiptap 3.27.1",
+      "packages/protocol/project_notes_doc_tests.blood#wraps a note paragraph without mixing ProseMirror model instances",
+      "packages/protocol/project_notes_tests.blood#project notes round-trip the saved editor document shape and unfamiliar attributes",
+      "packages/state/project_notes_store_tests.blood#adds, toggles, edits, and removes a todo",
+      "packages/state/project_notes_store_tests.blood#debounces writes to the bridge",
+      "packages/state/project_notes_store_tests.blood#flush persists immediately and cancels the pending debounce",
+      "packages/state/project_notes_store_tests.blood#ignores a load that resolves after the desktop session resets",
+      "packages/state/project_notes_store_tests.blood#ignores blank todos",
+      "packages/state/project_notes_store_tests.blood#leaves an unloaded project unloaded without a toast when a passive load fails",
+      "packages/state/project_notes_store_tests.blood#moveTodo ignores out-of-range indices",
+      "packages/state/project_notes_store_tests.blood#moves a todo by index (drag-and-drop)",
+      "packages/state/project_notes_store_tests.blood#never sends a clean cached snapshot when the panel closes",
+      "packages/state/project_notes_store_tests.blood#preserves the optimistic edit and surfaces a failed write",
+      "packages/state/project_notes_store_tests.blood#protects the draft after a conflict until the saved version is explicitly reloaded",
+      "packages/state/project_notes_store_tests.blood#refresh hydrates from the bridge",
+      "packages/state/project_notes_store_tests.blood#refresh leaves a dirty draft alone",
+      "packages/state/project_notes_store_tests.blood#serializes saves so the next draft uses the acknowledged revision",
+      "packages/state/project_notes_store_tests.blood#surfaces a failed load",
+      "packages/ui_app/project_notes_tests.blood#commits consecutive touch-entered to-dos with the visible add button",
+      "packages/ui_app/project_notes_tests.blood#opens the mobile action menu from a touch hold on the to-do text"
+    ],
+    "suites": {
+      "src/renderer/state/notesStore.test.ts": {
+        "digest": "783374c7c2f058a2849e11b41b1dac7a994910113787a583411a939372653856",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/NotesEditor.test.ts": {
+        "digest": "202ab41306d06f5852719b7bff9a41e0feb0d58cbaabf01304277dbb5b8794f4",
+        "cases": [1, 2]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.test.tsx": {
+        "digest": "3bfb576f7766ecf0ba069a2303f42d2dd5f62defe7df0e67f1ffdd9803551ea2",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "reviewed-b-speech_setup": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/speech_setup.blood",
+      "packages/protocol/speech_setup_text.blood",
+      "packages/state/speech_setup.blood",
+      "packages/state/speech_setup_commands.blood",
+      "packages/state/speech_setup_flow.blood",
+      "packages/state/speech_setup_view.blood"
+    ],
+    "checks": [
+      "packages/state/speech_setup_tests.blood#speech setup does not cancel host preparation on unmount and recovers progress when reopened",
+      "packages/state/speech_setup_tests.blood#speech setup explains unsupported hosts without offering installation or a missing built-in engine",
+      "packages/state/speech_setup_tests.blood#speech setup keeps both progress tracks mounted so the dialog height is stable",
+      "packages/state/speech_setup_tests.blood#speech setup names the model while it prepares",
+      "packages/state/speech_setup_tests.blood#speech setup opens without installing and keeps installation alive across dialog close and reopen",
+      "packages/state/speech_setup_tests.blood#speech setup requires confirmation to remove a managed engine and never offers removal for an external one",
+      "packages/state/speech_setup_tests.blood#speech setup shows a failed cancel under the engine step",
+      "packages/state/speech_setup_tests.blood#speech setup shows a failed removal under the engine step",
+      "packages/state/speech_setup_tests.blood#speech setup shows external engines without a null version",
+      "packages/state/speech_setup_tests.blood#speech setup shows one setup row and downloads only on explicit action with the selected language"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.test.tsx": {
+        "digest": "e05ffa995b7bfd4058e5c311d7da82f78a1b4febce6b02d40119905050e4a461",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "reviewed-b-task_progress": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/task_progress.blood",
+      "packages/state/task_progress.blood"
+    ],
+    "checks": [
+      "packages/state/task_progress_tests.blood#groups multi-batch background task transitions per thread in applyRuntimeEventBatches",
+      "packages/state/task_progress_tests.blood#records background tasks as stopped when the session exits",
+      "packages/state/task_progress_tests.blood#replaces the live background task list, records finished tasks, and drops the key when it drains"
+    ],
+    "suites": {
+      "src/renderer/state/slices/runtimeEventSlice.test.ts": {
+        "digest": "1c4de9931c06051f47167b2e1864bfe3346642025a09f4761708984bf6beca09",
+        "cases": [55, 56, 57]
+      }
+    }
+  },
+  "reviewed-b-terminal_tabs": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/terminal_hub_ui.blood",
+      "packages/state/terminal_tabs_accessory.blood",
+      "packages/state/terminal_tabs_actions.blood",
+      "packages/state/terminal_tabs_global.blood",
+      "packages/state/terminal_tabs_layout.blood",
+      "packages/state/terminal_tabs_surfaces.blood",
+      "packages/ui_app/terminal_hub.blood",
+      "packages/ui_app/terminal_hub_actions.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_tabs_views_tests.blood#BottomTerminalLayout: scope header, independent tabs, controls and localizable action status",
+      "packages/state/terminal_tabs_views_tests.blood#BottomTerminalLayout: split row rename, context items and persisted sidebar resize",
+      "packages/state/terminal_tabs_views_tests.blood#DevTerminalPanel: hidden retained right-panel terminal pauses only the renderer",
+      "packages/state/terminal_tabs_views_tests.blood#DevTerminalPanel: layout overrides force right and compact without mutating saved settings",
+      "packages/state/terminal_tabs_views_tests.blood#GlobalTerminalPanel: focus returns after startup only while another input did not take it",
+      "packages/state/terminal_tabs_views_tests.blood#MobileTerminalAccessory: focus toggle targets the matching pane and never the sibling terminal",
+      "packages/state/terminal_tabs_views_tests.blood#MobileTerminalLayout: survivor accessory routing, pinned tabs and roving keys",
+      "packages/state/terminal_tabs_views_tests.blood#TerminalSurfaces: exit forwarding, host owners, scopes, scrollback and touch flags",
+      "packages/state/terminal_tabs_views_tests.blood#TerminalSurfaces: selected tab changes refit and focus, same request reports and hidden/add skip",
+      "packages/state/terminal_tabs_views_tests.blood#TerminalSurfaces: split survivor stays mounted, hidden main is marked and focus/refit settles",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub action tabs announce idle/running localized status and close buttons carry tab labels",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom layout renders scope, tabs, add/select/close, opaque collapse and persisted sidebar resize",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom split opens from the context menu, fills on main exit and closes the whole tab after split exit",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub mobile layout exposes accessory keys, modifier chords, missing queue toast and keyboard focus toggle",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab"
+    ],
+    "suites": {
+      "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx": {
+        "digest": "f932aeccd1b331b02caceba27f433d1696bbf05d5abdf213c80896b8202328ec",
+        "cases": [5]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/DevTerminalPanel.test.tsx": {
+        "digest": "afcb6a8e24c8762c7921920c5c32832299fab7f52ced3ea7252b98713b13d22b",
+        "cases": [1, 11, 12]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx": {
+        "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+        "cases": [2, 4, 5, 8]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.test.tsx": {
+        "digest": "2f1f8d3fd4642da44e32de83ee886d22d4b1c10f823e71131605e8a2ad8c7248",
+        "cases": [4]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.test.tsx": {
+        "digest": "720a379a3b9dde54baa51fe1854f810bfb0fb17d3d40cef34de8f1d932bf0b59",
+        "cases": [1]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/TerminalSurfaces.test.tsx": {
+        "digest": "7766a68f405eaa38d74d4bcc3c07b55102f72781551fe685b7b933d90fee2cca",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "reviewed-b-workspace_hub": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/menus.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/workspaces.blood",
+      "packages/ui_app/workspaces_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: icon only opens the workspace picker when there are more than two",
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: icon only switches directly to the other workspace when there are exactly two",
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: opens a workspace-only picker when there are more than two",
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: stays hidden when there is only one workspace",
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: switches directly to the other workspace when there are exactly two"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorkspaceSwitcher.test.tsx": {
+        "digest": "39bcd246f7ff3f6aca1500de7b200d45ecff678f355bb45c301aa01b07c987b8",
+        "cases": [3, 5]
       }
     }
   }

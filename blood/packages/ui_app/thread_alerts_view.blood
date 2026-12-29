@@ -70,19 +70,20 @@ priv fn alert_buttons(s:Model,mut v:ui.View<Msg>,item:state.ThreadAlert,t:hero.t
     let m=s.appearance_ui.css.metrics
     // The generated tool role already measures the compact hit target.
     // Forcing touch size here caused 44px actions in a 32px desktop row.
-    let icon=IconOptions {size:.Sm,tone:.Subtle}
+    let icon=IconOptions {size:.Sm,tone:.Muted}
+    let btn_theme=hero.theme.Theme {muted:hero.core.with_alpha(t.muted,0.7),..t}
     let spec=hero.Button {size:.Sm,variant:.Ghost,icon_only:true}
     v.row("buttons",ui.Box {w:.Hug,gap:m.unit*0.5,align:.Center}) {mut v=>
         if item.expandable {
             let text=if item.warning {
                 if item.expanded {"Collapse warning"} else {"Expand warning"}
             } else if item.expanded {"Collapse error"} else {"Expand error"}
-            app_button(s,mut v,"expand",s.catalog.text(text),t,hero.Button {
+            app_button(s,mut v,"expand",s.catalog.text(text),btn_theme,hero.Button {
                 icon:.Some(if item.expanded {.ChevronDown} else {.ChevronRight}),..spec
             },.AlertAction(action),.Icon(icon))
         }
         let name=if item.warning {"Dismiss warning"} else {"Dismiss error"}
-        app_button(s,mut v,"dismiss",s.catalog.text(name),t,hero.Button {icon:.Some(.X),..spec},
+        app_button(s,mut v,"dismiss",s.catalog.text(name),btn_theme,hero.Button {icon:.Some(.X),..spec},
             .AlertAction(state.ThreadAlertAction {dismiss:true,..action}),.Icon(icon))
     }
 }
@@ -113,15 +114,21 @@ fn thread_alerts(s:Model,mut v:ui.View<Msg>,advisories:bool=false) {
                 v.text_box("title",item.title,.Fixed(width),.Fixed(h),v.style(ui.Style {
                     font,color:.Some(hero.ink(t.foreground)),clip_children:true
                 }))
-                v.text_box("summary",item.body,.Fill,.Fixed(m.text_sm.line_height),v.style(ui.Style {
-                    font:ui.Font {face:ui.FACE_REGULAR,explicit_face:true,size_pt:m.text_xs.size},
-                    color:.Some(hero.ink(t.muted)),clip_children:true
-                }))
-                if !small {
-                    hero.hover_target(mut v,active) {event=>match event {
-                        .Enter(rect)=>.AlertHover(.Enter {action:target,anchor:rect})
-                        .Leave=>.AlertHover(.Leave(target))
-                    }}
+                v.stack("summary",ui.Box {w:.Fill,h:.Fixed(m.text_sm.line_height)}) {mut v=>
+                    v.describe(ui.READ_ONLY,item.body)
+                    v.text_box("text",item.body,.Fill,.Fill,v.style(ui.Style {
+                        font:ui.Font {face:ui.FACE_REGULAR,explicit_face:true,size_pt:m.text_xs.size},
+                        color:.Some(hero.ink(t.muted)),clip_children:true
+                    }))
+                    v.decorative()
+                    if !small {
+                        v.spacer("hit",.Fill,.Fill)
+                        v.decorative()
+                        hero.hover_target(mut v,active) {event=>match event {
+                            .Enter(rect)=>.AlertHover(.Enter {action:target,anchor:rect})
+                            .Leave=>.AlertHover(.Leave(target))
+                        }}
+                    }
                 }
                 alert_buttons(s,mut v,item,t,target)
             }

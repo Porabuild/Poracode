@@ -3304,9 +3304,14 @@
         "marks seeds whose leading skill should render as a chip",
         "ignores blank text"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-notes-hub"],
+        "2": ["reviewed-notes-hub"],
+        "3": ["reviewed-notes-hub"],
+        "4": ["reviewed-notes-hub"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/panelActions.mobile.test.ts",
@@ -3686,10 +3691,21 @@
         "4": ["reviewed-pty-tabs"],
         "5": ["reviewed-pty-tabs"],
         "8": ["reviewed-pty-tabs"],
-        "9": ["reviewed-pty-tabs"]
+        "9": ["reviewed-pty-tabs"],
+        "6": ["reviewed-terminal-tabs"],
+        "7": ["reviewed-terminal-tabs"],
+        "10": ["reviewed-terminal-tabs"],
+        "11": ["reviewed-terminal-tabs"],
+        "12": ["reviewed-terminal-tabs"],
+        "13": ["reviewed-terminal-tabs"],
+        "14": ["reviewed-terminal-tabs"],
+        "15": ["reviewed-terminal-tabs"],
+        "16": ["reviewed-terminal-tabs"],
+        "17": ["reviewed-terminal-tabs"],
+        "18": ["reviewed-terminal-tabs"]
       },
-      "verifiedCases": 7,
-      "status": "partial"
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/terminalTabActions.test.ts",
@@ -3731,9 +3747,14 @@
         "17": ["reviewed-pty-tabs"],
         "18": ["reviewed-pty-tabs"],
         "19": ["reviewed-pty-tabs"],
-        "20": ["reviewed-pty-tabs"]
+        "20": ["reviewed-pty-tabs"],
+        "6": ["reviewed-terminal-tabs"],
+        "8": ["reviewed-terminal-tabs"],
+        "10": ["reviewed-terminal-tabs"],
+        "11": ["reviewed-terminal-tabs"],
+        "12": ["reviewed-terminal-tabs"]
       },
-      "verifiedCases": 14,
+      "verifiedCases": 19,
       "status": "partial"
     },
     {
@@ -3822,9 +3843,16 @@
         "honours the active flat-list project filter",
         "does nothing when the workspace has fewer than two valid threads"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "41": ["reviewed-command-lifecycle"],
+        "45": ["reviewed-command-lifecycle"],
+        "67": ["reviewed-command-lifecycle"],
+        "68": ["reviewed-command-lifecycle"],
+        "69": ["reviewed-command-lifecycle"],
+        "70": ["reviewed-command-lifecycle"]
+      },
+      "verifiedCases": 6,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadCommandOutcomeActions.test.ts",
@@ -4108,9 +4136,12 @@
       ],
       "mapped": {
         "1": ["reviewed-turn-queue"],
-        "3": ["reviewed-turn-queue"]
+        "3": ["reviewed-turn-queue"],
+        "2": ["reviewed-pending-hub"],
+        "5": ["reviewed-pending-hub"],
+        "6": ["reviewed-pending-hub"]
       },
-      "verifiedCases": 2,
+      "verifiedCases": 5,
       "status": "partial"
     },
     {
@@ -4246,10 +4277,11 @@
         "5": ["reviewed-workspace-rows"],
         "6": ["reviewed-workspace-rows"],
         "7": ["reviewed-workspace-rows"],
-        "8": ["reviewed-workspace-rows"]
+        "8": ["reviewed-workspace-rows"],
+        "1": ["reviewed-workspace-hub"]
       },
-      "verifiedCases": 7,
-      "status": "partial"
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/worktreeActions.test.ts",
@@ -4515,9 +4547,14 @@
         "shares a watch between panel and popout, fences owners, and restores it on reconnect",
         "clears the view on time while reconnects keep failing"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-vision-stream"],
+        "2": ["reviewed-vision-stream"],
+        "3": ["reviewed-vision-stream"],
+        "4": ["reviewed-vision-stream"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/browserMirror.test.ts",
@@ -4893,9 +4930,13 @@
         "cycles project-independent terminal tabs without changing project tabs",
         "focuses the address bar in the originating browser instance"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "5": ["reviewed-key-catalog"],
+        "6": ["reviewed-key-catalog"],
+        "7": ["reviewed-key-catalog"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/commands/everythingSearch.test.ts",
@@ -4963,9 +5004,11 @@
         "rolls back an optimistic shortcut update when native registration fails",
         "reconciles the shortcut file returned by main"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-key-catalog"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/commands/nativeKeybindings.test.ts",
@@ -4994,9 +5037,11 @@
         "names both the chat pin and the model favorite, and stays searchable by star",
         "reports $message when the chat's starred flag was $starred"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-key-catalog"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/commands/searchNavigation.test.ts",
@@ -5051,9 +5096,12 @@
         "detects command contexts independent of the active locale",
         "does not show conflicting shortcuts inside a context"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "5": ["reviewed-key-catalog"],
+        "6": ["reviewed-key-catalog"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/commands/useConversationSearch.test.tsx",
@@ -10676,9 +10724,13 @@
         "formats remaining window primary and secondary values when limit is known",
         "formats pace summary for remaining mode when lasting to reset and keeps run-out warnings"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "8": ["reviewed-usage-format"],
+        "11": ["reviewed-usage-format"],
+        "13": ["reviewed-usage-format"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/providers/usageProviders.test.ts",
@@ -11159,10 +11211,14 @@
       ],
       "mapped": {
         "1": ["reviewed-pty-delivery"],
-        "3": ["reviewed-pty-delivery"]
+        "3": ["reviewed-pty-delivery"],
+        "2": ["reviewed-terminal-hub"],
+        "4": ["reviewed-terminal-hub"],
+        "5": ["reviewed-terminal-hub"],
+        "6": ["reviewed-terminal-hub"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/TerminalLinkProvider.test.ts",
@@ -11288,9 +11344,11 @@
         "calls onTitleChange when title changes",
         "does not focus terminal after a slow multi-event vertical touch scroll"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "71": ["reviewed-terminal-hub"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/terminal/hostedAgentTerminalIds.test.ts",
@@ -15920,10 +15978,11 @@
         "2": ["reviewed-pty-panel"],
         "3": ["reviewed-pty-panel"],
         "4": ["reviewed-pty-panel"],
-        "5": ["reviewed-pty-panel"]
+        "5": ["reviewed-pty-panel"],
+        "6": ["reviewed-terminal-hub"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/TerminalThreadContent.test.tsx",
@@ -15973,9 +16032,11 @@
         "ignores old thread and connection replies",
         "polls metadata while collapsed and stops when hidden"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "9": ["reviewed-device-hub"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadAuthRequiredDock.test.tsx",
@@ -16449,9 +16510,27 @@
         "renders ContextUsageRing tones for normal, warning, danger, unknown, and clamps values >100%",
         "keeps linked pull requests out of ThreadWorkspaceDock"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-thread-hub"],
+        "3": ["reviewed-thread-hub"],
+        "4": ["reviewed-thread-hub"],
+        "5": ["reviewed-thread-hub"],
+        "7": ["reviewed-thread-hub"],
+        "8": ["reviewed-thread-hub"],
+        "9": ["reviewed-thread-hub"],
+        "10": ["reviewed-thread-hub"],
+        "14": ["reviewed-thread-hub"],
+        "16": ["reviewed-thread-hub"],
+        "17": ["reviewed-thread-hub"],
+        "18": ["reviewed-thread-hub"],
+        "19": ["reviewed-thread-hub"],
+        "20": ["reviewed-thread-hub"],
+        "21": ["reviewed-thread-hub"],
+        "22": ["reviewed-thread-hub"],
+        "23": ["reviewed-thread-hub"]
+      },
+      "verifiedCases": 17,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadDocksPanel.chromium.test.tsx",
@@ -16477,9 +16556,11 @@
       "cases": [
         "reorders Crossagents ahead of Subagents via handleDragEnd without moving hidden dock slots"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-thread-hub"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadDocksPanel.test.tsx",
@@ -16805,10 +16886,13 @@
         "2": ["reviewed-turn-queue"],
         "3": ["reviewed-turn-queue"],
         "4": ["reviewed-turn-queue"],
-        "5": ["reviewed-turn-queue"]
+        "5": ["reviewed-turn-queue"],
+        "1": ["reviewed-lanes"],
+        "6": ["reviewed-lanes"],
+        "7": ["reviewed-lanes"]
       },
-      "verifiedCases": 4,
-      "status": "partial"
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadFollowUpQueue.test.tsx",
@@ -16835,9 +16919,21 @@
       "mapped": {
         "1": ["reviewed-turn-queue"],
         "2": ["reviewed-turn-queue"],
-        "4": ["reviewed-turn-queue"]
+        "4": ["reviewed-turn-queue"],
+        "3": ["reviewed-lanes"],
+        "5": ["reviewed-lanes"],
+        "7": ["reviewed-lanes"],
+        "8": ["reviewed-lanes"],
+        "9": ["reviewed-lanes"],
+        "10": ["reviewed-lanes"],
+        "11": ["reviewed-lanes"],
+        "12": ["reviewed-lanes"],
+        "13": ["reviewed-lanes"],
+        "14": ["reviewed-lanes"],
+        "15": ["reviewed-lanes"],
+        "16": ["reviewed-lanes"]
       },
-      "verifiedCases": 3,
+      "verifiedCases": 15,
       "status": "partial"
     },
     {
@@ -16996,9 +17092,11 @@
         "keeps one live scoped label as the passive status changes",
         "keeps the status button labelled without rendering a passive label"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-thread-hub"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadHistoryNoticeDock.test.tsx",
@@ -17435,9 +17533,18 @@
         "consumes the project fallback inbox from a unique draft pane",
         "discards draft composer content when project switching requests it"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "13": ["reviewed-command-palette"],
+        "14": ["reviewed-command-palette"],
+        "15": ["reviewed-command-palette"],
+        "16": ["reviewed-command-palette"],
+        "17": ["reviewed-command-palette"],
+        "18": ["reviewed-command-palette"],
+        "19": ["reviewed-command-palette"],
+        "20": ["reviewed-command-palette"]
+      },
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadSpendDetails.test.tsx",
@@ -20594,9 +20701,12 @@
         "12": ["host-speech", "voice-selected-host"],
         "14": ["host-speech", "voice-selected-host"],
         "6": ["voice-selected-host"],
-        "15": ["voice-selected-host"]
+        "15": ["voice-selected-host"],
+        "16": ["reviewed-speech-setup"],
+        "17": ["reviewed-speech-setup"],
+        "18": ["reviewed-speech-setup"]
       },
-      "verifiedCases": 10,
+      "verifiedCases": 13,
       "status": "partial"
     },
     {
@@ -21373,9 +21483,19 @@
         "clears a draft's text but keeps its selection",
         "cancels pending writes and disposes undisposed draft stores across vi.resetModules()"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-draft-journal"],
+        "2": ["reviewed-draft-journal"],
+        "3": ["reviewed-draft-journal"],
+        "4": ["reviewed-draft-journal"],
+        "5": ["reviewed-draft-journal"],
+        "6": ["reviewed-draft-journal"],
+        "7": ["reviewed-draft-journal"],
+        "8": ["reviewed-draft-journal"],
+        "11": ["reviewed-draft-journal"]
+      },
+      "verifiedCases": 9,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/composerDrafts/clientDraftAssetPreviews.test.ts",
@@ -21625,10 +21745,23 @@
         "11": ["reviewed-pty-tabs"],
         "13": ["reviewed-pty-tabs"],
         "14": ["reviewed-pty-tabs"],
-        "17": ["reviewed-pty-tabs"]
+        "17": ["reviewed-pty-tabs"],
+        "1": ["reviewed-terminal-tabs"],
+        "2": ["reviewed-terminal-tabs"],
+        "3": ["reviewed-terminal-tabs"],
+        "4": ["reviewed-terminal-tabs"],
+        "5": ["reviewed-terminal-tabs"],
+        "6": ["reviewed-terminal-tabs"],
+        "7": ["reviewed-terminal-tabs"],
+        "8": ["reviewed-terminal-tabs"],
+        "9": ["reviewed-terminal-tabs"],
+        "12": ["reviewed-terminal-tabs"],
+        "15": ["reviewed-terminal-tabs"],
+        "16": ["reviewed-terminal-tabs"],
+        "18": ["reviewed-terminal-tabs"]
       },
-      "verifiedCases": 5,
-      "status": "partial"
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/draftSelectionPersistence.test.ts",
@@ -22162,10 +22295,13 @@
         "8": ["reviewed-pty-tabs"],
         "9": ["reviewed-pty-tabs"],
         "10": ["reviewed-pty-tabs"],
-        "11": ["reviewed-pty-tabs"]
+        "11": ["reviewed-pty-tabs"],
+        "1": ["reviewed-terminal-tabs"],
+        "6": ["reviewed-terminal-tabs"],
+        "7": ["reviewed-terminal-tabs"]
       },
-      "verifiedCases": 8,
-      "status": "partial"
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/historyResumeRegistry.test.ts",
@@ -22803,9 +22939,25 @@
         "surfaces a failed load",
         "leaves an unloaded project unloaded without a toast when a passive load fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-notes_hub"],
+        "2": ["reviewed-b-notes_hub"],
+        "3": ["reviewed-b-notes_hub"],
+        "4": ["reviewed-b-notes_hub"],
+        "5": ["reviewed-b-notes_hub"],
+        "6": ["reviewed-b-notes_hub"],
+        "7": ["reviewed-b-notes_hub"],
+        "8": ["reviewed-b-notes_hub"],
+        "9": ["reviewed-b-notes_hub"],
+        "10": ["reviewed-b-notes_hub"],
+        "11": ["reviewed-b-notes_hub"],
+        "12": ["reviewed-b-notes_hub"],
+        "13": ["reviewed-b-notes_hub"],
+        "14": ["reviewed-b-notes_hub"],
+        "15": ["reviewed-b-notes_hub"]
+      },
+      "verifiedCases": 15,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/pairedHostSettings.test.ts",
@@ -23144,9 +23296,38 @@
         "two groups sharing the same paired environment",
         "a WSL checkout environment key"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-group_index"],
+        "2": ["reviewed-b-group_index"],
+        "3": ["reviewed-b-group_index"],
+        "4": ["reviewed-b-group_index"],
+        "5": ["reviewed-b-group_index"],
+        "6": ["reviewed-b-group_index"],
+        "7": ["reviewed-b-group_index"],
+        "8": ["reviewed-b-group_index"],
+        "9": ["reviewed-b-group_index"],
+        "10": ["reviewed-b-group_index"],
+        "11": ["reviewed-b-group_index"],
+        "12": ["reviewed-b-group_index"],
+        "13": ["reviewed-b-group_index"],
+        "14": ["reviewed-b-group_index"],
+        "15": ["reviewed-b-group_index"],
+        "16": ["reviewed-b-group_index"],
+        "17": ["reviewed-b-group_index"],
+        "18": ["reviewed-b-group_index"],
+        "19": ["reviewed-b-group_index"],
+        "20": ["reviewed-b-group_index"],
+        "21": ["reviewed-b-group_index"],
+        "22": ["reviewed-b-group_index"],
+        "23": ["reviewed-b-group_index"],
+        "24": ["reviewed-b-group_index"],
+        "25": ["reviewed-b-group_index"],
+        "26": ["reviewed-b-group_index"],
+        "27": ["reviewed-b-group_index"],
+        "28": ["reviewed-b-group_index"]
+      },
+      "verifiedCases": 28,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectGroups/useProjectGroups.test.ts",
@@ -23161,9 +23342,17 @@
         "never syncs one alias text across hosts before each authority is confirmed",
         "groups every environment of $name and a second repository without merging them"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-group_index"],
+        "2": ["reviewed-b-group_index"],
+        "3": ["reviewed-b-group_index"],
+        "4": ["reviewed-b-group_index"],
+        "5": ["reviewed-b-group_index"],
+        "6": ["reviewed-b-group_index"],
+        "7": ["reviewed-b-group_index"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/projectKeys.test.ts",
@@ -26109,9 +26298,12 @@
         "3": ["stream-projection-runtimeEventSlice-11-integration"],
         "54": ["stream-projection-runtimeEventSlice-11-integration"],
         "39": ["stream-projection-runtimeEventSlice-26-covered"],
-        "44": ["stream-projection-runtimeEventSlice-27-covered"]
+        "44": ["stream-projection-runtimeEventSlice-27-covered"],
+        "55": ["reviewed-b-task_progress"],
+        "56": ["reviewed-b-task_progress"],
+        "57": ["reviewed-b-task_progress"]
       },
-      "verifiedCases": 25,
+      "verifiedCases": 28,
       "status": "partial"
     },
     {
@@ -26324,9 +26516,28 @@
         "forgets exact owners, permits later recomputation and clears document-local state",
         "retires a warm pre-upgrade collection format %s without serving its old shape"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-gallery_cache"],
+        "2": ["reviewed-b-gallery_cache"],
+        "3": ["reviewed-b-gallery_cache"],
+        "4": ["reviewed-b-gallery_cache"],
+        "5": ["reviewed-b-gallery_cache"],
+        "6": ["reviewed-b-gallery_cache"],
+        "7": ["reviewed-b-gallery_cache"],
+        "8": ["reviewed-b-gallery_cache"],
+        "9": ["reviewed-b-gallery_cache"],
+        "10": ["reviewed-b-gallery_cache"],
+        "11": ["reviewed-b-gallery_cache"],
+        "12": ["reviewed-b-gallery_cache"],
+        "13": ["reviewed-b-gallery_cache"],
+        "14": ["reviewed-b-gallery_cache"],
+        "15": ["reviewed-b-gallery_cache"],
+        "16": ["reviewed-b-gallery_cache"],
+        "17": ["reviewed-b-gallery_cache"],
+        "18": ["reviewed-b-gallery_cache"]
+      },
+      "verifiedCases": 18,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadHistoryIndex.test.ts",
@@ -28841,10 +29052,11 @@
         "1": ["reviewed-pty-panel"],
         "2": ["reviewed-pty-panel"],
         "3": ["reviewed-pty-panel"],
-        "4": ["reviewed-pty-panel"]
+        "4": ["reviewed-pty-panel"],
+        "5": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 4,
-      "status": "partial"
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/HomeView.test.tsx",
@@ -29268,9 +29480,13 @@
         "renders compact project settings and closes the page through its back action",
         "renders Git and Files as a top-level mobile page and closes it"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/MobileUtilityPage.test.tsx",
@@ -29294,9 +29510,26 @@
         "routes a nested row through showSubAgentPanel for the owning thread",
         "clears a queued nested action when the page is dismissed"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"],
+        "7": ["reviewed-b-mobile_hub"],
+        "8": ["reviewed-b-mobile_hub"],
+        "9": ["reviewed-b-mobile_hub"],
+        "10": ["reviewed-b-mobile_hub"],
+        "11": ["reviewed-b-mobile_hub"],
+        "12": ["reviewed-b-mobile_hub"],
+        "13": ["reviewed-b-mobile_hub"],
+        "14": ["reviewed-b-mobile_hub"],
+        "15": ["reviewed-b-mobile_hub"],
+        "16": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/MobileWorkspacePage.test.tsx",
@@ -29311,10 +29544,15 @@
         "derives effectiveGitContext from activeContext when filesPanelContext moves to another worktree"
       ],
       "mapped": {
-        "3": ["reviewed-scoped-shell"]
+        "3": ["reviewed-scoped-shell"],
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"]
       },
-      "verifiedCases": 1,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.test.tsx",
@@ -29609,10 +29847,13 @@
         "7": ["reviewed-pty-panel"],
         "8": ["reviewed-pty-panel"],
         "9": ["reviewed-pty-panel"],
-        "10": ["reviewed-pty-panel"]
+        "10": ["reviewed-pty-panel"],
+        "1": ["reviewed-b-terminal_tabs"],
+        "11": ["reviewed-b-terminal_tabs"],
+        "12": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 9,
-      "status": "partial"
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx",
@@ -29631,9 +29872,13 @@
       "mapped": {
         "1": ["reviewed-pty-panel"],
         "6": ["reviewed-pty-panel"],
-        "7": ["reviewed-pty-panel"]
+        "7": ["reviewed-pty-panel"],
+        "2": ["reviewed-b-terminal_tabs"],
+        "4": ["reviewed-b-terminal_tabs"],
+        "5": ["reviewed-b-terminal_tabs"],
+        "8": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 3,
+      "verifiedCases": 7,
       "status": "partial"
     },
     {
@@ -29650,9 +29895,10 @@
       "mapped": {
         "1": ["reviewed-pty-panel"],
         "2": ["reviewed-pty-panel"],
-        "3": ["reviewed-pty-panel"]
+        "3": ["reviewed-pty-panel"],
+        "4": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 3,
+      "verifiedCases": 4,
       "status": "partial"
     },
     {
@@ -29668,10 +29914,11 @@
       "mapped": {
         "2": ["reviewed-pty-panel"],
         "3": ["reviewed-pty-panel"],
-        "4": ["reviewed-pty-panel"]
+        "4": ["reviewed-pty-panel"],
+        "1": ["reviewed-b-terminal_tabs"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/TerminalSurfaces.test.tsx",
@@ -29692,9 +29939,23 @@
         "passes the tab's own immutable project scope for a DevTerminal tab shell (main + split)",
         "keeps a global/login tab URL-only (no project scope)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-terminal_tabs"],
+        "2": ["reviewed-b-terminal_tabs"],
+        "3": ["reviewed-b-terminal_tabs"],
+        "4": ["reviewed-b-terminal_tabs"],
+        "5": ["reviewed-b-terminal_tabs"],
+        "6": ["reviewed-b-terminal_tabs"],
+        "7": ["reviewed-b-terminal_tabs"],
+        "8": ["reviewed-b-terminal_tabs"],
+        "9": ["reviewed-b-terminal_tabs"],
+        "10": ["reviewed-b-terminal_tabs"],
+        "11": ["reviewed-b-terminal_tabs"],
+        "12": ["reviewed-b-terminal_tabs"],
+        "13": ["reviewed-b-terminal_tabs"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/terminalTabKeyNav.test.tsx",
@@ -29732,9 +29993,12 @@
         "round-trips the saved document shape from Tiptap 3.27.1",
         "wraps a note paragraph without mixing ProseMirror model instances"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-notes_hub"],
+        "2": ["reviewed-b-notes_hub"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.test.tsx",
@@ -29744,9 +30008,12 @@
         "commits consecutive touch-entered to-dos with the visible add button",
         "opens the mobile action menu from a touch hold on the to-do text"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-notes_hub"],
+        "2": ["reviewed-b-notes_hub"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.test.tsx",
@@ -29902,9 +30169,9 @@
       "mapped": {
         "1": ["usage-sidebar-layout"],
         "4": ["usage-sidebar-layout"],
-        "5": ["usage-sidebar-layout"]
+        "5": ["usage-sidebar-layout", "reviewed-scoped-shell-rail"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 1,
       "status": "partial"
     },
     {
@@ -29943,9 +30210,19 @@
         "points at Done when every thread is done instead of claiming no conversations",
         "keeps cached threads from unavailable machines and targets the composer at a reachable project"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"],
+        "7": ["reviewed-b-mobile_hub"],
+        "8": ["reviewed-b-mobile_hub"],
+        "9": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.test.tsx",
@@ -30026,9 +30303,16 @@
         "disables desktop-backed More actions while the remote desktop is offline",
         "uses the nightly More order and opens Projects as a full-screen drawer"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/MobileQuickCompose.test.tsx",
@@ -30042,9 +30326,16 @@
         "keeps a newer draft when the user returns to the launching project",
         "preserves an unsent editor when the dock is collapsed and reopened"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/NewThreadButton.test.tsx",
@@ -30058,9 +30349,16 @@
         "offers active projects as flat context-menu items",
         "makes each project row draggable onto a pane target"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarDoneRows.test.tsx",
@@ -30402,9 +30700,11 @@
       ],
       "mapped": {
         "1": ["reviewed-workspace-rows"],
-        "4": ["reviewed-workspace-rows"]
+        "4": ["reviewed-workspace-rows"],
+        "3": ["reviewed-b-workspace_hub"],
+        "5": ["reviewed-b-workspace_hub"]
       },
-      "verifiedCases": 2,
+      "verifiedCases": 4,
       "status": "partial"
     },
     {
@@ -30816,9 +31116,22 @@
         "ignores delayed stale popstate after a new route push displaces programmatic history.back",
         "skips hidden-pane back handlers while allowing respectPaneVisibility: false overlays"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-mobile_hub"],
+        "2": ["reviewed-b-mobile_hub"],
+        "3": ["reviewed-b-mobile_hub"],
+        "4": ["reviewed-b-mobile_hub"],
+        "5": ["reviewed-b-mobile_hub"],
+        "6": ["reviewed-b-mobile_hub"],
+        "7": ["reviewed-b-mobile_hub"],
+        "8": ["reviewed-b-mobile_hub"],
+        "9": ["reviewed-b-mobile_hub"],
+        "10": ["reviewed-b-mobile_hub"],
+        "11": ["reviewed-b-mobile_hub"],
+        "12": ["reviewed-b-mobile_hub"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/ProfileOverlay/mergeStats.test.ts",
@@ -33103,9 +33416,20 @@
         "names the model while it prepares",
         "keeps both progress tracks mounted so the dialog height is stable"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-b-speech_setup"],
+        "2": ["reviewed-b-speech_setup"],
+        "3": ["reviewed-b-speech_setup"],
+        "4": ["reviewed-b-speech_setup"],
+        "5": ["reviewed-b-speech_setup"],
+        "6": ["reviewed-b-speech_setup"],
+        "7": ["reviewed-b-speech_setup"],
+        "8": ["reviewed-b-speech_setup"],
+        "9": ["reviewed-b-speech_setup"],
+        "10": ["reviewed-b-speech_setup"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/HostUsageSettings.test.tsx",

@@ -106,7 +106,7 @@ test "treats the focused split draft pane as draft context" {
         description: "Toggle the pin on the current chat, or the favorite on the selected model",
         group: "Thread", when: "(hasThread && (sidebarFocus || panelFocus)) || draftView"
     }
-    assert default_when.contains(star.when)
+    assert default_when == "(${star.when}) && !inputFocus && !editorFocus && !terminalFocus && !composerFocus && !browserFocus"
     assert protocol.key_catalog_when_eligible(default_when, context)
     assert key_catalog_command_available(star, context)
 }

@@ -45,12 +45,14 @@ fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Glyph,t:hero.them
     },move msg)
 }
 
-fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:hero.theme.Theme,
-    disabled:bool,move msg:Msg,toggle:Option<bool> = .None) {
+priv fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:hero.theme.Theme,
+    disabled:bool,move msg:Msg,toggle:Option<bool> = .None,subtle:bool = false) {
     let row=chrome_row_theme(s,t,true)
+    let hovered=subtle && !disabled && v.is_hovered(v.scope_id().child(key).child("action"))
+    let rest=if subtle {hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.paint.icon_button_subtle).a)} else {t.muted}
     action_with_leading(mut v,key,name,"",row,ActionStyle {
         width:24.0,height:24.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.button_radius,disabled,toggle
-    },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,if toggle==.Some(true) {t.foreground} else {t.muted})}
+    },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,if toggle==.Some(true) || hovered {t.foreground} else {rest})}
 }
 
 fn brand_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool,move msg:Msg) {

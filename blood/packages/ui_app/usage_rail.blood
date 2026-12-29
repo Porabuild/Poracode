@@ -134,7 +134,12 @@ priv fn rail_more(s:Model,mut v:ui.View<Msg>,label:str,count:u64) {
 
 priv fn usage_environment(s:Model,mut v:ui.View<Msg>,column:bool) {
     let label=s.connection.label
-    action(mut v,"environment",s.catalog.text("Connections"),label,s.theme,ActionStyle {
+    let theme=if column {s.theme} else {
+        let ground=control_ground(mut v,s.theme.background)
+        let subtle=grouped_ink(hero.core.with_alpha(s.theme.muted,0.7),ground)
+        hero.theme.Theme {muted:subtle,..s.theme}
+    }
+    action(mut v,"environment",s.catalog.text("Connections"),label,theme,ActionStyle {
         height:if column {28.0} else {16.0},width:if column {28.0} else {180.0},
         icon:.Some(.Server),glyph:12.0,size:10.0,muted:true,label:!column,inset:0.0,center:column,
         trailing:if column {.None} else {.Some(.ChevronUp)}

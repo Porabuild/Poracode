@@ -91,7 +91,12 @@ priv fn news_banner(s:Model,mut v:ui.View<Msg>,item:state.DiscoveryNewsItem,widt
             if trailing>0.0 {news_chip(s,mut v,chip,trailing,t)}
         }
         if has_action && item.action is .Some(go) {
-            let button=hero.theme.Theme {default:if go.emphasis {t.surface_secondary} else {tint},..t}
+            let open_hovered=v.is_hovered(v.scope_id().child("open").child("action"))
+            let fg=if go.emphasis || open_hovered {t.foreground} else {
+                let ground=if hovering {tint} else {control_ground(mut v,t.background)}
+                grouped_ink(hero.core.with_alpha(t.foreground,0.85),ground)
+            }
+            let button=hero.theme.Theme {default:if go.emphasis {t.surface_secondary} else {tint},foreground:fg,..t}
             action(mut v,"open",caption.action,caption.action,button,ActionStyle {
                 width:action_space,height:23.0,inset:9.0,gap:4.0,radius:12.0,active:go.emphasis,
                 icon:if go.leading_icon=="star" {.Some(.Star)} else {.None},glyph:12.0,
@@ -114,7 +119,7 @@ priv fn news_buttons(s:Model,mut v:ui.View<Msg>,theme:hero.theme.Theme) {
     // Keep an accessible focus target even before the pointer arrives.
     // Hiding the entire subtree also removes it from the web control tree.
     let clear=hero.core.with_alpha(theme.muted,0.0)
-    let t=if show {theme} else {hero.theme.Theme {muted:clear,default:clear,surface_secondary:clear,..theme}}
+    let t=if show {theme} else {hero.theme.Theme {muted:clear,default:clear,default_hover:.Some(clear),surface_secondary:clear,..theme}}
     let style=ActionStyle {label:false,width:22.0,height:22.0,glyph:14.0,center:true,inset:0.0,muted:true,radius:11.0}
     v.row("controls",ui.Box {w:.Fill,h:.Fixed(22.0),align:.Center,justify:.Center}) {mut v=>
         if page.show_controls {

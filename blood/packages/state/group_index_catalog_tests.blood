@@ -275,7 +275,7 @@ priv fn gic_check_variant_group(plan: GroupIndexPlanResult, rows: Vec<Project>) 
     assert gic_synced(plan, rows[3].id.clone()) == gic_list([rows[3].id.clone()])
 }
 
-priv fn gic_variant_case(slug: str, name: str, owner: str, repo: str) fails { std.json.Bad, protocol.Rejection } {
+priv fn gic_variant_case(slug: str, name: str, owner: str, repo: str) -> bool fails { std.json.Bad, protocol.Rejection } {
     let primary: Vec<Project> = [
         gic_local("win-$slug", name)?
         gic_wsl("wsl-$slug", name)?
@@ -308,30 +308,31 @@ priv fn gic_variant_case(slug: str, name: str, owner: str, repo: str) fails { st
     assert plan.index.groups.len() == 2
     gic_check_variant_group(plan, primary)
     gic_check_variant_group(plan, companion)
+    true
 }
 
 test "project group catalog: groups every environment of HeroGPUI and a second repository without merging them" {
-    gic_variant_case("herogpui", "HeroGPUI", "Porabuild", "HeroGPUI")?
+    assert gic_variant_case("herogpui", "HeroGPUI", "Porabuild", "HeroGPUI")?
 }
 
 test "project group catalog: groups every environment of Pora.code and a second repository without merging them" {
-    gic_variant_case("poracode", "Pora.code", "Porabuild", "Poracode")?
+    assert gic_variant_case("poracode", "Pora.code", "Porabuild", "Poracode")?
 }
 
 test "project group catalog: groups every environment of Pora.build and a second repository without merging them" {
-    gic_variant_case("porabuild", "Pora.build", "Porabuild", "website")?
+    assert gic_variant_case("porabuild", "Pora.build", "Porabuild", "website")?
 }
 
 test "project group catalog: groups every environment of Pora.take and a second repository without merging them" {
-    gic_variant_case("poratake", "Pora.take", "Porabuild", "Pora.take")?
+    assert gic_variant_case("poratake", "Pora.take", "Porabuild", "Pora.take")?
 }
 
 test "project group catalog: groups every environment of Research Notes and a second repository without merging them" {
-    gic_variant_case("research-notes", "Research Notes", "acme", "research-notes")?
+    assert gic_variant_case("research-notes", "Research Notes", "acme", "research-notes")?
 }
 
 test "project group catalog: groups every environment of Étude Cœur and a second repository without merging them" {
-    gic_variant_case("etude", "Étude Cœur", "acme", "etude-coeur")?
+    assert gic_variant_case("etude", "Étude Cœur", "acme", "etude-coeur")?
 }
 
 test "project group catalog: clears stale state offline and recomputes after reconnect epoch" {

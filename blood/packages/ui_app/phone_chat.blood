@@ -54,7 +54,6 @@ pub fn phone_header(s: Model, mut v: ui.View<Msg>) {
                 }
             }
         }
-        thread_header_tools_button(s, mut v, 44.0)
         action(mut v, "more", s.catalog.text("Thread actions"), "", t,
             ActionStyle { icon:.Some(.Ellipsis), glyph:18.0, ..button },
             .ContextMenu(.Open { target:.Conversation { id:thread.clone() }, anchor:ui.Rect.zero(), origin:header }))

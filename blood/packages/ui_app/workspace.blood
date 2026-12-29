@@ -61,8 +61,9 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = page_theme(s)
     let inset=if small {6.0f32} else {8.0f32}
+    let left=if !small && has_inset_chrome(s) && sidebar_width(v.width(),s.sidebar)==48.0 {inset+28.0} else {inset}
     let height=if small {48.0f32} else {32.0f32}
-    v.row("top",ui.Box {h:.Fixed(height),pad:ui.Insets.xy(inset,0.0),align:.Center}) {mut v=>
+    v.row("top",ui.Box {h:.Fixed(height),pad:ui.Insets {left,right:inset},align:.Center}) {mut v=>
         if small {icon_button(s,mut v,"menu",s.catalog.text("Home"),.ChevronLeft,t,.Home)}
         else if s.page==.Conversation && s.project_index() is .Some(i) {
             let project=s.connection.workspace.projects[i]
@@ -71,7 +72,9 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
             let extent=advance(s,mut v,project.name,ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true})
             let target=if tight {24.0f32} else {std.f32.min(maximum,extent+34.0)}
             let name:view str=if s.project_caption.is_empty() {project.name} else {s.project_caption}
-            action_with_leading(mut v,"project",name,project.name,t,ActionStyle {
+            let ground=control_ground(mut v,t.background)
+            let crumb=hero.theme.Theme {muted:grouped_ink(hero.core.with_alpha(t.muted,0.8),ground),..t}
+            action_with_leading(mut v,"project",name,project.name,crumb,ActionStyle {
                 width:target,height:24.0,radius:5.0,inset:if tight {0.0} else {6.0},gap:6.0,
                 project_context:true,muted:true,face:ui.FACE_REGULAR,size:13.0,center:tight,label:!tight
             },.Project(i)) {mut v=>project_avatar(s,mut v,"avatar",project,t)}
@@ -86,7 +89,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
         else if s.page==.Conversation {
             thread_done_control(s,mut v,t)
             if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,24.0)}
-            header_action(s,mut v,"back",s.catalog.text("Close pane"),.Builtin(.X),t,false,.Home)
+            header_action(s,mut v,"back",s.catalog.text("Close pane"),.Builtin(.X),t,false,.Home,.None,true)
         } else {compact_action(mut v,"new",s.catalog.text("New thread"),.SquarePen,t,24.0,.NewThread)}
     }
 }

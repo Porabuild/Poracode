@@ -105,7 +105,7 @@ fn thread_done_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
         let label=s.catalog.text(if row.done {"Unmark Done"} else {"Mark Done"})
         let colors=if row.done {hero.theme.Theme {muted:t.success,..t}} else {t}
         header_action(s,mut v,"done",label,.Extra(.CircleCheck),colors,blocked,
-            .ToggleDone {epoch:c.epoch,selection:s.thread_docks.panel_generation,done:row.done})
+            .ToggleDone {epoch:c.epoch,selection:s.thread_docks.panel_generation,done:row.done},.None,!row.done)
         break
     }
 }

@@ -78,7 +78,12 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             let key = if gui { "chat" } else { "cli" }
             let name = s.catalog.text(if gui { "Chat" } else { "CLI" })
             let supported=s.connection.draft_surface(s.composer.current.selection,gui).is_some()
-            action(mut v,key,s.catalog.text("Thread mode"),name,t,ActionStyle {
+            let tab_theme=if gui != chat {
+                let ground=control_ground(mut v,t.background)
+                let subtle=grouped_ink(hero.core.with_alpha(t.muted,hero.core.rgba32(s.appearance_ui.css.paint.icon_button_subtle).a),ground)
+                hero.theme.Theme {muted:subtle,..t}
+            } else {t}
+            action(mut v,key,s.catalog.text("Thread mode"),name,tab_theme,ActionStyle {
                 icon: .Some(if gui { .MessageSquare } else { .Terminal })
                 width: 67.5, center: true, muted: gui != chat, disabled: !supported, toggle:.Some(gui==chat), tab:true, ..button
             },.ChatMode {chat:gui,revision})
