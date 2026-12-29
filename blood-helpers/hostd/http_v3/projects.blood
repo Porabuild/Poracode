@@ -1,0 +1,56 @@
+namespace hostd_http_v3
+
+pub fn handle_project_command(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs } {
+    let (sid, _) = match require_auth(ctx, req, "session:operate", now_ms) {
+        .Ok(v) => v,
+        .Err(r) => return r
+    }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    let kind = body.str_at("kind") ?? ""
+    if kind.is_empty() {
+        return hostd_transport.error_response(400, "invalid_project", "Project command kind is required.", req.keep_alive)
+    }
+    let is_catalog = kind == "reorder" || kind == "set-workspace" || kind == "set-draft-config"
+    let bounded = is_catalog || (req.header(REMOTE_PROJECT_COMMAND_RESULT_HEADER) == .Some(REMOTE_BOUNDED_READS))
+    let cmd_id = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
+    if bounded && cmd_id.is_none() {
+        return hostd_transport.error_response(400, "command_id_required", "Command \"$kind\" requires the x-poracode-command-id header in this mode.", req.keep_alive)
+    }
+    let claim = ctx.db.with_mutex { mut db => hostd_db.claim_command(mut db, cmd_id, req.path, .Some(sid), body.clone()) }
+    let receipt = match claim {
+        .Ok(r) => r,
+        .Err(rej) => return reject_response(rej, req.keep_alive)
+    }
+    let outcome: Result<hostd_repositories.ProjectCommandResult, hostd_repositories.DomainError> = ctx.db.with_mutex { mut db => {
+        ctx.bus.with_mutex { mut bus => hostd_repositories.run_project_command(mut db, mut bus, body, now_ms) }
+    } }
+    let result = match outcome {
+        .Ok(r) => r,
+        .Err(err) => {
+            ctx.db.with_mutex { mut db => {
+                if err.status == 503 { receipt.uncertain(mut db) } else { receipt.fail(mut db) }
+            } }
+            return domain_err_response(err, req.keep_alive)
+        }
+    }
+    let published = ctx.db.with_mutex { mut db => {
+        ctx.bus.with_mutex { mut bus => hostd_repositories.publish_projects_changed(mut db, mut bus) }
+    } }
+    let projects = match published {
+        .Ok(p) => p,
+        .Err(err) => return domain_err_response(err, req.keep_alive)
+    }
+    let reply = hostdb.J.object()
+    if bounded { reply.set("ok", .Bool(true)) } else { reply.set("projects", move projects) }
+    if result.project is .Some(proj) {
+        reply.set("project", hostd_repositories.sanitize_remote_project(proj))
+    }
+    if result.created is .Some(created) {
+        reply.set("created", .Bool(created))
+    }
+    let reply_json = reply.serde()
+    ctx.db.with_mutex { mut db => receipt.complete(mut db, reply_json) }
+    hostd_transport.json_response(200, reply_json, req.keep_alive)
+}

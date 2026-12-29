@@ -1,0 +1,229 @@
+namespace hostd_repositories
+
+pub fn worktree_key(path: str, is_windows: bool) -> str {
+    let normalized = std.text.replace(path, "\\", "/")
+    while normalized.len() > 1 && normalized.ends_with("/") {
+        normalized = normalized[0..normalized.len() - 1].clone()
+    }
+    if is_windows { std.text.ascii_lower_str(normalized) } else { normalized }
+}
+
+pub fn publish_threads_changed(mut bus: hostd_transport.EventBusData, thread_ids: Vec<str>, deleted: bool) {
+    let ev = hostdb.J.object()
+    ev.set_text("type", "remote-threads-changed")
+    ev.set("threadIds", hostdb.J.strings(thread_ids))
+    if deleted { ev.set("deleted", .Bool(true)) }
+    let _ = bus.publish("remote-threads-changed", ev.serde())
+}
+
+priv fn edit_thread_row(mut db: hostd_db.EmbeddedDb, thread_id: str, move change: hostdb.J, now_ms: u64) -> Result<bool, DomainError>
+    needs { hostdb.Engine } {
+    let changes = hostdb.J.array()
+    changes.push(move change)
+    let params = hostdb.J.object()
+    params.set_text("threadId", thread_id)
+    params.set("changes", move changes)
+    params.set_text("now", hostd_core.now_iso(now_ms))
+    match db.exec_op_code("catalog_thread_edit", move params) {
+        .Ok(val) => .Ok(val.as_bool() == .Some(true)),
+        .Err((code, msg)) => {
+            if code == "thread_removal_in_progress" {
+                .Err(domain_err(409, "thread_removal_in_progress", "Thread removal is in progress."))
+            } else {
+                .Err(domain_err(500, "database_error", msg))
+            }
+        }
+    }
+}
+
+priv fn read_thread_row(mut db: hostd_db.EmbeddedDb, thread_id: str) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+    let params = hostdb.J.object()
+    params.set_text("id", thread_id)
+    match db.exec_op_code("read_thread", move params) {
+        .Ok(val) => {
+            if val.is_null() { .Err(domain_err(404, "thread_not_found", "Thread not found.")) }
+            else { .Ok(val) }
+        },
+        .Err((_, msg)) => .Err(domain_err(500, "database_error", msg))
+    }
+}
+
+priv fn map_catalog_intent_status(status: str) -> Result<(), DomainError> {
+    match status {
+        "applied" | "noop" | "" => .Ok(()),
+        "project_missing" => .Err(domain_err(404, "project_not_found", "Project not found.")),
+        "thread_missing" | "target_missing" => .Err(domain_err(404, "thread_not_found", "Thread not found.")),
+        "project_mismatch" => .Err(domain_err(409, "thread_project_mismatch", "Thread is not part of this project.")),
+        "block_duplicate" => .Err(domain_err(400, "invalid_request", "Reorder block contains duplicate thread ids.")),
+        "anchor_mismatch" => .Err(domain_err(400, "invalid_request", "Reorder anchor must be the first thread id in the block.")),
+        other => .Err(domain_err(400, "invalid_request", "Unexpected reorder outcome: $other"))
+    }
+}
+
+pub fn run_thread_command(
+    mut db: hostd_db.EmbeddedDb,
+    mut bus: hostd_transport.EventBusData,
+    thread_id: str,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<hostdb.J, DomainError> needs { hostdb.Engine } {
+    let kind = body.str_at("kind") ?? ""
+    if kind.is_empty() {
+        return .Err(domain_err(400, "invalid_request", "Thread command kind is required."))
+    }
+    let ok_reply = hostdb.J.object()
+    ok_reply.set("ok", .Bool(true))
+    match kind {
+        "rename" | "acknowledge" | "set-done" | "set-starred" | "archive" | "unarchive" | "set-archived" => {
+            let change = hostdb.J.object()
+            match kind {
+                "rename" => {
+                    let title = body.str_at("title") ?? ""
+                    change.set_text("kind", "rename")
+                    change.set_text("title", title)
+                },
+                "set-done" => {
+                    change.set_text("kind", "set-done")
+                    change.set("done", .Bool(body.bool_at("done") == .Some(true)))
+                },
+                "set-starred" => {
+                    change.set_text("kind", "set-starred")
+                    change.set("starred", .Bool(body.bool_at("starred") == .Some(true)))
+                },
+                "archive" => change.set_text("kind", "archive"),
+                "unarchive" => change.set_text("kind", "unarchive"),
+                "set-archived" => {
+                    let archived = body.bool_at("archived") == .Some(true)
+                    change.set_text("kind", if archived { "archive" } else { "unarchive" })
+                },
+                _ => change.set_text("kind", "acknowledge")
+            }
+            if !(edit_thread_row(mut db, thread_id, move change, now_ms)?) {
+                return .Err(domain_err(404, "thread_not_found", "Thread not found."))
+            }
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            .Ok(ok_reply)
+        },
+        "delete" => {
+            let _ = read_thread_row(mut db, thread_id)?
+            let del = hostdb.J.object()
+            del.set_text("threadId", thread_id)
+            if db.exec_op_code("delete_thread", move del) is .Err((_, msg)) {
+                return .Err(domain_err(500, "database_error", msg))
+            }
+            publish_threads_changed(mut bus, [thread_id.clone()], true)
+            .Ok(ok_reply)
+        },
+        "remove-threads" => {
+            let ids: Vec<str> = []
+            if body.array_at("threadIds") is .Some(arr) {
+                for item in arr {
+                    if item.as_str() is .Some(tid) { ids.push(tid.to_owned()) }
+                }
+            }
+            if ids.is_empty() { ids.push(thread_id.clone()) }
+            if ids[0] != thread_id {
+                return .Err(domain_err(400, "invalid_request", "Bulk thread removal anchor must be the first thread id."))
+            }
+            let archive = body.str_at("action") == .Some("archive")
+            for tid in ids {
+                if archive {
+                    let ch = hostdb.J.object()
+                    ch.set_text("kind", "archive")
+                    let _ = edit_thread_row(mut db, tid, move ch, now_ms)?
+                } else {
+                    let del = hostdb.J.object()
+                    del.set_text("threadId", tid)
+                    if db.exec_op_code("delete_thread", move del) is .Err((_, msg)) {
+                        return .Err(domain_err(500, "database_error", msg))
+                    }
+                }
+            }
+            publish_threads_changed(mut bus, ids, !archive)
+            .Ok(ok_reply)
+        },
+        "set-group" | "clear-group" => {
+            let thread = read_thread_row(mut db, thread_id)?
+            let snap = match db.exec_op_code("experiment_snapshot", hostdb.J.object()) {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(domain_err(503, "experiment_state_unavailable", msg))
+            }
+            let change = hostdb.J.object()
+            change.set_text("kind", "group")
+            change.set("revision", snap.copy_at("revision"))
+            change.set("all", .Bool(false))
+            if thread.str_at("groupId") is .Some(prev_gid) {
+                if !prev_gid.is_empty() { change.set_text("expectedGroupId", prev_gid) }
+            }
+            if kind == "set-group" {
+                if body.str_at("groupId") is .Some(gid) {
+                    if !gid.is_empty() {
+                        change.set_text("groupId", gid)
+                        if body.str_at("groupName") is .Some(gn) { change.set_text("groupName", gn) }
+                    }
+                }
+            }
+            if !(edit_thread_row(mut db, thread_id, move change, now_ms)?) {
+                return .Err(domain_err(409, "thread_group_conflict", "The group changed before this edit was saved."))
+            }
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            .Ok(ok_reply)
+        },
+        "set-worktree" => {
+            let path = body.str_at("worktreePath") ?? ""
+            if path.is_empty() {
+                return .Err(domain_err(400, "invalid_request", "worktreePath is required."))
+            }
+            let thread = read_thread_row(mut db, thread_id)?
+            let change = hostdb.J.object()
+            change.set_text("kind", "assign-worktree")
+            change.set("projectId", thread.copy_at("projectId"))
+            change.set_text("worktreePath", path)
+            if body.str_at("worktreeBranch") is .Some(br) { change.set_text("worktreeBranch", br) }
+            if !(edit_thread_row(mut db, thread_id, move change, now_ms)?) {
+                return .Err(domain_err(409, "thread_checkout_conflict", "The thread changed before its worktree was saved."))
+            }
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            .Ok(ok_reply)
+        },
+        "reorder" | "reorder-flat" | "set-workspace" => {
+            let intent = hostdb.J.object()
+            if kind == "set-workspace" {
+                intent.set_text("kind", "thread-workspace")
+                intent.set_text("threadId", thread_id)
+                intent.set("workspaceId", body.copy_at("workspaceId"))
+            } else {
+                let project_id = body.str_at("projectId") ?? ""
+                let target_id = body.str_at("targetThreadId") ?? ""
+                let placement = body.str_at("placement") ?? ""
+                if project_id.is_empty() || target_id.is_empty() || placement.is_empty() {
+                    return .Err(domain_err(400, "invalid_request", "projectId, targetThreadId and placement are required."))
+                }
+                intent.set_text("kind", "reorder-threads")
+                intent.set_text("projectId", project_id)
+                intent.set_text("anchorThreadId", thread_id)
+                if kind == "reorder-flat" {
+                    intent.set("threadIds", hostdb.J.strings([thread_id.clone()]))
+                    intent.set_text("scope", "catalog")
+                } else {
+                    if body.get("threadIds") is .Some(tids) { intent.set("threadIds", tids.to_owned()) }
+                    else { intent.set("threadIds", hostdb.J.strings([thread_id.clone()])) }
+                    intent.set_text("scope", "project")
+                }
+                intent.set_text("targetThreadId", target_id)
+                intent.set_text("placement", placement)
+            }
+            let res = match db.exec_op_code("catalog_intent_v2", move intent) {
+                .Ok(v) => v,
+                .Err((_, msg)) => return .Err(domain_err(400, "invalid_request", msg))
+            }
+            if res.as_bool() == .Some(false) {
+                return .Err(domain_err(404, "thread_not_found", "Thread not found."))
+            }
+            map_catalog_intent_status(res.str_at("status") ?? "")?
+            publish_threads_changed(mut bus, [thread_id.clone()], false)
+            .Ok(ok_reply)
+        },
+        _ => .Err(domain_err(400, "invalid_request", "Unsupported thread command: $kind"))
+    }
+}

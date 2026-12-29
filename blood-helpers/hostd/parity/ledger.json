@@ -1979,7 +1979,7 @@
       "routeId": "catalog-membership",
       "method": "POST",
       "path": "/api/catalog/membership",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2636,9 +2636,9 @@
       "routeId": "project-command",
       "method": "POST",
       "path": "/api/projects/command",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_http_v3 + hostd_repositories project validation/command tests + diff_phase2a.py",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:project-list",
@@ -2654,7 +2654,7 @@
       "routeId": "project-notes-read",
       "method": "GET",
       "path": "/api/projects/{projectId}/notes",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2663,7 +2663,7 @@
       "routeId": "project-notes-write",
       "method": "POST",
       "path": "/api/projects/{projectId}/notes",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2672,7 +2672,7 @@
       "routeId": "project-settings",
       "method": "GET",
       "path": "/api/projects/{projectId}/settings",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2798,7 +2798,7 @@
       "routeId": "shell-snapshot",
       "method": "GET",
       "path": "/api/snapshot",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2870,7 +2870,7 @@
       "routeId": "thread-command",
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2888,7 +2888,7 @@
       "routeId": "thread-history",
       "method": "GET",
       "path": "/api/threads/{threadId}/history",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2897,7 +2897,7 @@
       "routeId": "thread-history-changes",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/changes",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2906,7 +2906,7 @@
       "routeId": "thread-history-conversation",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/conversation",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2915,7 +2915,7 @@
       "routeId": "thread-history-item",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/items/{itemId}",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2924,7 +2924,7 @@
       "routeId": "thread-history-items",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/items",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2933,7 +2933,7 @@
       "routeId": "thread-history-prompts",
       "method": "GET",
       "path": "/api/threads/{threadId}/history/prompts",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2960,7 +2960,7 @@
       "routeId": "thread-list",
       "method": "GET",
       "path": "/api/threads",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2978,16 +2978,16 @@
       "routeId": "thread-runtime-gap",
       "method": "GET",
       "path": "/api/threads/{threadId}/runtime/gap",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_http_v3 runtime/gap notices=v1 gate + diff_phase2a.py",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:thread-runtime-gap-acknowledge",
       "routeId": "thread-runtime-gap-acknowledge",
       "method": "POST",
       "path": "/api/threads/{threadId}/runtime/gap/acknowledge",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -3059,7 +3059,7 @@
       "routeId": "thread-transfer-command",
       "method": "POST",
       "path": "/api/thread-transfers/command",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -3068,18 +3068,18 @@
       "routeId": "thread-transfer-upload",
       "method": "POST",
       "path": "/api/thread-transfers/{transferId}/package",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_repositories PCTXFR01 transfer package round-trip and SHA-256 rejection",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:thread-turns",
       "routeId": "thread-turns",
       "method": "GET",
       "path": "/api/threads/{threadId}/turns",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_http_v3 turns reads=bounded-v1 gate + diff_phase2a.py",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:token-exchange",
@@ -4737,9 +4737,9 @@
     {
       "id": "ws_event:remote-projects-changed",
       "name": "remote-projects-changed",
-      "status": "implemented",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_repositories publish_projects_changed + diff_phase2a.py live WS",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:remote-threads-changed",

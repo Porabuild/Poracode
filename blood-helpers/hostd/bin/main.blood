@@ -20,7 +20,7 @@ priv fn http_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     move ctx: hostd_http_v3.ServerContext,
     tls_ctx: i64
-) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock, std.sys.Fs } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while true {
         let accepted = ch.recv() catch { std.sync.ChannelClosed { .. } => return }

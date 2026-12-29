@@ -1,0 +1,100 @@
+namespace hostd_repositories
+
+test "project validation, CRUD, MCP redaction and remote-projects-changed broadcast" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-proj-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db = hostd_db.EmbeddedDb.open(std.path.join(tmp.path(), "state.sqlite"))?
+    let bus = hostd_transport.EventBusData.new()
+
+    assert validate_project_name("my-app").is_ok()
+    assert validate_project_name("../evil").is_err()
+    assert validate_project_path("/tmp/ok", false).is_ok()
+    assert validate_project_path("/tmp/../evil", false).is_err()
+    assert validate_clone_url("https://github.com/org/repo.git").is_ok()
+    assert validate_clone_url("--upload-pack=evil").is_err()
+    assert validate_clone_url("ext::sh -c id").is_err()
+    assert valid_mcp_name("custom_mcp")
+    assert !valid_mcp_name("poracode")
+
+    let add = hostdb.J.object()
+    add.set_text("kind", "add-existing")
+    add.set_text("path", tmp.path())
+    add.set_text("name", "Alpha")
+    let res = run_project_command(mut db, mut bus, add, 1735689600000)?
+    assert res.created == .Some(true)
+    let .Some(proj) = res.project else { assert false; db.clean_shutdown(); return }
+    let pid = proj.text_at("id")
+
+    let upd = hostdb.J.object()
+    upd.set_text("kind", "update")
+    upd.set_text("projectId", pid)
+    let patch = hostdb.J.object()
+    patch.set_text("name", "Alpha Two")
+    upd.set("patch", move patch)
+    let res2 = run_project_command(mut db, mut bus, upd, 1735689601000)?
+    let .Some(proj2) = res2.project else { assert false; db.clean_shutdown(); return }
+    assert proj2.str_at("name") == .Some("Alpha Two")
+
+    let listed = publish_projects_changed(mut db, mut bus)?
+    assert listed.len() == 1
+    assert bus.remote_current_seq() == 1
+
+    let srv = hostdb.parse_json("{\"id\":\"s1\",\"transport\":{\"type\":\"stdio\",\"command\":\"x\",\"env\":{\"TOKEN\":\"secret\"}}}")?
+    let red = redact_mcp_server(srv)
+    assert !red.serde().contains("secret")
+
+    let rem = hostdb.J.object()
+    rem.set_text("kind", "remove")
+    rem.set_text("projectId", pid)
+    let _ = run_project_command(mut db, mut bus, rem, 1735689602000)?
+    db.clean_shutdown()
+    }
+}
+
+test "project icon discovery finds assets and skips excluded dirs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-icons-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "public"))?
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "node_modules/pkg"))?
+    std.sys.Fs.write(std.path.join(tmp.path(), "public/favicon.svg"), std.bytes.of_str("<svg/>"))?
+    std.sys.Fs.write(std.path.join(tmp.path(), "node_modules/pkg/icon.png"), std.bytes.of_str("pngdata"))?
+    let icons = discover_project_icons(tmp.path())
+    assert icons.contains("public/favicon.svg")
+    assert !icons.contains("node_modules/pkg/icon.png")
+    }
+}
+
+test "git repo probe and worktree list run safely without shell" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-git-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let init = std.sys.command("git")
+    init.args = ["init", "-q", tmp.path()]
+    let _ = std.sys.Process.run(init)?
+    let info_opt = probe_git_repo(tmp.path())
+    assert info_opt.is_some()
+    let wts = list_git_worktrees(tmp.path())
+    assert !wts.is_empty()
+    }
+}
+
+test "PCTXFR01 transfer package round-trips and rejects corruption and invalid ids" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative } {
+    assert is_valid_transfer_id("xfer-12345678")
+    assert !is_valid_transfer_id("../bad")
+    assert !is_valid_transfer_id("short")
+    let hdr = hostdb.J.object()
+    hdr.set_text("threadId", "t1")
+    let parts: Vec<TransferPartInput> = [TransferPartInput { name: "meta.json", data: std.bytes.of_str("{\"ok\":true}") }]
+    let (pkg, meta) = encode_transfer_package(hdr, parts)?
+    assert meta.byte_length == pkg.len()
+    let opened = decode_transfer_package(move pkg.clone())?
+    assert opened.parts.len() == 1
+    assert opened.parts[0].name == "meta.json"
+    let corrupt = pkg.clone()
+    corrupt[corrupt.len() - 1] = corrupt[corrupt.len() - 1] ^ 1
+    assert decode_transfer_package(move corrupt).is_err()
+    }
+}

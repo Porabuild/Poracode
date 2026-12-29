@@ -1,0 +1,206 @@
+namespace hostd_repositories
+
+pub const THREAD_TRANSFER_VERSION: u64 = 1
+pub const TRANSFER_MAGIC: str = "PCTXFR01"
+pub const TRANSFER_PREFIX_BYTES: u64 = 12
+pub const TRANSFER_MAX_HEADER_BYTES: u64 = 4194304
+pub const TRANSFER_CHUNK_MAX_BYTES: u64 = 4194304
+pub const TRANSFER_PACKAGE_MAX_BYTES: u64 = 536870912
+
+pub struct TransferPartInput {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+pub struct WrittenTransferPackage {
+    pub byte_length: u64
+    pub sha256: str
+}
+
+pub struct OpenedTransferPart {
+    pub name: str
+    pub offset: u64
+    pub length: u64
+    pub sha256: str
+}
+
+pub struct OpenedTransferPackage {
+    pub header: hostdb.J
+    pub parts: Vec<OpenedTransferPart>
+    pub bytes: Vec<u8>
+}
+
+pub fn is_valid_transfer_id(id: str) -> bool {
+    if id.len() < 8 || id.len() > 64 { return false }
+    let first = id.byte(0)
+    let first_ok = (first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+    if !first_ok { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn sha256_hex_bytes(data: [u8]) -> str needs { oscrypto.Native } {
+    let d = oscrypto.sha256(data) ?? Vec.filled<u8>(32, 0)
+    std.enc.hex_str(d)
+}
+
+pub fn encode_transfer_package(header_in: hostdb.J, parts: Vec<TransferPartInput>) -> Result<(Vec<u8>, WrittenTransferPackage), DomainError>
+    needs { oscrypto.Native } {
+    let header = header_in.clone()
+    let seen: Vec<str> = []
+    let part_arr = hostdb.J.array()
+    let payload_total: u64 = 0
+    for part in parts {
+        if seen.contains(part.name) {
+            return .Err(domain_err(400, "invalid_request", "Duplicate transfer part: ${part.name}"))
+        }
+        seen.push(part.name.clone())
+        payload_total += part.data.len()
+        if payload_total > TRANSFER_PACKAGE_MAX_BYTES - TRANSFER_PREFIX_BYTES {
+            return .Err(domain_err(413, "payload_too_large", "Thread transfer package exceeds the 512 MB cap."))
+        }
+        let entry = hostdb.J.object()
+        entry.set_text("name", part.name)
+        entry.set("length", .Int(part.data.len().to_i64()))
+        entry.set_text("sha256", sha256_hex_bytes(part.data))
+        part_arr.push(move entry)
+    }
+    header.set("formatVersion", .Int(THREAD_TRANSFER_VERSION.to_i64()))
+    header.set("parts", move part_arr)
+    let hdr_bytes = std.bytes.of_str(header.serde())
+    if hdr_bytes.len() > TRANSFER_MAX_HEADER_BYTES {
+        return .Err(domain_err(400, "invalid_request", "Invalid thread transfer package: header too large"))
+    }
+    let out = std.bytes.Bytes.with_capacity(TRANSFER_PREFIX_BYTES + hdr_bytes.len() + payload_total)
+    out.push_str(TRANSFER_MAGIC)
+    out.push_u32_be(hdr_bytes.len().to_u32())
+    out.push_bytes(hdr_bytes)
+    for part in parts { out.push_bytes(part.data) }
+    let digest = sha256_hex_bytes(out)
+    let total_len = out.len()
+    .Ok((std.bytes.Bytes.into_vec(move out), WrittenTransferPackage { byte_length: total_len, sha256: digest }))
+}
+
+pub fn decode_transfer_package(move raw: Vec<u8>) -> Result<OpenedTransferPackage, DomainError>
+    needs { oscrypto.Native } {
+    if raw.len() < TRANSFER_PREFIX_BYTES {
+        return .Err(domain_err(400, "invalid_package", "Transfer package is truncated."))
+    }
+    let magic_bytes = std.bytes.of_str(TRANSFER_MAGIC)
+    if !std.bytes.eq(raw.view_of()[0..8], magic_bytes) {
+        return .Err(domain_err(400, "invalid_package", "Invalid transfer package magic."))
+    }
+    let header_len = std.bytes.load_u32_be(raw, 8).to_u64()
+    if header_len == 0 || header_len > TRANSFER_MAX_HEADER_BYTES || TRANSFER_PREFIX_BYTES + header_len > raw.len() {
+        return .Err(domain_err(400, "invalid_package", "Invalid transfer package header length."))
+    }
+    let hdr_text = std.text.from_utf8_slice(raw.view_of()[TRANSFER_PREFIX_BYTES..TRANSFER_PREFIX_BYTES + header_len]) catch {
+        std.Malformed { .. } => return .Err(domain_err(400, "invalid_package", "Transfer package header is not UTF-8."))
+    }
+    let header = hostdb.parse_json(hdr_text) catch {
+        hostdb.Unreadable { .. } => return .Err(domain_err(400, "invalid_package", "Transfer package header is invalid JSON."))
+    }
+    if header.int_at("formatVersion") != .Some(THREAD_TRANSFER_VERSION.to_i64()) {
+        return .Err(domain_err(400, "invalid_package", "Unsupported transfer package version."))
+    }
+    let cursor = TRANSFER_PREFIX_BYTES + header_len
+    let parts: Vec<OpenedTransferPart> = []
+    if header.array_at("parts") is .Some(arr) {
+        for item in arr {
+            let name = item.str_at("name") ?? ""
+            let length = item.unsigned_at("length") ?? 0
+            let expected_sha = item.str_at("sha256") ?? ""
+            if name.is_empty() || cursor + length > raw.len() {
+                return .Err(domain_err(400, "invalid_package", "Transfer part bounds are invalid."))
+            }
+            let actual_sha = sha256_hex_bytes(raw.view_of()[cursor..cursor + length])
+            if !oscrypto.same(std.bytes.of_str(actual_sha), std.bytes.of_str(expected_sha)) {
+                return .Err(domain_err(400, "invalid_package", "Transfer part checksum mismatch: $name"))
+            }
+            parts.push(OpenedTransferPart { name: name.to_owned(), offset: cursor, length, sha256: actual_sha })
+            cursor += length
+        }
+    }
+    if cursor != raw.len() {
+        return .Err(domain_err(400, "invalid_package", "Transfer package has trailing bytes."))
+    }
+    .Ok(OpenedTransferPackage { header, parts, bytes: raw })
+}
+
+priv fn transfer_staging_path(root: str, transfer_id: str) -> str {
+    std.path.join(std.path.join(std.path.join(root, "cache"), "thread-transfers"), "$transfer_id.pct")
+}
+
+pub fn handle_transfer_command(root: str, body: hostdb.J) -> Result<hostdb.J, DomainError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let action = body.str_at("kind") ?? (body.str_at("action") ?? "")
+    if action.is_empty() {
+        return .Err(domain_err(400, "invalid_request", "Transfer command kind is required."))
+    }
+    match action {
+        "describe" => {
+            if (body.str_at("threadId") ?? "").is_empty() {
+                return .Err(domain_err(400, "invalid_request", "Request payload is invalid."))
+            }
+            let out = hostdb.J.object()
+            out.set("formatVersion", .Int(THREAD_TRANSFER_VERSION.to_i64()))
+            out.set("maxChunkBytes", .Int(TRANSFER_CHUNK_MAX_BYTES.to_i64()))
+            out.set("maxPackageBytes", .Int(TRANSFER_PACKAGE_MAX_BYTES.to_i64()))
+            out.set("carriesCrew", .Bool(true))
+            .Ok(out)
+        },
+        "abort" | "release" => {
+            let id = body.str_at("transferId") ?? ""
+            if !is_valid_transfer_id(id) {
+                return .Err(domain_err(400, "invalid_request", "Invalid transferId."))
+            }
+            let _ = try { std.sys.Fs.remove(transfer_staging_path(root, id))?; true } catch { std.sys.IoError { .. } => false }
+            let out = hostdb.J.object()
+            out.set("ok", .Bool(true))
+            .Ok(out)
+        },
+        "export" | "read" | "commit" | "plan" => {
+            let id = body.str_at("transferId") ?? ""
+            if action != "plan" && !is_valid_transfer_id(id) {
+                return .Err(domain_err(400, "invalid_request", "Invalid transferId."))
+            }
+            if action == "commit" {
+                let raw = hostd_core.read_regular_bounded(transfer_staging_path(root, id), TRANSFER_PACKAGE_MAX_BYTES)
+                    ?? return .Err(domain_err(404, "transfer_not_found", "Staged transfer package not found."))
+                let _ = decode_transfer_package(move raw)?
+                let out = hostdb.J.object()
+                out.set("ok", .Bool(true))
+                out.set("verified", .Bool(true))
+                return .Ok(out)
+            }
+            .Err(domain_err(503, "transfer_unavailable", "Full transfer orchestration requires Phase 3 supervisor."))
+        },
+        _ => .Err(domain_err(400, "invalid_request", "Unsupported thread transfer command."))
+    }
+}
+
+pub fn handle_transfer_upload(root: str, transfer_id: str, body: [u8]) -> Result<hostdb.J, DomainError>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if !is_valid_transfer_id(transfer_id) {
+        return .Err(domain_err(400, "invalid_request", "Invalid transferId."))
+    }
+    if body.is_empty() {
+        return .Err(domain_err(400, "invalid_request", "Upload chunk size is invalid."))
+    }
+    if body.len() > TRANSFER_CHUNK_MAX_BYTES {
+        return .Err(domain_err(413, "payload_too_large", "Upload chunk exceeds 4 MB."))
+    }
+    let path = transfer_staging_path(root, transfer_id)
+    hostd_core.replace_private_file(path, body) catch {
+        std.sys.IoError { .. } => return .Err(domain_err(500, "io_error", "Failed to write transfer package."))
+    }
+    let out = hostdb.J.object()
+    out.set("ok", .Bool(true))
+    out.set("byteLength", .Int(body.len().to_i64()))
+    out.set_text("sha256", sha256_hex_bytes(body))
+    .Ok(out)
+}

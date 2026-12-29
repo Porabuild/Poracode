@@ -25,8 +25,11 @@ priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, no
             .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
         }
     }
-    if req.method == "PUT" {
+    if req.method == "PUT" || req.method == "POST" {
         if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+        if req.method == "POST" {
+            if require_protocol_version(req) is .Err(r) { return r }
+        }
         let body = std.text.from_utf8(req.body) catch {
             std.Malformed { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid UTF-8 body", req.keep_alive)
         }
@@ -141,7 +144,7 @@ pub fn dispatch_http(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest
-) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock, std.sys.Fs } {
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
     if req.path == "/ws" && hostd_ws.is_upgrade_request(req) {
@@ -165,7 +168,7 @@ pub fn dispatch_http(
 }
 
 priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Fs } {
     if req.path == "/healthz" && req.method == "GET" {
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
@@ -178,35 +181,49 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
     if (req.path == "/.well-known/poracode/environment" || req.path == "/.well-known/lightcode/environment") && req.method == "GET" {
         return hostd_transport.json_response(200, environment_descriptor_json(ctx), req.keep_alive)
     }
-    if req.path == "/oauth/token" && req.method == "POST" {
-        return handle_oauth_token(ctx, req, now_ms)
-    }
-    if req.path == "/api/auth/websocket-ticket" {
-        return handle_ws_ticket(ctx, req, now_ms)
-    }
+    if req.path == "/oauth/token" && req.method == "POST" { return handle_oauth_token(ctx, req, now_ms) }
+    if req.path == "/api/auth/websocket-ticket" { return handle_ws_ticket(ctx, req, now_ms) }
     if req.path == "/api/v1/auth/sessions" || req.path.starts_with("/api/v1/auth/sessions/") {
         return handle_sessions(ctx, req, now_ms)
     }
-    if req.path == "/api/settings" {
-        return handle_settings(ctx, req, now_ms)
-    }
-    if req.path == "/v1/agent-event" && req.method == "POST" {
-        return handle_hook_event(ctx, req, is_loopback)
-    }
-    if req.path == "/api/snapshot" && req.method == "GET" {
-        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-        let res = ctx.db.with_mutex { mut db => { try db.dispatch("read_projects", "{}") } }
-        return match res {
-            .Ok(j) => hostd_transport.json_response(200, j.serde(), req.keep_alive),
-            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+    if req.path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
+    if req.path == "/v1/agent-event" && req.method == "POST" { return handle_hook_event(ctx, req, is_loopback) }
+    if req.path == "/api/snapshot" && req.method == "GET" { return handle_snapshot(ctx, req, now_ms) }
+    if req.path == "/api/projects" && req.method == "GET" { return handle_project_list(ctx, req, now_ms) }
+    if req.path == "/api/projects/command" && req.method == "POST" { return handle_project_command(ctx, req, now_ms) }
+    if req.path == "/api/catalog/membership" && req.method == "POST" { return handle_catalog_membership(ctx, req, now_ms) }
+    if req.path.starts_with("/api/projects/") {
+        let rest = req.path[14..req.path.len()].clone()
+        if (try rest.find("/")) is .Ok(pos) {
+            let pid = rest[0..pos].clone()
+            let tail = rest[pos..rest.len()].clone()
+            if tail == "/notes" { return handle_project_notes(ctx, req, pid, now_ms) }
+            if tail == "/settings" && req.method == "GET" { return handle_project_settings(ctx, req, pid, now_ms) }
         }
     }
-    if req.path == "/api/projects" && req.method == "GET" {
-        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
-        let res = ctx.db.with_mutex { mut db => { try db.dispatch("read_projects", "{}") } }
-        return match res {
-            .Ok(j) => hostd_transport.json_response(200, j.serde(), req.keep_alive),
-            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+    if req.path == "/api/threads" && req.method == "GET" { return handle_thread_list(ctx, req, now_ms) }
+    if req.path == "/api/thread-transfers/command" && req.method == "POST" { return handle_transfer_cmd(ctx, req, now_ms) }
+    if req.path.starts_with("/api/thread-transfers/") && req.path.ends_with("/package") && req.method == "POST" {
+        let tid = req.path[22..req.path.len() - 8].clone()
+        return handle_transfer_pkg(ctx, req, tid, now_ms)
+    }
+    if req.path.starts_with("/api/threads/") {
+        let rest = req.path[13..req.path.len()].clone()
+        if (try rest.find("/")) is .Ok(pos) {
+            let tid = rest[0..pos].clone()
+            let tail = rest[pos..rest.len()].clone()
+            if tail == "/command" && req.method == "POST" { return handle_thread_command(ctx, req, tid, now_ms) }
+            if tail == "/history" && req.method == "GET" { return handle_thread_history(ctx, req, tid, now_ms) }
+            if tail == "/history/items" && req.method == "GET" { return handle_history_items(ctx, req, tid, false, now_ms) }
+            if tail == "/history/conversation" && req.method == "GET" { return handle_history_items(ctx, req, tid, true, now_ms) }
+            if tail == "/history/prompts" && req.method == "GET" { return handle_history_prompts(ctx, req, tid, now_ms) }
+            if tail == "/history/changes" && req.method == "GET" { return handle_history_changes(ctx, req, tid, now_ms) }
+            if tail.starts_with("/history/items/") && req.method == "GET" {
+                return handle_history_item(ctx, req, tid, tail[15..tail.len()].clone(), now_ms)
+            }
+            if tail == "/turns" && req.method == "GET" { return handle_thread_turns(ctx, req, tid, now_ms) }
+            if tail == "/runtime/gap" && req.method == "GET" { return handle_runtime_gap(ctx, req, tid, now_ms) }
+            if tail == "/runtime/gap/acknowledge" && req.method == "POST" { return handle_runtime_gap_ack(ctx, req, tid, now_ms) }
         }
     }
     hostd_transport.error_response(404, "not_found", "Route not found.", req.keep_alive)

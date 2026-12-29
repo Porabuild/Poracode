@@ -28,15 +28,44 @@ pub fn EmbeddedDb.open(path: str) -> EmbeddedDb needs { hostdb.Engine } fails { 
     }
 }
 
+pub fn EmbeddedDb.dispatch_j(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> hostdb.J
+    needs { hostdb.Engine } fails { DbError } {
+    let req = hostdb.server.Request { id: .Int(1), op: op.clone(), params }
+    db.state.handle(db.conn, req) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+}
+
 pub fn EmbeddedDb.dispatch(mut db: EmbeddedDb, op: str, params_json: str) -> hostdb.J
     needs { hostdb.Engine } fails { DbError } {
     let parsed = hostdb.parse_json(params_json) catch {
         hostdb.Unreadable { message } => fail DbError { message: "invalid params: $message" }
     }
-    let req = hostdb.server.Request { id: .Int(1), op: op.clone(), params: parsed }
-    db.state.handle(db.conn, req) catch {
-        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    db.dispatch_j(op, move parsed)?
+}
+
+pub fn EmbeddedDb.exec_op(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> hostdb.J
+    needs { hostdb.Engine } fails { DbError } {
+    let reply = db.dispatch_j(op, move params)?
+    if reply.get("error") is .Some(err) {
+        let msg = if err.str_at("message") is .Some(m) { m.to_owned() } else { err.serde() }
+        let code = if err.str_at("code") is .Some(c) { c.to_owned() } else { "database_error" }
+        fail DbError { message: "$code: $msg" }
     }
+    reply.copy_at("result")
+}
+
+pub fn EmbeddedDb.exec_op_code(mut db: EmbeddedDb, op: str, move params: hostdb.J) -> Result<hostdb.J, (str, str)>
+    needs { hostdb.Engine } {
+    let reply = db.dispatch_j(op, move params) catch {
+        DbError { message } => return .Err(("database_error", message))
+    }
+    if reply.get("error") is .Some(err) {
+        let msg = if err.str_at("message") is .Some(m) { m.to_owned() } else { err.serde() }
+        let code = if err.str_at("code") is .Some(c) { c.to_owned() } else { "database_error" }
+        return .Err((code, msg))
+    }
+    .Ok(reply.copy_at("result"))
 }
 
 pub fn EmbeddedDb.get_state(mut db: EmbeddedDb, key: str) -> Option<str>

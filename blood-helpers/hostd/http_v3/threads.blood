@@ -1,0 +1,116 @@
+namespace hostd_http_v3
+
+pub fn handle_thread_list(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+    if req.query_param("reads") is .Some(reads) {
+        if reads != REMOTE_BOUNDED_READS {
+            return hostd_transport.error_response(400, "invalid_bounded_read", "reads must be \"bounded-v1\" when present.", req.keep_alive)
+        }
+        let mode = req.query_param("mode") ?? "page"
+        let neg = hostdb.J.object()
+        neg.set("caps", resolve_catalog_caps(req))
+        neg.set_text("mode", mode)
+        neg.set_text("order", req.query_param("order") ?? "manual")
+        neg.set("limit", .Int(req_query_i64(req, "limit") ?? 100))
+        let sum_raw = req.query_param("summaries") ?? ""
+        neg.set("summaries", .Bool(sum_raw == "1" || sum_raw == "true"))
+        neg.set("inventoryIds", .Bool(mode == "inventory" && req.query_param("inventoryIds") == .Some("v1")))
+        let proj = hostdb.J.object()
+        proj.set("sessionConfigEntries", hostdb.J.object())
+        let params = hostdb.J.object()
+        params.set("negotiation", move neg)
+        params.set("projection", move proj)
+        if req.query_param("cursor") is .Some(c) { params.set_text("cursor", c) } else { params.set("cursor", .Null) }
+        let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_catalog_thread_page", move params) }
+        return match res {
+            .Ok(val) => map_catalog_read_result(val, false, now_ms, req.keep_alive),
+            .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+        }
+    }
+    let lim = std.num.clamp(req_query_i64(req, "limit") ?? 100i64, 1i64, 200i64)
+    let query = hostdb.J.object()
+    query.set("limit", .Int(lim))
+    if req.query_param("cursor") is .Some(c) {
+        if !c.is_empty() { query.set_text("cursor", c) }
+    }
+    if req.query_param("projectId") is .Some(pid) {
+        if !pid.is_empty() { query.set_text("projectId", pid) }
+    }
+    let params = hostdb.J.object()
+    params.set("query", move query)
+    let res = ctx.db.with_mutex { mut db => db.exec_op_code("read_legacy_thread_catalog", move params) }
+    match res {
+        .Ok(val) => {
+            if val.get("$$poracodeReadFailure").is_some() {
+                return map_catalog_read_result(val, false, now_ms, req.keep_alive)
+            }
+            let out = hostdb.J.object()
+            out.set("threads", hostd_repositories.strip_null_keys(val.copy_at("threads")))
+            if val.get("summaries") is .Some(s) { out.set("summaries", s.to_owned()) }
+            if val.get("nextCursor") is .Some(nc) { out.set("nextCursor", nc.to_owned()) }
+            hostd_transport.json_response(200, out.serde(), req.keep_alive)
+        },
+        .Err((code, msg)) => hostd_transport.error_response(400, code, msg, req.keep_alive)
+    }
+}
+
+pub fn handle_thread_command(ctx: ServerContext, req: hostd_transport.HttpRequest, thread_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    let (sid, _) = match require_auth(ctx, req, "session:operate", now_ms) {
+        .Ok(v) => v,
+        .Err(r) => return r
+    }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    body.set_text("threadId", thread_id)
+    let kind = body.str_at("kind") ?? ""
+    if kind.is_empty() {
+        return hostd_transport.error_response(400, "invalid_request", "Thread command kind is required.", req.keep_alive)
+    }
+    let cmd_id = match parse_command_id(req) { .Ok(v) => v, .Err(r) => return r }
+    let needs_id = kind == "reorder" || kind == "reorder-flat" || kind == "set-workspace"
+    if needs_id && cmd_id.is_none() {
+        return hostd_transport.error_response(400, "command_id_required", "Catalog changes require a command id.", req.keep_alive)
+    }
+    let claim = ctx.db.with_mutex { mut db => hostd_db.claim_command(mut db, cmd_id, req.path, .Some(sid), body.clone()) }
+    let receipt = match claim {
+        .Ok(r) => r,
+        .Err(rej) => return reject_response(rej, req.keep_alive)
+    }
+    let outcome: Result<hostdb.J, hostd_repositories.DomainError> = ctx.db.with_mutex { mut db => {
+        ctx.bus.with_mutex { mut bus => hostd_repositories.run_thread_command(mut db, mut bus, thread_id, body, now_ms) }
+    } }
+    match outcome {
+        .Ok(reply) => {
+            let raw = reply.serde()
+            ctx.db.with_mutex { mut db => receipt.complete(mut db, raw) }
+            hostd_transport.json_response(200, raw, req.keep_alive)
+        },
+        .Err(err) => {
+            ctx.db.with_mutex { mut db => receipt.fail(mut db) }
+            domain_err_response(err, req.keep_alive)
+        }
+    }
+}
+
+pub fn handle_transfer_cmd(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    let body = match parse_json_body(req) { .Ok(v) => v, .Err(r) => return r }
+    match hostd_repositories.handle_transfer_command(ctx.root, body) {
+        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
+        .Err(err) => domain_err_response(err, req.keep_alive)
+    }
+}
+
+pub fn handle_transfer_pkg(ctx: ServerContext, req: hostd_transport.HttpRequest, transfer_id: str, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+    if require_protocol_version(req) is .Err(r) { return r }
+    match hostd_repositories.handle_transfer_upload(ctx.root, transfer_id, req.body) {
+        .Ok(val) => hostd_transport.json_response(200, val.serde(), req.keep_alive),
+        .Err(err) => domain_err_response(err, req.keep_alive)
+    }
+}

@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 test "environment descriptor reports protocol version 17 and desktopId" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-v3-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let db_path = std.path.join(tmp.path(), "state.sqlite")
@@ -26,9 +26,11 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
         db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
     }
+    defer {
+        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+        ServerContext.release(move ctx)
+    }
     let desc = environment_descriptor_json(ctx)
-    ctx.db.with_mutex { mut d => d.clean_shutdown() }
-    ServerContext.release(move ctx)
     assert desc.contains("\"protocolVersion\":17")
     assert desc.contains("\"desktopId\":\"desk-abc\"")
     assert desc.contains("\"kind\":\"poracode-hostd\"")
@@ -36,5 +38,60 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     assert desc.contains("\"capabilities\":{\"boundedReads\":{\"versions\":[1]}")
     assert desc.contains("\"owner-lease-v1\"")
     assert desc.contains("\"auth\":{\"policy\":\"remote-reachable\"")
+
+    // Mint a bearer token for route checks.
+    let tok = ctx.auth.with_mutex { mut a => {
+        let p = a.mint_pairing(hostd_transport.operator_scopes(), .Some("t"), 1000, .None)
+        try a.exchange_pairing(p, 1001)
+    } }?
+    let hdrs: Map<str, str> = Map.new()
+    hdrs.insert("authorization", "Bearer ${tok.access_token}")
+
+    // GET /api/projects serves legacy list unless reads=bounded-v1.
+    let leg_proj = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/projects", path: "/api/projects", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1002)
+    assert leg_proj.status == 200
+    assert std.text.from_utf8_lossy(leg_proj.body).contains("\"projects\":[]")
+    let bnd_proj = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/projects?reads=bounded-v1", path: "/api/projects", query: "reads=bounded-v1",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1002)
+    assert bnd_proj.status == 200
+    assert std.text.from_utf8_lossy(bnd_proj.body).contains("\"reads\":\"bounded-v1\"")
+
+    // Missing x-poracode-protocol-version on v3 writer route returns 409.
+    let no_proto = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/projects/command", path: "/api/projects/command", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str("{\"kind\":\"add-existing\"}"), keep_alive: true,
+    }, true, 1002)
+    assert no_proto.status == 409
+    assert std.text.from_utf8_lossy(no_proto.body).contains("protocol_version_mismatch")
+
+    // Capability query gates on turns and runtime gap routes.
+    let no_reads = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/threads/t1/turns", path: "/api/threads/t1/turns", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1002)
+    assert no_reads.status == 400
+    assert std.text.from_utf8_lossy(no_reads.body).contains("invalid_reads_capability")
+    let no_notices = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/threads/t1/runtime/gap", path: "/api/threads/t1/runtime/gap", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1002)
+    assert no_notices.status == 400
+    assert std.text.from_utf8_lossy(no_notices.body).contains("invalid_notices_capability")
+
+    // POST /api/catalog/membership refuses > 200 ids.
+    let ids = hostdb.J.array()
+    for i in 0..201 { ids.push(.Str("t-$i")) }
+    let mem_body = hostdb.J.object()
+    mem_body.set("threadIds", move ids)
+    let bad_mem = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/catalog/membership", path: "/api/catalog/membership", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str(mem_body.serde()), keep_alive: true,
+    }, true, 1003)
+    assert bad_mem.status == 400
     }
 }

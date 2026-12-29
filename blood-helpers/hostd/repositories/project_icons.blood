@@ -1,0 +1,155 @@
+namespace hostd_repositories
+
+pub const ICON_MAX_WALK_DEPTH: u64 = 4
+pub const ICON_MAX_WALK_DIRS: u64 = 400
+pub const ICON_MAX_WALK_ENTRIES: u64 = 8000
+pub const ICON_MAX_RASTER_BYTES: u64 = 8388608
+pub const ICON_MAX_SVG_BYTES: u64 = 2097152
+
+priv fn is_skip_dir(name: str) -> bool {
+    match name {
+        "node_modules" | "target" | "dist" | "out" | "build" | "DerivedData" |
+        "Pods" | "vendor" | "third_party" | "artifacts" | "examples" |
+        "fixtures" | "test" | "tests" | "coverage" | "tmp" | "research" | "tools" => true,
+        _ => false
+    }
+}
+
+priv fn is_app_icon_dir(dir: str) -> bool {
+    match dir {
+        "src-tauri/icons" | "resources" | "icons" | "extension/icons" | "packaging" => true,
+        _ => false
+    }
+}
+
+priv fn is_asset_parent(dir: str) -> bool {
+    let parent = std.path.file_name_in(.Posix, dir) ?? dir
+    match parent {
+        "" | "public" | "static" | "assets" | "icons" | "packaging" |
+        "resources" | "art" | "app" | "site" | "web" | "website" => true,
+        _ => false
+    }
+}
+
+priv fn is_image_name(lower: str) -> bool {
+    lower.ends_with(".svg") || lower.ends_with(".png") || lower.ends_with(".ico") ||
+    lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp")
+}
+
+priv fn icon_tier(lower_name: str, lower_dir: str) -> Option<u64> {
+    if lower_name.ends_with(".icns") { return .Some(2) }
+    match lower_name {
+        "app-icon.svg" => return .Some(3),
+        "app-icon.png" => return .Some(4),
+        "icon.svg" => {
+            if is_app_icon_dir(lower_dir) { return .Some(3) }
+            if is_asset_parent(lower_dir) { return .Some(21) }
+            return .None
+        },
+        "icon.png" => {
+            if is_app_icon_dir(lower_dir) { return .Some(4) }
+            if is_asset_parent(lower_dir) { return .Some(31) }
+            return .None
+        },
+        "apple-touch-icon.png" => return .Some(10),
+        "favicon.svg" => return .Some(20),
+        "favicon.png" => return .Some(30),
+        "favicon.ico" => return .Some(32),
+        "logo.svg" => return if is_asset_parent(lower_dir) { .Some(40) } else { .None },
+        "logo.png" => return if is_asset_parent(lower_dir) { .Some(41) } else { .None },
+        _ => .None
+    }
+}
+
+priv struct IconCandidate {
+    rel: str
+    rank: u64
+}
+
+priv fn sort_candidates(mut items: Vec<IconCandidate>) {
+    let i: u64 = 1
+    while i < items.len() {
+        let key = items[i].clone()
+        let j = i
+        while j > 0 && (items[j - 1].rank > key.rank || (items[j - 1].rank == key.rank && items[j - 1].rel > key.rel)) {
+            items[j] = items[j - 1].clone()
+            j -= 1
+        }
+        items[j] = key
+        i += 1
+    }
+}
+
+// Discover candidate project icon paths (relative, forward-slash) strictly inside root.
+pub fn discover_project_icons(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let root_stat = try std.sys.Fs.lstat(root)
+    let .Ok(rst) = root_stat else { return [] }
+    if rst.kind is .Symlink || !(rst.kind is .Dir) { return [] }
+    let fixed = [
+        "build/icon.icns", "build/icon.svg", "build/icon.png",
+        "src-tauri/icons/128x128@2x.png", ".idea/icon.svg", ".idea/icon.png"
+    ]
+    let found: Vec<IconCandidate> = []
+    let seen: Vec<str> = []
+    for rel in fixed {
+        let full = std.path.join(root, rel)
+        let st = try std.sys.Fs.lstat(full)
+        if st is .Ok(meta) {
+            if !(meta.kind is .Symlink) && meta.kind is .File && meta.len > 0 {
+                let limit = if rel.ends_with(".svg") { ICON_MAX_SVG_BYTES } else { ICON_MAX_RASTER_BYTES }
+                if meta.len <= limit {
+                    found.push(IconCandidate { rel: rel.clone(), rank: 1 })
+                    seen.push(rel.clone())
+                }
+            }
+        }
+    }
+    let queue_rel: Vec<str> = [""]
+    let queue_depth: Vec<u64> = [0]
+    let q_idx: u64 = 0
+    let dirs_seen: u64 = 0
+    let entries_seen: u64 = 0
+    while q_idx < queue_rel.len() && dirs_seen < ICON_MAX_WALK_DIRS && entries_seen < ICON_MAX_WALK_ENTRIES {
+        let rel_dir = queue_rel[q_idx].clone()
+        let depth = queue_depth[q_idx]
+        q_idx += 1
+        dirs_seen += 1
+        let abs_dir = if rel_dir.is_empty() { std.path.join(root, ".") } else { std.path.join(root, rel_dir) }
+        let listing = try std.sys.Fs.list(abs_dir)
+        let .Ok(entries) = listing else { continue }
+        let lower_dir = std.text.ascii_lower_str(rel_dir)
+        for entry in entries {
+            if entries_seen >= ICON_MAX_WALK_ENTRIES { break }
+            entries_seen += 1
+            let name = entry.name
+            if name.starts_with(".") { continue }
+            let child_rel = if rel_dir.is_empty() { name.clone() } else { "$rel_dir/$name" }
+            let child_abs = std.path.join(abs_dir, name)
+            let cst = try std.sys.Fs.lstat(child_abs)
+            let .Ok(meta) = cst else { continue }
+            if meta.kind is .Symlink { continue }
+            if meta.kind is .Dir {
+                if depth + 1 < ICON_MAX_WALK_DEPTH && !is_skip_dir(name) {
+                    queue_rel.push(child_rel)
+                    queue_depth.push(depth + 1)
+                }
+                continue
+            }
+            if !(meta.kind is .File) || meta.len == 0 { continue }
+            let lower_name = std.text.ascii_lower_str(name)
+            if !is_image_name(lower_name) { continue }
+            let limit = if lower_name.ends_with(".svg") { ICON_MAX_SVG_BYTES } else { ICON_MAX_RASTER_BYTES }
+            if meta.len > limit { continue }
+            if icon_tier(lower_name, lower_dir) is .Some(tier) {
+                if !seen.contains(child_rel) {
+                    found.push(IconCandidate { rel: child_rel.clone(), rank: depth * 100 + tier })
+                    seen.push(child_rel)
+                }
+            }
+        }
+    }
+    sort_candidates(mut found)
+    let out: Vec<str> = []
+    for c in found { out.push(c.rel.clone()) }
+    out
+}
