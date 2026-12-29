@@ -1,0 +1,72 @@
+/// Transcript inline-image layout policy: static class text, reserved slot
+/// geometry before bytes arrive, and full-resolution dimension selection.
+/// Pure CSS/number data only; no UI or platform imports.
+namespace state
+
+/// Height cap for an inline chat image, shared with the reserved-slot math.
+pub const TRANSCRIPT_IMAGES_INLINE_MAX_HEIGHT: str = "min(18rem,40vh)"
+
+/// Static utility literal matching the painted box. Kept as one literal because
+/// the renderer's class scanner cannot discover interpolated utilities.
+pub const TRANSCRIPT_IMAGES_INLINE_CLASS: str = "block max-h-[min(18rem,40vh)] w-auto max-w-full object-contain"
+
+/// Reserved box for an inline image before its bytes load.
+@derive(Eq)
+pub struct TranscriptImagesInlineSlot {
+    pub width: str = ""
+    pub aspect_ratio: str = ""
+    pub height: str = "auto"
+}
+
+/// Derive the definite width and aspect ratio the loaded image will settle on.
+/// Undefined, zero or negative dimensions reserve nothing; no percentage term
+/// is used because the shrink-to-fit card has no definite containing block.
+pub fn transcript_images_reserve_inline_slot(
+    width: Option<i64>,
+    height: Option<i64>,
+) -> Option<TranscriptImagesInlineSlot> {
+    let .Some(w) = width else { return .None }
+    let .Some(h) = height else { return .None }
+    if w <= 0 || h <= 0 { return .None }
+    .Some(TranscriptImagesInlineSlot {
+        width: "min(${w}px, calc(${TRANSCRIPT_IMAGES_INLINE_MAX_HEIGHT} * ${w} / ${h}))",
+        aspect_ratio: "${w} / ${h}",
+        height: "auto",
+    })
+}
+
+priv fn transcript_images_aspect_matches(first: f64, second: f64) -> bool {
+    let largest = std.f64.max(first, second)
+    if largest <= 0.0 { return false }
+    std.f64.abs(first - second) / largest <= 0.02
+}
+
+/// Prefer the provider's recorded full-resolution dimensions when they match
+/// the loaded pixels' ratio (including a pre-upgrade unrotated orientation).
+/// Missing or unrelated metadata falls back to the natural pixel dimensions.
+pub fn transcript_images_resolve_inline_dimensions(
+    source_width: Option<u64>,
+    source_height: Option<u64>,
+    natural_width: Option<u64>,
+    natural_height: Option<u64>,
+) -> Option<TranscriptImagesDimensions> {
+    let sw = source_width ?? 0u64
+    let sh = source_height ?? 0u64
+    let nw = natural_width ?? 0u64
+    let nh = natural_height ?? 0u64
+    let has_source = sw > 0 && sh > 0
+    let has_natural = nw > 0 && nh > 0
+    if !has_natural {
+        if has_source { return .Some(TranscriptImagesDimensions { width: sw, height: sh }) }
+        return .None
+    }
+    if !has_source { return .Some(TranscriptImagesDimensions { width: nw, height: nh }) }
+    let natural_ratio = nw.to_f64() / nh.to_f64()
+    if transcript_images_aspect_matches(sw.to_f64() / sh.to_f64(), natural_ratio) {
+        return .Some(TranscriptImagesDimensions { width: sw, height: sh })
+    }
+    if transcript_images_aspect_matches(sh.to_f64() / sw.to_f64(), natural_ratio) {
+        return .Some(TranscriptImagesDimensions { width: sh, height: sw })
+    }
+    .Some(TranscriptImagesDimensions { width: nw, height: nh })
+}

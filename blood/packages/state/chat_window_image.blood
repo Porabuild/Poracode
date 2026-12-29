@@ -365,12 +365,40 @@ pub fn chat_window_is_pending_image_group_follower(
     true
 }
 
+// The host supplies these tool-call names across several adapters.
+// Match the renderer's case and JS space rules without building another
+// normalized string on every grouping pass.
+@budget(max_heap_allocs:0)
+priv fn chat_window_compaction_name(name:str,key:str) -> bool {
+    let n=0u64
+    for cp in name.chars() {
+        if cp=='_' || cp=='-' || protocol.js_space(cp) {continue}
+        let lower:u32=if cp>=65 && cp<=90 {cp+32u32} else {cp}
+        if n>=key.len() || lower!=key.byte(n).to_u32() {return false}
+        n+=1
+    }
+    n==key.len()
+}
+
+@budget(max_heap_allocs:0)
+fn chat_window_standalone_tool(item:ChatWindowItem) -> bool {
+    if item.item_type!="tool_call" {return false}
+    if chat_window_item_is_delegated_agent(item) {return true}
+    let name=item.name
+    if name=="ExitPlanMode" || name=="exit_plan_mode" {return true}
+    if name.len()<14 {return false}
+    chat_window_compaction_name(name,"contextcompaction") ||
+        chat_window_compaction_name(name,"compactcontext") ||
+        chat_window_compaction_name(name,"conversationcompaction") ||
+        chat_window_compaction_name(name,"compactconversation")
+}
+
 /// Whether a timeline item joins a collapsed tool-call group.
 pub fn chat_window_is_tool_group_item(
     item: ChatWindowItem,
     attachment_paths: [str],
 ) -> bool {
-    if item.item_type == "tool_call" && chat_window_item_is_delegated_agent(item) { return false }
+    if chat_window_standalone_tool(item) { return false }
     if chat_window_has_completed_video_source(item) { return false }
     if chat_window_is_tool_like_item(item) && (
         chat_window_image_view_renders_inline(item, attachment_paths) ||

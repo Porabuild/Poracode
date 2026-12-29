@@ -1,0 +1,511 @@
+/// Intrinsic image dimensions read from short header prefixes of an inline
+/// image value. Pure byte parsing: no filesystem, no decoders, no network.
+namespace state
+
+priv const TRANSCRIPT_IMAGES_EXTENDED_PREFIX_BYTES: u64 = 32768
+
+/// Full-resolution dimensions selected for an inline image.
+@derive(Copy, Eq)
+pub struct TranscriptImagesDimensions {
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum TranscriptImagesProbeStatus { Settled, NeedMore }
+
+@derive(Copy)
+priv struct TranscriptImagesProbe {
+    status: TranscriptImagesProbeStatus = .Settled
+    dimensions: Option<TranscriptImagesDimensions> = .None
+    fallback: Option<TranscriptImagesDimensions> = .None
+}
+
+priv struct TranscriptImagesBase64Prefix {
+    bytes: Vec<u8> = []
+    has_more_source: bool = false
+}
+
+priv fn transcript_images_probe_settled(dimensions: Option<TranscriptImagesDimensions>) -> TranscriptImagesProbe {
+    TranscriptImagesProbe { status: .Settled, dimensions }
+}
+
+priv fn transcript_images_probe_need_more(fallback: Option<TranscriptImagesDimensions>) -> TranscriptImagesProbe {
+    TranscriptImagesProbe { status: .NeedMore, fallback }
+}
+
+priv fn transcript_images_positive_dimensions(width: u64, height: u64) -> Option<TranscriptImagesDimensions> {
+    if width == 0 || height == 0 { return .None }
+    .Some(TranscriptImagesDimensions { width, height })
+}
+
+priv fn transcript_images_u16_be(bytes: [u8], offset: u64) -> u64 {
+    (bytes[offset].to_u64() << 8) + bytes[offset + 1].to_u64()
+}
+
+priv fn transcript_images_u16_le(bytes: [u8], offset: u64) -> u64 {
+    bytes[offset].to_u64() + (bytes[offset + 1].to_u64() << 8)
+}
+
+priv fn transcript_images_u32_be(bytes: [u8], offset: u64) -> u64 {
+    (bytes[offset].to_u64() << 24) + (bytes[offset + 1].to_u64() << 16) +
+        (bytes[offset + 2].to_u64() << 8) + bytes[offset + 3].to_u64()
+}
+
+priv fn transcript_images_u32_le(bytes: [u8], offset: u64) -> u64 {
+    bytes[offset].to_u64() + (bytes[offset + 1].to_u64() << 8) +
+        (bytes[offset + 2].to_u64() << 16) + (bytes[offset + 3].to_u64() << 24)
+}
+
+priv fn transcript_images_ascii_starts_ci(value: str, prefix: str) -> bool {
+    if value.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if std.text.ascii_lower(value.byte(i)) != std.text.ascii_lower(prefix.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn transcript_images_ascii_at_ci(value: str, at: u64, lower_needle: str) -> bool {
+    if at + lower_needle.len() > value.len() { return false }
+    for i in 0..lower_needle.len() {
+        if std.text.ascii_lower(value.byte(at + i)) != lower_needle.byte(i) { return false }
+    }
+    true
+}
+
+priv fn transcript_images_has_base64_marker(value: str, start: u64, end: u64) -> bool {
+    let i = start
+    while i + 7 <= end {
+        if value.byte(i) == ';' && transcript_images_ascii_at_ci(value, i, ";base64") {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Body offset of the base64 payload inside a raw base64 string or a
+/// `data:...;base64,` URL. Non-base64 data URLs carry no raster header.
+priv fn transcript_images_base64_offset(value: str) -> Option<u64> {
+    if !transcript_images_ascii_starts_ci(value, "data:") { return .Some(0) }
+    let comma = value.find(",") ?? return .None
+    if !transcript_images_has_base64_marker(value, 0, comma) { return .None }
+    .Some(comma + 1)
+}
+
+priv fn transcript_images_decode_base64_prefix(
+    value: str,
+    start: u64,
+    byte_count: u64,
+) -> Option<TranscriptImagesBase64Prefix> {
+    let target_chars = ((byte_count + 2) / 3) * 4
+    let out = ""
+    let cursor = start
+    while cursor < value.len() && out.len() < target_chars {
+        let b = value.byte(cursor)
+        cursor += 1
+        if b <= 32 { continue }
+        if b>127 {return .None}
+        out.push_scalar(b.to_u32())
+    }
+    if out.is_empty() { return .None }
+    let has_more = cursor < value.len()
+    while out.len() % 4 != 0 { out.push_byte('=') }
+    let bytes: Vec<u8> = std.enc.base64_decode_vec_with(out, .Standard, .Lenient) catch {
+        std.Malformed { .. } => return .None
+    }
+    if bytes.is_empty() { return .None }
+    .Some(TranscriptImagesBase64Prefix { bytes, has_more_source: has_more })
+}
+
+priv fn transcript_images_read_exif_orientation(bytes: [u8]) -> Option<u64> {
+    let has_header = bytes.len() >= 6 && bytes[0] == 'E' && bytes[1] == 'x' &&
+        bytes[2] == 'i' && bytes[3] == 'f' && bytes[4] == 0 && bytes[5] == 0
+    let base = if has_header { 6u64 } else { 0u64 }
+    let tiff = bytes[base..bytes.len()]
+    if tiff.len() < 8 { return .None }
+    let little = tiff[0] == 'I' && tiff[1] == 'I'
+    let big = tiff[0] == 'M' && tiff[1] == 'M'
+    if !little && !big { return .None }
+    let magic = if little { transcript_images_u16_le(tiff, 2) } else { transcript_images_u16_be(tiff, 2) }
+    if magic != 0x002a { return .None }
+    let ifd = if little { transcript_images_u32_le(tiff, 4) } else { transcript_images_u32_be(tiff, 4) }
+    if ifd < 8 || ifd + 2 > tiff.len() { return .None }
+    let count = if little { transcript_images_u16_le(tiff, ifd) } else { transcript_images_u16_be(tiff, ifd) }
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12
+        if entry + 12 > tiff.len() { break }
+        let tag = if little { transcript_images_u16_le(tiff, entry) } else { transcript_images_u16_be(tiff, entry) }
+        if tag != 0x0112 { continue }
+        let kind = if little { transcript_images_u16_le(tiff, entry + 2) } else { transcript_images_u16_be(tiff, entry + 2) }
+        let num = if little { transcript_images_u32_le(tiff, entry + 4) } else { transcript_images_u32_be(tiff, entry + 4) }
+        if num != 1 { return .None }
+        let value = if kind == 3 {
+            if little { transcript_images_u16_le(tiff, entry + 8) } else { transcript_images_u16_be(tiff, entry + 8) }
+        } else if kind == 4 {
+            if little { transcript_images_u32_le(tiff, entry + 8) } else { transcript_images_u32_be(tiff, entry + 8) }
+        } else { 0u64 }
+        if value >= 1 && value <= 8 { return .Some(value) }
+        return .None
+    }
+    .None
+}
+
+priv fn transcript_images_apply_exif_orientation(
+    dimensions: Option<TranscriptImagesDimensions>,
+    orientation: Option<u64>,
+) -> Option<TranscriptImagesDimensions> {
+    let .Some(dim) = dimensions else { return .None }
+    if orientation is .Some(value) && value >= 5 && value <= 8 {
+        return .Some(TranscriptImagesDimensions { width: dim.height, height: dim.width })
+    }
+    .Some(dim)
+}
+
+priv fn transcript_images_probe_png(bytes: [u8], truncated: bool) -> TranscriptImagesProbe {
+    let n = bytes.len()
+    if n < 24 || bytes[0] != 0x89 || bytes[1] != 'P' || bytes[2] != 'N' || bytes[3] != 'G' ||
+        bytes[12] != 'I' || bytes[13] != 'H' || bytes[14] != 'D' || bytes[15] != 'R' {
+        return transcript_images_probe_settled(.None)
+    }
+    let dims = transcript_images_positive_dimensions(
+        transcript_images_u32_be(bytes, 16), transcript_images_u32_be(bytes, 20),
+    )
+    if dims.is_none() { return transcript_images_probe_settled(.None) }
+    let offset = 8u64
+    while offset + 8 <= n {
+        let length = transcript_images_u32_be(bytes, offset)
+        let c0 = bytes[offset + 4]
+        let c1 = bytes[offset + 5]
+        let c2 = bytes[offset + 6]
+        let c3 = bytes[offset + 7]
+        if (c0 == 'I' && c1 == 'D' && c2 == 'A' && c3 == 'T') ||
+            (c0 == 'I' && c1 == 'E' && c2 == 'N' && c3 == 'D') {
+            return transcript_images_probe_settled(dims)
+        }
+        if c0 == 'e' && c1 == 'X' && c2 == 'I' && c3 == 'f' {
+            if truncated && offset + 8 + length > n {
+                return transcript_images_probe_need_more(dims)
+            }
+            let data_end = std.num.min(n, offset + 8 + length)
+            let orientation = transcript_images_read_exif_orientation(bytes[offset + 8..data_end])
+            return transcript_images_probe_settled(
+                transcript_images_apply_exif_orientation(dims, orientation),
+            )
+        }
+        if length > 0x7fffffff {
+            return transcript_images_probe_settled(dims)
+        }
+        if offset + 12 + length > n {
+            if truncated { return transcript_images_probe_need_more(dims) }
+            return transcript_images_probe_settled(dims)
+        }
+        offset += 12 + length
+    }
+    if truncated { return transcript_images_probe_need_more(dims) }
+    transcript_images_probe_settled(dims)
+}
+
+priv fn transcript_images_is_jpeg_sof(marker: u8) -> bool {
+    match marker {
+        0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => true,
+        _ => false,
+    }
+}
+
+priv fn transcript_images_probe_jpeg(bytes: [u8], truncated: bool) -> TranscriptImagesProbe {
+    let n = bytes.len()
+    if n < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+        return transcript_images_probe_settled(.None)
+    }
+    let offset = 2u64
+    let dims: Option<TranscriptImagesDimensions> = .None
+    let orientation: Option<u64> = .None
+    while offset < n {
+        if bytes[offset] != 0xff {
+            offset += 1
+            continue
+        }
+        while offset < n && bytes[offset] == 0xff { offset += 1 }
+        if offset >= n { break }
+        let marker = bytes[offset]
+        offset += 1
+        if marker == 0x00 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) {
+            continue
+        }
+        if marker == 0xda || marker == 0xd9 {
+            return transcript_images_probe_settled(
+                transcript_images_apply_exif_orientation(dims, orientation),
+            )
+        }
+        if offset + 2 > n { break }
+        let length = transcript_images_u16_be(bytes, offset)
+        if length < 2 {
+            return transcript_images_probe_settled(
+                transcript_images_apply_exif_orientation(dims, orientation),
+            )
+        }
+        let segment_end = std.num.min(n, offset + length)
+        let exif_segment = marker == 0xe1 && orientation.is_none() &&
+            segment_end >= offset + 8 &&
+            bytes[offset + 2] == 'E' && bytes[offset + 3] == 'x' &&
+            bytes[offset + 4] == 'i' && bytes[offset + 5] == 'f' &&
+            bytes[offset + 6] == 0 && bytes[offset + 7] == 0
+        if exif_segment {
+            orientation = transcript_images_read_exif_orientation(bytes[offset + 2..segment_end])
+            if orientation.is_none() && truncated && offset + length > n {
+                return transcript_images_probe_need_more(dims)
+            }
+        } else if transcript_images_is_jpeg_sof(marker) && dims.is_none() && offset + 7 <= n {
+            dims = transcript_images_positive_dimensions(
+                transcript_images_u16_be(bytes, offset + 5),
+                transcript_images_u16_be(bytes, offset + 3),
+            )
+        }
+        if dims.is_some() && orientation.is_some() {
+            return transcript_images_probe_settled(
+                transcript_images_apply_exif_orientation(dims, orientation),
+            )
+        }
+        if offset + length > n { break }
+        offset += length
+    }
+    let resolved = transcript_images_apply_exif_orientation(dims, orientation)
+    if truncated { return transcript_images_probe_need_more(resolved) }
+    transcript_images_probe_settled(resolved)
+}
+
+priv fn transcript_images_probe_gif(bytes: [u8]) -> TranscriptImagesProbe {
+    let n = bytes.len()
+    if n < 10 || bytes[0] != 'G' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != '8' {
+        return transcript_images_probe_settled(.None)
+    }
+    transcript_images_probe_settled(
+        transcript_images_positive_dimensions(
+            transcript_images_u16_le(bytes, 6), transcript_images_u16_le(bytes, 8),
+        ),
+    )
+}
+
+priv fn transcript_images_probe_webp(bytes: [u8], truncated: bool) -> TranscriptImagesProbe {
+    let n = bytes.len()
+    if n < 30 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F' ||
+        bytes[8] != 'W' || bytes[9] != 'E' || bytes[10] != 'B' || bytes[11] != 'P' {
+        return transcript_images_probe_settled(.None)
+    }
+    if bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'X' {
+        let width = 1 + bytes[24].to_u64() + (bytes[25].to_u64() << 8) +
+            (bytes[26].to_u64() << 16)
+        let height = 1 + bytes[27].to_u64() + (bytes[28].to_u64() << 8) +
+            (bytes[29].to_u64() << 16)
+        let dims = transcript_images_positive_dimensions(width, height)
+        if dims.is_none() { return transcript_images_probe_settled(.None) }
+        if (bytes[20] & 0x08) == 0 {
+            return transcript_images_probe_settled(dims)
+        }
+        let vp8x_size = transcript_images_u32_le(bytes, 16)
+        let offset = 20 + vp8x_size + (vp8x_size & 1)
+        while offset + 8 <= n {
+            let sub_size = transcript_images_u32_le(bytes, offset + 4)
+            if bytes[offset] == 0x45 && bytes[offset + 1] == 0x58 &&
+                bytes[offset + 2] == 0x49 && bytes[offset + 3] == 0x46 {
+                if truncated && offset + 8 + sub_size > n {
+                    return transcript_images_probe_need_more(dims)
+                }
+                let data_end = std.num.min(n, offset + 8 + sub_size)
+                let orientation = transcript_images_read_exif_orientation(
+                    bytes[offset + 8..data_end],
+                )
+                return transcript_images_probe_settled(
+                    transcript_images_apply_exif_orientation(dims, orientation),
+                )
+            }
+            if sub_size > 0x7fffffff { return transcript_images_probe_settled(dims) }
+            let padded = sub_size + (sub_size & 1)
+            if offset + 8 + padded > n {
+                if truncated { return transcript_images_probe_need_more(dims) }
+                return transcript_images_probe_settled(dims)
+            }
+            offset += 8 + padded
+        }
+        if truncated { return transcript_images_probe_need_more(dims) }
+        return transcript_images_probe_settled(dims)
+    }
+    if bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'L' {
+        let width = 1 + bytes[21].to_u64() + ((bytes[22].to_u64() & 0x3f) << 8)
+        let height = 1 + ((bytes[22].to_u64() & 0xc0) >> 6) + (bytes[23].to_u64() << 2) +
+            ((bytes[24].to_u64() & 0x0f) << 10)
+        return transcript_images_probe_settled(
+            transcript_images_positive_dimensions(width, height),
+        )
+    }
+    if bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == ' ' &&
+        bytes[23] == 0x9d && bytes[24] == 0x01 && bytes[25] == 0x2a {
+        let width = transcript_images_u16_le(bytes, 26) & 0x3fff
+        let height = transcript_images_u16_le(bytes, 28) & 0x3fff
+        return transcript_images_probe_settled(
+            transcript_images_positive_dimensions(width, height),
+        )
+    }
+    transcript_images_probe_settled(.None)
+}
+
+priv fn transcript_images_probe_dimensions(
+    bytes: [u8],
+    mime: str,
+    truncated: bool,
+) -> TranscriptImagesProbe {
+    match mime {
+        "image/png" => transcript_images_probe_png(bytes, truncated),
+        "image/jpeg" => transcript_images_probe_jpeg(bytes, truncated),
+        "image/gif" => transcript_images_probe_gif(bytes),
+        "image/webp" => transcript_images_probe_webp(bytes, truncated),
+        _ => transcript_images_probe_settled(.None),
+    }
+}
+
+pub fn transcript_images_read_dimensions_from_bytes(
+    bytes: [u8],
+    mime: str,
+) -> Option<TranscriptImagesDimensions> {
+    let probe = transcript_images_probe_dimensions(bytes, mime, false)
+    if probe.status == .Settled { return probe.dimensions }
+    probe.fallback
+}
+
+priv fn transcript_images_svg_text(value: str) -> str {
+    if !transcript_images_ascii_starts_ci(value, "data:") { return value.clone() }
+    let comma = value.find(",") ?? return ""
+    let head = value[0..comma].clone()
+    let body = value[comma + 1..].clone()
+    if transcript_images_has_base64_marker(head, 0, head.len()) {
+        let bytes: Vec<u8> = std.enc.base64_decode_vec(body, .Standard) catch {
+            std.Malformed { .. } => return ""
+        }
+        return std.text.from_utf8(bytes) ?? ""
+    }
+    gallery_items_percent_decode_safe(body) ?? body
+}
+
+priv fn transcript_images_svg_attr(svg: str, attr: str) -> Option<str> {
+    let needle = std.text.lower(attr)
+    let i = 0u64
+    while i < svg.len() {
+        let prev = if i == 0 { 32u8 } else { svg.byte(i - 1) }
+        let prev_alnum = (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
+            (prev >= '0' && prev <= '9') || prev == '_' || prev == '-'
+        let boundary = i == 0 || !prev_alnum
+        if boundary && transcript_images_ascii_at_ci(svg, i, needle) {
+            let after = i + needle.len()
+            if after < svg.len() {
+                let next = svg.byte(after)
+                let next_alnum = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') ||
+                    (next >= '0' && next <= '9') || next == '_' || next == '-'
+                if !next_alnum {
+                    let mut_j = after
+                    while mut_j < svg.len() && (svg.byte(mut_j) == ' ' || svg.byte(mut_j) == '\t' ||
+                        svg.byte(mut_j) == '\n' || svg.byte(mut_j) == '\r') { mut_j += 1 }
+                    if mut_j < svg.len() && svg.byte(mut_j) == '=' {
+                        mut_j += 1
+                        while mut_j < svg.len() && (svg.byte(mut_j) == ' ' ||
+                            svg.byte(mut_j) == '\t' || svg.byte(mut_j) == '\n' ||
+                            svg.byte(mut_j) == '\r') { mut_j += 1 }
+                        if mut_j < svg.len() && (svg.byte(mut_j) == '"' || svg.byte(mut_j) == '\'') {
+                            let quote = if svg.byte(mut_j) == '"' { "\"" } else { "'" }
+                            let start = mut_j + 1
+                            let close = svg.find_from(quote, start) ?? return .None
+                            return .Some(svg[start..close].clone())
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn transcript_images_svg_positive_attr(svg: str, attr: str) -> Option<f64> {
+    let raw = transcript_images_svg_attr(svg, attr) ?? return .None
+    let trimmed = protocol.trim_js(raw)
+    if trimmed.is_empty() { return .None }
+    let end = 0u64
+    let found = false
+    while end < trimmed.len() {
+        let b = trimmed.byte(end)
+        if (b >= '0' && b <= '9') || b == '.' {
+            end += 1
+            found = true
+        } else { break }
+    }
+    if !found { return .None }
+    let parsed = std.num.parse_f64(trimmed[0..end].clone()) ?? return .None
+    if !parsed.is_finite() || parsed <= 0.0 { return .None }
+    .Some(parsed)
+}
+
+priv fn transcript_images_svg_dimensions(value: str) -> Option<TranscriptImagesDimensions> {
+    let svg = transcript_images_svg_text(value)
+    if svg.is_empty() { return .None }
+    let width = transcript_images_svg_positive_attr(svg, "width")
+    let height = transcript_images_svg_positive_attr(svg, "height")
+    if width is .Some(w) && height is .Some(h) {
+        return .Some(TranscriptImagesDimensions {
+            width: std.f64.round(w).to_u64(),
+            height: std.f64.round(h).to_u64(),
+        })
+    }
+    if transcript_images_svg_attr(svg, "viewBox") is .Some(box) {
+        let numbers: Vec<f64> = []
+        let i = 0u64
+        while i < box.len() {
+            let b = box.byte(i)
+            if (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '+' {
+                let start = i
+                i += 1
+                while i < box.len() {
+                    let c = box.byte(i)
+                    if (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' { i += 1 }
+                    else { break }
+                }
+                let parsed:Option<f64>=try std.num.parse_f64(box[start..i].clone())
+                if parsed is .Some(number) {
+                    numbers.push(number)
+                }
+            } else { i += 1 }
+        }
+        if numbers.len() >= 4 && numbers[2] > 0.0 && numbers[3] > 0.0 {
+            return .Some(TranscriptImagesDimensions {
+                width: std.f64.round(numbers[2]).to_u64(),
+                height: std.f64.round(numbers[3]).to_u64(),
+            })
+        }
+    }
+    .None
+}
+
+/// Read intrinsic dimensions from a raw base64 image, a data URL, or inline
+/// SVG markup. Only a short header prefix is decoded for raster formats.
+pub fn transcript_images_read_dimensions(value: str, mime: str) -> Option<TranscriptImagesDimensions> {
+    if mime == "image/svg+xml" { return transcript_images_svg_dimensions(value) }
+    let initial = match mime {
+        "image/gif" => 16u64,
+        "image/webp" => 32u64,
+        "image/png" => 1024u64,
+        "image/jpeg" => 4096u64,
+        _ => 0u64,
+    }
+    if initial == 0 { return .None }
+    let start = transcript_images_base64_offset(value) ?? return .None
+    let first = transcript_images_decode_base64_prefix(value, start, initial) ?? return .None
+    let probe = transcript_images_probe_dimensions(first.bytes, mime, first.has_more_source)
+    if probe.status == .Settled { return probe.dimensions }
+    let extended = transcript_images_decode_base64_prefix(
+        value, start, TRANSCRIPT_IMAGES_EXTENDED_PREFIX_BYTES,
+    )
+    let .Some(more) = extended else { return probe.fallback }
+    let measured=transcript_images_read_dimensions_from_bytes(more.bytes,mime)
+    if measured.is_some() {measured} else {probe.fallback}
+}

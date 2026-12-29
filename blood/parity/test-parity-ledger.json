@@ -13352,9 +13352,21 @@
         "undefined, undefined, 960, 540",
         "800, 600, 1200, 400"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["transcript-images-chatImageClass-14-covered"],
+        "2": ["transcript-images-chatImageClass-14-covered"],
+        "3": ["transcript-images-chatImageClass-14-covered"],
+        "4": ["transcript-images-chatImageClass-14-covered"],
+        "5": ["transcript-images-chatImageClass-14-covered"],
+        "6": ["transcript-images-chatImageClass-14-covered"],
+        "7": ["transcript-images-chatImageClass-15-covered"],
+        "8": ["transcript-images-chatImageClass-16-covered"],
+        "9": ["transcript-images-chatImageClass-16-covered"],
+        "10": ["transcript-images-chatImageClass-16-covered"],
+        "11": ["transcript-images-chatImageClass-16-covered"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts",
@@ -13615,9 +13627,22 @@
         "keeps the stored picture in the gallery when the embedded file cannot show",
         "lists the picture once in the gallery"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["transcript-images-embeddedImageReads-11-covered"],
+        "2": ["transcript-images-embeddedImageReads-11-covered"],
+        "3": ["transcript-images-embeddedImageReads-11-covered"],
+        "4": ["transcript-images-embeddedImageReads-11-covered"],
+        "5": ["transcript-images-embeddedImageReads-11-covered"],
+        "6": ["transcript-images-embeddedImageReads-11-covered"],
+        "7": ["transcript-images-embeddedImageReads-11-covered"],
+        "8": ["transcript-images-embeddedImageReads-12-covered"],
+        "9": ["transcript-images-embeddedImageReads-12-covered"],
+        "10": ["transcript-images-embeddedImageReads-12-covered"],
+        "11": ["transcript-images-embeddedImageReads-13-covered"],
+        "12": ["transcript-images-embeddedImageReads-13-covered"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/filePathChipActions.test.ts",
@@ -13707,9 +13732,39 @@
         "shows the accordion for an errored payload even with a reference",
         "still renders payloads that kept their inline bytes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["transcript-images-imageViewSource-1-covered"],
+        "2": ["transcript-images-imageViewSource-1-covered"],
+        "3": ["transcript-images-imageViewSource-1-covered"],
+        "4": ["transcript-images-imageViewSource-2-covered"],
+        "5": ["transcript-images-imageViewSource-2-covered"],
+        "6": ["transcript-images-imageViewSource-2-covered"],
+        "7": ["transcript-images-imageViewSource-2-covered"],
+        "8": ["transcript-images-imageViewSource-2-covered"],
+        "9": ["transcript-images-imageViewSource-2-covered"],
+        "10": ["transcript-images-imageViewSource-2-covered"],
+        "11": ["transcript-images-imageViewSource-2-covered"],
+        "12": ["transcript-images-imageViewSource-2-covered"],
+        "13": ["transcript-images-imageViewSource-2-covered"],
+        "14": ["transcript-images-imageViewSource-2-covered"],
+        "15": ["transcript-images-imageViewSource-2-covered"],
+        "16": ["transcript-images-imageViewSource-2-covered"],
+        "17": ["transcript-images-imageViewSource-2-covered"],
+        "18": ["transcript-images-imageViewSource-3-covered"],
+        "19": ["transcript-images-imageViewSource-3-covered"],
+        "20": ["transcript-images-imageViewSource-3-covered"],
+        "21": ["transcript-images-imageViewSource-3-covered"],
+        "22": ["transcript-images-imageViewSource-4-covered"],
+        "23": ["transcript-images-imageViewSource-4-covered"],
+        "24": ["transcript-images-imageViewSource-4-covered"],
+        "25": ["transcript-images-imageViewSource-4-covered"],
+        "26": ["transcript-images-imageViewSource-4-covered"],
+        "27": ["transcript-images-imageViewSource-4-covered"],
+        "28": ["transcript-images-imageViewSource-4-covered"],
+        "29": ["transcript-images-imageViewSource-4-covered"]
+      },
+      "verifiedCases": 29,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/imageViewportPriority.test.tsx",
@@ -18137,9 +18192,26 @@
         "resolves through the bridge in a remote client when the bridge owns the row",
         "finds a record by its connection key and rejects malformed keys"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["transcript-images-threadImageAuthority-5-covered"],
+        "2": ["transcript-images-threadImageAuthority-5-covered"],
+        "3": ["transcript-images-threadImageAuthority-5-covered"],
+        "4": ["transcript-images-threadImageAuthority-5-covered"],
+        "5": ["transcript-images-threadImageAuthority-5-covered"],
+        "6": ["transcript-images-threadImageAuthority-6-covered"],
+        "7": ["transcript-images-threadImageAuthority-6-covered"],
+        "8": ["transcript-images-threadImageAuthority-6-covered"],
+        "9": ["transcript-images-threadImageAuthority-7-covered"],
+        "10": ["transcript-images-threadImageAuthority-7-covered"],
+        "11": ["transcript-images-threadImageAuthority-8-covered"],
+        "12": ["transcript-images-threadImageAuthority-8-covered"],
+        "13": ["transcript-images-threadImageAuthority-9-covered"],
+        "14": ["transcript-images-threadImageAuthority-9-covered"],
+        "15": ["transcript-images-threadImageAuthority-9-covered"],
+        "16": ["transcript-images-threadImageAuthority-10-covered"]
+      },
+      "verifiedCases": 16,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/threadImageReadiness.test.ts",

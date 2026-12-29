@@ -136,8 +136,14 @@ pub const CHILD_RUN_MAX_IDLE_VISIBLE_OLDER_ROWS: u64 = 4
 
 /// Active row classification shared by the composer strip and right panels.
 pub fn child_run_is_delegated_payload(p: protocol.ChildRunToolPayload) -> bool {
-    if child_run_is_crossagent_payload(p) { return true }
-    child_run_is_subagent_payload(p)
+    child_run_delegated(p.name,p.server_id,p.subagent_type,p.is_subagent || p.is_crossagent)
+}
+
+/// Borrow the host facts directly during transcript grouping. Only views
+/// that retain the payload need to own a copy of the complete record.
+@budget(max_heap_allocs:0)
+fn child_run_delegated(name:str,server:str,subtype:str,declared:bool) -> bool {
+    (declared || name=="Workflow" || !subtype.is_empty()) && !protocol.child_run_is_mcp_name(name,server)
 }
 
 pub fn child_run_is_workflow_payload(p: protocol.ChildRunToolPayload) -> bool {

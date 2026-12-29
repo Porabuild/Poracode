@@ -77,7 +77,7 @@ pub fn chat_window_is_tool_like_item(item: ChatWindowItem) -> bool {
 
 /// Whether the item is a delegated-agent parent row.
 pub fn chat_window_item_is_delegated_agent(item: ChatWindowItem) -> bool {
-    child_run_is_delegated_payload(chat_window_tool_payload(item))
+    child_run_delegated(item.name,item.server_id,item.subagent_type,item.is_subagent || item.is_crossagent)
 }
 
 priv fn chat_window_parse_mcp_pair(name: str, server_id: str) -> Option<(str, str)> {

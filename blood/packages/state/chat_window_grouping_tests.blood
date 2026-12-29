@@ -128,3 +128,18 @@ test "chat window timeline: still groups consecutive same-file edits with no int
     cw_grp_test_assert_entry(entries.entries[0], "tool_call_group", "tool-call-group:edit-1", ["edit-1", "edit-2", "edit-3"])
     cw_grp_test_assert_entry(entries.entries[1], "item", "assistant-1", [])
 }
+
+test "tool group boundaries retain context compactions and plan proposals as individual entries" {
+    for name in ["context_compaction","Context-Compaction","compact context","Conversation Compaction",
+                 "compactConversation","Context\u{FEFF}Compaction","ExitPlanMode","exit_plan_mode"] {
+        let row=ChatWindowItem {id:"id",item_type:"tool_call",name:name.clone()}
+        assert chat_window_standalone_tool(row)
+        assert !chat_window_is_tool_group_item(row,[])
+    }
+    for name in ["compaction","Compact conversation later","exit-plan-mode","Context\u{85}Compaction"] {
+        let row=ChatWindowItem {id:"id",item_type:"tool_call",name:name.clone()}
+        assert !chat_window_standalone_tool(row) && chat_window_is_tool_group_item(row,[])
+    }
+    let file=ChatWindowItem {id:"file",item_type:"file_change",name:"ExitPlanMode"}
+    assert !chat_window_standalone_tool(file) && chat_window_is_tool_group_item(file,[])
+}

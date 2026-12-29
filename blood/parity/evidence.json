@@ -22878,5 +22878,308 @@
         "cases": [3, 4, 5, 6, 9, 10]
       }
     }
+  },
+  "transcript-images-imageViewSource-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_view.blood"],
+    "checks": [
+      "packages/state/transcript_images_view_tests.blood#resolves every tool image while the transcript card keeps its first image",
+      "packages/state/transcript_images_view_tests.blood#keeps the card's unresolved first reference without resolving later candidates",
+      "packages/state/transcript_images_view_tests.blood#does not promote external URLs or errored tool images in plural resolution"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/imageViewSource.test.ts": {
+        "digest": "ff554399712e0bba8340d91bc22de6a2ad6372a780c80dd024c58f198118c893",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "transcript-images-imageViewSource-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_view.blood",
+      "packages/state/transcript_images_dimensions.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_view_tests.blood#resolves raw base64 PNG from a string result into a data URL",
+      "packages/state/transcript_images_view_tests.blood#prefers payload.images (the provider-agnostic channel) over result",
+      "packages/state/transcript_images_view_tests.blood#passes through an existing data: URL result",
+      "packages/state/transcript_images_view_tests.blood#strips whitespace/newlines from chunked base64",
+      "packages/state/transcript_images_view_tests.blood#reads base64 from an object result field (b64_json)",
+      "packages/state/transcript_images_view_tests.blood#reads an image entry out of a result array",
+      "packages/state/transcript_images_view_tests.blood#detects a JPEG magic prefix",
+      "packages/state/transcript_images_view_tests.blood#repairs a URL-safe body inside a data: URL result",
+      "packages/state/transcript_images_view_tests.blood#corrects a mislabelled format so the download name matches the pixels",
+      "packages/state/transcript_images_view_tests.blood#falls back to the accordion for an inline payload that is not an image",
+      "packages/state/transcript_images_view_tests.blood#still renders a body padded with heavy whitespace",
+      "packages/state/transcript_images_view_tests.blood#does NOT render agent-supplied URLs or file paths (inline-only, no outbound requests)",
+      "packages/state/transcript_images_view_tests.blood#returns null for non-image text results",
+      "packages/state/transcript_images_view_tests.blood#falls back to a generic filename/alt when no prompt is present"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/imageViewSource.test.ts": {
+        "digest": "ff554399712e0bba8340d91bc22de6a2ad6372a780c80dd024c58f198118c893",
+        "cases": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "transcript-images-imageViewSource-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_view.blood",
+      "packages/state/transcript_images_dimensions.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_view_tests.blood#builds a source from a canonical assistant-message image block",
+      "packages/state/transcript_images_view_tests.blood#returns null for a non-image / missing data URL",
+      "packages/state/transcript_images_view_tests.blood#is true only for a non-errored payload that carries a renderable image",
+      "packages/state/transcript_images_view_tests.blood#is false when the tool errored even if a renderable image is present"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/imageViewSource.test.ts": {
+        "digest": "ff554399712e0bba8340d91bc22de6a2ad6372a780c80dd024c58f198118c893",
+        "cases": [18, 19, 20, 21]
+      }
+    }
+  },
+  "transcript-images-imageViewSource-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_view.blood",
+      "packages/state/transcript_images_dimensions.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_view_tests.blood#preserves candidate order when projection leaves a small image inline",
+      "packages/state/transcript_images_view_tests.blood#resolves a reference through the installed resolver",
+      "packages/state/transcript_images_view_tests.blood#resolves a reference through the current remote pane",
+      "packages/state/transcript_images_view_tests.blood#resolves a referenced assistant image block through the current remote pane",
+      "packages/state/transcript_images_view_tests.blood#groups as an inline image so the timeline does not demote the row",
+      "packages/state/transcript_images_view_tests.blood#falls back to the accordion when nothing can resolve the reference",
+      "packages/state/transcript_images_view_tests.blood#shows the accordion for an errored payload even with a reference",
+      "packages/state/transcript_images_view_tests.blood#still renders payloads that kept their inline bytes"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/imageViewSource.test.ts": {
+        "digest": "ff554399712e0bba8340d91bc22de6a2ad6372a780c80dd024c58f198118c893",
+        "cases": [22, 23, 24, 25, 26, 27, 28, 29]
+      }
+    }
+  },
+  "transcript-images-threadImageAuthority-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#routes an owner-less row through the bound bridge host",
+      "packages/state/transcript_images_authority_tests.blood#prefers hook-held readiness and falls back to the bridge client as custody",
+      "packages/state/transcript_images_authority_tests.blood#keeps the bridge for a row whose connection record is absent",
+      "packages/state/transcript_images_authority_tests.blood#keeps the bridge for the host the bridge client talks to",
+      "packages/state/transcript_images_authority_tests.blood#never routes a malformed connection id to the bridge"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "transcript-images-threadImageAuthority-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#uses the owning connection's image session",
+      "packages/state/transcript_images_authority_tests.blood#does not use the bound bridge host in a remote client that is bound elsewhere",
+      "packages/state/transcript_images_authority_tests.blood#is unavailable when the connection record is absent or malformed"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [6, 7, 8]
+      }
+    }
+  },
+  "transcript-images-threadImageAuthority-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#uses the managed host's loopback image session",
+      "packages/state/transcript_images_authority_tests.blood#stays managed but cannot serve refs while the session is offline"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [9, 10]
+      }
+    }
+  },
+  "transcript-images-threadImageAuthority-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#has no owner without a thread",
+      "packages/state/transcript_images_authority_tests.blood#has no owner for an own-host row that is not a managed root"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [11, 12]
+      }
+    }
+  },
+  "transcript-images-threadImageAuthority-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#is undefined for the desktop's own attachments",
+      "packages/state/transcript_images_authority_tests.blood#resolves a paired host's attachment through its connection",
+      "packages/state/transcript_images_authority_tests.blood#resolves through the bridge in a remote client when the bridge owns the row"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [13, 14, 15]
+      }
+    }
+  },
+  "transcript-images-threadImageAuthority-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_authority.blood"],
+    "checks": [
+      "packages/state/transcript_images_authority_tests.blood#finds a record by its connection key and rejects malformed keys"
+    ],
+    "suites": {
+      "src/renderer/components/thread/threadImageAuthority.test.ts": {
+        "digest": "cefd6fff1630abe73a200698720e553f037b86cf34db4ff5c69f77fe90c46f5c",
+        "cases": [16]
+      }
+    }
+  },
+  "transcript-images-embeddedImageReads-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_embedded.blood",
+      "packages/state/chat_window_image.blood",
+      "packages/state/chat_window_item.blood",
+      "packages/state/child_runs_selection.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_embedded_tests.blood#matches a read whose file the answer embeds",
+      "packages/state/transcript_images_embedded_tests.blood#matches relative, file:// and Windows spellings of the same file",
+      "packages/state/transcript_images_embedded_tests.blood#keeps earlier reads of a file the agent rewrote",
+      "packages/state/transcript_images_embedded_tests.blood#keeps a read when something may have rewritten the file before the answer",
+      "packages/state/transcript_images_embedded_tests.blood#keeps reads of other files, other turns and unfinished answers",
+      "packages/state/transcript_images_embedded_tests.blood#keeps generated images and calls that read several files",
+      "packages/state/transcript_images_embedded_tests.blood#scopes sub-agent transcripts separately",
+      "packages/state/chat_window_grouping_tests.blood#tool group boundaries retain context compactions and plan proposals as individual entries"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/embeddedImageReads.test.ts": {
+        "digest": "a2ecc42f3a69d37dde793b427d79991cdc03718314cdbddd223bf6896075f0ba",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "transcript-images-embeddedImageReads-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_embedded.blood",
+      "packages/state/chat_window_image.blood",
+      "packages/state/chat_window_item.blood",
+      "packages/state/child_runs_selection.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_embedded_tests.blood#folds the read into the tool group once the answer completes",
+      "packages/state/transcript_images_embedded_tests.blood#keeps the set reference-stable when a later message adds nothing",
+      "packages/state/transcript_images_embedded_tests.blood#falls back to the version each answer showed when turns reuse a path",
+      "packages/state/chat_window_grouping_tests.blood#tool group boundaries retain context compactions and plan proposals as individual entries"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/embeddedImageReads.test.ts": {
+        "digest": "a2ecc42f3a69d37dde793b427d79991cdc03718314cdbddd223bf6896075f0ba",
+        "cases": [8, 9, 10]
+      }
+    }
+  },
+  "transcript-images-embeddedImageReads-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/transcript_images_embedded.blood",
+      "packages/state/chat_window_image.blood",
+      "packages/state/chat_window_item.blood",
+      "packages/state/child_runs_selection.blood"
+    ],
+    "checks": [
+      "packages/state/transcript_images_embedded_tests.blood#keeps the stored picture in the gallery when the embedded file cannot show",
+      "packages/state/transcript_images_embedded_tests.blood#lists the picture once in the gallery",
+      "packages/state/chat_window_grouping_tests.blood#tool group boundaries retain context compactions and plan proposals as individual entries"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/embeddedImageReads.test.ts": {
+        "digest": "a2ecc42f3a69d37dde793b427d79991cdc03718314cdbddd223bf6896075f0ba",
+        "cases": [11, 12]
+      }
+    }
+  },
+  "transcript-images-chatImageClass-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_layout.blood"],
+    "checks": [
+      "packages/state/transcript_images_layout_tests.blood#derives the box the loaded image will settle on",
+      "packages/state/transcript_images_layout_tests.blood#uses no percentage term, which would collapse the box to 0x0",
+      "packages/state/transcript_images_layout_tests.blood#undefined, undefined",
+      "packages/state/transcript_images_layout_tests.blood#369, undefined",
+      "packages/state/transcript_images_layout_tests.blood#0, 800",
+      "packages/state/transcript_images_layout_tests.blood#-1, 800"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatImageClass.test.ts": {
+        "digest": "82cbfc8e0b868ff4cdb08bd6e425e277468d707772cad03a254e3705308e69bf",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "transcript-images-chatImageClass-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_layout.blood"],
+    "checks": [
+      "packages/state/transcript_images_layout_tests.blood#keeps the height cap as a statically discoverable Tailwind utility"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatImageClass.test.ts": {
+        "digest": "82cbfc8e0b868ff4cdb08bd6e425e277468d707772cad03a254e3705308e69bf",
+        "cases": [7]
+      }
+    }
+  },
+  "transcript-images-chatImageClass-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/transcript_images_layout.blood"],
+    "checks": [
+      "packages/state/transcript_images_layout_tests.blood#preserves full-resolution metadata when downscaled variant shares the same aspect ratio",
+      "packages/state/transcript_images_layout_tests.blood#transposes pre-upgrade unrotated metadata when EXIF-oriented pixels load",
+      "packages/state/transcript_images_layout_tests.blood#undefined, undefined, 960, 540",
+      "packages/state/transcript_images_layout_tests.blood#800, 600, 1200, 400"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/chatImageClass.test.ts": {
+        "digest": "82cbfc8e0b868ff4cdb08bd6e425e277468d707772cad03a254e3705308e69bf",
+        "cases": [8, 9, 10, 11]
+      }
+    }
   }
 }

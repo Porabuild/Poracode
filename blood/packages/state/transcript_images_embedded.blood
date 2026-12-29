@@ -1,0 +1,468 @@
+/// Embedded image-read policy and transcript timeline projection. A picture a
+/// completed answer embeds is listed once: its tool read folds into the tool
+/// group unless the embedded file cannot show, in which case the stored read
+/// stays in the gallery. Visibility, grouping and media rules delegate to the
+/// integrated chat_window helpers; pure state over existing gallery collection.
+namespace state
+
+/// Ordered thread transcript projection needed by the image selectors.
+pub struct TranscriptImagesThreadState {
+    pub thread_id: str = ""
+    pub items: Vec<Item> = []
+    pub structural_version: u64 = 0
+    pub project_root: str = ""
+    pub extra_roots: Vec<str> = [],
+}
+
+/// Window-local record of embedded reads whose file failed to load. The
+/// collection adapter consumes `ids` as `unloadable_read_ids`.
+@derive(Eq)
+pub struct TranscriptImagesUnloadable {
+    pub ids: Vec<str> = [],
+}
+
+/// Result of a cached embedded-read selection. `token` is only reused when the
+/// selected reads are unchanged, modeling the renderer's reference-stable map.
+@derive(Eq)
+pub struct TranscriptImagesReadsSelection {
+    pub reads: Vec<GalleryItemsEmbeddedRead> = [],
+    pub token: u64 = 0,
+}
+
+/// Cache keyed by the thread, ordered item identities and structural version,
+/// retaining the previous selection token when content is unchanged.
+pub struct TranscriptImagesReadsCache {
+    pub initialized: bool = false,
+    pub thread_id: str = "",
+    pub item_ids: Vec<str> = [],
+    pub structural_version: u64 = 0,
+    pub reads: Vec<GalleryItemsEmbeddedRead> = [],
+    pub token: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum TranscriptImagesTimelineEntryKind { Item, ToolCallGroup, ImageGroup }
+
+@derive(Eq)
+pub struct TranscriptImagesTimelineEntry {
+    pub kind: TranscriptImagesTimelineEntryKind = .Item
+    pub id: str = ""
+    pub item_ids: Vec<str> = [],
+}
+
+/// Re-export of the shared embedded-read collector for this transcript surface.
+pub fn transcript_images_collect_embedded_reads(
+    items: [Item],
+    project_root: str,
+    extra_roots: [str],
+) -> Vec<GalleryItemsEmbeddedRead> fails { GalleryItemsResolveError } {
+    gallery_items_collect_embedded_reads(items, project_root, extra_roots)?
+}
+
+/// Re-export of gallery collection for transcript gallery callers.
+pub fn transcript_images_collect_thread_gallery(
+    items: [Item],
+    resolvers: GalleryItemsResolvers,
+) -> GalleryItemsCollection fails { GalleryItemsResolveError } {
+    gallery_items_collect(items, resolvers)?
+}
+
+/// Mark one embedded read's file as unloadable; returns whether it was new.
+pub fn transcript_images_mark_embedded_file_unloadable(
+    mut unloadable: TranscriptImagesUnloadable,
+    read_item_id: str,
+) -> bool {
+    if unloadable.ids.contains(read_item_id.clone()) { return false }
+    unloadable.ids.push(read_item_id.clone())
+    true
+}
+
+priv fn transcript_images_read_opt_bool(
+    row: std.json.Cursor,
+    key: str,
+) -> Option<bool> fails { std.json.Bad } {
+    let .Some(child) = row.opt_field(key)? else { return .None }
+    if child.kind()? is .Bool { return .Some(child.as_bool()?) }
+    .None
+}
+
+priv fn transcript_images_chat_streams(item: Item) -> ChatWindowStreams {
+    let streams = ChatWindowStreams {}
+    for stream in item.streams {
+        if stream.role == "assistant_text" {
+            streams.assistant_text = stream.materialize()
+        } else if stream.role == "reasoning_text" {
+            streams.reasoning_text = stream.materialize()
+        } else if stream.role == "plan_text" {
+            streams.plan_text = stream.materialize()
+        } else if stream.role == "command_output" {
+            streams.command_output = stream.materialize()
+        } else if stream.role == "file_change_output" {
+            streams.file_change_output = stream.materialize()
+        }
+    }
+    move streams
+}
+
+priv fn transcript_images_read_content(
+    row: std.json.Cursor,
+) -> Vec<ChatWindowContentBlock> fails { std.json.Bad } {
+    let blocks: Vec<ChatWindowContentBlock> = []
+    let .Some(content) = row.opt_field("content")? else { return blocks }
+    if !(content.kind()? is .Array) { return blocks }
+    let entries = content
+    while entries.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        blocks.push(ChatWindowContentBlock {
+            kind: gallery_items_read_opt_str(entry, "kind")? ?? "",
+            text: gallery_items_read_opt_str(entry, "text")? ?? "",
+            path: gallery_items_read_opt_str(entry, "path")? ?? "",
+            source: gallery_items_read_opt_str(entry, "source")? ?? "",
+            mime_type: gallery_items_read_opt_str(entry, "mimeType")? ?? "",
+            data_url: gallery_items_read_opt_str(entry, "dataUrl")? ?? "",
+        })
+    }
+    move blocks
+}
+
+priv fn transcript_images_read_string_array(
+    row: std.json.Cursor,
+    key: str,
+) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(value) = row.opt_field(key)? else { return out }
+    if !(value.kind()? is .Array) { return out }
+    let entries = value
+    while entries.next_elem()? is .Some(entry) {
+        if entry.kind()? is .Str { out.push(entry.as_str()?) }
+    }
+    move out
+}
+
+priv fn transcript_images_read_location_paths(
+    row: std.json.Cursor,
+) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(locations) = row.opt_field("locations")? else { return out }
+    if !(locations.kind()? is .Array) { return out }
+    let entries = locations
+    while entries.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) { continue }
+        let .Some(path) = gallery_items_read_opt_str(entry, "path")? else { continue }
+        out.push(path)
+    }
+    move out
+}
+
+/// Renderer fallback text for a structured reply form, or none when the
+/// payload has no reply form questions.
+priv fn transcript_images_read_reply_form_text(
+    row: std.json.Cursor,
+) -> Option<str> fails { std.json.Bad } {
+    let .Some(form) = row.opt_field("replyForm")? else { return .None }
+    if !(form.kind()? is .Object) { return .None }
+    let .Some(questions) = form.opt_field("questions")? else { return .None }
+    if !(questions.kind()? is .Array) { return .None }
+    let rendered = ""
+    let count = 0u64
+    let entries = questions
+    while entries.next_elem()? is .Some(question) {
+        if !(question.kind()? is .Object) { continue }
+        if count > 0 { rendered.push("\n\n") }
+        let qtext = gallery_items_read_opt_str(question, "question")? ?? ""
+        rendered.push(qtext)
+        let .Some(options) = question.opt_field("options")? else {
+            count += 1
+            continue
+        }
+        if options.kind()? is .Array {
+            let option_entries = options
+            while option_entries.next_elem()? is .Some(option) {
+                if !(option.kind()? is .Object) { continue }
+                let label = gallery_items_read_opt_str(option, "label")? ?? ""
+                rendered.push("\n- ")
+                rendered.push(label)
+            }
+        }
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some(rendered)
+}
+
+priv fn transcript_images_fill_chat_payload(
+    mut chat: ChatWindowItem,
+    payload: str,
+) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(payload)
+    if !(row.kind()? is .Object) { return false }
+    // Reuse the host's delegated-run parser for tool identity and subagent
+    // fields (including the legacy args aliases) so grouping agrees with the
+    // desktop selector.
+    let tool = protocol.child_run_parse_tool_payload(payload)
+    chat.name = tool.name.clone()
+    chat.title = tool.title.clone()
+    chat.status = tool.status.clone()
+    chat.server_id = tool.server_id.clone()
+    chat.is_subagent = tool.is_subagent
+    chat.is_crossagent = tool.is_crossagent
+    chat.subagent_type = tool.subagent_type.clone()
+    chat.payload_kind = gallery_items_read_opt_str(row, "kind")? ?? ""
+    chat.payload_path = gallery_items_read_opt_str(row, "path")? ?? ""
+    chat.args_path = ""
+    chat.args_file_path = ""
+    let args_opt = row.opt_field("args")?
+    if args_opt is .Some(args) {
+        if args.kind()? is .Object {
+            chat.args_path = gallery_items_read_opt_str(args, "path")? ?? ""
+            chat.args_file_path = gallery_items_read_opt_str(args, "file_path")? ?? ""
+        }
+    }
+    chat.location_paths = transcript_images_read_location_paths(row)?
+    chat.images = transcript_images_read_string_array(row, "images")?
+    chat.content = transcript_images_read_content(row)?
+    chat.display_authoritative = transcript_images_read_opt_bool(row, "displayAuthoritative")? ?? false
+    chat.automatic = transcript_images_read_opt_bool(row, "automatic")? ?? false
+    let form_text = transcript_images_read_reply_form_text(row)?
+    if form_text is .Some(rendered) {
+        chat.has_reply_form = true
+        let display = chat_window_assistant_display_text(chat)
+        let trimmed_text = protocol.trim_js(display)
+        let trimmed_form = protocol.trim_js(rendered)
+        chat.reply_form_fallback = chat.parent_item_id.is_empty() &&
+            (trimmed_text.is_empty() || trimmed_text == trimmed_form)
+    }
+    true
+}
+
+/// Project one live transcript row onto the integrated ChatWindowItem surface
+/// so visibility, media and grouping rules stay identical to the React pane.
+pub fn transcript_images_chat_window_item(item: Item) -> ChatWindowItem {
+    let chat = ChatWindowItem {
+        id: item.id.clone(),
+        item_type: item.kind.clone(),
+        state: item.status.clone(),
+        parent_item_id: item.parent.clone(),
+        payload_json: item.payload.clone(),
+        streams: transcript_images_chat_streams(item),
+    }
+    if item.payload.is_empty() { return move chat }
+    let parsed: Option<bool> = try {
+        .Some(transcript_images_fill_chat_payload(mut chat, item.payload)?)
+    } catch { std.json.Bad { .. } => .None }
+    let _ = parsed
+    move chat
+}
+
+/// Whether an item renders as a transcript row, using the shared ChatWindow
+/// visibility rules (question tools, successful child spawns, reply forms).
+pub fn transcript_images_item_visible(item: Item) -> bool {
+    let chat = transcript_images_chat_window_item(item)
+    chat_window_item_visible(chat)
+}
+
+priv fn transcript_images_timeline_tool_group_member(
+    chat: ChatWindowItem,
+    item_id: str,
+    embedded_ids: [str],
+    user_paths: [str],
+) -> bool {
+    if transcript_images_item_in_list(embedded_ids, item_id) { return true }
+    chat_window_is_tool_group_item(chat, user_paths)
+}
+
+priv fn transcript_images_item_in_list(values: [str], needle: str) -> bool {
+    for value in values {
+        if value == needle { return true }
+    }
+    false
+}
+
+priv fn transcript_images_build_store(state: TranscriptImagesThreadState) -> ChatWindowStore {
+    let ids: Vec<str> = []
+    let map = Map.new<str, ChatWindowItem>()
+    for item in state.items {
+        ids.push(item.id.clone())
+        let chat = transcript_images_chat_window_item(item)
+        map.insert(item.id.clone(), move chat)
+    }
+    let thread = ChatWindowThreadRuntime {
+        thread_id: state.thread_id.clone(),
+        item_ids: ids,
+        items: map,
+        structural_version: state.structural_version,
+    }
+    chat_window_store_with_thread(thread)
+}
+
+priv fn transcript_images_store_item(
+    store: ChatWindowStore,
+    thread_id: str,
+    item_id: str,
+) -> Option<ChatWindowItem> {
+    let .Some(thread) = store.threads.get_view(thread_id) else { return .None }
+    thread.items.get_cloned(item_id)
+}
+
+/// Resolve the embedded reads whose picture a later completed answer embeds.
+/// A cached call reuses the previous selection token when the read set is
+/// unchanged; only content changes advance the token.
+pub fn transcript_images_select_thread_embedded_reads(
+    state: TranscriptImagesThreadState,
+    mut cache: TranscriptImagesReadsCache,
+) -> TranscriptImagesReadsSelection fails { GalleryItemsResolveError } {
+    if cache.initialized && cache.thread_id != state.thread_id {
+        cache = TranscriptImagesReadsCache {}
+    }
+    let ids: Vec<str> = []
+    for item in state.items { ids.push(item.id.clone()) }
+    let same_key = cache.initialized && cache.structural_version == state.structural_version &&
+        cache.item_ids == ids
+    if same_key {
+        return TranscriptImagesReadsSelection {
+            reads: cache.reads.clone(), token: cache.token,
+        }
+    }
+    let reads = gallery_items_collect_embedded_reads(
+        state.items, state.project_root, state.extra_roots,
+    )?
+    if !cache.initialized {
+        cache.initialized = true
+        cache.token = 1
+        cache.reads = reads.clone()
+    } else if transcript_images_same_reads(cache.reads, reads) {
+        // Keep token and previous read list; only the key/version advanced.
+    } else {
+        cache.token += 1
+        cache.reads = reads.clone()
+    }
+    cache.thread_id = state.thread_id.clone()
+    cache.structural_version = state.structural_version
+    cache.item_ids = move ids
+    TranscriptImagesReadsSelection { reads: move reads, token: cache.token }
+}
+
+priv fn transcript_images_same_reads(
+    left: [GalleryItemsEmbeddedRead],
+    right: [GalleryItemsEmbeddedRead],
+) -> bool {
+    if left.len() != right.len() { return false }
+    for read in left {
+        let found = for other in right {
+            if other.read_id == read.read_id {
+                if other.path != read.path || other.message_ids != read.message_ids {
+                    return false
+                }
+                break true
+            }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+/// The stored read item behind an image a message embeds.
+pub fn transcript_images_select_embedded_read_item(
+    state: TranscriptImagesThreadState,
+    message_id: str,
+    path: str,
+) -> Option<Item> fails { GalleryItemsResolveError } {
+    let reads = gallery_items_collect_embedded_reads(
+        state.items, state.project_root, state.extra_roots,
+    )?
+    for read in reads {
+        if read.path != path { continue }
+        if !gallery_items_list_contains(read.message_ids, message_id) { continue }
+        for item in state.items {
+            if item.id == read.read_id { return .Some(item.clone()) }
+        }
+        return .None
+    }
+    .None
+}
+
+/// Visible timeline entries with standalone image groups and folded tool-call
+/// groups. Visibility and media decisions reuse the ChatWindow helpers; this
+/// projection only adds embedded-read folding plus the React compaction and
+/// plan-proposal grouping exclusions.
+pub fn transcript_images_select_visible_timeline_entries(
+    state: TranscriptImagesThreadState,
+) -> Vec<TranscriptImagesTimelineEntry> fails { GalleryItemsResolveError } {
+    let reads = gallery_items_collect_embedded_reads(
+        state.items, state.project_root, state.extra_roots,
+    )?
+    let embedded_ids: Vec<str> = []
+    for read in reads { embedded_ids.push(read.read_id.clone()) }
+    let store = transcript_images_build_store(state)
+    let cache = ChatWindowTimelineCache.new()
+    let visible = cache.visible_item_ids(store, state.thread_id, .None)
+    let attachments = cache.user_attachment_paths(store, state.thread_id)
+    let user_paths = attachments.paths.clone()
+    let child_parents = chat_window_collect_child_parent_ids(store, state.thread_id)
+    let entries: Vec<TranscriptImagesTimelineEntry> = []
+    let idx = 0u64
+    while idx < visible.ids.len() {
+        let item_id = visible.ids[idx]
+        let item_opt = transcript_images_store_item(store, state.thread_id, item_id)
+        if item_opt.is_none() || transcript_images_item_in_list(child_parents, item_id) {
+            entries.push(TranscriptImagesTimelineEntry { kind: .Item, id: item_id.clone() })
+            idx += 1
+            continue
+        }
+        let .Some(item) = item_opt else { return move entries }
+        let embedded = transcript_images_item_in_list(embedded_ids, item_id)
+        if !embedded && chat_window_is_standalone_image_item(item, user_paths) {
+            let ids: Vec<str> = [item_id.clone()]
+            idx += 1
+            while idx < visible.ids.len() {
+                let next_id = visible.ids[idx]
+                if transcript_images_item_in_list(child_parents, next_id) { break }
+                let next_opt = transcript_images_store_item(store, state.thread_id, next_id)
+                let .Some(next_item) = next_opt else { break }
+                let next_embedded = transcript_images_item_in_list(embedded_ids, next_id)
+                let standalone = !next_embedded &&
+                    chat_window_is_standalone_image_item(next_item, user_paths)
+                let pending = chat_window_is_pending_image_group_follower(next_item, user_paths)
+                if !standalone && !pending { break }
+                ids.push(next_id.clone())
+                idx += 1
+            }
+            entries.push(TranscriptImagesTimelineEntry {
+                kind: .ImageGroup,
+                id: "image-group:${item_id}",
+                item_ids: move ids,
+            })
+            continue
+        }
+        if !transcript_images_timeline_tool_group_member(item, item_id, embedded_ids, user_paths) {
+            entries.push(TranscriptImagesTimelineEntry { kind: .Item, id: item_id.clone() })
+            idx += 1
+            continue
+        }
+        let ids: Vec<str> = [item_id.clone()]
+        idx += 1
+        while idx < visible.ids.len() {
+            let next_id = visible.ids[idx]
+            if transcript_images_item_in_list(child_parents, next_id) { break }
+            let next_opt = transcript_images_store_item(store, state.thread_id, next_id)
+            let .Some(next_item) = next_opt else { break }
+            if !transcript_images_timeline_tool_group_member(
+                next_item, next_id, embedded_ids, user_paths,
+            ) {
+                break
+            }
+            ids.push(next_id.clone())
+            idx += 1
+        }
+        if ids.len() == 1 {
+            entries.push(TranscriptImagesTimelineEntry { kind: .Item, id: item_id.clone() })
+        } else {
+            entries.push(TranscriptImagesTimelineEntry {
+                kind: .ToolCallGroup,
+                id: "tool-call-group:${item_id}",
+                item_ids: move ids,
+            })
+        }
+    }
+    move entries
+}
