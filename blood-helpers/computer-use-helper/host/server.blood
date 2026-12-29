@@ -1,0 +1,59 @@
+namespace computer_use
+
+priv fn serve(b: Backend) -> u8 needs { Desktop, Tokens, childio.Input, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let requests = std.sync.Mutex.new(Registry {})
+    let input = std.sync.Channel.new<bool>(1)
+    let passive = std.sync.Channel.new<bool>(1)
+    let replies = std.sync.Channel.new<str>(16)
+    let jobs = std.sync.Channel.new<Job>(4)
+    let input_done = std.sync.Channel.new<Completed>(4)
+    let passive_done = std.sync.Channel.new<Completed>(4)
+    let work = Work { jobs, input: input_done, passive: passive_done }
+    let s = Host { input, passive, replies, requests, budget: std.sync.Semaphore.new(REPLY_BYTES),
+        outstanding: std.sync.Atomic.new<u64>(0), broken: std.sync.Atomic.new<bool>(false),
+        abandoned: std.sync.Atomic.new<u64>(0) }
+    let startup = Tokens.new()
+    let status = scope {
+        let catalog = fork {
+            if startup != 0 { load_catalog(b.catalog,startup); Tokens.release(startup) }
+        }
+        let watch = fork { monitor(b) }
+        let output = fork { writer(s) }
+        let change = fork { lane(s, true, input, work, input_done) }
+        let observe = fork { lane(s, false, passive, work, passive_done) }
+        let a = fork { worker(b,work) }
+        let c = fork { worker(b,work) }
+        let d = fork { worker(b,work) }
+        let e = fork { worker(b,work) }
+        let rc = read_loop(s)
+        // Revoke any in-flight approval before draining either lane.
+        shutdown(b)
+        Tokens.cancel(startup)
+        Tokens.release(startup)
+        std.tasks.Task.join_ok(move watch)
+        std.tasks.Task.join_ok(move catalog)
+        input.close()
+        passive.close()
+        std.tasks.Task.join_ok(move change)
+        std.tasks.Task.join_ok(move observe)
+        replies.close()
+        std.tasks.Task.join_ok(move output)
+        jobs.close()
+        // A platform API may never return. No worker still owns the guard.
+        let abandoned = s.abandoned.load(.Acquire)
+        if abandoned > 0 { Tokens.exit(if abandoned >= 3 { 3 } else { rc.to_i32() }) }
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
+        std.tasks.Task.join_ok(move e)
+        rc
+    }
+    std.sync.Channel.release(move passive_done)
+    std.sync.Channel.release(move input_done)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move passive)
+    std.sync.Channel.release(move input)
+    let _ = std.sync.Mutex.into_inner(move requests)
+    status
+}

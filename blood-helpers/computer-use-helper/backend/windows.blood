@@ -1,0 +1,107 @@
+namespace computer_use
+
+priv fn read_text(list: u64, index: u64, field: i32, mut buffer: Vec<u8>) -> str needs { Desktop } {
+    let length = Desktop.text(list,index,field,mut buffer.slice_mut(0,buffer.len()))
+    if length > buffer.len() {
+        buffer = Vec.filled<u8>(length,0)
+        let _ = Desktop.text(list,index,field,mut buffer.slice_mut(0,length))
+    }
+    std.text.from_utf8_lossy(buffer[0..length])
+}
+
+priv fn close_enough(a: i32, b: i32) -> bool {
+    let d = a.to_i64() - b.to_i64()
+    d >= -32 && d <= 32
+}
+
+priv fn same_window(a: Window, b: Window) -> bool {
+    if a.source == b.source { return a.info.id == b.info.id }
+    if a.title.is_empty() || a.title != b.title { return false }
+    let pid_match = a.info.pid != 0 && a.info.pid == b.info.pid
+    if !pid_match && !matches_app(a,b.app) && !matches_app(b,a.app) { return false }
+    let x = a.info.frame
+    let y = b.info.frame
+    close_enough(x.x,y.x) && close_enough(x.y,y.y) && close_enough(x.width,y.width) && close_enough(x.height,y.height)
+}
+
+priv fn source_name(info: WindowInfo) -> str {
+    match wire.platform() {
+        "darwin" => "cg", "win32" => "win32",
+        _ => if info.flags & 4 != 0 { "atspi" } else { "x11" }
+    }
+}
+
+priv fn enumerate(catalog: bool, target: i64, token: u64) -> Vec<Window> needs { Desktop, Tokens } fails { Failure } {
+    let list = Desktop.windows(if catalog { 1 } else { 0 },target,token)
+    if list == 0 { fail Failure { code: "internal", message: "window enumeration failed" } }
+    defer Desktop.free_windows(list)
+    let rows: Vec<Window> = []
+    let buffer = Vec.filled<u8>(256,0)
+    let info = WindowInfo {}
+    let j: u64 = 0
+    while Desktop.row(list,j,mut info) != 0 {
+        check_cancel(token)?
+        let title = read_text(list,j,2,mut buffer)
+        let row = Window { info, title, source: source_name(info),
+            app: read_text(list,j,0,mut buffer), name: read_text(list,j,1,mut buffer) }
+        j += 1
+        if row.title == "Poracode Computer Use Overlay" { continue }
+        if !catalog && row.source == "atspi" {
+            let duplicate = for other in rows { if same_window(other,row) { break true } } else { false }
+            if duplicate { continue }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+// A reused HWND with the wrong owner is a terminal error. Only a genuinely
+// missing HWND enters the Win32 fallback. A stable CG id never uses area.
+priv fn select_window(rows: Vec<Window>, target: WindowRef, os: str) -> Option<Window> {
+    let title = wire.trim(target.title)
+    for row in rows {
+        if row.info.id != target.id { continue }
+        if matches_app(row,target.app) { return .Some(row.clone()) }
+        if os == "win32" { return .None }
+    }
+    let best: Option<u64> = .None
+    let exact = false
+    for j in 0..rows.len() {
+        let row = rows[j]
+        if !matches_app(row,target.app) { continue }
+        if os == "darwin" {
+            if title.is_empty() || row.title != title { continue }
+            if best.is_some() { return .None }
+            best = .Some(j)
+        } else if os == "win32" {
+            let hit = !target.title.is_empty() && ascii_lower(row.title) == ascii_lower(target.title)
+            if exact && !hit { continue }
+            if hit && !exact { best = .None; exact = true }
+            if best is .Some(k) {
+                if rows[k].info.flags & 2 != 0 { continue }
+                if row.info.flags & 2 == 0 && area(row.info.frame) < area(rows[k].info.frame) { continue }
+            }
+            best = .Some(j)
+        } else {
+            if !title.is_empty() && !row.title.contains(title) { continue }
+            if row.source == "x11" && target.id < 0 { continue }
+            if best is .Some(k) && (row.source == "atspi" || area(row.info.frame) <= area(rows[k].info.frame)) { continue }
+            best = .Some(j)
+        }
+    }
+    let k = best?
+    .Some(rows[k].clone())
+}
+
+priv fn resolve(target: WindowRef, token: u64) -> Window needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let os = wire.platform()
+    let attempts: u64 = if os == "win32" { 8 } else { 1 }
+    for j in 0..attempts {
+        if j != 0 { std.sys.Clock.sleep(std.time.millis(100)) }
+        check_cancel(token)?
+        let rows = enumerate(false,target.id,token)?
+        if select_window(rows,target,os) is .Some(window) { return window }
+        for row in rows { if row.info.id == target.id { fail stale_window() } }
+    }
+    fail stale_window()
+}

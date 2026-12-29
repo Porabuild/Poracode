@@ -1,0 +1,83 @@
+namespace computer_use
+
+priv fn submit(s: Host, move r: Request) needs { Tokens } fails { Failure } {
+    if r.action == "cancel" {
+        let id = decode(r)?.cancel_id
+        let stopped = cancel_request(s, id)
+        enqueue_reply(s,success(r.id, "{\"cancelled\":$stopped,\"id\":$id}"))
+        return
+    }
+    register(s,move r)?
+}
+
+priv fn receive(s: Host, line: str) -> bool needs { Tokens } {
+    let raw = wire.trim(line)
+    let r = request(raw) catch { wire.Invalid { reason } => {
+        enqueue_reply(s,error_line(salvage(raw),invalid("invalid request: $reason")))
+        return true
+    } }
+    let id = r.id
+    if r.action == "shutdown" {
+        enqueue_reply(s,success(id, "{\"shuttingDown\":true}"))
+        return false
+    }
+    submit(s, move r) catch { failure => { enqueue_reply(s,error_line(.Some(id), failure)) } }
+    true
+}
+
+priv fn read_loop(s: Host) -> u8 needs { childio.Input, Tokens, std.sys.Stdio } {
+    let reader = childio.LineReader.new()
+    loop {
+        // With no outstanding replies only stdin can cause more work.
+        // Observe the writer's final status after its release of the count.
+        let delay: i32 = if s.outstanding.load(.Acquire) == 0 { -1 } else { 200 }
+        if s.broken.load(.Acquire) || s.abandoned.load(.Acquire) >= 3 { break }
+        match reader.read(std.u64.MAX,delay,.Reject) {
+            .Eof => break,
+            .Idle => continue,
+            .Error => return 1,
+            .Large(_) => return 1,
+            .Line { bytes, .. } => {
+                let text = std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("computer-use host failed: stream did not contain valid UTF-8")
+                    return 1
+                } }
+                let _ = s.outstanding.fetch_add(1,.AcqRel)
+                if !receive(s, text) { break }
+            }
+        }
+    }
+    if s.abandoned.load(.Acquire) >= 3 { 3 } else { 0 }
+}
+
+// Count and byte limits are independent. One large frame can occupy the
+// budget alone. Release its permits even on a write failure or peer exit.
+priv const REPLY_BYTES: u64 = 67108864
+
+priv fn enqueue_reply(s: Host, move line: str) {
+    if s.broken.load(.Acquire) { return }
+    line.push("\n")
+    let bytes = std.num.min(line.len(),REPLY_BYTES)
+    s.budget.acquire(bytes)
+    if s.replies.send(move line).is_err() { s.budget.release(bytes) }
+}
+
+priv fn written(s: Host, size: u64) {
+    s.budget.release(size)
+    let _ = s.outstanding.fetch_sub(1,.AcqRel)
+}
+
+priv fn writer(s: Host) needs { std.sys.Stdio, Tokens } {
+    loop {
+        let line = s.replies.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let bytes = std.num.min(line.len(),REPLY_BYTES)
+        defer written(s,bytes)
+        if s.broken.load(.Acquire) { continue }
+        std.sys.Stdio.write_out_no_sigpipe(line) catch { std.sys.IoError { .. } => {
+            s.broken.store(true, .Release)
+            s.requests.with { mut state =>
+                for token in state.active.values_view() { Tokens.cancel(token) }
+            }
+        } }
+    }
+}

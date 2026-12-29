@@ -1,0 +1,73 @@
+namespace computer_use
+
+// Same v4 shapes and v1 minimum as the shipped Rust helper. The CLI writes
+// this struct directly. There is no "helper" property on this wire.
+priv const PROTOCOL: u64 = 4
+priv const MIN_CLIENT: u64 = 1
+priv const VERSION: str = "0.5.1"
+
+@derive(Copy)
+priv struct Session {
+    signed: bool = false, paused: bool = false, active: bool = false,
+    locked: bool = false, accessible: bool = false, recording: bool = false,
+    x11: bool = false, display: u32 = 0, persistent: bool = false
+}
+
+priv fn permission(granted: bool) -> str {
+    if granted { "granted" } else { "denied" }
+}
+
+priv fn flags(mut w: std.json.Writer, info: Session, mac: bool) {
+    w.field_bool("supported", mac)
+    w.field_bool("signed", info.signed)
+    w.field_bool("paused", info.paused)
+    w.field_bool("active", info.active)
+}
+
+priv fn hello(info: Session, os: str, arch: str) -> str {
+    let mac = os == "darwin"
+    let linux = os == "linux"
+    let wayland = linux && info.display == 2
+    let direct = !linux || info.x11
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("protocolVersion", PROTOCOL)
+    w.field_u64("minClientProtocolVersion", MIN_CLIENT)
+    w.field_str("helperVersion", VERSION)
+    w.field_str("platform", os)
+    w.field_str("arch", arch)
+    if linux && info.display != 0 { w.field_str("displayServer", if wayland { "wayland" } else { "x11" }) }
+    else { w.field_null("displayServer") }
+    w.key("capabilities")
+    w.begin_object()
+    w.field_bool("backgroundPointer", direct)
+    w.field_bool("backgroundKeyboard", direct)
+    w.field_bool("backgroundChords", mac)
+    w.field_bool("accessibilityTree", true)
+    w.field_bool("elementActions", true)
+    w.field_bool("occludedCapture", direct)
+    w.field_bool("foregroundInput", !linux || info.display != 0)
+    w.field_bool("launchApp", true)
+    w.field_bool("stableWindowIds", mac || (linux && info.display == 1))
+    w.end_object()
+    w.key("permissions")
+    w.begin_object()
+    w.field_str("accessibility", if mac { permission(info.accessible) } else { "not_required" })
+    w.field_str("screenRecording", if mac { permission(info.recording) } else if wayland { "unknown" } else { "not_required" })
+    w.end_object()
+    w.field_bool("screenLocked", info.locked)
+    w.key("lockedUse")
+    w.begin_object()
+    flags(mut w, info, mac)
+    w.end_object()
+    w.key("notes")
+    w.begin_array()
+    if wayland {
+        w.str("Native Wayland windows use AT-SPI for semantic actions and the desktop portal for coordinate input.")
+        if !info.persistent { w.str("Wayland portal permission cannot be restored without --state-dir.") }
+    }
+    if os == "win32" { w.str("Background delivery uses UI Automation where possible and window messages otherwise.") }
+    w.end_array()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

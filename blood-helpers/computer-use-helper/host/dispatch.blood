@@ -1,0 +1,35 @@
+namespace computer_use
+
+priv struct Backend {
+    persistent: bool,
+    guard: view std.sync.Mutex<Guard>,
+    // UPSTREAM(blood/mutex-block-expand): one permit covers begin, end and the monitor.
+    operation: std.sync.Semaphore,
+    wake: view std.sync.Channel<bool>,
+    epoch: std.sync.Atomic<u64>,
+    pages: view std.sync.Mutex<PageLog>,
+    counter: std.sync.Atomic<u64>,
+    cache: view std.sync.Mutex<Cache>,
+    sck_timeout: std.sync.Atomic<bool>,
+    catalog: view std.sync.Mutex<Catalog>,
+    closing: std.sync.Atomic<bool>
+}
+
+priv fn dispatch(b: Backend, action: str, i: Input, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    check_cancel(token)?
+    match action {
+        "hello" => hello(session(b), wire.platform(), wire.arch()),
+        "list_apps" => list_apps(b,i.app,token)?,
+        "launch_app" => launch(i,session(b),token)?,
+        "list_windows" => windows_json(enumerate(false,0,token)?),
+        "get_window_state" => window_state(b,resolve(i.window,token)?,i.observe,token)?,
+        "find_elements" => find_elements(b,resolve(i.window,token)?,i.query,token)?,
+        "invoke_element" | "set_element_value" => element_action(b,resolve(i.window,token)?,i,action == "set_element_value",token)?,
+        "get_window" => window_json(resolve(i.window,token)?),
+        "locked_use_status" => locked_status(b),
+        "locked_use_begin" => begin_guard(b,i.locked,token)?,
+        "locked_use_end" => end_guard(b,i.locked.reason)?,
+        _ => event(b,resolve(i.window,token)?,action,i,token)?
+    }
+}

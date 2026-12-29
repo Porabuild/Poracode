@@ -1,0 +1,117 @@
+namespace computer_use
+
+priv fn example_window(id: i64, title: str) -> Window {
+    Window { app: "/Applications/Sample.app", name: "Sample", title: title.clone(), source: "cg",
+        info: WindowInfo { id, pid: 7, frame: Rect { x: -40, y: 3, width: 300, height: 100 } } }
+}
+
+test "stable window identity requires the exact app and one unambiguous recreated title" {
+    let a = example_window(1,"Pending")
+    let b = example_window(2,"Dialog")
+    let ref = WindowRef { id: 1, title: "Dialog", app: "sample" }
+    assert (select_window([a.clone(),b.clone()],ref,"darwin") ?? Window {}).info.id == 1
+    assert (select_window([b.clone()],ref,"darwin") ?? Window {}).info.id == 2
+    assert select_window([a.clone(),b.clone()],WindowRef { id: 5 },"darwin").is_none()
+    assert select_window([b.clone(),example_window(3,"Dialog")],ref,"darwin").is_none()
+    assert select_window([example_window(4,"Dialog 2")],ref,"darwin").is_none()
+    assert select_window([b.clone()],WindowRef { title: "Dialog", app: "other" },"darwin").is_none()
+    assert window_json(a).contains("\"displayName\":\"Sample\"")
+    assert matches_app(b,"C:\\Apps\\SAMPLE.exe") && !matches_app(b,"calc")
+}
+
+test "only minimized Win32 windows defer pointer validation until restoration" {
+    let w = example_window(1,"Editor")
+    let point = Pointer { x: -1.0, y: 1.0 }
+    w.info.flags = 1
+    for source in ["cg","atspi","x11"] {
+        w.source = source.clone()
+        assert (try validate_pointer(w,"click",point)).is_err()
+    }
+    w.source = "win32"
+    validate_pointer(w,"click",point)?
+    validate_pointer(w,"drag",point)?
+    w.info.flags = 0
+    assert (try validate_pointer(w,"click",point)).is_err()
+    validate_pointer(w,"press_key",point)?
+}
+
+test "X11 and AT-SPI merge by process, title and close bounds only" {
+    let a = example_window(1,"Page")
+    let b = example_window(2,"Page")
+    b.source = "atspi"
+    b.info.frame.x += 32
+    assert same_window(a,b) && same_window(b,a)
+    b.info.frame.x += 1
+    assert !same_window(a,b) && !same_window(b,a)
+    b.info.frame.x -= 1
+    b.title = ""
+    assert !same_window(a,b)
+    b.title = "Page"
+    b.source = a.source.clone()
+    assert !same_window(a,b)
+    b.info.id = 1
+    b.info.pid = 8
+    b.app = "wrong"
+    assert matches_app(b,"Sample")
+    b.name = "Other"
+    assert select_window([b],WindowRef { id: 1, app: "Sample" },"win32").is_none()
+}
+
+test "installed search ignores parent directories and merges only matching ids or names" {
+    let running = group_apps([example_window(1,"Other"),example_window(2,"App")])
+    assert running.len() == 1 && running[0].windows.len() == 2
+    assert app_contains(running[0],"applications")
+    let file = App { id: "/Applications/org.gnome.Nautilus.desktop", display: "FÍLES", running: false }
+    assert app_contains(file,"fíles") && app_contains(file,"nautilus") && !app_contains(file,"applications")
+    let store = App { id: "shell:AppsFolder\\Microsoft.Calculator_123!App", display: "Calc", running: false }
+    assert app_contains(store,"calculator_123")
+    let installed: Vec<App> = [App { id: "/tmp/abc", display: "Other", running: false },
+        App { id: "/Applications/SAMPLE.app", display: "New", running: false }]
+    let merged = merge_apps(move running,move installed)
+    assert merged.len() == 2 && merged[0].running && !merged[1].running
+    assert merged[0].display == "New" && merged[0].windows.len() == 2
+}
+
+test "launch validation rejects schemes, traversal, relative paths and NUL" {
+    for os in ["darwin","linux","win32"] {
+        validate_launch("Editor",os)?
+        for raw in ["", "http://example.test", "abc:def", "\\\\server\\app", "../a", "foo/bar", "a\u{0}b"] {
+            assert (try validate_launch(raw,os)).is_err()
+        }
+    }
+    validate_launch("/Applications/Editor.app","darwin")?
+    validate_launch("shell:AppsFolder\\Editor!App","win32")?
+    validate_launch("C:\\Apps\\Editor.exe","win32")?
+    validate_launch("/usr/bin/editor","linux")?
+    assert (try validate_launch("/bin/sh","darwin")).is_err()
+    assert (try validate_launch("-g","darwin")).is_err()
+    assert launch_matches(example_window(1,"Foo"),"Sample","darwin")
+    assert !launch_matches(example_window(1,"Foo"),"Foo","darwin")
+    assert !launch_matches(example_window(1,"Foo"),"/Elsewhere/Sample.app","darwin")
+    assert !launch_matches(example_window(1,"Foo"),"Foo","linux")
+}
+
+test "delivery labels describe actual launch and refusals never offer takeover" {
+    assert launched(.None,true,false,"linux").contains("\"delivered\":\"foreground\"")
+    assert launched(.Some(example_window(1,"title")),false,true,"darwin").contains("\"screen_locked\"")
+    assert !input_of("launch_app","{\"app\":\"X\"}")?.foreground
+    for hint in [BACKGROUND_RECOVERY_HINT,CONTEXT_MENU_HINT,ELEMENT_SCROLL_HINT] {
+        assert !hint.contains("activate_window") && !hint.contains("mode:\"foreground\"")
+    }
+    let raw = refused(example_window(1,"x"), stale_snapshot())
+    assert raw.contains("\"ok\":false") && raw.contains("\"refused\":{\"code\":\"stale_snapshot\"")
+}
+
+test "catalog refresh retries misses, expires and never overwrites a newer scan" {
+    let c = Catalog {}
+    install_catalog(mut c,0,1,[],true)
+    assert !catalog_fresh(c,1) && !catalog_fresh(c,2)
+    install_catalog(mut c,2,3,[App { id: "A", display: "Éditeur", running: false }],false)
+    assert catalog_fresh(c,600002) && !catalog_fresh(c,600003)
+    assert catalog_matches(c.entries,"édit").len() == 1
+    install_catalog(mut c,1,5,[],false)
+    assert c.entries.len() == 1 && c.loaded == .Some(3)
+    let many: Vec<App> = []
+    for i in 0..55 { many.push(App { id: "$i", display: "Name", running: false }) }
+    assert catalog_matches(many,"name").len() == 50
+}

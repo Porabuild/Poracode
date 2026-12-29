@@ -1,0 +1,82 @@
+namespace computer_use
+
+priv fn normalized(q: Query) -> Query {
+    let role = trimmed(q.role)
+    Query { role: if role.is_empty() { "" } else { canonical_role(role) },
+        name: ascii_lower(trimmed(q.name)), automation: trimmed(q.automation), text: ascii_lower(trimmed(q.text)),
+        max_results: std.num.clamp(q.max_results,1,200) }
+}
+
+priv fn matches_node(n: Node, q: Query) -> bool {
+    if !q.role.is_empty() && canonical_role(n.role) != q.role { return false }
+    if !q.automation.is_empty() && n.automation != q.automation { return false }
+    if !q.name.is_empty() && !ascii_lower(n.name).contains(q.name) { return false }
+    q.text.is_empty() || ascii_lower("${n.name} ${n.value}").contains(q.text)
+}
+
+// Fixed keys and integer fields write directly into the response buffer.
+// Only platform text goes through the JSON string escaper. The snapshot
+// prefix is an internal base-36 counter, never a caller-provided identifier.
+priv fn write_node(mut out: std.bytes.Bytes, n: Node, snapshot: str, index: u64, ancestor_scroll: bool) {
+    out.push_str("{\"id\":\"")
+    out.push_str(snapshot)
+    out.push_byte(58)
+    out.push_u64(index)
+    out.push_str("\",\"role\":")
+    std.json.push_str(mut out,n.role)
+    if !n.name.is_empty() {
+        out.push_str(",\"name\":")
+        std.json.push_str(mut out,n.name)
+    }
+    if !n.value.is_empty() {
+        out.push_str(",\"value\":")
+        std.json.push_str(mut out,n.value)
+    }
+    if !n.automation.is_empty() {
+        out.push_str(",\"automationId\":")
+        std.json.push_str(mut out,n.automation)
+    }
+    out.push_str(",\"bounds\":{\"x\":")
+    out.push_i64(n.bounds.x.to_i64())
+    out.push_str(",\"y\":")
+    out.push_i64(n.bounds.y.to_i64())
+    out.push_str(",\"width\":")
+    out.push_i64(n.bounds.width.to_i64())
+    out.push_str(",\"height\":")
+    out.push_i64(n.bounds.height.to_i64())
+    out.push_str(if n.enabled { "},\"enabled\":true" } else { "},\"enabled\":false" })
+    out.push_str(if n.focused { ",\"focused\":true" } else { ",\"focused\":false" })
+    out.push_str(if n.offscreen { ",\"offscreen\":true" } else { ",\"offscreen\":false" })
+    out.push_str(",\"actions\":[")
+    for j in 0..n.actions.len() {
+        if j != 0 { out.push_byte(44) }
+        std.json.push_str(mut out,n.actions[j])
+    }
+    if ancestor_scroll && !n.actions.contains("scroll") {
+        if !n.actions.is_empty() { out.push_byte(44) }
+        out.push_str("\"scroll\"")
+    }
+    out.push_str("],\"depth\":")
+    out.push_u64(n.depth.to_u64())
+    out.push_byte(125)
+}
+
+priv fn find(snapshot: Snapshot, query: Query) -> str {
+    let q = normalized(query)
+    let count: u64 = 0
+    let truncated = snapshot.truncated
+    let out = std.bytes.Bytes.new()
+    out.reserve(224*std.num.min(snapshot.nodes.len(),q.max_results))
+    out.push_str("{\"snapshotId\":")
+    std.json.push_str(mut out,snapshot.id)
+    out.push_str(",\"elements\":[")
+    for j in 0..snapshot.nodes.len() {
+        if !matches_node(snapshot.nodes[j], q) { continue }
+        if count == q.max_results { truncated = true; break }
+        if count != 0 { out.push_byte(44) }
+        write_node(mut out,snapshot.nodes[j],snapshot.id,j,snapshot.source == "ax")
+        count += 1
+    }
+    out.push_str(if truncated { "],\"truncated\":true}" } else { "],\"truncated\":false}" })
+    std.bytes.Bytes.into_str(move out) ?? ""
+}

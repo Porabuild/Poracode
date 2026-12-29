@@ -1,0 +1,27 @@
+namespace computer_use
+
+priv const JPEG_QUALITY: i32 = 75
+
+priv struct Shot { json: str, note: str = "" }
+
+priv fn encoded_frame(f: Frame, plan: Plan, png: bool) -> Vec<u8> needs { Desktop } fails { Failure } {
+    let count = Desktop.encode(f.handle,plan.width,plan.height,if png { 1 } else { 0 },JPEG_QUALITY)
+    if count == 0 || count > 67108864 { fail capture_error("Image encoding failed.") }
+    let bytes = Vec.filled<u8>(count,0)
+    if Desktop.encoded(f.handle,mut bytes.slice_mut(0,count)) == 0 { fail capture_error("Image encoding failed.") }
+    bytes
+}
+
+priv fn encode_shot(f: Frame, frame: Rect, options: Observation) -> Shot needs { Desktop } fails { Failure } {
+    let plan = downscale(f.size.width,f.size.height,options.dimension)
+    let scale = window_scale(plan,frame)
+    let png = options.format == "png"
+    let bytes = encoded_frame(f,plan,png)?
+    let mime = if png { "image/png" } else { "image/jpeg" }
+    let json = "{\"id\":\"window\",\"mimeType\":\"$mime\",\"data\":\""
+    std.enc.push_base64(mut json,bytes,bytes.len(),.Standard)
+    json.push("\",\"width\":${plan.width},\"height\":${plan.height},\"originX\":${frame.x},\"originY\":${frame.y},\"zIndex\":0,\"scale\":${wire.float_text(scale)},\"sourceWidth\":${f.size.width},\"sourceHeight\":${f.size.height},\"captureMethod\":${std.json.encode(f.method)}}")
+    if scale == 1.0 { return Shot { json } }
+    let note = "Screenshot downscaled: divide screenshot x/y by ${wire.float_display(scale)} for window coordinates (${plan.width}x${plan.height} px encoded from a ${f.size.width}x${f.size.height} px capture)."
+    Shot { json, note }
+}

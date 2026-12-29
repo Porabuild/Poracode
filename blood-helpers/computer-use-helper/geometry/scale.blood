@@ -1,0 +1,39 @@
+namespace computer_use
+
+@derive(Copy)
+priv struct Plan { width: i32, height: i32, scale: f64 }
+
+priv fn ratio(output: i32, source: i32) -> f64 {
+    std.f64.round(output.to_f64() / std.num.max(1,source).to_f64() * 10000.0) / 10000.0
+}
+
+priv fn downscale(width: i32, height: i32, limit: u64) -> Plan {
+    let w = std.num.max(1,width)
+    let h = std.num.max(1,height)
+    let largest = std.num.max(w,h)
+    if limit == 0 || largest.to_u64() <= limit { return Plan { width: w, height: h, scale: 1.0 } }
+    let factor = limit.to_f64() / largest.to_f64()
+    let x = std.num.max(1,round_pixel(w.to_f64() * factor))
+    let y = std.num.max(1,round_pixel(h.to_f64() * factor))
+    Plan { width: x, height: y, scale: ratio(std.num.max(x,y),largest) }
+}
+
+// A Retina frame contains more pixels than there are points in the window.
+// Clients divide encoded coordinates by this value, never by the resize ratio.
+priv fn window_scale(plan: Plan, window: Rect) -> f64 {
+    if window.width >= window.height { ratio(plan.width,window.width) } else { ratio(plan.height,window.height) }
+}
+
+priv fn crop(width: i32, height: i32, requested: Rect) -> Rect {
+    let x = std.num.clamp(requested.x,0,std.num.max(1,width) - 1)
+    let y = std.num.clamp(requested.y,0,std.num.max(1,height) - 1)
+    Rect { x, y, width: std.num.clamp(requested.width,1,std.num.max(1,width) - x),
+        height: std.num.clamp(requested.height,1,std.num.max(1,height) - y) }
+}
+
+priv fn verify_region(window_width: i32, pixels: i32, x: f64, y: f64) -> Rect {
+    let scale = if window_width > 0 { pixels.to_f64() / window_width.to_f64() } else { 1.0 }
+    let side = std.num.max(1,round_pixel(32.0 * scale))
+    let offset = side.to_f64() / 2.0
+    Rect { x: round_pixel(x * scale - offset), y: round_pixel(y * scale - offset), width: side, height: side }
+}

@@ -1,0 +1,138 @@
+namespace computer_use
+
+// Native walks already emit preorder. Each node needs only its parent, number
+// of immediate children and the first index following its subtree. Avoid a
+// heap allocation per child list and avoid recursion on hostile tree depths.
+@derive(Copy)
+priv struct Link { parent: u64, children: u64 = 0, end: u64, chrome: bool = false }
+
+priv fn links(nodes: Vec<Node>) -> Vec<Link> {
+    let n = nodes.len()
+    let rows: Vec<Link> = []
+    let open: Vec<u64> = []
+    for i in 0..n {
+        while !open.is_empty() && nodes[open[open.len()-1]].depth >= nodes[i].depth {
+            rows[open[open.len()-1]].end = i
+            open.truncate(open.len()-1)
+        }
+        let parent = if open.is_empty() { n } else { open[open.len()-1] }
+        if parent != n { rows[parent].children += 1 }
+        let role = canonical_role(nodes[i].role)
+        let chrome = role == "toolbar" || role == "tablist" || role == "menubar"
+        rows.push(Link { parent, end: n, chrome })
+        open.push(i)
+    }
+    let at = n
+    while at > 0 {
+        at -= 1
+        let p = rows[at].parent
+        if p != n && rows[at].chrome { rows[p].chrome = true }
+    }
+    rows
+}
+
+priv fn page_path(nodes: Vec<Node>, rows: Vec<Link>, prefer: bool) -> Vec<u64> {
+    let path: Vec<u64> = []
+    for j in 0..nodes.len() {
+        let role = canonical_role(nodes[j].role)
+        if role != "webarea" && role != "document" { continue }
+        let beside = false
+        let current = j
+        let child = nodes.len()
+        while current < nodes.len() {
+            path.push(current)
+            let k = current + 1
+            while k < rows[current].end {
+                if k != child && rows[k].chrome { beside = true }
+                k = rows[k].end
+            }
+            child = current
+            current = rows[current].parent
+        }
+        if !prefer && !beside { path.clear() }
+        break
+    }
+    path
+}
+
+priv fn clipped(n: Node, row: Link) -> bool {
+    row.children == 0 && (n.bounds.width <= 1 || n.bounds.height <= 1)
+}
+
+priv fn clipped_group(nodes: Vec<Node>, rows: Vec<Link>, start: u64, depth: u64) -> (str,u64) {
+    let last = start + 1
+    let role = canonical_role(nodes[start].role)
+    while last < nodes.len() && rows[last].parent == rows[start].parent && clipped(nodes[last],rows[last]) {
+        if !role.is_empty() && role != canonical_role(nodes[last].role) { role = "" }
+        last += 1
+    }
+    if last - start < 3 { return ("",start) }
+    let hint = if role.is_empty() { "" } else { " $role" }
+    ("${std.text.repeat(" ",depth)}... ${last-start} clipped$hint siblings\n",last)
+}
+
+priv fn render(s: Snapshot, max_bytes: u64, prefer_page: bool) -> (str,bool) {
+    let nodes = s.nodes.len()
+    if nodes == 0 { return ("",false) }
+    if TREE_HEADER.len() > max_bytes { return ("",true) }
+    let out = TREE_HEADER
+    let rows = links(s.nodes)
+    let path = page_path(s.nodes,rows,prefer_page)
+    let indent = Vec.filled<u64>(nodes,0)
+    let i: u64 = 0
+    let end = nodes
+    if !path.is_empty() {
+        let at = path.len()
+        let depth: u64 = 0
+        while at > 0 {
+            at -= 1
+            let k = path[at]
+            if at != 0 && collapsible(s.nodes[k]) { continue }
+            let line = render_line(s.nodes[k],s.id,k,depth)
+            if out.len() + line.len() > max_bytes { return (out,true) }
+            out.push(line)
+            depth += 1
+        }
+        i = path[0] + 1
+        end = rows[path[0]].end
+        indent[path[0]] = depth
+    }
+    while i < end {
+        let parent = rows[i].parent
+        let depth = if parent == nodes { 0u64 } else { indent[parent] }
+        if depth > MAX_DEPTH.to_u64() { return (out,true) }
+        if rows[i].children == 1 && collapsible(s.nodes[i]) {
+            indent[i] = depth
+            i += 1
+            continue
+        }
+        if parent != nodes && clipped(s.nodes[i],rows[i]) {
+            let (line,next) = clipped_group(s.nodes,rows,i,depth)
+            if next != i {
+                if out.len() + line.len() > max_bytes { return (out,true) }
+                out.push(line)
+                i = next
+                continue
+            }
+        }
+        let line = render_line(s.nodes[i],s.id,i,depth)
+        if out.len() + line.len() > max_bytes { return (out,true) }
+        out.push(line)
+        indent[i] = depth + 1
+        i += 1
+    }
+    (out,false)
+}
+
+priv fn accessibility_json(s: Snapshot, prefer: bool) -> str {
+    let (tree,truncated) = render(s,MAX_TREE_BYTES,prefer)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("source",s.source)
+    w.field_str("tree",tree)
+    w.field_str("snapshotId",s.id)
+    w.field_u64("elementCount",s.nodes.len())
+    w.field_bool("truncated",truncated || s.truncated)
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

@@ -1,0 +1,77 @@
+namespace computer_use
+
+test "malformed request recovery never emits nested lines" (seed: u64, mut t: std.Tape) {
+    let chunks = ["null","\"","0","true","\\uD800","🧊","1e9999",":","[]","{}","{","}",",","id","action","input"," ","\r"]
+    let raw = ""
+    for _ in 0..t.pick(48) { raw.push(chunks[t.pick(chunks.len())]) }
+    let partial = "{\"id\":$seed,\"action\":$raw"
+    let parsed = try request(partial)
+    if parsed is .Err(err) {
+        let line = error_line(salvage(partial),invalid(err.reason))
+        assert !line.contains("\n")
+        let answer = wire.document(line,.Unique)?
+        let .Some(ok) = answer.root().get("ok") else { assert false; return }
+        assert ok.as_bool() == .Some(false)
+    } else {
+        let .Ok(r) = parsed else { assert false; return }
+        assert r.id == seed
+    }
+    assert (try request("{\"id\":$seed,\"action\":")).is_err()
+}
+
+test "all action codecs reject malformed window identities" (seed: u64, mut t: std.Tape) {
+    let names = ["click","scroll","drag","find_elements","press_key","type_text","get_window_state","activate_window","set_element_value","invoke_element"]
+    let fields = ["null","true","false","[]","{}","\"1.5\"","\"nan\"","\"-\"","\"+\"","\"\""]
+    let raw = "{\"window\":{\"id\":${fields[t.pick(fields.len())]}},\"x\":$seed,\"y\":0}"
+    let r = Request { action: names[t.pick(names.len())].clone(), input: raw }
+    assert (try decode(r)).is_err()
+}
+
+test "scaling and hit rectangles never grow past frame boundaries" (seed: u64, mut t: std.Tape) {
+    let w = 1+t.pick(32768).to_i32()
+    let h = 1+t.pick(32768).to_i32()
+    let limit = t.pick(16385)
+    let plan = downscale(w,h,limit)
+    assert plan.width >= 1 && plan.height >= 1 && plan.width <= w && plan.height <= h
+    assert limit == 0 || std.num.max(plan.width,plan.height).to_u64() <= limit
+    let x = t.pick(100000).to_i32() - 50000
+    let y = seed.to_i16().to_i32()
+    let c = crop(w,h,Rect { x,y,width: plan.width,height: plan.height })
+    assert c.x >= 0 && c.y >= 0 && c.x+c.width <= w && c.y+c.height <= h
+}
+
+test "tree rendering never splits a UTF-8 scalar or exceeds the byte limit" (seed: u64, mut t: std.Tape) {
+    let roles = ["AXWebArea","tablist","document","group","pane","text","edit","toolbar"]
+    let s = Snapshot { id: snapshot_id(seed),window: WindowInfo {} }
+    for _ in 0..t.pick(64) {
+        s.nodes.push(Node { role: roles[t.pick(roles.len())].clone(), depth: t.pick(8).to_u32(),
+            name: "🧊\\\n\"", bounds: Rect { width: t.pick(3).to_i32(), height: 7 } })
+    }
+    let limit = t.pick(1500)
+    let (text,_) = render(s,limit,t.pick(2) == 1)
+    assert text.len() <= limit && (text.is_empty() || text.ends_with("\n"))
+    let _ = wire.document(find(s,Query {}),.Unique)?
+}
+
+test "guard lines never accept injected fields or repeated consumption" (seed: u64, mut t: std.Tape) {
+    let parts = ["x","_","-",".",":","A","9","🖥"," ","\r","\n","\u{0}","/"]
+    let id = ""
+    for _ in 0..t.pick(32) { id.push(parts[t.pick(parts.len())]) }
+    let g = Guard {}
+    let created = mint(mut g,id,[1u8;32],seed)
+    assert created == valid_thread(id)
+    let reply = consume(mut g,"CONSUME 1\n",seed,false)
+    assert reply.len() <= 256 && reply.starts_with("ALLOW ") == created
+    assert !consume(mut g,"CONSUME 1\n",seed,false).starts_with("ALLOW ")
+}
+
+test "key tokenization remains total for malformed shortcuts" (seed: u64, mut t: std.Tape) {
+    let pieces = ["shift","control_l","option","💡","F25","kp_7","+","numpad_2"," ","🔎","cmd","a","CTRL","x","å","+"]
+    let text = ""
+    for _ in 0..t.pick(24) { text.push(pieces[t.pick(pieces.len())]) }
+    if (try chord(text)) is .Ok(c) {
+        assert c.modifiers <= 15
+        for key in c.keys { assert token_code(key) < 0x110050 }
+    }
+    assert (try chord("$text+invalid-$seed")).is_err()
+}

@@ -1,0 +1,920 @@
+{
+  "version": 1,
+  "contract": ["0.5.1", 4, 1],
+  "flags": {
+    "--hello": ["blood.cli-hello", "blood.hello-name"],
+    "--version": ["blood.cli-version", "blood.version"],
+    "--state-dir": ["blood.state-dir", "blood.hello-state", "mock.pause-persist"],
+    "--overlay-title": ["blood.cli-title", "blood.cli-utf8"],
+    "--overlay-subtitle": ["blood.cli-subtitle", "blood.cli-utf8"],
+    "--restore-brightness": ["blood.cli-brightness", "blood.level", "blood.uuid"],
+    "--locked-use-guard": ["blood.cli-guard", "adapter.failed-start"]
+  },
+  "actions": {
+    "hello": [
+      "blood.hello-tcc",
+      "blood.hello-state",
+      "blood.hello-stable",
+      "blood.version",
+      "blood.display",
+      "blood.client",
+      "blood.platform"
+    ],
+    "list_windows": ["mock.app-overlay", "blood.dedup", "blood.merge-title"],
+    "list_apps": ["blood.app", "mock.active-app", "blood.catalog-cap", "blood.catalog-cancel"],
+    "get_window": ["blood.identity", "blood.title", "blood.leaf", "blood.single-array"],
+    "get_window_state": [
+      "blood.tree-limit",
+      "blood.capture-order",
+      "blood.capture-grant",
+      "blood.png",
+      "blood.png-source",
+      "mock.timeout",
+      "mock.fallback"
+    ],
+    "activate_window": ["blood.activation", "blood.session-block", "blood.single-array"],
+    "click": [
+      "blood.button-route",
+      "blood.array-order",
+      "blood.focus",
+      "blood.button",
+      "blood.click",
+      "blood.context",
+      "mock.click-boundary",
+      "mock.browser-tree",
+      "mock.effect-early"
+    ],
+    "press_key": ["blood.keyboard-mode", "blood.virtual", "blood.aliases"],
+    "type_text": ["blood.valid-unicode", "blood.keyboard-mode"],
+    "scroll": ["blood.scroll", "blood.pointer-scroll", "blood.wayland", "blood.wayland-note"],
+    "drag": ["blood.drag", "blood.drag-distance", "blood.negative-origin", "mock.click-boundary"],
+    "launch_app": [
+      "blood.launch",
+      "blood.launch-null",
+      "blood.launch-match",
+      "blood.desktop-class",
+      "blood.desktop-start",
+      "blood.launch-visible",
+      "blood.launch-lane"
+    ],
+    "find_elements": [
+      "blood.result-limit",
+      "blood.filter",
+      "mock.snapshot-order",
+      "mock.unknown-snapshot",
+      "mock.window-scope",
+      "blood.preorder"
+    ],
+    "invoke_element": ["mock.invoke", "blood.element-id", "blood.unobservable", "blood.toggle"],
+    "set_element_value": ["mock.window-scope", "blood.element-moved", "mock.snapshot-order"],
+    "locked_use_begin": [
+      "blood.unsupported-platform",
+      "blood.guard-thread",
+      "blood.guard-default",
+      "blood.guard-outcome",
+      "mock.active",
+      "mock.takeover",
+      "mock.consume",
+      "mock.dim"
+    ],
+    "locked_use_end": [
+      "mock.abort-validation",
+      "mock.end-outcome",
+      "mock.abort",
+      "mock.relock-fence"
+    ],
+    "locked_use_status": ["mock.last-end", "mock.pause-reopen", "mock.active"],
+    "cancel": ["mock.cancel", "mock.duplicate", "blood.u64-id"],
+    "shutdown": ["mock.shutdown", "mock.disconnect", "mock.line-boundary"]
+  },
+  "rustTests": {
+    "src/backend/linux/apps.rs::accepts_dbus_activated_entries_and_builds_specific_launch_hints": [
+      "blood.desktop-class",
+      "blood.desktop-start"
+    ],
+    "src/backend/linux/apps.rs::parses_visible_application_desktop_entries": [
+      "blood.desktop-visibility",
+      "blood.desktop-class"
+    ],
+    "src/backend/linux/apps.rs::rejects_desktop_entries_without_a_launch_mechanism_or_available_try_exec": [
+      "blood.desktop-start",
+      "blood.exec-bit"
+    ],
+    "src/backend/linux/apps.rs::try_exec_requires_an_executable_file": ["blood.exec-bit"],
+    "src/backend/linux/atspi.rs::cached_handles_require_unique_bus_names": [
+      "adapter.bus-owner",
+      "adapter.bus-path"
+    ],
+    "src/backend/linux/atspi.rs::distinguishes_editable_text_views_from_static_text": [
+      "blood.editable",
+      "blood.role"
+    ],
+    "src/backend/linux/atspi.rs::live_identity_allows_movement_but_rejects_replaced_elements": [
+      "blood.element-id",
+      "blood.element-moved",
+      "blood.live-automation-id",
+      "adapter.bus-pid",
+      "adapter.bus-handle"
+    ],
+    "src/backend/linux/atspi.rs::only_a_real_grab_reports_in_app_focus_changed": [
+      "adapter.bus-grab",
+      "blood.focus-note"
+    ],
+    "src/backend/linux/atspi.rs::page_roles_cover_the_at_spi_page_containers": [
+      "blood.atspi-page",
+      "blood.page-role"
+    ],
+    "src/backend/linux/atspi.rs::window_active_accepts_either_focus_flag": ["adapter.bus-active"],
+    "src/backend/linux/keys.rs::maps_all_named_key_groups_and_characters": [
+      "blood.virtual",
+      "adapter.x11-name",
+      "adapter.x11-numpad",
+      "adapter.x11-function"
+    ],
+    "src/backend/linux/keys.rs::maps_modifiers_in_stable_press_order": ["adapter.x11-modifiers"],
+    "src/backend/linux/mod.rs::desktop_launch_hints_do_not_accept_unrelated_titled_windows": [
+      "blood.desktop-class",
+      "blood.launch-match"
+    ],
+    "src/backend/linux/mod.rs::excludes_only_the_exact_overlay_from_atspi_merging": [
+      "mock.app-overlay"
+    ],
+    "src/backend/linux/mod.rs::merges_only_equivalent_cross_source_windows": [
+      "blood.dedup",
+      "blood.merge-title",
+      "blood.merged-id"
+    ],
+    "src/backend/linux/mod.rs::refuses_background_portal_input_before_connecting_or_focusing": [
+      "blood.wayland"
+    ],
+    "src/backend/linux/mod.rs::validates_linux_launch_targets": [
+      "blood.no-url",
+      "blood.launch-null"
+    ],
+    "src/backend/linux/mod.rs::verifies_pointer_effects_around_the_action_point": [
+      "blood.effect",
+      "blood.crop"
+    ],
+    "src/backend/linux/portal.rs::decodes_local_file_uris": ["adapter.uri"],
+    "src/backend/linux/portal.rs::maps_evdev_buttons": ["adapter.button"],
+    "src/backend/linux/portal.rs::maps_screen_coordinates_to_portal_streams": ["adapter.stream"],
+    "src/backend/linux/x11/mod.rs::overlay_exclusion_uses_the_exact_title_marker": [
+      "mock.app-overlay"
+    ],
+    "src/backend/macos/apps.rs::discovers_app_bundles_with_unicode_case": [
+      "adapter.catalog-name",
+      "blood.catalog-case"
+    ],
+    "src/backend/macos/apps.rs::discovers_matching_app_bundles_without_descending_into_them": [
+      "adapter.catalog"
+    ],
+    "src/backend/macos/ax/mod.rs::a_fallback_toggle_with_a_readable_value_is_never_called_unchanged": [
+      "blood.toggle",
+      "blood.unobservable"
+    ],
+    "src/backend/macos/ax/mod.rs::a_native_toggle_is_judged_by_its_value": [
+      "blood.element-action",
+      "blood.toggle-verdict"
+    ],
+    "src/backend/macos/ax/mod.rs::accepts_the_only_window_when_the_requested_title_is_empty": [
+      "adapter.ax-empty"
+    ],
+    "src/backend/macos/ax/mod.rs::accepts_the_only_window_with_the_requested_title": [
+      "adapter.ax-name",
+      "adapter.fallback-unique"
+    ],
+    "src/backend/macos/ax/mod.rs::picks_the_single_titled_window_out_of_several_untitled_ones": [
+      "adapter.ax-name",
+      "adapter.ax-empty"
+    ],
+    "src/backend/macos/ax/mod.rs::rejects_ambiguous_titles": [
+      "adapter.fallback-unique",
+      "adapter.ax-name"
+    ],
+    "src/backend/macos/ax/mod.rs::rejects_when_no_candidate_carries_the_requested_title": [
+      "adapter.ax-name"
+    ],
+    "src/backend/macos/ax/mod.rs::rejects_when_the_process_owns_more_than_one_cg_window": [
+      "adapter.ax-many",
+      "adapter.ax-tiny",
+      "adapter.ax-alpha"
+    ],
+    "src/backend/macos/ax/press.rs::observation_stops_when_the_request_is_cancelled": [
+      "mock.first-effect",
+      "mock.stop-poll"
+    ],
+    "src/backend/macos/ax/press.rs::prefers_the_smaller_of_two_overlapping_siblings": [
+      "blood.press-tie"
+    ],
+    "src/backend/macos/ax/press.rs::refuses_to_press_a_pane_sized_element": ["blood.press-area"],
+    "src/backend/macos/ax/press.rs::refuses_to_press_an_element_with_no_area": [
+      "blood.press-clipped"
+    ],
+    "src/backend/macos/ax/press.rs::refuses_to_press_something_the_user_cannot_click": [
+      "blood.press-visible"
+    ],
+    "src/backend/macos/ax/press.rs::resolves_a_coordinate_to_the_deepest_pressable_element": [
+      "blood.press-depth",
+      "mock.browser-tree"
+    ],
+    "src/backend/macos/ax/snapshot.rs::a_child_that_repeats_an_ancestor_is_a_cycle": [
+      "mock.node-cycle"
+    ],
+    "src/backend/macos/ax/webcontent.rs::does_not_poll_populated_truncated_or_expired_snapshots": [
+      "blood.retry",
+      "blood.truncated"
+    ],
+    "src/backend/macos/ax/webcontent.rs::finds_an_empty_web_area_behind_a_populated_one": [
+      "blood.page-index"
+    ],
+    "src/backend/macos/ax/webcontent.rs::keeps_an_ordinary_tree_and_a_budget_limited_walk_alone": [
+      "blood.truncated",
+      "blood.retry"
+    ],
+    "src/backend/macos/ax/webcontent.rs::never_retries_a_truncated_walk": ["blood.truncated"],
+    "src/backend/macos/ax/webcontent.rs::pid_records_expire_and_reads_do_not_renew_them": [
+      "blood.ttl",
+      "blood.pid-expired"
+    ],
+    "src/backend/macos/ax/webcontent.rs::treats_a_childless_web_area_as_missing_content": [
+      "blood.page-index"
+    ],
+    "src/backend/macos/ax/webcontent.rs::treats_a_lone_node_as_missing_content": ["blood.page"],
+    "src/backend/macos/ax/webcontent.rs::waits_for_a_web_area_missing_from_the_native_shell": [
+      "mock.shell"
+    ],
+    "src/backend/macos/capture.rs::a_locked_screen_skips_every_capture_path": [
+      "blood.capture-order"
+    ],
+    "src/backend/macos/capture.rs::an_unlocked_screen_prefers_screen_capture_kit_when_it_is_healthy": [
+      "blood.sck",
+      "mock.timeout",
+      "mock.fallback"
+    ],
+    "src/backend/macos/capture.rs::capture_pixel_size_scales_window_points": [
+      "adapter.scale-pixels"
+    ],
+    "src/backend/macos/capture.rs::display_mode_scale_reports_pixels_per_point": [
+      "adapter.density"
+    ],
+    "src/backend/macos/capture.rs::frame_from_image_keeps_the_top_row_on_top": [
+      "adapter.image-row"
+    ],
+    "src/backend/macos/capture.rs::frame_from_image_uses_the_image_pixel_size": [
+      "adapter.image-size"
+    ],
+    "src/backend/macos/capture.rs::the_locked_screen_message_asks_for_an_unlock_without_promising_a_fallback": [
+      "blood.capture-reason"
+    ],
+    "src/backend/macos/chromium.rs::an_app_without_frameworks_is_still_an_answer": [
+      "adapter.ordinary"
+    ],
+    "src/backend/macos/chromium.rs::an_unreadable_bundle_is_not_cached_as_an_answer": [
+      "adapter.unreadable",
+      "mock.browser-retry"
+    ],
+    "src/backend/macos/chromium.rs::answers_and_caches_the_public_query": ["mock.browser-cache"],
+    "src/backend/macos/chromium.rs::falls_back_to_whole_words_in_the_application_name": [
+      "blood.whole-words"
+    ],
+    "src/backend/macos/chromium.rs::leaves_an_ordinary_cocoa_app_alone": ["adapter.ordinary"],
+    "src/backend/macos/chromium.rs::recognizes_a_rebranded_chromium_browser": ["adapter.framework"],
+    "src/backend/macos/chromium.rs::recognizes_an_electron_app": ["adapter.electron"],
+    "src/backend/macos/input.rs::a_background_pointer_event_names_its_window_and_the_point_inside_it": [
+      "adapter.window-location"
+    ],
+    "src/backend/macos/input.rs::character_keycodes_resolve_quickly": ["adapter.digit"],
+    "src/backend/macos/input.rs::command_digit_chord_resolves_to_a_command_flag": [
+      "blood.chord",
+      "adapter.digit"
+    ],
+    "src/backend/macos/input.rs::shifted_characters_carry_the_shift_flag": ["adapter.shift"],
+    "src/backend/macos/locked_use/approval.rs::a_paused_store_denies_even_a_pending_approval": [
+      "blood.deny-paused"
+    ],
+    "src/backend/macos/locked_use/approval.rs::an_approval_is_consumed_exactly_once": [
+      "blood.once"
+    ],
+    "src/backend/macos/locked_use/approval.rs::an_exhausted_thread_cannot_mint_after_the_pause_is_lifted_elsewhere": [
+      "blood.pause",
+      "blood.attempt-budget"
+    ],
+    "src/backend/macos/locked_use/approval.rs::expiry_is_inclusive_and_rejects_a_clock_that_went_backwards": [
+      "blood.lifetime",
+      "blood.clock"
+    ],
+    "src/backend/macos/locked_use/approval.rs::invalidation_and_a_new_mint_replace_the_old_approval": [
+      "blood.revoke",
+      "blood.once"
+    ],
+    "src/backend/macos/locked_use/approval.rs::mints_lowercase_hex_of_all_32_bytes": [
+      "blood.id-hex"
+    ],
+    "src/backend/macos/locked_use/approval.rs::resuming_clears_the_pause_and_every_budget": [
+      "blood.reset"
+    ],
+    "src/backend/macos/locked_use/approval.rs::the_failure_budget_pauses_after_two_failures_of_one_thread": [
+      "blood.attempt-budget",
+      "blood.pending-clear"
+    ],
+    "src/backend/macos/locked_use/brightness.rs::disabled_dimming_captures_nothing": [
+      "mock.dim",
+      "adapter.no-dimming"
+    ],
+    "src/backend/macos/locked_use/brightness.rs::ignores_invalid_driver_values": [
+      "adapter.display-range",
+      "blood.level"
+    ],
+    "src/backend/macos/locked_use/brightness.rs::snapshot_roundtrips_without_losing_the_original_level": [
+      "blood.level",
+      "blood.uuid"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_cancelled_begin_does_not_count_as_a_failure": [
+      "blood.cancel-begin",
+      "mock.abort"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_consumed_approval_unlocks_and_end_relocks_then_stops_the_guard": [
+      "mock.active",
+      "mock.consume",
+      "mock.end-outcome"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_failed_relock_is_reported_and_the_session_still_ends": [
+      "blood.confirmed",
+      "mock.relocation"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_guard_that_dies_mid_session_relocks_without_pausing": [
+      "blood.guard-exit",
+      "adapter.child-exit"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_lock_call_without_a_locked_observation_is_not_success": [
+      "mock.relocation"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_manual_unlock_does_not_delete_future_pause_state": [
+      "blood.future",
+      "mock.pause-reopen",
+      "adapter.pause-publish"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_missing_plug_in_run_dir_is_unavailable": [
+      "mock.unavailable"
+    ],
+    "src/backend/macos/locked_use/engine.rs::a_persisted_pause_survives_a_restart_until_a_manual_unlock": [
+      "mock.pause-persist",
+      "mock.pause-reopen",
+      "mock.pause-resume"
+    ],
+    "src/backend/macos/locked_use/engine.rs::an_unlock_without_our_approval_is_relocked": [
+      "blood.consume-proof",
+      "mock.consume"
+    ],
+    "src/backend/macos/locked_use/engine.rs::an_unlocked_screen_is_left_alone": ["blood.unlocked"],
+    "src/backend/macos/locked_use/engine.rs::cancellation_during_trigger_revokes_approval": [
+      "blood.cancel-begin",
+      "blood.revoke",
+      "mock.abort",
+      "mock.abort-validation"
+    ],
+    "src/backend/macos/locked_use/engine.rs::dimming_is_passed_to_the_guard_only_when_requested": [
+      "mock.dim"
+    ],
+    "src/backend/macos/locked_use/engine.rs::display_reconfiguration_interrupts_and_pauses_the_session": [
+      "blood.display-change",
+      "mock.last-end"
+    ],
+    "src/backend/macos/locked_use/engine.rs::foreground_refusal_holds_until_the_relock_is_issued": [
+      "mock.relock-fence",
+      "blood.session-block"
+    ],
+    "src/backend/macos/locked_use/engine.rs::guard_start_failures_are_guard_failed": [
+      "mock.guard-start",
+      "adapter.failed-start"
+    ],
+    "src/backend/macos/locked_use/engine.rs::local_input_during_a_session_relocks_and_pauses": [
+      "blood.confirmed",
+      "mock.last-end"
+    ],
+    "src/backend/macos/locked_use/engine.rs::local_input_while_the_guard_starts_pauses_unlocks": [
+      "blood.guard-abort",
+      "mock.takeover"
+    ],
+    "src/backend/macos/locked_use/engine.rs::shutdown_relocks_stops_serving_and_refuses_later_begins": [
+      "mock.disconnect",
+      "mock.shutdown"
+    ],
+    "src/backend/macos/locked_use/engine.rs::takeover_during_trigger_revokes_approval_before_submission": [
+      "mock.takeover",
+      "blood.guard-abort"
+    ],
+    "src/backend/macos/locked_use/engine.rs::the_plug_in_is_denied_outside_an_attempt": [
+      "blood.revoke"
+    ],
+    "src/backend/macos/locked_use/engine.rs::the_session_limit_relocks": [
+      "blood.guard-timeout",
+      "mock.max-session"
+    ],
+    "src/backend/macos/locked_use/engine.rs::trigger_refusals_fail_with_their_stage_and_undo_the_attempt": [
+      "blood.trigger",
+      "mock.occupied"
+    ],
+    "src/backend/macos/locked_use/engine.rs::two_failures_of_one_thread_pause_and_a_manual_unlock_resumes": [
+      "blood.attempt-budget",
+      "blood.reset",
+      "mock.pause-persist",
+      "mock.pause-resume"
+    ],
+    "src/backend/macos/locked_use/engine.rs::unsigned_builds_never_start_anything": [
+      "blood.unsigned"
+    ],
+    "src/backend/macos/locked_use/guard_app.rs::only_the_tagged_click_and_return_pass_through": [
+      "adapter.tag"
+    ],
+    "src/backend/macos/locked_use/guard_process.rs::a_blocked_restore_cannot_delay_relock_or_race_the_next_session": [
+      "adapter.reaper",
+      "adapter.restore-overlap"
+    ],
+    "src/backend/macos/locked_use/guard_process.rs::parses_the_guard_protocol": [
+      "adapter.child-event",
+      "adapter.child-exit"
+    ],
+    "src/backend/macos/locked_use/guard_process.rs::reaper_cleanup_blocks_a_new_guard_until_restoration_finishes": [
+      "adapter.restore-overlap"
+    ],
+    "src/backend/macos/locked_use/line.rs::a_reply_the_plug_in_would_reject_is_never_an_allow": [
+      "blood.reply",
+      "blood.guard-thread"
+    ],
+    "src/backend/macos/locked_use/line.rs::accepts_only_the_exact_request_line": [
+      "blood.grammar",
+      "adapter.peer-request"
+    ],
+    "src/backend/macos/locked_use/line.rs::allow_round_trips_through_the_plug_in_parser": [
+      "blood.id-hex",
+      "blood.lifetime",
+      "blood.reply"
+    ],
+    "src/backend/macos/locked_use/line.rs::every_deny_reason_round_trips": [
+      "blood.once",
+      "blood.clock",
+      "blood.deny-paused",
+      "blood.grammar",
+      "blood.revoke"
+    ],
+    "src/backend/macos/locked_use/pause.rs::a_missing_file_is_not_paused_and_a_saved_pause_round_trips": [
+      "mock.pause-persist",
+      "adapter.pause-publish"
+    ],
+    "src/backend/macos/locked_use/pause.rs::a_pause_clears_only_on_a_manual_unlock_after_the_grace": [
+      "blood.grace",
+      "mock.pause-resume"
+    ],
+    "src/backend/macos/locked_use/pause.rs::future_pause_files_are_never_cleared_or_overwritten": [
+      "blood.future",
+      "adapter.pause-publish",
+      "mock.pause-reopen"
+    ],
+    "src/backend/macos/locked_use/pause.rs::reads_version_one_files": ["blood.pause-v1"],
+    "src/backend/macos/locked_use/pause.rs::the_file_is_private_to_the_user": [
+      "adapter.pause-mode"
+    ],
+    "src/backend/macos/locked_use/pause.rs::unknown_or_corrupt_files_fail_safe_to_paused": [
+      "blood.pause-v1",
+      "mock.pause-reopen"
+    ],
+    "src/backend/macos/locked_use/pause.rs::without_a_state_dir_nothing_touches_disk": [
+      "adapter.no-state"
+    ],
+    "src/backend/macos/locked_use/relock.rs::resolves_the_private_lock_function": [
+      "adapter.relock"
+    ],
+    "src/backend/macos/locked_use/signing.rs::an_unsigned_test_binary_is_not_signed": [
+      "adapter.unsigned"
+    ],
+    "src/backend/macos/locked_use/signing.rs::random_bytes_are_produced_and_differ": [
+      "adapter.random"
+    ],
+    "src/backend/macos/locked_use/signing.rs::team_identifiers_are_strictly_shaped": [
+      "adapter.team"
+    ],
+    "src/backend/macos/locked_use/signing.rs::the_requirement_compiles": ["adapter.requirement"],
+    "src/backend/macos/locked_use/socket.rs::drops_peers_that_are_not_the_plug_in": [
+      "adapter.peer"
+    ],
+    "src/backend/macos/locked_use/socket.rs::notices_when_its_socket_file_is_removed": [
+      "adapter.socket-identity"
+    ],
+    "src/backend/macos/locked_use/socket.rs::refuses_to_start_without_the_run_dir": [
+      "adapter.private-owner",
+      "mock.unavailable"
+    ],
+    "src/backend/macos/locked_use/socket.rs::replaces_only_a_stale_socket_of_ours": [
+      "adapter.stale-socket"
+    ],
+    "src/backend/macos/locked_use/socket.rs::serves_the_allowed_peer_and_cleans_up": [
+      "adapter.peer-request",
+      "adapter.private-socket"
+    ],
+    "src/backend/macos/locked_use/socket.rs::the_run_dir_must_be_a_private_directory_we_own": [
+      "adapter.private-owner",
+      "adapter.private-mode"
+    ],
+    "src/backend/macos/locked_use/trigger.rs::distinguishes_empty_nonempty_and_unavailable_count_metadata": [
+      "adapter.metadata"
+    ],
+    "src/backend/macos/locked_use/trigger.rs::falls_back_to_a_single_secure_field_only": [
+      "adapter.secure"
+    ],
+    "src/backend/macos/locked_use/trigger.rs::prefers_the_identified_password_field": [
+      "adapter.identified"
+    ],
+    "src/backend/macos/locked_use/trigger.rs::reveals_by_the_only_focused_user": [
+      "adapter.focused-user"
+    ],
+    "src/backend/macos/mod.rs::launch_target_accepts_names_and_absolute_app_paths": [
+      "blood.launch-mac"
+    ],
+    "src/backend/macos/mod.rs::launch_target_matches_only_the_requested_application": [
+      "blood.launch-match",
+      "blood.launch-scope"
+    ],
+    "src/backend/macos/mod.rs::launch_target_rejects_paths_and_urls_outside_the_contract": [
+      "blood.launch",
+      "blood.launch-null",
+      "blood.no-url"
+    ],
+    "src/backend/macos/mod.rs::scales_the_verification_region_into_capture_pixels": [
+      "blood.crop",
+      "blood.frame-scale"
+    ],
+    "src/backend/macos/mod.rs::tolerates_a_zero_width_window_and_an_edge_point": [
+      "blood.frame-clamp",
+      "blood.frame-scale"
+    ],
+    "src/backend/macos/session.rs::activation_is_refused_whenever_locked": ["blood.activation"],
+    "src/backend/macos/session.rs::background_input_is_allowed_while_locked": ["blood.lock"],
+    "src/backend/macos/session.rs::foreground_input_is_refused_only_while_locked": [
+      "blood.lock",
+      "blood.session-block"
+    ],
+    "src/backend/macos/session.rs::locked_sessions_annotate_passive_results": ["mock.locked-note"],
+    "src/backend/macos/session.rs::probing_the_real_session_does_not_panic": [
+      "adapter.session-state"
+    ],
+    "src/backend/macos/window_list.rs::exact_app_and_id_wins": ["blood.identity"],
+    "src/backend/macos/window_list.rs::excludes_only_the_exact_computer_use_overlay_title": [
+      "adapter.ax-overlay",
+      "mock.app-overlay"
+    ],
+    "src/backend/macos/window_list.rs::stale_id_does_not_match_a_partial_or_other_app_title": [
+      "blood.title",
+      "blood.application-leaf"
+    ],
+    "src/backend/macos/window_list.rs::stale_id_resolves_a_uniquely_recreated_title": [
+      "blood.identity",
+      "blood.title"
+    ],
+    "src/backend/macos/window_list.rs::stale_id_with_an_ambiguous_title_is_an_error": [
+      "blood.ambiguous"
+    ],
+    "src/backend/macos/window_list.rs::stale_id_without_a_title_is_an_error_instead_of_the_largest_window": [
+      "blood.identity",
+      "blood.title"
+    ],
+    "src/backend/mod.rs::effect_verification_is_unverified_when_both_captures_are_unavailable": [
+      "mock.effect-denied",
+      "blood.late-effect"
+    ],
+    "src/backend/mod.rs::effect_verification_retries_after_an_unavailable_early_capture": [
+      "mock.effect-retry",
+      "mock.effect-early"
+    ],
+    "src/backend/mod.rs::effect_verification_without_a_baseline_returns_immediately": [
+      "mock.effect-baseline"
+    ],
+    "src/backend/mod.rs::installed_app_cache_loads_once_and_filters_unicode_queries": [
+      "blood.catalog-case",
+      "blood.catalog-expiry",
+      "blood.catalog-cap"
+    ],
+    "src/backend/mod.rs::installed_app_cache_retries_after_a_loader_failure": [
+      "blood.catalog-retry",
+      "blood.catalog-cancel"
+    ],
+    "src/backend/windows/apps.rs::drains_child_output_while_waiting": [
+      "adapter.catalog-drain",
+      "adapter.catalog-tail"
+    ],
+    "src/backend/windows/apps.rs::keeps_unicode_start_app_names": ["blood.windows-app"],
+    "src/backend/windows/apps.rs::parses_and_filters_start_apps_into_launchable_ids": [
+      "blood.windows-app"
+    ],
+    "src/backend/windows/capture.rs::pads_visible_wgc_bounds_into_window_coordinates": [
+      "adapter.wgc"
+    ],
+    "src/backend/windows/keys.rs::ascii_fallback_maps_letters_and_digits": ["adapter.ascii"],
+    "src/backend/windows/launch.rs::rejects_embedded_nul_in_every_windows_launch_form": [
+      "blood.launch-null"
+    ],
+    "src/backend/windows/mod.rs::rejects_reused_window_handles_from_another_process_or_title": [
+      "blood.windows-pid",
+      "blood.generation-title"
+    ],
+    "src/backend/windows/uia.rs::disables_uia_action_time_focus_changes": [
+      "adapter.uia-focus",
+      "adapter.uia-failed"
+    ],
+    "src/backend/windows/uia.rs::element_actions_keep_a_stable_order_for_live_and_cached_readers": [
+      "blood.uia-order",
+      "blood.actions"
+    ],
+    "src/backend/windows/uia.rs::element_actions_omit_click_for_a_zero_area_element": [
+      "adapter.uia-bounds"
+    ],
+    "src/backend/windows/window_list.rs::excludes_only_the_exact_computer_use_overlay_title": [
+      "mock.app-overlay"
+    ],
+    "src/capture/mod.rs::benchmark_screenshot_encoding": [
+      "blood.png",
+      "adapter.resize-center",
+      "adapter.resize-stride"
+    ],
+    "src/capture/mod.rs::content_hash_covers_every_pixel": ["blood.hash"],
+    "src/capture/mod.rs::crop_and_hash": ["blood.hash", "blood.frame-clamp"],
+    "src/capture/mod.rs::encodes_jpeg_with_downscale_and_note": [
+      "blood.note",
+      "blood.png",
+      "blood.retina"
+    ],
+    "src/capture/mod.rs::encodes_png_without_downscale": ["blood.png", "blood.png-source"],
+    "src/capture/mod.rs::rejects_mismatched_buffers": ["blood.frame-buffer"],
+    "src/capture/mod.rs::retina_scale_is_one_when_downscaled_back_to_points": ["blood.retina"],
+    "src/capture/mod.rs::retina_scale_is_relative_to_window_points": [
+      "blood.retina",
+      "blood.scale"
+    ],
+    "src/capture/mod.rs::uniform_detection": ["blood.uniform"],
+    "src/elements/mod.rs::advertise_ancestor_scroll_adds_scroll_to_the_result_only": [
+      "blood.advertise"
+    ],
+    "src/elements/mod.rs::cache_evicts_per_window_and_across_windows": [
+      "blood.evict",
+      "blood.cache-depth",
+      "blood.aggregate-cap"
+    ],
+    "src/elements/mod.rs::element_id_round_trip": ["blood.index", "blood.snapshot-id"],
+    "src/elements/mod.rs::find_filters_by_role_name_text": ["blood.filter", "blood.snapshot-find"],
+    "src/elements/mod.rs::snapshot_ids_are_unique_and_prefixed": [
+      "blood.snapshot",
+      "blood.snapshot-id"
+    ],
+    "src/elements/mod.rs::using_a_snapshot_protects_it_from_eviction": [
+      "blood.promote",
+      "blood.snapshot-promote"
+    ],
+    "src/elements/mod.rs::with_element_checks_index_range": [
+      "blood.snapshot-promote",
+      "blood.cache-window"
+    ],
+    "src/elements/page.rs::does_not_rewalk_a_populated_truncated_or_pidless_snapshot": [
+      "blood.pidless",
+      "blood.retry",
+      "blood.truncated"
+    ],
+    "src/elements/page.rs::finds_an_empty_page_container_behind_a_populated_one": [
+      "blood.page-index"
+    ],
+    "src/elements/page.rs::keeps_an_ordinary_tree_alone": ["blood.retry"],
+    "src/elements/page.rs::never_retries_a_truncated_walk": ["blood.truncated"],
+    "src/elements/page.rs::notes_a_tree_that_still_has_no_page_content": ["blood.page-note"],
+    "src/elements/page.rs::pid_records_expire_and_reads_do_not_renew_them": [
+      "blood.ttl",
+      "blood.pid-expired"
+    ],
+    "src/elements/page.rs::records_absence_when_the_budget_expires_and_trusts_it_afterwards": [
+      "mock.page-remember"
+    ],
+    "src/elements/page.rs::treats_a_childless_page_container_as_missing_content": [
+      "blood.page-index"
+    ],
+    "src/elements/page.rs::treats_a_lone_tree_as_missing_content": ["blood.lone-page"],
+    "src/elements/page.rs::waits_for_page_content_and_stops_when_it_arrives": ["mock.page-wait"],
+    "src/elements/render.rs::tree_collapses_anonymous_single_child_containers": ["blood.anonymous"],
+    "src/elements/render.rs::tree_collapses_consecutive_clipped_siblings": [
+      "blood.clipped",
+      "blood.clipped-group"
+    ],
+    "src/elements/render.rs::tree_collapses_containers_whose_only_actions_are_ambient": [
+      "blood.ambient",
+      "blood.anonymous"
+    ],
+    "src/elements/render.rs::tree_collapses_groups_that_only_advertise_set_value": [
+      "blood.ambient"
+    ],
+    "src/elements/render.rs::tree_header_is_budgeted_and_states_the_action_convention": [
+      "blood.budget"
+    ],
+    "src/elements/render.rs::tree_keeps_containers_that_carry_information": ["blood.tree-disabled"],
+    "src/elements/render.rs::tree_keeps_native_siblings_of_a_webarea": ["blood.browser-sibling"],
+    "src/elements/render.rs::tree_keeps_short_clipped_runs": ["blood.clipped"],
+    "src/elements/render.rs::tree_marks_zero_area_nodes_clipped": ["blood.clipped"],
+    "src/elements/render.rs::tree_omits_ambient_actions_but_keeps_the_rest": ["blood.ambient"],
+    "src/elements/render.rs::tree_omits_browser_chrome_beside_a_webarea": ["blood.browser-chrome"],
+    "src/elements/render.rs::tree_omits_redundant_and_internal_automation_ids": [
+      "blood.internal-id"
+    ],
+    "src/elements/render.rs::tree_preferring_page_starts_at_the_webarea_without_chrome": [
+      "blood.page-pref",
+      "blood.no-chrome"
+    ],
+    "src/elements/render.rs::tree_rendering_truncates": ["blood.budget", "blood.render-truncate"],
+    "src/elements/render.rs::tree_strips_invisible_formatting_and_quotes_plainly": ["blood.format"],
+    "src/elements/roles.rs::normalizes_platform_roles_without_merging_distinct_controls": [
+      "blood.role",
+      "blood.editable"
+    ],
+    "src/geometry.rs::downscale_plan": ["blood.size", "blood.scale"],
+    "src/geometry.rs::drag_step_bounds": [
+      "blood.drag",
+      "blood.drag-min",
+      "blood.drag-max",
+      "blood.drag-distance"
+    ],
+    "src/geometry.rs::extents_reject_decoration_points": ["blood.decoration"],
+    "src/geometry.rs::lparam_round_trips_negative_coordinates": ["blood.lparam"],
+    "src/host/dispatcher.rs::degrades_for_a_denied_screen_recording_grant_too": [
+      "blood.permission",
+      "mock.capture-denied"
+    ],
+    "src/host/dispatcher.rs::leaves_minimized_pointer_validation_to_the_windows_backend": [
+      "blood.minimized"
+    ],
+    "src/host/dispatcher.rs::locked_use_actions_are_answered_where_unsupported": [
+      "blood.unsupported-platform",
+      "blood.unsigned"
+    ],
+    "src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not": [
+      "blood.lane",
+      "blood.lock-lane",
+      "mock.abort"
+    ],
+    "src/host/dispatcher.rs::locked_use_inputs_are_validated_before_the_backend_runs": [
+      "blood.guard-thread",
+      "blood.guard-limit"
+    ],
+    "src/host/dispatcher.rs::negotiates_protocol_version": ["blood.client"],
+    "src/host/dispatcher.rs::never_degrades_a_cancellation_into_a_partial_observation": [
+      "blood.no-partial-cancel"
+    ],
+    "src/host/dispatcher.rs::rejects_pointer_coordinates_outside_the_target_frame": [
+      "blood.frame",
+      "mock.click-boundary"
+    ],
+    "src/host/dispatcher.rs::rejects_unknown_action": ["blood.unknown"],
+    "src/host/dispatcher.rs::returns_the_tree_with_a_capture_failed_note_when_capture_fails": [
+      "blood.observe"
+    ],
+    "src/host/dispatcher.rs::still_fails_when_only_a_screenshot_was_requested": [
+      "blood.capture-only"
+    ],
+    "src/host/mod.rs::host_answers_malformed_unknown_and_shutdown_requests": [
+      "blood.bad-envelope",
+      "blood.unknown",
+      "mock.shutdown"
+    ],
+    "src/host/writer.rs::preserves_line_boundaries_under_concurrent_producers": [
+      "mock.line-boundary"
+    ],
+    "src/protocol/actions.rs::app_search_ignores_launch_id_path_segments": ["blood.catalog"],
+    "src/protocol/actions.rs::app_search_matches_a_launch_id_filename_that_differs_from_the_display_name": [
+      "blood.apps-name"
+    ],
+    "src/protocol/actions.rs::app_search_matches_an_aumid_package_name_without_truncating_at_the_vendor": [
+      "blood.apps-name"
+    ],
+    "src/protocol/actions.rs::app_search_matches_non_ascii_case": ["blood.catalog-case"],
+    "src/protocol/actions.rs::app_search_still_matches_a_running_app_by_executable_path": [
+      "blood.apps-path"
+    ],
+    "src/protocol/actions.rs::click_count_validation": ["blood.click"],
+    "src/protocol/actions.rs::click_input_accepts_numeric_strings_and_defaults": [
+      "blood.coords",
+      "blood.arguments",
+      "blood.input-effect",
+      "blood.shape"
+    ],
+    "src/protocol/actions.rs::click_input_parses_mouse_button": ["blood.button"],
+    "src/protocol/actions.rs::click_input_rejects_blank_coordinates": ["blood.decimal-reject"],
+    "src/protocol/actions.rs::does_not_merge_an_unrelated_window_that_only_mentions_the_app_in_its_title": [
+      "blood.apps-disambiguate"
+    ],
+    "src/protocol/actions.rs::find_elements_serializes_stale_snapshot_as_a_normal_refusal": [
+      "mock.unknown-snapshot",
+      "blood.refusal"
+    ],
+    "src/protocol/actions.rs::groups_windows_by_app": ["blood.app", "mock.active-app"],
+    "src/protocol/actions.rs::hello_uses_camel_case": ["blood.hello-name"],
+    "src/protocol/actions.rs::interactive_result_serializes_refusal_shape": ["blood.refusal"],
+    "src/protocol/actions.rs::launch_app_input_defaults_to_background_mode": ["blood.launch-lane"],
+    "src/protocol/actions.rs::launch_result_reports_the_delivery_that_really_happened": [
+      "blood.launch-visible",
+      "blood.lock-note"
+    ],
+    "src/protocol/actions.rs::merges_installed_app_with_matching_running_id": [
+      "blood.installed-id",
+      "blood.catalog-merge"
+    ],
+    "src/protocol/actions.rs::scroll_uses_camel_case_deltas": ["blood.scroll"],
+    "src/protocol/keys.rs::function_and_numpad_keys": [
+      "blood.numkey",
+      "blood.function",
+      "blood.numpad"
+    ],
+    "src/protocol/keys.rs::mac_synonyms": ["blood.aliases"],
+    "src/protocol/keys.rs::modifiers_only_chord_has_no_keys": ["blood.only-shift"],
+    "src/protocol/keys.rs::parses_modifier_chords": ["blood.chord"],
+    "src/protocol/keys.rs::plus_literal_handling": ["blood.plus"],
+    "src/protocol/keys.rs::rejects_empty_and_multi_char_tokens": ["blood.tokens"],
+    "src/protocol/locked_use.rs::begin_applies_defaults": ["blood.guard-default"],
+    "src/protocol/locked_use.rs::begin_cleans_overlay_text_and_clamps_the_session": [
+      "blood.guard-lines",
+      "blood.guard-cleaning",
+      "blood.guard-limit",
+      "blood.guard-clamp"
+    ],
+    "src/protocol/locked_use.rs::begin_rejects_thread_ids_outside_the_socket_alphabet": [
+      "blood.thread-id",
+      "blood.guard-thread"
+    ],
+    "src/protocol/locked_use.rs::begin_results_serialize_with_camel_case_and_omit_absent_fields": [
+      "blood.guard-outcome",
+      "blood.already"
+    ],
+    "src/protocol/locked_use.rs::end_and_status_match_the_wire_contract": [
+      "mock.end-outcome",
+      "mock.last-end"
+    ],
+    "src/protocol/mod.rs::malformed_line_salvages_id": ["blood.id-salvage", "blood.u64-id"],
+    "src/protocol/mod.rs::malformed_line_yields_null_id_error": ["blood.null-id"],
+    "src/protocol/mod.rs::parses_ascii_escaped_unicode": ["blood.valid-unicode"],
+    "src/protocol/mod.rs::response_line_is_single_line_json": ["blood.line", "mock.line-boundary"],
+    "src/protocol/window.rs::app_matching_uses_leaf_names": [
+      "blood.leaf",
+      "blood.application-leaf"
+    ],
+    "src/protocol/window.rs::window_info_uses_the_typescript_display_name_field": [
+      "blood.display-name"
+    ],
+    "src/protocol/window.rs::window_ref_accepts_string_ids_and_extra_fields": [
+      "blood.window-number"
+    ],
+    "tests/macos_smoke.rs::reports_tcc_state_and_returns_structured_permission_failures": [
+      "blood.hello-tcc",
+      "blood.capture-grant",
+      "mock.capture-denied",
+      "mock.ax-permission",
+      "blood.screen-grant"
+    ],
+    "tests/protocol_roundtrip.rs::hello_flag_emits_bare_handshake": [
+      "blood.version",
+      "blood.platform",
+      "blood.hello-name"
+    ],
+    "tests/protocol_roundtrip.rs::no_shipped_refusal_hint_offers_a_takeover": ["blood.hints"],
+    "tests/protocol_roundtrip.rs::parses_the_canonical_input_fields": [
+      "blood.actions",
+      "blood.scroll"
+    ],
+    "tests/protocol_roundtrip.rs::preserves_window_unavailable_recovery_text": ["blood.stale"],
+    "tests/protocol_roundtrip.rs::refusal_hints_offer_background_routes_and_never_a_takeover": [
+      "blood.hints",
+      "blood.context",
+      "blood.pointer-scroll"
+    ],
+    "tests/protocol_roundtrip.rs::replays_protocol_v1_fixture": [
+      "blood.client",
+      "blood.unknown",
+      "mock.shutdown"
+    ],
+    "tests/protocol_roundtrip.rs::wire_enum_fixture_matches_rust": [
+      "blood.actions",
+      "blood.uia-order"
+    ],
+    "tests/win32_window.rs::drives_a_window_in_the_background_without_changing_foreground": [
+      "blood.win32-background",
+      "blood.windows-pid",
+      "adapter.uia-focus",
+      "adapter.uia-failed",
+      "mock.window-scope",
+      "mock.invoke"
+    ],
+    "tests/win32_window.rs::notes_chromium_class_chains_but_not_ordinary_ones": [
+      "adapter.chromium-parent",
+      "adapter.chromium-root",
+      "blood.chromium-note"
+    ],
+    "tests/x11_xvfb.rs::sends_background_events_and_captures_an_xwayland_window": [
+      "blood.x11-background",
+      "adapter.x11-name",
+      "adapter.x11-modifiers",
+      "blood.display"
+    ]
+  }
+}

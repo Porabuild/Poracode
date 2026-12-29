@@ -1,0 +1,120 @@
+namespace computer_use
+
+// The installed plug-in consumes this v1 approval in the current helper's
+// lifetime. Neither the approval nor its random identifier is persisted.
+priv struct Approval {
+    id: str = "", owner: str = "", issued: u64 = 0, consumed: bool = false
+}
+
+priv struct Guard {
+    paused: bool = false, writable: bool = true, paused_at: Option<u64> = .None,
+    failures: Map<str,u32> = Map.new(), approval: Approval = Approval {},
+    active: bool = false, until: u64 = 0, last_reason: str = "", last_at: u64 = 0
+}
+
+priv fn approval_id(id: str) -> bool {
+    if id.len() != 64 { return false }
+    for i in 0..64 {
+        let c = id.byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn excessive(g: Guard, owner: str) -> bool {
+    (g.failures.lookup(owner) ?? 0) >= 2
+}
+
+priv fn mint(mut g: Guard, owner: str, random: [u8], now: u64) -> bool {
+    if g.paused || excessive(g,owner) || !valid_thread(owner) || random.len() != 32 { return false }
+    g.approval = Approval { id: std.enc.hex_str(random), owner: owner.clone(), issued: now }
+    true
+}
+
+priv fn consume(mut g: Guard, request_line: str, now: u64, stopped: bool) -> str {
+    if request_line != "CONSUME 1\n" { return "DENY 1 bad_request\n" }
+    if stopped { g.approval = Approval {} }
+    if g.paused { return "DENY 1 paused\n" }
+    if !approval_id(g.approval.id) || !valid_thread(g.approval.owner) { return "DENY 1 none_pending\n" }
+    if g.approval.consumed { return "DENY 1 consumed\n" }
+    if now < g.approval.issued || now - g.approval.issued > 30000 { return "DENY 1 expired\n" }
+    let line = "ALLOW 1 ${g.approval.id} ${g.approval.issued} ${g.approval.owner}\n"
+    if line.len() > 256 { return "DENY 1 none_pending\n" }
+    g.approval.consumed = true
+    line
+}
+
+priv fn begin_result(outcome: str, stage: str, id: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("outcome",outcome)
+    if !stage.is_empty() { w.field_str("stage",stage) }
+    if !id.is_empty() { w.field_str("approvalId",id) }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn unavailable_guard(mac: bool) -> str {
+    begin_result("unavailable",if mac { "unsigned_build" } else { "unsupported_platform" },"")
+}
+
+priv fn guard_preflight(g: Guard, info: Session, owner: str) -> Option<str> {
+    if !info.signed { return .Some(unavailable_guard(true)) }
+    if g.active { return .Some(begin_result("already_active","","")) }
+    if excessive(g,owner) { return .Some(begin_result("failed","budget_exhausted","")) }
+    if g.paused { return .Some(begin_result("paused","","")) }
+    if !info.locked { return .Some(begin_result("not_locked","","")) }
+    .None
+}
+
+priv fn pause(mut g: Guard, now: u64) {
+    g.paused = true
+    g.paused_at = .Some(now)
+    g.approval = Approval {}
+}
+
+priv fn record_failed(mut g: Guard, owner: str, local: bool, now: u64) -> str {
+    let count = (g.failures.lookup(owner) ?? 0u32).saturating_add(1)
+    if g.failures.len() < 4096 || g.failures.contains(owner) { g.failures.insert(owner.clone(),count) }
+    if local || count >= 2 || g.failures.len() >= 4096 {
+        pause(mut g,now)
+        return if local { "local_input" } else { "budget_exhausted" }
+    }
+    ""
+}
+
+priv fn should_resume(g: Guard, now: u64, locked_now: bool) -> bool {
+    if !g.paused || !g.writable || g.active || locked_now { return false }
+    if g.paused_at is .Some(at) { return now.saturating_sub(at) >= 5000 }
+    true
+}
+
+priv fn resume(mut g: Guard) {
+    g.paused = false
+    g.paused_at = .None
+    g.failures.clear()
+}
+
+priv fn finish_session(mut g: Guard, reason: str, now: u64, confirmed: bool) -> bool {
+    g.active = false
+    g.approval = Approval {}
+    g.last_reason = reason.clone()
+    g.last_at = now
+    if !confirmed || reason == "local_input" || reason == "display_changed" {
+        pause(mut g,now)
+        return true
+    }
+    false
+}
+
+priv fn guard_reason(event: i32, now: u64, until: u64) -> str {
+    match event {
+        2 => "local_input", 3 => "display_changed", 4 => "guard_exited",
+        _ => if now >= until { "max_session" } else { "" }
+    }
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { ns.to_u64()/1000000 }
+}

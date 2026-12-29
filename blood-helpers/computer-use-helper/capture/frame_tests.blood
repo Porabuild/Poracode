@@ -1,0 +1,49 @@
+namespace computer_use
+
+test "capture policy checks permissions and locked state before the capture method" {
+    let ready = Session { recording: true }
+    assert capture_path(ready,true,true)? == 1 && capture_path(ready,false,true)? == 2
+    assert (try capture_path(Session {},true,true)).is_err()
+    assert (try capture_path(Session { locked: true, recording: true },true,true)).is_err()
+    assert LOCK_MESSAGE.contains("unlock the screen") && !LOCK_MESSAGE.contains("fallback")
+}
+
+test "opaque BGRA shape, uniform, crop and every-pixel checks" {
+    provide { Desktop } {
+        let pixels = Vec.filled<u8>(64 * 48 * 4,0)
+        assert (try load_frame(0,0,[])).is_err() && (try load_frame(2,2,pixels[0..15])).is_err()
+        let f = load_frame(64,48,pixels)?
+        defer Desktop.drop_frame(f.handle)
+        assert Desktop.uniform(f.handle) == 2
+        let baseline = Desktop.hash(f.handle,f.size)
+        let sample = Rect { width: 16, height: 16 }
+        let small = Desktop.hash(f.handle,sample)
+        for pos in [0u64,63,47*64,47*64+63,24*64+32] {
+            pixels[4*pos] = 255
+            assert Desktop.load(f.handle,64,48,pixels) == 1
+            assert Desktop.hash(f.handle,f.size) != baseline
+            assert (Desktop.hash(f.handle,sample) != small) == (pos == 0)
+            pixels[4*pos] = 0
+        }
+        pixels[3] = 255
+        assert Desktop.load(f.handle,64,48,pixels) == 1 && Desktop.hash(f.handle,f.size) == baseline
+        let white = Vec.filled<u8>(64 * 48 * 4,255)
+        assert Desktop.load(f.handle,64,48,white) == 1 && Desktop.uniform(f.handle) == 1
+    }
+}
+
+test "native JPEG and PNG encoders preserve window units and orientation metadata" {
+    provide { Desktop } {
+        let pixels = Vec.filled<u8>(400 * 200 * 4,0)
+        let f = load_frame(400,200,pixels)?
+        defer Desktop.drop_frame(f.handle)
+        let window = Rect { x: -9, y: 7, width: 200, height: 100 }
+        let jpg = encode_shot(f,window,Observation { dimension: 100 })?
+        assert jpg.json.contains("\"data\":\"/9j/") && jpg.json.contains("\"width\":100")
+        assert jpg.note.contains("divide screenshot x/y by 0.5")
+        let png = encode_shot(f,window,Observation { format: "png", dimension: 0 })?
+        assert png.json.contains("\"data\":\"iVBOR") && png.json.contains("\"originX\":-9")
+        assert png.json.contains("\"scale\":2.0") && !png.note.is_empty()
+        assert encode_shot(f,window,Observation { dimension: 200 })?.note.is_empty()
+    }
+}

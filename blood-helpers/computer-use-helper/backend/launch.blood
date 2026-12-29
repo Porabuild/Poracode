@@ -1,0 +1,159 @@
+namespace computer_use
+
+priv fn letter(c: u8) -> bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+
+priv fn scheme(app: str, windows: bool) -> bool {
+    if app.is_empty() || (!windows && !letter(app.byte(0))) { return false }
+    for j in 0..app.len() {
+        let c = app.byte(j)
+        if c == 58 { return j > 0 }
+        if !letter(c) && !(c >= 48 && c <= 57) && c != 43 && c != 45 && c != 46 { return false }
+    }
+    false
+}
+
+priv fn validate_launch(app: str, os: str) fails { Failure } {
+    let win = os == "win32"
+    let mac = os == "darwin"
+    if app.is_empty() || app.contains("\u{0}") || app.len() > 32768 {
+        if win { fail invalid("app is required") }
+        if mac { fail invalid("app must be a non-empty application name or absolute .app path") }
+        fail invalid("app must be a non-empty executable name or absolute path")
+    }
+    if app.starts_with("\\\\") || app.starts_with("//") {
+        if mac { fail invalid("UNC paths are not supported on macOS") }
+        fail invalid("UNC paths are not allowed for launch_app.")
+    }
+    if win {
+        if ascii_lower(app).starts_with("shell:appsfolder\\") { return }
+        if app.len() >= 3 && letter(app.byte(0)) && app.byte(1) == 58 &&
+            (app.byte(2) == 47 || app.byte(2) == 92) { return }
+    }
+    if !mac && scheme(app,win) { fail invalid("URL schemes are not allowed for launch_app.") }
+    if !win {
+        for part in std.text.split(app,"/") {
+            if part == ".." || (mac && (app == "." || app.starts_with("./"))) {
+                if mac { fail invalid("app paths may not contain relative path components") }
+                fail invalid("Parent traversal is not allowed for launch_app.")
+            }
+        }
+        if app.starts_with("/") {
+            if mac && !app.ends_with(".app") { fail invalid("absolute macOS application paths must end in .app") }
+            return
+        }
+    }
+    if mac && (app.starts_with("-") || app.contains("/") || app.contains("\\") || scheme(app,false)) {
+        fail invalid("app must be an application name or absolute .app path")
+    }
+    if app.contains("/") || app.contains("\\") { fail invalid("Relative paths are not allowed for launch_app.") }
+}
+
+priv fn launch_targets(app: str, os: str) -> Vec<str> {
+    if os == "win32" {
+        match ascii_lower(app) {
+            "calc" | "calculator" => return ["calc.exe","shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
+            "notepad" => return ["notepad.exe"],
+            _ => {}
+        }
+    }
+    [app.clone()]
+}
+
+priv fn launch_matches(w: Window, app: str, os: str) -> bool {
+    let name = ascii_lower(app)
+    if os == "darwin" {
+        if app.starts_with("/") { return w.app == app }
+        return ascii_lower(w.name) == name || ascii_lower(app_leaf(w.app)) == name
+    }
+    if os == "win32" {
+        let leaf = ascii_lower(app_leaf(w.app))
+        let title = ascii_lower(w.title)
+        let hints: Vec<str> = if name == "calc" || name == "calculator" {
+            ["calculator","calculatorapp","applicationframehost"]
+        } else { [app_leaf(name)] }
+        for hint in hints { if leaf.contains(hint) || title.contains(hint) { return true } }
+        return false
+    }
+    matches_app(w,app) || (name == "terminal" && matches_app(w,"x-terminal-emulator")) ||
+        ((name == "files" || name == "file manager") && matches_app(w,"xdg-open"))
+}
+
+priv fn settle(move w: Window, token: u64) -> Window needs { Desktop, Tokens, std.sys.Clock } {
+    let until = wire.milliseconds() + 1000
+    while wire.milliseconds() < until && Tokens.stopped(token) == 0 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let rows = enumerate(false,w.info.id,token) ?? []
+        let found = for row in rows {
+            if row.info.id != w.info.id || row.info.pid != w.info.pid { continue }
+            if row.info.frame == w.info.frame { return row.clone() }
+            w = row.clone()
+            break true
+        } else { false }
+        if !found { break }
+    }
+    w
+}
+
+priv fn launched(window: Option<Window>, foreground: bool, locked: bool, os: str) -> str {
+    let d = Delivery { route: "launch", foreground }
+    if locked { d.notes.push("screen_locked") }
+    if window is .Some(w) {
+        d.verified = "confirmed"
+        return "{\"ok\":true,\"window\":${window_json(w)},\"delivery\":${delivery_json(d)}}"
+    }
+    let note = if os == "win32" {
+        "App launched but no window became available within the timeout. Call list_windows to find it."
+    } else { "Application launched, but no window appeared within 3 seconds." }
+    "{\"ok\":true,\"window\":null,\"note\":${std.json.encode(note)},\"delivery\":${delivery_json(d)}}"
+}
+
+priv fn launch(input: Input, info: Session, token: u64) -> str needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let os = wire.platform()
+    let app = trimmed(input.app)
+    validate_launch(app,os)?
+    let foreground = os != "darwin" || input.foreground
+    if foreground && (info.locked || info.active) {
+        return "{\"ok\":false,\"window\":null,\"refused\":${refused_json(screen_locked())}}"
+    }
+    let old: Set<i64> = Set.new()
+    let pids: Set<u32> = Set.new()
+    for w in enumerate(false,0,token)? {
+        let _ = old.insert(w.info.id)
+        if launch_matches(w,app,os) { let _ = pids.insert(w.info.pid) }
+    }
+    let hints = launch_hints(app)
+    let started = false
+    for target in launch_targets(app,os) {
+        check_cancel(token)?
+        let pid = Desktop.launch(target,if foreground { 1 } else { 0 },token)
+        if pid < 0 { continue }
+        started = true
+        let deadline = wire.milliseconds() + 3000
+        while wire.milliseconds() < deadline {
+            check_cancel(token)?
+            let existing: Option<Window> = .None
+            for w in enumerate(false,0,token)? {
+                if os == "linux" && pid > 0 && !target.ends_with(".desktop") && w.info.pid == pid.to_u32() {
+                    return launched(.Some(w.clone()),foreground,info.locked,os)
+                }
+                if !launch_matches(w,app,os) && !matches_hints(w,hints) { continue }
+                if os == "darwin" {
+                    if !old.contains(w.info.id) || !pids.contains(w.info.pid) {
+                        return launched(.Some(settle(w.clone(),token)),foreground,info.locked,os)
+                    }
+                    if existing.is_none() { existing = .Some(w.clone()) }
+                } else if !old.contains(w.info.id) { return launched(.Some(w.clone()),foreground,false,os) }
+            }
+            if existing is .Some(row) { return launched(.Some(settle(move row,token)),foreground,info.locked,os) }
+            std.sys.Clock.sleep(std.time.millis(if os == "win32" { 150 } else { 100 }))
+        }
+    }
+    check_cancel(token)?
+    if started { return launched(.None,foreground,info.locked,os) }
+    let message = match os {
+        "darwin" => "/usr/bin/open could not launch $app",
+        "win32" => "Unable to launch app: $app",
+        _ => "Failed to launch $app: No such file or directory (os error 2)"
+    }
+    fail Failure { code: "internal", message }
+}

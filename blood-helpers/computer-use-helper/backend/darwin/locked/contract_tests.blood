@@ -1,0 +1,127 @@
+namespace computer_use
+
+test "single-use approvals retain all 32 bytes and reject replay and invalidation" {
+    let g = Guard {}
+    let random = [0xabu8;32]
+    assert mint(mut g,"thread-1",random,123)
+    let id = std.text.repeat("ab",32)
+    assert g.approval.id == id && consume(mut g,"CONSUME 1\n",124,false) == "ALLOW 1 $id 123 thread-1\n"
+    assert consume(mut g,"CONSUME 1\n",125,false) == "DENY 1 consumed\n"
+    assert mint(mut g,"thread-2",[0u8;32],126)
+    assert g.approval.id != id && !g.approval.consumed
+    assert consume(mut g,"CONSUME 1\n",127,true) == "DENY 1 none_pending\n"
+    assert consume(mut g,"CONSUME 1\n",127,false) == "DENY 1 none_pending\n"
+}
+
+test "socket reply grammar checks expiry, clock rollback and exact request" {
+    let g = Guard {}
+    assert mint(mut g,"thread",[0u8;32],2)
+    assert consume(mut g,"CONSUME 1\n",2,false).starts_with("ALLOW ")
+    assert mint(mut g,"thread",[0u8;32],2)
+    for line in ["CONSUME 1","CONSUME 1\r\n","CONSUME 2\n"," CONSUME 1\n","CONSUME 1\nmore"] {
+        assert consume(mut g,line,2,false) == "DENY 1 bad_request\n"
+    }
+    assert consume(mut g,"CONSUME 1\n",1,false) == "DENY 1 expired\n"
+    assert consume(mut g,"CONSUME 1\n",30003,false) == "DENY 1 expired\n"
+    assert consume(mut g,"CONSUME 1\n",30002,false).starts_with("ALLOW 1 ")
+    g.approval.id = std.text.repeat("A",64)
+    g.approval.consumed = false
+    assert consume(mut g,"CONSUME 1\n",2,false) == "DENY 1 none_pending\n"
+    g.approval.id = std.text.repeat("b",64)
+    g.approval.owner = "x\ny"
+    assert consume(mut g,"CONSUME 1\n",2,false) == "DENY 1 none_pending\n"
+}
+
+test "failure budget isolates threads and manual unlock clears every budget" {
+    let g = Guard {}
+    assert record_failed(mut g,"A",false,10).is_empty()
+    assert record_failed(mut g,"B",false,11).is_empty()
+    assert !g.paused && mint(mut g,"A",[1u8;32],12)
+    assert record_failed(mut g,"A",false,13) == "budget_exhausted"
+    assert g.paused && !mint(mut g,"B",[1u8;32],14)
+    assert consume(mut g,"CONSUME 1\n",15,false) == "DENY 1 paused\n"
+    g.paused = false
+    assert !mint(mut g,"A",[1u8;32],15)
+    g.paused = true
+    assert !should_resume(g,5012,false) && !should_resume(g,5013,true) && should_resume(g,5013,false)
+    g.active = true
+    assert !should_resume(g,5013,false)
+    g.active = false
+    resume(mut g)
+    assert !g.paused && g.failures.is_empty() && mint(mut g,"A",[2u8;32],6013)
+}
+
+test "pause v1 compatibility refuses to modify invalid and future files" {
+    assert pause_file("{\"schemaVersion\":1,\"paused\":false}") == .Some(false)
+    assert pause_file(pause_json("local_input",12)) == .Some(true)
+    assert pause_file(pause_json("budget_exhausted",12)) == .Some(true)
+    for raw in ["", "{bad", "{\"paused\":false}", "{\"schemaVersion\":2,\"paused\":false}",
+        "{\"schemaVersion\":1,\"paused\":false,\"paused\":true}", "{\"schemaVersion\":1,\"paused\":true,\"reason\":\"new\"}"] {
+        assert pause_file(raw).is_none()
+    }
+    assert !should_resume(Guard { paused: true, writable: false },999999,false)
+    assert should_resume(Guard { paused: true },1,false)
+}
+
+test "brightness snapshots are bounded finite values tied to a display identity" {
+    assert valid_brightness("[]")
+    assert valid_brightness("[{\"display\":10,\"uuid\":\"our-display\",\"original\":0.615}]")
+    for raw in ["", "null", "{}", "[{\"display\":42,\"uuid\":\"\",\"original\":0.5}]",
+        "[{\"display\":3,\"uuid\":\"id\",\"original\":1.1}]", "[{\"display\":3,\"uuid\":\"id\",\"original\":-1}]",
+        "[{\"display\":-1,\"uuid\":\"id\",\"original\":0}]"] { assert !valid_brightness(raw) }
+}
+
+test "begin preflight separates signing, lock, active and paused outcomes" {
+    assert unavailable_guard(false) == "{\"outcome\":\"unavailable\",\"stage\":\"unsupported_platform\"}"
+    let info = Session { locked: true }
+    let g = Guard {}
+    assert (guard_preflight(g,info,"x") ?? "") == "{\"outcome\":\"unavailable\",\"stage\":\"unsigned_build\"}"
+    info.signed = true
+    assert guard_preflight(g,info,"x").is_none()
+    info.locked = false
+    assert guard_preflight(g,info,"x") == .Some("{\"outcome\":\"not_locked\"}")
+    g.active = true
+    assert guard_preflight(g,info,"x") == .Some("{\"outcome\":\"already_active\"}")
+    g.active = false
+    pause(mut g,10)
+    assert guard_preflight(g,info,"x") == .Some("{\"outcome\":\"paused\"}")
+    assert begin_result("unlocked","","xyz") == "{\"outcome\":\"unlocked\",\"approvalId\":\"xyz\"}"
+}
+
+test "begin aborts on cancellation, takeover or missing proof" {
+    for event in [2i32,3,4] {
+        let .Err(abort) = try checked_event(event,false) else { assert false; return }
+        assert abort.stage == "guard_failed" && abort.local == (event != 4)
+    }
+    let .Err(cancel) = try checked_event(1,true) else { assert false; return }
+    assert cancel.cancelled
+    assert (try confirm_unlock(false,false)).is_err()
+    assert (try confirm_unlock(true,true)).is_err()
+    confirm_unlock(false,true)?
+    let .Err(missing) = try verify_trigger(1) else { assert false; return }
+    let .Err(nonempty) = try verify_trigger(2) else { assert false; return }
+    assert missing.stage == "no_password_field" && nonempty.stage == "password_field_not_empty"
+}
+
+test "only interruption or unconfirmed relock pause the next session" {
+    for event in [2i32,3,4,0] {
+        let reason = guard_reason(event,5000,5000)
+        let g = Guard { active: true }
+        assert finish_session(mut g,reason,5010,true) == (event == 2 || event == 3)
+        assert !g.active && g.last_at == 5010 && g.last_reason == reason
+    }
+    assert guard_reason(0,4999,5000).is_empty() && guard_reason(0,5000,5000) == "max_session"
+    assert guard_reason(3,10,5000) == "display_changed" && guard_reason(4,10,5000) == "guard_exited"
+    let g = Guard { active: true }
+    assert finish_session(mut g,"shutdown",1,false) && !g.active && g.paused
+}
+
+test "approval age never allows a future stamp or a repeated grant" (seed: u64) {
+    let g = Guard {}
+    let n = 50000u64
+    assert mint(mut g,"A",[0u8;32],n)
+    let now = n - 500 + seed * 301
+    let allowed = consume(mut g,"CONSUME 1\n",now,false).starts_with("ALLOW ")
+    assert allowed == (now >= n && now <= n+30000)
+    assert !consume(mut g,"CONSUME 1\n",now,false).starts_with("ALLOW ")
+}

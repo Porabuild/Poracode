@@ -1,0 +1,72 @@
+namespace computer_use
+
+// v1 is intentionally shared with older Rust helpers. An unreadable record
+// belongs to a different version until proved otherwise. Never delete it.
+priv fn pause_file(bytes: [u8]) -> Option<bool> {
+    let doc = wire.document(bytes,.LastWins) catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    if !root.is_object() || !wire.unique(root,["schemaVersion","paused","reason","pausedAtMs"]) { return .None }
+    if wire.unsigned(root.get("schemaVersion")?) != .Some(1) { return .None }
+    if root.get("reason") is .Some(reason) && !reason.is_null() {
+        let text = reason.as_str()?
+        if text != "budget_exhausted" && text != "local_input" { return .None }
+    }
+    if root.get("pausedAtMs") is .Some(at) && !at.is_null() && wire.unsigned(at).is_none() { return .None }
+    root.get("paused")?.as_bool()
+}
+
+priv fn pause_json(reason: str, now: u64) -> str {
+    "{\"schemaVersion\":1,\"paused\":true,\"reason\":${std.json.encode(reason)},\"pausedAtMs\":$now}"
+}
+
+priv fn read_pause() -> Option<bool> needs { Desktop } {
+    let bytes = Vec.filled<u8>(65536,0)
+    let n = Desktop.read_pause(mut bytes.slice_mut(0,bytes.len()))
+    if n == -1 { return .Some(false) }
+    if n <= 0 || n > 65536 { return .None }
+    pause_file(bytes[0..n.to_u64()])
+}
+
+priv fn initial_guard(persistent: bool) -> Guard needs { Desktop } {
+    if !persistent || wire.platform() != "darwin" { return Guard {} }
+    let value = read_pause()
+    Guard { writable: value.is_some(), paused: value ?? true }
+}
+
+priv fn save_pause(b: Backend, reason: str, now: u64) needs { Desktop } {
+    if !b.persistent { return }
+    if read_pause().is_none() || Desktop.write_pause(pause_json(reason,now)) == 0 {
+        b.guard.with { mut g => g.writable = false }
+    }
+}
+
+priv fn check_pause(b: Backend) needs { Desktop, std.sys.Clock } {
+    let paused = b.guard.with { mut g => g.paused && g.writable }
+    if !paused { return }
+    let locked_now = probe(b.persistent).locked
+    let now = wall_ms()
+    let clear = b.guard.with { mut g => should_resume(g,now,locked_now) }
+    if clear {
+        if b.persistent && (read_pause().is_none() || Desktop.write_pause("") == 0) { return }
+        b.guard.with { mut g => resume(mut g) }
+    }
+}
+
+priv fn valid_brightness(bytes: [u8]) -> bool {
+    let doc = wire.document(bytes,.LastWins) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    if !root.is_array() || root.len() > 32 { return false }
+    let it = root.elems()
+    while it.next(root) is .Some(row) {
+        if !row.is_object() || !wire.unique(row,["display","uuid","original"]) { return false }
+        let .Some(display) = row.get("display") else { return false }
+        if (wire.unsigned(display) ?? std.u64.MAX) > 4294967295 { return false }
+        let .Some(uuid) = row.get("uuid") else { return false }
+        let id = uuid.as_str() ?? ""
+        if id.is_empty() || id.len() > 64 { return false }
+        let .Some(original) = row.get("original") else { return false }
+        let value = original.as_f64() ?? -1.0
+        if !std.f64.is_finite(value) || value < 0.0 || value > 1.0 { return false }
+    }
+    true
+}

@@ -1,0 +1,89 @@
+namespace computer_use
+
+// This entry replaces main.blood only in a private test workspace. It has no
+// request loop and cannot select a real window or request input or lock use.
+priv fn fixture_tree(count: u64) -> Snapshot {
+    let snapshot = Snapshot { id: snapshot_id(1), window: WindowInfo { id: 1 } }
+    for i in 0..count {
+        let role = if i == 0 { "AXWindow" } else if i == 1 { "AXToolbar" } else if i == 2 { "AXWebArea" }
+            else if i % 4 == 0 { "AXButton" } else if i % 4 == 1 { "AXTextField" } else { "AXStaticText" }
+        let actions: Vec<str> = match i % 4 {
+            0 => ["invoke","click"], 1 => ["set_value","context_menu"], _ => []
+        }
+        snapshot.nodes.push(Node { role: canonical_role(role), actions, name: "Test $i \"語\" 🙂",
+            value: if i % 5 == 0 { "value\n$i" } else { "" },
+            automation: if i % 3 == 0 { "field-$i" } else { "" },
+            bounds: Rect { x: 10, y: i.to_i32() * 15, width: 83, height: if i % 16 < 4 { 1 } else { 14 } },
+            enabled: i % 13 != 0, focused: i == 4, offscreen: i > 50,
+            depth: if i == 0 { 0 } else if i <= 2 { 1 } else { 2 } })
+    }
+    snapshot
+}
+
+priv extern service Pixels {
+    fn gradient(handle: u64, width: i32, height: i32) -> i32 = "pc_cu_gradient"
+}
+
+priv fn fixture_frame(width: u64) -> Frame needs { Desktop, Pixels } fails { Failure } {
+    let size = Rect { width: width.to_i32(), height: (width * 9 / 16).to_i32() }
+    let handle = Desktop.frame()
+    if Pixels.gradient(handle,size.width,size.height) == 0 {
+        Desktop.drop_frame(handle)
+        fail capture_error("invalid fixture size")
+    }
+    Frame { handle, size, method: "test" }
+}
+
+priv fn tree_task(task: str, tree: Snapshot) -> str {
+    if task == "find" { return find(tree,Query { role: "push button", text: "語" }) }
+    if task != "tree" {
+        let (text,cut) = render(tree,MAX_TREE_BYTES,task == "prefer")
+        return "[${std.json.encode(text)},$cut]"
+    }
+    let w = std.bytes.Bytes.new()
+    w.reserve(224*tree.nodes.len())
+    w.push_byte(91)
+    for i in 0..tree.nodes.len() {
+        if i != 0 { w.push_byte(44) }
+        write_node(mut w,tree.nodes[i],tree.id,i,false)
+    }
+    w.push_byte(93)
+    std.bytes.Bytes.into_str(move w) ?? ""
+}
+
+priv fn exercise(args: Vec<str>) -> u8 needs { Desktop, Pixels, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let task = args[0]
+    let width = std.num.parse_u64(args[1]) ?? 0
+    let runs = std.num.parse_u64(args[2]) ?? 0
+    if width == 0 || width > MAX_NODES || runs > 1000 { return 2 }
+    let image = task == "png" || task == "jpeg"
+    if image && (width > 4096 || args.len() < 4) { return 2 }
+    let frame = if image { fixture_frame(width)? } else { Frame { handle: 0 } }
+    defer Desktop.drop_frame(frame.handle)
+    let tree = fixture_tree(if image { 0 } else { width })
+    let window = Rect { x: -40, y: 7, width: (width/2).to_i32(), height: (width*9/32).to_i32() }
+    let options = Observation { dimension: if image { std.num.parse_u64(args[3]) ?? 0 } else { 0 }, format: task.clone() }
+    let times: Vec<u64> = []
+    let bytes: u64 = 0
+    for j in 0..(runs+1) {
+        let start = std.sys.Clock.now()
+        let value = if image {
+            let shot = encode_shot(frame,window,options)?
+            "[${shot.json},${std.json.encode(shot.note)}]"
+        } else { tree_task(task,tree) }
+        let elapsed = std.sys.Clock.now() - start
+        if runs == 0 { return wire.emit(value) }
+        if j == 0 { bytes = value.len() }
+        else {
+            if bytes != value.len() { return 1 }
+            times.push(elapsed)
+        }
+    }
+    wire.emit("{\"times\":${std.json.encode(times)},\"bytes\":$bytes}")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    provide { Desktop, Pixels } { exercise(args) ?? 1 }
+}

@@ -1,0 +1,72 @@
+namespace computer_use
+
+priv struct WindowRef { app: str = "", id: i64 = 0, title: str = "" }
+
+priv struct Observation {
+    screenshot: bool = true, text: bool = false,
+    dimension: u64 = 1280, format: str = "jpeg", nodes: u64 = 2000
+}
+
+priv struct Query {
+    role: str = "", name: str = "", automation: str = "", text: str = "",
+    max_results: u64 = 50, snapshot: Option<str> = .None
+}
+
+priv struct Pointer {
+    x: f64 = 0.0, y: f64 = 0.0, to_x: f64 = 0.0, to_y: f64 = 0.0,
+    dx: f64 = 0.0, dy: f64 = 0.0,
+    count: f64 = 1.0, button: str = "left", steps: Option<u32> = .None
+}
+
+priv struct Input {
+    version: Option<u64> = .None, cancel_id: u64 = 0,
+    window: WindowRef = WindowRef {}, observe: Observation = Observation {},
+    foreground: bool = false, verify: str = "fast",
+    chord: Chord = Chord {}, pointer: Pointer = Pointer {}, key: str = "", text: str = "",
+    app: str = "", query: Query = Query {},
+    element: str = "", operation: str = "invoke", value: str = "",
+    locked: GuardOptions = GuardOptions {}
+}
+
+priv struct Field {
+    name: str, required: bool = false, nullable: bool = false
+}
+
+priv fn required(name: str) -> Field { Field { name: name.clone(), required: true } }
+priv fn optional(name: str) -> Field { Field { name: name.clone(), nullable: true } }
+priv fn defaulted(name: str) -> Field { Field { name: name.clone() } }
+
+// Preserve field order for the positional representation and missing-field
+// diagnostics. Object values are inspected in sorted key order.
+priv struct Schema { name: str, fields: Vec<Field> }
+
+priv fn schema(action: str) -> Schema {
+    let window = required("window")
+    let mode = defaulted("mode")
+    let verify = defaulted("verify")
+    match action {
+        "hello" => Schema { name: "HelloInput", fields: [optional("protocolVersion"), optional("clientVersion")] },
+        "cancel" => Schema { name: "CancelInput", fields: [required("id")] },
+        "list_apps" => Schema { name: "ListAppsInput", fields: [optional("query")] },
+        "get_window" | "activate_window" => Schema { name: "WindowOnlyInput", fields: [window] },
+        "get_window_state" => Schema { name: "GetWindowStateInput", fields: [window, optional("include_screenshot"),
+            optional("include_text"), optional("max_dimension"), optional("format"), optional("tree_max_nodes")] },
+        "click" => Schema { name: "ClickInput", fields: [window, required("x"), required("y"),
+            optional("click_count"), optional("mouse_button"), mode, verify] },
+        "press_key" => Schema { name: "PressKeyInput", fields: [window, required("key"), mode, verify] },
+        "type_text" => Schema { name: "TypeTextInput", fields: [window, required("text"), mode, verify] },
+        "scroll" => Schema { name: "ScrollInput", fields: [window, required("x"), required("y"),
+            required("scrollX"), required("scrollY"), mode, verify] },
+        "drag" => Schema { name: "DragInput", fields: [window, required("from_x"), required("from_y"),
+            required("to_x"), required("to_y"), mode, optional("steps"), verify] },
+        "launch_app" => Schema { name: "LaunchAppInput", fields: [required("app"), mode] },
+        "find_elements" => Schema { name: "FindElementsInput", fields: [window, optional("role"), optional("name"),
+            optional("automation_id"), optional("text"), optional("max_results"), optional("snapshot_id")] },
+        "invoke_element" => Schema { name: "InvokeElementInput", fields: [window, required("element_id"), defaulted("action")] },
+        "set_element_value" => Schema { name: "SetElementValueInput", fields: [window, required("element_id"), required("value")] },
+        "locked_use_begin" => Schema { name: "LockedUseBeginInput", fields: [required("threadId"), optional("overlayTitle"),
+            optional("overlaySubtitle"), defaulted("dimDisplay"), optional("maxSessionMs")] },
+        "locked_use_end" => Schema { name: "LockedUseEndInput", fields: [required("reason")] },
+        _ => Schema { name: "", fields: [] }
+    }
+}

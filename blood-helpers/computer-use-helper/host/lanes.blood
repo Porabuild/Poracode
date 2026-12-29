@@ -1,0 +1,154 @@
+namespace computer_use
+
+priv shareable extern service Tokens {
+    fn new() -> u64 = "pc_cu_token"
+    fn release(handle: u64) = "pc_cu_release"
+    fn cancel(handle: u64) = "pc_cu_cancel"
+    fn stopped(handle: u64) -> i32 = "pc_cu_cancelled"
+    fn exit(status: i32) = "pc_cu_exit"
+}
+
+priv fn check_cancel(token: u64) needs { Tokens } fails { Failure } {
+    if Tokens.stopped(token) != 0 { fail cancelled() }
+}
+
+priv fn changing(action: str) -> bool {
+    match action {
+        "activate_window" | "click" | "press_key" | "type_text" | "scroll" | "drag" |
+        "launch_app" | "invoke_element" | "set_element_value" | "locked_use_begin" => true,
+        _ => false
+    }
+}
+
+priv fn timeout_ms(action: str) -> u64 {
+    match action {
+        "launch_app" => 20000,
+        "locked_use_begin" | "locked_use_end" => 30000,
+        "list_apps" | "get_window_state" | "find_elements" | "click" => 6000,
+        "activate_window" | "press_key" | "type_text" | "scroll" | "drag" |
+        "invoke_element" | "set_element_value" => 5000,
+        _ => 3000
+    }
+}
+
+priv struct Job { request: Request, token: u64, serial: u64 }
+priv struct Completed { serial: u64, line: str }
+
+// The Rust API accepts a burst without rejecting requests or preventing a
+// later cancel from overtaking a blocked lane. Coalesce only wakeups. Each
+// request owns one payload until dequeued, and only the workers execute jobs.
+priv struct Registry {
+    active: Map<u64,u64> = Map.new(), serial: u64 = 0,
+    input: std.VecDeque<Job> = std.VecDeque.new<Job>(),
+    passive: std.VecDeque<Job> = std.VecDeque.new<Job>()
+}
+
+priv struct Host {
+    input: view std.sync.Channel<bool>,
+    passive: view std.sync.Channel<bool>,
+    replies: view std.sync.Channel<str>,
+    budget: std.sync.Semaphore,
+    outstanding: std.sync.Atomic<u64>,
+    requests: view std.sync.Mutex<Registry>,
+    abandoned: std.sync.Atomic<u64>,
+    broken: std.sync.Atomic<bool>,
+}
+
+priv fn cancel_request(s: Host, id: u64) -> bool needs { Tokens } {
+    s.requests.with { mut state =>
+        if state.active.lookup(id) is .Some(token) {
+            Tokens.cancel(token)
+            true
+        } else { false }
+    }
+}
+
+priv fn register(s: Host, move request: Request) needs { Tokens } fails { Failure } {
+    let input = changing(request.action)
+    let id = request.id
+    s.requests.with { mut state =>
+        if state.active.contains(id) { fail invalid("request id $id is already active") }
+        let token = Tokens.new()
+        if token == 0 { fail Failure { code: "internal", message: "cannot allocate cancellation token" } }
+        state.active.insert(id,token)
+        state.serial += 1
+        let job = Job { request: move request, token, serial: state.serial }
+        if input { state.input.push_back(move job) } else { state.passive.push_back(move job) }
+    }
+    if input { let _ = s.input.try_send(true) } else { let _ = s.passive.try_send(true) }
+}
+
+priv fn retire(s: Host, id: u64, timeout: bool) needs { Tokens } {
+    s.requests.with { mut state =>
+        if state.active.remove(id) is .Some(token) {
+            if timeout { Tokens.cancel(token) }
+            Tokens.release(token)
+        }
+    }
+}
+
+priv fn run_job(b: Backend, job: Job) -> str needs { Desktop, Tokens, std.sys.Clock } {
+    let r = job.request
+    let result = try {
+        check_cancel(job.token)?
+        let input = decode(r)?
+        dispatch(b, r.action, input, job.token)?
+    } catch { failure => return error_line(.Some(r.id), failure) }
+    success(r.id, result)
+}
+
+// Two lanes feed one bounded pool. A timed-out worker relinquishes its
+// lane but keeps its own reference. A late reply cannot satisfy a new job.
+@derive(Copy)
+priv struct Work {
+    jobs: view std.sync.Channel<Job>,
+    passive: view std.sync.Channel<Completed>,
+    input: view std.sync.Channel<Completed>
+}
+
+priv fn worker(b: Backend, work: Work) needs { Desktop, Tokens, std.sys.Clock } {
+    loop {
+        let job = work.jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let result = Completed { serial: job.serial, line: run_job(b,job) }
+        Tokens.release(job.token)
+        if changing(job.request.action) { let _ = work.input.send(move result) }
+        else { let _ = work.passive.send(move result) }
+    }
+}
+
+priv fn lane(s: Host, input: bool, signal: std.sync.Channel<bool>, work: Work, done: std.sync.Channel<Completed>)
+    needs { Tokens, std.sys.Clock } {
+    let closed = false
+    loop {
+        if s.abandoned.load(.Acquire) >= 3 { break }
+        let next = s.requests.with { mut state =>
+            if input { state.input.pop_front() } else { state.passive.pop_front() }
+        }
+        let .Some(job) = next else {
+            if closed { break }
+            closed = (try signal.recv()).is_err()
+            continue
+        }
+        let id = job.request.id
+        let action = job.request.action.clone()
+        let serial = job.serial
+        let until = wire.milliseconds() + timeout_ms(action)
+        if work.jobs.send(move job).is_err() { break }
+        let reply: Option<str> = .None
+        loop {
+            let wait = until.saturating_sub(wire.milliseconds())
+            let .Ok(result) = done.recv_timeout(wait * 1000000) else { break }
+            if result.serial != serial { continue }
+            reply = .Some(result.line)
+            break
+        }
+        retire(s,id,reply.is_none())
+        if reply is .Some(line) {
+            enqueue_reply(s,move line)
+        } else {
+            let recycle = s.abandoned.fetch_add(1, .AcqRel) >= 2
+            enqueue_reply(s,error_line(.Some(id), Failure { code: "timeout", message: "$action timed out" }))
+            if recycle { break }
+        }
+    }
+}

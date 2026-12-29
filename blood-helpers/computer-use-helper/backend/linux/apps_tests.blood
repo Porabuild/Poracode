@@ -1,0 +1,31 @@
+namespace computer_use
+
+test "desktop catalog requires a visible launchable application" {
+    let base = "[Desktop Entry]\nType=Application\nName=Editor\n"
+    assert desktop_entry(base).is_none()
+    assert desktop_entry("${base}Exec=/bin/editor\nHidden=TRUE\n").is_none()
+    assert desktop_entry("${base}Exec=sample\nNoDisplay=true\n").is_none()
+    assert desktop_entry("${base}Exec=sample\n[Action]\nHidden=true").is_some()
+    assert desktop_entry("[Desktop Entry]\nType=Link\nName=Foo\nExec=x").is_none()
+    let .Some(dbus) = desktop_entry("${base}DBusActivatable=true\n") else { assert false; return }
+    assert dbus.name == "Editor"
+    let .Some(app) = desktop_entry("${base}TryExec=/usr/bin/absent\nExec=\"/opt/My Editor\" %F\nStartupWMClass=MyEditor\n") else { assert false; return }
+    assert app.try_exec == "/usr/bin/absent"
+    let hints = application_hints("/usr/share/applications/org.test.desktop",app)
+    assert hints.contains("my editor") && hints.contains("org.test") && hints.contains("myeditor")
+    let w = example_window(1,"Editor")
+    assert !matches_hints(w,hints)
+    w.name = "MyEditor"
+    assert matches_hints(w,hints)
+}
+
+test "TryExec rejects non-executable files and relative command paths" {
+    provide { Desktop } {
+        assert Desktop.executable("not/a/program") == 0
+        assert Desktop.executable("/cu-does-not-exist") == 0
+        if wire.platform() != "win32" {
+            assert Desktop.executable("/bin/sh") == 1
+            assert Desktop.executable("/tmp") == 0
+        }
+    }
+}

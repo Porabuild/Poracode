@@ -1,0 +1,117 @@
+namespace computer_use
+
+priv fn read_field(mut i: Input, f: Field, n: std.json.DocNode, action: str) fails { wire.Invalid } {
+    if n.is_null() && f.nullable { return }
+    match f.name {
+        "protocolVersion" => { i.version = .Some(unsigned_value(n, "u32")?) },
+        "clientVersion" => { let _ = string_value(n)? },
+        "id" => { i.cancel_id = unsigned_value(n, "u64")? },
+        "window" => { i.window = window_ref(n)? },
+        "include_screenshot" => { i.observe.screenshot = bool_value(n)? },
+        "include_text" => { i.observe.text = bool_value(n)? },
+        "max_dimension" => {
+            let dimension = decimal(n)?
+            if dimension >= 0.0 { i.observe.dimension = dimension.to_u32().to_u64() }
+        },
+        "format" => { i.observe.format = choice(n, ["jpeg", "png"])? },
+        "tree_max_nodes" => { i.observe.nodes = std.num.clamp(unsigned_value(n, "usize")?, 1, 20000) },
+        "mode" => { i.foreground = choice(n, ["background", "foreground"])? == "foreground" },
+        "verify" => { i.verify = choice(n, ["none", "fast", "effect"])? },
+        "x" | "from_x" => { i.pointer.x = decimal(n)? },
+        "y" | "from_y" => { i.pointer.y = decimal(n)? },
+        "to_x" => { i.pointer.to_x = decimal(n)? },
+        "to_y" => { i.pointer.to_y = decimal(n)? },
+        "scrollX" => { i.pointer.dx = decimal(n)? },
+        "scrollY" => { i.pointer.dy = decimal(n)? },
+        "mouse_button" => { i.pointer.button = string_value(n)? },
+        "click_count" => { i.pointer.count = decimal(n)? },
+        "steps" => { i.pointer.steps = .Some(unsigned_value(n, "u32")?.to_u32()) },
+        "key" => { i.key = string_value(n)? },
+        "text" => {
+            if action == "find_elements" { i.query.text = string_value(n)? }
+            else { i.text = string_value(n)? }
+        },
+        "app" | "query" => { i.app = string_value(n)? },
+        "role" => { i.query.role = string_value(n)? },
+        "name" => { i.query.name = string_value(n)? },
+        "automation_id" => { i.query.automation = string_value(n)? },
+        "snapshot_id" => { i.query.snapshot = .Some(string_value(n)?) },
+        "max_results" => { i.query.max_results = std.num.clamp(unsigned_value(n, "usize")?, 1, 200) },
+        "action" => { i.operation = choice(n, ["invoke", "toggle", "select", "expand", "collapse", "set_value", "scroll", "context_menu", "click"])? },
+        "element_id" => { i.element = string_value(n)? },
+        "value" => { i.value = string_value(n)? },
+        "threadId" => { i.locked.thread = string_value(n)? },
+        "dimDisplay" => { i.locked.dim = bool_value(n)? },
+        "overlayTitle" => { i.locked.title = overlay(string_value(n)?, TITLE) },
+        "overlaySubtitle" => { i.locked.subtitle = overlay(string_value(n)?, SUBTITLE) },
+        "maxSessionMs" => { i.locked.limit_ms = decimal(n)? },
+        "reason" => { i.locked.reason = choice(n, ["turn_end", "disabled", "idle", "shutdown", "host_request"])? },
+        _ => fail wire.Invalid { reason: "unknown input field" }
+    }
+}
+
+priv fn read_struct(n: std.json.DocNode, action: str, spec: Schema) -> Input fails { wire.Invalid } {
+    let input = Input {}
+    if n.is_array() {
+        for j in 0..spec.fields.len() {
+            if n.at(j) is .Some(item) { read_field(mut input, spec.fields[j], item, action)? }
+            else if spec.fields[j].required { fail length_error(j, spec.name, spec.fields.len()) }
+        }
+        if n.len() > spec.fields.len() { fail length_error(n.len(), spec.name, spec.fields.len()) }
+        return input
+    }
+    if !n.is_object() { fail wire.value_mismatch(n, "struct ${spec.name}") }
+    // Sort only known fields. Unknown keys never make a large input quadratic.
+    let present: Vec<Field> = []
+    for field in spec.fields {
+        if n.get(field.name).is_some() { present.push(field.clone()) }
+    }
+    present.sort_by_key { f => f.name.clone() }
+    for field in present {
+        if n.get(field.name) is .Some(node) { read_field(mut input, field, node, action)? }
+    }
+    for field in spec.fields {
+        if field.required && n.get(field.name).is_none() {
+            fail wire.Invalid { reason: "missing field ${wire.quoted(field.name)}" }
+        }
+    }
+    input
+}
+
+priv fn decode_fields(n: std.json.DocNode, action: str, spec: Schema) -> Input fails { wire.Invalid } {
+    if action == "get_window" {
+        if (try read_struct(n, action, spec)) is .Ok(nested) { return nested }
+        return Input { window: window_ref(n)? }
+    }
+    let input = read_struct(n, action, spec)?
+    if action == "locked_use_begin" { validate_begin(mut input.locked)? }
+    if action == "click" {
+        input.pointer.button = button_name(input.pointer.button)?
+        if input.pointer.count != 1.0 && input.pointer.count != 2.0 {
+            fail wire.Invalid { reason: "click_count must be 1 or 2" }
+        }
+    }
+    if action == "press_key" { input.chord = chord(input.key)? }
+    input
+}
+
+priv fn decode(r: Request) -> Input fails { Failure } {
+    let spec = schema(r.action)
+    if spec.name.is_empty() {
+        if r.action == "list_windows" || r.action == "locked_use_status" || r.action == "shutdown" { return Input {} }
+        fail Failure { code: "unknown_action", message: "unknown action: ${r.action}" }
+    }
+    let doc = std.json.Doc.parse_bytes_with(r.input, .{ max_depth: 127 }) catch {
+        std.json.Bad { .. } => fail invalid("invalid request input")
+    }
+    let input = decode_fields(doc.root(), r.action, spec) catch { wire.Invalid { reason } => {
+        if reason.contains("\u{60}window\u{60}") || reason.contains("struct WindowRef") {
+            fail invalid("$reason. \u{60}window\u{60} is the whole window object from list_windows or get_window, not an id.")
+        }
+        fail invalid(reason)
+    } }
+    if input.version is .Some(v) && (v < MIN_CLIENT || v > PROTOCOL) {
+        fail Failure { code: "protocol_mismatch", message: "client protocol $v is incompatible with helper protocol $PROTOCOL" }
+    }
+    input
+}

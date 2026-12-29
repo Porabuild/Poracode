@@ -1,0 +1,55 @@
+namespace computer_use
+
+priv shareable extern service Desktop {
+    fn windows(catalog: i32, target: i64, token: u64) -> u64 = "pc_cu_windows"
+    fn row(handle: u64, index: u64, mut info: WindowInfo) -> i32 = "pc_cu_window"
+    fn text(handle: u64, index: u64, field: i32, mut buffer: [u8]) -> u64 = "pc_cu_window_text"
+    fn free_windows(handle: u64) = "pc_cu_windows_free"
+    fn launch(app: [u8], foreground: i32, token: u64) -> i32 = "pc_cu_launch"
+    fn frame() -> u64 = "pc_cu_frame"
+    fn drop_frame(handle: u64) = "pc_cu_frame_drop"
+    fn load(handle: u64, width: i32, height: i32, bytes: [u8]) -> i32 = "pc_cu_load_pixels"
+    fn grab(handle: u64, window: WindowInfo, path: i32, token: u64, mut size: Rect) -> i32 = "pc_cu_grab"
+    fn frame_error(handle: u64, mut buffer: [u8]) -> u64 = "pc_cu_frame_error"
+    fn uniform(handle: u64) -> i32 = "pc_cu_uniform"
+    fn hash(handle: u64, rect: Rect) -> u64 = "pc_cu_region"
+    fn encode(handle: u64, width: i32, height: i32, png: i32, quality: i32) -> u64 = "pc_cu_encode"
+    fn encoded(handle: u64, mut bytes: [u8]) -> i32 = "pc_cu_encoded"
+    fn tree(window: WindowInfo, title: [u8], limit: u32, hit: i32, pos: Point, token: u64) -> u64 = "pc_cu_tree_open"
+    fn release_tree(handle: u64) = "pc_cu_tree_release"
+    fn retain_tree(handle: u64) = "pc_cu_tree_retain"
+    fn count(handle: u64) -> u32 = "pc_cu_tree_count"
+    fn cut(handle: u64) -> i32 = "pc_cu_tree_cut"
+    fn node(handle: u64, index: u32, live: i32, token: u64, mut attr: Attributes) -> u64 = "pc_cu_node"
+    fn node_field(handle: u64, field: u32, mut buffer: [u8]) -> u64 = "pc_cu_node_field"
+    fn free_node(handle: u64) = "pc_cu_node_free"
+    fn apply(handle: u64, index: u32, action: u32, value: [u8], token: u64) -> i32 = "pc_cu_apply"
+    fn browser(path: [u8]) -> i32 = "pc_cu_browser"
+    fn web_access(pid: u32) -> i32 = "pc_cu_web_access"
+    fn send(g: Gesture, title: [u8], text: [u8], keys: [u32], path: [Point], token: u64, mut report: Report) -> i32 = "pc_cu_send"
+    fn state(path: [u8]) -> i32 = "pc_cu_state"
+    fn clear_state() = "pc_cu_clear_state"
+    fn read_pause(mut bytes: [u8]) -> i64 = "pc_cu_pause_read"
+    fn write_pause(bytes: [u8]) -> i32 = "pc_cu_pause_write"
+    fn guard_app(title: [u8], subtitle: [u8], brightness: [u8]) -> i32 = "pc_cu_guard_run"
+    fn start_guard(title: [u8], subtitle: [u8], dim: i32) -> i32 = "pc_cu_guard_start"
+    fn guard_event(wait: i32) -> i32 = "pc_cu_guard_event"
+    fn trigger(token: u64) -> i32 = "pc_cu_guard_trigger"
+    fn stop_guard(clear: i32) -> i32 = "pc_cu_guard_stop"
+    fn relock() -> i32 = "pc_cu_guard_relock"
+    fn random(mut data: [u8]) -> i32 = "pc_cu_guard_random"
+    fn reply(line: [u8], token: u64) -> i32 = "pc_cu_guard_reply"
+    fn abort_guard() = "pc_cu_guard_abort"
+    fn close_guard() = "pc_cu_guard_close"
+    fn win_probe(window: WindowInfo) -> i32 = "pc_cu_win_probe"
+    fn app_file(path: [u8], mut buffer: [u8]) -> i64 = "pc_cu_app_file"
+    fn executable(name: [u8]) -> i32 = "pc_cu_executable"
+    fn probe() -> u32 = "pc_cu_probe"
+}
+
+priv fn probe(persistent: bool) -> Session needs { Desktop } {
+    let bits = Desktop.probe()
+    Session { accessible: bits & 1 != 0, recording: bits & 2 != 0,
+        locked: bits & 4 != 0, signed: bits & 8 != 0, x11: bits & 16 != 0,
+        display: (bits >> 5) & 3, persistent }
+}
