@@ -418,6 +418,9 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_adopt_rotation(handle, BigInt(req.epoch), BigInt(req.serial), ptr, n),
       );
     },
+    grantRejected(status, bytes) {
+      return !!transfer(bytes, (ptr, n) => exports.poracode_grant_rejected(status, ptr, n));
+    },
     sessionDocument() {
       return guard(() => {
         const capacity = 65536;
@@ -670,7 +673,6 @@ export async function transport(port, redraw, options) {
   function send(req, code, bytes = new Uint8Array()) {
     if (closed || req.epoch !== epoch) return;
     const accepted = port.receive(req, code, bytes);
-    if (!accepted && req.bearer && code === 401) void custody.retire();
     redraw();
     return accepted;
   }
@@ -754,7 +756,12 @@ export async function transport(port, redraw, options) {
         });
         const bytes = await bounded(response);
         try {
-          return { ok: send(req, response.status, bytes), status: response.status };
+          const status = response.status;
+          const grantRejected =
+            req.operation === "token-exchange" &&
+            (status === 400 || status === 401) &&
+            port.grantRejected(status, bytes);
+          return { ok: send(req, status, bytes), status, grantRejected };
         } finally {
           if (req.operation === "token-exchange") bytes.fill(0);
         }

@@ -41,3 +41,12 @@ pub fn uncertain_mutation(status:u64,code:str,phase:RequestPhase) -> bool {
     if status>=400 && status<500 {return false}
     status==0 || status>=500 || code=="invalid_response" || code=="response_too_large"
 }
+
+/// A protected resource can reject an access token after a successful
+/// rotation. Only an explicit rejection from the refresh endpoint itself
+/// is evidence that the stored grant is no longer usable.
+pub fn definitive_refresh_grant_refusal(status:u64,body:str) -> bool {
+    if status!=400 && status!=401 {return false}
+    let code=host_failure(status,body).code
+    code=="invalid_grant" || code=="invalid_refresh_token" || code=="refresh_token_reused"
+}

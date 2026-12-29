@@ -474,8 +474,33 @@ await test("refusing a pairing preserves the previous grant and an expired refre
   await a.exchange(initial, signal, active, async () => ({ ok: false, status: 403 }));
   assert.deepEqual((await vault.read()).version, version);
   assert.ok(await a.restore());
-  await a.exchange(rotation, signal, active, async () => ({ ok: false, status: 401 }));
+  await a.exchange(rotation, signal, active, async () => ({
+    ok: false,
+    status: 401,
+    grantRejected: true,
+  }));
   assert.equal(await vault.read(), null);
   await assert.rejects(b.exchange(rotation, signal, active, b.issue), /replaced/u);
   assert.equal(b.calls.requests, 0);
+});
+
+await test("policy and transport failures preserve the exact stored grant across sibling tabs", async () => {
+  const vault = sessionVault(scope, browser());
+  const version = await vault.save(bytes("unspent"), null, true, active);
+  const a = channel(vault);
+  const b = channel(vault);
+  assert.ok(await a.restore());
+  assert.ok(await b.restore());
+  for (const status of [0, 400, 401, 403, 429, 500, 503]) {
+    await a.exchange(rotation, signal, active, async () => ({ ok: false, status }));
+    const saved = await vault.read();
+    assert.deepEqual(saved.version, version);
+    assert.equal(string(saved.bytes), "unspent");
+    saved.bytes.fill(0);
+  }
+  await b.exchange(rotation, signal, active, b.issue);
+  assert.equal(b.calls.requests, 1);
+  await a.exchange(rotation, signal, active, a.issue);
+  assert.equal(a.calls.requests, 0);
+  assert.deepEqual(a.calls.refresh, ["updated"]);
 });

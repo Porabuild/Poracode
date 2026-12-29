@@ -189,3 +189,102 @@ await test("blocked browser storage leaves the paired document usable without a 
     }
   });
 });
+
+await test("the paired client keeps a live grant after policy denials and a retried 401 but forgets explicit revocation", async () => {
+  await standalone(async ({ link, url }) => {
+    const browser = await chromium.launch();
+    try {
+      const context = await browser.newContext({ serviceWorkers: "block" });
+      context.setDefaultTimeout(12000);
+      const page = await context.newPage();
+      const original = await (await open(page, link)).headerValue("authorization");
+      assert.ok(original);
+      await ensurePrivate(page);
+      const token = "**/oauth/token";
+      const snapshot = "**/api/snapshot*";
+      const denyAccess = (route) =>
+        route.fulfill({
+          status: 401,
+          json: { error: { code: "invalid_access_token", message: "Expired" } },
+        });
+      await context.route(snapshot, denyAccess);
+      const refuse = async (status, code) => {
+        await page.goto("about:blank");
+        const response = page.waitForResponse((r) => path(r) === "/oauth/token");
+        const interceptor = (route) =>
+          route.fulfill({ status, json: code ? { error: { code, message: "Denied" } } : {} });
+        await context.route(token, interceptor);
+        try {
+          const [exchange] = await Promise.all([response, page.goto(url)]);
+          assert.equal(exchange.request().postDataJSON().grantType, "refresh_token");
+          assert.equal(exchange.status(), status);
+          await connect(page).waitFor();
+        } finally {
+          await context.unroute(token, interceptor);
+        }
+      };
+      for (const [status, code] of [
+        [403, "origin_not_allowed"],
+        [400, "invalid_request"],
+        [401, "invalid_access_token"],
+        [401, null],
+        [503, "host_busy"],
+      ]) {
+        await refuse(status, code);
+        await ensurePrivate(page);
+      }
+      // The grant is real. Reject the application request twice and
+      // let the actual owner rotate credentials exactly once in between.
+      const bearers = [];
+      const rotations = [];
+      const observe = (r) => {
+        if (path(r) === "/api/snapshot") bearers.push(r.request());
+        if (path(r) === "/oauth/token") rotations.push(r.status());
+      };
+      await page.goto("about:blank");
+      page.on("response", observe);
+      await page.goto(url);
+      await connect(page).waitFor();
+      page.off("response", observe);
+      assert.deepEqual(rotations, [200]);
+      assert.equal(bearers.length, 2);
+      assert.ok(original === (await bearers[0].headerValue("authorization")));
+      const successor = await bearers[1].headerValue("authorization");
+      assert.ok(successor && successor !== original);
+      await ensurePrivate(page);
+      await context.unroute(snapshot, denyAccess);
+      await page.goto("about:blank");
+      const resumed = await open(page, url);
+      assert.ok((await resumed.headerValue("authorization")) === successor);
+
+      await context.route(snapshot, denyAccess);
+      await refuse(401, "invalid_refresh_token");
+      await page.waitForFunction(async () => {
+        const db = await new Promise((ok, fail) => {
+          const request = indexedDB.open("poracode.blood.sessions");
+          request.onsuccess = () => ok(request.result);
+          request.onerror = () => fail(request.error);
+        });
+        try {
+          const n = await new Promise((ok, fail) => {
+            const q = db.transaction("sessions").objectStore("sessions").count();
+            q.onsuccess = () => ok(q.result);
+            q.onerror = () => fail(q.error);
+          });
+          return n === 0;
+        } finally {
+          db.close();
+        }
+      });
+      const calls = [];
+      page.on("request", (r) => {
+        if (path(r) === "/oauth/token" || path(r) === "/api/snapshot") calls.push(path(r));
+      });
+      await page.goto(url);
+      await connect(page).waitFor();
+      assert.deepEqual(calls, []);
+    } finally {
+      await browser.close();
+    }
+  });
+});

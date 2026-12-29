@@ -35,3 +35,12 @@ pub fn adopt_rotation(handle:u64,epoch:u64,serial:u64,bytes:[u8]) -> bool {
     invalidate_frame(mut s)
     true
 }
+
+/// Do not transfer a token endpoint response back into script. Export
+/// only the decision used by the encrypted storage adapter.
+@export("poracode_grant_rejected")
+pub fn grant_rejected(status:u32,bytes:[u8]) -> bool {
+    if (status!=400 && status!=401) || bytes.len()>protocol.DECODE_LIMIT {return false}
+    let body=std.text.from_utf8_slice(bytes)??return false
+    protocol.definitive_refresh_grant_refusal(status.to_u64(),body)
+}

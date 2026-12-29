@@ -104,10 +104,12 @@ export function sessionCustody(port, options = {}) {
             return;
           }
         }
-        const { status, ok } = await perform();
+        const { status, ok, grantRejected } = await perform();
         if (!valid()) return;
         if (!ok || status !== 200) {
-          if (!initial && [400, 401, 403].includes(status)) await retire();
+          // A proxy denial, blocked origin or expired bearer is not a
+          // refusal of this grant. Only the protocol decoder can retire it.
+          if (!initial && grantRejected === true) await retire();
           return;
         }
         const grant = port.sessionDocument();
