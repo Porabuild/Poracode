@@ -654,7 +654,7 @@ pub fn open_and_migrate(db_path: &Path) -> Result<Connection, String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::{
         PINNED_REGISTRY_DIGEST, REGISTRY_MIGRATIONS, clean_shutdown, configure_connection,
         open_and_migrate, read_stored_schema_version, registry_digest, registry_text,
@@ -674,7 +674,7 @@ pub(crate) mod tests {
     }
 
     /// A database left at `stored`, as an older app would have.
-    pub(crate) fn database_at(
+    pub(super) fn database_at(
         path: &Path,
         stored: i64,
     ) -> Result<Connection, Box<dyn std::error::Error>> {
