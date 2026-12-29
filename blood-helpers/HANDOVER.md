@@ -144,7 +144,7 @@ The raw samples are in [benchmarks.json](parity/benchmarks.json). They were take
 | `doctor` with nine helpers on macOS / Windows   |       46 / 145 ms |        19 / 35 ms | The helpers are asked at the same time                                          |
 | `service restart` / `start` / `stop` on Windows | 4.6 / 3.3 / 1.6 s | 2.5 / 1.6 / 1.0 s | One PowerShell process answers all requests of a command, see `scheduler.blood` |
 
-Commands that ask a running host take 5.5 ms. What is left of a Windows service command is mostly the start of PowerShell. The task script is still the one of Rust, word for word, because it holds the checks of ownership. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `263c3f205c0528e12b1970dc94206219c49a0777b0d47e3b312c22d641b674a9`.
+Commands that ask a running host take 5.5 ms. What is left of a Windows service command is mostly the start of PowerShell. The task script is still the one of Rust, word for word, because it holds the checks of ownership. The server CLI in Node took 150 ms and 94 MiB for `--version`. The universal macOS program is `b3e15cdacf4d085b4d8e1e13a29e1f9d96c07ed2aa57db5a5c7fcaaf989ab27a`.
 
 ## Verified ledger and paired comparisons
 
@@ -213,7 +213,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `924cc835d67d6de09efb7d39d945fc86ebaf50818800585985a544abdd11594f` |
+| macOS arm64     | poracode-cli       | `39e702e44758e5082beef88e4d1d1bc894d552605286d8625e4808b5506612e6` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |

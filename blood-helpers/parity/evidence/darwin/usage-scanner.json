@@ -64,8 +64,8 @@
     "upstream.scanner.cli_handshake_and_scan_round_trip": 1
   },
   "source": "62fed92acd49b3d596f2136c06b4cd166a17ff8f255467d6ce70fc918fd5db61",
-  "reference": "cc927cf0a0482a21e5308c39b95aef94db581b5e90a4c98314e7f58790eed6d4",
+  "reference": "62e12f0b8c921adf43d44d696b2124b27b4d85785593bc150f6e37840958a80f",
   "rust": "5c47f0ae5befaa5a07023af0fcf2bb77e224f97e511178b807899b715ed1dbb9",
   "blood": "44784498144e99ac884d979dc481e8b117e5e2302204e2a15db3b15ac987cebe",
-  "hostd": "f8fbe71c2d7b74d2c2413d70fe0053028b78396dd88659ab040edfcddd60d297"
+  "hostd": "804d88d1b033fb6cca9083e81c2ecc359091751c7f465399ecf7d5ae89a5f96e"
 }

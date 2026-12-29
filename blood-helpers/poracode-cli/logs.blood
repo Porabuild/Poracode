@@ -63,13 +63,13 @@ priv fn emit_all(json: bool, lines: Vec<str>) -> bool needs { Os } {
     out.is_empty() || Os.print(1, out) >= 0
 }
 
-priv fn shown_line(json: bool, kind: Note, line_text: str) -> str {
+priv fn shown_line(json: bool, kind: Note, line_text: str) -> str needs { Os } {
     let text = redacted(line_text)
     if json {
         object([("formatVersion", number(1)), ("view", .Str("local-log")), ("kind", .Str(if kind == .Line { "line" } else { "notice" })), ("text", quoted(text))]).compact()
     } else if kind == .Notice { "[logs] $text" }
     // The console of Windows refuses a text with this character, which a crash can leave in a log.
-    else if windows() { text.replace("\0", "\u{fffd}") } else { text }
+    else if windows() && terminal(1) { text.replace("\0", "\u{fffd}") } else { text }
 }
 
 // Complete lines that are added to a log, across its rotation. The file stays

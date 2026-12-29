@@ -62,10 +62,6 @@
     "domain-names": 142,
     "backend-selection": 29,
     "backend-packages": 14,
-    "doctor-discovery": 14,
-    "doctor-replies": 8,
-    "doctor-layouts": 8,
-    "release-identity": 32,
     "serve-settings": 120,
     "serve-config": 174,
     "serve-environment": 82,
@@ -73,6 +69,10 @@
     "delegate-signals": 4,
     "host-requests": 35,
     "stop-if-pid": 11,
+    "doctor-discovery": 14,
+    "doctor-replies": 8,
+    "doctor-layouts": 8,
+    "release-identity": 32,
     "log-tails": 92,
     "log-follow": 4,
     "uninstall": 2,
@@ -135,9 +135,9 @@
     "upstream.cli.version_honors_app_version_env_override": 1,
     "upstream.cli.version_json_reports_the_binary_identity": 1
   },
-  "source": "52190dcecd414e99af639e031aa42f9b5b6046af8df18a228b2e0603acfb2ea0",
-  "reference": "0f79dfc4e84ae0da3842b5534b51807bd66498c87ac564b3e99378d4c909a043",
+  "source": "826f64cffb4ac589001d40a323997ff73b1c5886af1ff140e2f69f88f264344e",
+  "reference": "33d77fcfbc43ac84cccda63c6942615c6270a2910babee96f4b7bf028c5c32d1",
   "rust": "8438b6eb806ea8a207579adc0a53767dce9d230c0e7fd0b560efe12735cd1447",
-  "blood": "924cc835d67d6de09efb7d39d945fc86ebaf50818800585985a544abdd11594f",
-  "hostd": "f8fbe71c2d7b74d2c2413d70fe0053028b78396dd88659ab040edfcddd60d297"
+  "blood": "39e702e44758e5082beef88e4d1d1bc894d552605286d8625e4808b5506612e6",
+  "hostd": "804d88d1b033fb6cca9083e81c2ecc359091751c7f465399ecf7d5ae89a5f96e"
 }

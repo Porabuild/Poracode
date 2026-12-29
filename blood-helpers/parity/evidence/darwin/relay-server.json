@@ -35,8 +35,8 @@
     "binding-forever": 1
   },
   "source": "95d965a680001ae0397c9e1203bd035bffa58ae4c36b7b0829f45fff9e74b9c2",
-  "reference": "01dafa6abab05f58d62f3ee598ce922d39a569d101a0d8a0799cc0ae09ccc671",
+  "reference": "fcd4ea83d2f1bc1ad31c38f1c7cb2c874b8cdda35b630759e6d7765e0e9b89ad",
   "rust": "937267a2c3a502ff1b698538f791eaac2cebe1d06ca4d224800bbafd6f28f349",
   "blood": "b2c84d59bf462b76aa323d1d0efcb47a31e7726ef509748de32b5cfbaaa9ade9",
-  "hostd": "f8fbe71c2d7b74d2c2413d70fe0053028b78396dd88659ab040edfcddd60d297"
+  "hostd": "804d88d1b033fb6cca9083e81c2ecc359091751c7f465399ecf7d5ae89a5f96e"
 }

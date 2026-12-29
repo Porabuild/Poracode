@@ -100,8 +100,8 @@
     "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles": 1
   },
   "source": "fd883cd9cb92aee8d22e97ceaa1e0f49273d834de00978456db24711fcd0c1cb",
-  "reference": "22072a020984982a49c97ecdc535051550ecb20b4d826b826a8edcfefdb36446",
-  "rust": "60dc9a4b48a7bcb359f63646b08688344b748599f0544cc18c1df41e949133a9",
+  "reference": "c2266b67efda27b121c6b149344e70ad5649ccf931305f680ec94c14f698fe98",
+  "rust": "444da3b49593534becbcce3308f212f63faf76a77c39f16f55025074c691d1d6",
   "blood": "f6cb266d12acfa7b0ab10deb3bf0ebccfabdcea44c8ebdc264baa66b7dafe206",
-  "hostd": "f8fbe71c2d7b74d2c2413d70fe0053028b78396dd88659ab040edfcddd60d297"
+  "hostd": "804d88d1b033fb6cca9083e81c2ecc359091751c7f465399ecf7d5ae89a5f96e"
 }
