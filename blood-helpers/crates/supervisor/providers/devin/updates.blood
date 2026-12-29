@@ -1,0 +1,122 @@
+namespace devin
+
+// Event data is borrowed for the duration of a callback. An array of content
+// blocks can emit several text events, all sharing a single update envelope.
+pub enum DevinEvent {
+    TextDelta { text: view str, raw: view std.json.Value },
+    ReasoningDelta { text: view str, raw: view std.json.Value },
+    ToolCall(DevinToolCallUpdate),
+    TurnCompleted(view DevinTurnCompletion),
+    Error { failure: view DevinRpcError, raw: view std.json.Value },
+    ServerRequest(AgentRequest),
+    SessionUpdate { kind: view str, raw: view std.json.Value },
+    Notification { method: view str, params: view std.json.Value }
+}
+
+@derive(Copy, Eq)
+pub enum DevinToolCallPhase { Started, Updated }
+
+pub struct DevinToolCallUpdate {
+    pub phase: DevinToolCallPhase,
+    pub tool_call_id: view str,
+    pub title: Option<view str>,
+    pub kind: Option<view str>,
+    pub status: Option<view str>,
+    pub raw_input: Option<view std.json.Value>,
+    pub content_text: Option<str>,
+    pub locations: Vec<view str>,
+    pub raw: view std.json.Value
+}
+
+pub fn DevinToolCallUpdate.is_terminal(tool: DevinToolCallUpdate) -> bool {
+    if tool.status is .Some(status) {
+        return status == "completed" || status == "failed" || status == "cancelled"
+    }
+    false
+}
+
+priv fn nonempty(obj: std.json.Value, key: str) -> Option<view str> from { obj } {
+    if streams.str_field(obj, key) is .Some(value) && !value.is_empty() { return .Some(value) }
+    .None
+}
+
+priv fn content_text(block: std.json.Value) -> Option<view str> from { block } {
+    if nonempty(block, "text") is .Some(text) { return .Some(text) }
+    let .Some(nested) = block.get_view("content") else { return .None }
+    content_text(nested)
+}
+
+priv fn content_texts(update: std.json.Value, emit: (view str) -> ()) {
+    let .Some(content) = update.get_view("content") else { return }
+    if content.is_array() {
+        for i in 0..content.len() {
+            if content.at_view(i) is .Some(block) && content_text(block) is .Some(text) { emit(text) }
+        }
+    } else if content_text(content) is .Some(text) { emit(text) }
+}
+
+priv fn joined_content(update: std.json.Value) -> Option<str> {
+    let joined = ""
+    content_texts(update) { text =>
+        if !joined.is_empty() { joined.push("\n") }
+        joined.push(text)
+    }
+    if joined.is_empty() { .None } else { .Some(joined) }
+}
+
+priv fn tool_input(update: std.json.Value) -> Option<view std.json.Value> from { update } {
+    let .Some(input) = update.get_view("rawInput") else { return .None }
+    if input.is_null() || (input.as_str_view() is .Some(s) && s.is_empty()) { return .None }
+    .Some(input)
+}
+
+priv fn tool_call(update: std.json.Value, phase: DevinToolCallPhase)
+    -> DevinToolCallUpdate from { update } fails { DevinClientError } {
+    let .Some(tool_call_id) = nonempty(update, "toolCallId") else {
+        fail .InvalidMessage("Devin tool call is missing a toolCallId")
+    }
+    let locations: Vec<view str> = []
+    if update.get_view("locations") is .Some(list) && list.is_array() {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) && nonempty(item, "path") is .Some(path) {
+                locations.push(path.clone())
+            }
+        }
+    }
+    DevinToolCallUpdate {
+        phase, tool_call_id, title: nonempty(update, "title"),
+        kind: streams.str_field(update, "kind"), status: streams.str_field(update, "status"),
+        raw_input: tool_input(update), content_text: joined_content(update), locations, raw: update
+    }
+}
+
+pub fn session_update(params: std.json.Value, on_event: DevinEvent -> ()) fails { DevinClientError } {
+    let .Some(update) = params.get_view("update") else {
+        fail .InvalidMessage("session/update is missing the update object")
+    }
+    if !update.is_object() { fail .InvalidMessage("session/update is missing the update object") }
+    let .Some(kind) = streams.str_field(update, "sessionUpdate") else {
+        fail .InvalidMessage("session/update is missing a string sessionUpdate")
+    }
+    match kind {
+        "agent_message_chunk" => content_texts(update) { text => on_event(.TextDelta { text, raw: update }) },
+        "agent_thought_chunk" => content_texts(update) { text => on_event(.ReasoningDelta { text, raw: update }) },
+        "tool_call" => on_event(.ToolCall(tool_call(update, .Started)?)),
+        "tool_call_update" => on_event(.ToolCall(tool_call(update, .Updated)?)),
+        _ => on_event(.SessionUpdate { kind, raw: update })
+    }
+}
+
+priv fn notification(raw: std.json.Value, session: str, on_event: DevinEvent -> ()) fails { DevinClientError } {
+    let .Some(method) = streams.str_field(raw, "method") else { return }
+    if raw.get_view("params") is .Some(params) && params.is_object() {
+        if method == "session/update" {
+            if belongs(params, session) { session_update(params, on_event)? }
+        } else { on_event(.Notification { method, params }) }
+    } else if method == "session/update" {
+        fail .InvalidMessage("session/update is missing the update object")
+    } else {
+        let params = streams.object([])
+        on_event(.Notification { method, params })
+    }
+}

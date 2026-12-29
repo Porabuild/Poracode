@@ -1,0 +1,53 @@
+namespace antigravity
+
+@derive(Copy, Eq)
+pub struct AgyVersion { pub major: u64, pub minor: u64, pub patch: u64 }
+
+pub const MIN_AGY_VERSION: AgyVersion = AgyVersion { major: 1, minor: 5, patch: 4 }
+
+@derive(Eq)
+pub enum AgyVersionError {
+    Invalid(str),
+    TooOld { found: AgyVersion, minimum: AgyVersion }
+}
+
+pub fn AgyVersion.display(version: AgyVersion) -> str {
+    "${version.major}.${version.minor}.${version.patch}"
+}
+
+pub fn AgyVersionError.describe(error: AgyVersionError) -> str {
+    match error {
+        .Invalid(version) => "invalid agy version ${wire.debug_text(version)}",
+        .TooOld { found, minimum } => "agy ${found.display()} is older than the required minimum ${minimum.display()}"
+    }
+}
+
+// Parse three ASCII decimal components without allocating a list of parts.
+// Reject signs, prerelease/build tags, padded components and u64 overflow.
+pub fn AgyVersion.parse(version: str) -> AgyVersion fails { AgyVersionError } {
+    let parts = [0u64; 3]
+    let start: u64 = 0
+    for i in 0..3 {
+        let end = std.bytes.find_byte(version, start, version.len(), 46)
+        if start == end || (end == version.len()) != (i == 2) { fail .Invalid(version.clone()) }
+        if end - start > 1 && version.byte(start) == 48 { fail .Invalid(version.clone()) }
+        for j in start..end {
+            let byte = version.byte(j)
+            if byte < 48 || byte > 57 { fail .Invalid(version.clone()) }
+            let digit = (byte - 48).to_u64()
+            if parts[i] > (std.u64.MAX - digit) / 10 { fail .Invalid(version.clone()) }
+            parts[i] = parts[i] * 10 + digit
+        }
+        start = end + 1
+    }
+    AgyVersion { major: parts[0], minor: parts[1], patch: parts[2] }
+}
+
+pub fn validate_agy_version(version: str) fails { AgyVersionError } {
+    let found = AgyVersion.parse(version)?
+    let min = MIN_AGY_VERSION
+    let older = if found.major != min.major { found.major < min.major }
+        else if found.minor != min.minor { found.minor < min.minor }
+        else { found.patch < min.patch }
+    if older { fail .TooOld { found, minimum: min } }
+}

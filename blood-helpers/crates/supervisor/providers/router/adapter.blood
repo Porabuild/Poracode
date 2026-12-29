@@ -1,0 +1,118 @@
+namespace router
+
+// Move the registry into each call and restore it even on a typed failure.
+// No protocol state is cloned, and another event cannot interleave with it.
+impl provider_transport.Adapter for Protocol {
+    fn outbound(mut adapter: Protocol, move message: std.json.Value, now: u64)
+        -> streams.Outbound fails { wire.Invalid } {
+        match move std.mem.replace(mut adapter, .Raw) {
+            .Raw => fail wire.Invalid { reason: "structured input is unavailable for this provider" },
+            .Acp { requests, compatibility } => {
+                let sent = try acp.transport_outbound(mut requests, move message)
+                adapter = .Acp { requests, compatibility }
+                sent?
+            },
+            .Codex(registry) => {
+                adapter = .Codex(registry)
+                codex.transport_outbound(move message)?
+            },
+            .Muse(registry) => {
+                let sent = try registry.outbound(move message, now)
+                adapter = .Muse(registry)
+                sent?
+            },
+            .Pi(registry) => {
+                let sent = try registry.outbound(move message, now)
+                adapter = .Pi(registry)
+                sent?
+            }
+        }
+    }
+
+    fn inbound(mut adapter: Protocol, move message: std.json.Value, raw: [u8], now: u64)
+        -> streams.Inbound fails { wire.Invalid } {
+        match move std.mem.replace(mut adapter, .Raw) {
+            .Raw => .Drop,
+            .Acp { requests, compatibility } => {
+                let received = acp.transport_inbound(mut requests, compatibility, move message)
+                adapter = .Acp { requests, compatibility }
+                received
+            },
+            .Codex(registry) => {
+                let received = codex.transport_inbound(mut registry, message, raw)
+                adapter = .Codex(registry)
+                received
+            },
+            .Muse(registry) => {
+                let received = try registry.inbound(move message, now)
+                adapter = .Muse(registry)
+                received?
+            },
+            .Pi(registry) => {
+                let received = registry.inbound(move message, now)
+                adapter = .Pi(registry)
+                received
+            }
+        }
+    }
+
+    fn extension(mut adapter: Protocol, command: std.json.Value, now: u64, full: bool)
+        -> Option<streams.Extension> fails { wire.Invalid } {
+        let .Some(kind) = codex.channel_kind(command) else { return .None }
+        if !(adapter is .Codex(_)) { fail codex.unavailable(kind) }
+        let .Codex(registry) = std.mem.replace(mut adapter, .Raw) else { return .None }
+        let result = try codex.channel(mut registry, command, kind, now, full)
+        adapter = .Codex(registry)
+        .Some(result?)
+    }
+
+    fn active(adapter: Protocol, token: u64) -> bool {
+        if adapter is .Codex(registry) { return registry.active(token) }
+        false
+    }
+
+    fn release(mut adapter: Protocol, token: u64) {
+        if !(adapter is .Codex(_)) { return }
+        let .Codex(registry) = std.mem.replace(mut adapter, .Raw) else { return }
+        registry.release(token)
+        adapter = .Codex(registry)
+    }
+
+    fn next_deadline(adapter: Protocol) -> Option<u64> {
+        match adapter {
+            .Codex(registry) => registry.next_deadline(),
+            .Pi(registry) => registry.next_deadline(),
+            .Muse(registry) => registry.next_deadline(),
+            _ => .None
+        }
+    }
+
+    fn expire(mut adapter: Protocol, now: u64) -> Vec<streams.Inbound> {
+        let expired: Vec<streams.Inbound> = []
+        let messages = match move std.mem.replace(mut adapter, .Raw) {
+            .Codex(registry) => {
+                let failures = registry.timeouts(now)
+                adapter = .Codex(registry)
+                for msg in move failures {
+                    let bytes = std.bytes.Bytes.new()
+                    bytes.push_str(msg.encode())
+                    expired.push(.Reply(bytes))
+                }
+                return expired
+            },
+            .Pi(registry) => {
+                let replies = registry.timeouts(now)
+                adapter = .Pi(registry)
+                replies
+            },
+            .Muse(registry) => {
+                let replies = registry.timeouts(now)
+                adapter = .Muse(registry)
+                replies
+            },
+            other => { adapter = other; return expired }
+        }
+        for message in move messages { expired.push(.Translated { classification: "response", message }) }
+        expired
+    }
+}

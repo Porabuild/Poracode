@@ -1,0 +1,154 @@
+namespace muse
+
+// The UUID is an idempotency handle. Use the OS random source for the 74
+// non-time bits, so independent clients need no shared mutable sequence.
+pub fn mint_command_id() -> str needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    let now = std.time.wall_ns()
+    let ms = if now < 0 { 0xffffffffffffu64 } else { (now / 1000000).to_u64() }
+    let bytes = std.sys.Random.bytes(10) catch {
+        std.os.Errno { .. } => fail .Io("could not mint Muse command id")
+    }
+    bytes[0] = (bytes[0] & 15) | 112
+    bytes[2] = (bytes[2] & 63) | 128
+    let time = std.text.fmt_hex_u64(ms, 12)
+    let hex = std.enc.hex_str(bytes)
+    "${time[0..8]}-${time[8..12]}-${hex[0..4]}-${hex[4..8]}-${hex[8..20]}"
+}
+
+priv fn command_id(pinned: Option<str>) -> str needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    if pinned is .Some(id) { return id.clone() }
+    mint_command_id()?
+}
+
+priv fn append_string(mut obj: std.json.ObjectBuilder, key: str, value: Option<str>) {
+    if value is .Some(s) { put(mut obj, key.clone(), text(s)) }
+}
+
+priv fn append_session(mut obj: std.json.ObjectBuilder, profile: Option<str>, servers: Option<std.json.Value>) {
+    append_string(mut obj, "permissionProfile", profile)
+    if servers is .Some(mcp) { put(mut obj, "config", streams.object([("mcpServers",mcp.clone())])) }
+}
+
+pub fn MuseClient.initialize(mut c: MuseClient, name: str, version: str) -> std.json.Value fails { MuseClientError } {
+    c.initialize_with_capabilities(name, version, [], false)?
+}
+
+pub fn MuseClient.initialize_with_capabilities(mut c: MuseClient, name: str, version: str,
+    capabilities: Vec<str>, experimental: bool) -> std.json.Value fails { MuseClientError } {
+    if wire.trim(name).is_empty() || wire.trim(version).is_empty() {
+        fail .InvalidMessage("MSP client name and version must not be empty")
+    }
+    let params = std.json.object()
+    put(mut params, "clientInfo", streams.object([("name", text(name)), ("version", text(version))]))
+    if experimental || !capabilities.is_empty() {
+        let options = std.json.object()
+        if !capabilities.is_empty() {
+            let items = std.buf.new<std.json.Value>()
+            for capability in capabilities { items.push(text(capability)) }
+            put(mut options, "requestedCapabilities", .List { items })
+        }
+        if experimental { put(mut options, "experimentalApi", .Bool(true)) }
+        put(mut params, "capabilities", std.json.ObjectBuilder.finish(move options))
+    }
+    begin(mut c, "initialize", std.json.ObjectBuilder.finish(move params), .Initialize)?
+}
+
+pub fn MuseClient.read_only_profile(mut c: MuseClient) -> std.json.Value fails { MuseClientError } {
+    begin(mut c, "permissionProfile/list", streams.object([]), .Profile)?
+}
+
+pub fn MuseClient.resolve_provider_id(mut c: MuseClient, model: str) -> std.json.Value fails { MuseClientError } {
+    let selected = c.mode.outbound_model_id(model)
+    begin(mut c, "model/list", streams.object([]), .Provider(selected))?
+}
+
+// None means the normalized model is already active. The catalog reply
+// drives a second write and only the setModel reply commits the selection.
+pub fn MuseClient.set_model(mut c: MuseClient, session_id: str, model: str) -> Option<std.json.Value>
+    needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    ensure_session_id(session_id)?
+    if wire.trim(model).is_empty() { fail .InvalidMessage("Muse session model must not be empty") }
+    let target = c.mode.outbound_model_id(model)
+    if c.selected_model is .Some(active) && active == target { return .None }
+    let params = streams.object([("sessionId", text(session_id))])
+    let lookup = Command.Catalog { session_id: session_id.clone(), target, command_id: mint_command_id()? }
+    .Some(begin(mut c, "model/list", move params, move lookup)?)
+}
+
+pub fn MuseClient.set_approval_mode(mut c: MuseClient, session_id: str, mode: MuseApprovalMode) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    ensure_session_id(session_id)?
+    let params = streams.object([("commandId", .Str(mint_command_id()?)), ("sessionId", text(session_id)), ("mode", .Str(mode.as_str()))])
+    begin(mut c, "session/setApprovalMode", move params, .Approval)?
+}
+
+pub fn MuseClient.start_session(mut c: MuseClient, request: MuseStartSession) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    if wire.trim(request.workspace_root).is_empty() { fail .InvalidMessage("Muse session workspace root must not be empty") }
+    if wire.trim(request.model).is_empty() { fail .InvalidMessage("Muse session model must not be empty") }
+    let model = c.mode.outbound_model_id(request.model)
+    let params = std.json.object()
+    put(mut params, "commandId", .Str(command_id(request.command_id)?))
+    put(mut params, "workspaceRoot", text(request.workspace_root))
+    put(mut params, "modelId", text(model))
+    put(mut params, "approvalMode", .Str(request.approval_mode.as_str()))
+    append_string(mut params, "providerId", request.provider_id)
+    append_session(mut params, request.permission_profile, request.mcp_servers)
+    append_string(mut params, "previousSessionId", request.previous_session_id)
+    begin(mut c, "session/start", std.json.ObjectBuilder.finish(move params), .Start(model))?
+}
+
+pub fn MuseClient.resume_session(mut c: MuseClient, request: MuseResumeSession) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    ensure_session_id(request.session_id)?
+    if wire.trim(request.history).is_empty() { fail .InvalidMessage("Muse session/resume history must not be empty") }
+    let params = std.json.object()
+    put(mut params, "commandId", .Str(command_id(request.command_id)?))
+    put(mut params, "sessionId", text(request.session_id))
+    put(mut params, "history", text(request.history))
+    if request.model is .Some(model) && !wire.trim(model).is_empty() {
+        put(mut params, "modelId", .Str(c.mode.outbound_model_id(model)))
+    }
+    append_session(mut params, request.permission_profile, request.mcp_servers)
+    begin(mut c, "session/resume", std.json.ObjectBuilder.finish(move params), .Resume)?
+}
+
+pub fn MuseClient.cancel(mut c: MuseClient, session_id: str, turn_id: Option<str>) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    ensure_session_id(session_id)?
+    if turn_id is .Some(id) && wire.trim(id).is_empty() { fail .InvalidMessage("Muse turn id must not be empty") }
+    let params = std.json.object()
+    put(mut params, "commandId", .Str(mint_command_id()?))
+    put(mut params, "sessionId", text(session_id))
+    put(mut params, "retract", .Bool(false))
+    append_string(mut params, "turnId", turn_id)
+    begin(mut c, "turn/interrupt", std.json.ObjectBuilder.finish(move params), .Interrupt)?
+}
+
+pub fn MuseClient.session_command(mut c: MuseClient, method: str, move params: std.json.Value)
+    -> std.json.Value fails { MuseClientError } {
+    begin(mut c, method, move params, .Session)?
+}
+
+pub fn MuseClient.send_prompt(mut c: MuseClient, session_id: str, prompt: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    c.send_prompt_with_effort(session_id, prompt, prompt, .None)?
+}
+
+pub fn MuseClient.send_prompt_with_effort(mut c: MuseClient, session_id: str, prompt: str,
+    display: str, effort: Option<str>) -> std.json.Value needs { std.sys.Clock, std.sys.Random } fails { MuseClientError } {
+    ensure_session_id(session_id)?
+    if wire.trim(prompt).is_empty() { fail .InvalidMessage("Muse prompt must not be empty") }
+    let id = reserve(mut c)?
+    let command = mint_command_id()?
+    let params = std.json.object()
+    put(mut params, "commandId", text(command))
+    put(mut params, "sessionId", text(session_id))
+    let input = streams.object([("type", text("text")), ("text", text(prompt))])
+    put(mut params, "input", .List { items: std.buf.one(move input) })
+    put(mut params, "displayText", text(display))
+    append_string(mut params, "reasoningEffort", effort)
+    c.record_sent_command(command)
+    c.turn = Turn { id, command, session_id: session_id.clone() }
+    streams.request(std.json.Value.from_u64(id), "turn/start", std.json.ObjectBuilder.finish(move params))
+}

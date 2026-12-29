@@ -1,0 +1,9 @@
+Package {
+    name: "muse"
+    caps: []
+    test_caps: [.Clock, .Random]
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+    ]
+}

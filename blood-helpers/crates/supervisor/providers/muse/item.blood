@@ -1,0 +1,88 @@
+namespace muse
+
+@derive(Copy, Eq)
+pub enum MuseItemPhase { Started, Updated, Completed }
+
+@derive(Copy, Eq)
+pub enum MuseToolStatus { Running, Success, Error }
+
+pub struct MuseItem {
+    pub item_id: str,
+    pub kind: str,
+    pub status: Option<str>,
+    pub phase: MuseItemPhase,
+    pub text: Option<str>,
+    pub raw: std.json.Value
+}
+
+pub struct MuseToolCallUpdate {
+    pub phase: MuseItemPhase,
+    pub item_id: str,
+    pub call_id: Option<str>,
+    pub name: str,
+    pub title: Option<str>,
+    pub status: MuseToolStatus,
+    pub args: Option<std.json.Value>,
+    pub result: Option<str>,
+    pub raw: std.json.Value
+}
+
+priv fn embedded_json(value: std.json.Value) -> Option<std.json.Value> {
+    if value.is_null() { return .None }
+    if value.as_str_view() is .Some(raw) {
+        if raw.is_empty() { return .None }
+        return .Some(wire.parse(raw) ?? value.clone())
+    }
+    .Some(value.clone())
+}
+
+priv fn prefer(item: std.json.Value, first: str, second: str) -> view str from { first, second } {
+    if item.get_view(first).is_some() { first } else { second }
+}
+
+priv fn tool_title(item: std.json.Value, status: MuseToolStatus) -> Option<str> {
+    let key = match status { .Running => "active", .Success => "done", .Error => "neutral" }
+    if item.get_view("displayLabel") is .Some(raw) && embedded_json(raw) is .Some(labels) &&
+        nonempty(labels, key) is .Some(title) { return .Some(title) }
+    nonempty(item, "bashTitle")
+}
+
+priv fn tool_status(item: std.json.Value, phase: MuseItemPhase) -> MuseToolStatus {
+    match optional_text(item, "status") {
+        .Some("completed") | .Some("success") => .Success,
+        .Some("inProgress") | .None => if phase == .Completed { .Success } else { .Running },
+        _ => .Error
+    }
+}
+
+priv fn tool_call(raw: std.json.Value, item_id: str, phase: MuseItemPhase) -> MuseToolCallUpdate {
+    let status = tool_status(raw, phase)
+    let args: Option<std.json.Value> = if raw.get_view(prefer(raw, "args", "input")) is .Some(arg) { embedded_json(arg) } else { .None }
+    MuseToolCallUpdate {
+        phase, item_id: item_id.clone(), call_id: optional_text(raw, "callId"),
+        name: nonempty(raw, prefer(raw, "tool", "name")) ?? "tool",
+        title: tool_title(raw, status), status, args,
+        result: nonempty(raw, prefer(raw, "visibleOutput", "failureReason")), raw: raw.clone()
+    }
+}
+
+priv fn item_text(raw: std.json.Value, kind: str) -> Option<str> {
+    let visible = nonempty(raw, "text")
+    if kind != "reasoning" || visible.is_some() { return visible }
+    let summary = std.text.join(strings(raw, "summary"), "\n\n")
+    if summary.is_empty() { return .None }
+    .Some(summary)
+}
+
+// A tool item has two views, emitted in transcript order. Keep the raw object
+// in both so a new provider field survives without teaching the host its shape.
+pub fn parse_item(move raw: std.json.Value, phase: MuseItemPhase)
+    -> (MuseItem, Option<MuseToolCallUpdate>) fails { MuseClientError } {
+    let item_id = required(raw, "itemId")?
+    let kind = required(raw, "kind")?
+    let call: Option<MuseToolCallUpdate> = .None
+    if kind == "toolCall" { call = .Some(tool_call(raw, item_id, phase)) }
+    let visible = item_text(raw, kind)
+    let item = MuseItem { item_id, kind, status: optional_text(raw, "status"), phase, text: visible, raw }
+    (item, call)
+}

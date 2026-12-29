@@ -1,0 +1,17 @@
+Package {
+    name: "router"
+    caps: []
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+        Dep { name: "provider_transport", caps: [], allow_ffi: true }
+        Dep { name: "acp", caps: [] }
+        Dep { name: "codex", caps: [] }
+        Dep { name: "grok", caps: [] }
+        Dep { name: "muse", caps: [] }
+        Dep { name: "pi", caps: [] }
+    ]
+    test_deps: [Dep { name: "provider_child", caps: [], allow_ffi: true }, Dep { name: "framing", caps: [] }, Dep { name: "supervisor", caps: [] }]
+    test_caps: [.Process, .Clock, .Stdio, .Env, .Fs]
+}

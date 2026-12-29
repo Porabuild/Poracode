@@ -1,0 +1,143 @@
+namespace codex
+
+@derive(Eq)
+pub struct Turn {
+    pub id: str,
+    pub status: str,
+    pub error: Option<str>,
+    pub raw: std.json.Value
+}
+
+@derive(Eq)
+pub enum ItemKind {
+    AgentMessage(str),
+    Reasoning,
+    ToolCall { tool: str, status: Option<str> },
+    Other(str)
+}
+
+@derive(Eq)
+pub struct Item { pub id: str, pub kind: ItemKind, pub raw: std.json.Value }
+
+@derive(Eq)
+pub enum Notification {
+    ThreadStarted { thread_id: str, thread: std.json.Value },
+    TurnStarted { thread_id: str, turn_id: str },
+    AgentMessageDelta { thread_id: str, turn_id: str, item_id: str, delta: str },
+    ItemStarted { thread_id: str, turn_id: str, item: Item },
+    ItemCompleted { thread_id: str, turn_id: str, item: Item },
+    TurnCompleted { thread_id: str, turn: Turn },
+    Error { thread_id: str, turn_id: str, message: str, error: std.json.Value, will_retry: bool },
+    Other { method: str, params: std.json.Value }
+}
+
+pub fn Notification.thread_id(n: Notification) -> Option<str> {
+    match n {
+        .ThreadStarted { thread_id, .. } | .TurnStarted { thread_id, .. } |
+        .AgentMessageDelta { thread_id, .. } | .ItemStarted { thread_id, .. } |
+        .ItemCompleted { thread_id, .. } | .TurnCompleted { thread_id, .. } |
+        .Error { thread_id, .. } => .Some(thread_id.clone()),
+        .Other { params, .. } => {
+            if streams.str_field(params, "threadId") is .Some(id) { return .Some(id.to_owned()) }
+            let .Some(thread) = params.get_view("thread") else { return .None }
+            wire.field(thread, "id").as_str()
+        }
+    }
+}
+
+priv fn required_view(value: std.json.Value, field: str, context: str) -> view str from { value }
+    fails { ClientError } {
+    let .Some(s) = streams.str_field(value, field) else { fail .Invalid("$context is missing a string $field") }
+    if s.is_empty() { fail .Invalid("$context has an empty $field") }
+    s
+}
+
+priv fn required(value: std.json.Value, field: str, context: str) -> str fails { ClientError } {
+    required_view(value, field, context)?.to_owned()
+}
+
+priv fn required_object(value: std.json.Value, field: str, context: str) -> view std.json.Value from { value }
+    fails { ClientError } {
+    if value.get_view(field) is .Some(v) && v.is_object() { return v }
+    fail .Invalid("$context is missing the $field object")
+}
+
+priv fn extract(move value: std.json.Value, field: str, context: str) -> std.json.Value fails { ClientError } {
+    let nested = streams.into_field(move value, field) ?? .Null
+    if !nested.is_object() { fail .Invalid("$context is missing the $field object") }
+    nested
+}
+
+priv fn turn_error(error: std.json.Value) -> Option<str> {
+    if streams.str_field(error, "message") is .Some(s) && !s.is_empty() { return .Some(s.to_owned()) }
+    if error.get_view("misalignment") is .Some(detail) &&
+        streams.str_field(detail, "detailedExplanation") is .Some(reason) && !reason.is_empty() {
+        return .Some(reason.to_owned())
+    }
+    .None
+}
+
+pub fn parse_turn(move raw: std.json.Value) -> Turn fails { ClientError } {
+    let id = required(raw, "id", "turn")?
+    let status = (streams.str_field(raw, "status") ?? "unknown").to_owned()
+    let error: Option<str> = if raw.get_view("error") is .Some(obj) { turn_error(obj) } else { .None }
+    Turn { id, status, error, raw }
+}
+
+priv fn parse_item(move raw: std.json.Value, context: str) -> Item fails { ClientError } {
+    let id = required(raw, "id", context)?
+    let name = required(raw, "type", context)?
+    let kind: ItemKind = match name {
+        "agentMessage" => .AgentMessage(wire.string(raw, "text")),
+        "reasoning" => .Reasoning,
+        "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch" | "dynamicToolCall" | "collabAgentToolCall" =>
+            .ToolCall { tool: name.clone(), status: wire.field(raw, "status").as_str() },
+        _ => .Other(name.clone())
+    }
+    Item { id, kind, raw }
+}
+
+pub fn parse_notification(method: str, move params: std.json.Value) -> Notification fails { ClientError } {
+    match method {
+        "thread/started" => {
+            let thread = extract(move params, "thread", method)?
+            let thread_id = required(thread, "id", "thread/started thread")?
+            .ThreadStarted { thread_id, thread }
+        },
+        "turn/started" => {
+            let thread_id = required(params, "threadId", method)?
+            let turn = required_object(params, "turn", method)?
+            .TurnStarted { thread_id, turn_id: required(turn, "id", "turn/started turn")? }
+        },
+        "item/agentMessage/delta" => {
+            let thread_id = required(params, "threadId", method)?
+            let turn_id = required(params, "turnId", method)?
+            let item_id = required(params, "itemId", method)?
+            let .Some(.Str(delta)) = streams.into_field(move params, "delta") else {
+                fail .Invalid("$method is missing a string delta")
+            }
+            .AgentMessageDelta { thread_id, turn_id, item_id, delta }
+        },
+        "item/started" | "item/completed" => {
+            let thread_id = required(params, "threadId", method)?
+            let turn_id = required(params, "turnId", method)?
+            let item = parse_item(extract(move params, "item", method)?, method)?
+            if method == "item/started" { .ItemStarted { thread_id, turn_id, item } }
+            else { .ItemCompleted { thread_id, turn_id, item } }
+        },
+        "turn/completed" => {
+            let thread_id = required(params, "threadId", method)?
+            let turn = parse_turn(extract(move params, "turn", method)?)?
+            .TurnCompleted { thread_id, turn }
+        },
+        "error" => {
+            let thread_id = required(params, "threadId", method)?
+            let turn_id = required(params, "turnId", method)?
+            let will_retry = wire.field(params, "willRetry").as_bool() ?? false
+            let error = extract(move params, "error", method)?
+            let message = turn_error(error) ?? required(error, "message", "error notification")?
+            .Error { thread_id, turn_id, message, error, will_retry }
+        },
+        _ => .Other { method: method.clone(), params }
+    }
+}

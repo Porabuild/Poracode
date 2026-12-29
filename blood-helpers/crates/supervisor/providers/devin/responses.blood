@@ -1,0 +1,89 @@
+namespace devin
+
+pub const DEVIN_PROTOCOL_VERSION: u32 = 1
+
+pub struct DevinInitialize {
+    pub protocol_version: u32,
+    pub agent_name: Option<str>,
+    pub agent_version: Option<str>,
+    pub load_session: bool,
+    pub supports_resume: bool,
+    pub raw: std.json.Value
+}
+
+pub struct DevinSession {
+    pub session_id: str,
+    pub raw: std.json.Value
+}
+
+pub fn DevinSession.meta(session: DevinSession) -> Option<view std.json.Value> from { session } {
+    session.raw.get_view("_meta")
+}
+
+@derive(Copy, Eq)
+pub enum DevinTurnStatus { Completed, Cancelled, Refused, Other }
+
+pub struct DevinTurnCompletion {
+    pub stop_reason: str,
+    pub status: DevinTurnStatus,
+    pub raw: std.json.Value
+}
+
+pub fn DevinTurnCompletion.meta(turn: DevinTurnCompletion) -> Option<view std.json.Value> from { turn } {
+    turn.raw.get_view("_meta")
+}
+
+priv fn string_value(obj: std.json.Value, key: str) -> Option<str> {
+    let field = obj.get_view(key)?
+    field.as_str()
+}
+
+priv fn parse_init(move raw: std.json.Value) -> DevinInitialize fails { DevinClientError } {
+    let protocol = wire.field(raw, "protocolVersion").as_u64() ?? std.u64.MAX
+    if protocol > std.u32.MAX.to_u64() {
+        fail .InvalidMessage("Devin initialize response is missing protocolVersion")
+    }
+    let protocol_version = protocol.to_u32()
+    if protocol_version != DEVIN_PROTOCOL_VERSION {
+        fail .UnsupportedProtocolVersion { supported: DEVIN_PROTOCOL_VERSION, received: protocol_version }
+    }
+    let agent_name: Option<str> = .None
+    let agent_version: Option<str> = .None
+    let load_session = false
+    let supports_resume = false
+    if raw.get_view("agentInfo") is .Some(agent) {
+        agent_name = string_value(agent, "name")
+        agent_version = string_value(agent, "version")
+    }
+    if raw.get_view("agentCapabilities") is .Some(caps) {
+        if caps.get_view("loadSession") is .Some(load) { load_session = load.as_bool() ?? false }
+        if caps.get_view("sessionCapabilities") is .Some(options) && options.get_view("resume") is .Some(value) {
+            supports_resume = !value.is_null()
+        }
+    }
+    DevinInitialize { protocol_version, agent_name, agent_version, load_session, supports_resume, raw }
+}
+
+priv fn parse_session(method: str, requested: str, move raw: std.json.Value)
+    -> DevinSession fails { DevinClientError } {
+    let session_id = if method != "session/new" && raw.get_view("sessionId").is_none() {
+        requested.clone()
+    } else { wire.string(raw, "sessionId") }
+    if session_id.is_empty() {
+        if method == "session/new" { fail .InvalidMessage("Devin session/new did not return a session id") }
+        fail .InvalidMessage("Devin $method returned an empty sessionId")
+    }
+    DevinSession { session_id, raw }
+}
+
+priv fn completion(move raw: std.json.Value) -> DevinTurnCompletion fails { DevinClientError } {
+    let stop_reason = wire.string(raw, "stopReason")
+    let status: DevinTurnStatus = match stop_reason {
+        "" => fail .InvalidMessage("Devin session/prompt response is missing stopReason"),
+        "end_turn" => .Completed,
+        "cancelled" => .Cancelled,
+        "refusal" => .Refused,
+        _ => .Other
+    }
+    DevinTurnCompletion { stop_reason, status, raw }
+}

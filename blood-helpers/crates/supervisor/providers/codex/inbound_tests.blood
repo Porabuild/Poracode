@@ -1,0 +1,170 @@
+namespace codex
+
+test "writes_each_rpc_frame_in_one_call" {
+    let c = Client.new()
+    let h = Recorder {}
+    let first = hello(mut c)?
+    let second = feed(mut c, initialize_reply(), mut h)?
+    assert first.write is .Some(bytes) && bytes.len() > 0 && bytes.byte(bytes.len() - 1) == 10
+    assert wire.string(written(first)?, "method") == "initialize"
+    assert wire.string(written(second)?, "method") == "initialized"
+}
+
+test "tracing_output_does_not_consume_or_mask_rpc_responses" {
+    let c = Client.new()
+    let h = Recorder {}
+    let trace = r#"{"timestamp":"2026-01-01T00:00:00Z","level":"WARN","fields":{"message":"fixture"},"target":"codex_core"}"#
+    assert !feed(mut c, trace, mut h)?.closed && h.notices.is_empty()
+    let _ = c.thread_start(ThreadStart { cwd: "/work" }, 0)?
+    assert feed(mut c, trace, mut h)?.done.is_none()
+    let response = feed(mut c, r#"{"id":1,"result":{"thread":{"id":"owned"}}}"#, mut h)?
+    assert response.done is .Some(.Thread(thread)) && thread.thread_id == "owned"
+    let _ = c.read_config("/work", 0)?
+    let bad = try feed(mut c, r#"{"timestamp":"1","target":"x","level":"INFO","result":{}}"#, mut h)
+    assert bad is .Err(.Invalid(detail)) && detail.contains("missing an id")
+}
+
+test "idle_oob_response_is_delivered_without_consuming_the_next_response" {
+    let c = Client.new()
+    let h = Recorder {}
+    assert c.waiters.register("goal-1")
+    let data = "{\"jsonrpc\":\"2.0\",\"id\":\"goal-1\",\"result\":{\"ok\":true}}\n{\"id\":1,\"result\":{}}\n"
+    let at: u64 = 0
+    assert !c.pump(data, mut at, false, clock(), mut h)?.closed && at < data.len()
+    let reply = c.waiters.take("goal-1")
+    assert reply is .Some(.Ok(value)) && wire.field(value, "ok") == .Bool(true)
+    let _ = c.thread_unsubscribe("t", 0)?
+    assert c.pump(data, mut at, false, clock(), mut h)?.done is .Some(.Acknowledged)
+    assert at == data.len()
+}
+
+test "idle_notification_after_goal_ack_is_pumped" {
+    let c = Client.new()
+    let h = Recorder {}
+    assert c.waiters.register("goal-1")
+    let data = "{\"id\":\"goal-1\",\"result\":{}}\n{\"method\":\"thread/goal/updated\",\"params\":{\"threadId\":\"remote\",\"goal\":{\"status\":\"paused\"}}}\n"
+    let at: u64 = 0
+    let _ = c.pump(data, mut at, false, clock(), mut h)?
+    assert c.waiters.take("goal-1") is .Some(.Ok(_))
+    assert c.has_buffered_input(data[at..data.len()])
+    let _ = c.pump(data, mut at, false, clock(), mut h)?
+    assert h.notices.len() == 1 && h.notices[0] is .Other { method, .. } && method == "thread/goal/updated"
+}
+
+test "idle_reader_does_not_report_partial_lines_as_ready" {
+    let c = Client.new()
+    let h = Recorder {}
+    assert c.waiters.register("goal-1")
+    let data = "{\"id\":\"goal-1\",\"result\":{}}\n{\"partial\":"
+    let at: u64 = 0
+    let _ = c.pump(data, mut at, false, clock(), mut h)?
+    assert c.waiters.take("goal-1") is .Some(.Ok(_))
+    assert at < data.len() && !c.has_buffered_input(data[at..data.len()])
+}
+
+test "idle_blank_line_does_not_read_the_following_frame" {
+    let c = Client.new()
+    let h = Recorder {}
+    assert c.waiters.register("goal-1")
+    let data = "\n{\"id\":\"goal-1\",\"result\":{}}\n"
+    let at: u64 = 0
+    let _ = c.pump(data, mut at, false, clock(), mut h)?
+    assert at == 1 && c.waiters.take("goal-1").is_none()
+    assert c.has_buffered_input(data[at..data.len()])
+    let _ = c.pump(data, mut at, false, clock(), mut h)?
+    assert c.waiters.take("goal-1") is .Some(.Ok(_))
+}
+
+test "malformed_json_lines_are_reported_with_the_offending_line" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = hello(mut c)?
+    let bad = try feed(mut c, "not json\n", mut h)
+    assert bad is .Err(.MalformedJson { line, .. }) && line == "not json"
+    assert !c.busy()
+}
+
+test "invalid_json_rpc_envelopes_are_protocol_errors" {
+    let c = Client.new()
+    let h = Recorder {}
+    for (json, fragment) in [(r#"{"jsonrpc":"1.0","id":1,"result":{}}"#, "jsonrpc"),
+        (r#"{"jsonrpc":"2.0","id":1,"method":5}"#, "method"), (r#"{"jsonrpc":"2.0","id":1}"#, "neither")] {
+        let _ = hello(mut c)?
+        let bad = try feed(mut c, json, mut h)
+        assert bad is .Err(.Invalid(detail)) && detail.contains(fragment)
+        assert !c.busy()
+    }
+}
+
+test "pending_notifications_are_bounded_during_requests" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = c.thread_start(ThreadStart { cwd: "/work" }, 0)?
+    for i in 0..16384 {
+        let params = streams.object([("thread", streams.object([("id", .Str("thread-$i"))]))])
+        let _ = c.receive(streams.notification("thread/started", move params), clock(), mut h)?
+    }
+    let bad = try feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"overflow"}}}"#, mut h)
+    assert bad is .Err(.Invalid(detail)) && detail.contains("notification buffer")
+    assert c.pending_notifications() == 16384 && !c.busy()
+}
+
+test "a_closed_stream_is_reported_before_a_response_arrives" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = hello(mut c)?
+    assert (try feed(mut c, "", mut h)) is .Err(.Closed)
+    assert !c.busy() && feed(mut c, "", mut h)?.closed
+}
+
+test "a split UTF-8 line delivers exactly one complete notification" (seed: u64) {
+    let c = Client.new()
+    let h = Recorder {}
+    let raw: [u8] = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"t\",\"turnId\":\"u\",\"itemId\":\"i\",\"delta\":\"雪🌊\"}}\n"
+    let split = seed % raw.len()
+    let at: u64 = 0
+    let _ = c.pump(raw[0..split], mut at, false, clock(), mut h)?
+    assert at == split && h.notices.is_empty()
+    at = 0
+    let _ = c.pump(raw[split..raw.len()], mut at, false, clock(), mut h)?
+    assert h.notices.len() == 1 && h.notices[0] is .AgentMessageDelta { delta, .. } && delta == "雪🌊"
+}
+
+test "the pull reader answers before scanning the next notification" {
+    let c = Client.new()
+    let at: u64 = 0
+    let raw = "\n{\"id\":12,\"method\":\"ask\"}\n{\"id\":\"poracode-steer-late\",\"result\":{}}\n{\"method\":\"next\"}\n"
+    let first = c.next_notification(raw, mut at, false, clock())?
+    assert first is .Write(bytes) && wire.parse(bytes)?.get("error")?.get("code")?.as_i64() == .Some(-32601)
+    assert c.next_notification(raw, mut at, false, clock())? is .Event(.Other { method, .. }) && method == "next"
+    assert c.next_notification(raw, mut at, false, clock())? is .NeedInput
+    at = 0
+    let extra = try c.next_notification(r#"{"id":1,"result":{}}"#, mut at, true, clock())
+    assert extra is .Err(.Invalid(detail)) && detail == "unexpected JSON-RPC response id 1 with no pending request"
+}
+
+test "unexpected response IDs use the Rust value representation" {
+    let c = Client.new()
+    let h = Recorder {}
+    for (raw, expected) in [("-0", "-0.0"), ("1e-999", "0.0"), ("18446744073709551616", "1.8446744073709552e+19"),
+        (r#"{"z":0,"a":1}"#, r#"{"a":1,"z":0}"#), ("[-0,1.00]", "[-0.0,1.0]")] {
+        let result = try feed(mut c, "{\"id\":$raw,\"result\":{}}", mut h)
+        assert result is .Err(.Invalid(detail)) && detail == "unexpected JSON-RPC response id $expected"
+    }
+}
+
+test "negative zero is not a signed integer error code" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = hello(mut c)?
+    let result = try feed(mut c, r#"{"id":1,"error":{"code":-0,"message":"error"}}"#, mut h)
+    assert result is .Err(.Rpc(e)) && e.code == -32603 && e.message == "error"
+}
+
+test "initialize reports the first mistyped object field in sorted order" {
+    let c = Client.new()
+    let h = Recorder {}
+    let _ = hello(mut c)?
+    let result = try feed(mut c, r#"{"id":1,"result":{"userAgent":false,"codexHome":123}}"#, mut h)
+    assert result is .Err(.Invalid(detail)) && detail.contains("integer") && detail.contains("123")
+}

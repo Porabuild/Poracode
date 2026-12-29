@@ -1,0 +1,45 @@
+namespace pi
+
+// The first private host command selects id translation for this process.
+// Plain JSONL sessions never allocate pending requests.
+pub struct Transport {
+    priv registry: PiRpcRegistry = PiRpcRegistry.new(),
+    priv enabled: bool = false
+}
+
+pub fn Transport.new() -> Transport { Transport {} }
+
+pub fn Transport.next_deadline(state: Transport) -> Option<u64> { state.registry.next_deadline() }
+
+pub fn Transport.timeouts(mut state: Transport, now: u64) -> Vec<std.json.Value> {
+    state.registry.timeouts(now)
+}
+
+pub fn Transport.outbound(mut state: Transport, move data: std.json.Value, now: u64)
+    -> streams.Outbound fails { wire.Invalid } {
+    state.enabled = state.enabled || wrapped(data)
+    let message = if state.enabled {
+        let result = state.registry.outbound(data, now) catch {
+            RpcError { message } => fail wire.Invalid { reason: message }
+        }
+        let .Some(wire_value) = result else { return .Consumed }
+        wire_value
+    } else { move data }
+    validate_transport_message(message) catch {
+        RpcError { message: why } => fail wire.Invalid { reason: "invalid pi message: $why" }
+    }
+    .Forward(message)
+}
+
+pub fn Transport.inbound(mut state: Transport, move message: std.json.Value, now: u64)
+    -> streams.Inbound {
+    let classification = classify_transport_message(message) catch {
+        RpcError { message: reason } => return .Diagnostic("Invalid pi message: $reason\n")
+    }
+    if classification != "response" { return .Original { classification, include_lf: true } }
+    if state.enabled {
+        let .Some(reply) = state.registry.translate(classification, move message, now) else { return .Drop }
+        return .Translated { classification, message: reply }
+    }
+    .Translated { classification, message }
+}

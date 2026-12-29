@@ -1,0 +1,74 @@
+namespace opencode
+
+@derive(Eq)
+pub struct SseEvent {
+    pub event: Option<str> = .None,
+    pub data: str = "",
+    pub id: Option<str> = .None,
+    pub retry: Option<u64> = .None
+}
+
+pub struct SseReader {
+    priv lines: Lines = Lines {},
+    priv event: SseEvent = SseEvent {},
+    priv has_data: bool = false,
+    priv event_bytes: u64 = 0
+}
+
+pub fn SseReader.new() -> SseReader { SseReader {} }
+
+// Deliver at most one event. Resume at the same offset before reading the
+// next chunk. At EOF this also dispatches a final unterminated event.
+pub fn SseReader.next_event(mut reader: SseReader, bytes: [u8], mut at: u64, eof: bool)
+    -> Option<SseEvent> fails { OpenCodeClientError } {
+    // A parse error ends the current event. A subsequent read cannot
+    // accidentally emit a prefix from a rejected event.
+    errdefer { reader = SseReader.new() }
+    loop {
+        let .Some(line) = read_bytes(mut reader.lines, bytes, mut at, eof, MAX_BODY_BYTES)? else {
+            if eof { return dispatch(mut reader) }
+            return .None
+        }
+        if line.len() == 0 {
+            if dispatch(mut reader) is .Some(event) { return .Some(event) }
+            continue
+        }
+        if line[0] == 58 { validate_line(line)?; continue }
+        reader.event_bytes = reader.event_bytes.saturating_add(line.len() + 1)
+        if reader.event_bytes > MAX_BODY_BYTES {
+            fail .InvalidMessage("SSE event exceeds the size limit")
+        }
+        let split = std.bytes.find_byte(line, 0, line.len(), 58)
+        let start = if split == line.len() { split } else { split + 1 }
+        if start < line.len() && line[start] == 32 { start += 1 }
+        let value = line[start..line.len()]
+        let key = line[0..split]
+        // A data line owns only the payload. Common single-line events can
+        // move it directly to the caller, with no intermediate line string.
+        if std.bytes.cmp(key, "data") is .Equal {
+            if reader.has_data {
+                reader.event.data.push("\n")
+                std.text.push_utf8(mut reader.event.data, value) catch {
+                    std.Malformed { .. } => fail invalid_data("invalid UTF-8 data")
+                }
+            } else { reader.event.data = line_text(value)? }
+            reader.has_data = true
+        } else if std.bytes.cmp(key, "event") is .Equal { reader.event.event = .Some(line_text(value)?) }
+        else if std.bytes.cmp(key, "id") is .Equal { reader.event.id = .Some(line_text(value)?) }
+        else if std.bytes.cmp(key, "retry") is .Equal { reader.event.retry = unsigned(line_text(value)?, 10) }
+        else { validate_line(line)? }
+    }
+}
+
+priv fn validate_line(line: [u8]) fails { OpenCodeClientError } {
+    std.bytes.validate_utf8(line) catch { std.Malformed { at } => fail invalid_data("invalid utf-8 sequence at index $at") }
+}
+
+priv fn dispatch(mut reader: SseReader) -> Option<SseEvent> {
+    if !reader.has_data && reader.event.event.is_none() && reader.event.id.is_none() && reader.event.retry.is_none() {
+        return .None
+    }
+    reader.has_data = false
+    reader.event_bytes = 0
+    .Some(std.mem.replace(mut reader.event, SseEvent {}))
+}

@@ -1,0 +1,183 @@
+namespace provider_registry
+
+priv const CLASS1: str = r#"[
+    {"id":"qwen","displayName":"Qwen Code","binary":"qwen","acpArgs":["--acp"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":false},
+    {"id":"qoder","displayName":"Qoder","binary":"qodercli","acpArgs":["--acp"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":true},
+    {"id":"factory","displayName":"Factory Droid","binary":"droid","acpArgs":["exec","--output-format","acp"],"supportsMcp":true,"supportsSteering":true,"supportsSessionResume":true,"hookSupported":false},
+    {"id":"fx","displayName":"fx","binary":"fx","acpArgs":["acp"],"supportsMcp":true,"supportsSteering":true,"supportsSessionResume":true,"hookSupported":false},
+    {"id":"copilot","displayName":"GitHub Copilot","binary":"copilot","acpArgs":["--acp","--stdio"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":true},
+    {"id":"deepseek","displayName":"DeepSeek Harness","binary":"dsh","acpArgs":["acp"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":false},
+    {"id":"commandcode","displayName":"Command Code","binary":"command-code","acpArgs":["acp"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":true},
+    {"id":"gemini","displayName":"Gemini","binary":"gemini","acpArgs":["--acp","--skip-trust"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":true},
+    {"id":"kimi","displayName":"Kimi Code","binary":"kimi","acpArgs":["acp"],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":true,"hookSupported":false},
+    {"id":"acp-generic","displayName":"Generic ACP","binary":"","acpArgs":[],"supportsMcp":true,"supportsSteering":false,"supportsSessionResume":false,"hookSupported":false}
+]"#
+
+priv const NATIVE: [(str, str); 7] = [
+    ("codex", "codex_json_rpc"), ("opencode", "opencode_http_sse"), ("muse", "muse_msp"),
+    ("pi", "pi_jsonl"), ("devin", "devin_acp"), ("antigravity", "antigravity_acp"), ("grok", "grok_acp")
+]
+
+test "every_class1_manifest_resolves_to_the_shared_acp_lane" {
+    let dispatch = dispatcher(CLASS1, false)?
+    let cases: Vec<(str, str, Vec<str>)> = [
+        ("qwen", "qwen", ["--acp"]),
+        ("qoder", "qodercli", ["--acp"]),
+        ("factory", "droid", ["exec", "--output-format", "acp"]),
+        ("fx", "fx", ["acp"]),
+        ("copilot", "copilot", ["--acp", "--stdio"]),
+        ("deepseek", "dsh", ["acp"]),
+        ("commandcode", "command-code", ["acp"]),
+        ("gemini", "gemini", ["--acp", "--skip-trust"]),
+        ("kimi", "kimi", ["acp"]),
+        ("acp-generic", "", [])
+    ]
+    for (id, binary, args) in cases {
+        let plan = dispatch.resolve(id)?
+        assert plan.provider_id == id && plan.class == .Class1Acp && plan.lane == .Acp
+        assert plan.manifest is .Some(m) && m.id == id && m.binary == binary && m.acp_args == args
+    }
+}
+
+test "every_class2_native_provider_resolves_to_its_dedicated_lane" {
+    let dispatch = dispatcher(CLASS1, false)?
+    let seen: Set<str> = Set.new()
+    for (id, lane) in NATIVE {
+        let plan = dispatch.resolve(id)?
+        assert plan.provider_id == id && plan.class == .Class2Native && plan.lane.as_str() == lane
+        assert plan.manifest.is_none() && seen.insert(plan.lane.as_str())
+    }
+}
+
+test "class3_providers_default_to_the_node_sidecar" {
+    let dispatch = dispatcher(CLASS1, false)?
+    for id in ["cursor", "claude"] {
+        let plan = dispatch.resolve(id)?
+        assert plan.provider_id == id && plan.class == .Class3NodeSidecar
+        assert plan.lane == .NodeSidecar && plan.manifest.is_none()
+    }
+}
+
+test "decision_9_claude_spike_is_opt_in_and_only_moves_claude" {
+    let spike = dispatcher(CLASS1, true)?
+    let plan = spike.resolve("claude")?
+    assert plan.class == .Class3NodeSidecar && plan.lane.as_str() == "claude_stream_json" && plan.manifest.is_none()
+    assert spike.resolve("cursor")?.lane == .NodeSidecar
+    assert spike.resolve("qwen")?.lane == .Acp
+    assert spike.resolve("codex")?.lane.as_str() == "codex_json_rpc"
+    assert dispatcher(CLASS1, false)?.resolve("claude")?.lane == .NodeSidecar
+}
+
+test "unknown_provider_ids_are_rejected_cleanly" {
+    let dispatch = dispatcher(CLASS1, false)?
+    for id in ["", "unknown", "Claude", "codexx"] {
+        assert (try dispatch.resolve(id)) is .Err(.UnknownProvider(name)) && name == id
+    }
+    assert (try dispatch.resolve("mystery")) is .Err(err) && err.message() == "unknown provider id \"mystery\""
+}
+
+test "class1_manifests_cannot_shadow_native_or_sidecar_ids" {
+    let reserved = ["codex", "opencode", "muse", "pi", "devin", "antigravity", "grok", "cursor", "claude"]
+    assert reserved.len() == builtin_profiles(false).len()
+    for id in reserved {
+        let candidate = CLASS1.replace("\"id\":\"qwen\"", "\"id\":\"$id\"")
+        assert (try dispatcher(candidate, false)) is .Err(.ReservedProviderId(found)) && found == id
+    }
+}
+
+test "padded_class1_ids_are_refused_instead_of_slipping_past_reservation" {
+    for id in [" codex", "codex ", " codex ", " qwen"] {
+        let entries = supervisor.AcpProviderManifest.parse_all(CLASS1)?
+        entries[0].id = id.clone()
+        let result = try supervisor.ProviderRuntimeDispatcher.from_manifests(move entries, builtin_profiles(false))
+        assert result is .Err(.PaddedProviderId(found)) && found == id
+    }
+    let error = supervisor.DispatcherError.PaddedProviderId(" codex ")
+    assert error.message() == "provider id \" codex \" must not have leading or trailing whitespace"
+}
+
+test "class1_ids_with_the_instance_separator_are_refused" {
+    for id in ["qwen:work", "team:qwen", "qwen:"] {
+        let entries = supervisor.AcpProviderManifest.parse_all(CLASS1)?
+        entries[0].id = id.clone()
+        let result = try supervisor.ProviderRuntimeDispatcher.from_manifests(move entries, builtin_profiles(false))
+        assert result is .Err(.SeparatorInProviderId(found)) && found == id
+    }
+    let error = supervisor.DispatcherError.SeparatorInProviderId("qwen:work")
+    assert error.message() == "provider id \"qwen:work\" must not contain the ':' instance separator"
+    assert (try dispatcher(CLASS1.replace("qwen", "qwen:work"), false)) is .Err(.SeparatorInProviderId("qwen:work"))
+}
+
+test "padded_instance_ids_are_refused" {
+    for id in ["codex: work", "codex:work ", "codex: work ", "codex:\twork"] {
+        assert supervisor.split_provider_instance(id).is_none()
+    }
+    assert supervisor.split_provider_instance("codex:work") == .Some(("codex", .Some("work")))
+    assert supervisor.split_provider_instance("codex:team:eu") == .Some(("codex", .Some("team:eu")))
+    assert supervisor.split_provider_instance("codex:work :next") == .Some(("codex", .Some("work :next")))
+    assert supervisor.split_provider_instance("codex") == .Some(("codex", .None))
+    let dispatch = dispatcher(CLASS1, false)?
+    for id in ["codex: work", "codex:\twork"] {
+        assert (try dispatch.resolve(id)) is .Err(.UnknownProvider(found)) && found == id
+    }
+}
+
+test "instance_scoped_ids_resolve_against_their_base_provider" {
+    let dispatch = dispatcher(CLASS1, false)?
+    let codex = dispatch.resolve("codex:work")?
+    assert codex.provider_id == "codex" && codex.instance_id == .Some("work") && codex.class == .Class2Native
+    assert codex.lane.as_str() == "codex_json_rpc" && codex.manifest.is_none()
+    let claude = dispatch.resolve("claude:team:eu")?
+    assert claude.provider_id == "claude" && claude.instance_id == .Some("team:eu")
+    assert claude.class == .Class3NodeSidecar && claude.lane == .NodeSidecar
+    let qwen = dispatch.resolve("qwen:second")?
+    assert qwen.provider_id == "qwen" && qwen.instance_id == .Some("second") && qwen.class == .Class1Acp
+    assert qwen.lane == .Acp && qwen.manifest is .Some(m) && m.id == "qwen"
+    assert dispatch.resolve("codex")?.instance_id.is_none()
+    assert dispatcher(CLASS1, true)?.resolve("claude:work")?.lane.as_str() == "claude_stream_json"
+}
+
+test "half_specified_instance_ids_are_rejected" {
+    let dispatch = dispatcher(CLASS1, false)?
+    for id in ["codex:", "codex:   ", ":work", "mystery:work", "qwen:"] {
+        assert (try dispatch.resolve(id)) is .Err(.UnknownProvider(found)) && found == id.trim()
+    }
+}
+
+test "programmatic_manifests_are_validated_and_duplicates_are_refused" {
+    let entries = supervisor.AcpProviderManifest.parse_all(CLASS1)?
+    assert (try supervisor.ProviderRuntimeDispatcher.from_manifests(entries.clone(), builtin_profiles(false))).is_ok()
+    let duplicate = entries.clone()
+    duplicate.push(entries[0].clone())
+    let repeated = try supervisor.ProviderRuntimeDispatcher.from_manifests(move duplicate, builtin_profiles(false))
+    assert repeated is .Err(.Manifest(.DuplicateProvider("qwen")))
+    entries[0].id = "  "
+    let invalid = try supervisor.ProviderRuntimeDispatcher.from_manifests(move entries, builtin_profiles(false))
+    assert invalid is .Err(.Manifest(.EmptyField("id")))
+}
+
+test "every_runtime_lane_round_trips" {
+    let registry = supervisor.SupervisorSessionRegistry.new()
+    defer supervisor.SupervisorSessionRegistry.close(move registry)
+    let dispatch = dispatcher(CLASS1, true)?
+    let providers = ["qwen", "codex", "opencode", "muse", "pi", "devin", "antigravity", "grok", "claude", "cursor"]
+    for i in 0..providers.len() {
+        let plan = dispatch.resolve(providers[i])?
+        let id = "thread-$i"
+        let _ = registry.register(.{
+            thread_id: id.clone(), provider_id: plan.provider_id, runtime_lane: plan.lane.clone(),
+            generation: .{ bytes: [7u8; 16] }, started_at_ms: 1000
+        })?
+        assert registry.get(id) is .Some(row) && row.runtime_lane == plan.lane
+    }
+    assert registry.len() == providers.len()
+}
+
+test "additional adapters use declared profiles without changing shared dispatch" {
+    let profiles = builtin_profiles(false)
+    profiles.push(.Native { provider: "custom", adapter: "custom_stdio" })
+    let dispatch = supervisor.ProviderRuntimeDispatcher.from_manifests_json("[]", profiles)?
+    assert dispatch.resolve("custom:work")?.lane.as_str() == "custom_stdio"
+    profiles.push(.Sidecar { provider: "custom", override_adapter: .None })
+    assert (try supervisor.ProviderRuntimeDispatcher.from_manifests_json("[]", profiles)) is .Err(.ReservedProviderId("custom"))
+}

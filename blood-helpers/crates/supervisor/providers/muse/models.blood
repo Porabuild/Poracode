@@ -1,0 +1,106 @@
+namespace muse
+
+pub const MSP_SCHEMA_VERSION: u32 = 1
+pub const MSP_SCHEMA_FINGERPRINT: str = "sha256:b7fb9137267aa35c92424df37a5ac56287006a0e546b197bf0930d593fecbdb1"
+pub const MUSE_CONTRIBUTOR_MODE_ENV: str = "MUSE_CONTRIBUTOR_MODE"
+pub const MUSE_CONTRIBUTOR_MODELS: [str; 4] = [
+    "muse-spark-1.3", "muse-spark-1.2", "muse-wonder-1.0", "muse-wonder-full-1.0"
+]
+
+// A host process cannot change its contribution posture once launched.
+@derive(Copy, Eq)
+pub enum MuseMode { Standard, Contributor }
+
+pub fn muse_standard_base_model_id(model: str) -> str {
+    let base = model.strip_suffix("-contributor") catch { NotFound { .. } => return model.clone() }
+    if base.starts_with("muse-") { return base }
+    model.clone()
+}
+
+pub fn MuseMode.for_model(model: str, opted_in: bool) -> MuseMode {
+    if !opted_in { return .Standard }
+    let base = muse_standard_base_model_id(model)
+    for verified in MUSE_CONTRIBUTOR_MODELS {
+        if base == verified { return .Contributor }
+    }
+    .Standard
+}
+
+pub fn MuseMode.env_value(mode: MuseMode) -> str {
+    match mode { .Standard => "0", .Contributor => "1" }
+}
+
+pub fn MuseMode.is_contributor(mode: MuseMode) -> bool { mode == .Contributor }
+
+pub fn MuseMode.outbound_model_id(mode: MuseMode, model: str) -> str {
+    match mode { .Standard => muse_standard_base_model_id(model), .Contributor => model.clone() }
+}
+
+pub fn catalog_provider_id(catalog: std.json.Value, model: str) -> Option<str> {
+    if catalog.get_view("models") is .Some(models) && models is .List { items } {
+        for entry in items.view_of() {
+            if wire.string(entry, "modelId") != model || optional_text(entry, "displayLabel").is_none() { continue }
+            if nonempty(entry, "providerId") is .Some(provider) { return .Some(provider) }
+            break
+        }
+    }
+    nonempty(catalog, "providerId")
+}
+
+pub struct MuseModelAccessFailure { pub model_id: str, pub message: str }
+
+// Compare bytes without slicing through a scalar when the input differs.
+priv fn ascii_prefix(value: str, lower: str) -> bool {
+    if value.len() < lower.len() { return false }
+    for i in 0..lower.len() {
+        if std.text.ascii_lower(value.byte(i)) != lower.byte(i) { return false }
+    }
+    true
+}
+
+priv fn matches_model(name: str, selected: Option<str>) -> bool {
+    let .Some(model) = selected else { return name.starts_with("muse-") || name.ends_with("-contributor") }
+    let base = muse_standard_base_model_id(model)
+    std.text.eq_ignore_ascii_case(name, base) || std.text.eq_ignore_ascii_case(name, "$base-contributor") ||
+        std.text.eq_ignore_ascii_case(name, model)
+}
+
+priv fn valid_tail(tail: str) -> bool {
+    let suffix = tail.strip_suffix(".") ?? tail.clone()
+    let trimmed = wire.trim(suffix)
+    if trimmed.is_empty() { return true }
+    let prefix = "[request_id="
+    ascii_prefix(trimmed, prefix) && trimmed.ends_with("]") && trimmed.len() > prefix.len() + 1
+}
+
+// Only the complete model-access rejection permits a Standard-mode retry.
+// Quoted fragments in another failure must never change the user's model.
+pub fn classify_model_access_failure(kind: str, message: str, retryable: Option<bool>, selected: Option<str>)
+    -> Option<MuseModelAccessFailure> {
+    if kind != "modelError" || retryable != .Some(false) { return .None }
+    let trimmed = wire.trim(message)
+    if !ascii_prefix(trimmed, "model ") { return .None }
+    let rest = wire.trim(trimmed[6..trimmed.len()])
+    if rest.is_empty() { return .None }
+    let start: u64 = 0
+    let end: u64 = 0
+    let first = rest.byte(0)
+    if first == 96 || first == 34 || first == 39 {
+        start = 1
+        end = std.bytes.find_byte(rest, 1, rest.len(), first)
+        if end == rest.len() { return .None }
+    } else {
+        while end < rest.len() {
+            let scalar = std.text.decode_char_bounded(rest, end, rest.len())
+            if std.text.is_whitespace(scalar.c) { break }
+            end += scalar.len
+        }
+    }
+    if end == start { return .None }
+    let name = rest[start..end]
+    let reason = wire.trim(rest[end + start..rest.len()])
+    let phrase = "does not exist or you lack access"
+    if !ascii_prefix(reason, phrase) || !valid_tail(wire.trim(reason[phrase.len()..reason.len()])) { return .None }
+    if !matches_model(name, selected) { return .None }
+    .Some(MuseModelAccessFailure { model_id: name.clone(), message: trimmed.to_owned() })
+}

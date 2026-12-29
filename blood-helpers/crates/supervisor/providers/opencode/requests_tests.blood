@@ -1,0 +1,181 @@
+namespace opencode
+
+priv fn fixture_client() -> OpenCodeClient { OpenCodeClient.new(std.sys.SocketAddr.localhost(4096)) }
+
+priv fn same_body(request: Request, expected: str) -> bool fails { std.json.Bad } {
+    let .Some(raw) = request.body else { return false }
+    wire.same(wire.document(raw, .Unique)?.root(), wire.document(expected, .Unique)?.root())
+}
+
+test "permission_and_form_replies_use_v2_routes" {
+    let allow = wire.parse(r#"{"optionId":"acceptForSession"}"#)?
+    let req = permission_request("ses_1", "per_1", allow)?
+    assert req.method == "POST" && req.path == "/api/session/ses_1/permission/per_1/reply"
+    assert same_body(req, r#"{"decision":"always"}"#)?
+    let answers = wire.parse(r#"{"answers":{"name":"Ada","choices":["a"],"invalid":null}}"#)?
+    let form = form_request("ses_1", "frm_1", answers, false)?
+    assert form.method == "POST" && form.path == "/api/session/ses_1/form/frm_1/reply"
+    assert same_body(form, r#"{"answer":{"name":"Ada","choices":["a"]}}"#)?
+    let cancel = form_request("ses_1", "frm_1", wire.parse(r#"{"action":"cancel"}"#)?, true)?
+    assert cancel.method == "DELETE" && cancel.path == "/api/session/ses_1/form/frm_1" && cancel.body.is_none()
+}
+
+test "goal_commands_and_discovery_use_scoped_endpoints" {
+    let cmd = prompt_request("s/1", .Command("custom-goal"), "edit Ship", [], [], false)?
+    assert cmd.method == "POST" && cmd.path == "/api/session/s%2F1/command" && cmd.command
+    assert same_body(cmd, r#"{"name":"custom-goal","text":"edit Ship"}"#)?
+    let goal = goal_request("/repo a", "s/1")
+    assert goal.method == "POST" && goal.path == "/api/rpc/opencode.goal/get?location%5Bdirectory%5D=%2Frepo%20a"
+    assert same_body(goal, r#"{"input":{"sessionID":"s/1"}}"#)?
+    assert goal_output(.Some(wire.parse(r#"{"output":null}"#)?)) == .Some(.Null)
+    assert goal_output(.Some(wire.parse("{}")?)).is_none()
+}
+
+test "create_session_posts_the_title_and_location" {
+    let req = create_request(OpenCodeCreateSession { title: .Some("Poracode"), directory: .Some("/repo") })
+    let head = request_head(fixture_client(), req)?.to_str()?
+    assert head.starts_with("POST /api/session HTTP/1.1\r\n")
+    assert head.contains("Content-Type: application/json\r\n")
+    assert same_body(req, r#"{"title":"Poracode","location":{"directory":"/repo"}}"#)?
+    let session = session_response(.Some(wire.parse(r#"{"data":{"id":"ses_abc","title":"Poracode"}}"#)?), "create")?
+    assert session.id == "ses_abc" && wire.string(session.raw, "title") == "Poracode"
+}
+
+test "rollback_boundary_reads_v2_page_data" {
+    let page = Page { remaining: 1 }
+    let req = page_request(page, session_path("ses_abc")?)
+    assert req.method == "GET" && req.path == "/api/session/ses_abc/message?order=desc&type=user&limit=1"
+    let raw = wire.parse(r#"{"data":[{"id":"msg_a","type":"user"}],"cursor":{"previous":null,"next":null}}"#)?
+    assert read_page(mut page, .Some(raw))? == .Some("msg_a")
+}
+
+test "rollback_boundary_follows_escaped_user_cursors_and_stops_at_requested_turn" {
+    let page = Page { remaining: 2 }
+    let path = session_path("ses_abc")?
+    assert page_request(page, path).path == "/api/session/ses_abc/message?order=desc&type=user&limit=2"
+    let raw = wire.parse(r#"{"data":[{"id":"msg_b","type":"user"}],"cursor":{"next":"a/b +?"}}"#)?
+    assert read_page(mut page, .Some(raw))?.is_none()
+    assert page_request(page, path).path == "/api/session/ses_abc/message?cursor=a%2Fb%20%2B%3F&type=user&limit=1"
+    let next = wire.parse(r#"{"data":[{"info":{"id":"msg_a","role":"user"}}],"cursor":{"next":"unused"}}"#)?
+    assert read_page(mut page, .Some(next))? == .Some("msg_a")
+    assert page.remaining == 0
+}
+
+test "revert_stages_without_files_then_commits" {
+    let (stage, commit) = revert_requests("ses_abc", "msg_a")?
+    assert stage.method == "POST" && stage.path == "/api/session/ses_abc/revert/stage"
+    assert same_body(stage, r#"{"messageID":"msg_a","files":false}"#)?
+    assert commit.method == "POST" && commit.path == "/api/session/ses_abc/revert/commit" && commit.body.is_none()
+}
+
+test "switch_model_posts_provider_id_model_id_and_variant" {
+    let req = model_request("ses_abc", "vendor", "family/model", .Some("low"))?
+    assert req.method == "POST" && req.path == "/api/session/ses_abc/model"
+    assert same_body(req, r#"{"model":{"providerID":"vendor","id":"family/model","variant":"low"}}"#)?
+    assert same_body(model_request("a", "p", "m", .Some(""))?, r#"{"model":{"providerID":"p","id":"m"}}"#)?
+}
+
+test "send_prompt_posts_text_and_accepts_no_content" {
+    let req = prompt_request("ses_abc", .Prompt, "Hello", [], [], false)?
+    assert req.method == "POST" && req.path == "/api/session/ses_abc/prompt"
+    assert same_body(req, r#"{"text":"Hello"}"#)?
+    let head = ResponseHead.new()
+    let at: u64 = 0
+    assert head.read("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n", mut at, false)?
+    assert ResponseBody.new(head, false)?.finished() && json_response(head, "", false)?.is_none()
+}
+
+test "a_prompt_carries_its_file_references" {
+    let file = wire.parse(r#"{"uri":"file:///a.png","name":"a.png"}"#)?
+    let req = prompt_request("ses_abc", .Prompt, "Look", [file], [], false)?
+    assert same_body(req, r#"{"text":"Look","files":[{"uri":"file:///a.png","name":"a.png"}]}"#)?
+}
+
+test "compact_command_and_skills_use_v2_bodies" {
+    let compact = prompt_request("s", .Compact, "", [], [], false)?
+    assert compact.method == "POST" && compact.path == "/api/session/s/compact"
+    assert same_body(compact, "{}")?
+    assert same_body(prompt_request("s", .Compact, "", [], [], true)?, r#"{"delivery":"steer"}"#)?
+    let skill = wire.parse(r#"{"id":"guide"}"#)?
+    let cmd = prompt_request("s", .Command("team/review"), "", [], [skill], true)?
+    assert cmd.path == "/api/session/s/command"
+    assert same_body(cmd, r#"{"name":"team/review","text":"","skills":[{"id":"guide"}],"delivery":"steer"}"#)?
+    let req = prompt_request("s", .Prompt, "Review", [], [wire.parse(r#"{"id":"review"}"#)?], false)?
+    assert req.path == "/api/session/s/prompt"
+    assert same_body(req, r#"{"text":"Review","skills":[{"id":"review"}]}"#)?
+}
+
+test "steer_prompt_uses_v2_delivery" {
+    let req = prompt_request("ses_abc", .Prompt, "Shorter", [], [], true)?
+    assert req.method == "POST" && req.path == "/api/session/ses_abc/prompt"
+    assert same_body(req, r#"{"text":"Shorter","delivery":"steer"}"#)?
+}
+
+test "a_session_response_without_an_id_is_invalid" {
+    let result = try session_response(.Some(wire.parse("{}") ?? .Null), "create")
+    assert result is .Err(.InvalidMessage(_))
+    if result is .Err(.InvalidMessage(message)) { assert message.contains("id") }
+}
+
+test "path_segments_are_percent_encoded" {
+    assert encode_path_segment("ses_abc-1.2~") == "ses_abc-1.2~"
+    assert encode_path_segment("a/b c") == "a%2Fb%20c"
+    assert encode_path_segment("😀+#%") == "%F0%9F%98%80%2B%23%25"
+}
+
+test "get_and_interrupt_session_issue_expected_http_requests" {
+    let req = get_request("ses_resum")?
+    assert req.method == "GET" && req.path == "/api/session/ses_resum" && req.body.is_none()
+    assert session_response(.Some(wire.parse(r#"{"data":{"id":"ses_resum"}}"#)?), "get")?.id == "ses_resum"
+    let stop = interrupt_request("ses_resum")?
+    assert stop.method == "POST" && stop.path == "/api/session/ses_resum/interrupt"
+    assert same_body(stop, "{}")? && interrupted(.Some(wire.parse(r#"{"interrupted":true}"#)?))?
+}
+
+test "rollback stops on a repeated cursor and ignores missing ids and unrelated roles" {
+    let page = Page { remaining: 201 }
+    assert page_request(page, "/x").path.ends_with("limit=200")
+    let raw = wire.parse(r#"{"data":[{"role":"assistant","id":"x"},{"type":"user"}],"cursor":{"next":"a"}}"#)?
+    assert read_page(mut page, .Some(raw.clone()))?.is_none()
+    assert page.remaining == 201
+    assert (try read_page(mut page, .Some(raw))).is_err()
+}
+
+test "reject header injection and credentials on non-loopback routes before any I/O" {
+    let addr = std.sys.SocketAddr.parse("192.0.2.1:80")?
+    let remote = OpenCodeClient.new(addr).with_authorization("Basic fixture")
+    assert (try request_head(remote, subscribe_request())).is_err()
+    let injected = fixture_client().with_authorization("Basic a\r\nX-Attack: 1")
+    assert (try request_head(injected, subscribe_request())).is_err()
+    let local = OpenCodeClient.new(std.sys.SocketAddr.localhost_v6(8123)).with_authorization("Basic token")
+    let head = request_head(local, subscribe_request())?.to_str()?
+    assert head.contains("Host: [::1]:8123\r\n") && head.contains("Authorization: Basic token\r\n")
+}
+
+test "unknown decisions fail closed and form values only preserve supported types" {
+    let denied = wire.parse(r#"{"decision":null,"optionId":"always"}"#)?
+    assert same_body(permission_request("s", "p", denied)?, r#"{"decision":"reject"}"#)?
+    let raw = wire.parse(r#"{"content":{"a":1,"b":true,"c":["ok",1],"d":{},"e":[],"f":"☃"}}"#)?
+    assert same_body(form_request("s", "f", raw, false)?, r#"{"answer":{"a":1,"b":true,"e":[],"f":"☃"}}"#)?
+}
+
+test "rollback rejects endless unique empty pages before retaining another cursor" {
+    let page = Page { remaining: 1 }
+    for i in 0..MAX_ROLLBACK_CURSORS {
+        let response = wire.parse("{\"data\":[],\"cursor\":{\"next\":\"$i\"}}")?
+        assert read_page(mut page, .Some(response))?.is_none()
+    }
+    let bytes = page.cursor_bytes
+    let extra = wire.parse(r#"{"data":[],"cursor":{"next":"another"}}"#)?
+    assert (try read_page(mut page, .Some(extra))) is .Err(.InvalidMessage(_))
+    assert page.seen.len() == MAX_ROLLBACK_CURSORS && page.cursor_bytes == bytes && page.remaining == 1
+    let full = Page { remaining: 1, cursor_bytes: MAX_BODY_BYTES - 1 }
+    let last = wire.parse(r#"{"data":[],"cursor":{"next":"x"}}"#)?
+    assert read_page(mut full, .Some(last.clone()))?.is_none() && full.cursor_bytes == MAX_BODY_BYTES
+    let repeated = try read_page(mut full, .Some(last))
+    assert repeated is .Err(.InvalidMessage(message)) && message.contains("repeated")
+    let overflow = wire.parse(r#"{"data":[],"cursor":{"next":"z"}}"#)?
+    assert (try read_page(mut full, .Some(overflow))).is_err() && full.seen.len() == 1
+    let done = wire.parse(r#"{"data":[{"type":"user","id":"m"}],"cursor":{"next":"z"}}"#)?
+    assert read_page(mut full, .Some(done))? == .Some("m")
+}

@@ -1,0 +1,210 @@
+namespace muse
+
+priv const MAX_DEFERRED_FRAMES: u64 = 16384
+priv const MAX_SENT_COMMANDS: u64 = 256
+priv const MAX_PENDING_GOALS: u64 = 32
+
+// NumericOnly matches the Rust client's timeout retirement. Select
+// NumericAndDecimalStrings for peers that stringify request ids in replies.
+// The policy is fixed for the life of this transport.
+@derive(Copy, Eq)
+pub enum AbandonedReplyIds { NumericOnly, NumericAndDecimalStrings }
+
+// The caller owns the pipes. Each command returns one outbound JSON-RPC
+// message. Write it as one streams.encode_line frame, then read steps until
+// the command replies or the prompt emits TurnCompleted. Always write a
+// step's outbound message before publishing its events or reply.
+pub struct MuseClient {
+    priv mode: MuseMode,
+    priv lines: streams.LineBuffer = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES),
+    priv next_id: u64 = 1,
+    priv selected_model: Option<str> = .None,
+    priv command: Option<Invocation> = .None,
+    priv turn: Turn = Turn {},
+    priv abandoned: Set<u64> = Set.new(),
+    priv abandoned_limit: u64 = MAX_PENDING,
+    priv abandoned_ids: AbandonedReplyIds = .NumericOnly,
+    priv deferred_limit: u64 = streams.MAX_JSON_LINE_BYTES,
+    priv deferred: streams.Backlog<std.json.Value> = streams.Backlog.new<std.json.Value>(MAX_DEFERRED_FRAMES),
+    priv deferred_events: streams.Backlog<DeferredEvent> = streams.Backlog.new<DeferredEvent>(MAX_DEFERRED_FRAMES),
+    priv pending_goals: streams.Backlog<str> = streams.Backlog.new<str>(MAX_PENDING_GOALS),
+    priv history: History = History {},
+    priv previous: History = History {},
+    priv sent: std.VecDeque<str> = std.VecDeque.new<str>(),
+    pub waiters: streams.OobResponseWaiters = streams.OobResponseWaiters.new()
+}
+
+pub enum MuseReply {
+    Initialized(MuseInitialize),
+    Session(MuseSession),
+    Profile(Option<str>),
+    Provider(Option<str>),
+    Updated,
+    Result(std.json.Value)
+}
+
+pub struct Step {
+    pub outbound: Option<std.json.Value> = .None,
+    pub events: Vec<MuseEvent> = [],
+    pub reply: Option<MuseReply> = .None,
+    pub goal: Option<std.json.Value> = .None,
+    pub closed: bool = false
+}
+
+pub fn MuseClient.new(mode: MuseMode) -> MuseClient { MuseClient { mode } }
+
+pub fn MuseClient.with_abandoned_reply_ids(mode: MuseMode, ids: AbandonedReplyIds) -> MuseClient {
+    MuseClient { mode, abandoned_ids: ids }
+}
+
+pub fn MuseClient.mode(c: MuseClient) -> MuseMode { c.mode }
+
+pub fn MuseClient.selected_model(c: MuseClient) -> Option<str> { c.selected_model.clone() }
+
+@budget(max_heap_allocs: 0)
+pub fn MuseClient.busy(c: MuseClient) -> bool { c.turn.id != 0 || c.command.is_some() }
+
+// Only report input that can make progress before the next read. An
+// unanswered command must await its own reply, even with deferred work.
+@budget(max_heap_allocs: 0)
+pub fn MuseClient.has_buffered_input(c: MuseClient) -> bool {
+    if c.command.is_some() { return false }
+    (c.turn.id == 0 && !c.pending_goals.is_empty()) || !c.deferred_events.is_empty() || !c.deferred.is_empty()
+}
+
+pub fn MuseClient.record_sent_command(mut c: MuseClient, id: str) {
+    if c.sent.len() == MAX_SENT_COMMANDS { let _ = c.sent.pop_front() }
+    c.sent.push_back(id.clone())
+}
+
+pub fn MuseClient.sent_commands(c: MuseClient) -> view std.VecDeque<str> from { c } { c.sent }
+
+priv fn reserve(mut c: MuseClient) -> u64 fails { MuseClientError } {
+    if c.busy() { fail .InvalidMessage("Muse MSP request already active") }
+    if c.next_id == std.u64.MAX { fail .InvalidMessage("Muse MSP request id overflow") }
+    let id = c.next_id
+    c.next_id += 1
+    id
+}
+
+priv fn matches_id(id: std.json.Value, expected: u64) -> bool {
+    if id.as_str_view() is .Some(s) { return s == "$expected" }
+    id.as_u64() == .Some(expected)
+}
+
+priv fn notification(mut c: MuseClient, move raw: std.json.Value, pump: Option<str>) -> Step fails { MuseClientError } {
+    if c.command.is_some() {
+        defer_notification(mut c, move raw)?
+        return Step {}
+    }
+    let method = wire.string(raw, "method")
+    let params = if object_field(raw, "params") { streams.into_field(move raw, "params") ?? .Null } else { streams.object([]) }
+    if c.turn.id != 0 { return turn_notification(mut c, move method, move params)? }
+    if pump is .Some(session) && !belongs_to_session(params, session) { return Step {} }
+    let events = parse_batch(mut c, move method, move params)?
+    if pump.is_none() && events.len() == 2 {
+        if (try events.pop()) is .Ok(second) { defer_tool(mut c, move second)? }
+    }
+    Step { events }
+}
+
+priv fn response(mut c: MuseClient, move raw: std.json.Value, pump: Option<str>) -> Step fails { MuseClientError } {
+    let id = wire.field(raw, "id")
+    if c.command is .Some(call) && matches_id(id, call.id) {
+        let .Some(active) = c.command.take() else { fail .InvalidMessage("missing pending command") }
+        return finish_command(mut c, move active, move raw)?
+    }
+    if c.turn.id != 0 && matches_id(id, c.turn.id) { return acknowledge(mut c.turn, move raw)? }
+    oob_response(mut c, id, move raw, pump.is_some())?
+}
+
+priv fn retired_id(c: MuseClient, raw: std.json.Value) -> Option<u64> {
+    if c.abandoned.is_empty() || raw.get_view("method").is_some() { return .None }
+    let id = raw.get_view("id")?
+    if id.is_number() { return id.as_u64() }
+    if c.abandoned_ids == .NumericOnly { return .None }
+    // Never consume an opaque out-of-band waiter or a padded/signed alias.
+    let key = id.as_str_view()?
+    if key.is_empty() || key.len() > 20 || c.waiters.contains(key) { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(key)
+    let n = parsed?
+    if !matches_id(id, n) || wire.string(raw, "jsonrpc") != "2.0" { return .None }
+    if !object_field(raw, "result") && !object_field(raw, "error") { return .None }
+    .Some(n)
+}
+
+priv fn receive(mut c: MuseClient, move raw: std.json.Value, pump: Option<str>) -> Step fails { MuseClientError } {
+    if retired_id(c, raw) is .Some(id) && c.abandoned.remove(id) {
+        return Step {}
+    }
+    let kind = classify(raw) catch { ProtocolError { message } => fail .InvalidMessage(message) }
+    let step = match kind {
+        .Notification => notification(mut c, move raw, pump)?,
+        .Request => incoming_request(mut c, move raw)?,
+        .Response => response(mut c, move raw, pump)?,
+        .Unknown => Step {}
+    }
+    for event in step.events {
+        if event is .TurnCompleted(_) { roll_history(mut c); break }
+    }
+    step
+}
+
+priv fn from_line(error: streams.LineError) -> MuseClientError {
+    match error.kind {
+        .Closed => .Closed,
+        .Malformed => .MalformedJson { line: error.line.clone(), message: error.message.clone() },
+        .InvalidUtf8 | .Oversized => .Io(error.message.clone())
+    }
+}
+
+// One call processes at most one frame, including a blank or skipped line.
+// Inspect the input cursor for unread data, and drain deferred input before
+// polling the pipe again. A timeout does not consume any partial line.
+priv fn read_one(mut c: MuseClient, bytes: [u8], mut at: u64, eof: bool, pump: Option<str>)
+    -> Step fails { MuseClientError } {
+    if c.command.is_none() {
+        if pump.is_some() && c.turn.id == 0 && c.pending_goals.pop_front() is .Some(turn) {
+            return Step { goal: .Some(streams.object([("turnId", .Str(turn))])) }
+        }
+        if c.deferred_events.pop_front() is .Some(event) { return Step { events: [replay_event(move event)] } }
+        if c.deferred.pop_front() is .Some(raw) { return receive(mut c, move raw, pump)? }
+    }
+    let line = c.lines.read(bytes, mut at, eof) catch { error => fail from_line(error) }
+    let .Some(data) = line else {
+        if eof && (c.busy() || pump.is_some()) { fail .Closed }
+        return Step { closed: eof }
+    }
+    let frame = streams.decode_line(data, .Any) catch { error => fail from_line(error) }
+    let .Some(raw) = frame else { return Step {} }
+    receive(mut c, move raw, pump)?
+}
+
+priv fn abort(mut c: MuseClient, move error: MuseClientError) -> Step fails { MuseClientError } {
+    c.turn = Turn {}
+    if c.command.take() is .Some(call) && call.kind is .Provider(_) {
+        return Step { reply: .Some(.Provider(.None)) }
+    }
+    fail error
+}
+
+pub fn MuseClient.next_event(mut c: MuseClient, bytes: [u8], mut at: u64, eof: bool)
+    -> Step fails { MuseClientError } {
+    read_one(mut c, bytes, mut at, eof, .None) catch { error => abort(mut c, move error)? }
+}
+
+pub fn MuseClient.pump_event_batch(mut c: MuseClient, session: str, bytes: [u8], mut at: u64, eof: bool)
+    -> Step fails { MuseClientError } {
+    if c.busy() { fail .InvalidMessage("Muse idle pump cannot run while a command is active") }
+    read_one(mut c, bytes, mut at, eof, .Some(session.clone()))?
+}
+
+// Report a failed read/write to the client. A timed-out lookup or session
+// command may still receive a complete reply after another call starts.
+pub fn MuseClient.transport_error(mut c: MuseClient, timed_out: bool, move message: str)
+    -> Step fails { MuseClientError } {
+    if timed_out && c.command is .Some(call) && call.kind is .Provider(_) | .Session {
+        let _ = c.abandoned.insert(call.id)
+    }
+    abort(mut c, .Io(message))?
+}

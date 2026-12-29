@@ -1,0 +1,34 @@
+namespace codex
+
+pub fn transport_outbound(move message: std.json.Value) -> streams.Outbound fails { wire.Invalid } {
+    validate_transport_message(message) catch {
+        wire.Invalid { reason } => fail wire.Invalid { reason: "invalid codex message: $reason" }
+    }
+    .Forward(message)
+}
+
+pub fn channel_kind(command: std.json.Value) -> Option<str> {
+    let kind = wire.string(command, "kind")
+    if kind == "rpcCall" || kind == "cancelRpcChannel" { .Some(kind) } else { .None }
+}
+
+pub fn unavailable(kind: str) -> wire.Invalid { wire.Invalid { reason: "$kind is Codex-only" } }
+
+pub fn channel(mut registry: RpcRegistry, command: std.json.Value, kind: str, now: u64, full: bool)
+    -> streams.Extension fails { wire.Invalid } {
+    if kind == "cancelRpcChannel" {
+        return streams.Extension { replies: registry.cancel(command)? }
+    }
+    let result = registry.submit(command, now, full)?
+    streams.Extension { replies: [result.reply], write: result.write }
+}
+
+pub fn transport_inbound(mut registry: RpcRegistry, message: std.json.Value, raw: [u8])
+    -> streams.Inbound {
+    let classification = classify_transport_message(message) catch {
+        wire.Invalid { reason } => return .Diagnostic("Invalid codex message: $reason\n")
+    }
+    if classification != "response" { return .Original { classification, include_lf: true } }
+    let .Some(reply) = registry.response(message, raw) else { return .Drop }
+    .Reply(reply)
+}

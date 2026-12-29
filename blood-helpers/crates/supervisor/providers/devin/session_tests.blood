@@ -1,0 +1,136 @@
+namespace devin
+
+priv fn ignore(_event: DevinEvent) {}
+
+priv fn reply(mut client: DevinClient, id: u64, result: str) -> Action fails { DevinClientError, std.json.Bad } {
+    let frame = streams.success(std.json.Value.from_u64(id), wire.parse(result)?)
+    client.receive(move frame, ignore)?
+}
+
+priv fn update(raw: str) -> std.json.Value fails { std.json.Bad } {
+    let params = streams.object([("sessionId", .Str("session-1")), ("update", wire.parse(raw)?)])
+    streams.notification("session/update", move params)
+}
+
+priv fn chunk(kind: str, text: str) -> std.json.Value {
+    let content = streams.object([("type", .Str("text")), ("text", .Str(text.clone()))])
+    let value = streams.object([("sessionUpdate", .Str(kind.clone())), ("content", content)])
+    streams.notification("session/update", streams.object([("sessionId", .Str("session-1")), ("update", value)]))
+}
+
+test "initialize_sends_the_handshake_and_parses_the_agent" {
+    let c = DevinClient.new()
+    let message = c.initialize("poracode", "1.0.0")?
+    assert wire.string(message, "method") == "initialize"
+    assert c.sent()? == .Request
+    let params = wire.field(message, "params")
+    assert wire.field(params, "protocolVersion").as_u64() == .Some(1)
+    assert wire.string(wire.field(params, "clientInfo"), "name") == "poracode"
+    let caps = wire.field(params, "clientCapabilities")
+    assert wire.field(wire.field(caps, "fs"), "readTextFile").as_bool() == .Some(false)
+    assert wire.field(wire.field(caps, "fs"), "writeTextFile").as_bool() == .Some(false)
+    assert wire.field(caps, "terminal").as_bool() == .Some(false)
+    assert wire.field(caps, "elicitation") == wire.parse(r#"{"form":{},"url":{}}"#)?
+    for flag in ["subagentSupport", "partialContent", "messageGrouping"] {
+        assert wire.field(wire.field(caps, "_meta"), "cognition.ai/$flag").as_bool() == .Some(true)
+    }
+    let result = reply(mut c, 1, r#"{"protocolVersion":1,"agentInfo":{"name":"devin","version":"3000.11.234"},"agentCapabilities":{"loadSession":true}}"#)?
+    assert result is .Initialized(init) && init.protocol_version == 1 && init.agent_name == .Some("devin") &&
+        init.agent_version == .Some("3000.11.234") && init.load_session && !init.supports_resume
+}
+
+test "initialize_rejects_other_protocol_versions" {
+    for version in [0u32, 2] {
+        let c = DevinClient.new()
+        let _ = c.initialize("poracode", "1.0.0")?
+        let value = streams.object([("protocolVersion", std.json.Value.from_u64(version.to_u64()))])
+        let result = try c.receive(streams.success(std.json.Value.from_u64(1), move value), ignore)
+        assert result is .Err(.UnsupportedProtocolVersion { supported, received }) && supported == 1 && received == version
+    }
+}
+
+test "start_session_sends_cwd_servers_and_meta" {
+    let c = DevinClient.new()
+    let request = DevinStartSession {
+        cwd: "/tmp/project",
+        mcp_servers: [wire.parse(r#"{"name":"files","command":"files-mcp"}"#)?],
+        meta: .Some(wire.parse(r#"{"cognition.ai/experimental":true}"#)?)
+    }
+    let frame = c.start_session(request)?
+    assert wire.string(frame, "method") == "session/new"
+    let params = wire.field(frame, "params")
+    assert wire.string(params, "cwd") == "/tmp/project"
+    assert wire.string(wire.field(params, "mcpServers").at(0)?, "name") == "files"
+    assert wire.field(wire.field(params, "_meta"), "cognition.ai/experimental").as_bool() == .Some(true)
+    let result = reply(mut c, 1, r#"{"sessionId":"session-1","_meta":{"modes":[]}}"#)?
+    assert result is .Session(session) && session.session_id == "session-1" &&
+        session.meta() is .Some(meta) && meta.encode() == r#"{"modes":[]}"#
+}
+
+test "mcp_servers_are_forwarded_on_new_load_and_resume" {
+    let c = DevinClient.new()
+    let request = DevinStartSession {
+        cwd: "/work",
+        mcp_servers: [
+            wire.parse(r#"{"name":"local","command":"fixture","args":[],"env":[]}"#)?,
+            wire.parse(r#"{"type":"http","name":"remote","url":"https://example.test/mcp","headers":[{"name":"Authorization","value":"Bearer fixture"}]}"#)?,
+            wire.parse(r#"{"type":"sse","name":"stream","url":"https://example.test/sse","headers":[]}"#)?
+        ]
+    }
+    let fresh = c.start_session(request)?
+    let _ = reply(mut c, 1, r#"{"sessionId":"session-1"}"#)?
+    let load = c.load_session("session-1", request)?
+    let _ = reply(mut c, 2, "{}")?
+    let resume = c.resume_session("session-1", request)?
+    let _ = reply(mut c, 3, r#"{"sessionId":"session-1"}"#)?
+    for (frame, method) in [(fresh, "session/new"), (load, "session/load"), (resume, "session/resume")] {
+        assert wire.string(frame, "method") == method
+        let servers = wire.field(wire.field(frame, "params"), "mcpServers")
+        assert servers.len() == 3
+        for i in 0..3 { assert servers.at(i)? == request.mcp_servers[i] }
+    }
+}
+
+test "start_session_validates_the_cwd_and_response" {
+    let c = DevinClient.new()
+    let bad = try c.start_session(.{ cwd: "  " })
+    assert bad is .Err(.InvalidMessage(e)) && e.contains("cwd")
+    assert c.next_id == 1 && !c.waiting()
+    let _ = c.start_session(.{ cwd: "/tmp/project" })?
+    let invalid = try c.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"modes":[]}}"#, ignore)
+    assert invalid is .Err(.InvalidMessage(reason)) && reason.contains("session id")
+}
+
+test "initialize_capabilities_and_session_load_resume_close_work" {
+    let c = DevinClient.new()
+    let _ = c.initialize("poracode", "0.1.0")?
+    let ready = reply(mut c, 1, r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}"#)?
+    assert ready is .Initialized(init) && init.load_session && init.supports_resume
+    let load = c.load_session("session-1", .{ cwd: "/work/project" })?
+    assert wire.string(load, "method") == "session/load" && wire.string(wire.field(load, "params"), "sessionId") == "session-1"
+    let replayed = ""
+    let _ = c.receive(chunk("agent_message_chunk", "replayed")) { event =>
+        if event is .TextDelta { text, .. } { replayed.push(text) }
+    }?
+    let loaded = reply(mut c, 2, r#"{"_meta":{"restored":true}}"#)?
+    assert loaded is .Session(s) && s.session_id == "session-1" && replayed == "replayed"
+    let resume = c.resume_session("session-1", .{ cwd: "/work/project" })?
+    assert wire.string(resume, "method") == "session/resume"
+    let resumed = reply(mut c, 3, r#"{"sessionId":"session-resumed"}"#)?
+    assert resumed is .Session(s) && s.session_id == "session-resumed"
+    let close = c.close_session("session-resumed")?
+    assert wire.string(close, "method") == "session/close"
+    assert reply(mut c, 4, "{}")? is .SessionClosed
+}
+
+test "devin metadata overrides and unsupported protocol shapes are isolated" {
+    let c = DevinClient.new()
+    c.capability_meta = wire.parse(r#"{"cognition.ai/partialContent":false,"diagnostics":true}"#)?
+    let init = c.initialize("client", "1")?
+    let meta = wire.field(wire.field(wire.field(init, "params"), "clientCapabilities"), "_meta")
+    assert meta.len() == 4 && wire.field(meta, "diagnostics").as_bool() == .Some(true)
+    assert wire.field(meta, "cognition.ai/partialContent").as_bool() == .Some(false)
+    let result = try c.receive_line(r#"{"jsonrpc":"2.0","id":"1","result":{"protocolVersion":4294967296}}"#, ignore)
+    assert result is .Err(.InvalidMessage(message)) && message.contains("protocolVersion")
+    assert !c.waiting()
+}

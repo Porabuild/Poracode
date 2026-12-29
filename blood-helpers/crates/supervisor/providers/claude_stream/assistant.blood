@@ -1,0 +1,62 @@
+namespace claude_stream
+
+pub enum ClaudeContentBlock {
+    Text(str),
+    Thinking(str),
+    ToolUse { id: str, name: str, input: std.json.Value },
+    Other { block_type: str, raw: std.json.Value }
+}
+
+pub struct ClaudeAssistant {
+    pub message_id: Option<str>,
+    pub model: Option<str>,
+    pub blocks: Vec<ClaudeContentBlock>,
+    pub usage: Option<ClaudeUsage>,
+    pub session_id: Option<str>,
+    pub parent_tool_use_id: Option<str>,
+    pub raw: std.json.Value
+}
+
+pub fn ClaudeAssistant.text(assistant: ClaudeAssistant) -> str {
+    let out = ""
+    for block in assistant.blocks { if block is .Text(s) { out.push(s) } }
+    out
+}
+
+pub fn ClaudeAssistant.thinking(assistant: ClaudeAssistant) -> str {
+    let out = ""
+    for block in assistant.blocks { if block is .Thinking(s) { out.push(s) } }
+    out
+}
+
+priv fn content_block(block: std.json.Value) -> ClaudeContentBlock fails { ClaudeStreamError } {
+    let .Some(kind) = text(block, "type") else { fail .InvalidMessage("assistant content block is missing a string type") }
+    match kind {
+        "text" => .Text(wire.string(block, "text")),
+        "thinking" => .Thinking(wire.string(block, "thinking")),
+        "tool_use" => .ToolUse {
+            id: required(block, "id")?, name: required(block, "name")?, input: wire.field(block, "input")
+        },
+        _ => .Other { block_type: kind, raw: block.clone() }
+    }
+}
+
+priv fn content_blocks(message: std.json.Value) -> Vec<ClaudeContentBlock> fails { ClaudeStreamError } {
+    let .Some(content) = message.get_view("content") else { return [] }
+    if content.is_null() { return [] }
+    if content.as_str() is .Some(s) { return [.Text(s)] }
+    let .List { items } = content else { fail .InvalidMessage("assistant message content must be an array or a string") }
+    let blocks = Vec.with_capacity<ClaudeContentBlock>(items.len())
+    for i in 0..items.len() { blocks.push(content_block(items[i])?) }
+    blocks
+}
+
+priv fn assistant_frame(move raw: std.json.Value) -> ClaudeAssistant fails { ClaudeStreamError } {
+    let .Some(message) = raw.get_view("message") else { fail .InvalidMessage("assistant frame is missing the message object") }
+    if !message.is_object() { fail .InvalidMessage("assistant frame is missing the message object") }
+    ClaudeAssistant {
+        message_id: text(message, "id"), model: text(message, "model"),
+        blocks: content_blocks(message)?, usage: usage(message),
+        session_id: text(raw, "session_id"), parent_tool_use_id: text(raw, "parent_tool_use_id"), raw
+    }
+}

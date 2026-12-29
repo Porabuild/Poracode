@@ -1,0 +1,144 @@
+namespace muse
+
+@derive(Copy, Eq)
+pub enum MuseApprovalMode { PromptUnmatched, OnRequest, AllowAll }
+
+pub fn MuseApprovalMode.as_str(mode: MuseApprovalMode) -> str {
+    match mode {
+        .PromptUnmatched => "promptUnmatched", .OnRequest => "onRequest", .AllowAll => "allowAll"
+    }
+}
+
+pub struct MuseStartSession {
+    pub workspace_root: str,
+    pub model: str,
+    pub approval_mode: MuseApprovalMode = .OnRequest,
+    pub provider_id: Option<str> = .None,
+    pub permission_profile: Option<str> = .None,
+    pub previous_session_id: Option<str> = .None,
+    pub mcp_servers: Option<std.json.Value> = .None,
+    pub command_id: Option<str> = .None
+}
+
+pub struct MuseResumeSession {
+    pub session_id: str,
+    pub model: Option<str> = .None,
+    pub history: str = "snapshot",
+    pub permission_profile: Option<str> = .None,
+    pub mcp_servers: Option<std.json.Value> = .None,
+    pub command_id: Option<str> = .None
+}
+
+pub struct MuseInitialize {
+    pub server_name: str,
+    pub server_version: str,
+    pub schema_version: u32,
+    pub schema_fingerprint: str,
+    pub session_durability: str,
+    pub granted_capabilities: Vec<str>,
+    pub muse_home: str,
+    pub user_agent: str,
+    pub experimental_api: bool,
+    pub raw: std.json.Value
+}
+
+pub struct MuseSession {
+    pub session_id: str,
+    pub model_id: Option<str>,
+    pub path: Option<str>,
+    pub active_turn_id: Option<str>,
+    pub raw: std.json.Value,
+    pub goal: Option<std.json.Value>,
+    pub todo_list: Option<std.json.Value>,
+    pub history_items: Vec<std.json.Value>
+}
+
+priv fn strings(obj: std.json.Value, field: str) -> Vec<str> {
+    let result: Vec<str> = []
+    if obj.get_view(field) is .Some(value) && value is .List { items } {
+        for item in items.view_of() {
+            if item.as_str() is .Some(s) { result.push(s) }
+        }
+    }
+    result
+}
+
+pub fn parse_initialize_result(move result: std.json.Value) -> MuseInitialize fails { MuseClientError } {
+    let version = schema_version(result)
+    if version > 4294967295 { fail .InvalidMessage("Muse MSP schema version does not fit in u32") }
+    if version != MSP_SCHEMA_VERSION.to_u64() {
+        fail .UnsupportedSchemaVersion { supported: MSP_SCHEMA_VERSION, received: version.to_u32() }
+    }
+    let server = wire.field(result, "serverInfo")
+    MuseInitialize {
+        server_name: wire.string(server, "name"),
+        server_version: wire.string(server, "version"),
+        schema_version: version.to_u32(),
+        schema_fingerprint: wire.string(wire.field(result, "schema"), "fingerprint"),
+        session_durability: optional_text(result, "sessionDurability") ?? "durable",
+        granted_capabilities: strings(result, "grantedCapabilities"),
+        muse_home: wire.string(result, "museHome"),
+        user_agent: wire.string(result, "userAgent"),
+        experimental_api: wire.field(result, "experimentalApi").as_bool() == .Some(true),
+        raw: result
+    }
+}
+
+priv fn present(obj: std.json.Value, key: str) -> Option<view std.json.Value> from { obj } {
+    let .Some(value) = obj.get_view(key) else { return .None }
+    if value.is_null() { return .None }
+    .Some(value)
+}
+
+priv fn snapshot(history: std.json.Value, key: str) -> Option<view std.json.Value> from { history } {
+    let state = history.get_view("snapshot")?.get_view("state")?
+    present(state, key)
+}
+
+priv fn history_value(result: std.json.Value, key: str) -> Option<view std.json.Value> from { result } {
+    let history = result.get_view("history")?
+    if key == "items" && present(history, key) is .Some(direct) { return .Some(direct) }
+    snapshot(history, key)
+}
+
+pub fn history_items(result: std.json.Value) -> Vec<std.json.Value> {
+    let .Some(value) = history_value(result, "items") else { return [] }
+    if value is .List { items } { return items.view_of().to_vec() }
+    []
+}
+
+priv fn session_goal(session: std.json.Value, result: std.json.Value) -> Option<std.json.Value> {
+    if present(session, "goal") is .Some(direct) { return .Some(direct.to_owned()) }
+    .Some(history_value(result, "goal")?.to_owned())
+}
+
+priv fn session_todos(session: std.json.Value, result: std.json.Value) -> Option<std.json.Value> {
+    if history_value(result, "todoList") is .Some(todos) { return .Some(todos.to_owned()) }
+    .Some(present(session, "todoList")?.to_owned())
+}
+
+pub fn parse_session_result(move result: std.json.Value) -> MuseSession fails { MuseClientError } {
+    let .Some(session) = result.get_view("session") else {
+        fail .InvalidMessage("session/start result is missing the session object")
+    }
+    if !session.is_object() { fail .InvalidMessage("session/start result is missing the session object") }
+    let .Some(session_id) = nonempty(session, "sessionId") else {
+        fail .InvalidMessage("Muse session/start did not return a session id")
+    }
+    MuseSession {
+        session_id, model_id: nonempty(session, "modelId"),
+        path: nonempty(session, "path"), active_turn_id: nonempty(session, "activeTurnId"),
+        goal: session_goal(session, result), todo_list: session_todos(session, result),
+        history_items: history_items(result), raw: streams.into_field(move result, "session") ?? .Null
+    }
+}
+
+priv fn available_profile(result: std.json.Value) -> Option<str> {
+    let .List { items } = result.get_view("profiles")? else { return .None }
+    for row in items.view_of() {
+        if wire.field(row, "available").as_bool() == .Some(false) { continue }
+        let profile = wire.string(row, "profileId")
+        if profile == ":read-only" || profile == "read-only" { return .Some(profile) }
+    }
+    .None
+}

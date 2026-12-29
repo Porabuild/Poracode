@@ -1,0 +1,87 @@
+namespace opencode
+
+// Even a server that returns empty pages with unique cursors must stop.
+// Keep at most one HTTP body budget (16 MiB) of cursor text and 16,384 keys.
+// Successful pages retain Rust's 200-message limit and source order.
+priv const MAX_ROLLBACK_CURSORS: u64 = 16384
+
+priv struct Page {
+    remaining: u64,
+    seen: Set<str> = Set.new(),
+    cursor_bytes: u64 = 0,
+    cursor: Option<str> = .None
+}
+
+priv fn page_request(page: Page, base: str) -> Request {
+    let limit = std.num.min(page.remaining, 200)
+    let query = if page.cursor is .Some(cursor) { "cursor=${encode_path_segment(cursor)}" } else { "order=desc" }
+    Request { method: "GET", path: "$base/message?$query&type=user&limit=$limit" }
+}
+
+priv fn field_text(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = value.get_view(key) else { return .None }
+    field.as_str()
+}
+
+priv fn info_field(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(info) = value.get_view("info") else { return .None }
+    field_text(info, key)
+}
+
+priv fn user_id(message: std.json.Value) -> Option<str> {
+    let role = field_text(message, "type") ?? field_text(message, "role") ?? info_field(message, "role") ?? ""
+    if role != "user" { return .None }
+    if field_text(message, "id") is .Some(id) { return .Some(id) }
+    info_field(message, "id")
+}
+
+priv fn read_page(mut page: Page, move response: Option<std.json.Value>) -> Option<str> fails { OpenCodeClientError } {
+    let .Some(raw) = move response else { fail .InvalidMessage("session message response is empty") }
+    let next: Option<str> = .None
+    if raw.get_view("cursor") is .Some(cursor) { next = field_text(cursor, "next") }
+    let .List { items } = unwrap_data(move raw) else { fail .InvalidMessage("session message response is missing an array") }
+    for i in 0..items.len() {
+        if user_id(items[i]) is .Some(id) {
+            page.remaining -= 1
+            if page.remaining == 0 { return .Some(id) }
+        }
+    }
+    if next is .Some(token) {
+        if page.seen.contains(token) { fail .InvalidMessage("session message response repeated a cursor") }
+        if page.seen.len() >= MAX_ROLLBACK_CURSORS || token.len() > MAX_BODY_BYTES - page.cursor_bytes {
+            fail .InvalidMessage("session message cursor history exceeds the size limit")
+        }
+        page.cursor_bytes += token.len()
+        let _ = page.seen.insert(token.clone())
+    }
+    page.cursor = next
+    .None
+}
+
+pub fn OpenCodeClient.rollback_boundary(client: OpenCodeClient, id: str, turns: u64)
+    -> Option<str> needs { Network } fails { OpenCodeClientError } {
+    let base = session_path(id)?
+    let page = Page { remaining: turns }
+    while page.remaining > 0 {
+        let reply = request_json(client, page_request(page, base))?
+        let found = read_page(mut page, move reply)?
+        if found.is_some() || page.cursor.is_none() { return found }
+    }
+    .None
+}
+
+priv fn revert_requests(id: str, message: str) -> (Request, Request) fails { OpenCodeClientError } {
+    if wire.trim(id).is_empty() || wire.trim(message).is_empty() {
+        fail .InvalidMessage("session id and message id must not be empty")
+    }
+    let path = "/api/session/${encode_path_segment(id)}/revert"
+    let body = "{\"messageID\":${std.json.encode(message)},\"files\":false}"
+    (Request { method: "POST", path: "$path/stage", body: .Some(body) }, Request { method: "POST", path: "$path/commit" })
+}
+
+pub fn OpenCodeClient.revert_session(client: OpenCodeClient, id: str, message: str)
+    needs { Network } fails { OpenCodeClientError } {
+    let (stage, commit) = revert_requests(id, message)?
+    let _ = request_json(client, stage)?
+    let _ = request_json(client, commit)?
+}

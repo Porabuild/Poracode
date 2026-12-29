@@ -1,0 +1,186 @@
+namespace pi
+
+pub const MAX_PENDING_EVENTS: u64 = 16384
+
+priv enum Active { Idle, Prompt(str), Command { id: str, name: str } }
+
+pub enum Outcome {
+    Waiting,
+    Command(Option<std.json.Value>),
+    Prompt(Option<PiAgentEnd>),
+    // With extension handling enabled the owner may send a reply or answer
+    // asynchronously. Neither choice consumes the command in flight.
+    Extension(std.json.Value),
+    Closed
+}
+
+// Owned by one serialized reader. Methods never wait on provider I/O.
+pub struct PiClient {
+    priv lines: streams.LineBuffer = streams.LineBuffer.new(streams.MAX_JSON_LINE_BYTES),
+    priv next_id: u64 = 1,
+    priv active: Active = .Idle,
+    priv run: Run = Run {},
+    priv pending: streams.Backlog<PiEvent> = streams.Backlog.new<PiEvent>(MAX_PENDING_EVENTS),
+    pub extensions: bool = false,
+    pub oob_waiters: streams.OobResponseWaiters = streams.OobResponseWaiters.new()
+}
+
+pub fn PiClient.new() -> PiClient { PiClient {} }
+
+pub fn PiClient.idle(c: PiClient) -> bool { c.active is .Idle }
+
+pub fn PiClient.pending_count(c: PiClient) -> u64 { c.pending.len() }
+
+// Drain already received events first when reading between commands. A
+// subsequent prompt dispatches its backlog automatically before new events.
+pub fn PiClient.next_event(mut c: PiClient) -> Option<PiEvent> {
+    if !c.idle() { return .None }
+    c.pending.pop_front()
+}
+
+priv fn reset(mut c: PiClient) {
+    c.active = .Idle
+    c.run = Run {}
+}
+
+pub fn PiClient.transport_error(mut c: PiClient, message: str) -> PiClientError {
+    reset(mut c)
+    .Io(message.clone())
+}
+
+priv fn successful(raw: std.json.Value) -> bool {
+    raw.get_view("success") is .Some(value) && value.as_bool() == .Some(true)
+}
+
+priv fn deliver(mut c: PiClient, mut raw: std.json.Value) -> bool {
+    let .Some(id) = (try raw.get("id")).ok() else { return false }
+    let .Some(key) = streams.id_key(id) else { return false }
+    if !c.oob_waiters.contains(key) {
+        // A late fire-and-forget acknowledgement needs no copy of its payload.
+        return c.oob_waiters.deliver(id, .Ok(.Null))
+    }
+    if successful(raw) {
+        let data = streams.into_field(std.mem.replace(mut raw, .Null), "data") ?? std.json.Value.Null
+        return c.oob_waiters.deliver(id, .Ok(data))
+    }
+    c.oob_waiters.deliver(id, .Err(error_text(raw, "Pi steer rejected")))
+}
+
+priv fn reject(raw: std.json.Value) -> PiClientError {
+    .Rejected { message: error_text(raw, "unknown Pi error"), data: (try raw.get("data")).ok() }
+}
+
+priv fn handle_response(mut c: PiClient, mut raw: std.json.Value, now: u64)
+    -> Option<Outcome> fails { PiClientError } {
+    if deliver(mut c, mut raw) { return .Some(.Waiting) }
+    let has_id = raw.get_view("id").is_some()
+    match c.active {
+        .Prompt(id) => {
+            if wire.string(raw, "id") != id { return .None }
+            if !successful(raw) { fail reject(raw) }
+            let disposition = if raw.get_view("data") is .Some(data) { wire.string(data, "disposition") } else { "" }
+            if disposition == "handled" {
+                reset(mut c)
+                return .Some(.Prompt(.None))
+            }
+            accepted(mut c.run, disposition, now)
+            .Some(.Waiting)
+        },
+        .Command { id, name } => {
+            if (!has_id && wire.string(raw, "command") == name) || wire.string(raw, "id") == id {
+                if !successful(raw) { fail reject(raw) }
+                c.active = .Idle
+                return .Some(.Command(streams.into_field(std.mem.replace(mut raw, .Null), "data")))
+            }
+            if has_id { fail .InvalidMessage("unexpected Pi command response id while awaiting $name") }
+            .None
+        },
+        .Idle => {
+            if has_id { fail .InvalidMessage("unexpected Pi command response with no pending request") }
+            .None
+        }
+    }
+}
+
+priv fn drain(mut c: PiClient, now: u64, on_event: PiEvent -> ()) {
+    if c.active is .Command { .. } { return }
+    while c.pending.pop_front() is .Some(queued) {
+        on_event(queued)
+        if c.active is .Prompt(_) { let _ = settles(mut c.run, move queued, now) }
+    }
+}
+
+pub fn PiClient.receive(mut c: PiClient, move raw: std.json.Value, now_ms: u64, on_event: PiEvent -> ())
+    -> Outcome fails { PiClientError } {
+    errdefer reset(mut c)
+    drain(mut c, now_ms, on_event)
+    accept(mut c, move raw, .None, now_ms, on_event)?
+}
+
+// Charge a complete wire frame when available. Predecoded frames use compact
+// JSON size. Neither path serializes a second copy of the message.
+priv fn accept(mut c: PiClient, move raw: std.json.Value, wire_bytes: Option<u64>,
+    now_ms: u64, on_event: PiEvent -> ()) -> Outcome fails { PiClientError } {
+    let kind = wire.string(raw, "type")
+    if c.extensions && kind == "extension_ui_request" && wire.string(raw, "method") != "setStatus" {
+        return .Extension(raw)
+    }
+    if kind == "response" && handle_response(mut c, mut raw, now_ms)? is .Some(result) {
+        return result
+    }
+    if c.active is .Command { .. } {
+        let bytes = wire_bytes ?? streams.json_size(raw)
+        if !c.pending.can_fit(bytes) || !c.pending.push_back(parse_event(move raw)?, bytes) {
+            fail .InvalidMessage("Pi pending event buffer exceeded limit")
+        }
+        return .Waiting
+    }
+    let event = parse_event(move raw)?
+    on_event(event)
+    if c.active is .Prompt(_) && settles(mut c.run, move event, now_ms) {
+        return finish_run(mut c)
+    }
+    .Waiting
+}
+
+priv fn decode_line(line: [u8]) -> Option<std.json.Value> fails { PiClientError } {
+    streams.decode_line(line, .Any) catch {
+        streams.LineError { kind: .Malformed, line: source, message } =>
+            fail .MalformedJson { line: source, message },
+        e => fail .Io(e.message.clone())
+    }
+}
+
+pub fn PiClient.receive_line(mut c: PiClient, line: [u8], now_ms: u64, on_event: PiEvent -> ())
+    -> Outcome fails { PiClientError } {
+    errdefer reset(mut c)
+    drain(mut c, now_ms, on_event)
+    let size = line.len()
+    let decoded = decode_line(line)?
+    let .Some(raw) = decoded else { return .Waiting }
+    accept(mut c, move raw, .Some(size), now_ms, on_event)?
+}
+
+pub fn PiClient.closed(mut c: PiClient, now_ms: u64, on_event: PiEvent -> ()) -> Outcome fails { PiClientError } {
+    drain(mut c, now_ms, on_event)
+    if c.idle() { return .Closed }
+    reset(mut c)
+    fail .Closed
+}
+
+// The caller can multiplex this client with other sessions. Each pump reads
+// one line or consumes a partial chunk and returns without waiting for I/O.
+pub fn PiClient.pump(mut c: PiClient, chunk: [u8], mut at: u64, eof: bool, now_ms: u64, on_event: PiEvent -> ())
+    -> Outcome fails { PiClientError } {
+    errdefer reset(mut c)
+    drain(mut c, now_ms, on_event)
+    let complete = c.lines.read(chunk, mut at, eof) catch { e => fail .Io(e.message) }
+    let .Some(line) = complete else {
+        if eof { return c.closed(now_ms, on_event)? }
+        return .Waiting
+    }
+    let size = line.len()
+    let decoded = decode_line(line)?
+    let .Some(raw) = decoded else { return .Waiting }
+    accept(mut c, move raw, .Some(size), now_ms, on_event)?
+}

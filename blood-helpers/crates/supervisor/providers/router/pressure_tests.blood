@@ -1,0 +1,81 @@
+namespace router
+
+// Make a partial line available and close only stdout. The next OS read
+// must see EOF. Input stays writable so we can exercise the ordering of a
+// previously accepted write or an RPC expiry and the terminal parse error.
+priv fn partial(pipe: std.r#test.TempDir, mode: str) -> provider_transport.Running<Protocol>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc, provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid, supervisor.AdmissionError } {
+    let source = r#"printf '{'; exec 1>&-; cat >/dev/null"#
+    let spec = admitted(pipe.path(), source, "")?
+    let Binding { profile, protocol } = bind(mode)?
+    provider_transport.Running.open(spec, move profile, move protocol, .{}, 0)?
+}
+
+priv fn await_partial(mut r: provider_transport.Running<Protocol>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, provider_child.Native }
+    fails { std.sys.IoError, wire.Invalid } {
+    let start = wire.milliseconds()
+    while wire.milliseconds() - start < 3000 {
+        if r.poll(0)? { return }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    fail wire.Invalid { reason: "missing initial JSONL fragment" }
+}
+
+priv fn expect_partial(mut r: provider_transport.Running<Protocol>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, provider_child.Native }
+    fails { std.sys.IoError } {
+    let start = wire.milliseconds()
+    while wire.milliseconds() - start < 3000 {
+        let _ = r.poll(50) catch {
+            wire.Invalid { reason } => {
+                assert reason == "provider closed with a partial JSONL frame"
+                return
+            },
+            other => fail other
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    assert false
+}
+
+@target(os: "macos", os: "linux")
+test "a committed write receipt precedes a later input error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = partial(tmp, "acp")?
+        defer provider_transport.Running.close(move r)
+        await_partial(mut r)?
+        let command = wire.parse(r#"{"kind":"writeJson","writeId":1,"data":{"id":1,"method":"probe"}}"#)?
+        r.command(move command, 0)?
+        assert r.poll(1)?
+        let rows = events(r.output())?
+        assert rows.len() == 1 && wire.string(rows[0], "kind") == "written"
+        r.clear_output()
+        expect_partial(mut r)?
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "an expiry advances even when the host still owes an output drain" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.os.Libc, std.sys.ProcSys, provider_child.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let r = partial(tmp, "codex")?
+        defer provider_transport.Running.close(move r)
+        await_partial(mut r)?
+        let command = wire.parse(r#"{"kind":"rpcCall","channelId":"thread","callId":"id","timeoutMs":50,"data":{"id":"id","method":"probe"}}"#)?
+        r.command(move command, 0)?
+        assert r.next_deadline() == .Some(50)
+        assert r.poll(50)?
+        let rows = events(r.output())?
+        assert rows.len() == 2 && wire.string(rows[0], "kind") == "rpcAccepted"
+        assert wire.string(rows[1], "kind") == "rpcFailure" && r.next_deadline().is_none()
+        r.clear_output()
+        expect_partial(mut r)?
+    }
+}

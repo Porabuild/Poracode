@@ -1,0 +1,67 @@
+namespace codex
+
+priv struct Recorder {
+    notices: Vec<Notification> = [],
+    started_ids: Vec<str> = [],
+    changes: Vec<(str, str)> = [],
+    requests: Vec<(str, std.json.Value)> = [],
+    allow: bool = false,
+    decision: Option<Result<std.json.Value, RpcError>> = .None
+}
+
+impl Handler for Recorder {
+    fn notify(mut h: Recorder, move n: Notification) { h.notices.push(n) }
+    fn started(mut h: Recorder, id: str) { h.started_ids.push(id.clone()) }
+    fn can_retarget(mut h: Recorder, previous: str, replacement: str) -> bool {
+        h.changes.push((previous.clone(), replacement.clone()))
+        h.allow
+    }
+    fn answer(mut h: Recorder, id: std.json.Value, method: str, move params: std.json.Value)
+        -> Option<Result<std.json.Value, RpcError>> {
+        h.requests.push((method.clone(), params))
+        h.decision.clone()
+    }
+}
+
+priv fn clock() -> Time { Time { now_ms: 0, unix_seconds: 1735689600 } }
+
+priv fn written(step: Step) -> std.json.Value fails { ClientError } {
+    let .Some(line) = step.write else { fail .Invalid("expected a frame") }
+    if line.is_empty() || line.byte(line.len() - 1) != 10 { fail .Invalid("expected a complete line") }
+    wire.parse(line) catch { std.json.Bad { .. } => fail .Invalid("expected one JSON message") }
+}
+
+priv fn feed(mut c: Client, raw: str, mut h: Recorder) -> Step fails { ClientError } {
+    let at: u64 = 0
+    c.pump(raw, mut at, true, clock(), mut h)?
+}
+
+priv fn run_turn(mut c: Client, mut h: Recorder) -> Step fails { ClientError } {
+    c.turn_start(TurnStart.text("thread-1", "Ping"), 0, mut h)?
+}
+
+priv fn turn_ok(mut c: Client, id: u64, turn: str, mut h: Recorder) -> Step fails { ClientError } {
+    let data = streams.object([("turn", streams.object([("id", .Str(turn.clone())), ("status", .Str("inProgress"))]))])
+    c.receive(streams.success(std.json.Value.from_u64(id), move data), clock(), mut h)?
+}
+
+priv fn completed(mut c: Client, thread: str, id: str, status: str, mut h: Recorder) -> Step fails { ClientError } {
+    let turn = streams.object([("id", .Str(id.clone())), ("status", .Str(status.clone()))])
+    let params = streams.object([("threadId", .Str(thread.clone())), ("turn", turn)])
+    c.receive(streams.notification("turn/completed", move params), clock(), mut h)?
+}
+
+priv fn done_turn(step: Step, expected: str, status: str) -> bool {
+    if step.done is .Some(.Turn { thread_id, turn }) {
+        return thread_id == "thread-1" && turn.id == expected && turn.status == status
+    }
+    false
+}
+
+priv fn hello(mut c: Client) -> Step fails { ClientError } {
+    c.initialize(ClientInfo { name: "poracode", version: "0.1.0" }, Capabilities { experimental_api: true }, 0)?
+}
+
+priv fn initialize_reply() -> str {
+    r#"{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-app-server/0.1.0","codexHome":"/home/test/.codex","platformFamily":"unix","platformOs":"linux"}}"#
+}

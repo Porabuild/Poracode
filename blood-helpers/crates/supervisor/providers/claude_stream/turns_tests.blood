@@ -1,0 +1,168 @@
+namespace claude_stream
+
+priv struct RecordingHandler {
+    requests: Vec<ClaudePermissionRequest> = [],
+    decision: ClaudePermissionDecision
+}
+
+impl ClaudeControlHandler for RecordingHandler {
+    fn can_use_tool(mut handler: RecordingHandler, request: ClaudePermissionRequest) -> ClaudePermissionDecision {
+        handler.requests.push(request.clone())
+        handler.decision.clone()
+    }
+}
+
+priv struct Transcript {
+    writes: Vec<str> = [],
+    events: Vec<ClaudeStreamFrame> = [],
+    applied: Option<ClaudeMcpSetResult> = .None,
+    reconnected: bool = false
+}
+
+priv fn scripted<H: ClaudeControlHandler>(mut client: ClaudeStreamClient, move start: Start, lines: Vec<str>, mut handler: H)
+    -> Transcript fails { ClaudeStreamError } {
+    let source = std.text.join(lines, "\n")
+    let at: u64 = 0
+    let transcript = Transcript { writes: [std.text.from_utf8_lossy(start.bytes)] }
+    while !start.exchange.is_finished() {
+        let .Some(frame) = client.next_frame(source, mut at, true)? else { fail .Closed }
+        match start.exchange.accept(move frame, 1, mut handler)? {
+            .Event { frame: event, reply } => {
+                if reply is .Some(bytes) { transcript.writes.push(std.text.from_utf8_lossy(bytes)) }
+                transcript.events.push(event)
+            },
+            .Applied(result) => transcript.applied = .Some(result),
+            .Reconnected => transcript.reconnected = true
+        }
+    }
+    transcript
+}
+
+priv fn same_write(actual: str, expected: str) -> bool fails { std.json.Bad } {
+    actual.ends_with("\n") && wire.same(wire.document(actual, .Unique)?.root(), wire.document(expected, .Unique)?.root())
+}
+
+priv fn init_line() -> str {
+    r#"{"type":"system","subtype":"init","session_id":"session-1","model":"claude-test","cwd":"/work/project","tools":["Bash","Read"]}"#
+}
+
+priv fn assistant_line(content: str) -> str {
+    "{\"type\":\"assistant\",\"message\":{\"id\":\"msg-1\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":$content,\"usage\":{\"input_tokens\":12,\"output_tokens\":3}},\"parent_tool_use_id\":null,\"session_id\":\"session-1\"}"
+}
+
+test "run_turn_streams_assistant_frames_and_parses_the_result" {
+    let client = ClaudeStreamClient.new()
+    let handler = RecordingHandler { decision: .Allow(.None) }
+    let trace = scripted(mut client, run_turn("Explain the change")?, [
+        init_line(),
+        assistant_line(r#"[{"type":"text","text":"Hel"}]"#),
+        assistant_line(r#"[{"type":"text","text":"lo"}]"#),
+        assistant_line(r#"[{"type":"thinking","thinking":"Plan the answer"},{"type":"tool_use","id":"toolu-1","name":"Read","input":{"file_path":"/work/project/README.md"}}]"#),
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","session_id":"session-1","total_cost_usd":0.0123,"duration_ms":1200,"duration_api_ms":900,"num_turns":2,"usage":{"input_tokens":40,"output_tokens":10},"modelUsage":{"claude-test":{"inputTokens":40,"outputTokens":10}}}"#
+    ], mut handler)?
+    assert trace.writes.len() == 1
+    assert same_write(trace.writes[0], r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Explain the change"}]}}"#)?
+    assert trace.events.len() == 5 && trace.events[0] is .System(_) && trace.events[4] is .Result(_)
+    if trace.events[0] is .System(system) {
+        assert system.subtype == "init" && system.session_id == .Some("session-1")
+        assert system.tools.len() == 2 && system.tools[0] == "Bash" && system.tools[1] == "Read"
+        assert system.cwd == .Some("/work/project") && system.model == .Some("claude-test")
+    }
+    let chunks: Vec<str> = []
+    for frame in trace.events { if frame is .Assistant(msg) { chunks.push(msg.text()) } }
+    assert chunks.len() == 3 && chunks[0] == "Hel" && chunks[1] == "lo" && chunks[2].is_empty()
+    assert trace.events[3] is .Assistant(_)
+    if trace.events[3] is .Assistant(msg) {
+        assert msg.thinking() == "Plan the answer"
+        assert msg.message_id == .Some("msg-1") && msg.parent_tool_use_id.is_none()
+        assert msg.blocks.len() == 2 && msg.blocks[1] is .ToolUse { .. }
+        if msg.blocks[1] is .ToolUse { id, name, input } {
+            assert id == "toolu-1" && name == "Read" && wire.string(input, "file_path") == "/work/project/README.md"
+        }
+        assert msg.usage is .Some(u) && u.input_tokens == .Some(12)
+    }
+    if trace.events[4] is .Result(result) {
+        assert result.is_success() && result.subtype == "success" && result.result == .Some("Hello")
+        assert result.total_cost_usd == .Some(0.0123) && result.duration_ms == .Some(1200)
+        assert result.duration_api_ms == .Some(900) && result.num_turns == .Some(2)
+        assert result.usage is .Some(u) && u.output_tokens == .Some(10)
+        assert result.model_usage.is_some() && result.session_id == .Some("session-1")
+    }
+}
+
+test "run_turn_answers_a_can_use_tool_request_and_keeps_reading" {
+    let client = ClaudeStreamClient.new()
+    let handler = RecordingHandler { decision: ClaudePermissionDecision.allow_with_input(wire.parse(r#"{"command":"ls -la"}"#)?) }
+    let trace = scripted(mut client, run_turn("List files")?, [
+        init_line(),
+        assistant_line(r#"[{"type":"tool_use","id":"toolu-1","name":"Bash","input":{"command":"ls"}}]"#),
+        r#"{"type":"control_request","request_id":"req-7","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","rules":[]}],"blocked_path":null}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"session-1"}"#
+    ], mut handler)?
+    assert handler.requests.len() == 1
+    let request = handler.requests[0]
+    assert request.request_id == "req-7" && request.tool_name == "Bash"
+    assert wire.string(request.input, "command") == "ls" && request.permission_suggestions.len() == 1
+    assert request.blocked_path.is_none()
+    assert trace.events.len() == 4 && trace.events[2] is .ControlRequest(_) && trace.events[3] is .Result(_)
+    if trace.events[3] is .Result(result) { assert result.is_success() }
+    assert trace.writes.len() == 2 && wire.string(wire.parse(trace.writes[0])?, "type") == "user"
+    assert same_write(trace.writes[1], r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-7","response":{"behavior":"allow","updatedInput":{"command":"ls -la"}}}}"#)?
+}
+
+test "run_turn_answers_a_denied_tool_request" {
+    let client = ClaudeStreamClient.new()
+    let handler = RecordingHandler { decision: ClaudePermissionDecision.deny("not allowed") }
+    let trace = scripted(mut client, run_turn("Delete everything")?, [
+        r#"{"type":"control_request","request_id":"req-9","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf /"}}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false}"#
+    ], mut handler)?
+    assert trace.writes.len() == 2
+    assert same_write(trace.writes[1], r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-9","response":{"behavior":"deny","message":"not allowed"}}}"#)?
+}
+
+test "run_turn_returns_error_results_with_usage_and_messages" {
+    let client = ClaudeStreamClient.new()
+    let handler = RecordingHandler { decision: ClaudePermissionDecision.allow() }
+    let trace = scripted(mut client, run_turn("Keep going")?, [
+        init_line(),
+        r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached the turn limit","session_id":"session-1","num_turns":3,"total_cost_usd":0.02,"usage":{"input_tokens":100,"output_tokens":25},"errors":["max turns exceeded"]}"#
+    ], mut handler)?
+    assert trace.events.len() == 2 && trace.events[1] is .Result(_)
+    if trace.events[1] is .Result(result) {
+        assert !result.is_success() && result.is_error && result.subtype == "error_max_turns"
+        assert result.result == .Some("Reached the turn limit") && result.num_turns == .Some(3)
+        assert result.errors.len() == 1 && result.errors[0] == "max turns exceeded"
+        assert result.usage is .Some(u) && u.input_tokens == .Some(100)
+    }
+}
+
+test "stream-json cursor never consumes the next complete frame" (seed: u64) {
+    let first = assistant_line(r#""A😀B""#)
+    let stream = "\r\n$first\r\n{\"type\":\"future\"}\n"
+    let bytes: [u8] = stream
+    let cut = seed % (first.len() + 2)
+    let at: u64 = 0
+    let client = ClaudeStreamClient.new()
+    assert client.next_frame(bytes[0..cut], mut at, false)?.is_none() && at == cut
+    let next = client.next_frame(bytes, mut at, false)?
+    assert next is .Some(.Assistant(_)) && at == first.len() + 4
+    if next is .Some(.Assistant(msg)) { assert msg.text() == "A😀B" }
+    assert client.next_frame(bytes, mut at, true)? is .Some(.Other { .. })
+    assert (try client.next_frame(bytes, mut at, true)) is .Err(.Closed)
+}
+
+test "validation preserves unknown blocks and refuses malformed tools" {
+    assert (try run_turn(" \n\t ")).is_err()
+    let unusual = assistant_line(r#"[{"type":"citation","value":2},{"type":"text","text":1}]"#)
+    let frame = parse_frame(wire.parse(unusual)?)?
+    assert frame is .Assistant(_)
+    if frame is .Assistant(assistant) {
+        assert assistant.blocks.len() == 2 && assistant.blocks[0] is .Other { .. } && assistant.text().is_empty()
+    }
+    for line in ["{}", r#"{"type":"assistant"}"#, assistant_line("true"), assistant_line("[{}]"),
+        assistant_line(r#"[{"type":"tool_use","name":"x"}]"#), r#"{"type":"result"}"#] {
+        let raw = wire.parse(line)?
+        assert (try parse_frame(move raw)) is .Err(.InvalidMessage(_))
+    }
+}

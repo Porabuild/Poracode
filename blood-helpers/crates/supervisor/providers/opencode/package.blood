@@ -1,0 +1,8 @@
+Package {
+    name: "opencode"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "streams", caps: [] }
+    ]
+    caps: []
+}

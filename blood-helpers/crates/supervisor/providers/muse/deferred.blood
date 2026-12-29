@@ -1,0 +1,50 @@
+namespace muse
+
+// Store an answered request once, retaining its raw frame until the owner
+// asks for the event. Replaying it must never generate another receipt.
+priv enum DeferredEvent { Answered(std.json.Value), Tool(MuseToolCallUpdate) }
+
+// The two queues have separate count limits and share one compact JSON
+// byte budget. A replay releases the old frame before admitting its tool view.
+@budget(max_heap_allocs: 0)
+priv fn room(c: MuseClient) -> u64 {
+    c.deferred_limit.saturating_sub(c.deferred.used()).saturating_sub(c.deferred_events.used())
+}
+
+priv fn defer_notification(mut c: MuseClient, move raw: std.json.Value) fails { MuseClientError } {
+    let bytes = streams.json_size(raw)
+    if bytes > room(c) || !c.deferred.push_back(move raw, bytes) {
+        fail .InvalidMessage("Muse deferred notification buffer exceeded limit")
+    }
+}
+
+priv fn defer_tool(mut c: MuseClient, move event: MuseEvent) fails { MuseClientError } {
+    let .ToolCall(tool) = move event else { fail .InvalidMessage("Muse item has an unexpected second event") }
+    let bytes = streams.json_size(tool.raw)
+    if bytes > room(c) || !c.deferred_events.push_back(.Tool(tool), bytes) {
+        fail .InvalidMessage("Muse deferred tool-call buffer exceeded limit")
+    }
+}
+
+priv fn incoming_request(mut c: MuseClient, move raw: std.json.Value) -> Step fails { MuseClientError } {
+    if c.command.is_some() {
+        let bytes = streams.json_size(raw)
+        if bytes > room(c) || !c.deferred_events.can_fit(bytes) {
+            fail .InvalidMessage("Muse deferred server-request buffer exceeded limit")
+        }
+        let answer = server_answer(raw)
+        if !c.deferred_events.push_back(.Answered(raw), bytes) {
+            fail .InvalidMessage("Muse deferred server-request buffer exceeded limit")
+        }
+        return Step { outbound: .Some(answer) }
+    }
+    let answer = server_answer(raw)
+    Step { outbound: .Some(answer), events: [server_event(move raw)] }
+}
+
+priv fn replay_event(move event: DeferredEvent) -> MuseEvent {
+    match move event {
+        .Answered(raw) => server_event(move raw),
+        .Tool(call) => .ToolCall(call)
+    }
+}

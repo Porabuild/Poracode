@@ -1,0 +1,153 @@
+namespace codex
+
+pub struct ClientInfo { pub name: str, pub version: str, pub title: Option<str> = .None }
+
+@derive(Copy)
+pub struct Capabilities {
+    pub experimental_api: bool = false,
+    pub request_attestation: bool = false
+}
+
+pub struct InitializeResponse {
+    pub user_agent: str,
+    pub codex_home: str,
+    pub platform_family: str,
+    pub platform_os: str
+}
+
+priv fn initialize_params(info: ClientInfo, caps: Capabilities) -> std.json.Value {
+    let identity: Vec<(str, std.json.Value)> = [("name", .Str(info.name.clone())), ("version", .Str(info.version.clone()))]
+    if info.title is .Some(title) { identity.push(("title", .Str(title.clone()))) }
+    let capabilities = streams.object([("experimentalApi", .Bool(caps.experimental_api)), ("requestAttestation", .Bool(caps.request_attestation))])
+    streams.object([("clientInfo", streams.object(move identity)), ("capabilities", capabilities)])
+}
+
+// serde accepts both a named struct and a positional struct with defaults.
+priv fn invalid_initialize(value: std.json.Value, expected: str) -> ClientError {
+    let raw = value.encode()
+    let node = wire.document(raw, .LastWins) catch {
+        std.json.Bad { .. } => return .Invalid("invalid initialize response")
+    }
+    .Invalid("invalid initialize response: ${wire.value_mismatch(node.root(), expected).reason}")
+}
+
+priv fn initialize_response(value: std.json.Value) -> InitializeResponse fails { ClientError } {
+    if !value.is_object() && !value.is_array() { fail invalid_initialize(value, "struct CodexInitializeResponse") }
+    let names = ["userAgent", "codexHome", "platformFamily", "platformOs"]
+    let fields = Vec.filled<str>(4, "")
+    // The Rust reference reads a Value object in sorted key order, which
+    // determines the first error when several fields have the wrong type.
+    let order = if value.is_array() { [0u64, 1, 2, 3] } else { [1u64, 2, 3, 0] }
+    for i in order {
+        let v = if value.is_array() { value.at_view(i) } else { value.get_view(names[i]) }
+        if v is .Some(field) {
+            let .Some(s) = field.as_str() else { fail invalid_initialize(field, "a string") }
+            fields[i] = s
+        }
+    }
+    if value.is_array() && value.len() > 4 {
+        fail .Invalid("invalid initialize response: invalid length ${value.len()}, expected fewer elements in array")
+    }
+    InitializeResponse { user_agent: fields[0].clone(), codex_home: fields[1].clone(),
+        platform_family: fields[2].clone(), platform_os: fields[3].clone() }
+}
+
+pub struct ThreadOptions {
+    pub model: Option<str> = .None,
+    pub approval_policy: Option<str> = .None,
+    pub approvals_reviewer: Option<str> = .None,
+    pub sandbox: Option<str> = .None,
+    pub config: Option<std.json.Value> = .None,
+    pub base_instructions: Option<str> = .None
+}
+
+pub struct ThreadStart { pub cwd: str, pub options: ThreadOptions = ThreadOptions {} }
+
+pub struct ThreadResume {
+    pub thread_id: str,
+    pub cwd: Option<str> = .None,
+    pub options: ThreadOptions = ThreadOptions {},
+    pub exclude_turns: bool = true
+}
+
+pub struct ThreadOpened {
+    pub thread_id: str,
+    pub model: Option<str>,
+    pub model_provider: Option<str>,
+    pub raw: std.json.Value
+}
+
+priv fn options(mut fields: Vec<(str, std.json.Value)>, settings: ThreadOptions) {
+    if settings.model is .Some(model) { fields.push(("model", .Str(model.clone()))) }
+    if settings.approval_policy is .Some(policy) { fields.push(("approvalPolicy", .Str(policy.clone()))) }
+    if settings.approvals_reviewer is .Some(reviewer) { fields.push(("approvalsReviewer", .Str(reviewer.clone()))) }
+    if settings.sandbox is .Some(sandbox) { fields.push(("sandbox", .Str(sandbox.clone()))) }
+    if settings.config is .Some(config) { fields.push(("config", config.clone())) }
+    if settings.base_instructions is .Some(text) { fields.push(("baseInstructions", .Str(text.clone()))) }
+}
+
+pub fn ThreadStart.params(start: ThreadStart) -> std.json.Value fails { ClientError } {
+    non_empty(start.cwd, "thread cwd")?
+    let fields: Vec<(str, std.json.Value)> = [("cwd", .Str(start.cwd.clone()))]
+    options(mut fields, start.options)
+    streams.object(move fields)
+}
+
+pub fn ThreadResume.params(resume: ThreadResume, last_turn_id: Option<str>) -> std.json.Value fails { ClientError } {
+    if last_turn_id is .Some(id) { non_empty(id, "last turn id")? }
+    non_empty(resume.thread_id, "thread id")?
+    let fields: Vec<(str, std.json.Value)> = [("threadId", .Str(resume.thread_id.clone()))]
+    if resume.cwd is .Some(cwd) {
+        non_empty(cwd, "thread cwd")?
+        fields.push(("cwd", .Str(cwd.clone())))
+    }
+    options(mut fields, resume.options)
+    if resume.exclude_turns { fields.push(("excludeTurns", .Bool(true))) }
+    if last_turn_id is .Some(id) { fields.push(("lastTurnId", .Str(id.clone()))) }
+    streams.object(move fields)
+}
+
+priv fn opened(move raw: std.json.Value, expected: Option<str>) -> ThreadOpened fails { ClientError } {
+    let thread = required_object(raw, "thread", "thread/start response")?
+    let thread_id = required(thread, "id", "thread/start response thread")?
+    if expected is .Some(id) && id != thread_id { fail .Invalid("thread/resume returned a different thread id") }
+    let model = wire.field(raw, "model").as_str()
+    let model_provider = wire.field(raw, "modelProvider").as_str()
+    ThreadOpened { thread_id, model, model_provider, raw }
+}
+
+pub enum Input { Text(str), Raw(std.json.Value) }
+
+pub struct TurnStart {
+    pub thread_id: str,
+    pub input: Vec<Input>,
+    pub settings: std.json.Value = .Null
+}
+
+pub fn TurnStart.text(thread_id: str, text: str) -> TurnStart {
+    TurnStart { thread_id: thread_id.clone(), input: [.Text(text.clone())] }
+}
+
+pub fn TurnStart.params(start: TurnStart) -> std.json.Value fails { ClientError } {
+    non_empty(start.thread_id, "thread id")?
+    if start.input.is_empty() { fail .Invalid("turn input must not be empty") }
+    let items = std.buf.new<std.json.Value>()
+    items.reserve(start.input.len())
+    for item in start.input {
+        match item {
+            .Text(text) => items.push(streams.object([("type", .Str("text")), ("text", .Str(text.clone())),
+                ("text_elements", .List(std.buf.new<std.json.Value>()))])),
+            .Raw(value) => items.push(value.clone())
+        }
+    }
+    let fields: Vec<(str, std.json.Value)> = [("threadId", .Str(start.thread_id.clone())), ("input", .List(items))]
+    for key in ["model", "effort", "summary", "approvalPolicy", "approvalsReviewer", "sandboxPolicy",
+        "collaborationMode", "serviceTier"] {
+        if start.settings.get_view(key) is .Some(v) { fields.push((key.clone(), v.to_owned())) }
+    }
+    streams.object(move fields)
+}
+
+priv fn interrupt_params(thread_id: str, turn_id: str) -> std.json.Value {
+    streams.object([("threadId", .Str(thread_id.clone())), ("turnId", .Str(turn_id.clone()))])
+}

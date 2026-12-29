@@ -1,0 +1,95 @@
+namespace grok
+
+test "launch_args_keep_the_verified_order_and_end_with_agent_stdio" {
+    let simple = LaunchConfig {}
+    assert simple.args() == ["--no-auto-update", "agent", "stdio"]
+    let full = LaunchConfig { model: .Some("grok-4.5"), reasoning_effort: .Some("high"), always_approve: true }
+    assert full.args() == ["--no-auto-update", "-m", "grok-4.5", "--reasoning-effort", "high", "--always-approve", "agent", "stdio"]
+    full.rules = .Some("keep whitespace ")
+    assert full.args() == [
+        "--no-auto-update", "--rules", "keep whitespace ", "-m", "grok-4.5",
+        "--reasoning-effort", "high", "--always-approve", "agent", "stdio"
+    ]
+}
+
+test "blank_model_and_reasoning_effort_never_emit_empty_flag_values" {
+    let blank = LaunchConfig { model: .Some("  "), reasoning_effort: .Some("") }
+    assert blank.args() == ["--no-auto-update", "agent", "stdio"]
+    let padded = LaunchConfig { model: .Some(" grok-4.5 "), reasoning_effort: .Some(" high ") }
+    assert padded.args() == ["--no-auto-update", "-m", "grok-4.5", "--reasoning-effort", "high", "agent", "stdio"]
+}
+
+test "launch_command_carries_the_binary_and_working_directory" {
+    let config = LaunchConfig { binary: "/opt/grok", cwd: .Some("/work/project"), model: .Some("grok-4.5") }
+    let command = config.command()
+    assert command.binary == "/opt/grok" && command.cwd == .Some("/work/project")
+    assert command.args == ["--no-auto-update", "-m", "grok-4.5", "agent", "stdio"]
+}
+
+test "suppresses_the_legacy_skills_reload_response_but_not_other_responses" {
+    let compat = compatibility()
+    let reload = wire.parse(r#"{"jsonrpc":"2.0","id":"skills-reload","result":{}}"#)?
+    let other = wire.parse(r#"{"jsonrpc":"2.0","id":"other","result":{}}"#)?
+    assert compat.classify_transport_message(reload) == "noise"
+    assert compat.classify_transport_message(other) == "response"
+    assert acp.classify_transport_message(reload) == "response"
+    assert acp.TRANSPORT_PARSE_ERROR == r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#
+}
+
+test "grok_skills_reload_does_not_consume_the_next_prompt_response" {
+    let config = LaunchConfig {}
+    let c = config.command().client()
+    let _ = c.session_prompt("session-1", [])?
+    let _ = c.sent()?
+    let first = c.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#)?
+    assert first is .Prompt(p) && p.stop_reason == "end_turn"
+    let _ = c.session_prompt("session-1", [])?
+    let _ = c.sent()?
+    assert (try c.receive_line(r#"{"jsonrpc":"2.0","id":"skills-reload","result":{}}"#)) is .Ok(.Ignored)
+    let second = c.receive_line(r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}"#)?
+    assert second is .Prompt(r) && r.stop_reason == "cancelled"
+}
+
+test "initialize_start_session_prompt_and_cancel_use_the_shared_acp_wire_shape" {
+    let config = LaunchConfig {}
+    let c = config.command().client()
+    let init = c.initialize(.{ name: "poracode", version: "0.1.0" }, .{})?
+    assert wire.string(init, "method") == "initialize"
+    let _ = c.sent()?
+    let answer = c.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"grok","version":"0.2.118"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true}}}}"#)?
+    let .Initialized(i) = answer else { assert false; return }
+    assert i.agent_info is .Some(agent) && agent.name == "grok"
+    assert i.agent_capabilities.load_session
+    let req = c.session_new("/work/project", [])?
+    assert wire.string(req, "method") == "session/new"
+    let _ = c.sent()?
+    let .Opened(o) = c.receive_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"grok-session"}}"#)? else { assert false; return }
+    assert o.session_id == "grok-session"
+    let prompt = c.send_prompt(o.session_id, "Summarize")?
+    assert wire.string(prompt, "method") == "session/prompt"
+    assert wire.field(wire.field(prompt, "params"), "prompt") == wire.parse(r#"[{"type":"text","text":"Summarize"}]"#)?
+    let _ = c.sent()?
+    let update = c.receive_line(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"grok-session","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Working"}}}}"#)?
+    assert update is .Update(u) && u.kind == .AgentThoughtChunk(.Text("Working"))
+    let end = c.receive_line(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)?
+    assert end is .Prompt(p) && p.stop_reason == "end_turn"
+    assert wire.string(acp.session_cancel(o.session_id)?, "method") == "session/cancel"
+}
+test "grok_client.load_resume_and_close_session_delegate_to_acp" {
+    let config = LaunchConfig {}
+    let c = config.command().client()
+    let load = c.session_load("grok-1", "/work/project", [])?
+    assert wire.string(load, "method") == "session/load"
+    let _ = c.sent()?
+    let loaded = c.receive_line(r#"{"jsonrpc":"2.0","id":1,"result":{"modes":{"currentModeId":"default"}}}"#)?
+    assert loaded is .Opened(a) && a.session_id == "grok-1"
+    let resume = c.session_resume("grok-1", "/work/project", [])?
+    assert wire.string(resume, "method") == "session/resume"
+    let _ = c.sent()?
+    let resumed = c.receive_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"grok-1"}}"#)?
+    assert resumed is .Opened(b) && b.session_id == "grok-1"
+    let close = c.session_close("grok-1")?
+    assert wire.string(close, "method") == "session/close"
+    let _ = c.sent()?
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#)? is .Result(.Null)
+}
