@@ -38,7 +38,7 @@
     "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
     "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
   },
-  "source": "5e4dadea9192d443c758658b63dd4b7d23a411303aefa587fc38a55b3f61bcd3",
+  "source": "74cd543f4a8c69e8dd9c9516f735e2cc0cfa2abdaa45fe713c3de895e8dbb3c0",
   "reference": "789a61c4374e340c882a693fa5d0e1e9952b5cc76852fe5f5ade3a0f59b8511e",
   "rust": "b155c8bf014d59040b721b0657b627ba66d8ea111868e6bafec649451ab446f2",
   "blood": "5444f0a9bae7c46be518d625fa36f41a64c111149db2f4c14b0ee05f5f3ff3f2",

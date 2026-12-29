@@ -45,11 +45,13 @@ priv fn sink_for(output: str) -> Sink needs { Os, oscrypto.Native } fails { Fail
 priv const TAKEN: str = "The destination already exists. Choose a new export filename."
 
 priv fn copy_parts(link: Link, call: ExportCall, id: str, sink: Sink) needs { Os, oscrypto.Native, std.sys.Clock } fails { Failure } {
-    let run = need(oscrypto.sha256_begin(), "Export checksum mismatch; no complete file was published.")?
+    let run = Os.digest_open()
+    if run == 0 { fail Failure { text: "Export checksum mismatch; no complete file was published." } }
     let outcome = try read_parts(link, call, id, sink, run)
-    let digest = oscrypto.sha256_end(run)
+    let digest = Vec.filled<u8>(32, 0)
+    let whole = Os.digest_end(run, mut digest.slice_mut(0, 32)) == 1
     let expected = match move outcome { .Ok(text) => text, .Err(Failure { text }) => fail Failure { text } }
-    if digest is .Some(bytes) && std.enc.hex_str(bytes) == expected { return }
+    if whole && std.enc.hex_str(digest) == expected { return }
     fail Failure { text: "Export checksum mismatch; no complete file was published." }
 }
 
@@ -66,7 +68,7 @@ priv fn read_parts(link: Link, call: ExportCall, id: str, sink: Sink, run: i64) 
             return found.text("sha256") ?? ""
         }
         let bytes = wire.base64_decode(found.text("data") ?? "") catch { wire.Invalid { .. } => fail Failure { text: BAD_PART } }
-        if bytes.is_empty() || bytes.len() > EXPORT_PART || !found.counts("nextOffset", at + bytes.len()) || !oscrypto.sha256_add(run, bytes) { fail Failure { text: BAD_PART } }
+        if bytes.is_empty() || bytes.len() > EXPORT_PART || !found.counts("nextOffset", at + bytes.len()) || Os.digest_add(run, bytes) != 1 { fail Failure { text: BAD_PART } }
         if sink.file is .Some(file) { told(try write_all(file, bytes))? } else if Os.print(1, bytes) < 0 { fail Failure { text: "Export output closed unexpectedly." } }
         at += bytes.len()
     }

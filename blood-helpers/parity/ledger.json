@@ -3449,6 +3449,7 @@
         "service status": ["service-status", "service-prefix"],
         "service uninstall": ["service-status"],
         "bundled server commands": ["server-cli"],
+        "commands for the running host": ["administration"],
         "launchd job": ["launchd-jobs"],
         "systemd unit": [
           "systemd-lifecycle",
@@ -3938,9 +3939,7 @@
         "tests/cli.rs::unknown_and_empty_commands_exit_two": [
           "upstream.cli.unknown_and_empty_commands_exit_two"
         ],
-        "tests/cli.rs::commands_the_binary_lacks_run_in_the_bundled_server_cli": [
-          "upstream.cli.commands_the_binary_lacks_run_in_the_bundled_server_cli"
-        ],
+        "tests/cli.rs::commands_the_binary_lacks_run_in_the_bundled_server_cli": ["server-cli"],
         "tests/cli.rs::status_reports_stopped_root_with_fencing_epoch": [
           "upstream.cli.status_reports_stopped_root_with_fencing_epoch"
         ],

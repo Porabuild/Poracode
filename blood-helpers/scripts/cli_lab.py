@@ -230,11 +230,14 @@ class Stage:
         """The CLI in the foreground with its host."""
         merged = {**self.env, **{k: str(v) for k, v in env.items()}}
         with sp.Popen([command, "serve", *map(str, args)], cwd=self.base, env=merged, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as child:
+            own = None
             try:
-                self.wait_owner()
+                own = self.wait_owner()
                 yield child
             finally:
-                (self.root / ".fixture-stop").touch()
+                # A host that an upgrade put in its place reads the same mark, and must stay.
+                if child.poll() is None and self.owner() in (own, None):
+                    (self.root / ".fixture-stop").touch()
                 child.wait(timeout=15)
 
     def finish(self):

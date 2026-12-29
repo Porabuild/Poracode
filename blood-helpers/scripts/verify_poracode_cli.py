@@ -41,7 +41,7 @@ WORDS = ["--json", "--json=1", "--root", "--root=", "--root=x", "--lines", "--li
 
 
 def arguments(suite):
-    fixed = [[], ["--hello"], ["--hello", "extra"], ["--version"], ["--version", "--json"], ["--help"], ["-h"], ["help"], ["help", "x"], ["version"], ["version", "--json"], ["--Hello"], ["-p"], ["run"],
+    fixed = [[], ["--hello"], ["--hello", "extra"], ["--version"], ["--version", "--json"], ["--help"], ["-h"], ["help"], ["help", "x"], ["version"], ["version", "--json"], ["--Hello"], ["tui"], ["activate"],
              ["service"], ["service", "start"], ["service", "stop"], ["service", "restart"], ["service", "install"], ["service", "status", "--root", "/a", "--prefix", "/b"],
              ["service", "uninstall", "--prefix", "/b"], ["upgrade"], ["upgrade", "--confirm"], ["upgrade", "--abandon-journal"], ["upgrade", "--resume", "--abandon-journal", "--confirm"],
              ["upgrade", "--from", "x", "--confirm"], ["up", "--lan", "--tailnet"], ["up", "--lan", "--bind-mode", "lan", "--bogus"], ["stop", "--if-pid", "x"], ["update", "1", "2"],
@@ -654,28 +654,29 @@ def backends(suite, fallbacks=False):
 
 
 def server_cli(suite):
+    """Commands that both programs hand to the server CLI. `administration` covers the ones that Blood has itself."""
     if WINDOWS:
         return
     node = "if [ \"$1\" = --version ]; then REPLY; fi; echo \"app=$PORACODE_APP_VERSION base=$PORACODE_BASE_DIR\"; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; cat; exit 6"
 
     def nodes(stage):
         command = stage.install("9.8.7")
-        stage.call("run", "x", program=command)
+        stage.call("activate", "x", program=command)
         write(stage.prefix / "current/lib/server.cjs", "")
         package = stage.prefix / "current/package.json"
         for reply in ("echo v26.13.0; exit 0", "echo 26.13.0-x; exit 0", "echo v26.12.9; exit 0", "echo v27.0.0; exit 0", "echo nightly; exit 0", "exit 1", "printf 'v26.13.0\\377'; exit 0", "echo vv30.1.2.3; exit 0"):
             path = script(stage.base / "node", node.replace("REPLY", reply))
             for engines in ({"node": ">=26.13.0"}, {"node": "26"}, None):
                 write(package, {"version": "9.8.7", **({"engines": engines} if engines else {})})
-                stage.call("run", "hello", program=command, PORACODE_NODE_PATH=path)
+                stage.call("activate", "hello", program=command, PORACODE_NODE_PATH=path)
         path = script(stage.base / "node", node.replace("REPLY", "echo v99.0.0; exit 0"))
-        for line in (["-p", "a b", ""], ["backup", "--to"], ["logs", "--bogus"], ["up", "--bogus"], ["serve", "--bogus"], ["service"], ["--hello", "--bogus"], ["pairings", "create"], [], ["é"]):
+        for line in (["tui", "a b", ""], ["backup", "--to"], ["logs", "--bogus"], ["up", "--bogus"], ["serve", "--bogus"], ["service"], ["--hello", "--bogus"], ["completion", "bash"], [], ["é"]):
             stage.call(*line, program=command, PORACODE_NODE_PATH=path, data=b"typed")
-        stage.call("run", program=command, PORACODE_NODE_PATH=path, PORACODE_APP_VERSION="given")
-        stage.call("run", program=command, PORACODE_NODE_PATH="missing-node")
-        stage.call("run", program=command, PATH=str(stage.base))
+        stage.call("activate", program=command, PORACODE_NODE_PATH=path, PORACODE_APP_VERSION="given")
+        stage.call("activate", program=command, PORACODE_NODE_PATH="missing-node")
+        stage.call("activate", program=command, PATH=str(stage.base))
         script(stage.base / "bin/node", node.replace("REPLY", "echo v99.0.0; exit 0"))
-        stage.call("run", program=command, PATH=f"{stage.base / 'bin'}:/usr/bin:/bin")
+        stage.call("activate", program=command, PATH=f"{stage.base / 'bin'}:/usr/bin:/bin")
         stage.terminal(program=command, PORACODE_NODE_PATH=script(stage.base / "node", node.replace("REPLY", "echo v99.0.0; exit 0").replace("cat;", "")))
 
     suite.case("server-cli", nodes)

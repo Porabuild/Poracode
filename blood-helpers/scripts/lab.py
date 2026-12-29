@@ -96,7 +96,7 @@ DRIVERS = {
     "wslexec": ("wsl_commands.py", "wsl_daemon.py", "wsl_watch.py", "wsl_bridge.py"),
     "service-launcher": (),
     "pty-job-owner": (),
-    "poracode-cli": ("idna_tables.py", "fixtures/idna_dump.rs", "cli_lab.py", "cli_units.py", "cli_upgrades.py", "fixtures/cli_host.c", "fixtures/cli_signals.c", "fixtures/cli_services.rs", "fixtures/cli_services.blood"),
+    "poracode-cli": ("idna_tables.py", "fixtures/idna_dump.rs", "cli_lab.py", "cli_units.py", "cli_upgrades.py", "fixtures/cli_host.c", "fixtures/cli_signals.c", "fixtures/cli_services.rs", "fixtures/cli_services.blood", "verify_admin_cli.py", "admin_host.py", "fixtures/admin_cli.json"),
 }
 # Provider mappings are part of the forwarder's contract.
 HOOK_INPUTS = "src/supervisor/agents/*/plugin/hook-spec.json"

@@ -118,6 +118,12 @@ def run_tests(argv, root, env):
             raise c.WinError(c.get_last_error())
 
 
+# Tests whose example is a command that only the Rust program lacks. The Blood
+# program has that command itself, so they run against Rust alone. The named
+# comparison covers the same behavior with a command that both still lack.
+SUPERSEDED = {"poracode-cli": {"commands_the_binary_lacks_run_in_the_bundled_server_cli": "server-cli"}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("helper", choices=DEPS)
@@ -168,6 +174,9 @@ def main():
                         stack.enter_context(local_keychain(env))
                         env["PORACODE_CREDSTORE_REAL_KEYCHAIN_TEST"] = "1"
                     tests = [runner, "--test-threads=2"]
+                    if arm == "blood":
+                        for name in SUPERSEDED.get(helper, ()):
+                            tests += ["--skip", name]
                     if args.ignored:
                         tests.append("--ignored")
                     tests.extend(args.filter or [])
