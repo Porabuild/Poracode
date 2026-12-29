@@ -11,6 +11,12 @@ pub fn Transport.new() -> Transport { Transport {} }
 
 pub fn Transport.next_deadline(state: Transport) -> Option<u64> { state.registry.next_deadline() }
 
+// A host cannot submit another wrapper until this write is acknowledged.
+// The timer slot therefore cannot be recycled while the writer owns it.
+pub fn Transport.active(state: Transport, slot: u64) -> bool {
+    state.registry.deadlines.due_of(slot).is_some()
+}
+
 pub fn Transport.timeouts(mut state: Transport, now: u64) -> Vec<std.json.Value> {
     state.registry.timeouts(now)
 }
@@ -18,16 +24,23 @@ pub fn Transport.timeouts(mut state: Transport, now: u64) -> Vec<std.json.Value>
 pub fn Transport.outbound(mut state: Transport, move data: std.json.Value, now: u64)
     -> streams.Outbound fails { wire.Invalid } {
     state.enabled = state.enabled || wrapped(data)
+    let slot: Option<u64> = .None
     let message = if state.enabled {
         let result = state.registry.outbound(data, now) catch {
             RpcError { message } => fail wire.Invalid { reason: message }
         }
         let .Some(wire_value) = result else { return .Consumed }
+        if streams.str_field(data, "pi") is .Some("request") {
+            let id = streams.str_field(data, "requestId") ?? ""
+            slot = state.registry.index.lookup(id)
+            if slot.is_none() { fail wire.Invalid { reason: "missing Pi request reservation" } }
+        }
         wire_value
     } else { move data }
     validate_transport_message(message) catch {
         RpcError { message: why } => fail wire.Invalid { reason: "invalid pi message: $why" }
     }
+    if slot is .Some(token) { return .Tracked { message, token } }
     .Forward(message)
 }
 

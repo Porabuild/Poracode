@@ -22,11 +22,7 @@ pub fn Process.spawn(spec: supervisor.ExecdSpawnSpec) -> Process needs { std.sys
     cmd.cwd = request.cwd.clone()
     // Only the environment selected by the owner crosses this boundary.
     // In particular, never inject helper overrides or host credentials.
-    let environment: Vec<str> = []
-    for key in request.env.keys_view() {
-        if request.env.get_view(key) is .Some(value) { environment.push("$key=$value") }
-    }
-    cmd.env = .Some(environment)
+    cmd.env = .Some(provider_child.environment(request.env, [], .None))
     let child = provider_child.Child.spawn(cmd, false)?
     Process { child: move child, client: acp.Client.new() }
 }

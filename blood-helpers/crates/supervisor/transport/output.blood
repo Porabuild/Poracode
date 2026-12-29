@@ -11,6 +11,12 @@ pub extern service HostOutput {
 // leave descendants sending useful output after its own exit notification.
 priv const DRAIN_MS: u64 = 3000
 
+// A child error during a stalled final relay inherits the remaining time.
+// Starting a second grace period here would double the host's deadline.
+priv fn drain_deadline(peer: Endpoint, now: u64) -> u64 {
+    peer.drain_by ?? now.saturating_add(DRAIN_MS)
+}
+
 priv fn drain_expired(mut peer: Endpoint, s: Session, wrote: bool, now: u64) -> bool {
     let retiring = s.done() || (s.profile.mode != .Terminal && s.exit.is_some()) ||
         (s.profile.mode == .OneShot && s.force_at.is_some())
@@ -18,8 +24,9 @@ priv fn drain_expired(mut peer: Endpoint, s: Session, wrote: bool, now: u64) -> 
         peer.drain_by = .None
         return false
     }
-    if peer.drain_by.is_none() { peer.drain_by = .Some(now.saturating_add(DRAIN_MS)) }
-    reached(peer.drain_by, now)
+    let deadline = drain_deadline(peer, now)
+    peer.drain_by = .Some(deadline)
+    now >= deadline
 }
 
 // Protect complete frames from a later error in the same dispatch turn.
@@ -57,7 +64,7 @@ priv fn stop<A: Adapter>(mut peer: Endpoint, mut r: Running<A>, reason: Option<s
             wire.Invalid { .. } => return 1
         }
     }
-    let deadline = wire.milliseconds().saturating_add(DRAIN_MS)
+    let deadline = drain_deadline(peer, wire.milliseconds())
     while !r.output().is_empty() {
         if wire.milliseconds() >= deadline { return 1 }
         let sent = flush(mut peer, mut r) catch { std.sys.IoError { .. } => return 1 }

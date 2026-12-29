@@ -88,11 +88,10 @@ pub fn decode_line(bytes: [u8], mode: Mode) -> Option<std.json.Value> fails { Li
     if !std.bytes.is_valid_utf8(raw) {
         fail LineError { kind: .InvalidUtf8, message: invalid_utf8(bytes) }
     }
-    let value = wire.parse(raw) catch {
+    let value = parse_json(raw) catch {
         bad => fail LineError { kind: .Malformed, line: std.text.from_utf8_lossy(raw),
             message: wire.describe(raw, wire.syntax(raw, bad)) }
     }
-    let _ = normalize_members(mut value)
     .Some(value)
 }
 

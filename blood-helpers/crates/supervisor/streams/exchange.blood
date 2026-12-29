@@ -3,7 +3,11 @@ namespace streams
 // A local response settles an input without queueing bytes. The event precedes
 // the receipt. A correlation reservation lives until the writer releases it.
 pub enum Outbound {
-    Forward(std.json.Value), Local(std.json.Value), Consumed
+    Forward(std.json.Value),
+    // The writer checks the reservation immediately before the first byte.
+    Tracked { message: std.json.Value, token: u64 },
+    Local(std.json.Value),
+    Consumed
 }
 
 pub enum Inbound {

@@ -67,8 +67,12 @@ impl provider_transport.Adapter for Protocol {
     }
 
     fn active(adapter: Protocol, token: u64) -> bool {
-        if adapter is .Codex(registry) { return registry.active(token) }
-        false
+        match adapter {
+            .Codex(registry) => registry.active(token),
+            .Muse(registry) => registry.active(token),
+            .Pi(registry) => registry.active(token),
+            _ => false
+        }
     }
 
     fn release(mut adapter: Protocol, token: u64) {

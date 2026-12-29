@@ -2,7 +2,7 @@ namespace provider_transport
 
 // Partial writes stay at the head. Once the first byte has been accepted,
 // finish the message even if its channel is cancelled in the meantime.
-priv fn pump_write<A: Adapter>(mut r: Running<A>) -> bool needs { std.sys.Process, provider_child.Native }
+priv fn pump_write<A: Adapter>(mut r: Running<A>, paused: bool) -> bool needs { std.sys.Process, provider_child.Native }
     fails { wire.Invalid } {
     if r.session.closed { return false }
     let .Some(item) = r.session.writes.pop_front() else {
@@ -13,7 +13,16 @@ priv fn pump_write<A: Adapter>(mut r: Running<A>) -> bool needs { std.sys.Proces
     }
     if item.at == 0 && item.token is .Some(token) && !r.adapter.active(token) {
         r.adapter.release(token)
+        // An expired request was settled locally. Release its host sequence
+        // just like any other consumed write, without sending stale work.
+        if item.id is .Some(id) { r.session.acknowledge(id)? }
         return true
+    }
+    // Under backpressure only control work is allowed. A live or partially
+    // written frame still owns the head and must complete before EOF.
+    if paused {
+        r.session.writes.push_front(move item)
+        return false
     }
     let n = r.child.write_some(item.data.view_range(item.at, item.data.len())) catch {
         std.sys.IoError { kind: .WouldBlock, .. } => 0,
@@ -85,19 +94,23 @@ pub fn Running.poll<A: Adapter>(mut r: Running<A>, now: u64) -> bool
     needs { std.sys.Process, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError, wire.Invalid } {
     let before = r.session.output.len()
     let progress = false
-    match r.session.tick(mut r.adapter, now)? {
+    match advance(mut r.session, mut r.adapter, now)? {
         .Terminate => { signal(mut r, "SIGTERM"); progress = true },
         .Kill => { signal(mut r, "SIGKILL"); progress = true },
         _ => {}
     }
     // Let pending deadlines and cancellation advance under backpressure.
     // Pause ordinary child I/O until the consumer accepts committed frames.
+    let blocked = !r.session.output.is_empty() && !r.session.discard
+    if !blocked || r.session.end_requested {
+        if pump_write(mut r, blocked)? { progress = true }
+    }
     if !r.session.output.is_empty() && !r.session.discard {
         if observe_exit(mut r, now)? { progress = true }
+        publish_exit(mut r.session, now)?
         return progress || r.session.output.len() != before
     }
-    if pump_write(mut r)? { progress = true }
-    if !r.session.output.is_empty() && !r.session.discard { return true }
+    // Probe both pipes before deciding that an exited child's drain stalled.
     if pump_stdout(mut r, now)? { progress = true }
     if pump_stderr(mut r)? { progress = true }
     if observe_exit(mut r, now)? { progress = true }

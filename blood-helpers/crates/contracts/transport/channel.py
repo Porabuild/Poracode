@@ -122,11 +122,30 @@ class Channel:
         assert result == status, (result, self.command, self.child.stderr.read(512))
         assert self.replies.get(timeout=2) is None, "unexpected trailing data"
         assert b"never-echo-me" not in self.child.stderr.read()
-        if self.ready_pid and os.name != "nt":
+        if self.ready_pid:
             assert_gone(self.ready_pid)
 
 
 def assert_gone(pid):
+    if type(pid) is not int or pid <= 1:
+        raise ValueError(f"invalid fixture pid {pid}")
+    if os.name == "nt":
+        # A zero signal can terminate a Windows process. Open a wait-only
+        # handle and accept ERROR_INVALID_PARAMETER for an already retired PID.
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        except OSError as exc:
+            if exc.winerror == 87:
+                return
+            raise
+        try:
+            if _winapi.WaitForSingleObject(handle, 2000) != 0:
+                raise AssertionError(f"unreaped fixture process {pid}")
+        finally:
+            _winapi.CloseHandle(handle)
+        return
     end = time.monotonic() + 2
     while True:
         try:

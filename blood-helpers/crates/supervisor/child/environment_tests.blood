@@ -1,0 +1,16 @@
+namespace provider_child
+
+test "case variants collapse only on Windows and only after sorting overrides" {
+    let env = Map.new<str, str>()
+    env.insert("Path", "winner")
+    env.insert("PATH", "first")
+    env.insert("term", "local")
+    env.insert("Ñ", "one")
+    env.insert("ñ", "two")
+    let parent: Vec<(str, str)> = [("paTH", "parent"), ("=C:", "hidden")]
+    let windows = merge_environment(env, parent, .Some("xterm"), true)
+    windows.sort()
+    assert windows == ["Path=winner", "TERM=xterm", "ñ=two"]
+    let posix = merge_environment(env, [], .None, false)
+    assert posix == ["PATH=first", "Path=winner", "term=local", "Ñ=one", "ñ=two"]
+}

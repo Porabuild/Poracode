@@ -11,6 +11,8 @@ pub fn Transport.new() -> Transport { Transport {} }
 
 pub fn Transport.next_deadline(state: Transport) -> Option<u64> { state.registry.next_deadline() }
 
+pub fn Transport.active(state: Transport, id: u64) -> bool { state.registry.pending.contains(id) }
+
 pub fn Transport.timeouts(mut state: Transport, now: u64) -> Vec<std.json.Value> {
     state.registry.timeouts(now)
 }
@@ -18,16 +20,22 @@ pub fn Transport.timeouts(mut state: Transport, now: u64) -> Vec<std.json.Value>
 pub fn Transport.outbound(mut state: Transport, move data: std.json.Value, now: u64)
     -> streams.Outbound fails { wire.Invalid } {
     state.enabled = state.enabled || wrapped(data)
+    let request: Option<u64> = .None
     let message = if state.enabled {
         let result = state.registry.outbound(data, now) catch {
             ProtocolError { message } => fail wire.Invalid { reason: message }
         }
         let .Some(wire_value) = result else { return .Consumed }
+        if streams.str_field(data, "msp") is .Some("request") {
+            request = uint(wire_value, "id")
+            if request.is_none() { fail wire.Invalid { reason: "missing Muse request reservation" } }
+        }
         wire_value
     } else { move data }
     validate_transport_message(message) catch {
         ProtocolError { message: why } => fail wire.Invalid { reason: "invalid muse message: $why" }
     }
+    if request is .Some(token) { return .Tracked { message, token } }
     .Forward(message)
 }
 

@@ -54,6 +54,27 @@ elif mode == "descendant":
     child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
     Path(sys.argv[2]).write_text(str(child.pid))
     sys.exit(0)
+elif mode in {"inherited-pipe", "periodic-pipe"}:
+    # A separate session owns this fixture. It holds stdout and stderr until
+    # the test releases it, even after the original group has been swept.
+    keeper = """
+import os, sys, time
+deadline = time.monotonic() + 20
+while not os.path.exists("release") and time.monotonic() < deadline:
+    if sys.argv[1] == "periodic-pipe":
+        try:
+            os.write(2, b"x")
+        except BrokenPipeError:
+            break
+        time.sleep(0.25)
+    else:
+        time.sleep(0.01)
+"""
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", keeper, mode], stdin=subprocess.DEVNULL, start_new_session=True
+    )
+    Path(sys.argv[2]).write_text(str(child.pid))
+    sys.exit(0)
 elif mode == "close":
     source.read()
     Path(sys.argv[2]).write_bytes(b"observed-eof")

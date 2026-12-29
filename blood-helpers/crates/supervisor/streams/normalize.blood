@@ -1,11 +1,33 @@
 namespace streams
 
+// Use this boundary for a decoded value that may be retained or re-encoded.
+// Transparent relays still keep the original byte view for forwarding.
+pub fn parse_json(bytes: [u8]) -> std.json.Value fails { std.json.Bad } {
+    let value = wire.parse(bytes)?
+    let _ = normalize_members(mut value)
+    value
+}
+
 // Return the slot of the first matching name, or the end of the compacted
 // prefix. Tiny objects use at most 28 comparisons and no allocation.
 @budget(max_heap_allocs: 0)
 priv fn member_slot(keys: [str], n: u64, index: u64) -> u64 {
     for j in 0..n { if keys[j] == keys[index] { return j } }
     n
+}
+
+// A queued object is charged for its surviving members. A truncated buffer
+// otherwise keeps the capacity of the full incoming frame. Move the prefix
+// into a fresh buffer only for very sparse objects, preserving field order.
+priv fn keep_members<T>(mut items: buf<T>, kept: u64) {
+    let count = items.len()
+    items.truncate(kept)
+    if count <= 16 || kept >= count / 2 { return }
+    let packed = std.buf.new<T>()
+    packed.reserve(kept)
+    for _ in 0..kept { packed.push(items.pop()) }
+    for i in 0..(kept / 2) { packed.swap(i, kept - i - 1) }
+    items = move packed
 }
 
 // Preserve the first position and the last value of every decoded key.
@@ -27,8 +49,8 @@ priv fn compact_members(mut keys: buf<str>, mut values: buf<std.json.Value>) -> 
         if slot != i { values.swap(slot, i) }
     }
     if written == count { return false }
-    keys.truncate(written)
-    values.truncate(written)
+    keep_members(mut keys, written)
+    keep_members(mut values, written)
     true
 }
 
@@ -48,7 +70,7 @@ priv fn normalize_integer(mut value: std.json.Value) -> bool {
 }
 
 // Normalize a parsed value in place. Drop superseded subtrees before visiting
-// their children and retain the original buffers for every surviving node.
+// their children and retain the original buffers on the ordinary path.
 pub fn normalize_members(mut value: std.json.Value) -> bool {
     if value.is_number() { return normalize_integer(mut value) }
     if !value.is_object() && !value.is_array() { return false }

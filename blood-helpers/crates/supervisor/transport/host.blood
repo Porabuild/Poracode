@@ -17,10 +17,9 @@ pub fn HostInput.next(mut host: HostInput) -> Option<std.json.Value> fails { wir
     if header.kind != framing.FRAME_KIND_JSON { fail bad_frame("unsupported provider frame kind") }
     let packet = host.decoder.next() catch { err => fail bad_frame(err.message()) }
     let .Some(.Json(payload)) = packet else { return .None }
-    let value = wire.parse(payload) catch {
+    let value = streams.parse_json(payload) catch {
         err => fail bad_frame(wire.describe(payload, wire.syntax(payload, err)))
     }
-    let _ = streams.normalize_members(mut value)
     .Some(value)
 }
 
@@ -30,14 +29,14 @@ priv fn check_sequence(session: Session, write_id: u64) fails { wire.Invalid } {
     }
 }
 
-priv fn queue_write(mut session: Session, id: u64, move data: std.bytes.Bytes) fails { wire.Invalid } {
+priv fn queue_write(mut session: Session, id: u64, move data: std.bytes.Bytes, token: Option<u64>) fails { wire.Invalid } {
     if session.end_requested { fail wire.Invalid { reason: "provider stdin closed" } }
     if session.writes.len() >= session.profile.queue_capacity {
         fail wire.Invalid { reason: "provider stdin queue is full" }
     }
     session.last_id = id
     session.pending_id = .Some(id)
-    session.writes.push_back(Write { id: .Some(id), data })
+    session.writes.push_back(Write { id: .Some(id), data, token })
 }
 
 priv fn notice(mut session: Session, text: str) fails { wire.Invalid } {
@@ -55,7 +54,7 @@ priv fn write_raw(mut s: Session, command: std.json.Value) fails { wire.Invalid 
         check_sequence(s, id)?
         let bytes = std.bytes.Bytes.with_capacity(text.len())
         bytes.push_str(text)
-        queue_write(mut s, id, move bytes)?
+        queue_write(mut s, id, move bytes, .None)?
     } else { notice(mut s, "write data must be text")? }
 }
 
@@ -70,13 +69,14 @@ priv fn write_json<A: Adapter>(mut s: Session, mut adapter: A, move command: std
         fail wire.Invalid { reason: "structured JSON input is missing data" }
     }
     let outcome = adapter.outbound(move data, now)?
+    let token: Option<u64> = if outcome is .Tracked { token, .. } { .Some(token) } else { .None }
     match move outcome {
-        .Forward(msg) => {
+        .Forward(msg) | .Tracked { message: msg, .. } => {
             let bytes = streams.encode_line(msg)
             if bytes.len() > s.profile.max_line_bytes {
                 fail wire.Invalid { reason: "${s.profile.name} message exceeds the input limit" }
             }
-            queue_write(mut s, id, move bytes)?
+            queue_write(mut s, id, move bytes, token)?
             return
         },
         .Local(reply) => write_message(mut s.output, "response", reply.encode())?,

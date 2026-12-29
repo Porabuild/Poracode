@@ -86,8 +86,7 @@ def exercise(command, root, scenario):
                     assert peer.wait(timeout=5) == 1, "an unread relay must retire after the drain deadline"
                 else:
                     assert peer.wait(timeout=1) == 0, "host EOF was ignored"
-            if sys.platform != "win32":
-                host["assert_gone"](int(marker.read_text()))
+            host["assert_gone"](int(marker.read_text()))
         finally:
             if peer.poll() is None:
                 if not peer.stdin.closed:
@@ -100,6 +99,38 @@ def exercise(command, root, scenario):
             marker.unlink(missing_ok=True)
 
 
+def inherited_pipe(command, root, *, periodic=False):
+    marker = root / "marker"
+    release = root / "release"
+    marker.unlink(missing_ok=True)
+    release.unlink(missing_ok=True)
+    with host["exchange"](command, root) as peer:
+        try:
+            if periodic:
+                peer.start("periodic-pipe", timeoutMs=500)
+            else:
+                peer.start("inherited-pipe")
+            peer.child.wait(timeout=5)
+            row = peer.recv()
+            ticks = 0
+            while row["kind"] == "terminalOutput":
+                assert row["stream"] == "stderr"
+                ticks += 1
+                row = peer.recv()
+            assert (ticks > 0) == periodic
+            assert row["kind"] == "error" and "pipes remained open" in row["message"]
+            peer.finish()
+        finally:
+            release.touch()
+            if marker.exists():
+                host["assert_gone"](int(marker.read_text()))
+                marker.unlink()
+                release.unlink()
+
+
 def stalled_reader(command, root):
     for case in ("disconnect", "relay", "resume"):
         exercise(command, root, case)
+    if os.name == "posix":
+        inherited_pipe(command, root)
+        inherited_pipe(command, root, periodic=True)

@@ -11,6 +11,7 @@ pub fn Session.host_closed(mut s: Session, now: u64) -> Stop {
         // pipes must continue draining until the group has actually exited.
         s.discard = true
         s.deadline = .None
+        s.retire_by = .None
         s.force_at = .Some(now.saturating_add(15000))
     }
     .None
@@ -20,10 +21,19 @@ pub fn Session.exited(mut s: Session, status: provider_child.Exit, now: u64) {
     if s.exit.is_some() { return }
     s.exit = .Some(status)
     if !s.discard {
+        if s.profile.mode == .OneShot && s.options.timeout_ms.is_some() {
+            // A descendant can send occasional bytes after the group exits.
+            // Preserve a hard end for timed commands even with pipe activity.
+            let until = std.num.max(now, s.deadline ?? now)
+            s.retire_by = .Some(until.saturating_add(DRAIN_MS))
+        }
         s.deadline = .None
         s.force_at = .None
     }
     if s.profile.mode == .Terminal { s.exit_at = .Some(now.saturating_add(100)) }
+    else if !s.discard && s.output.is_empty() && (!s.stdout_closed || !s.stderr_closed) {
+        s.exit_at = .Some(now.saturating_add(DRAIN_MS))
+    }
 }
 
 priv fn reached(deadline: Option<u64>, now: u64) -> bool {
@@ -37,10 +47,18 @@ priv fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 }
 
 pub fn Session.next_deadline<A: Adapter>(s: Session, adapter: A) -> Option<u64> {
-    earlier(earlier(s.deadline, s.force_at), earlier(earlier(s.abandon_at, s.exit_at), adapter.next_deadline()))
+    let stop = earlier(earlier(s.deadline, s.force_at), s.abandon_at)
+    let drain = earlier(s.exit_at, s.retire_by)
+    earlier(earlier(stop, drain), adapter.next_deadline())
 }
 
 pub fn Session.tick<A: Adapter>(mut s: Session, mut adapter: A, now: u64) -> Stop fails { wire.Invalid } {
+    let action = advance(mut s, mut adapter, now)?
+    publish_exit(mut s, now)?
+    action
+}
+
+priv fn advance<A: Adapter>(mut s: Session, mut adapter: A, now: u64) -> Stop fails { wire.Invalid } {
     if reached(s.abandon_at, now) {
         fail wire.Invalid { reason: "device Hub process tree did not stop after transport EOF" }
     }
@@ -66,7 +84,6 @@ pub fn Session.tick<A: Adapter>(mut s: Session, mut adapter: A, now: u64) -> Sto
         let expired = adapter.expire(now)
         for event in move expired { deliver(mut s, move event, "", "")? }
     }
-    publish_exit(mut s, now)?
     .None
 }
 
@@ -75,9 +92,22 @@ pub fn Session.tick<A: Adapter>(mut s: Session, mut adapter: A, now: u64) -> Sto
 priv fn publish_exit(mut s: Session, now: u64) fails { wire.Invalid } {
     if s.exit_sent { return }
     let .Some(status) = s.exit else { return }
-    if (s.stdout_closed && s.stderr_closed) || reached(s.exit_at, now) {
-        if !s.discard { append_value(mut s.output, s.profile.limit(), exit_frame(status))? }
-        s.exit_at = .None
-        s.exit_sent = true
+    if !s.stdout_closed || !s.stderr_closed {
+        if s.profile.mode == .Terminal {
+            if !reached(s.exit_at, now) { return }
+        } else {
+            // A process outside our group can still hold an inherited pipe.
+            // Count only idle time with a reader ready to consume the data.
+            if s.discard || !s.output.is_empty() { s.exit_at = .None }
+            else if s.exit_at.is_none() { s.exit_at = .Some(now.saturating_add(DRAIN_MS)) }
+            if reached(s.exit_at, now) || reached(s.retire_by, now) {
+                fail wire.Invalid { reason: "provider pipes remained open after process exit" }
+            }
+            return
+        }
     }
+    if !s.discard { append_value(mut s.output, s.profile.limit(), exit_frame(status))? }
+    s.exit_at = .None
+    s.retire_by = .None
+    s.exit_sent = true
 }

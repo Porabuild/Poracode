@@ -127,6 +127,20 @@ test "both launch paths apply the same inheritance policy to a checked request" 
     }
 }
 
+test "case variants follow the same sorted precedence in framed and admitted environments" {
+    provide { std.sys.Env.Test } {
+        let env: Map<str, str> = Map.new()
+        env.insert("Path", "winner")
+        env.insert("PATH", "first")
+        let start = wire.parse(r#"{"env":{"Path":"winner","PATH":"first"}}"#)?
+        let frame = environment(start, false)?
+        let direct = admitted_environment(env, false)
+        assert frame == direct
+        if std.os.target() is .Windows { assert direct == ["Path=winner"] }
+        else { assert direct == ["PATH=first", "Path=winner"] }
+    }
+}
+
 test "terminal frames keep exact binary payloads, limits and byte cursors" {
     let data = Vec.filled<u8>(48 * 1024, 255)
     let b = std.bytes.Bytes.new()

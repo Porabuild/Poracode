@@ -24,6 +24,7 @@ pub struct Session {
     priv abandon_at: Option<u64> = .None,
     priv exit: Option<provider_child.Exit> = .None,
     priv exit_at: Option<u64> = .None,
+    priv retire_by: Option<u64> = .None,
     priv exit_sent: bool = false,
     priv stdout_closed: bool = false,
     priv stderr_closed: bool = false
@@ -89,10 +90,9 @@ pub fn Session.line<A: Adapter>(mut s: Session, mut adapter: A, line: [u8], now:
         let first = std.bytes.trim_ascii_start(raw)
         if first.is_empty() || first[0] != 123 { return }
     }
-    let value = wire.parse(raw) catch {
+    let value = streams.parse_json(raw) catch {
         err => { reject_line(mut s, raw, err)?; return }
     }
-    let _ = streams.normalize_members(mut value)
     let received = adapter.inbound(move value, raw, now)?
     deliver(mut s, move received, raw, line)?
 }
@@ -101,6 +101,7 @@ pub fn Session.line<A: Adapter>(mut s: Session, mut adapter: A, line: [u8], now:
 // before polling the OS, including when a partial read also carried EOF.
 pub fn Session.stdout<A: Adapter>(mut s: Session, mut adapter: A, chunk: [u8], mut at: u64, eof: bool, now: u64)
     fails { wire.Invalid } {
+    if s.profile.mode != .Terminal && (at < chunk.len() || eof) { s.exit_at = .None }
     if s.profile.mode != .Structured {
         if at < chunk.len() { terminal_output(mut s.output, s.profile.limit(), chunk[at..chunk.len()], "stdout")? }
         at = chunk.len()
@@ -114,6 +115,7 @@ pub fn Session.stdout<A: Adapter>(mut s: Session, mut adapter: A, chunk: [u8], m
 }
 
 pub fn Session.stderr(mut s: Session, bytes: [u8], eof: bool) fails { wire.Invalid } {
+    if s.profile.mode != .Terminal && (!bytes.is_empty() || eof) { s.exit_at = .None }
     if !bytes.is_empty() {
         if s.profile.mode == .Structured {
             diagnostic(mut s.output, s.profile.limit(), std.text.from_utf8_lossy(bytes))?

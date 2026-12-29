@@ -52,5 +52,59 @@
     "before": "if !s.options.graceful_stdin_eof { return .Retire }",
     "after": "if s.options.graceful_stdin_eof { return .Retire }",
     "tests": ["opt_in_transport_eof_closes_stdin_before_killing_child"]
+  },
+  {
+    "path": "supervisor/transport/pump.blood",
+    "before": "if !blocked || r.session.end_requested",
+    "after": "if !blocked",
+    "tests": ["stdinEnd reaches a child even while its output is held"]
+  },
+  {
+    "path": "supervisor/transport/pump.blood",
+    "before": "if item.at == 0 && item.token",
+    "after": "if item.at == item.data.len() && item.token",
+    "tests": [
+      "an expired queued prompt never reaches the agent",
+      "an expired queued handshake never reaches the agent"
+    ]
+  },
+  {
+    "path": "supervisor/transport/pump.blood",
+    "before": "if item.at == 0 && item.token",
+    "after": "if item.token",
+    "tests": ["expiry cannot cut a partially accepted JSON line in half"]
+  },
+  {
+    "path": "supervisor/transport/lifecycle.blood",
+    "before": "if reached(s.exit_at, now) || reached(s.retire_by, now)",
+    "after": "if reached(s.retire_by, now)",
+    "tests": ["a departed leader cannot leave silent pipes open indefinitely"]
+  },
+  {
+    "path": "supervisor/child/environment.blood",
+    "before": "names.sort()",
+    "after": "let _ = names.len()",
+    "tests": ["case variants collapse only on Windows and only after sorting overrides"]
+  },
+  {
+    "path": "supervisor/transport/lifecycle.blood",
+    "before": "s.retire_by = .Some(until.saturating_add(DRAIN_MS))",
+    "after": "s.retire_by = .Some(until.saturating_add(DRAIN_MS + 1))",
+    "tests": ["periodic descendant output cannot keep a timed command alive"]
+  },
+  {
+    "path": "supervisor/transport/pump.blood",
+    "before": "if !blocked || r.session.end_requested",
+    "after": "if !blocked || (r.session.end_requested && r.session.writes.is_empty())",
+    "tests": [
+      "an expired queued prompt never reaches the agent",
+      "an expired queued handshake never reaches the agent"
+    ]
+  },
+  {
+    "path": "supervisor/transport/output.blood",
+    "before": "peer.drain_by ?? now.saturating_add(DRAIN_MS)",
+    "after": "now.saturating_add(DRAIN_MS)",
+    "tests": ["a terminal failure cannot restart the host drain timer"]
   }
 ]

@@ -242,7 +242,7 @@ def broken_output(command, root):
 
 def check(rust: Path, blood: Path) -> int:
     cases = {
-        "one-shot": ["echo", "graceful", "timeout", "reject", "blocked", "reject-input", "sequence"],
+        "one-shot": ["echo", "graceful", "timeout", "reject", "blocked", "reject-input", "sequence", "descendant"],
         "acp-terminal": ["terminal"],
         "acp": ["acp-parse", "acp-duplicate", "acp-stream", "partial"],
         "codex": ["codex", "cancel", "expire", "invalid"],
@@ -250,7 +250,7 @@ def check(rust: Path, blood: Path) -> int:
         "muse": ["muse"],
     }
     if os.name == "posix":
-        cases["one-shot"].extend(["broken", "descendant"])
+        cases["one-shot"].append("broken")
     count = 0
     with tempfile.TemporaryDirectory(prefix="peer-") as temp:
         root = Path(temp).resolve()

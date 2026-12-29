@@ -59,55 +59,24 @@ priv fn arguments(start: std.json.Value) -> Vec<str> fails { wire.Invalid } {
     fail wire.Invalid { reason: "provider args must be an array" }
 }
 
-priv fn env_key(key: str) -> str {
-    if std.os.target() is .Windows { std.text.ascii_lower_str(key) } else { key.clone() }
-}
-
-priv fn inherited(inherit: bool) -> Map<str, str> needs { std.sys.Env } {
-    let entries: Map<str, str> = Map.new()
-    if inherit {
-        for (key, value) in std.sys.Env.vars() {
-            if !key.is_empty() && !key.contains("=") { entries.insert(env_key(key), "$key=$value") }
-        }
-    }
-    entries
-}
-
-priv fn finalize_environment(move entries: Map<str, str>, inherit: bool) -> Vec<str> {
-    if inherit { entries.insert(env_key("TERM"), "TERM=xterm-256color") }
-    let result = Vec.with_capacity<str>(entries.len())
-    for item in move entries.into_entries() {
-        let (_, value) = move item
-        result.push(value)
-    }
-    result
-}
-
-// The admitted map has already passed key and NUL validation. Preserve the
-// sorted precedence of colliding Windows names without serializing the spec.
 priv fn admitted_environment(env: Map<str, str>, inherit: bool) -> Vec<str> needs { std.sys.Env } {
-    let entries = inherited(inherit)
-    let names = env.keys()
-    names.sort()
-    for key in names {
-        if env.get_view(key) is .Some(value) { entries.insert(env_key(key), "$key=$value") }
-    }
-    finalize_environment(move entries, inherit)
+    if inherit { provider_child.environment(env, std.sys.Env.vars(), .Some("xterm-256color")) }
+    else { provider_child.environment(env, [], .None) }
 }
 
 priv fn environment(start: std.json.Value, inherit: bool) -> Vec<str> needs { std.sys.Env } fails { wire.Invalid } {
-    let entries = inherited(inherit)
+    let entries = Map.new<str, str>()
     if start.get_view("env") is .Some(obj) {
         let .Object { keys, values } = obj else { fail wire.Invalid { reason: "provider env must be an object" } }
         for i in 0..keys.len() {
             let key = keys.view_of()[i]
             if !key.is_empty() && !key.contains("=") && !key.contains("\0") &&
                 values.view_of()[i].as_str_view() is .Some(text) && !text.contains("\0") {
-                entries.insert(env_key(key), "$key=$text")
+                entries.insert(key.clone(), text.to_owned())
             } else { fail wire.Invalid { reason: "provider $key contains an invalid value" } }
         }
     }
-    finalize_environment(move entries, inherit)
+    admitted_environment(entries, inherit)
 }
 
 // Empty cwd means a fresh private directory, never the owner's cwd. The

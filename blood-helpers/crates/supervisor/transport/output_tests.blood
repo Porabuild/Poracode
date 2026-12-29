@@ -1,5 +1,19 @@
 namespace provider_transport
 
+test "a terminal failure cannot restart the host drain timer" {
+    let profile = Profile.one_shot()
+    let peer = Endpoint { decoder: HostInput.new(profile) }
+    let s = Session.new(move profile, .{}, 0)
+    s.exited(.Code(0), 0)
+    s.output.push_byte(1)
+    assert !drain_expired(mut peer, s, false, 500)
+    assert drain_deadline(peer, 3499) == 3500
+    assert drain_deadline(peer, 3500) == 3500
+    assert drain_expired(mut peer, s, false, 3500)
+    assert !drain_expired(mut peer, s, true, 3501)
+    assert drain_deadline(peer, 3502) == 6502
+}
+
 test "only stalled final output can expire the host drain" {
     let profile = Profile.one_shot()
     let peer = Endpoint { decoder: HostInput.new(profile) }
