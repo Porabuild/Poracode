@@ -1,0 +1,435 @@
+namespace state
+
+priv fn dj_checkpoint_of(kind: str, owner_id: str, record: protocol.DraftJournalRecord)
+    -> DraftDeliveryCheckpoint {
+    DraftDeliveryCheckpoint {
+        draft_id: record.draft_id.clone(),
+        revision: record.revision,
+        content: record.content.clone(),
+        kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        has_selection: record.has_selection,
+        selection_json: record.selection_json.clone(),
+        has_legacy_fingerprint: record.has_legacy_fingerprint,
+        legacy_fingerprint: record.legacy_fingerprint.clone()
+    }
+}
+
+/// Read one draft record through the pending cache, record cache, exact-base
+/// journal adoption, durable v2 bytes, then fingerprint-bound legacy v1 bytes.
+priv fn dj_read_record(mut journal: DraftJournal, kind: str, owner_id: str,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) -> Option<protocol.DraftJournalRecord> {
+    let name = protocol.draft_journal_key(kind, owner_id)
+    match dj_stored_lookup(journal.pending, name) {
+        .Some(entry) => {
+            if entry.has_record { return .Some(entry.record.clone()) }
+            return .None
+        }
+        .None => ()
+    }
+    match dj_stored_lookup(journal.records, name) {
+        .Some(entry) => {
+            if entry.has_record { return .Some(entry.record.clone()) }
+            return .None
+        }
+        .None => ()
+    }
+    let raw_opt = dj_snapshot_value(snapshot, name)
+    let has_raw = raw_opt.is_some()
+    let raw = raw_opt ?? ""
+    dj_observed_put(mut journal.observed, name, has_raw, raw)
+    let journals = protocol.draft_journal_read_entries(snapshot)
+    for entry in journals {
+        if entry.name != name { continue }
+        if !protocol.draft_journal_base_matches(entry.has_base, entry.base, has_raw, raw) {
+            continue
+        }
+        if entry.record_is_null {
+            dj_stored_put(mut journal.pending, name, false, protocol.DraftJournalRecord {})
+            dj_stored_put(mut journal.records, name, false, protocol.DraftJournalRecord {})
+            dj_schedule(mut journal)
+            return .None
+        }
+        if entry.record_valid {
+            let candidate = entry.record.clone()
+            dj_stored_put(mut journal.pending, name, true, candidate)
+            dj_stored_put(mut journal.records, name, true, candidate)
+            dj_schedule(mut journal)
+            return .Some(candidate.clone())
+        }
+    }
+    if has_raw && !raw.is_empty() {
+        let parsed: Option<protocol.DraftJournalRecord> = try protocol.draft_journal_record_parse(raw)
+        match parsed {
+            .Some(record) => {
+                dj_stored_put(mut journal.records, name, true, record)
+                return .Some(record.clone())
+            }
+            .None => return .None
+        }
+    }
+    let legacy_key = protocol.draft_journal_legacy_key(name)
+    if legacy_key.is_empty() { return .None }
+    let legacy_opt = dj_snapshot_value(snapshot, legacy_key)
+    let .Some(legacy) = legacy_opt else { return .None }
+    if legacy.is_empty() { return .None }
+    let fingerprint = protocol.metadata_ops_legacy_fingerprint(legacy)
+    let migration_key = protocol.draft_journal_migration_key(name)
+    let migrated = dj_snapshot_value(snapshot, migration_key)
+    if migrated is .Some(marker) && marker == fingerprint { return .None }
+    let parsed_legacy: Option<protocol.DraftDeliveryContent> = try protocol.draft_delivery_content_parse(legacy)
+    let .Some(content) = parsed_legacy else { return .None }
+    let record = protocol.DraftJournalRecord {
+        format_version: protocol.DRAFT_JOURNAL_RECORD_FORMAT_VERSION,
+        draft_id: dj_mint_draft_id(mut journal),
+        revision: 0,
+        content: content,
+        has_legacy_fingerprint: true,
+        legacy_fingerprint: fingerprint.clone()
+    }
+    dj_legacy_put(mut journal.legacy_observed, name, legacy)
+    dj_stored_put(mut journal.records, name, true, record)
+    dj_stored_put(mut journal.pending, name, true, record)
+    dj_schedule(mut journal)
+    .Some(record.clone())
+}
+
+/// Save normalized composer content for one (kind, owner). Identical content
+/// coalesces without bumping the revision; newer typing advances revision on
+/// the same draft id and preserves selection and legacy migration metadata.
+pub fn draft_journal_save(mut journal: DraftJournal, snapshot: Vec<protocol.DraftJournalStorageEntry>,
+    kind: str, owner_id: str, content: protocol.DraftDeliveryContent) -> bool {
+    if !protocol.draft_journal_is_kind(kind) { return false }
+    let clean_opt = protocol.draft_journal_content_clean(content)
+    let .Some(clean) = clean_opt else { return false }
+    let previous = dj_read_record(mut journal, kind, owner_id, snapshot)
+    let name = protocol.draft_journal_key(kind, owner_id)
+    if !dj_observed_has(journal.observed, name) {
+        let raw_opt = dj_snapshot_value(snapshot, name)
+        let has_raw = raw_opt.is_some()
+        let raw = raw_opt ?? ""
+        dj_observed_put(mut journal.observed, name, has_raw, raw)
+    }
+    let identity = dj_moved_lookup(journal.moved, name)
+    dj_moved_delete(mut journal.moved, name)
+    let identity_has = false
+    let identity_draft_id = ""
+    let identity_revision = 0u64
+    match identity {
+        .Some(moved) => {
+            identity_has = true
+            identity_draft_id = moved.draft_id.clone()
+            identity_revision = moved.revision
+        }
+        .None => ()
+    }
+    let previous_has = false
+    let previous_draft_id = ""
+    let previous_revision = 0u64
+    let previous_content_json = ""
+    let previous_has_selection = false
+    let previous_selection_json = ""
+    let previous_has_legacy = false
+    let previous_legacy_fingerprint = ""
+    match previous {
+        .Some(prev) => {
+            previous_has = true
+            previous_draft_id = prev.draft_id.clone()
+            previous_revision = prev.revision
+            previous_content_json = protocol.draft_delivery_content_json(prev.content)
+            previous_has_selection = prev.has_selection
+            previous_selection_json = prev.selection_json.clone()
+            previous_has_legacy = prev.has_legacy_fingerprint
+            previous_legacy_fingerprint = prev.legacy_fingerprint.clone()
+        }
+        .None => ()
+    }
+    let clean_json = protocol.draft_delivery_content_json(clean)
+    if !identity_has && previous_has && previous_content_json == clean_json {
+        return true
+    }
+    let draft_id = if identity_has {
+        identity_draft_id
+    } else if previous_has {
+        previous_draft_id
+    } else {
+        dj_mint_draft_id(mut journal)
+    }
+    let revision = if identity_has {
+        identity_revision
+    } else if previous_has {
+        previous_revision + 1
+    } else {
+        1
+    }
+    let record = protocol.DraftJournalRecord {
+        format_version: protocol.DRAFT_JOURNAL_RECORD_FORMAT_VERSION,
+        draft_id: draft_id,
+        revision: revision,
+        content: clean.clone()
+    }
+    if previous_has_selection {
+        record.has_selection = true
+        record.selection_json = previous_selection_json
+    }
+    if previous_has_legacy {
+        record.has_legacy_fingerprint = true
+        record.legacy_fingerprint = previous_legacy_fingerprint
+    }
+    dj_stored_put(mut journal.records, name, true, record)
+    dj_stored_put(mut journal.pending, name, true, record)
+    let paths = protocol.draft_journal_content_asset_paths(record.content)
+    if !paths.is_empty() { dj_emit_protect(mut journal, paths) }
+    dj_schedule(mut journal)
+    true
+}
+
+/// Persist selection metadata only, preserving existing content and legacy
+/// metadata. Equal selection bytes are a no-op.
+pub fn draft_journal_save_selection(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str,
+    selection_json: str) -> bool {
+    if !protocol.draft_journal_is_kind(kind) { return false }
+    if !protocol.draft_journal_selection_valid(selection_json) { return false }
+    let previous = dj_read_record(mut journal, kind, owner_id, snapshot)
+    let name = protocol.draft_journal_key(kind, owner_id)
+    if !dj_observed_has(journal.observed, name) {
+        let raw_opt = dj_snapshot_value(snapshot, name)
+        let has_raw = raw_opt.is_some()
+        let raw = raw_opt ?? ""
+        dj_observed_put(mut journal.observed, name, has_raw, raw)
+    }
+    let previous_has = false
+    let previous_draft_id = ""
+    let previous_revision = 0u64
+    let previous_content = protocol.DraftDeliveryContent {}
+    let previous_has_selection = false
+    let previous_selection_json = ""
+    let previous_has_legacy = false
+    let previous_legacy_fingerprint = ""
+    match previous {
+        .Some(prev) => {
+            previous_has = true
+            previous_draft_id = prev.draft_id.clone()
+            previous_revision = prev.revision
+            previous_content = prev.content.clone()
+            previous_has_selection = prev.has_selection
+            previous_selection_json = prev.selection_json.clone()
+            previous_has_legacy = prev.has_legacy_fingerprint
+            previous_legacy_fingerprint = prev.legacy_fingerprint.clone()
+        }
+        .None => ()
+    }
+    if previous_has_selection && previous_selection_json == selection_json { return true }
+    let draft_id = if previous_has {
+        previous_draft_id
+    } else {
+        dj_mint_draft_id(mut journal)
+    }
+    let revision = if previous_has { previous_revision + 1 } else { 1 }
+    let record = protocol.DraftJournalRecord {
+        format_version: protocol.DRAFT_JOURNAL_RECORD_FORMAT_VERSION,
+        draft_id: draft_id,
+        revision: revision,
+        content: previous_content,
+        has_selection: true,
+        selection_json: selection_json.clone()
+    }
+    if previous_has_legacy {
+        record.has_legacy_fingerprint = true
+        record.legacy_fingerprint = previous_legacy_fingerprint
+    }
+    dj_stored_put(mut journal.records, name, true, record)
+    dj_stored_put(mut journal.pending, name, true, record)
+    dj_schedule(mut journal)
+    true
+}
+
+/// Remove one draft. A stored selection keeps an empty-content record instead
+/// of deleting the whole entry, unless the caller explicitly discards it.
+pub fn draft_journal_remove(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str,
+    discard_selection: bool) -> bool {
+    if !protocol.draft_journal_is_kind(kind) { return false }
+    let previous = dj_read_record(mut journal, kind, owner_id, snapshot)
+    if previous is .Some(prev) {
+        if prev.has_selection && !discard_selection {
+            return draft_journal_save(mut journal, snapshot, kind, owner_id,
+                protocol.DraftDeliveryContent { segments: [], attachments: [] })
+        }
+    }
+    let name = protocol.draft_journal_key(kind, owner_id)
+    if !dj_observed_has(journal.observed, name) {
+        let raw_opt = dj_snapshot_value(snapshot, name)
+        let has_raw = raw_opt.is_some()
+        let raw = raw_opt ?? ""
+        dj_observed_put(mut journal.observed, name, has_raw, raw)
+    }
+    dj_stored_put(mut journal.pending, name, false, protocol.DraftJournalRecord {})
+    dj_stored_put(mut journal.records, name, false, protocol.DraftJournalRecord {})
+    dj_moved_delete(mut journal.moved, name)
+    dj_schedule(mut journal)
+    true
+}
+
+/// Load every draft of one kind: durable v2 records, legacy v1 records and
+/// valid exact-base close-time journals. Malformed records are isolated.
+pub fn draft_journal_load(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str)
+    -> Vec<protocol.DraftJournalLoadedDraft> {
+    let out: Vec<protocol.DraftJournalLoadedDraft> = []
+    if !protocol.draft_journal_is_kind(kind) { return move out }
+    let ids: Vec<str> = []
+    for storage_entry in snapshot {
+        let scope: Option<protocol.DraftJournalScope> = if storage_entry.key.starts_with(
+            protocol.DRAFT_JOURNAL_PREFIX) {
+            protocol.draft_journal_scope_parse(
+                storage_entry.key[protocol.DRAFT_JOURNAL_PREFIX.len()..].clone())
+        } else if storage_entry.key.starts_with(protocol.DRAFT_JOURNAL_LEGACY_PREFIX) {
+            protocol.draft_journal_scope_parse(
+                storage_entry.key[protocol.DRAFT_JOURNAL_LEGACY_PREFIX.len()..].clone())
+        } else {
+            .None
+        }
+        if scope is .Some(parsed) && parsed.kind == kind && !ids.contains(parsed.owner_id) {
+            ids.push(parsed.owner_id.clone())
+        }
+    }
+    for entry in journal.pending {
+        if !entry.name.starts_with(protocol.DRAFT_JOURNAL_PREFIX) { continue }
+        let scope = protocol.draft_journal_scope_parse(
+            entry.name[protocol.DRAFT_JOURNAL_PREFIX.len()..].clone())
+        if scope is .Some(parsed) && parsed.kind == kind && !ids.contains(parsed.owner_id) {
+            ids.push(parsed.owner_id.clone())
+        }
+    }
+    let journals = protocol.draft_journal_read_entries(snapshot)
+    for entry in journals {
+        if !entry.name.starts_with(protocol.DRAFT_JOURNAL_PREFIX) { continue }
+        let scope = protocol.draft_journal_scope_parse(
+            entry.name[protocol.DRAFT_JOURNAL_PREFIX.len()..].clone())
+        if scope is .Some(parsed) && parsed.kind == kind && !ids.contains(parsed.owner_id) {
+            ids.push(parsed.owner_id.clone())
+        }
+    }
+    for id in ids {
+        match dj_read_record(mut journal, kind, id, snapshot) {
+            .Some(record) => out.push(protocol.DraftJournalLoadedDraft {
+                id: id.clone(), content: record.content.clone()
+            }),
+            .None => ()
+        }
+    }
+    move out
+}
+
+/// Forget this window's cached copy and queued write for one scope so the next
+/// read/write starts from the other window's durable record.
+pub fn draft_journal_refresh(mut journal: DraftJournal, kind: str, owner_id: str) {
+    if !protocol.draft_journal_is_kind(kind) { return }
+    let name = protocol.draft_journal_key(kind, owner_id)
+    dj_stored_delete(mut journal.pending, name)
+    dj_stored_delete(mut journal.records, name)
+    dj_observed_delete(mut journal.observed, name)
+    dj_legacy_delete(mut journal.legacy_observed, name)
+}
+
+pub fn draft_journal_current_draft(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str)
+    -> Option<protocol.DraftDeliveryContent> {
+    if !protocol.draft_journal_is_kind(kind) { return .None }
+    match dj_read_record(mut journal, kind, owner_id, snapshot) {
+        .Some(record) => .Some(record.content.clone()),
+        .None => .None
+    }
+}
+
+pub fn draft_journal_current_identity(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str)
+    -> Option<DraftJournalIdentity> {
+    if !protocol.draft_journal_is_kind(kind) { return .None }
+    match dj_read_record(mut journal, kind, owner_id, snapshot) {
+        .Some(record) => .Some(DraftJournalIdentity {
+            draft_id: record.draft_id.clone(), revision: record.revision
+        }),
+        .None => .None
+    }
+}
+
+pub fn draft_journal_selection(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str)
+    -> Option<str> {
+    if !protocol.draft_journal_is_kind(kind) { return .None }
+    match dj_read_record(mut journal, kind, owner_id, snapshot) {
+        .Some(record) => {
+            if record.has_selection { .Some(record.selection_json.clone()) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+/// Hand one draft identity (id plus next revision) to a destination owner.
+pub fn draft_journal_transfer_identity(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, from: str, to: str) {
+    if !protocol.draft_journal_is_kind(kind) { return }
+    match dj_read_record(mut journal, kind, from, snapshot) {
+        .Some(source) => {
+            let target = protocol.draft_journal_key(kind, to)
+            dj_moved_put(mut journal.moved, target, source.draft_id,
+                source.revision + 1)
+        }
+        .None => ()
+    }
+}
+
+/// Capture a durable checkpoint before flushing that scope. Returns none when
+/// the draft could not be saved; starts the scope flush effects on success.
+pub fn draft_journal_checkpoint(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str,
+    content: protocol.DraftDeliveryContent) -> Option<DraftDeliveryCheckpoint> {
+    if journal.disposed { return .None }
+    if !draft_journal_save(mut journal, snapshot, kind, owner_id, content) { return .None }
+    let record = dj_read_record(mut journal, kind, owner_id, snapshot)
+    let .Some(saved) = record else { return .None }
+    let checkpoint = dj_checkpoint_of(kind, owner_id, saved)
+    if journal.active.kind == "" {
+        dj_start_flush_scope(mut journal, snapshot, kind, owner_id)
+    } else {
+        journal.queued_scope_has = true
+        journal.queued_scope_kind = kind.clone()
+        journal.queued_scope_owner = owner_id.clone()
+    }
+    .Some(checkpoint)
+}
+
+/// One browser storage event projected for the pure handler. `has_new` is
+/// false only for a key removal (`newValue === null`); `has_old` mirrors a
+/// non-null `oldValue`.
+pub struct DraftJournalStorageEvent {
+    pub key: str = ""
+    pub has_old: bool = false
+    pub old_value: str = ""
+    pub has_new: bool = false
+    pub same_area: bool = true
+}
+
+/// Cross-window storage event: another window retired the exact revision this
+/// window observed, with no pending local edit. Drop the cached copy.
+pub fn draft_journal_handle_storage_event(mut journal: DraftJournal,
+    event: DraftJournalStorageEvent) {
+    if journal.disposed || !event.same_area { return }
+    if !event.key.starts_with(protocol.DRAFT_JOURNAL_PREFIX) { return }
+    if event.has_new { return }
+    if !event.has_old { return }
+    let key = event.key.clone()
+    let observed = dj_observed_lookup(journal.observed, key)
+    let matched = false
+    if observed is .Some(entry) && entry.has_value && entry.value == event.old_value {
+        matched = true
+    }
+    if !matched { return }
+    if dj_pending_has(journal.pending, key) { return }
+    dj_stored_delete(mut journal.records, key)
+    dj_observed_put(mut journal.observed, key, false, "")
+    dj_legacy_delete(mut journal.legacy_observed, key)
+}

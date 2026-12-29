@@ -1,0 +1,284 @@
+namespace state
+
+priv fn pn_test_conn() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    selection_connection()?
+}
+
+priv fn pn_test_doc(text: str) -> str {
+    "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}]}"
+}
+
+priv fn pn_test_read_for(project_id: str, doc: str, todos: str, revision: str) -> str {
+    let rev = if revision.is_empty() { "" } else { ",\"revision\":${std.json.encode(revision)}" }
+    "{\"notes\":{\"projectId\":${std.json.encode(project_id)},\"doc\":$doc,\"todos\":$todos,\"updatedAt\":\"2026-08-12T10:00:00.000Z\"$rev},\"guardedWrites\":1}"
+}
+
+priv fn pn_test_read(doc: str, todos: str, revision: str) -> str {
+    pn_test_read_for("project-1", doc, todos, revision)
+}
+
+priv fn pn_test_read_null() -> str {
+    "{\"notes\":null,\"guardedWrites\":1}"
+}
+
+priv fn pn_test_saved(project_id: str, doc: str, revision: str) -> str {
+    let rev = if revision.is_empty() { "" } else { ",\"revision\":${std.json.encode(revision)}" }
+    "{\"result\":{\"status\":\"saved\",\"notes\":{\"projectId\":${std.json.encode(project_id)},\"doc\":$doc,\"todos\":[],\"updatedAt\":\"2026-08-12T10:02:00.000Z\"$rev}}}"
+}
+
+priv fn pn_test_conflict(project_id: str, doc: str, revision: str) -> str {
+    let rev = if revision.is_empty() { "" } else { ",\"revision\":${std.json.encode(revision)}" }
+    "{\"result\":{\"status\":\"conflict\",\"notes\":{\"projectId\":${std.json.encode(project_id)},\"doc\":$doc,\"todos\":[],\"updatedAt\":\"2026-08-12T10:02:00.000Z\"$rev}}}"
+}
+
+priv fn pn_test_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+test "adds, toggles, edits, and removes a todo" {
+    let s = ProjectNotesStore.new()
+    assert s.add_todo("project-1", "  write tests  ", 0)
+    let .Some(index) = s.entry_index("project-1") else { assert false; return }
+    let todos = s.entries[index].todos
+    assert todos.len() == 1
+    assert todos[0].text == "write tests" && !todos[0].done && !todos[0].id.is_empty()
+    assert !todos[0].created_at.is_empty()
+    let id = todos[0].id.clone()
+    assert s.toggle_todo("project-1", id, 0)
+    assert s.entries[index].todos[0].done
+    assert s.update_todo_text("project-1", id, "write more tests", 0)
+    assert s.entries[index].todos[0].text == "write more tests"
+    assert s.remove_todo("project-1", id, 0)
+    assert s.entries[index].todos.is_empty()
+}
+
+test "ignores blank todos" {
+    let s = ProjectNotesStore.new()
+    assert !s.add_todo("project-1", "   ", 0)
+    assert s.status("project-1") == .Unloaded && s.entries.is_empty()
+}
+
+test "moves a todo by index (drag-and-drop)" {
+    let s = ProjectNotesStore.new()
+    assert s.add_todo("project-1", "a", 0)
+    assert s.add_todo("project-1", "b", 0)
+    assert s.add_todo("project-1", "c", 0)
+    assert s.move_todo("project-1", 0, 2, 0)
+    let .Some(index) = s.entry_index("project-1") else { assert false; return }
+    assert s.entries[index].todos[0].text == "b"
+    assert s.entries[index].todos[1].text == "c"
+    assert s.entries[index].todos[2].text == "a"
+    assert s.move_todo("project-1", 2, 0, 0)
+    assert s.entries[index].todos[0].text == "a"
+    assert s.entries[index].todos[1].text == "b"
+    assert s.entries[index].todos[2].text == "c"
+}
+
+test "moveTodo ignores out-of-range indices" {
+    let s = ProjectNotesStore.new()
+    assert s.add_todo("project-1", "only", 0)
+    let .Some(index) = s.entry_index("project-1") else { assert false; return }
+    assert !s.move_todo("project-1", 0, 5, 0)
+    assert s.entries[index].todos.len() == 1 && s.entries[index].todos[0].text == "only"
+    assert !s.move_todo("project-1", -1, 0, 0)
+    assert !s.move_todo("project-1", 0, -1, 0)
+    assert s.entries[index].todos.len() == 1 && s.entries[index].todos[0].text == "only"
+}
+
+test "debounces writes to the bridge" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.add_todo("project-1", "task", 0)
+    assert s.deadline() == 600
+    assert c.take().is_none()
+    c.advance(599)
+    s.update(mut c)
+    assert c.take().is_none()
+    c.advance(600)
+    s.update(mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-notes-write" && req.method == "POST"
+    assert req.path == "/api/projects/project-1/notes"
+    assert req.required == protocol.scope_bit("session:operate")
+    let body = std.json.Cursor.new(req.body)
+    assert body.get_field("projectId")?.is_none() && body.field("baseRevision")?.kind()? is .Null
+    let replacement = body.field("replacement")?
+    assert replacement.field("doc")?.kind()? is .Null
+    let list = replacement.field("todos")?
+    assert list.kind()? is .Array
+    let count = 0u64
+    while list.next_elem()? is .Some(todo) {
+        assert todo.field("text")?.as_str()? == "task" && !todo.field("done")?.as_bool()?
+        count += 1
+    }
+    assert count == 1
+    assert s.deadline() == 0
+}
+
+test "flush persists immediately and cancels the pending debounce" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.add_todo("project-1", "task", 0)
+    s.flush(mut c, "project-1")
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-notes-write" && req.path == "/api/projects/project-1/notes"
+    c.advance(1000)
+    s.update(mut c)
+    assert c.take().is_none()
+    assert s.deadline() == 0
+}
+
+test "preserves the optimistic edit and surfaces a failed write" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, pn_test_read_null(), "")
+    s.update(mut c)
+    assert s.status("project-1") == .Ready
+    assert s.add_todo("project-1", "task", 0)
+    c.advance(600)
+    s.update(mut c)
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 500, pn_test_error("database_error", "save failed"), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.todos.len() == 1 && entry.todos[0].text == "task"
+    assert s.is_dirty("project-1")
+    let .Some(notice) = s.take_notice() else { assert false; return }
+    assert notice.kind == .Save && notice.message == "save failed"
+}
+
+test "never sends a clean cached snapshot when the panel closes" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, pn_test_read_null(), "")
+    s.update(mut c)
+    s.flush(mut c, "project-1")
+    s.flush_all(mut c)
+    assert c.take().is_none() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "serializes saves so the next draft uses the acknowledged revision" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let first = pn_test_doc("first")
+    let second = pn_test_doc("second")
+    assert s.set_doc("project-1", first, 0)
+    s.flush(mut c, "project-1")
+    let .Some(w1) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(w1.body).field("baseRevision")?.kind()? is .Null
+    assert protocol.field_json(std.json.Cursor.new(w1.body).field("replacement")?, "doc")? == first
+    assert s.set_doc("project-1", second, 0)
+    s.flush(mut c, "project-1")
+    assert c.take().is_none()
+    assert c.accept(w1, 200, pn_test_saved("project-1", first, "revision-1"), "")
+    s.update(mut c)
+    let .Some(w2) = c.take() else { assert false; return }
+    assert w2.operation == "project-notes-write"
+    let body = std.json.Cursor.new(w2.body)
+    assert body.field("baseRevision")?.as_str()? == "revision-1"
+    assert protocol.field_json(body.field("replacement")?, "doc")? == second
+    let todos = body.field("replacement")?.field("todos")?
+    assert todos.kind()? is .Array && todos.next_elem()?.is_none()
+}
+
+test "protects the draft after a conflict until the saved version is explicitly reloaded" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let draft = pn_test_doc("draft")
+    let other = pn_test_doc("other edit")
+    assert s.set_doc("project-1", draft, 0)
+    s.flush(mut c, "project-1")
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 200, pn_test_conflict("project-1", other, "latest"), "")
+    s.update(mut c)
+    let .Some(conflicted) = s.entry("project-1") else { assert false; return }
+    assert conflicted.doc == draft && conflicted.conflict && conflicted.status == .Ready
+    s.flush_all(mut c)
+    assert c.take().is_none()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions { discard_draft: true })
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "project-notes-read"
+    assert c.accept(read, 200, pn_test_read(other, "[]", "latest"), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.doc == other && entry.status == .Ready && entry.todos.is_empty() && !entry.conflict
+    assert s.set_doc("project-1", pn_test_doc("after reload"), 0)
+    s.flush(mut c, "project-1")
+    let .Some(next) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(next.body).field("baseRevision")?.as_str()? == "latest"
+}
+
+test "refresh hydrates from the bridge" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let doc = pn_test_doc("loaded")
+    let todos = "[{\"id\":\"t1\",\"text\":\"x\",\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}]"
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "project-notes-read" && read.method == "GET"
+    assert read.path == "/api/projects/project-1/notes" && read.body.is_empty()
+    assert read.required == protocol.scope_bit("session:read")
+    assert c.accept(read, 200, pn_test_read(doc, todos, "rev-1"), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.status == .Ready && entry.doc == doc && entry.todos.len() == 1
+    assert entry.todos[0].text == "x" && !entry.conflict
+}
+
+test "refresh leaves a dirty draft alone" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.add_todo("project-1", "draft", 0)
+    assert !s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    assert c.take().is_none() && c.jobs.is_empty()
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.todos.len() == 1 && entry.todos[0].text == "draft"
+}
+
+test "ignores a load that resolves after the desktop session resets" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    s.reset_session(mut c)
+    let _ = c.accept(read, 200, pn_test_read_null(), "")
+    s.update(mut c)
+    assert s.entries.is_empty() && s.notices.is_empty() && c.receipts_idle()
+}
+
+test "surfaces a failed load" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 500, pn_test_error("database_error", "load failed"), "")
+    s.update(mut c)
+    let .Some(notice) = s.take_notice() else { assert false; return }
+    assert notice.kind == .Load && notice.message == "load failed"
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.status == .Ready && entry.doc == "null" && entry.todos.is_empty()
+}
+
+test "leaves an unloaded project unloaded without a toast when a passive load fails" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions { quiet: true })
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 500, pn_test_error("database_error", "load failed"), "")
+    s.update(mut c)
+    assert s.status("project-1") == .Unloaded && s.entries.is_empty()
+    assert s.notices.is_empty()
+    let saved = "[{\"id\":\"t1\",\"text\":\"Saved\",\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}]"
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "project-notes-read"
+    assert c.accept(retry, 200, pn_test_read("null", saved, "rev-1"), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.status == .Ready && entry.todos.len() == 1 && entry.todos[0].text == "Saved"
+}

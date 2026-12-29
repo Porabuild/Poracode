@@ -1,0 +1,45 @@
+namespace state
+
+/// The conversations this window has shown, most recently viewed first, and the
+/// place a run of Ctrl+Tab presses has reached.
+pub struct RecentThreads {
+    pub viewed: Vec<str> = []
+    /// The order a run of presses started with. It stays as it was, so the run
+    /// walks the whole history instead of swapping the two newest.
+    priv order: Vec<str> = []
+    priv index: u64 = 0
+}
+
+pub fn RecentThreads.new() -> RecentThreads { RecentThreads {} }
+
+/// Note the conversation on screen. Costs one comparison when it is the same.
+pub fn RecentThreads.view(mut r: RecentThreads, id: str) {
+    if id.is_empty() || (!r.viewed.is_empty() && r.viewed[0] == id) { return }
+    let next: Vec<str> = [id.clone()]
+    for seen in r.viewed { if seen != id { next.push(seen.clone()) } }
+    r.viewed = move next
+}
+
+/// The conversation one step away. `open` is the one on screen, or empty.
+/// Archived and deleted conversations are never offered.
+pub fn RecentThreads.step(mut r: RecentThreads, threads: Vec<Thread>, open: str, forward: bool) -> Option<str> {
+    let live: Vec<str> = []
+    for id in r.viewed {
+        if threads.any({ row => row.id == id && !row.archived }) { live.push(id.clone()) }
+    }
+    let running = r.index < r.order.len() && r.order[r.index] == open
+    if running { for id in r.order { if !live.contains(id) { running = false; break } } }
+    if !running {
+        r.order = move live
+        if r.order.is_empty() { return .None }
+        let n = r.order.len()
+        r.index = if r.order.find_index({ id => id == open }) is .Some(at) { step_in(at, n, forward) }
+            else if forward { 0 } else { n - 1 }
+    } else { r.index = step_in(r.index, r.order.len(), forward) }
+    if r.order[r.index] == open { return .None }
+    .Some(r.order[r.index].clone())
+}
+
+priv fn step_in(at: u64, n: u64, forward: bool) -> u64 {
+    if forward { (at + 1) % n } else { (at + n - 1) % n }
+}

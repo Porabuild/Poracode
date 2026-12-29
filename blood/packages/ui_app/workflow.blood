@@ -37,7 +37,7 @@ pub fn Model.flow_tabs(mut s:Model) {
 pub fn Model.workflow_action(mut s:Model, event:WorkflowAction) {
     match event {
         .Show { index,revision } => {
-            if s.page==.Conversation { let _ = s.workflow.show(mut s.connection,index,revision) }
+            if s.page==.Conversation && feed_of(index)==FEED_MAIN { let _ = s.workflow.show(mut s.connection,index,revision) }
         }
         .Phase { index,revision } => s.workflow.change_phase(mut s.connection,index,revision)
         .Agent { phase,index,revision } => s.workflow.select_agent(mut s.connection,phase,index,revision)
@@ -56,20 +56,38 @@ pub fn Model.workflow_action(mut s:Model, event:WorkflowAction) {
     s.flow_tabs()
 }
 
+/// Saving a draft needs no host, so its deadline also counts while offline.
 pub fn Model.deadline(s:Model) -> u64 {
+    let save=s.unsent.store.deadline()
+    let live=s.live_deadline()
+    if save==0 || (live!=0 && live<save) {live} else {save}
+}
+
+priv fn Model.live_deadline(s:Model) -> u64 {
     if s.connection.phase != .Live { return 0 }
     let run=s.workflow.deadline()
+    for due in [s.notes_deadline(),devices_deadline(s),s.vision_deadline()] {
+        if due!=0 && (run==0 || due<run) {run=due}
+    }
     let terminal=s.connection.terminal_deadline()
     if terminal!=0 && (run==0 || terminal<run) {run=terminal}
     let notification=s.notices.deadline()
     if notification!=0 && (run==0 || notification<run) {run=notification}
     let clock=s.terminal_hub.next_wakeup()
     if clock!=0 && (run==0 || clock<run) {run=clock}
+    let sign_in=s.login_terminal.next_wakeup()
+    if sign_in!=0 && (run==0 || sign_in<run) {run=sign_in}
     let news=s.news.deadline()
     if news!=0 && (run==0 || news<run) {run=news}
     let ports=s.ports.deadline()
     if ports!=0 && (run==0 || ports<run) {run=ports}
     if s.explorer.session.files.next_deadline() is .Some(tree) && (run==0 || tree<run) {run=tree}
+    let search=s.mentions.deadline()
+    if search!=0 && (run==0 || search<run) {run=search}
+    let turn=s.bubbles_deadline()
+    if turn!=0 && (run==0 || turn<run) {run=turn}
+    let hold=s.hold_deadline()
+    if hold!=0 && (run==0 || hold<run) {run=hold}
     let copied=s.profile.copied_until
     if copied!=0 && (run==0 || copied<run) {run=copied}
     let actions=s.gh_actions_deadline()
@@ -87,6 +105,12 @@ pub fn Model.deadline(s:Model) -> u64 {
     if usage!=0 && (run==0 || usage<run) {run=usage}
     let pending=pending_queue_deadline(s)
     if pending!=0 && (run==0 || pending<run) {run=pending}
+    let fb=s.feedback_deadline()
+    if fb!=0 && (run==0 || fb<run) {run=fb}
+    let viewer=s.image_viewer_deadline()
+    if viewer!=0 && (run==0 || viewer<run) {run=viewer}
+    let ss=s.speech_setup_deadline()
+    if ss!=0 && (run==0 || ss<run) {run=ss}
     if run==0 {return speech}
     if speech==0 {return run}
     std.num.min(run,speech)
@@ -96,7 +120,10 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     let due = s.deadline()
     if due==0 || due>now { return }
     s.connection.advance(now)
+    s.unsent.store.tick(now)
+    if s.connection.phase!=.Live {return}
     if (try s.connection.tick_terminals()).is_err() {s.invalid=true}
+    s.login_terminal_refresh()
     s.terminal_hub.advance(mut s.connection,now)
     s.notices.tick(now)
     s.news.tick(now)
@@ -105,10 +132,18 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     if s.profile.copied_until>0 && s.profile.copied_until<=now {s.profile.copied_until=0}
     s.workflow.tick(mut s.connection)
     s.update_editor()
+    s.update_project_notes()
+    s.reconcile_devices()
+    s.reconcile_vision()
+    s.sync_pictures()
     s.reconcile_gh_actions()
     s.update_automations()
     s.pullreq.update_checks(s.connection)
+    if s.mentions.listening() {s.update_palette()}
     s.voice_tick()
+    s.feedback_tick(now)
+    s.image_viewer_tick(now)
+    s.speech_setup_reconcile()
     s.transfer_tick()
     s.tick_pending_queue(now)
 }

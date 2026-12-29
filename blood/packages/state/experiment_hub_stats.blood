@@ -1,0 +1,274 @@
+namespace state
+
+// Candidate diff-stat request scheduler for the experiment cards. Mirrors the
+// renderer's cache/refresh/retry contract: completed stats stay painted while
+// a fresher worktree refresh is pending, a failed refresh retries while the
+// candidate is active, and replies for a replaced path/commit are dropped.
+
+@derive(Copy, Eq)
+pub enum ExperimentHubStatsPhase { Loading, Ready, Unavailable }
+
+pub struct ExperimentHubStatsRequest {
+    pub thread_id: str = ""
+    pub request_id: u64 = 0
+    pub cache_key: str = ""
+    pub payload: str = ""
+}
+
+priv struct ExperimentHubStatsSlot {
+    pub thread_id: str = ""
+    pub cache_key: str = ""
+    pub request_key: str = ""
+    pub phase: ExperimentHubStatsPhase = .Loading
+    pub insertions: u64 = 0
+    pub deletions: u64 = 0
+    pub files: u64 = 0
+    pub refreshing: bool = false
+    pub latest_request: u64 = 0
+    pub applied_request: u64 = 0
+    pub active: bool = false
+    pub retry_pending: bool = false
+    pub retry_at_ms: i64 = 0
+    pub retry_nonce: u64 = 0
+}
+
+priv struct ExperimentHubStatsCache {
+    pub key: str = ""
+    pub available: bool = false
+    pub insertions: u64 = 0
+    pub deletions: u64 = 0
+    pub files: u64 = 0
+}
+
+pub struct ExperimentHubStats {
+    priv slots: Vec<ExperimentHubStatsSlot> = []
+    priv cache: Vec<ExperimentHubStatsCache> = []
+    priv seq: u64 = 0
+}
+
+pub fn ExperimentHubStats.new() -> ExperimentHubStats { ExperimentHubStats {} }
+
+priv fn eh_stats_entries(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let out = ""
+    let .Some(list) = row.opt_field(key)? else { return out }
+    if !(list.kind()? is .Array) { return out }
+    let it = list
+    let first = true
+    while it.next_elem()? is .Some(entry) {
+        if !first { out.push("\n") }
+        first = false
+        let path = entry.str_or("path", "")?
+        let status = entry.str_or("status", "?")?
+        let ins = entry.u64_or("insertions", 0)?
+        let del = entry.u64_or("deletions", 0)?
+        out.push("$path|$status|$ins|$del")
+    }
+    move out
+}
+
+priv fn eh_stats_fingerprint_inner(status_json: str) -> str fails { std.json.Bad } {
+    if status_json.is_empty() { return "none" }
+    let row = std.json.Cursor.new(status_json)
+    if !(row.kind()? is .Object) { return "none" }
+    let branch = row.str_or("branch", "")?
+    let total_in = row.u64_or("totalInsertions", 0)?
+    let total_out = row.u64_or("totalDeletions", 0)?
+    let staged = eh_stats_entries(row, "staged")?
+    let unstaged = eh_stats_entries(row, "unstaged")?
+    "$branch\n---\n$total_in\n---\n$total_out\n---\n$staged\n---\n$unstaged"
+}
+
+pub fn experiment_hub_stats_fingerprint(status_json: str) -> str {
+    let parsed: Option<str> = try eh_stats_fingerprint_inner(status_json)
+    parsed ?? "none"
+}
+
+priv fn eh_stats_cache_find(t: ExperimentHubStats, key: str) -> Option<u64> {
+    for i in 0..t.cache.len() {
+        if t.cache[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn eh_stats_cache_put(mut t: ExperimentHubStats, key: str, available: bool,
+    insertions: u64, deletions: u64, files: u64) {
+    for i in 0..t.cache.len() {
+        if t.cache[i].key != key { continue }
+        t.cache[i].available = available
+        t.cache[i].insertions = insertions
+        t.cache[i].deletions = deletions
+        t.cache[i].files = files
+        return
+    }
+    if t.cache.len() >= 128 { let _ = t.cache.try_remove(0) }
+    t.cache.push(ExperimentHubStatsCache { key: key.clone(), available, insertions, deletions, files })
+}
+
+priv fn eh_stats_slot_find(t: ExperimentHubStats, thread_id: str) -> Option<u64> {
+    for i in 0..t.slots.len() {
+        if t.slots[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn eh_stats_payload(project_location: str, worktree_path: str, base_commit: str) -> str {
+    let location = protocol.trial_launch_worktree_location(project_location, worktree_path)
+    "{\"projectLocation\":$location,\"baseRef\":${std.json.encode(base_commit)}}"
+}
+
+priv fn eh_stats_issue(mut t: ExperimentHubStats, index: u64, project_location: str,
+    worktree_path: str, base_commit: str) -> ExperimentHubStatsRequest {
+    t.seq += 1
+    let request_id = t.seq
+    let thread_id = t.slots[index].thread_id.clone()
+    let cache_key = t.slots[index].cache_key.clone()
+    t.slots[index].latest_request = request_id
+    t.slots[index].refreshing = true
+    ExperimentHubStatsRequest {
+        thread_id, request_id, cache_key,
+        payload: eh_stats_payload(project_location, worktree_path, base_commit)
+    }
+}
+
+/// Apply the current card inputs. Returns a fresh request when the cache key,
+/// worktree status fingerprint or retry nonce requires one.
+pub fn ExperimentHubStats.sync(mut t: ExperimentHubStats, thread_id: str, project_location: str,
+    worktree_path: str, base_commit: str, worktree_state: str, fingerprint: str,
+    is_active: bool, now_ms: i64) -> Option<ExperimentHubStatsRequest> {
+    let cache_key = if worktree_path.is_empty() { "" } else { "${worktree_path}\x00${base_commit}" }
+    let index = eh_stats_slot_find(t, thread_id) ?? std.u64.MAX
+    if index == std.u64.MAX {
+        t.slots.push(ExperimentHubStatsSlot { thread_id: thread_id.clone() })
+        index = t.slots.len() - 1
+    }
+    let nonce = t.slots[index].retry_nonce
+    let request_key = "${cache_key}\x1f${worktree_state}\x1f${nonce}\x1f${fingerprint}"
+    t.slots[index].active = is_active
+    if t.slots[index].request_key != request_key {
+        let previous_cache = t.slots[index].cache_key.clone()
+        t.slots[index].request_key = request_key
+        t.slots[index].retry_pending = false
+        t.slots[index].retry_at_ms = 0
+        t.slots[index].cache_key = cache_key.clone()
+        t.slots[index].latest_request = 0
+        if project_location.trim_view().is_empty() || worktree_path.is_empty() {
+            t.slots[index].refreshing = false
+            if worktree_state == "pending" {
+                t.slots[index].phase = .Loading
+            } else {
+                t.slots[index].phase = .Unavailable
+                t.slots[index].insertions = 0
+                t.slots[index].deletions = 0
+                t.slots[index].files = 0
+            }
+            return .None
+        }
+        let cached = eh_stats_cache_find(t, cache_key)
+        if cached is .Some(ci) {
+            t.slots[index].phase = if t.cache[ci].available { .Ready } else { .Unavailable }
+            t.slots[index].insertions = t.cache[ci].insertions
+            t.slots[index].deletions = t.cache[ci].deletions
+            t.slots[index].files = t.cache[ci].files
+        } else if previous_cache != cache_key {
+            t.slots[index].phase = .Loading
+            t.slots[index].insertions = 0
+            t.slots[index].deletions = 0
+            t.slots[index].files = 0
+        }
+        return .Some(eh_stats_issue(mut t, index, project_location, worktree_path, base_commit))
+    }
+    if t.slots[index].retry_pending && now_ms >= t.slots[index].retry_at_ms {
+        if project_location.trim_view().is_empty() || worktree_path.is_empty() {
+            t.slots[index].retry_pending = false
+            t.slots[index].refreshing = false
+            t.slots[index].latest_request = 0
+            return .None
+        }
+        t.slots[index].retry_pending = false
+        t.slots[index].retry_at_ms = 0
+        t.slots[index].retry_nonce += 1
+        let next_nonce = t.slots[index].retry_nonce
+        t.slots[index].request_key = "${cache_key}\x1f${worktree_state}\x1f${next_nonce}\x1f${fingerprint}"
+        return .Some(eh_stats_issue(mut t, index, project_location, worktree_path, base_commit))
+    }
+    .None
+}
+
+priv fn eh_stats_parse(data: str) -> (u64, u64, u64) fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    let ins = row.field("insertions")?.as_u64()?
+    let del = row.field("deletions")?.as_u64()?
+    let files = row.field("files")?.as_u64()?
+    (ins, del, files)
+}
+
+/// Complete one in-flight stats request. Unknown, stale or replaced requests
+/// are ignored; stale errors never clear painted stats.
+pub fn ExperimentHubStats.complete(mut t: ExperimentHubStats, thread_id: str, request_id: u64,
+    ok: bool, data: str, now_ms: i64) -> bool {
+    let index = eh_stats_slot_find(t, thread_id) ?? std.u64.MAX
+    if index == std.u64.MAX || request_id == 0 { return false }
+    if request_id != t.slots[index].latest_request { return false }
+    if request_id < t.slots[index].applied_request { return false }
+    let mut_ok = ok
+    let insertions = 0u64
+    let deletions = 0u64
+    let files = 0u64
+    if mut_ok {
+        let parsed: Option<(u64, u64, u64)> = try eh_stats_parse(data)
+        if parsed is .Some(values) {
+            insertions = values.0
+            deletions = values.1
+            files = values.2
+        } else {
+            mut_ok = false
+        }
+    }
+    if !mut_ok {
+        if request_id != t.slots[index].latest_request { return false }
+        if t.slots[index].active {
+            t.slots[index].retry_pending = true
+            t.slots[index].retry_at_ms = now_ms + 500i64
+            return true
+        }
+        t.slots[index].applied_request = request_id
+        t.slots[index].phase = .Unavailable
+        t.slots[index].refreshing = false
+        let cache_key = t.slots[index].cache_key.clone()
+        if !cache_key.is_empty() { eh_stats_cache_put(mut t, cache_key, false, 0, 0, 0) }
+        return true
+    }
+    t.slots[index].applied_request = request_id
+    t.slots[index].phase = .Ready
+    t.slots[index].insertions = insertions
+    t.slots[index].deletions = deletions
+    t.slots[index].files = files
+    let cache_key = t.slots[index].cache_key.clone()
+    if !cache_key.is_empty() { eh_stats_cache_put(mut t, cache_key, true, insertions, deletions, files) }
+    if request_id == t.slots[index].latest_request { t.slots[index].refreshing = false }
+    true
+}
+
+pub fn ExperimentHubStats.phase(t: ExperimentHubStats, thread_id: str) -> ExperimentHubStatsPhase {
+    let .Some(index) = eh_stats_slot_find(t, thread_id) else { return .Loading }
+    t.slots[index].phase
+}
+
+pub fn ExperimentHubStats.refreshing(t: ExperimentHubStats, thread_id: str) -> bool {
+    let .Some(index) = eh_stats_slot_find(t, thread_id) else { return false }
+    t.slots[index].refreshing
+}
+
+pub fn ExperimentHubStats.values(t: ExperimentHubStats, thread_id: str) -> (u64, u64, u64) {
+    let .Some(index) = eh_stats_slot_find(t, thread_id) else { return (0u64, 0u64, 0u64) }
+    (t.slots[index].insertions, t.slots[index].deletions, t.slots[index].files)
+}
+
+pub fn ExperimentHubStats.remove_thread(mut t: ExperimentHubStats, thread_id: str) {
+    t.slots.retain { slot => slot.thread_id != thread_id }
+}
+
+pub fn ExperimentHubStats.clear(mut t: ExperimentHubStats) {
+    t.slots.clear()
+    t.cache.clear()
+}

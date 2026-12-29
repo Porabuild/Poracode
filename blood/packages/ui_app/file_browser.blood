@@ -97,6 +97,7 @@ pub fn desktop_files(s: Model, mut v: ui.View<Msg>, width: f32) {
         v.row("tools", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
             compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, 28.0, .Git(.ChangeTab(false)))
             ports_tab(s,mut v,28.0)
+            devices_tab(s,mut v,28.0)
             hero.text(mut v, "title", s.catalog.text("Files"), t, hero.Text { width: .Fill, face: ui.FACE_SEMIBOLD, size: 13.0 })
             compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Files(.Refresh))
             compact_action(mut v, "add", s.catalog.text("Add"), .Plus, t, 28.0, .Files(.Show(.Add)))

@@ -133,7 +133,7 @@ priv fn pa_schedule_command(graph: protocol.Schema, route_id: str, procedure_nam
     if !root.is_object() { return .None }
     let data = ""
     if procedure_name == "updateScheduleRunState" {
-        data = "{\"kind\":\"update-state\",\"payload\":${root.clone().encode()}}"
+        data = "{\"kind\":\"update-state\",\"payload\":${root.encode()}}"
     } else if procedure_name == "cancelScheduleRun" {
         let id_field = protocol.procedure_access_value_field(root, "id")
         let .Some(id_value) = id_field else { return .None }
@@ -141,9 +141,9 @@ priv fn pa_schedule_command(graph: protocol.Schema, route_id: str, procedure_nam
         let .Some(id) = id_opt else { return .None }
         data = "{\"kind\":\"cancel\",\"id\":${std.json.encode(id)}}"
     } else if procedure_name == "createSchedule" {
-        data = "{\"kind\":\"create\",\"task\":${root.clone().encode()}}"
+        data = "{\"kind\":\"create\",\"task\":${root.encode()}}"
     } else if procedure_name == "updateSchedule" {
-        let id_field = protocol.procedure_access_value_field(root.clone(), "id")
+        let id_field = protocol.procedure_access_value_field(root, "id")
         let .Some(id_value) = id_field else { return .None }
         let id_opt = id_value.as_str()
         let .Some(id) = id_opt else { return .None }
@@ -289,12 +289,12 @@ fn pa_prepare_connection(c: Connection, decision: ProcedureAccessDecision,
             if pr_number == 0 { return .None }
             .Some(PaCommand { path: protocol.pr_flow_watch_read_path(project_id, pr_number), body: "" })
         }
-        .ScheduleQuery => pa_schedule_query_command(decision.route.clone(), decision.payload.clone())
-        .ScheduleRuns => pa_schedule_runs_command(decision.payload.clone())
+        .ScheduleQuery => pa_schedule_query_command(decision.route, decision.payload)
+        .ScheduleRuns => pa_schedule_runs_command(decision.payload)
         .ScheduleCommand => {
             let .Some(graph) = c.contract else { return .None }
-            pa_schedule_command(graph, decision.route.clone(), procedure_name.clone(),
-                decision.payload.clone())
+            pa_schedule_command(graph, decision.route, procedure_name,
+                decision.payload)
         }
     }
 }

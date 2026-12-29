@@ -4,32 +4,11 @@
 /// `CloseShell`, `ToastDanger`) and never executes a command itself.
 namespace state
 
-pub const TERMINAL_TABS_PROMPT_QUIET_MS: u64 = 250
-pub const TERMINAL_TABS_PROMPT_QUERY_MS: u64 = 12000
 pub const TERMINAL_TABS_ACTION_OUTPUT_TAIL_LIMIT: u64 = 100000
 
 pub struct TerminalTabsOutputEntry {
     pub shell_id: str = ""
     pub log: TerminalTabsOutput = TerminalTabsOutput {}
-}
-
-/// Prompt-readiness gate: OSC 133/633 prompt-end is immediately ready; a
-/// login shell's unanswered device/cursor query holds for the long fallback;
-/// ordinary prompt text is ready after the quiet period.
-pub struct TerminalTabsPromptGate {
-    pub carry: str = ""
-    pub buffer: str = ""
-    pub delay_ms: u64 = TERMINAL_TABS_PROMPT_QUIET_MS
-}
-
-@derive(Copy, Eq)
-pub enum TerminalTabsPromptPush { Ready, Pending }
-
-/// OSC 777 completion marker scanner with bounded split-frame carry.
-pub struct TerminalTabsCompletionParser {
-    pub marker: str = ""
-    pub carry: str = ""
-    pub carry_limit: u64 = 0
 }
 
 pub struct TerminalTabsScriptSession {
@@ -163,318 +142,6 @@ pub fn terminal_tabs_actions_dispose_shell(mut actions: TerminalTabsActionState,
     true
 }
 
-fn tt_script_lines(script: str) -> Vec<str> {
-    let lines: Vec<str> = []
-    let start = 0u64
-    let i = 0u64
-    while i <= script.len() {
-        let at_end = i == script.len()
-        let is_break = !at_end && script.byte(i) == 10
-        if at_end || is_break {
-            let mut_end = i
-            if mut_end > start && script.byte(mut_end - 1) == 13 { mut_end -= 1 }
-            let raw = script[start..mut_end].clone()
-            let line = protocol.trim_js(raw)
-            if !line.is_empty() && !line.starts_with("#") { lines.push(line) }
-            if at_end { break }
-            i = i + 1
-            start = i
-        } else {
-            i += 1
-        }
-    }
-    move lines
-}
-
-/// Trim, drop blank and comment-only lines, preserving order.
-pub fn terminal_tabs_normalize_script_lines(script: str) -> Vec<str> {
-    tt_script_lines(script)
-}
-
-/// Normalize a shell script into a single `&&` chain.
-pub fn terminal_tabs_normalize_script(script: str) -> str {
-    std.text.join(tt_script_lines(script), " && ")
-}
-
-/// Append the shell-correct exit-on-success tail (`&& exit` for POSIX/WSL,
-/// PowerShell conditional for native Windows).
-pub fn terminal_tabs_append_exit_on_success(command: str, location_kind: str) -> str {
-    if location_kind == "windows" { return "$command; if ($?) { exit }" }
-    "$command && exit"
-}
-
-/// Build a normalized script with the exit-on-success tail; blank scripts
-/// return an empty command.
-pub fn terminal_tabs_build_script_with_exit_on_success(script: str, location_kind: str) -> str {
-    let lines = tt_script_lines(script)
-    if lines.is_empty() { return "" }
-    if location_kind == "windows" {
-        let tail = "exit"
-        for n in 0..lines.len() {
-            let index = lines.len() - 1 - n
-            tail = "${lines[index]}; if ($?) { $tail }"
-        }
-        return move tail
-    }
-    let joined = std.text.join(lines, " && ")
-    terminal_tabs_append_exit_on_success(joined, location_kind)
-}
-
-fn tt_quote_posix_shell_arg(value: str) -> str {
-    let out = "'"
-    out.push(value.replace("'", "'\\''"))
-    out.push("'")
-    move out
-}
-
-/// Build the command with an OSC 777 completion marker carrying the exit code.
-/// Windows chains are guarded in try/catch/finally so terminating errors still
-/// emit the marker; POSIX/WSL chains hand bookkeeping to bash and exit only on
-/// success while leaving failures open for inspection.
-pub fn terminal_tabs_build_completion_script(script: str, location_kind: str, token: str) -> str {
-    let lines = tt_script_lines(script)
-    if lines.is_empty() { return "" }
-    if location_kind == "windows" {
-        let guarded = r#"$poracodeSetupSucceeded = $true"#
-        for n in 0..lines.len() {
-            let index = lines.len() - 1 - n
-            guarded = "${lines[index]}; if ($?) { $guarded }"
-        }
-        let out = r#"$poracodeSetupSucceeded = $false; $global:LASTEXITCODE = 0; try { "#
-        out.push(guarded)
-        out.push(r#" } catch { $_ | Out-String | Write-Host -NoNewline } finally { $poracodeSetupExitCode = if ($poracodeSetupSucceeded) { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }; Write-Host "$([char]27)]777;poracode-shell-complete=__TOKEN__:$poracodeSetupExitCode$([char]7)" -NoNewline }; if ($poracodeSetupSucceeded) { exit }"#)
-        return out.replace("__TOKEN__", token)
-    }
-    let body = "command bash -c "
-    let inner = r#"trap '__poracode_setup_exit=$?; printf "\033]777;poracode-shell-complete=__TOKEN__:%s\007" "$__poracode_setup_exit"' EXIT; "#
-    let bash_command = inner.replace("__TOKEN__", token)
-    bash_command.push("; ")
-    bash_command.push(std.text.join(lines, " && "))
-    body.push(tt_quote_posix_shell_arg(bash_command))
-    body.push(" && exit")
-    move body
-}
-
-// ---- prompt readiness gate ----
-
-const TERMINAL_TABS_MAX_OSC_CARRY: u64 = 65536
-
-fn tt_find_from_fallback(text: str, needle: str, from: u64) -> u64 {
-    if from >= text.len() { return text.len() }
-    text.find_from(needle, from) ?? text.len()
-}
-
-/// Find prompt-end OSC 133/633 markers and preserve a trailing incomplete OSC
-/// across PTY chunks. Returns `(carry_out, prompt_end_seen)`.
-fn tt_osc_prompt_end(carry_in: str, chunk: str) -> (str, bool) {
-    let carry = if carry_in.len() > TERMINAL_TABS_MAX_OSC_CARRY { "" } else { carry_in.clone() }
-    let combined = carry.clone()
-    combined.push(chunk)
-    let ready = false
-    let i = 0u64
-    while i < combined.len() {
-        let esc = tt_find_from_fallback(combined, "\x1b]", i)
-        if esc + 2 > combined.len() { break }
-        let term_end = 0u64
-        let stop = esc + 2
-        while stop < combined.len() {
-            let b = combined.byte(stop)
-            if b == 7 { term_end = stop + 1; break }
-            if b == 27 {
-                if stop + 1 < combined.len() && combined.byte(stop + 1) == 92 { term_end = stop + 2 }
-                break
-            }
-            stop += 1
-        }
-        if term_end == 0 {
-            i = esc + 2
-            continue
-        }
-        let content = combined[esc + 2..stop]
-        if content.starts_with("133;") || content.starts_with("633;") {
-            let body = content[4..content.len()]
-            let semi = body.find(";") ?? body.len()
-            if body[0..semi] == "B" { ready = true }
-        }
-        i = term_end
-    }
-    let carry_out = ""
-    if !combined.is_empty() {
-        let last = std.text.rfind(combined, "\x1b]") ?? combined.len()
-        if last < combined.len() {
-            let tail = combined[last..combined.len()]
-            let no_bel = !tail.contains("\x07")
-            let after = tail[2..tail.len()]
-            let head = if after.starts_with("133;") || after.starts_with("633;") ||
-                after.starts_with("0;") || after.starts_with("1;") || after.starts_with("2;") ||
-                after.starts_with("9;") || after.starts_with("99;") || after.starts_with("777;") ||
-                after.starts_with("7501;") { true } else { false }
-            if head && no_bel && !tail.contains("\x1b\\") {
-                // A trailing lone ESC that begins ST is still incomplete.
-                carry_out = tail.clone()
-                if carry_out.len() > TERMINAL_TABS_MAX_OSC_CARRY { carry_out = "" }
-            }
-        }
-    }
-    (move carry_out, ready)
-}
-
-fn tt_strip_trailing_incomplete_escape(buffer: str) -> str {
-    if buffer.is_empty() { return "" }
-    let last = std.text.rfind(buffer, "\x1b") ?? buffer.len()
-    if last >= buffer.len() { return buffer.clone() }
-    let tail = buffer[last..buffer.len()]
-    if tail.len() == 1 { return buffer[0..last].clone() }
-    if tail.len() >= 2 {
-        let second = tail.byte(1)
-        if second == 91 {
-            let mut_at = 2u64
-            while mut_at < tail.len() && tail.byte(mut_at) >= 48 && tail.byte(mut_at) <= 63 { mut_at += 1 }
-            while mut_at < tail.len() && tail.byte(mut_at) >= 32 && tail.byte(mut_at) <= 47 { mut_at += 1 }
-            if mut_at == tail.len() { return buffer[0..last].clone() }
-            return buffer.clone()
-        }
-        if second == 93 {
-            let after = tail[2..tail.len()]
-            if after.contains("\x07") { return buffer.clone() }
-            let esc_at = after.find("\x1b") ?? after.len()
-            if esc_at < after.len() && esc_at + 1 >= after.len() { return buffer[0..last].clone() }
-            if esc_at >= after.len() { return buffer[0..last].clone() }
-            return buffer.clone()
-        }
-    }
-    buffer.clone()
-}
-
-fn tt_prompt_query_unanswered(buffer: str) -> bool {
-    let first = std.text.rfind(buffer, "\x1b[0c") ?? buffer.len()
-    let cursor = std.text.rfind(buffer, "\x1b[6n") ?? buffer.len()
-    let query_at = if first == buffer.len() { cursor } else if cursor == buffer.len() { first } else { std.num.max(first, cursor) }
-    if query_at >= buffer.len() { return false }
-    let after = query_at + 4u64
-    if after > buffer.len() { return false }
-    let tail = project_path_strip_ansi(buffer[after..buffer.len()].clone())
-    protocol.trim_js(tail).is_empty()
-}
-
-/// Keep the last `limit` UTF-16 units without splitting a Unicode scalar.
-/// The JS reference slices code units and may retain a lone low surrogate at
-/// the clip boundary; Blood strings cannot hold it, so a straddling scalar is
-/// dropped whole (adapter gap at surrogate boundaries).
-priv fn tt_prompt_tail_units(text: str, limit: u64) -> str {
-    let total = protocol.utf16_len(text)
-    if total <= limit { return text.clone() }
-    let excess = total - limit
-    let units = 0u64
-    let pos = 0u64
-    for cp in text.chars() {
-        if units >= excess { break }
-        units += if cp > 65535 { 2u64 } else { 1u64 }
-        pos += if cp <= 127 { 1u64 } else if cp <= 2047 { 2u64 } else if cp <= 65535 { 3u64 } else { 4u64 }
-        if units >= excess { break }
-    }
-    if pos >= text.len() { return "" }
-    text[pos..text.len()].clone()
-}
-
-/// Feed one PTY chunk into the prompt gate. Returns Ready for prompt-end or
-/// Pending after updating the quiet/query fallback delay.
-pub fn terminal_tabs_prompt_push(mut gate: TerminalTabsPromptGate, chunk: str) -> TerminalTabsPromptPush {
-    let buffer = gate.buffer.clone()
-    buffer.push(chunk)
-    gate.buffer = tt_prompt_tail_units(buffer, 2048)
-    let (next_carry, ready) = tt_osc_prompt_end(gate.carry, chunk)
-    gate.carry = move next_carry
-    if ready { return .Ready }
-    let prompt_buffer = tt_strip_trailing_incomplete_escape(gate.buffer)
-    let stripped = project_path_strip_ansi(prompt_buffer)
-    let empty = protocol.trim_js(stripped).is_empty()
-    gate.delay_ms = if tt_prompt_query_unanswered(prompt_buffer) || empty {
-        TERMINAL_TABS_PROMPT_QUERY_MS
-    } else {
-        TERMINAL_TABS_PROMPT_QUIET_MS
-    }
-    .Pending
-}
-
-pub fn terminal_tabs_prompt_reset(mut gate: TerminalTabsPromptGate) {
-    gate.carry = ""
-    gate.buffer = ""
-    gate.delay_ms = TERMINAL_TABS_PROMPT_QUIET_MS
-}
-
-// ---- completion marker parser ----
-
-fn tt_tail_bytes(text: str, limit: u64) -> str {
-    if limit == 0 || text.is_empty() { return "" }
-    if text.len() <= limit { return text.clone() }
-    let start = text.len() - limit
-    while start < text.len() && (text.byte(start) & 0xC0) == 0x80 { start += 1 }
-    if start >= text.len() { return "" }
-    text[start..text.len()].clone()
-}
-
-pub fn terminal_tabs_completion_new(token: str) -> TerminalTabsCompletionParser {
-    let marker = "\x1b]777;poracode-shell-complete=${token}:"
-    let carry_limit = marker.len() + 1 + 10 + 1
-    TerminalTabsCompletionParser { marker: move marker, carry: "", carry_limit }
-}
-
-pub fn terminal_tabs_completion_reset(mut p: TerminalTabsCompletionParser) {
-    p.carry = ""
-}
-
-fn tt_completion_scan(text: str, marker: str) -> Option<i64> {
-    let mut_from = 0u64
-    while mut_from < text.len() {
-        let at = text.find_from(marker, mut_from) ?? text.len()
-        if at >= text.len() { return .None }
-        let digits_start = at + marker.len()
-        let mut_j = digits_start
-        let negative = false
-        if mut_j < text.len() && text.byte(mut_j) == 45 {
-            negative = true
-            mut_j += 1
-        }
-        let count = 0u64
-        while mut_j < text.len() && count < 10 && text.byte(mut_j) >= 48 && text.byte(mut_j) <= 57 {
-            mut_j += 1
-            count += 1
-        }
-        if count == 0 { mut_from = at + 1; continue }
-        if mut_j >= text.len() { return .None }
-        let b = text.byte(mut_j)
-        let terminated = if b == 7 { true } else if b == 27 && mut_j + 1 < text.len() && text.byte(mut_j + 1) == 92 { true } else { false }
-        if !terminated { mut_from = at + 1; continue }
-        let digits = text[digits_start + (if negative { 1u64 } else { 0u64 })..mut_j]
-        let magnitude = std.text.parse_i64(digits) ?? 0
-        let code = if negative { -magnitude } else { magnitude }
-        return .Some(code)
-    }
-    .None
-}
-
-/// Scan a live output chunk for the completion marker; keeps a bounded carry
-/// so split markers and split exit codes complete once.
-pub fn terminal_tabs_completion_push(mut p: TerminalTabsCompletionParser, data: str) -> Option<i64> {
-    let text = p.carry.clone()
-    text.push(data)
-    let found = tt_completion_scan(text, p.marker)
-    if found is .Some(_) {
-        p.carry = ""
-        return found
-    }
-    p.carry = tt_tail_bytes(text, p.carry_limit)
-    .None
-}
-
-/// Replace the scanner buffer with a snapshot/baseline chunk before scanning
-/// (never replays history as output).
-pub fn terminal_tabs_completion_replace(mut p: TerminalTabsCompletionParser, data: str) -> Option<i64> {
-    p.carry = ""
-    terminal_tabs_completion_push(mut p, data)
-}
-
 // ---- run-action controller ----
 
 fn tt_action_panel_scope(d: TerminalTabsDevState) -> PaneFocusTerminalScope {
@@ -505,6 +172,32 @@ fn tt_action_show_panel(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanel
 pub fn terminal_tabs_run_project_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, action_id: str, worktree_path: Option<str>, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
     let .Some(project) = terminal_tabs_find_project(projects, project_id) else { return TerminalTabsRunStartResult {} }
     let .Some(action) = terminal_tabs_find_project_action(project, action_id) else { return TerminalTabsRunStartResult {} }
+    tt_run_action(mut dev, mut actions, mut launches, mut panel, env, project, action, worktree_path, settings, mut effects)
+}
+
+/// Run a project's setup script in a new worktree. A script that succeeds
+pub struct TerminalTabsSetupSpec {
+    pub project_id: str
+    pub worktree_path: str
+    pub title: str
+    pub script: str
+}
+
+/// closes its shell; one that fails stays open for inspection. Comments alone
+/// start nothing.
+pub fn terminal_tabs_run_setup(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, setup: TerminalTabsSetupSpec, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let .Some(project) = terminal_tabs_find_project(projects, setup.project_id) else { return TerminalTabsRunStartResult {} }
+    if setup.worktree_path.is_empty() || tt_script_lines(setup.script).is_empty() { return TerminalTabsRunStartResult {} }
+    let action = TerminalTabsAction { id: TERMINAL_TABS_SETUP_ID.clone(), name: setup.title.clone(), command: setup.script.clone() }
+    tt_run_action(mut dev, mut actions, mut launches, mut panel, env, project, action, .Some(setup.worktree_path.clone()), settings, mut effects)
+}
+
+/// Marks the shell of a setup script. No project action can have this id.
+pub const TERMINAL_TABS_SETUP_ID: str = "poracode:worktree-setup"
+
+priv fn tt_run_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, project: TerminalTabsProject, action: TerminalTabsAction, worktree_path: Option<str>, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let project_id = project.id.clone()
+    let action_id = action.id.clone()
     let wt = tt_norm_worktree(worktree_path)
     let location = if wt is .Some(path) {
         protocol.side_chat_build_worktree_location(project.location_json, path)

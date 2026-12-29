@@ -1,0 +1,718 @@
+namespace state
+
+priv const GCQ_DAY: u64 = 86400000
+priv const GCQ_NOW: u64 = 1800000000000
+
+priv struct GcqStorage {
+    pub values: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub set_calls: u64 = 0
+    pub fail_write: u64 = 0
+}
+
+priv struct GcqPersistResult {
+    pub cache: GitCache = GitCache {}
+    pub planned: Vec<str> = []
+    pub wrote: Vec<str> = []
+    pub failed: bool = false
+}
+
+priv fn gcq_seed(mut s: GcqStorage, key: str, raw: str) {
+    let _ = s.values.insert(key.clone(), raw.clone())
+}
+
+priv fn gcq_get(s: GcqStorage, key: str) -> Option<str> {
+    if s.values.get_view(key) is .Some(raw) { return .Some(raw.to_owned()) }
+    .None
+}
+
+priv fn gcq_set(mut s: GcqStorage, key: str, raw: str) -> bool {
+    s.set_calls += 1
+    if s.fail_write != 0 && s.set_calls == s.fail_write { return false }
+    let _ = s.values.insert(key.clone(), raw.clone())
+    true
+}
+
+priv fn gcq_remove(mut s: GcqStorage, key: str) {
+    let _ = s.values.remove(key)
+}
+
+priv fn gcq_items(s: GcqStorage) -> Vec<GitCacheItem> {
+    let out: Vec<GitCacheItem> = []
+    for key in s.values.keys() {
+        if s.values.get_view(key) is .Some(raw) {
+            out.push(GitCacheItem { key: key.clone(), raw: raw.to_owned() })
+        }
+    }
+    move out
+}
+
+priv fn gcq_load(mut s: GcqStorage, now: u64) -> GitCacheLoad {
+    let load = git_cache_load(gcq_items(s), now)
+    for key in load.removals.clone() { gcq_remove(mut s, key) }
+    let cache = load.cache.clone()
+    if load.migration is .Some(plan) {
+        gcq_remove(mut s, plan.legacy_key)
+        let written: Vec<str> = []
+        let failed = false
+        for write in plan.writes.clone() {
+            if failed { continue }
+            if gcq_set(mut s, write.key, write.raw) {
+                written.push(write.key.clone())
+            } else {
+                failed = true
+            }
+        }
+        if failed {
+            for key in written { gcq_remove(mut s, key) }
+            let _ = gcq_set(mut s, plan.legacy_key, plan.legacy_raw)
+            git_cache_migration_failed(mut cache)
+        } else {
+            git_cache_migration_succeeded(mut cache)
+        }
+    }
+    GitCacheLoad {
+        cache, state: load.state.clone(), removals: load.removals.clone(), migration: .None
+    }
+}
+
+priv fn gcq_persist(mut s: GcqStorage, cache: GitCache, state: GitCacheState, now: u64) -> GcqPersistResult {
+    let plan = git_cache_persist_plan(cache, state, now)
+    for key in plan.removals.clone() { gcq_remove(mut s, key) }
+    let result = GcqPersistResult { cache: cache.clone() }
+    for write in plan.writes.clone() {
+        result.planned.push(write.key.clone())
+        if result.failed { continue }
+        if gcq_set(mut s, write.key, write.raw) {
+            result.wrote.push(write.key.clone())
+        } else {
+            result.failed = true
+        }
+    }
+    if !result.failed { result.cache = plan.cache.clone() }
+    move result
+}
+
+priv fn gcq_relieve(mut s: GcqStorage, cache: GitCache, min_bytes: u64) -> GitCacheRelievePlan {
+    let plan = git_cache_relieve_plan(cache, min_bytes)
+    for key in plan.removals.clone() { gcq_remove(mut s, key) }
+    move plan
+}
+
+priv fn gcq_clear(mut s: GcqStorage, cache: GitCache, legacy_raw: Option<str>) -> GitCache {
+    let plan = git_cache_clear_plan(cache, legacy_raw)
+    for key in plan.removals.clone() { gcq_remove(mut s, key) }
+    plan.cache.clone()
+}
+
+priv fn gcq_status(move branch: str) -> GitCacheStatus {
+    GitCacheStatus {
+        status: protocol.GitStatus {
+            repo: true, full: true, branch, tracking: "origin/main", has_remote: true,
+            remote: "", staged: [], unstaged: []
+        }
+        remote_info: .None
+    }
+}
+
+priv fn gcq_pr() -> protocol.GitRefreshPr {
+    git_cache_pr_from_data(protocol.PrData {
+        number: 1, state: "merged", title: "Current worktree PR",
+        url: "https://github.com/owner/repo/pull/1", base_branch: "main", is_draft: false,
+        updated_at: "2026-11-01T00:00:00Z"
+    })
+}
+
+priv fn gcq_worktree() -> GitRefreshWorktree {
+    GitRefreshWorktree { path: "/repo/current", branch: "feature", commit: "abc", is_main: false }
+}
+
+priv fn gcq_state() -> GitCacheState {
+    let status = gcq_status("main")
+    let worktree = gcq_worktree()
+    let pr = gcq_pr()
+    let state = GitCacheState {}
+    let _ = state.statuses.insert("project", status.clone())
+    let _ = state.worktrees.insert("project", [worktree.clone()])
+    let _ = state.branches.insert("project", GitRefreshBranches {
+        current: "main", default_branch: "", branches: []
+    })
+    let _ = state.gh_available.insert("project", true)
+    let _ = state.worktree_statuses.insert(worktree.path.clone(), status)
+    let _ = state.pr_data.insert(worktree.path.clone(), .Current { pr: pr.clone() })
+    let _ = state.pr_data.insert("__branch:project", .Empty)
+    let _ = state.worktree_source_info.insert(worktree.path.clone(), GitRefreshSourceInfo {
+        source_branch: .Some("main"), commits_ahead: 1, source_ahead: 0
+    })
+    move state
+}
+
+priv fn gcq_state_equal(a: GitCacheState, b: GitCacheState) -> bool {
+    if a.statuses.len() != b.statuses.len() || a.worktree_statuses.len() != b.worktree_statuses.len() ||
+        a.worktrees.len() != b.worktrees.len() || a.branches.len() != b.branches.len() ||
+        a.gh_available.len() != b.gh_available.len() || a.pr_data.len() != b.pr_data.len() ||
+        a.worktree_source_info.len() != b.worktree_source_info.len() { return false }
+    for key in a.statuses.keys() {
+        let .Some(left) = a.statuses.get_view(key) else { return false }
+        let .Some(right) = b.statuses.get_view(key) else { return false }
+        if !git_cache_status_equal(left.to_owned(), right.to_owned()) { return false }
+    }
+    for key in a.worktree_statuses.keys() {
+        let .Some(left) = a.worktree_statuses.get_view(key) else { return false }
+        let .Some(right) = b.worktree_statuses.get_view(key) else { return false }
+        if !git_cache_status_equal(left.to_owned(), right.to_owned()) { return false }
+    }
+    for key in a.worktrees.keys() {
+        let .Some(left) = a.worktrees.get_view(key) else { return false }
+        let .Some(right) = b.worktrees.get_view(key) else { return false }
+        if !git_cache_worktrees_equal(left.to_owned(), right.to_owned()) { return false }
+    }
+    for key in a.branches.keys() {
+        let .Some(left) = a.branches.get_view(key) else { return false }
+        let .Some(right) = b.branches.get_view(key) else { return false }
+        if !git_cache_branches_equal(left.to_owned(), right.to_owned()) { return false }
+    }
+    for key in a.gh_available.keys() {
+        let .Some(left) = a.gh_available.get_view(key) else { return false }
+        let .Some(right) = b.gh_available.get_view(key) else { return false }
+        if left.to_owned() != right.to_owned() { return false }
+    }
+    for key in a.pr_data.keys() {
+        let .Some(left) = a.pr_data.get_view(key) else { return false }
+        let .Some(right) = b.pr_data.get_view(key) else { return false }
+        if !git_cache_slot_equal(left.to_owned(), right.to_owned()) { return false }
+    }
+    for key in a.worktree_source_info.keys() {
+        let .Some(left) = a.worktree_source_info.get_view(key) else { return false }
+        let .Some(right) = b.worktree_source_info.get_view(key) else { return false }
+        if !git_cache_source_info_equal(left.to_owned(), right.to_owned()) { return false }
+    }
+    true
+}
+
+priv fn gcq_field_json(field: GitCacheField, state: GitCacheState) -> str {
+    let out = "{"
+    let keys: Vec<str> = match field {
+        .Statuses => state.statuses.keys()
+        .Worktrees => state.worktrees.keys()
+        .Branches => state.branches.keys()
+        .GhAvailable => state.gh_available.keys()
+        .WorktreeStatuses => state.worktree_statuses.keys()
+        .PrData => state.pr_data.keys()
+        .WorktreeSourceInfo => state.worktree_source_info.keys()
+    }
+    for i in 0..keys.len() {
+        if i > 0 { out.push(",") }
+        let key = keys[i].clone()
+        out.push("${std.json.encode(key.clone())}:")
+        match field {
+            .Statuses => {
+                let .Some(value) = state.statuses.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.Status { value: value.to_owned() }, true))
+            }
+            .Worktrees => {
+                let .Some(value) = state.worktrees.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.Worktrees { value: value.to_owned() }, true))
+            }
+            .Branches => {
+                let .Some(value) = state.branches.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.Branches { value: value.to_owned() }, true))
+            }
+            .GhAvailable => {
+                let .Some(value) = state.gh_available.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.GhAvailable { value: value.to_owned() }, true))
+            }
+            .WorktreeStatuses => {
+                let .Some(value) = state.worktree_statuses.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.Status { value: value.to_owned() }, true))
+            }
+            .PrData => {
+                let .Some(value) = state.pr_data.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.Pr { value: value.to_owned() }, true))
+            }
+            .WorktreeSourceInfo => {
+                let .Some(value) = state.worktree_source_info.get_view(key) else { continue }
+                out.push(git_cache_encode_value(.Source { value: value.to_owned() }, true))
+            }
+        }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn gcq_legacy_json(ts: u64, state: GitCacheState) -> str {
+    let statuses = gcq_field_json(.Statuses, state)
+    let worktrees = gcq_field_json(.Worktrees, state)
+    let branches = gcq_field_json(.Branches, state)
+    let gh = gcq_field_json(.GhAvailable, state)
+    let worktree_statuses = gcq_field_json(.WorktreeStatuses, state)
+    let pr_data = gcq_field_json(.PrData, state)
+    let source_info = gcq_field_json(.WorktreeSourceInfo, state)
+    let out = "{\"v\":2,\"ts\":$ts"
+    out.push(",\"statuses\":$statuses")
+    out.push(",\"worktrees\":$worktrees")
+    out.push(",\"branches\":$branches")
+    out.push(",\"ghAvailable\":$gh")
+    out.push(",\"worktreeStatuses\":$worktree_statuses")
+    out.push(",\"prData\":$pr_data")
+    out.push(",\"worktreeSourceInfo\":$source_info")
+    out.push("}")
+    move out
+}
+
+priv fn gcq_record_ts(raw: str) -> u64 {
+    match git_cache_record_parse(raw) {
+        .Current { ts, .. } => ts
+        _ => 0
+    }
+}
+
+priv fn gcq_decoded_status(raw: str) -> Option<GitCacheStatus> {
+    match git_cache_record_parse(raw) {
+        .Current { value_raw, .. } => match git_cache_decode_value(.Statuses, value_raw) {
+            .Some(decoded) => match decoded {
+                .Status { value } => .Some(value)
+                _ => .None
+            }
+            .None => .None
+        }
+        _ => .None
+    }
+}
+
+test "migrates released v2 data without losing warm-start state or renewing its age" {
+    let initial = gcq_state()
+    let pr = gcq_pr()
+    let _ = initial.pr_data.insert("__branchname:project:feature", .Current { pr })
+    let _ = initial.worktree_source_info.insert("__branch:project", GitRefreshSourceInfo {
+        source_branch: .Some("main"), commits_ahead: 1, source_ahead: 0
+    })
+    let timestamp = GCQ_NOW - 6u64 * GCQ_DAY
+    let storage = GcqStorage {}
+    gcq_seed(mut storage, GIT_CACHE_LEGACY_KEY, gcq_legacy_json(timestamp, initial))
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(loaded.state, initial)
+    assert gcq_get(storage, GIT_CACHE_LEGACY_KEY) is .None
+    let pr_record_key = git_cache_storage_key(.PrData, "__branchname:project:feature")
+    if gcq_get(storage, pr_record_key) is .Some(raw) {
+        assert gcq_record_ts(raw) == timestamp
+    } else { assert false }
+    let restarted = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(restarted.state, initial)
+}
+
+test "restores the v2 bytes if migration hits quota and avoids repeated migration writes" {
+    let initial = gcq_state()
+    let raw = gcq_legacy_json(GCQ_NOW, initial)
+    let storage = GcqStorage {}
+    gcq_seed(mut storage, GIT_CACHE_LEGACY_KEY, raw)
+    storage.fail_write = 2
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(loaded.state, initial)
+    assert gcq_get(storage, GIT_CACHE_LEGACY_KEY) == .Some(raw)
+    assert storage.values.len() == 1
+    let attempts = storage.set_calls
+    let retry = gcq_persist(mut storage, loaded.cache, initial, GCQ_NOW)
+    assert retry.planned.is_empty() && storage.set_calls == attempts
+    let relieved = gcq_relieve(mut storage, loaded.cache, 1024)
+    assert relieved.freed == 0 && storage.values.len() == 1
+}
+
+test "preserves released cache lifetime across unrelated updates" {
+    let initial = gcq_state()
+    let pr = gcq_pr()
+    let _ = initial.pr_data.insert("/unknown-owner/old-worktree", .Current { pr: pr.clone() })
+    let storage = GcqStorage {}
+    gcq_seed(mut storage, GIT_CACHE_LEGACY_KEY, gcq_legacy_json(GCQ_NOW - 6u64 * GCQ_DAY, initial))
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    if loaded.state.pr_data.get_view("/unknown-owner/old-worktree") is .Some(slot) {
+        assert git_cache_slot_equal(slot.to_owned(), .Current { pr: pr.clone() })
+    } else { assert false }
+    let later = GCQ_NOW + GCQ_DAY + 1u64
+    // persistGitCache receives the hydrated state plus the status change.
+    let updated = loaded.state.clone()
+    let status = gcq_status("main")
+    status.status.ahead = 1
+    let _ = updated.statuses.insert("project", status)
+    let saved = gcq_persist(mut storage, loaded.cache, updated, later)
+    assert !saved.failed
+    let restarted = gcq_load(mut storage, later)
+    if restarted.state.pr_data.get_view("/unknown-owner/old-worktree") is .Some(slot) {
+        assert git_cache_slot_equal(slot.to_owned(), .Current { pr })
+    } else { assert false }
+}
+
+test "never persists a transient remote fetch problem and still loads statuses without one" {
+    let storage = GcqStorage {}
+    let _ = gcq_load(mut storage, GCQ_NOW)
+    let failed = gcq_status("main")
+    failed.status.ahead = 1
+    failed.fetch_problem = .Some(GitFetchProblem {
+        remote: "origin", message: "offline", failed_at: "2026-11-13"
+    })
+    let state = gcq_state()
+    let _ = state.statuses.insert("project", failed.clone())
+    let worktree = gcq_worktree()
+    let _ = state.worktree_statuses.insert(worktree.path.clone(), failed.clone())
+    let saved = gcq_persist(mut storage, GitCache {}, state, GCQ_NOW)
+    assert !saved.failed
+    for key in [
+        git_cache_storage_key(.Statuses, "project"),
+        git_cache_storage_key(.WorktreeStatuses, worktree.path)
+    ] {
+        if gcq_get(storage, key) is .Some(raw) {
+            assert !raw.contains("remoteFetchProblem")
+            if gcq_decoded_status(raw) is .Some(decoded) {
+                assert decoded.fetch_problem is .None && decoded.status.ahead == 1
+            } else { assert false }
+        } else { assert false }
+    }
+    let restarted = gcq_load(mut storage, GCQ_NOW)
+    if restarted.state.statuses.get_view("project") is .Some(found) {
+        assert found.to_owned().fetch_problem is .None && found.status.ahead == 1
+    } else { assert false }
+    if restarted.state.worktree_statuses.get_view(worktree.path) is .Some(found) {
+        assert found.to_owned().fetch_problem is .None && found.status.ahead == 1
+    } else { assert false }
+}
+
+test "loads an old cached status that predates the field" {
+    let raw_status = "{\"isRepo\":true,\"branch\":\"main\",\"tracking\":\"origin/main\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"staged\":[],\"unstaged\":[],\"totalInsertions\":0,\"totalDeletions\":0}"
+    let storage = GcqStorage {}
+    gcq_seed(mut storage,
+        git_cache_storage_key(.Statuses, "project"),
+        git_cache_record_json(GCQ_NOW, raw_status))
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    if loaded.state.statuses.get_view("project") is .Some(found) {
+        assert git_cache_status_equal(found.to_owned(), gcq_status("main"))
+    } else { assert false }
+}
+
+test "writes only the changed record and restores current branch and PR data after restart" {
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let initial = gcq_state()
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let cache = saved.cache.clone()
+    let attempts = storage.set_calls
+    let updated = gcq_state()
+    let status = gcq_status("main")
+    status.status.ahead = 1
+    let _ = updated.statuses.insert("project", status)
+    let first = gcq_persist(mut storage, cache, updated, GCQ_NOW)
+    let second = gcq_persist(mut storage, first.cache, updated, GCQ_NOW)
+    assert !first.failed && !second.failed && second.planned.is_empty()
+    assert storage.set_calls - attempts == 1
+    assert first.planned == [git_cache_storage_key(.Statuses, "project")]
+    let restarted = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(restarted.state, updated)
+}
+
+test "expires the whole cache seven days after its last update without rewriting unchanged entries" {
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let initial = gcq_state()
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let cache = saved.cache.clone()
+    let pr_key = git_cache_storage_key(.PrData, "/repo/current")
+    let original_pr = gcq_get(storage, pr_key)
+    let later = GCQ_NOW + 6u64 * GCQ_DAY
+    let updated = gcq_state()
+    let status = gcq_status("main")
+    status.status.ahead = 1
+    let _ = updated.statuses.insert("project", status)
+    let saved_mid = gcq_persist(mut storage, cache, updated, later)
+    assert !saved_mid.failed
+    assert gcq_get(storage, pr_key) == original_pr
+    let after_seven_days = later + 7u64 * GCQ_DAY
+    let still_valid = gcq_load(mut storage, after_seven_days)
+    if still_valid.state.pr_data.get_view("/repo/current") is .Some(slot) {
+        assert git_cache_slot_equal(slot.to_owned(), .Current { pr: gcq_pr() })
+    } else { assert false }
+    let expired = gcq_load(mut storage, after_seven_days + 1u64)
+    assert expired.state.statuses.is_empty() && expired.state.pr_data.is_empty()
+    assert storage.values.len() == 0
+}
+
+test "keeps retained warm data fresh after a deletion-only update" {
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let initial = gcq_state()
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let cache = saved.cache.clone()
+    let later = GCQ_NOW + 6u64 * GCQ_DAY
+    let updated = gcq_state()
+    updated.worktree_statuses = std.OrderedMap.new<str, GitCacheStatus>()
+    let attempts = storage.set_calls
+    let deletion = gcq_persist(mut storage, cache, updated, later)
+    assert !deletion.failed && storage.set_calls - attempts == 1
+    assert deletion.planned == [GIT_CACHE_UPDATED_KEY]
+    let restarted = gcq_load(mut storage, later + 2u64 * GCQ_DAY)
+    assert gcq_state_equal(restarted.state, updated)
+}
+
+test "retains branch PRs, main-branch source information and summaries without a catalog" {
+    let initial = gcq_state()
+    initial.worktrees = std.OrderedMap.new<str, Vec<GitRefreshWorktree>>()
+    let pr = gcq_pr()
+    let _ = initial.pr_data.insert("__branchname:project:feature", .Current { pr })
+    let _ = initial.worktree_source_info.insert("__branch:project", GitRefreshSourceInfo {
+        source_branch: .Some("main"), commits_ahead: 1, source_ahead: 0
+    })
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let restarted = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(restarted.state, initial)
+}
+
+test "preserves unknown future records and legacy formats across writes and reset" {
+    let initial = gcq_state()
+    let future_value=git_cache_encode_value(.Status {value:gcq_status("main")},true)
+    let future="{\"v\":4,\"ts\":$GCQ_NOW,\"value\":$future_value}"
+    let legacy_future = "{\"v\":99,\"opaque\":true}"
+    let storage = GcqStorage {}
+    gcq_seed(mut storage, git_cache_storage_key(.Statuses, "project"), future)
+    gcq_seed(mut storage, GIT_CACHE_LEGACY_KEY, legacy_future)
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    assert loaded.state.statuses.is_empty()
+    let saved = gcq_persist(mut storage, loaded.cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let cleared = gcq_clear(mut storage, saved.cache, .Some(legacy_future.clone()))
+    assert cleared.entries.is_empty()
+    assert gcq_get(storage, git_cache_storage_key(.Statuses, "project")) == .Some(future)
+    assert gcq_get(storage, GIT_CACHE_LEGACY_KEY) == .Some(legacy_future)
+    assert storage.values.len() == 2
+}
+
+test "preserves more than 512 useful PR badges without rewriting unchanged records" {
+    let initial = gcq_state()
+    let pr = gcq_pr()
+    let badges: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    for i in 0..900u64 {
+        let item = pr.clone()
+        item.data.number = i + 1u64
+        let _ = badges.insert("__branchname:project:feature-$i", .Current { pr: item })
+    }
+    initial.pr_data = badges
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let attempts = storage.set_calls
+    let again = gcq_persist(mut storage, saved.cache, initial, GCQ_NOW)
+    assert !again.failed && storage.set_calls == attempts
+    let restarted = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(restarted.state, initial)
+    assert restarted.state.pr_data.len() == 900
+}
+
+test "preserves a valid large branch catalog with its order and metadata" {
+    let initial = gcq_state()
+    let branches: Vec<GitRefreshBranch> = []
+    for i in 0..2400u64 {
+        let remote = if i % 2u64 == 0 { "origin" } else { "" }
+        branches.push(GitRefreshBranch {
+            name: "feature/long-lived-branch-$i", current: false,
+            commit: "abcdef0123456789", is_remote: i % 2u64 == 0, remote
+        })
+    }
+    initial.branches = std.OrderedMap.new<str, GitRefreshBranches>()
+    let _ = initial.branches.insert("project", GitRefreshBranches {
+        current: "main", default_branch: "origin/main", branches: branches.clone()
+    })
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    if gcq_get(storage, git_cache_storage_key(.Branches, "project")) is .Some(raw) {
+        assert raw.len() * 2u64 > 131072u64
+    } else { assert false }
+    let restarted = gcq_load(mut storage, GCQ_NOW)
+    assert gcq_state_equal(restarted.state, initial)
+    if restarted.state.branches.get_view("project") is .Some(found) {
+        assert found.branches.len() == 2400 && found.default_branch == "origin/main" &&
+            found.branches[0].name == "feature/long-lived-branch-0" &&
+            found.branches[2399].name == "feature/long-lived-branch-2399"
+    } else { assert false }
+}
+
+test "hydrates special cache keys as ordinary own properties" {
+    let pr = gcq_pr()
+    let raw = git_cache_record_json(GCQ_NOW,
+        git_cache_encode_value(.Pr { value: .Current { pr: pr.clone() } }, true))
+    let storage = GcqStorage {}
+    gcq_seed(mut storage, git_cache_storage_key(.PrData, "__proto__"), raw)
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    assert loaded.state.pr_data.contains("__proto__") && loaded.state.pr_data.len() == 1
+    if loaded.state.pr_data.get_view("__proto__") is .Some(slot) {
+        assert git_cache_slot_equal(slot.to_owned(), .Current { pr: gcq_pr() })
+    } else { assert false }
+}
+
+test "drops malformed records but retains old valid entries while the cache is active" {
+    let status = gcq_status("main")
+    let storage = GcqStorage {}
+    gcq_seed(mut storage, git_cache_storage_key(.Statuses, "expired"),
+        git_cache_record_json(GCQ_NOW - 7u64 * GCQ_DAY,
+            git_cache_encode_value(.Status { value: status.clone() }, true)))
+    gcq_seed(mut storage, git_cache_storage_key(.Worktrees, "malformed"),
+        git_cache_record_json(GCQ_NOW, "{\"not\":\"a list\"}"))
+    gcq_seed(mut storage, git_cache_storage_key(.GhAvailable, "project"),
+        git_cache_record_json(GCQ_NOW, "true"))
+    let loaded = gcq_load(mut storage, GCQ_NOW)
+    if loaded.state.statuses.get_view("expired") is .Some(found) {
+        assert git_cache_status_equal(found.to_owned(), status)
+    } else { assert false }
+    assert !loaded.state.worktrees.contains("malformed")
+    assert loaded.state.gh_available.get_view("project") is .Some(true)
+    assert storage.values.len() == 2
+}
+
+test "retries failed storage writes and clears saved entries on reset" {
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let initial = gcq_state()
+    storage.fail_write = storage.set_calls + 1u64
+    let failed = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert failed.failed && failed.wrote.is_empty()
+    storage.fail_write = 0
+    let retried = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !retried.failed && storage.values.len() > 0
+    let cleared = gcq_clear(mut storage, retried.cache, .None)
+    assert cleared.entries.is_empty() && storage.values.len() == 0
+}
+
+test "gives up its oldest entries when an essential write runs out of room" {
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let initial = gcq_state()
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let later = GCQ_NOW + GCQ_DAY
+    let newer = gcq_state()
+    let status = gcq_status("main")
+    status.status.ahead = 1
+    let _ = newer.statuses.insert("project", status)
+    let updated = gcq_persist(mut storage, saved.cache, newer, later)
+    assert !updated.failed
+    let worktree = gcq_worktree()
+    let oldest_keys = [
+        git_cache_storage_key(.GhAvailable, "project"),
+        git_cache_storage_key(.WorktreeStatuses, worktree.path),
+        git_cache_storage_key(.PrData, worktree.path),
+        git_cache_storage_key(.PrData, "__branch:project")
+    ]
+    let oldest_bytes = 0u64
+    for key in oldest_keys {
+        if gcq_get(storage, key) is .Some(raw) {
+            oldest_bytes += (protocol.utf16_len(key) + protocol.utf16_len(raw)) * 2u64
+        }
+    }
+    assert oldest_bytes > 0
+    let relieved = gcq_relieve(mut storage, updated.cache, oldest_bytes)
+    assert relieved.freed >= oldest_bytes
+    assert gcq_get(storage, git_cache_storage_key(.Statuses, "project")) is .Some(_)
+    let restarted = gcq_load(mut storage, later)
+    if restarted.state.statuses.get_view("project") is .Some(found) {
+        assert found.status.ahead == 1
+    } else { assert false }
+    let second = gcq_relieve(mut storage, restarted.cache, 1024)
+    assert second.freed > 0
+    assert gcq_get(storage, git_cache_storage_key(.Statuses, "project")) is .None
+}
+
+test "git cache: pr source capabilities round-trip current wire shape" {
+    let source = protocol.Source {
+        forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin"
+        account: .Some(protocol.PrAccount {
+            forge: "github", host: "https://github.com", login: "alice"
+        })
+        capabilities: protocol.Capabilities {
+            merge_methods: ["merge", "squash"], review_decisions: ["approve"],
+            admin_merge: true, draft: true, reopen: true, update_branch: true, rebase_branch: true,
+            edit: true, checks: true, review_threads: true, expected_head_merge: true,
+            auto_merge: true, auto_fix: true, viewed_files: "host",
+            comment_editing: ["conversation", "inline"], reactions: ["+1", "heart"],
+            labels: true, review_requests: true, convert_to_draft: true, commit_diffs: true,
+            review_guides: true, review_drafts: true, merge_queue: true, stacks: true,
+            stack_actions: true
+        }
+    }
+    let pr = gcq_pr()
+    pr.data.source = .Some(source)
+    pr.data.stack = .Some(protocol.StackMembership {
+        kind: "native", position: 1, size: 1, base: "main", number: 0
+    })
+    let raw = git_cache_encode_value(.Pr { value: .Current { pr: pr.clone() } }, false)
+    let doc=std.json.Cursor.new(raw)
+    doc.skip_value()?
+    assert doc.at_end()
+    let source_doc=std.json.Cursor.new(raw).field("source")?
+    assert source_doc.field("account")?.field("login")?.as_str()?=="alice"
+    assert source_doc.field("capabilities")?.field("autoMerge")?.as_bool()?
+    assert raw.contains("\"autoMerge\":true") && raw.contains("\"autoFix\":true")
+    assert raw.contains("\"viewedFiles\":\"host\"")
+    assert raw.contains("\"commentEditing\":[\"conversation\",\"inline\"]")
+    assert raw.contains("\"reactions\":[\"+1\",\"heart\"]") && raw.contains("\"labels\":true") &&
+        raw.contains("\"reviewDrafts\":true") && raw.contains("\"mergeQueue\":true")
+    assert raw.contains("\"stack\":{\"kind\":\"native\",\"position\":1,\"size\":1,\"base\":\"main\"}")
+    assert !raw.contains("\"number\":0")
+    match git_cache_decode_value(.PrData, raw) {
+        .Some(.Pr { value: .Current { pr: found } }) => {
+            assert git_cache_pr_equal(found, pr)
+            assert found.data.source is .Some(decoded_source) &&
+                decoded_source.capabilities.auto_merge && decoded_source.capabilities.auto_fix &&
+                decoded_source.capabilities.viewed_files == "host" &&
+                decoded_source.capabilities.comment_editing == ["conversation", "inline"] &&
+                decoded_source.capabilities.reactions == ["+1", "heart"]
+        }
+        _ => assert false
+    }
+    let default_pr = gcq_pr()
+    default_pr.data.source = .Some(protocol.Source {
+        forge: "github", host: "https://github.com", repository: "owner/repo", remote: "origin",
+        capabilities: protocol.Capabilities {
+            merge_methods: ["merge"], review_decisions: ["approve"],
+            admin_merge: true, draft: true, reopen: true, update_branch: true, rebase_branch: true,
+            edit: true, checks: true, review_threads: true, expected_head_merge: true
+        }
+    })
+    let default_raw = git_cache_encode_value(.Pr { value: .Current { pr: default_pr } }, false)
+    assert default_raw.contains("\"autoMerge\":false") && default_raw.contains("\"autoFix\":false")
+    assert !default_raw.contains("\"labels\"") && !default_raw.contains("\"viewedFiles\"") &&
+        !default_raw.contains("\"commentEditing\"") && !default_raw.contains("\"reactions\"") &&
+        !default_raw.contains("\"reviewDrafts\"") && !default_raw.contains("\"convertToDraft\"") &&
+        !default_raw.contains("\"account\"")
+    let bad_literal = default_raw.replace("\"adminMerge\":true",
+        "\"labels\":false,\"adminMerge\":true")
+    assert git_cache_decode_value(.PrData, bad_literal) is .None
+    let missing_merge = default_raw.replace(",\"autoMerge\":false", "")
+    assert git_cache_decode_value(.PrData, missing_merge) is .None
+    let bad_viewed = default_raw.replace("\"edit\":true",
+        "\"edit\":true,\"viewedFiles\":\"bogus\"")
+    assert git_cache_decode_value(.PrData, bad_viewed) is .None
+}
+
+test "does not rewrite an evicted entry until its value changes" {
+    let storage = GcqStorage {}
+    let cache = gcq_load(mut storage, GCQ_NOW).cache
+    let initial = gcq_state()
+    let saved = gcq_persist(mut storage, cache, initial, GCQ_NOW)
+    assert !saved.failed
+    let relieved = gcq_relieve(mut storage, saved.cache, 64u64 * 1024u64)
+    assert relieved.freed > 0 && storage.values.len() == 0
+    let attempts = storage.set_calls
+    let stable = gcq_persist(mut storage, relieved.cache, initial, GCQ_NOW)
+    assert !stable.failed && stable.planned.is_empty() && storage.set_calls == attempts
+    let changed = gcq_state()
+    let status = gcq_status("main")
+    status.status.ahead = 1
+    let _ = changed.statuses.insert("project", status)
+    let written = gcq_persist(mut storage, relieved.cache, changed, GCQ_NOW)
+    assert !written.failed && written.planned == [git_cache_storage_key(.Statuses, "project")]
+    assert storage.set_calls == attempts + 1u64
+}

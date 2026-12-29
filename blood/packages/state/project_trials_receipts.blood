@@ -1,0 +1,228 @@
+namespace state
+
+priv fn plt_reply_uncertain(reply: Receipt) -> bool {
+    if reply.ok() { return false }
+    let code = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+    if reply.code == 409 && code == "command_outcome_uncertain" { return true }
+    if reply.code == 503 && code == "host_busy" { return false }
+    if reply.code == 501 && code == "experiments_unavailable" { return false }
+    if reply.code == 0 || reply.code >= 500 { return true }
+    if code == "invalid-response" || code == "invalid-result" || code == "over-budget" { return true }
+    false
+}
+
+priv fn plt_command_message(reply: Receipt, uncertain: bool) -> str {
+    if uncertain {
+        return "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again."
+    }
+    let code = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+    match code {
+        "experiment_not_found" => "The experiment no longer exists on the host."
+        "experiments_too_large" => "The experiment state is too large to load or change safely."
+        "experiments_unavailable" | "experiments_desktop_local" => "Experiments are unavailable on this host. The change was not saved."
+        "experiment_revision_conflict" => "The experiment changed on the host while it was being saved. Reload and try again."
+        "candidate_retirement_unconfirmed" => "A candidate runtime could not be confirmed retired; nothing was deleted."
+        _ => "The desktop's own server refused the change."
+    }
+}
+
+pub fn TrialLaunch.complete_command_reply(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments, reply: Receipt) {
+    let .Some(pending) = std.mem.replace(mut l.pending_command, .None) else { return }
+    if reply.ok() {
+        let parsed: Option<str> = try protocol.experiment_command_result(reply.data)
+        let .Some(revision) = parsed else {
+            l.resend_command(mut c, mut experiments, pending, true,
+                "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again.")
+            return
+        }
+        if revision.is_empty() {
+            l.resend_command(mut c, mut experiments, pending, true,
+                "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again.")
+            return
+        }
+        l.apply_command_success(mut c, mut experiments, pending, revision)
+        return
+    }
+    let uncertain = plt_reply_uncertain(reply)
+    let message = plt_command_message(reply, uncertain)
+    if uncertain && pending.retries < 2 {
+        l.resend_command(mut c, mut experiments, pending, true, message)
+        return
+    }
+    l.command_terminal(mut c, mut experiments, pending.tag, uncertain, message)
+}
+
+pub fn TrialLaunch.resend_command(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    pending: TrialLaunchCommandPending, uncertain: bool, message: str) {
+    if c.epoch != pending.epoch || c.host_id != pending.host_id || !c.experiment_authority() {
+        l.command_terminal(mut c, mut experiments, pending.tag, uncertain, message)
+        return
+    }
+    if pending.retries >= 2 {
+        l.command_terminal(mut c, mut experiments, pending.tag, uncertain, message)
+        return
+    }
+    let issued: Option<u64> = try c.request_json("experiment-command", Command {
+        path: pending.path.clone(), body: pending.body.clone(), id: pending.command_id.clone()
+    })
+    let .Some(token) = issued else {
+        l.command_terminal(mut c, mut experiments, pending.tag, uncertain, message)
+        return
+    }
+    let retried = pending.clone()
+    retried.token = token
+    retried.retries = pending.retries + 1
+    retried.uncertain = uncertain
+    l.pending_command = .Some(retried)
+}
+
+pub fn TrialLaunch.apply_command_success(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    pending: TrialLaunchCommandPending, revision: str) {
+    match pending.tag {
+        .Create => {
+            experiments.revision = revision.clone()
+            if pending.record is .Some(record) { experiments.install(record) }
+            experiments.status = .Ready
+            experiments.error = ""
+            experiments.code = ""
+            experiments.host = l.host_id.clone()
+            experiments.epoch = l.epoch
+            experiments.local += 1
+            l.view_kind = "experiment"
+            l.view_experiment_id = l.experiment_id.clone()
+            l.view_project_id = l.input.project_id.clone()
+            l.phase = .CreateWorktrees
+            let plan_opt = l.plan.clone()
+            if l.input.title_generation && !l.input.candidates.is_empty() {
+                let agent_kind = l.input.candidates[0].agent_kind.clone()
+                let payload = "{\"projectLocation\":${l.input.project_location},\"agentKind\":${std.json.encode(agent_kind)},\"prompt\":${std.json.encode(l.input.prompt)}}"
+                let _ = l.emit(TrialLaunchEffect {
+                    kind: .GenerateTitle, wait: true, payload, project_id: l.input.project_id.clone()
+                    project_location: l.input.project_location.clone(), prompt: l.input.prompt.clone()
+                    experiment_id: l.experiment_id.clone()
+                })
+            }
+            if plan_opt is .Some(plan) {
+                let payload = protocol.trial_launch_create_worktrees_payload(l.input.project_location,
+                    plan.base_branch, plan.base_commit, plan.candidates,
+                    l.input.worktree_root, l.input.worktree_omit_repo_dir, l.input.copy_ignored_patterns)
+                let _ = l.emit(TrialLaunchEffect {
+                    kind: .CreateWorktrees, wait: true, payload, project_id: l.input.project_id.clone()
+                    project_location: l.input.project_location.clone(), experiment_id: l.experiment_id.clone()
+                })
+            }
+        }
+        .Prepared => {
+            experiments.revision = revision.clone()
+            if pending.record is .Some(record) { experiments.install(record) }
+            l.start_launches()
+        }
+        .PartialCleanup => {
+            experiments.revision = revision.clone()
+            if pending.record is .Some(record) { experiments.install(record) }
+            l.notice = "Some experiment worktrees could not be removed."
+            l.emit_refresh()
+            l.finish(.Preserved)
+        }
+        .Remove => {
+            experiments.revision = revision.clone()
+            experiments.remove_confirmed(l.experiment_id)
+            l.rows.clear()
+            if l.view_experiment_id == l.experiment_id {
+                l.view_kind = "home"
+                l.view_experiment_id = ""
+                l.view_project_id = ""
+            }
+            l.error = "At least two worktrees must be created. Any partial experiment was cleaned up."
+            l.notice = l.error.clone()
+            l.emit_refresh()
+            l.finish(.RolledBack)
+        }
+        .Title => {
+            experiments.revision = revision.clone()
+            if pending.record is .Some(record) { experiments.install(record) }
+            let title = pending.generated_title.clone()
+            l.title = title.clone()
+            for i in 0..l.rows.len() {
+                let row = l.rows[i].clone()
+                protocol.trial_launch_row_set_group(mut row, title, l.input.now)
+                l.rows[i] = row
+            }
+            l.title_applied = true
+            l.title_candidate = ""
+            l.title_ready = false
+        }
+    }
+}
+
+pub fn TrialLaunch.command_terminal(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    tag: TrialLaunchCommandTag, uncertain: bool, message: str) {
+    let _ = c
+    match tag {
+        .Create => {
+            if uncertain {
+                l.outcome = .UncertainCreate
+                l.phase = .Done
+                l.error = message.clone()
+                l.notice = message.clone()
+            } else {
+                l.rows.clear()
+                l.plan = .None
+                experiments.remove_confirmed(l.experiment_id)
+                l.error = message.clone()
+                l.notice = message.clone()
+                l.finish(.Declined)
+            }
+        }
+        .Prepared => {
+            l.queued_prepared = false
+            l.error = message.clone()
+            l.notice = message.clone()
+            l.finish(.Preserved)
+        }
+        .PartialCleanup => {
+            l.queued_partial = false
+            l.error = message.clone()
+            l.notice = message.clone()
+            l.emit_refresh()
+            l.finish(.Preserved)
+        }
+        .Remove => {
+            l.queued_remove = false
+            l.error = message.clone()
+            l.notice = message.clone()
+            l.emit_refresh()
+            l.finish(.Preserved)
+        }
+        .Title => {
+            l.title_ready = false
+            l.title_candidate = ""
+        }
+    }
+}
+
+pub fn TrialLaunch.emit_refresh(mut l: TrialLaunch) {
+    if l.refresh_emitted { return }
+    l.refresh_emitted = true
+    let payload = protocol.trial_launch_refresh_payload(l.input.project_id, l.input.project_location)
+    let _ = l.emit(TrialLaunchEffect {
+        kind: .RefreshGit, wait: false, payload, project_id: l.input.project_id.clone()
+        project_location: l.input.project_location.clone()
+    })
+}
+
+pub fn TrialLaunch.advance(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) -> bool {
+    if l.pending_command is .Some(_) { return false }
+    if l.queued_prepared { l.maybe_send_prepared(mut c, mut experiments); return true }
+    if l.queued_partial { l.send_partial_cleanup(mut c, mut experiments); return true }
+    if l.queued_remove { l.send_remove_command(mut c, mut experiments); return true }
+    if l.title_ready && !l.title_applied && (l.outcome == .Pending || l.outcome == .Launched || l.outcome == .Preserved) {
+        if l.try_send_title(mut c, mut experiments) { return true }
+    }
+    if l.outcome != .Pending { return false }
+    if l.launches_all_settled() {
+        l.finish_launch_stage()
+        return true
+    }
+    false
+}

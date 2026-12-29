@@ -1,0 +1,256 @@
+namespace state
+
+pub fn mention_bridge_original_new() -> MentionBridgeOriginalMentions {
+    MentionBridgeOriginalMentions {}
+}
+
+pub fn mention_bridge_original_lookup(map: MentionBridgeOriginalMentions,
+    reference: str) -> Option<str> {
+    for entry in map.entries {
+        if entry.reference == reference { return .Some(entry.original_id.clone()) }
+    }
+    .None
+}
+
+/// Remember one portable reference -> original mention id mapping. The map is
+/// bounded to 4096 entries; a new key evicts the oldest insertion.
+pub fn mention_bridge_original_remember(mut map: MentionBridgeOriginalMentions,
+    reference: str, original_id: str) {
+    if map.entries.len() >= MENTION_BRIDGE_ORIGINAL_MENTION_LIMIT {
+        let _ = map.entries.try_remove(0)
+    }
+    for i in 0..map.entries.len() {
+        if map.entries[i].reference == reference {
+            map.entries[i].original_id = original_id.clone()
+            return
+        }
+    }
+    map.entries.push(MentionBridgeOriginalMention {
+        reference: reference.clone(), original_id: original_id.clone()
+    })
+}
+
+pub fn mention_bridge_expected_lookup(sources: Vec<MentionBridgeExpectedSource>,
+    segment_id: str) -> Option<MentionBridgeExpectedSource> {
+    for source in sources {
+        if source.segment_id == segment_id { return .Some(source.clone()) }
+    }
+    .None
+}
+
+/// Reconstruct mention ids for a forced snapshot from prior portable references.
+/// A reference without a remembered original (and not a local row) is refused
+/// before any history is read; duplicate segments must pin one source identity.
+pub fn mention_bridge_force_snapshot_rewrite(segments: Vec<protocol.PromptSegment>,
+    original: MentionBridgeOriginalMentions, local_thread_ids: Vec<str>)
+    -> MentionBridgeForceSnapshotResult {
+    let result = MentionBridgeForceSnapshotResult {}
+    for segment in segments {
+        if segment.kind != "thread" {
+            result.segments.push(segment.clone())
+            continue
+        }
+        let reference = protocol.mention_bridge_reference_parse(segment.thread_id)
+        if reference is .None {
+            result.segments.push(segment.clone())
+            continue
+        }
+        let original_id = mention_bridge_original_lookup(original, segment.thread_id)
+        if original_id is .None && local_thread_ids.contains(segment.thread_id.clone()) {
+            result.segments.push(segment.clone())
+            continue
+        }
+        let has_original = original_id is .Some(_)
+        let previous = mention_bridge_expected_lookup(result.expected_sources.clone(),
+            original_id ?? "")
+        let source = reference ?? protocol.MentionBridgeThreadReference {}
+        if !has_original || (previous is .Some(prior) &&
+            (prior.source_host_id != source.source_host_id ||
+                prior.source_thread_id != source.source_thread_id)) {
+            result.ok = false
+            result.error = protocol.mention_bridge_error_host_identity(
+                protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE.clone())
+            result.segments = []
+            result.expected_sources = []
+            return move result
+        }
+        let id = original_id ?? ""
+        if previous is .None {
+            result.expected_sources.push(MentionBridgeExpectedSource {
+                segment_id: id.clone(),
+                source_host_id: source.source_host_id.clone(),
+                source_thread_id: source.source_thread_id.clone()
+            })
+        }
+        let rewritten = segment.clone()
+        rewritten.thread_id = id.clone()
+        result.segments.push(rewritten)
+    }
+    move result
+}
+
+// ---- bridging and output assembly ----
+
+/// Prepare prompt segments for thread input. Projected targets and capable
+/// managed desktops keep foreign mentions; other targets degrade projected
+/// thread mentions to inline `@title` text while keeping local mentions intact.
+priv fn mention_bridge_bridge_thread_input_segments(target_projected: bool,
+    managed_supports_cross_host_reads: bool,
+    segments: Vec<protocol.PromptSegment>) -> Vec<protocol.PromptSegment> {
+    if target_projected || managed_supports_cross_host_reads { return segments.clone() }
+    let out: Vec<protocol.PromptSegment> = []
+    for segment in segments {
+        if segment.kind == "thread" &&
+            protocol.mention_bridge_parse_projected_remote_thread_id(segment.thread_id) is .Some(_) {
+            out.push(protocol.PromptSegment {
+                kind: "text", content: protocol.inline_prompt_text(segment)
+            })
+        } else {
+            out.push(segment.clone())
+        }
+    }
+    move out
+}
+
+/// Claim the first occurrence of a thread mention in one materialization pass.
+/// Duplicate mentions reuse the already prepared reference or snapshot.
+pub fn mention_bridge_claim_thread(mut seen: Vec<str>, thread_id: str) -> bool {
+    if seen.contains(thread_id) { return false }
+    seen.push(thread_id.clone())
+    true
+}
+
+/// Project one host snapshot thread into the source owner's store namespace.
+/// Call before building markdown when the source is a projected remote row;
+/// preserves all header metadata while rewriting ids to projected store ids.
+pub fn mention_bridge_project_history_page(projected: bool, desktop_id: str,
+    view_thread_id: str, page: protocol.MentionBridgeHistoryPage)
+    -> protocol.MentionBridgeHistoryPage {
+    let result = page.clone()
+    if projected {
+        result.thread.id = view_thread_id.clone()
+        result.thread.project_id = protocol.mention_bridge_remote_project_id(desktop_id,
+            page.thread.project_id)
+    }
+    move result
+}
+
+/// Assemble the final outgoing prompt segments: uploaded snapshot attachments
+/// are prepended in first-seen order, live mentions get their host-issued
+/// portable reference, and materialized snapshots become inline text only for
+/// managed targets or forced snapshots.
+priv fn mention_bridge_materialize_output(segments: Vec<protocol.PromptSegment>,
+    uploaded_paths: Vec<str>, portable_references: Vec<MentionBridgePortableReference>,
+    materialized_ids: Vec<str>, managed_target: bool, force_snapshot: bool)
+    -> Vec<protocol.PromptSegment> {
+    let outgoing: Vec<protocol.PromptSegment> = []
+    for segment in segments {
+        if segment.kind == "thread" {
+            let reference = ""
+            let found_reference = for i in 0..portable_references.len() {
+                if portable_references[i].segment_id == segment.thread_id {
+                    reference = portable_references[i].reference.clone()
+                    break true
+                }
+            } else { false }
+            if found_reference {
+                let replaced = segment.clone()
+                replaced.thread_id = move reference
+                outgoing.push(replaced)
+                continue
+            }
+            if (managed_target || force_snapshot) && materialized_ids.contains(segment.thread_id.clone()) {
+                outgoing.push(protocol.PromptSegment {
+                    kind: "text", content: protocol.inline_prompt_text(segment)
+                })
+                continue
+            }
+        }
+        outgoing.push(segment.clone())
+    }
+    if uploaded_paths.is_empty() { return move outgoing }
+    let result: Vec<protocol.PromptSegment> = []
+    for path in uploaded_paths {
+        result.push(protocol.side_chat_attachment(path, "text/markdown"))
+    }
+    for segment in outgoing { result.push(segment.clone()) }
+    move result
+}
+
+// ---- resident cache and snapshot helpers ----
+
+/// Format the device-resident top-level cached items for one thread, in the
+/// recorded id order, with the same 200,000-character transcript budget.
+pub fn mention_bridge_cached_transcript(world: MentionBridgeWorld,
+    thread_id: str) -> Option<str> {
+    let found = false
+    let item_ids: Vec<str> = []
+    let cached_items: Vec<protocol.MentionBridgeRuntimeItem> = []
+    for entry in world.cached {
+        if entry.thread_id == thread_id {
+            found = true
+            item_ids = entry.item_ids.clone()
+            cached_items = entry.items.clone()
+            break
+        }
+    }
+    if !found || item_ids.is_empty() { return .None }
+    let top: Vec<protocol.MentionBridgeRuntimeItem> = []
+    for id in item_ids {
+        for j in 0..cached_items.len() {
+            if cached_items[j].id == id {
+                if cached_items[j].parent_item_id.is_empty() {
+                    top.push(cached_items[j].clone())
+                }
+                break
+            }
+        }
+    }
+    protocol.mention_bridge_format_transcript(top, protocol.MENTION_BRIDGE_TRANSCRIPT_MAX_CHARS)
+}
+
+/// Build snapshot markdown from one validated history page.
+priv fn mention_bridge_history_snapshot(world: MentionBridgeWorld, label: str,
+    mention_id: str, page: protocol.MentionBridgeHistoryPage,
+    projected_present: bool, projected_desktop_id: str, same_host: bool)
+    -> protocol.MentionBridgeSnapshotFile {
+    let environment = mention_bridge_thread_environment_label(world,
+        page.thread.project_id, projected_present, projected_desktop_id)
+    protocol.mention_bridge_snapshot_build(protocol.MentionBridgeSnapshotInput {
+        label: label.clone(),
+        mention_id: mention_id.clone(),
+        environment,
+        provider: page.thread.provider.clone(),
+        branch: page.thread.worktree_branch.clone(),
+        same_host,
+        used_cached_copy: false,
+        runtime_gap_notice: page.runtime_notice,
+        runtime_items: page.items.clone(),
+        terminal_scrollback: page.terminal_scrollback.clone()
+    })
+}
+
+/// Build snapshot markdown from the local row header plus a cached transcript.
+priv fn mention_bridge_cached_snapshot(world: MentionBridgeWorld, label: str,
+    mention_id: str, row_present: bool, row_project_id: str, row_provider: str,
+    row_branch: str, projected_present: bool, projected_desktop_id: str,
+    same_host: bool, transcript: str) -> protocol.MentionBridgeSnapshotFile {
+    let environment = if row_present {
+        mention_bridge_thread_environment_label(world, row_project_id,
+            projected_present, projected_desktop_id)
+    } else if projected_present {
+        projected_desktop_id.clone()
+    } else { "" }
+    protocol.mention_bridge_snapshot_build(protocol.MentionBridgeSnapshotInput {
+        label: label.clone(),
+        mention_id: mention_id.clone(),
+        environment,
+        provider: if row_present { row_provider.clone() } else { "" },
+        branch: if row_present { row_branch.clone() } else { "" },
+        same_host,
+        used_cached_copy: true,
+        runtime_gap_notice: false,
+        has_transcript: true,
+        transcript: transcript.clone()
+    })
+}

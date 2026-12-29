@@ -1,0 +1,811 @@
+namespace state
+
+priv fn sh_pong_json(id: str, received_at: u64) -> str {
+    "{\"type\":\"pong\",\"id\":${std.json.encode(id)},\"receivedAt\":$received_at}"
+}
+
+priv fn sh_open_online(
+    mut s: SocketEventSession,
+    serial: u64,
+    now_ms: u64,
+) -> SocketActivationRefresh {
+    s.status = .Connecting
+    assert s.begin_attempt()
+    let opened = s.socket_created(serial, now_ms, true, true, false)
+    let .Some(refresh) = opened else { assert false; return .Idle }
+    refresh
+}
+
+/// Drops the online socket, lets one reconnect fail before opening, and leaves
+/// the session offline with its ladder waiting out a 2000 ms backoff.
+priv fn sh_take_host_offline(mut s: SocketEventSession) {
+    assert s.socket_closed(1, 0, 1006, "")
+    let token = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, token)
+    let pending = s.socket_created(2, 1000, false, true, false)
+    assert pending.is_none()
+    assert s.socket_closed(2, 1000, 1006, "")
+    assert s.status == .Offline && s.reconnect_armed && s.reconnect_delay_ms == 2000
+}
+
+priv fn sh_fail_unauthorized_until(
+    mut s: SocketEventSession,
+    target_ms: u64,
+    grant_held: bool,
+) -> u64 {
+    let fails = 0u64
+    while s.reconnect_armed && s.reconnect_deadline_ms <= target_ms {
+        let due = s.reconnect_deadline_ms
+        let token = s.reconnect_token()
+        assert s.reconnect_timer_fired(due, token)
+        let action = s.attempt_failed(due, .Unauthorized, grant_held, false, false)
+        if action != .RetryScheduled { break }
+        fails += 1
+    }
+    fails
+}
+
+// ── health monitor policy ────────────────────────────────────────────
+
+test "health monitor correlates pongs and ignores stale deadlines" {
+    let m = SocketHealthMonitor.new()
+    let first = m.probe(0, "probe-a", false, 0)
+    let .Some(arm) = first else { assert false; return }
+    assert arm.id == "probe-a" && arm.deadline_ms == 5000 && arm.timeout_ms == 5000
+    assert m.probe(10, "probe-b", false, 0).is_none()
+    assert m.pending() && m.pending_id() == "probe-a"
+    assert !m.accept_pong("")
+    assert !m.accept_pong("probe-b")
+    assert m.accept_pong("probe-a")
+    assert !m.pending()
+    let stale = m.expire(5001, "probe-a")
+    assert stale.outcome == .Ignored
+    let second = m.probe(6000, "probe-c", false, 5000)
+    assert second.is_some()
+    let early = m.expire(10999, "probe-c")
+    assert early.outcome == .Ignored
+    let dead = m.expire(11000, "probe-c")
+    assert dead.outcome == .Dead && dead.timeout_ms == 5000
+    assert !m.pending()
+}
+
+test "health monitor extends stalled or active windows a bounded number of times and replaces forced probes" {
+    let m = SocketHealthMonitor.new()
+    let active_probe = m.probe(0, "p-active", false, 5000)
+    assert active_probe.is_some()
+    m.note_activity(4000)
+    let active = m.expire(5001, "p-active")
+    assert active.outcome == .Extended && active.deadline_ms == 10001
+    let quiet = m.expire(10002, "p-active")
+    assert quiet.outcome == .Dead
+
+    let stalled_probe = m.probe(20000, "p-stalled", false, 5000)
+    assert stalled_probe.is_some()
+    let first = m.expire(26501, "p-stalled")
+    assert first.outcome == .Extended && first.deadline_ms == 31501
+    let second = m.expire(38001, "p-stalled")
+    assert second.outcome == .Extended && second.deadline_ms == 43001
+    let third = m.expire(44501, "p-stalled")
+    assert third.outcome == .Extended && third.deadline_ms == 49501
+    let bounded = m.expire(51001, "p-stalled")
+    assert bounded.outcome == .Dead
+
+    let pending = m.probe(60000, "p-old", false, 5000)
+    assert pending.is_some()
+    let forced = m.probe(61000, "p-new", true, 2500)
+    let .Some(forced_arm) = forced else { assert false; return }
+    assert forced_arm.deadline_ms == 63500 && forced_arm.timeout_ms == 2500
+    assert !m.accept_pong("p-old") && m.pending_id() == "p-new"
+    let replaced = m.expire(63501, "p-old")
+    assert replaced.outcome == .Ignored
+    let forced_dead = m.expire(63501, "p-new")
+    assert forced_dead.outcome == .Dead
+}
+
+// ── HTTP timeout verdicts and health probes ──────────────────────────
+
+test "checks HTTP timeouts against a socket that answers or stays silent" {
+    let answered = SocketEventSession.new()
+    let opened = sh_open_online(mut answered, 1, 1000)
+    assert opened == .Idle
+    let answered_verdict = answered.defer_transport_failure(2000, "ping-1")
+    assert answered_verdict.deferred && answered.status == .Online
+    let .Some(answered_ping) = answered_verdict.ping else { assert false; return }
+    let answered_row = std.json.Cursor.new(answered_ping.body)
+    assert answered_row.field("type")?.as_str()? == "ping"
+    assert answered_row.field("id")?.as_str()? == "ping-1"
+    assert answered_row.field("sentAt")?.as_u64()? == 2000
+    assert answered_ping.deadline_ms == 7000 && answered_ping.timeout_ms == 5000
+    let answered_pong = protocol.pong(std.json.Cursor.new(sh_pong_json("ping-1", 2050)))?
+    assert answered_pong.id == "ping-1"
+    assert answered.socket_pong(1, answered_pong.id, 2050)
+    assert !answered.health.pending()
+    let answered_step = answered.health_timeout_fired(1, 7001, "ping-1")
+    assert answered_step.outcome == .Ignored && answered_step.close_socket == 0
+    assert answered.status == .Online && answered.socket == 1 && !answered.reconnect_armed
+
+    let silent = SocketEventSession.new()
+    let silent_opened = sh_open_online(mut silent, 1, 1000)
+    assert silent_opened == .Idle
+    let silent_verdict = silent.defer_transport_failure(2000, "ping-2")
+    assert silent_verdict.deferred && silent.status == .Online
+    assert silent_verdict.ping.is_some()
+    assert silent.health.pending_id() == "ping-2" && silent.health.deadline_ms() == 7000
+    let silent_step = silent.health_timeout_fired(1, 7000, "ping-2")
+    assert silent_step.outcome == .Dead && silent_step.close_socket == 1
+    assert silent.status == .Connecting && silent.socket == 0 && !silent.activated
+    assert silent.reconnect_armed && silent.reconnect_delay_ms == 1000
+    assert silent.reconnect_deadline_ms == 8000
+    let early = silent.reconnect_token()
+    assert !silent.reconnect_timer_fired(7001, early)
+    assert silent.reconnect_armed && silent.reconnect_deadline_ms == 8000
+}
+
+test "keeps a host online when a request fails while its event socket is open" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let verdict = s.defer_transport_failure(100, "ping-request")
+    assert verdict.deferred && s.status == .Online && s.socket == 1
+    let .Some(ping) = verdict.ping else { assert false; return }
+    assert ping.body.contains("\"type\":\"ping\"")
+    assert ping.deadline_ms == 5100 && ping.timeout_ms == 5000
+    assert s.health.pending_id() == "ping-request"
+    assert !s.reconnect_armed && s.status == .Online
+}
+
+test "keeps a host online when a snapshot refresh fails while its event socket is open" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let verdict = s.defer_transport_failure(250, "ping-refresh")
+    assert verdict.deferred && s.status == .Online && s.is_live_connection()
+    let .Some(ping) = verdict.ping else { assert false; return }
+    assert ping.body.contains("\"type\":\"ping\"")
+    assert s.socket == 1 && !s.reconnect_armed && !s.retired
+}
+
+test "does not health-probe sockets that cannot send" {
+    let s = SocketEventSession.new()
+    s.status = .Connecting
+    assert s.begin_attempt()
+    let opened = s.socket_created(1, 0, true, false, false)
+    assert opened.is_some()
+    assert s.status == .Online && s.is_open() && !s.has_live_socket()
+    assert !s.reconnect_armed
+    let ping = s.health_interval_tick(30001, "ping-mute")
+    assert ping.is_none() && !s.health.pending()
+    let resume = s.probe_resume(30001, "resume-mute")
+    assert resume.is_none()
+    let verdict = s.defer_transport_failure(30001, "defer-mute")
+    assert !verdict.deferred && verdict.ping.is_none()
+    let step = s.health_timeout_fired(1, 30001, "ping-mute")
+    assert step.outcome == .Ignored && step.close_socket == 0
+    assert s.status == .Online && s.socket == 1 && !s.reconnect_armed
+}
+
+test "reconnects a half-open server event stream when its health pong never arrives" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let ping = s.health_interval_tick(25000, "ping-1")
+    let .Some(probe) = ping else { assert false; return }
+    let row = std.json.Cursor.new(probe.body)
+    assert row.field("type")?.as_str()? == "ping"
+    assert probe.deadline_ms == 30000 && probe.timeout_ms == 5000
+    let step = s.health_timeout_fired(1, 30000, "ping-1")
+    assert step.outcome == .Dead && step.close_socket == 1
+    assert s.status == .Connecting && s.socket == 0
+    assert s.reconnect_armed && s.reconnect_delay_ms == 1000
+    assert s.reconnect_deadline_ms == 31000
+    let token = s.reconnect_token()
+    assert s.reconnect_timer_fired(31000, token)
+    let replacement = s.socket_created(2, 31000, true, true, false)
+    assert replacement.is_some() && s.status == .Online && s.socket == 2
+}
+
+test "keeps the server event stream online after its correlated health pong" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let ping = s.health_interval_tick(25000, "ping-1")
+    let .Some(probe) = ping else { assert false; return }
+    let pong = protocol.pong(std.json.Cursor.new(sh_pong_json(probe.id, 25010)))?
+    assert pong.id == "ping-1"
+    assert s.socket_pong(1, pong.id, 25010)
+    assert !s.health.pending()
+    let step = s.health_timeout_fired(1, 30001, "ping-1")
+    assert step.outcome == .Ignored && step.close_socket == 0
+    assert s.status == .Online && s.socket == 1
+    assert !s.reconnect_armed && s.is_open()
+    let next = s.health_interval_tick(50000, "ping-2")
+    assert next.is_some()
+    assert !s.socket_pong(1, "other", 50000)
+    assert s.health.pending() && s.health.pending_id() == "ping-2"
+}
+
+// ── connect timeout, close policy and retry ladder ───────────────────
+
+test "times out and reconnects a server event stream whose handshake never opens" {
+    let s = SocketEventSession.new()
+    s.status = .Connecting
+    assert s.begin_attempt()
+    let pending = s.socket_created(1, 0, false, true, false)
+    assert pending.is_none() && s.socket == 1 && s.connect_armed
+    assert s.connect_deadline_ms == 15000 && s.status == .Connecting
+    assert s.connect_timeout_fired(1, 14999) == 0
+    assert s.socket == 1 && s.status == .Connecting
+    let closed = s.connect_timeout_fired(1, 15000)
+    assert closed == 1
+    assert s.socket == 0 && s.status == .Offline && !s.connect_armed
+    assert s.failure.failed_attempts == 1
+    assert s.reconnect_armed && s.reconnect_delay_ms == 1000
+    assert s.reconnect_deadline_ms == 16000
+    let token = s.reconnect_token()
+    assert s.reconnect_timer_fired(16000, token)
+    let replacement = s.socket_created(2, 16000, true, true, false)
+    assert replacement.is_some() && s.status == .Online && s.socket == 2
+}
+
+test "reports an unreachable host when a reconnect socket never opens before the connect timeout" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 1006, "")
+    assert s.status == .Connecting && s.reconnect_armed
+    let first = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, first)
+    let pending = s.socket_created(2, 1000, false, true, false)
+    assert pending.is_none() && s.socket == 2 && s.connect_deadline_ms == 16000
+    let closed = s.connect_timeout_fired(2, 16000)
+    assert closed == 2
+    assert s.status == .Offline && s.socket == 0
+    assert s.reconnect_armed && s.reconnect_delay_ms == 2000
+    assert s.reconnect_deadline_ms == 18000
+}
+
+test "reports an unreachable host when a reconnect socket closes before it opens and recovers on the ladder" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 1006, "")
+    assert s.status == .Connecting
+    let first = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, first)
+    let pending = s.socket_created(2, 1000, false, true, false)
+    assert pending.is_none() && s.status == .Connecting
+    assert s.socket_closed(2, 1000, 1006, "")
+    assert s.status == .Offline && s.failure.failed_attempts == 1
+    assert s.reconnect_armed && s.reconnect_delay_ms == 2000
+    assert s.reconnect_deadline_ms == 3000
+    let second = s.reconnect_token()
+    assert s.reconnect_timer_fired(3000, second)
+    let recovered = s.socket_created(3, 3000, true, true, false)
+    assert recovered.is_some() && s.status == .Online && s.socket == 3
+}
+
+test "reconnects an event stream that closed at its session deadline right away, like any transport loss" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 1008, protocol.SOCKET_SESSION_EXPIRED_REASON)
+    assert s.status == .Connecting && s.socket == 0
+    assert s.reconnect_armed && s.reconnect_delay_ms == 1000
+    assert s.reconnect_deadline_ms == 1000
+    let token = s.reconnect_token()
+    assert !s.reconnect_timer_fired(999, token)
+    assert s.reconnect_armed
+    assert s.reconnect_timer_fired(1000, token)
+    assert s.attempting && !s.reconnect_armed
+    let replacement = s.socket_created(2, 1000, true, true, false)
+    assert replacement.is_some() && s.socket == 2
+}
+
+test "retries any other unauthorized close at the slower authorization interval" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 1008, "Unauthorized")
+    assert s.status == .Connecting && s.reconnect_armed
+    assert s.reconnect_delay_ms == 60000 && s.reconnect_deadline_ms == 60000
+    let token = s.reconnect_token()
+    assert !s.reconnect_timer_fired(59999, token)
+    assert s.reconnect_timer_fired(60000, token)
+    assert s.attempting
+}
+
+// ── ticket failure policy and granting ───────────────────────────────
+
+test "retries an unauthorized websocket ticket on the normal ladder while a grant is held" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 0, "")
+    assert s.status == .Connecting && s.reconnect_delay_ms == 1000
+    let first = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, first)
+    let action = s.attempt_failed(1000, .Unauthorized, true, false, false)
+    assert action == .RetryScheduled
+    assert s.status == .Offline && s.socket == 0
+    assert s.failure.unauthorized_attempts == 1 && s.failure.unauthorized_delay_ms() == 0
+    assert s.reconnect_armed && s.reconnect_delay_ms == 2000
+    assert s.reconnect_deadline_ms == 3000
+    let second = s.reconnect_token()
+    assert !s.reconnect_timer_fired(2999, second)
+    assert s.reconnect_timer_fired(3000, second)
+    let replacement = s.socket_created(2, 3000, true, true, false)
+    assert replacement.is_some() && s.status == .Online
+    assert s.failure.unauthorized_attempts == 1 && s.retry.attempts == 2
+    assert s.protocol_ready()
+    assert s.failure.unauthorized_attempts == 0 && s.retry.attempts == 0
+}
+
+test "slows repeated held-grant 401s while keeping the host Offline" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 0, "")
+    let early = sh_fail_unauthorized_until(mut s, 10000, true)
+    assert early == 3
+    assert s.status == .Offline && s.failure.unauthorized_attempts == 3
+    assert s.failure.unauthorized_delay_ms() == 60000
+    assert s.reconnect_armed && s.reconnect_delay_ms == 60000
+    assert s.reconnect_deadline_ms == 67000
+    let paused = sh_fail_unauthorized_until(mut s, 63000, true)
+    assert paused == 0
+    assert s.reconnect_armed && s.reconnect_deadline_ms == 67000
+    let resumed = sh_fail_unauthorized_until(mut s, 68000, true)
+    assert resumed == 1
+    assert s.status == .Offline && !s.retired
+    let delayed = sh_fail_unauthorized_until(mut s, 556000, true)
+    assert delayed == 8
+    assert s.status == .Offline && !s.retired && s.status != .Error
+    assert s.failure.unauthorized_attempts >= 12
+    assert s.socket == 0
+    let before_nudge = s.reconnect_token()
+    assert !s.nudge(556000)
+    assert s.reconnect_token() == before_nudge && !s.attempting
+}
+
+test "retires the connection when an unauthorized websocket ticket has no grant left" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 0, "")
+    let first = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, first)
+    let action = s.attempt_failed(1000, .Unauthorized, false, false, false)
+    assert action == .Retired
+    assert s.retired && s.status == .Error && !s.reconnect_armed
+    let token = s.reconnect_token()
+    assert !s.reconnect_timer_fired(120000, token)
+    assert !s.begin_attempt()
+    assert s.explicit_reconnect() == 0
+    let blocked = s.socket_created(2, 120000, true, true, false)
+    assert blocked.is_none() && s.socket == 0 && s.status == .Error
+}
+
+test "retires a protocol version mismatch without retrying" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 1006, "")
+    let token = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, token)
+    let action = s.attempt_failed(1000, .VersionMismatch, true, false, false)
+    assert action == .Retired && s.retired && s.status == .Error
+    assert !s.reconnect_armed && !s.begin_attempt()
+}
+
+// ── evidence nudges and explicit reconnect ───────────────────────────
+
+test "retries a down socket at once on a request success without flapping the host online" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    sh_take_host_offline(mut s)
+    let promoted = s.evidence_success(1500)
+    assert !promoted
+    assert s.status == .Offline && s.attempting && !s.reconnect_armed
+    let pending = s.socket_created(3, 1500, false, true, false)
+    assert pending.is_none() && s.status == .Offline
+    let activated = s.socket_activated(3, false)
+    assert activated.is_some() && s.status == .Online && s.socket == 3
+}
+
+test "retries a down socket at once on a snapshot success without flapping the host online" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    sh_take_host_offline(mut s)
+    let promoted = s.evidence_success(2000)
+    assert !promoted
+    assert s.status == .Offline && s.attempting && !s.reconnect_armed
+    let pending = s.socket_created(3, 2000, false, true, false)
+    assert pending.is_none() && s.status == .Offline
+    let activated = s.socket_activated(3, false)
+    assert activated.is_some() && s.status == .Online && s.socket == 3
+}
+
+test "spaces out request-driven retries while the live channel keeps failing" {
+    assert socket_evidence_retry_floor_ms(0) == 5000
+    assert socket_evidence_retry_floor_ms(1) == 5000
+    assert socket_evidence_retry_floor_ms(2) == 10000
+    assert socket_evidence_retry_floor_ms(3) == 20000
+    assert socket_evidence_retry_floor_ms(12) == 20000
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    sh_take_host_offline(mut s)
+    let first_success = s.evidence_success(1500)
+    assert !first_success && s.attempting
+    let pending = s.socket_created(3, 1500, false, true, false)
+    assert pending.is_none()
+    assert s.socket_closed(3, 1500, 1006, "")
+    assert s.status == .Offline && s.failure.failed_attempts == 2
+    assert s.reconnect_armed && s.reconnect_delay_ms == 4000
+    let deadline = s.reconnect_deadline_ms
+    let token = s.reconnect_token()
+    let second_success = s.evidence_success(1500)
+    assert !second_success && !s.attempting
+    assert s.reconnect_armed && s.reconnect_deadline_ms == deadline
+    assert s.reconnect_token() == token
+    let third_success = s.evidence_success(1550)
+    assert !third_success && !s.attempting && s.socket == 0
+    assert s.status == .Offline && s.reconnect_armed && s.reconnect_deadline_ms == deadline
+}
+
+test "retries an offline host's socket at once when the app returns to the foreground" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    sh_take_host_offline(mut s)
+    let lifecycle = SocketResumeLifecycle.new()
+    lifecycle.visibility(false)
+    lifecycle.visibility(true)
+    let signal = lifecycle.take()
+    let .Some(resume) = signal else { assert false; return }
+    assert resume.reason == .Visible && !resume.force_transport_reconnect
+    let action = socket_verify_action(
+        s.status, s.is_live_connection(), s.attempting || s.reconnect_armed,
+        resume.force_transport_reconnect, false)
+    assert action == .Nudge
+    assert s.nudge(2000)
+    assert s.status == .Offline && s.attempting && !s.reconnect_armed
+    let replacement = s.socket_created(3, 2000, true, true, false)
+    assert replacement.is_some() && s.status == .Online && s.socket == 3
+}
+
+test "reconnects immediately while a dropped socket is waiting on backoff" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    assert s.socket_closed(1, 0, 1006, "")
+    assert s.reconnect_armed && s.reconnect_deadline_ms == 1000
+    let old_token = s.reconnect_token()
+    assert s.explicit_reconnect() == 0
+    assert s.status == .Connecting && s.attempting && !s.reconnect_armed
+    let new_token = s.reconnect_token()
+    assert new_token != old_token
+    assert !s.reconnect_timer_fired(999, old_token)
+    let replacement = s.socket_created(2, 0, true, true, false)
+    assert replacement.is_some() && s.status == .Online && s.socket == 2
+    assert !s.reconnect_timer_fired(5000, old_token)
+    assert s.socket == 2 && !s.reconnect_armed && s.reconnect_token() == new_token
+}
+
+// ── connect pass coalescing, verify and resume ───────────────────────
+
+test "leaves a live connection alone on a plain pass and only health-probes it on verify" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let snapshots = 0u64
+    let sockets_opened = 1u64
+    let book = SocketConnectPasses.new()
+    let plain = book.begin("d1", false, false, s.is_live_connection())
+    assert plain.decision == .SkipLive && !book.in_flight("d1")
+    assert s.status == .Online && s.socket == 1 && !s.reconnect_armed
+    let verify = socket_verify_action(
+        s.status, s.is_live_connection(), s.attempting || s.reconnect_armed, false, false)
+    assert verify == .ProbeLive
+    let ping = s.probe_resume(1000, "resume-1")
+    let .Some(probe) = ping else { assert false; return }
+    assert probe.timeout_ms == 2500 && probe.deadline_ms == 3500
+    let row = std.json.Cursor.new(probe.body)
+    assert row.field("type")?.as_str()? == "ping"
+    assert snapshots == 0 && sockets_opened == 1
+    assert s.status == .Online && s.socket == 1 && !s.reconnect_armed
+}
+
+test "verify reconnects a server whose connection is no longer live" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    s.status = .Offline
+    assert !s.is_live_connection()
+    let action = socket_verify_action(
+        s.status, s.is_live_connection(), s.attempting || s.reconnect_armed, false, false)
+    assert action == .Reconnect
+    let book = SocketConnectPasses.new()
+    let ticket = book.begin("d1", false, false, s.is_live_connection())
+    assert ticket.decision == .Started && ticket.token != 0
+    let during = socket_pass_initial_status(s.status, false)
+    assert during == .Offline
+    s.status = during
+    let promoted = s.evidence_success(1000)
+    assert promoted && s.status == .Online
+    assert book.finish("d1", ticket.token) && !book.in_flight("d1")
+}
+
+test "coalesces resume reconnect signals while a pass is in flight" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let snapshots = 1u64
+    let sockets_opened = 1u64
+    let closes = 0u64
+    let book = SocketConnectPasses.new()
+    let first = book.begin("d1", true, false, s.is_live_connection())
+    assert first.decision == .Started && first.force && first.close_socket
+    snapshots += 1
+    let closed = s.explicit_reconnect()
+    assert closed == 1 && s.status == .Connecting && s.attempting
+    closes += 1
+    let second = book.begin("d1", true, false, false)
+    assert second.decision == .Coalesced && second.token == first.token && !second.close_socket
+    let third = book.begin("d1", true, false, false)
+    assert third.decision == .Coalesced && third.token == first.token
+    assert snapshots == 2 && closes == 1
+    assert book.finish("d1", first.token) && !book.in_flight("d1")
+    let replacement = s.socket_created(2, 3000, true, true, false)
+    assert replacement.is_some() && s.status == .Online && s.socket == 2
+    sockets_opened += 1
+    assert sockets_opened == 2 && snapshots == 2 && closes == 1
+}
+
+test "reconnects after a network change while startup requests are still pending" {
+    let book = SocketConnectPasses.new()
+    let status = socket_pass_initial_status(.Idle, false)
+    assert status == .Connecting
+    let startup = book.begin("d1", false, false, false)
+    assert startup.decision == .Started && startup.token != 0
+    let env_reads = 1u64
+    let snapshot_reads = 1u64
+    let forced = book.begin("d1", true, false, false)
+    assert forced.decision == .Superseded && forced.token != startup.token
+    assert forced.superseded_token == startup.token && !forced.close_socket
+    env_reads += 1
+    snapshot_reads += 1
+    assert socket_pass_initial_status(.Connecting, false) == .Connecting
+    let duplicate = book.begin("d1", true, false, false)
+    assert duplicate.decision == .Coalesced && duplicate.token == forced.token
+    let s = SocketEventSession.new()
+    s.status = .Connecting
+    assert s.begin_attempt()
+    let opened = s.socket_created(1, 2000, true, true, false)
+    assert opened.is_some() && s.status == .Online
+    assert book.finish("d1", forced.token)
+    assert !book.finish("d1", startup.token)
+    assert env_reads == 2 && snapshot_reads == 2
+    assert s.status == .Online
+}
+
+test "keeps an online server independent of a hanging offline server across verify and connectAll" {
+    let d1 = SocketEventSession.new()
+    let opened = sh_open_online(mut d1, 1, 0)
+    assert opened == .Idle
+    let d1_env_reads = 1u64
+    let d2_env_reads = 1u64
+    let d1_sockets = 1u64
+    let book = SocketConnectPasses.new()
+    let d2_initial = book.begin("d2", false, false, false)
+    assert d2_initial.decision == .Started
+    let d2_status = socket_pass_initial_status(.Idle, false)
+    assert d2_status == .Connecting
+    assert d1.socket_closed(1, 1000, 1006, "")
+    assert d1.status == .Connecting && d1.reconnect_armed
+    let stale_token = d1.reconnect_token()
+    let d1_verify = socket_verify_action(
+        d1.status, d1.is_live_connection(), d1.attempting || d1.reconnect_armed, false, false)
+    assert d1_verify == .Reconnect
+    let d1_pass = book.begin("d1", false, false, d1.is_live_connection())
+    assert d1_pass.decision == .Started && d1_pass.token != d2_initial.token
+    d1_env_reads += 1
+    d1.cancel_reconnect_timer()
+    assert d1.begin_attempt()
+    let d1_socket = d1.socket_created(2, 1000, true, true, false)
+    assert d1_socket.is_some() && d1.status == .Online
+    d1_sockets += 1
+    assert !d1.reconnect_timer_fired(2000, stale_token)
+    assert book.finish("d1", d1_pass.token)
+    let d2_verify = socket_verify_action(
+        d2_status, false, false, false, false)
+    assert d2_verify == .Reconnect
+    let d2_coalesced = book.begin("d2", false, false, false)
+    assert d2_coalesced.decision == .Coalesced && d2_coalesced.token == d2_initial.token
+    assert d2_status == .Connecting && book.in_flight("d2")
+    assert book.finish("d2", d2_initial.token)
+    let d2_offline = socket_pass_initial_status(SocketStreamStatus.Offline, false)
+    assert d2_offline == .Offline && d2_offline != .Connecting
+    assert d1.status == .Online && d1.socket == 2 && d1_sockets == 2
+    assert d1_env_reads == 2 && d2_env_reads == 1
+}
+
+test "keeps a healthy remote host online without a connecting flash after a long background period" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let lifecycle = SocketResumeLifecycle.new()
+    lifecycle.visibility(false)
+    lifecycle.visibility(true)
+    let signal = lifecycle.take()
+    let .Some(resume) = signal else { assert false; return }
+    assert resume.reason == .Visible && !resume.force_transport_reconnect
+    let action = socket_verify_action(
+        s.status, s.is_live_connection(), s.attempting || s.reconnect_armed, false, false)
+    assert action == .ProbeLive
+    let ping = s.probe_resume(120000, "resume-1")
+    let .Some(probe) = ping else { assert false; return }
+    assert probe.deadline_ms == 122500 && probe.timeout_ms == 2500
+    assert s.status == .Online && s.socket == 1 && !s.reconnect_armed
+    let pong = protocol.pong(std.json.Cursor.new(sh_pong_json(probe.id, 120010)))?
+    assert s.socket_pong(1, pong.id, 120010)
+    let step = s.health_timeout_fired(1, 122501, probe.id)
+    assert step.outcome == .Ignored && step.close_socket == 0
+    assert s.status == .Online && s.socket == 1 && !s.reconnect_armed
+}
+
+test "detects and reconnects a half-open dead socket after a long background period" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let lifecycle = SocketResumeLifecycle.new()
+    lifecycle.visibility(false)
+    lifecycle.visibility(true)
+    let signal = lifecycle.take()
+    let .Some(resume) = signal else { assert false; return }
+    let action = socket_verify_action(
+        s.status, s.is_live_connection(), s.attempting || s.reconnect_armed,
+        resume.force_transport_reconnect, false)
+    assert action == .ProbeLive
+    let ping = s.probe_resume(120000, "resume-2")
+    let .Some(probe) = ping else { assert false; return }
+    assert probe.deadline_ms == 122500
+    let step = s.health_timeout_fired(1, 122500, probe.id)
+    assert step.outcome == .Dead && step.close_socket == 1
+    assert s.status == .Connecting && s.reconnect_armed
+    assert s.reconnect_delay_ms == 1000 && s.reconnect_deadline_ms == 123500
+    let token = s.reconnect_token()
+    assert s.reconnect_timer_fired(123500, token)
+    let replacement = s.socket_created(2, 123500, true, true, false)
+    assert replacement.is_some() && s.status == .Online && s.socket == 2
+}
+
+test "keeps a healthy remote host online on window online while force-reconnecting an offline host" {
+    let d1 = SocketEventSession.new()
+    let opened = sh_open_online(mut d1, 1, 0)
+    assert opened == .Idle
+    let d2 = SocketEventSession.new()
+    d2.status = .Offline
+    assert d2.defer_initial_connect(0) == 1000
+    assert d2.reconnect_armed && d2.status == .Offline
+    let d2_reads = 1u64
+    let lifecycle = SocketResumeLifecycle.new()
+    lifecycle.online()
+    let signal = lifecycle.take()
+    let .Some(resume) = signal else { assert false; return }
+    assert resume.reason == .Online && !resume.force_transport_reconnect
+    let force_non_live = resume.reason == .Online
+    let d1_action = socket_verify_action(
+        d1.status, d1.is_live_connection(), d1.attempting || d1.reconnect_armed,
+        force_non_live, false)
+    assert d1_action == .ProbeLive
+    let ping = d1.probe_resume(5000, "resume-1")
+    assert ping.is_some() && d1.status == .Online && d1.socket == 1
+    assert d1.health.pending_id() == "resume-1"
+    let d2_action = socket_verify_action(
+        d2.status, d2.is_live_connection(), d2.attempting || d2.reconnect_armed,
+        force_non_live, false)
+    assert d2_action == .Reconnect
+    let book = SocketConnectPasses.new()
+    let pass = book.begin("d2", true, false, d2.is_live_connection())
+    assert pass.decision == .Started && pass.force && !pass.close_socket
+    d2_reads += 1
+    let old = d2.close_stream()
+    assert old == 0 && d2.disposed
+    let initial_status = socket_pass_initial_status(.Offline, false)
+    assert initial_status == .Offline && initial_status != .Connecting
+    assert d2_reads == 2
+    assert book.finish("d2", pass.token)
+    let restarted = SocketEventSession.new()
+    restarted.status = .Offline
+    assert restarted.defer_initial_connect(5000) == 1000
+    assert restarted.status == .Offline && restarted.reconnect_armed
+    assert d1.status == .Online && d1.socket == 1 && !d1.reconnect_armed
+    assert d1.health.pending_id() == "resume-1"
+}
+
+test "keeps an offline host offline during automatic retries and shows connecting only for an explicit reconnect" {
+    let book = SocketConnectPasses.new()
+    let snapshot_reads = 1u64
+    let initial = book.begin("d2", false, false, false)
+    assert initial.decision == .Started
+    let initial_status = socket_pass_initial_status(.Idle, false)
+    assert initial_status == .Connecting
+    assert book.finish("d2", initial.token)
+    let offline = SocketStreamStatus.Offline
+    let automatic = book.begin("d2", false, false, false)
+    assert automatic.decision == .Started
+    snapshot_reads += 1
+    let automatic_status = socket_pass_initial_status(offline, false)
+    assert automatic_status == .Offline
+    assert automatic_status != .Connecting
+    let verify = socket_verify_action(automatic_status, false, false, false, false)
+    assert verify == .Reconnect
+    let coalesced = book.begin("d2", false, false, false)
+    assert coalesced.decision == .Coalesced && coalesced.token == automatic.token
+    assert snapshot_reads == 2 && book.in_flight("d2")
+    let explicit = book.begin("d2", true, true, false)
+    assert explicit.decision == .Superseded && explicit.token != automatic.token
+    assert explicit.superseded_token == automatic.token
+    let explicit_status = socket_pass_initial_status(offline, true)
+    assert explicit_status == .Connecting
+    assert !book.finish("d2", automatic.token)
+    assert book.finish("d2", explicit.token)
+    assert socket_pass_initial_status(offline, false) == .Offline
+}
+
+// ── transport recovery hook and fences ───────────────────────────────
+
+test "only attempts transport recovery on ladder retries and fences the replaced session" {
+    let s = SocketEventSession.new()
+    s.status = .Connecting
+    assert s.begin_attempt()
+    let first = s.attempt_failed(0, .Transport, true, true, true)
+    assert first == .RetryScheduled && s.status == .Offline
+    assert s.reconnect_armed && s.reconnect_delay_ms == 1000
+    let token = s.reconnect_token()
+    assert s.reconnect_timer_fired(1000, token)
+    let ladder = s.attempt_failed(1000, .Transport, true, true, false)
+    assert ladder == .RecoverTransport && s.status == .Offline
+    assert !s.reconnect_armed
+    assert s.recovery_failed(1000)
+    assert s.reconnect_armed && s.reconnect_delay_ms == 2000
+    let other = SocketEventSession.new()
+    other.status = .Connecting
+    assert other.begin_attempt()
+    let replaced = other.attempt_failed(0, .Transport, true, true, false)
+    assert replaced == .RecoverTransport
+    other.dispose()
+    assert other.disposed
+    assert !other.recovery_failed(100)
+    assert !other.reconnect_armed
+    let action = other.attempt_failed(100, .Transport, true, true, false)
+    assert action == .Fenced
+    let blocked = other.socket_created(1, 100, true, true, false)
+    assert blocked.is_none()
+}
+
+test "ignores stale socket frames closes and timer callbacks after replacement or removal" {
+    let s = SocketEventSession.new()
+    let opened = sh_open_online(mut s, 1, 0)
+    assert opened == .Idle
+    let old_serial = s.socket
+    let timer_token = s.reconnect_token()
+    let old = s.close_stream()
+    assert old == old_serial && s.disposed && s.socket == 0
+    assert !s.socket_closed(old_serial, 1000, 1006, "")
+    assert !s.socket_pong(old_serial, "ping-1", 1000)
+    assert !s.note_socket_activity(old_serial, 1000)
+    assert !s.nudge(1000)
+    assert !s.reconnect_timer_fired(1000, timer_token)
+    assert s.explicit_reconnect() == 0
+    let replacement = SocketEventSession.new()
+    let reopened = sh_open_online(mut replacement, 2, 1000)
+    assert reopened == .Idle
+    assert !replacement.socket_closed(1, 1000, 1006, "")
+    let activity = replacement.note_socket_activity(2, 1500)
+    assert activity
+    assert replacement.socket == 2 && replacement.status == .Online
+}

@@ -7,7 +7,7 @@ pub fn procedure_access_complete(mut state: ProcedureAccessState, mut c: Connect
         return ProcedureAccessCompletion { status: .Missing, error: "missing" }
     }
     let pending = state.pending[index].clone()
-    let authority_ok = bounded_reads_authority_matches(pending.owner.clone(), pending.origin.clone(), c)
+    let authority_ok = bounded_reads_authority_matches(pending.owner, pending.origin, c)
     if !authority_ok {
         let _ = state.pending.try_remove(index)
         if pending.handler == .ShellStart {
@@ -81,7 +81,7 @@ pub fn procedure_access_complete(mut state: ProcedureAccessState, mut c: Connect
     }
     if pending.history_kind == "turns" {
         return pa_complete_history_turns(mut state, mut c, move pending,
-            reply.data.clone(), reply.code)
+            reply.data, reply.code)
     }
     if reply.data.is_empty() && pending.history_kind.is_empty() {
         return ProcedureAccessCompletion {
@@ -120,7 +120,7 @@ priv fn pa_history_turns_next(mut state: ProcedureAccessState, mut c: Connection
     pending: ProcedureAccessPending, move turns: Vec<protocol.CompletedTurn>, move cursor: str,
     pages: u64, code: u64) -> ProcedureAccessCompletion {
     let path_opt: Option<str> = try protocol.bounded_turns_path(
-        pending.history_thread_id.clone(), .Some(cursor.clone()),
+        pending.history_thread_id, .Some(cursor.clone()),
         protocol.HISTORY_COMPLETED_TURNS_MAX_LIMIT, false)
     let .Some(path) = path_opt else { return pa_history_invalid(pending, code) }
     if c.phase != .Live || c.awaiting_baseline() || !c.permits("thread-turns") {
@@ -161,7 +161,7 @@ priv fn pa_complete_history_turns(mut state: ProcedureAccessState, mut c: Connec
     let cursor: Option<str> = .None
     if pending.route == "thread-history" {
         let parsed: Option<Vec<protocol.CompletedTurn>> =
-            try protocol.procedure_access_history_turns(data.clone())
+            try protocol.procedure_access_history_turns(data)
         let .Some(first_turns) = parsed else { return pa_history_invalid(pending, code) }
         turns = first_turns
         let meta_opt: Option<protocol.BoundedHistoryMeta> =
@@ -173,8 +173,8 @@ priv fn pa_complete_history_turns(mut state: ProcedureAccessState, mut c: Connec
         let .Some(page) = parsed_page else { return pa_history_invalid(pending, code) }
         if page.next_cursor is .Some(next) {
             let prior_opt: Option<u64> = try protocol.completed_turn_cursor(
-                pending.history_cursor.clone())
-            let step_opt: Option<u64> = try protocol.completed_turn_cursor(next.clone())
+                pending.history_cursor)
+            let step_opt: Option<u64> = try protocol.completed_turn_cursor(next)
             if prior_opt.is_none() || step_opt.is_none() ||
                 (step_opt ?? 0) >= (prior_opt ?? 0) {
                 return pa_history_invalid(pending, code)

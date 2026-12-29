@@ -1,0 +1,330 @@
+namespace state
+
+priv fn dmt_project(id: str, remote: str, last_draft: str, disabled: bool) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    let name = "Project $id"
+    let remote_fields = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":${std.json.encode("remote-$id")}"
+    }
+    let disabled_field = if disabled { ",\"disabled\":true" } else { "" }
+    let draft_field = if last_draft.is_empty() { "" } else { ",\"lastDraftConfig\":$last_draft" }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location$remote_fields$draft_field$disabled_field,\"createdAt\":\"2026-11-01T00:00:00.000Z\"}"
+    Project {
+        id: id.clone(), name: name, path: "/repo", location: location.clone(),
+        last_draft: last_draft.clone(), raw: move raw
+    }
+}
+
+priv fn dmt_connection(source_remote: str, target_remote: str,
+    source_draft: str, target_draft: str) -> Connection {
+    let c = Connection.new()
+    c.workspace.projects.push(dmt_project("source", source_remote, source_draft, false))
+    c.workspace.projects.push(dmt_project("target", target_remote, target_draft, false))
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn dmt_image(path: str) -> protocol.DraftDeliveryAttachment {
+    protocol.DraftDeliveryAttachment {
+        id: "image", path: path.clone(), name: "Image 1.png", is_image: true
+    }
+}
+
+priv fn dmt_content() -> protocol.DraftDeliveryContent {
+    protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Inspect this")],
+        attachments: [dmt_image("poracode-draft-asset:123/Image%201.png")]
+    }
+}
+
+priv fn dmt_source_config() -> str {
+    let binding = r#"{"version":1,"kind":"family-member","owner":{"agentKind":"fixture","presentationMode":"gui"},"model":"member","inertValues":{"effort":"","contextSize":"1m","fast":false,"thinking":true}}"#
+    "{\"agentKind\":\"fixture\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"1m\",\"fast\":false,\"thinking\":true,\"selectionBinding\":$binding,\"mode\":\"plan\",\"approvalPolicy\":\"read-only\"}"
+}
+
+priv fn dmt_target_config() -> str {
+    r#"{"agentKind":"old","model":"old-model","effort":"low","contextSize":"256k","fast":true,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"old","presentationMode":"terminal"},"model":"old-model","inertValues":{"fast":true}},"mode":"agent","approvalPolicy":"default","approvalsReviewer":"auto_review","sandboxMode":"danger-full-access","worktreeMode":true,"mcpServerOverrides":{"docs":false}}"#
+}
+
+test "draft move moves local draft immediately preserving identity and image reference" {
+    let c = dmt_connection("", "host", "", "")
+    let store = DraftDeliveryDraftStore {}
+    let content = dmt_content()
+    let saved = store.save("project", "source", content)
+    assert saved.draft_id == "draft-1" && saved.revision == 1
+    let identity = saved.draft_id.clone()
+    let outcome = store.move_project(c, "source", "target", .None, true, false)
+    assert outcome.applied && outcome.reason.is_empty()
+    assert outcome.content_moved && outcome.identity_transferred && outcome.source_removed
+    assert outcome.navigate_main && outcome.main_view_project_id == "target"
+    assert !outcome.bump_draft_visit && !outcome.select_embedded
+    assert outcome.selected_project_id == "target" && outcome.target_id == "target"
+    let target = store.current("project", "target")
+    let .Some(record) = target else { assert false; return }
+    assert record.draft_id == identity && record.revision == saved.revision + 1
+    assert record.content.attachments.len() == 1
+    assert record.content.attachments[0].id == "image"
+    assert record.content.attachments[0].path == "poracode-draft-asset:123/Image%201.png"
+    assert record.content.segments.len() == 1 && record.content.segments[0].content == "Inspect this"
+    assert protocol.draft_delivery_content_json(record.content) ==
+        protocol.draft_delivery_content_json(content)
+    assert store.current("project", "source").is_none()
+    assert c.take().is_none() && c.revision == 0
+}
+
+test "draft move reads live content without waiting for attachment import or contacting a host" {
+    let c = dmt_connection("", "host", "", "")
+    let store = DraftDeliveryDraftStore {}
+    let stored = protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Stored")], attachments: []
+    }
+    store.save("project", "source", stored)
+    let live = dmt_content()
+    let outcome = store.move_project(c, "source", "target", .Some(live.clone()), true, false)
+    assert outcome.applied && outcome.content_moved
+    let target = store.current("project", "target")
+    let .Some(record) = target else { assert false; return }
+    assert protocol.draft_delivery_content_json(record.content) ==
+        protocol.draft_delivery_content_json(live)
+    assert record.content.attachments[0].path == "poracode-draft-asset:123/Image%201.png"
+    assert !record.content.attachments[0].source.has_source
+    assert store.current("project", "source").is_none()
+    assert c.take().is_none() && c.revision == 0
+}
+
+test "draft move preserves a legacy image source instead of interpreting its path on the new host" {
+    let local_source = dmt_connection("", "host", "", "")
+    let local_store = DraftDeliveryDraftStore {}
+    let legacy = protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Inspect this")],
+        attachments: [dmt_image("/local/image.png")]
+    }
+    local_store.save("project", "source", legacy)
+    let local_move = local_store.move_project(local_source, "source", "target", .None, true, false)
+    assert local_move.applied
+    let local_target = local_store.current("project", "target")
+    let .Some(local_record) = local_target else { assert false; return }
+    let local_attachment = local_record.content.attachments[0]
+    assert local_attachment.path == "/local/image.png"
+    assert local_attachment.source.has_source && local_attachment.source.remote_server_id.is_empty()
+    assert local_record.content.attachments.len() == 1
+    assert protocol.draft_delivery_content_json(local_record.content).contains("\"source\":{}")
+    let remote_source = dmt_connection("host", "", "", "")
+    let remote_store = DraftDeliveryDraftStore {}
+    remote_store.save("project", "source", legacy)
+    let remote_move = remote_store.move_project(remote_source, "source", "target", .None, true, false)
+    assert remote_move.applied
+    let remote_target = remote_store.current("project", "target")
+    let .Some(remote_record) = remote_target else { assert false; return }
+    let remote_attachment = remote_record.content.attachments[0]
+    assert remote_attachment.source.remote_server_id == "host"
+    assert remote_attachment.source.has_remote_server_id
+    assert protocol.draft_delivery_content_json(remote_record.content).contains(
+        "\"source\":{\"remoteServerId\":\"host\"}")
+    let existing_source = protocol.DraftDeliveryAttachment {
+        id: "legacy", path: "/local/image.png", name: "image.png", is_image: true,
+        source: protocol.DraftDeliverySource {
+            has_source: true, remote_server_id: "origin", has_remote_server_id: true
+        }
+    }
+    let kept_store = DraftDeliveryDraftStore {}
+    kept_store.save("project", "source", protocol.DraftDeliveryContent {
+        segments: [], attachments: [existing_source]
+    })
+    let kept_move = kept_store.move_project(dmt_connection("", "host", "", ""),
+        "source", "target", .None, true, false)
+    assert kept_move.applied
+    let kept_target = kept_store.current("project", "target")
+    let .Some(kept_record) = kept_target else { assert false; return }
+    assert kept_record.content.attachments[0].source.remote_server_id == "origin"
+}
+
+test "draft move preserves an existing destination draft when moving content" {
+    let c = dmt_connection("", "host", "", "")
+    let store = DraftDeliveryDraftStore {}
+    let source = dmt_content()
+    let saved = store.save("project", "source", source)
+    let existing = protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Existing")], attachments: []
+    }
+    store.save("project", "target", existing)
+    let outcome = store.move_project(c, "source", "target", .None, true, false)
+    assert outcome.applied && outcome.content_moved && outcome.identity_transferred
+    let target = store.current("project", "target")
+    let .Some(record) = target else { assert false; return }
+    assert record.draft_id == saved.draft_id && record.revision == saved.revision + 1
+    assert record.content.segments.len() == 3
+    assert record.content.segments[0].content == "Inspect this"
+    assert record.content.segments[1].kind == "text" && record.content.segments[1].content == "\n\n"
+    assert record.content.segments[2].content == "Existing"
+    assert record.content.attachments.len() == 1
+    assert record.content.attachments[0].path == "poracode-draft-asset:123/Image%201.png"
+}
+
+test "draft move keeps the draft visit so the news line continues on the other environment" {
+    let c = dmt_connection("", "host", "", "")
+    let store = DraftDeliveryDraftStore {}
+    store.save("project", "source", dmt_content())
+    let visit = 7u64
+    let outcome = store.move_project(c, "source", "target", .None, true, false)
+    assert outcome.applied && outcome.navigate_main
+    assert outcome.main_view_project_id == "target"
+    assert !outcome.bump_draft_visit && visit == 7
+    assert outcome.target_id == "target" && outcome.selected_project_id == "target"
+    let other = dmt_connection("", "host", "", "")
+    let other_store = DraftDeliveryDraftStore {}
+    other_store.save("project", "source", dmt_content())
+    let opened = other_store.move_project(other, "source", "target", .None, false, false)
+    assert opened.applied && opened.navigate_main && opened.bump_draft_visit
+}
+
+test "draft move hands the target to an embedded surface without navigating the main view" {
+    let c = dmt_connection("", "host", "", "")
+    let store = DraftDeliveryDraftStore {}
+    store.save("project", "source", dmt_content())
+    let outcome = store.move_project(c, "source", "target", .None, true, true)
+    assert outcome.applied && outcome.content_moved
+    assert !outcome.navigate_main && !outcome.bump_draft_visit
+    assert outcome.main_view_project_id == "source"
+    assert outcome.select_embedded && outcome.selected_project_id == "target"
+    assert outcome.target_id == "target" && outcome.target_id != outcome.main_view_project_id
+    let target = store.current("project", "target")
+    let .Some(record) = target else { assert false; return }
+    assert record.content.segments[0].content == "Inspect this"
+    assert store.current("project", "source").is_none()
+    assert c.take().is_none() && c.revision == 0
+}
+
+test "draft move transfers exact destination selection config and rolls back failed moves" {
+    let source_config = dmt_source_config()
+    let target_config = dmt_target_config()
+    let c = dmt_connection("", "host", source_config, target_config)
+    let store = DraftDeliveryDraftStore {}
+    let saved = store.save("project", "source", dmt_content())
+    let expected = protocol.draft_move_transfer_selection_config(source_config, target_config)
+    let .Some(expected_config) = expected else { assert false; return }
+    let outcome = store.move_project(c, "source", "target", .None, true, false)
+    assert outcome.applied && outcome.has_selection && outcome.selection_changed
+    assert protocol.draft_move_project_config_equal(outcome.selection_json, expected_config)
+    let target = store.current("project", "target")
+    let .Some(record) = target else { assert false; return }
+    assert record.draft_id == saved.draft_id
+    assert record.revision == saved.revision + 2
+    assert record.has_selection && record.selection_json == expected_config
+    let config_row = std.json.Cursor.new(record.selection_json)
+    assert config_row.field("agentKind")?.as_str()? == "fixture"
+    assert config_row.field("model")?.as_str()? == "member"
+    assert config_row.field("effort")?.as_str()?.is_empty()
+    assert config_row.field("contextSize")?.as_str()? == "1m"
+    assert !config_row.field("fast")?.as_bool()?
+    assert config_row.field("thinking")?.as_bool()?
+    assert config_row.field("mode")?.as_str()? == "agent"
+    assert config_row.field("approvalPolicy")?.as_str()? == "default"
+    assert config_row.field("approvalsReviewer")?.as_str()? == "auto_review"
+    assert config_row.field("sandboxMode")?.as_str()? == "danger-full-access"
+    assert config_row.field("worktreeMode")?.as_bool()?
+    assert !config_row.field("mcpServerOverrides")?.field("docs")?.as_bool()?
+    assert config_row.get_field("selectionBinding")?.is_some()
+    assert store.current("project", "source").is_none()
+    // Same-project, missing-target and disabled-target moves leave both sides untouched.
+    let same_store = DraftDeliveryDraftStore {}
+    let same_saved = same_store.save("project", "source", dmt_content())
+    let same = same_store.move_project(dmt_connection("", "host", "", ""),
+        "source", "source", .None, true, false)
+    assert !same.applied && same.reason == "same-project"
+    assert same_store.records.len() == 1 && same_store.next_draft_seq == 1
+    let same_after = same_store.current("project", "source")
+    let .Some(same_record) = same_after else { assert false; return }
+    assert same_record.draft_id == same_saved.draft_id && same_record.revision == same_saved.revision
+    assert same_record.content.segments[0].content == "Inspect this"
+    let missing_c = Connection.new()
+    missing_c.workspace.projects.push(dmt_project("source", "", "", false))
+    missing_c.workspace.index_threads()
+    let missing_store = DraftDeliveryDraftStore {}
+    let missing_saved = missing_store.save("project", "source", dmt_content())
+    let missing = missing_store.move_project(missing_c, "source", "target", .None, true, false)
+    assert !missing.applied && missing.reason == "missing-target"
+    assert missing_store.records.len() == 1 && missing_store.next_draft_seq == 1
+    let missing_after = missing_store.current("project", "source")
+    let .Some(missing_record) = missing_after else { assert false; return }
+    assert missing_record.draft_id == missing_saved.draft_id &&
+        missing_record.revision == missing_saved.revision
+    let disabled_c = Connection.new()
+    disabled_c.workspace.projects.push(dmt_project("source", "", "", false))
+    disabled_c.workspace.projects.push(dmt_project("target", "host", "", true))
+    disabled_c.workspace.index_threads()
+    let disabled_store = DraftDeliveryDraftStore {}
+    let disabled_saved = disabled_store.save("project", "source", dmt_content())
+    let disabled = disabled_store.move_project(disabled_c, "source", "target", .None, true, false)
+    assert !disabled.applied && disabled.reason == "target-disabled"
+    assert disabled_store.records.len() == 1
+    let disabled_after = disabled_store.current("project", "source")
+    let .Some(disabled_record) = disabled_after else { assert false; return }
+    assert disabled_record.draft_id == disabled_saved.draft_id &&
+        disabled_record.revision == disabled_saved.revision
+    // Malformed persisted config refuses before any content/identity mutation.
+    let bad_source = dmt_connection("", "host", "{", target_config)
+    let bad_store = DraftDeliveryDraftStore {}
+    let bad_saved = bad_store.save("project", "source", dmt_content())
+    let bad = bad_store.move_project(bad_source, "source", "target", .None, true, false)
+    assert !bad.applied && bad.reason == "invalid-config"
+    assert bad_store.records.len() == 1 && bad_store.next_draft_seq == 1
+    let bad_after = bad_store.current("project", "source")
+    let .Some(bad_record) = bad_after else { assert false; return }
+    assert bad_record.draft_id == bad_saved.draft_id && bad_record.revision == bad_saved.revision
+    assert bad_record.content.segments[0].content == "Inspect this"
+    assert bad_store.current("project", "target").is_none()
+    let bad_target = dmt_connection("", "host", source_config, "[")
+    let bad_target_store = DraftDeliveryDraftStore {}
+    bad_target_store.save("project", "source", dmt_content())
+    let refused = bad_target_store.move_project(bad_target, "source", "target", .None, true, false)
+    assert !refused.applied && refused.reason == "invalid-config"
+    assert bad_target_store.records.len() == 1 && bad_target_store.next_draft_seq == 1
+    assert bad_target_store.current("project", "source").is_some()
+    assert bad_target_store.current("project", "target").is_none()
+    // An unsupported checkpoint format is refused without rewriting the row.
+    let unsupported_store = DraftDeliveryDraftStore {}
+    let unsupported_saved = unsupported_store.save("project", "source", dmt_content())
+    unsupported_store.records[0].format_version = 99
+    let unsupported = unsupported_store.move_project(dmt_connection("", "host", "", ""),
+        "source", "target", .None, true, false)
+    assert !unsupported.applied && unsupported.reason == "unsupported-draft"
+    assert unsupported_store.records.len() == 1
+    assert unsupported_store.current("project", "source").is_some()
+    assert unsupported_store.records[0].draft_id == unsupported_saved.draft_id
+}
+
+test "draft move discards an empty source draft without changing the destination" {
+    let c = dmt_connection("", "host", dmt_source_config(), dmt_target_config())
+    let store = DraftDeliveryDraftStore {}
+    store.save("project", "source", protocol.DraftDeliveryContent { segments: [], attachments: [] })
+    store.save("project", "target", protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("Existing")], attachments: []
+    })
+    let target_base = dmt_target_config()
+    let written = store.save_project_selection(c, "target", target_base)
+    assert written.changed
+    let before = store.current("project", "target")
+    let .Some(before_record) = before else { assert false; return }
+    let outcome = store.move_project(c, "source", "target", .None, true, false)
+    assert outcome.applied && !outcome.content_moved && !outcome.identity_transferred
+    assert outcome.source_removed && !outcome.selection_changed && !outcome.has_selection
+    let after = store.current("project", "target")
+    let .Some(after_record) = after else { assert false; return }
+    assert after_record.draft_id == before_record.draft_id
+    assert after_record.revision == before_record.revision
+    assert after_record.selection_json == before_record.selection_json
+    assert after_record.content.segments.len() == 1 &&
+        after_record.content.segments[0].content == "Existing"
+    assert store.current("project", "source").is_none()
+    let whitespace = dmt_connection("", "host", "", "")
+    let whitespace_store = DraftDeliveryDraftStore {}
+    whitespace_store.save("project", "source", protocol.DraftDeliveryContent {
+        segments: [protocol.prompt_text("   ")], attachments: []
+    })
+    let whitespace_move = whitespace_store.move_project(whitespace, "source", "target",
+        .None, true, false)
+    assert whitespace_move.applied && !whitespace_move.content_moved
+    assert whitespace_store.current("project", "source").is_none()
+    assert whitespace_store.current("project", "target").is_none()
+}

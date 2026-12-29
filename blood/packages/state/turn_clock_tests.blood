@@ -1,0 +1,83 @@
+namespace state
+
+priv const TC_START: i64 = 1790000000000i64
+
+priv fn tc_thread(status: str) -> Thread {
+    Thread {
+        id: "t1", project: "p", title: "", provider: "alpha", presentation: "gui", status: status.clone()
+        attention: "none", updated: protocol.iso_from_ms(TC_START - 5000), raw: ""
+    }
+}
+
+test "a turn keeps its own start and hands it over when it ends" {
+    let row = tc_thread("idle")
+    row.enter_status("working", TC_START)
+    row.status = "working"
+    assert row.turn_started == protocol.iso_from_ms(TC_START) && row.last_started.is_empty()
+    // Waiting for an answer belongs to the same turn.
+    row.enter_status("needs_reply", TC_START + 4000)
+    row.status = "needs_reply"
+    assert row.turn_started == protocol.iso_from_ms(TC_START)
+    row.enter_status("finished", TC_START + 9000)
+    row.status = "finished"
+    assert row.turn_started.is_empty() && row.last_started == protocol.iso_from_ms(TC_START)
+    assert row.last_ended == protocol.iso_from_ms(TC_START + 9000)
+    let ended = row.last_ended.clone()
+    row.enter_status("idle", TC_START + 20000)
+    assert row.last_ended == ended
+    // A turn already running when this client connected starts at its last known update.
+    let late = tc_thread("working")
+    late.enter_status("working", TC_START)
+    assert late.turn_started == late.updated
+}
+
+test "a full list cannot move the start of the same turn later" {
+    let seen = tc_thread("working")
+    seen.turn_started = protocol.iso_from_ms(TC_START)
+    let sent = tc_thread("working")
+    sent.turn_started = protocol.iso_from_ms(TC_START + 1500)
+    let next: Vec<Thread> = [sent.clone()]
+    keep_turn_starts([seen.clone()], mut next)
+    assert next[0].turn_started == seen.turn_started
+    // Another turn, another provider and an earlier host time all win.
+    let other = sent.clone()
+    other.last_ended = protocol.iso_from_ms(TC_START - 1)
+    let switched = sent.clone()
+    switched.provider = "beta"
+    let early = sent.clone()
+    early.turn_started = protocol.iso_from_ms(TC_START - 3000)
+    for row in [other, switched, early] {
+        let list: Vec<Thread> = [row.clone()]
+        keep_turn_starts([seen.clone()], mut list)
+        assert list[0].turn_started == row.turn_started
+    }
+}
+
+test "the count stops for a question and leaves the wait out afterwards" {
+    let row = tc_thread("working")
+    row.turn_started = protocol.iso_from_ms(TC_START)
+    let c = TurnClock {}
+    assert c.observe(row, false, TC_START + 400, 1000) && c.seconds == 0 && c.deadline() == 1600
+    assert c.observe(row, false, TC_START + 12000, 12600) && c.seconds == 12 && c.deadline() == 13600
+    assert c.observe(row, true, TC_START + 12500, 13100) && c.paused && c.seconds == 12 && c.deadline() == 0
+    assert c.observe(row, true, TC_START + 60000, 60600) && c.seconds == 12
+    assert c.observe(row, false, TC_START + 62500, 63100) && !c.paused && c.seconds == 12
+    assert c.observe(row, false, TC_START + 63000, 63600) && c.seconds == 13
+    // The next turn counts from zero with no wait carried over.
+    row.turn_started = protocol.iso_from_ms(TC_START + 70000)
+    assert c.observe(row, false, TC_START + 71000, 71600) && c.seconds == 1
+    c.stop()
+    assert c.seconds == 0 && c.deadline() == 0
+}
+
+test "background work continues from the turn before it, and no start means no count" {
+    let row = tc_thread("finished")
+    row.last_started = protocol.iso_from_ms(TC_START)
+    let c = TurnClock {}
+    assert c.observe(row, false, TC_START + 90000, 1) && c.seconds == 90
+    row.last_started = ""
+    assert !c.observe(row, false, TC_START, 1) && c.deadline() == 0
+    row.created = protocol.iso_from_ms(TC_START - 2000)
+    assert c.observe(row, false, TC_START, 1) && c.seconds == 2
+    assert !c.observe(row, false, 0, 1)
+}

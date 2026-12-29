@@ -1,0 +1,223 @@
+namespace protocol
+
+/// Validate and decode one advertised control-capabilities object.
+pub fn devices_surface_control_capabilities(row: std.json.Cursor) -> Option<DeviceControlCapabilities>
+    fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return .None }
+    let version = row.opt_u64("version")? ?? 0
+    let .Some(boot_id) = row.opt_str("bootId")? else { return .None }
+    if version != DEVICE_CONTROLS_VERSION || !uuid(boot_id) { return .None }
+    let .Some(list) = row.opt_field("actions")? else { return .None }
+    if !(list.kind()? is .Array) { return .None }
+    let actions: Vec<str> = []
+    while list.next_elem()? is .Some(item) {
+        if actions.len() >= DEVICE_CONTROLS_ACTIONS_MAX { return .None }
+        let name = item.as_str() catch { std.json.Bad { .. } => return .None }
+        if !ds_action_name(name) { return .None }
+        actions.push(move name)
+    }
+    .Some(DeviceControlCapabilities { version, boot_id, actions })
+}
+
+/// Decode one device target row.
+pub fn devices_surface_target(row: std.json.Cursor) -> Option<DeviceTarget> fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return .None }
+    let .Some(id) = row.opt_str("id")? else { return .None }
+    let .Some(platform) = row.opt_str("platform")? else { return .None }
+    let .Some(name) = row.opt_str("name")? else { return .None }
+    let .Some(state) = row.opt_str("state")? else { return .None }
+    let .Some(input) = row.opt_bool("input")? else { return .None }
+    let .Some(accessibility) = row.opt_bool("accessibility")? else { return .None }
+    if id.is_empty() || id.len() > 256 || !ds_platform(platform) || name.len() > DEVICE_NAME_MAX ||
+        !ds_target_state(state) { return .None }
+    let controls: Option<DeviceControlCapabilities> = if row.opt_field("controls")? is .Some(found) {
+        let parsed = devices_surface_control_capabilities(found)?
+        if parsed is .None { return .None }
+        parsed
+    } else { .None }
+    let foldable = row.opt_bool("foldable")?
+    return .Some(DeviceTarget { id, platform, name, state, input, accessibility, controls, foldable })
+}
+
+/// Decode the complete inventory before the workspace adopts it.
+pub fn devices_surface_inventory(raw: str) -> Option<DeviceInventory> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 4 * 1024 * 1024 { return .None }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return .None }
+    if (root.opt_u64("version")? ?? 0) != DEVICE_WORKSPACE_VERSION { return .None }
+    let .Some(generation) = root.opt_str("generation")? else { return .None }
+    if !uuid(generation) { return .None }
+    let .Some(platform_rows) = root.opt_field("platforms")? else { return .None }
+    if !(platform_rows.kind()? is .Array) { return .None }
+    let platforms: Vec<DevicePlatform> = []
+    while platform_rows.next_elem()? is .Some(item) {
+        if platforms.len() >= DEVICE_INVENTORY_PLATFORMS_MAX { return .None }
+        let .Some(platform) = item.opt_str("platform")? else { return .None }
+        let .Some(status) = item.opt_str("status")? else { return .None }
+        if !ds_platform(platform) || !ds_platform_status(status) { return .None }
+        let diagnostic = item.opt_str("diagnostic")?
+        if diagnostic is .Some(text) && text.len() > 2000 { return .None }
+        let runtime = item.opt_bool("foldableRuntimeAvailable")?
+        let exists = item.opt_bool("foldableDeviceExists")?
+        platforms.push(DevicePlatform {
+            platform, status, diagnostic,
+            foldable_runtime_available: runtime, foldable_device_exists: exists,
+        })
+    }
+    let .Some(device_rows) = root.opt_field("devices")? else { return .None }
+    if !(device_rows.kind()? is .Array) { return .None }
+    let devices: Vec<DeviceTarget> = []
+    while device_rows.next_elem()? is .Some(item) {
+        if devices.len() >= DEVICE_INVENTORY_DEVICES_MAX { return .None }
+        let parsed = devices_surface_target(item)?
+        let .Some(target) = parsed else { return .None }
+        devices.push(move target)
+    }
+    .Some(DeviceInventory { version: DEVICE_WORKSPACE_VERSION, generation, platforms, devices })
+}
+
+/// Encode an attach request bound to the exact inventory generation.
+pub fn devices_surface_attach_body(
+    generation: str,
+    device_id: str,
+    access: str,
+    agent_access: str,
+) -> Option<str> {
+    if !uuid(generation) || device_id.is_empty() || device_id.len() > 256 ||
+        !ds_access(access) || !ds_agent_access(agent_access) { return .None }
+    .Some("{\"version\":$DEVICE_WORKSPACE_VERSION,\"generation\":${std.json.encode(generation)},\"deviceId\":${std.json.encode(device_id)},\"access\":${std.json.encode(access)},\"agentAccess\":${std.json.encode(agent_access)}}")
+}
+
+/// Encode the attach body for a row action. Starting reuses a temporary
+/// control lease without granting an agent any capability.
+pub fn devices_surface_attach_body_for(
+    generation: str,
+    device_id: str,
+    action: DevicesSurfaceListAction,
+) -> Option<str> {
+    match action {
+        .OpenView => devices_surface_attach_body(generation, device_id, "view", "view")
+        .OpenControl => devices_surface_attach_body(generation, device_id, "control", "control")
+        .Start => devices_surface_attach_body(generation, device_id, "control", "none")
+    }
+}
+
+/// Decode one leased device session.
+pub fn devices_surface_session(raw: str) -> Option<DeviceSession> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 1024 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_WORKSPACE_VERSION { return .None }
+    let .Some(generation) = row.opt_str("generation")? else { return .None }
+    let .Some(id) = row.opt_str("id")? else { return .None }
+    let .Some(thread_id) = row.opt_str("threadId")? else { return .None }
+    let .Some(access) = row.opt_str("access")? else { return .None }
+    let .Some(agent_access) = row.opt_str("agentAccess")? else { return .None }
+    let .Some(expires_at) = row.opt_f64("expiresAt")? else { return .None }
+    if !uuid(generation) || !uuid(id) || thread_id.is_empty() || thread_id.len() > 1024 ||
+        !ds_access(access) || !ds_agent_access(agent_access) || !std.f64.is_finite(expires_at) {
+        return .None
+    }
+    let .Some(device_row) = row.opt_field("device")? else { return .None }
+    let parsed = devices_surface_target(device_row)?
+    let .Some(device) = parsed else { return .None }
+    .Some(DeviceSession {
+        version: DEVICE_WORKSPACE_VERSION, generation, id, thread_id, device,
+        access, agent_access, expires_at,
+    })
+}
+
+/// Decode the adopted-session response; an absent agent lease returns none.
+pub fn devices_surface_adopted_session(raw: str) -> Option<DeviceAdoptedSession> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 1024 * 1024 { return .None }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(field) = root.get_field("session")? else { return .None }
+    if field.kind()? is .Null { return .Some(DeviceAdoptedSession { session: .None }) }
+    let raw_session = std.text.from_utf8_slice(field.raw()?) ?? ""
+    let parsed = devices_surface_session(raw_session)?
+    let .Some(session) = parsed else { return .None }
+    .Some(DeviceAdoptedSession { session: .Some(session) })
+}
+
+/// Decode a bounded frame, including its base64 byte budget.
+pub fn devices_surface_frame(raw: str) -> Option<DeviceFrame> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 1024 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_WORKSPACE_VERSION { return .None }
+    let .Some(id) = row.opt_str("id")? else { return .None }
+    let .Some(captured_at) = row.opt_f64("capturedAt")? else { return .None }
+    let .Some(mime_type) = row.opt_str("mimeType")? else { return .None }
+    let .Some(base64_text) = row.opt_str("base64")? else { return .None }
+    let .Some(width) = row.opt_u64("width")? else { return .None }
+    let .Some(height) = row.opt_u64("height")? else { return .None }
+    if !uuid(id) || !std.f64.is_finite(captured_at) || mime_type != "image/jpeg" ||
+        base64_text.len() > DEVICE_FRAME_BASE64_MAX || width < 1 || width > 2048 ||
+        height < 1 || height > 2048 { return .None }
+    let decoded = std.enc.base64_decode_vec(base64_text, .Standard) catch {
+        std.Malformed { .. } => return .None
+    }
+    if decoded.len() > DEVICE_FRAME_MAX_BYTES { return .None }
+    .Some(DeviceFrame {
+        version: DEVICE_WORKSPACE_VERSION, id, captured_at, mime_type, base64: base64_text,
+        width, height,
+    })
+}
+
+/// Decode one bounded accessibility tree.
+pub fn devices_surface_inspection(raw: str) -> Option<DeviceInspection> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 512 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_WORKSPACE_VERSION { return .None }
+    let .Some(format) = row.opt_str("format")? else { return .None }
+    let .Some(text) = row.opt_str("text")? else { return .None }
+    if (format != "android-uiautomator-xml" && format != "ios-idb-json") ||
+        text.len() > DEVICE_INSPECTION_TEXT_MAX { return .None }
+    .Some(DeviceInspection { version: DEVICE_WORKSPACE_VERSION, format, text })
+}
+
+/// Decode one control state snapshot.
+pub fn devices_surface_control_state(row: std.json.Cursor) -> Option<DeviceControlState>
+    fails { std.json.Bad } {
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_CONTROLS_VERSION { return .None }
+    let appearance = row.opt_str("appearance")?
+    if appearance is .Some(value) && value != "light" && value != "dark" && value != "system" {
+        return .None
+    }
+    let font_scale = row.opt_f64("fontScale")?
+    if font_scale is .Some(value) && (!std.f64.is_finite(value) || value <= 0.0 || value > 10.0) {
+        return .None
+    }
+    let reduce_motion = row.opt_bool("reduceMotion")?
+    let network_enabled = row.opt_bool("networkEnabled")?
+    let hinge_angle: Option<u64> = if row.opt_field("hingeAngle")? is .Some(found) {
+        let angle = found.as_u64() catch { std.json.Bad { .. } => return .None }
+        if angle > 180 { return .None }
+        .Some(angle)
+    } else { .None }
+    let active_display = row.opt_str("activeDisplay")?
+    if active_display is .Some(value) && value != "outer" && value != "inner" { return .None }
+    .Some(DeviceControlState {
+        version: DEVICE_CONTROLS_VERSION, appearance, font_scale, reduce_motion,
+        network_enabled, hinge_angle, active_display,
+    })
+}
+
+/// Decode the delivered action result.
+pub fn devices_surface_action_result(raw: str) -> Option<DeviceActionResult> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 1024 * 1024 { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_WORKSPACE_VERSION { return .None }
+    let .Some(delivered) = row.opt_bool("delivered")? else { return .None }
+    if !delivered { return .None }
+    let controls: Option<DeviceControlState> = if row.opt_field("controls")? is .Some(found) {
+        let parsed = devices_surface_control_state(found)?
+        if parsed is .None { return .None }
+        parsed
+    } else { .None }
+    .Some(DeviceActionResult { version: DEVICE_WORKSPACE_VERSION, delivered: true, controls })
+}

@@ -5,6 +5,7 @@ pub fn persisted(row: std.json.Cursor) -> Item fails { std.json.Bad, protocol.Re
         id: protocol.required(row, "id")?, kind: protocol.required(row, "type")?
         status: protocol.required(row, "state")?, parent: row.str_or("parentItemId", "")?
         payload: protocol.field_json(row, "payload")?
+        details_deferred: row.bool_or("detailsDeferred", false)?
     }
     if item.status != "started" && item.status != "updated" && item.status != "completed" { fail .Invalid }
     let streams = row.field("streams")?

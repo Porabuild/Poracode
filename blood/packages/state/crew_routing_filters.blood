@@ -1,0 +1,111 @@
+namespace state
+
+pub struct CrewFilterModel {
+    pub id: str
+    pub label: str
+    pub hidden: bool
+}
+
+pub struct CrewFilterProvider {
+    pub kind: str
+    pub label: str
+    pub execution: str
+    pub models: Vec<CrewFilterModel> = []
+    pub paused: bool = false
+    pub state: str = "all"
+    pub visible_count: u64 = 0
+    pub total_count: u64 = 0
+}
+
+priv fn crp_provider_models(c: Connection, kind: str, execution: str) -> Vec<protocol.CrewPolicyModelChoice> {
+    let status_opt: Option<Agent> = .None
+    for status in c.providers {
+        if status.kind == kind { status_opt = .Some(status.clone()); break }
+    }
+    let .Some(status) = status_opt else { return [] }
+    let presented: Option<str> = if execution == "structured" {
+        try protocol.crew_policy_capability_presented(status.capabilities, "gui")
+    } else { .Some(status.capabilities.clone()) }
+    let .Some(caps) = presented else { return [] }
+    let key = if execution == "structured" && crew_page_hidden_lookup(c.settings, "${kind}-acp").is_some() {
+        "${kind}-acp"
+    } else { kind.clone() }
+    let explicit = crew_page_hidden_lookup(c.settings, key)
+    let hidden_ids = if explicit is .Some(values) { values } else { crp_hidden_default(caps) }
+    let filtered: Option<str> = try protocol.crew_policy_capability_filter_hidden(caps, hidden_ids)
+    let shown = filtered ?? caps.clone()
+    let models_opt: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(shown)
+    let .Some(models) = models_opt else { return [] }
+    let out: Vec<protocol.CrewPolicyModelChoice> = []
+    for model in models {
+        if model.id == "auto" { continue }
+        out.push(model.clone())
+    }
+    move out
+}
+
+pub fn crew_routing_filter_providers(s: CrewRoutingState, c: Connection) -> Vec<CrewFilterProvider> {
+    let out: Vec<CrewFilterProvider> = []
+    let paused = protocol.crew_page_string_list_field(c.settings, "crossagentPausedProviders")
+    for entry in s.snapshot.providers.clone() {
+        let has_status = c.providers.any { status => status.kind == entry.kind }
+        if !has_status { continue }
+        let models = crp_provider_models(c, entry.kind, entry.execution)
+        if models.is_empty() { continue }
+        let hidden_for_kind = crp_map_lookup(c.settings, "crossagentHiddenModels", entry.kind)
+        let rows: Vec<CrewFilterModel> = []
+        let hidden_count = 0u64
+        for model in models.clone() {
+            let is_hidden = hidden_for_kind.contains(model.id.clone())
+            if is_hidden { hidden_count += 1 }
+            rows.push(CrewFilterModel { id: model.id.clone(), label: model.label.clone(), hidden: is_hidden })
+        }
+        let is_paused = paused.contains(entry.kind.clone())
+        let total = rows.len()
+        let state_value = if is_paused { "none" }
+            else if hidden_count == 0 { "all" }
+            else if hidden_count == total { "none" }
+            else { "some" }
+        let visible = if is_paused { 0u64 } else { total - hidden_count }
+        out.push(CrewFilterProvider {
+            kind: entry.kind.clone(), label: entry.label.clone(), execution: entry.execution.clone(),
+            models: move rows, paused: is_paused, state: state_value,
+            visible_count: visible, total_count: total
+        })
+    }
+    move out
+}
+
+pub fn crew_routing_filter_counts(providers: Vec<CrewFilterProvider>) -> (u64, u64) {
+    let visible = 0u64
+    let total = 0u64
+    for provider in providers {
+        visible += provider.visible_count
+        total += provider.total_count
+    }
+    (visible, total)
+}
+
+pub fn crew_routing_learned_indices(s: CrewRoutingState) -> Vec<u64> {
+    let rows: Vec<(u64, u64)> = []
+    for i in 0..s.selection_usage.len() {
+        let entry = s.selection_usage[i]
+        let tags = if entry.tags is .Some(values) { values.len() } else { 0u64 }
+        if tags == 0 { continue }
+        rows.push((i, entry.last_used_at))
+    }
+    // Insertion sort by lastUsedAt descending, stable for equal stamps.
+    let n = rows.len()
+    for i in 1..n {
+        let current = rows[i]
+        let j = i
+        while j > 0 && rows[j - 1].1 < current.1 {
+            rows[j] = rows[j - 1]
+            j -= 1
+        }
+        rows[j] = current
+    }
+    let out: Vec<u64> = []
+    for row in rows { out.push(row.0) }
+    move out
+}

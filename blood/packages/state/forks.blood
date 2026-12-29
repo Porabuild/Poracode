@@ -13,6 +13,7 @@ pub struct Fork {
     pub command: str = ""
     pub token: u64 = 0
     pub committed: bool = false
+    pub detached: bool = false
 }
 
 pub fn Thread.can_fork(row: Thread) -> bool {
@@ -26,6 +27,20 @@ pub fn Connection.forkable(s: Connection) -> bool {
     }
     false
 }
+
+/// Fork a whole conversation from a menu, whether or not it is open.
+pub fn Fork.begin_thread(mut f: Fork, s: Connection, thread: str, title: str) -> bool {
+    if f.stage != .Closed || s.phase != .Live || !s.permits("thread-command") { return false }
+    if !(s.workspace.threads.any { row => row.id == thread && row.can_fork() }) { return false }
+    f = Fork {
+        source: thread.clone(), host: s.host_id.clone(), title: title.clone(), detached: true
+        stage: if s.descriptor is .Some(host) && host.thread_forks { .Naming } else { .Unsupported }
+    }
+    true
+}
+
+/// A fork through one turn belongs to the conversation on screen.
+priv fn Fork.moved(f: Fork, s: Connection) -> bool { !f.detached && f.source != s.timeline.thread }
 
 pub fn Fork.busy(f: Fork) -> bool { f.stage == .Waiting || f.stage == .Reading }
 
@@ -51,11 +66,11 @@ priv fn fork_history(mut f: Fork, mut s: Connection) {
 }
 
 pub fn Fork.submit(mut f: Fork, mut s: Connection) {
-    if (f.stage != .Naming && f.stage != .Failed) || f.busy() || f.host != s.host_id || f.source != s.timeline.thread ||
+    if (f.stage != .Naming && f.stage != .Failed) || f.busy() || f.host != s.host_id || f.moved(s) ||
         !(s.descriptor is .Some(host) && host.thread_forks) || s.phase != .Live || f.title.trim_view().is_empty() { return }
     if f.committed { fork_history(mut f,mut s); return }
     if f.target.is_empty() {
-        if !s.forkable() || s.nonce.is_empty() { return }
+        if s.nonce.is_empty() || !(s.workspace.threads.any { row => row.id == f.source && row.can_fork() }) { return }
         f.target = s.identity("fork")
         f.command = s.identity("thread-fork")
         f.title = protocol.trim_js(f.title)
@@ -78,12 +93,12 @@ pub fn Fork.update(mut f: Fork, mut s: Connection) -> Option<u64> {
     if f.stage == .Closed { return .None }
     if f.host != s.host_id { f = Fork {}; return .None }
     if !f.busy() {
-        if f.source != s.timeline.thread { f = Fork {} }
+        if f.moved(s) { f = Fork {} }
         return .None
     }
     let .Some(result) = s.receipt(f.token) else { return .None }
     f.token = 0
-    if f.source != s.timeline.thread { f = Fork {}; return .None }
+    if f.moved(s) { f = Fork {}; return .None }
     if !result.ok() { f.stage = .Failed; return .None }
     if f.stage == .Waiting {
         if !(std.json.Cursor.new(result.data).bool_or("ok",false) ?? false) { f.stage = .Failed; return .None }

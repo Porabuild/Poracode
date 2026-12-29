@@ -82,20 +82,20 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             h = relayout(mut s, now_ns)
         }
     }
-    // An attachment or an error changes the position of the whole dock.
-    // Keep the outside-tap target out of every live composer control.
-    let top=0.0f32
-    if s.model.page==.Draft || (s.model.page==.Conversation && s.model.composer.expanded) {
-        let stage=ui.Id.root().child("surface").child("workspace").child("body").child("stage")
-        let card=if s.model.page==.Draft {stage.child("sheet")} else {stage.child("compose")}
-        if s.surface.win.rect_of(card) is .Some(rect) {top=std.f32.max(1.0,rect.y)}
-    }
-    if std.f32.abs(s.model.composer.scrim_height-top)>=0.5 {
-        s.model.composer.scrim_height=top
+    if s.model.track_scrim(s.surface.win) {
         invalidate_frame(mut s)
         h=relayout(mut s,now_ns)
     }
     s.model.fit_terminal(s.surface.win)
+    if s.model.fit_pictures(s.surface.win) {
+        // The slot must match the measured stage on its first visible frame.
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
+    if s.model.track_transcript(s.surface.win) {
+        invalidate_frame(mut s)
+        h=relayout(mut s,now_ns)
+    }
     let old_mic=s.model.composer.microphone_layout
     let news=s.model.news.revision
     s.model.track_controls(s.surface.win)

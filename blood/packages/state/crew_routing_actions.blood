@@ -1,0 +1,159 @@
+namespace state
+
+pub fn CrewRoutingState.toggle_provider(mut s: CrewRoutingState, mut c: Connection, kind: str, checked: bool) -> bool {
+    let paused = protocol.crew_page_string_list_field(c.settings, "crossagentPausedProviders")
+    let next: Vec<str> = []
+    for value in paused {
+        if value != kind { next.push(value.clone()) }
+    }
+    if !checked && !next.contains(kind.clone()) { next.push(kind.clone()) }
+    let body = "{\"crossagentPausedProviders\":${protocol.crew_page_string_list_json(next)}}"
+    crp_write_settings(mut s, mut c, body)
+}
+
+pub fn CrewRoutingState.toggle_model(mut s: CrewRoutingState, mut c: Connection, kind: str, model: str, checked: bool) -> bool {
+    let current = crp_map_lookup(c.settings, "crossagentHiddenModels", kind)
+    let next: Vec<str> = []
+    for value in current {
+        if value != model { next.push(value.clone()) }
+    }
+    if !checked && !next.contains(model.clone()) { next.push(model.clone()) }
+    let map = protocol.crew_page_name_list_map_update(c.settings, "crossagentHiddenModels", kind, next)
+    let body = "{\"crossagentHiddenModels\":$map}"
+    crp_write_settings(mut s, mut c, body)
+}
+
+pub fn CrewRoutingState.set_all_hidden(mut s: CrewRoutingState, mut c: Connection, hide: bool) -> bool {
+    let providers = crew_routing_filter_providers(s, c)
+    if providers.is_empty() { return false }
+    let map_text = "{"
+    let paused_list: Vec<str> = []
+    let first = true
+    for provider in providers {
+        if !first { map_text.push(",") }
+        first = false
+        map_text.push(std.json.encode(provider.kind.clone()))
+        map_text.push(":")
+        let ids: Vec<str> = []
+        if hide {
+            for model in provider.models { ids.push(model.id.clone()) }
+        }
+        map_text.push(protocol.crew_page_string_list_json(ids))
+        if hide {
+            if !paused_list.contains(provider.kind.clone()) { paused_list.push(provider.kind.clone()) }
+        }
+    }
+    map_text.push("}")
+    let body = "{\"crossagentHiddenModels\":$map_text,\"crossagentPausedProviders\":${protocol.crew_page_string_list_json(paused_list)}}"
+    crp_write_settings(mut s, mut c, body)
+}
+
+pub fn CrewRoutingState.remove_override(mut s: CrewRoutingState, mut c: Connection, index: u64) -> bool {
+    if !crew_routing_can_private(s, c) || index >= s.overrides.len() { return false }
+    let tags = s.overrides[index].tags.clone()
+    let key = std.text.join(tags, " ")
+    if s.busy_key == "route:$key" { return false }
+    let payload = "{\"tags\":${protocol.crew_page_string_list_json(tags)}}"
+    let .Some(id) = crp_queue(mut s, mut c, .RemoveOverride, "removeCrossagentRoutingOverride", payload) else { return false }
+    s.busy_key = "route:$key"
+    s.notice = ""
+    let _ = id
+    true
+}
+
+pub fn CrewRoutingState.toggle_tag_editor(mut s: CrewRoutingState, index: u64) {
+    if index >= s.selection_usage.len() { return }
+    let key = protocol.crew_page_selection_usage_key_json(s.selection_usage[index])
+    if s.tag_key == key {
+        s.tag_key = ""
+        s.tag_draft = ""
+    } else {
+        s.tag_key = key
+        s.tag_draft = ""
+    }
+}
+
+pub fn CrewRoutingState.close_tag_editor(mut s: CrewRoutingState) {
+    s.tag_key = ""
+    s.tag_draft = ""
+}
+
+pub fn CrewRoutingState.set_tag_draft(mut s: CrewRoutingState, value: str) {
+    s.tag_draft = value.clone()
+}
+
+priv fn crp_retag(mut s: CrewRoutingState, mut c: Connection, index: u64, tags: Vec<str>) -> bool {
+    if !crew_routing_can_private(s, c) || index >= s.selection_usage.len() { return false }
+    let entry = s.selection_usage[index]
+    let key = protocol.crew_page_selection_usage_key_json(entry)
+    if s.busy_key == "tag:$key" { return false }
+    let normalized = protocol.crew_page_normalize_tags(tags)
+    let payload = "{\"entry\":$key,\"tags\":${protocol.crew_page_string_list_json(normalized)}}"
+    let .Some(id) = crp_queue(mut s, mut c, .RetagMemory, "updateCrossagentMemoryEntryTags", payload) else { return false }
+    s.busy_key = "tag:$key"
+    s.notice = ""
+    let _ = id
+    true
+}
+
+pub fn CrewRoutingState.remove_memory_tag(mut s: CrewRoutingState, mut c: Connection, index: u64, tag: str) -> bool {
+    if index >= s.selection_usage.len() { return false }
+    let entry = s.selection_usage[index]
+    let current = if entry.tags is .Some(values) { values } else { [] }
+    let next: Vec<str> = []
+    for value in current {
+        if value != tag { next.push(value.clone()) }
+    }
+    crp_retag(mut s, mut c, index, next)
+}
+
+pub fn CrewRoutingState.add_memory_tag(mut s: CrewRoutingState, mut c: Connection, index: u64) -> bool {
+    if index >= s.selection_usage.len() { return false }
+    let entry = s.selection_usage[index]
+    let current = if entry.tags is .Some(values) { values } else { [] }
+    let combined = current.clone()
+    combined.push(s.tag_draft.clone())
+    let normalized = protocol.crew_page_normalize_tags(combined)
+    let before = protocol.crew_page_normalize_tags(current)
+    if std.text.join(normalized, "\x00") == std.text.join(before, "\x00") { return false }
+    crp_retag(mut s, mut c, index, normalized)
+}
+
+pub fn CrewRoutingState.remove_memory(mut s: CrewRoutingState, mut c: Connection, index: u64) -> bool {
+    if !crew_routing_can_private(s, c) || index >= s.selection_usage.len() { return false }
+    let entry = s.selection_usage[index]
+    let key = protocol.crew_page_selection_usage_key_json(entry)
+    if s.busy_key == "mem:$key" { return false }
+    let payload = "{\"entry\":$key}"
+    let .Some(id) = crp_queue(mut s, mut c, .RemoveMemory, "removeCrossagentMemoryEntry", payload) else { return false }
+    s.busy_key = "mem:$key"
+    s.notice = ""
+    let _ = id
+    true
+}
+
+pub fn CrewRoutingState.set_guide_draft(mut s: CrewRoutingState, value: str) {
+    s.guide_draft = value.clone()
+}
+
+pub fn CrewRoutingState.commit_guide(mut s: CrewRoutingState, mut c: Connection) -> bool {
+    if !crew_routing_can_private(s, c) { return false }
+    let trimmed = protocol.trim_js(s.guide_draft)
+    if trimmed == s.guide { return false }
+    if s.busy_key == "guide" { return false }
+    let payload = "{\"guide\":${std.json.encode(trimmed)}}"
+    let .Some(id) = crp_queue(mut s, mut c, .SaveGuide, "setCrossagentRoutingGuide", payload) else { return false }
+    s.busy_key = "guide"
+    s.notice = ""
+    let _ = id
+    true
+}
+
+pub fn CrewRoutingState.set_filter_open(mut s: CrewRoutingState, open: bool) {
+    s.filter_open = open
+    if !open { s.filter_query = "" }
+}
+
+pub fn CrewRoutingState.set_filter_query(mut s: CrewRoutingState, value: str) {
+    s.filter_query = value.clone()
+}

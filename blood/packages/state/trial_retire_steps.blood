@@ -1,0 +1,460 @@
+namespace state
+
+priv fn tr_step_job(mut job: TrialRetireJob, mut t: TrialRetirement, mut c: Connection,
+    mut ex: Experiments) -> bool {
+    let guard = 0u64
+    loop {
+        guard += 1
+        if guard > 32 { tr_fail(mut job, "stage-limit", "The experiment cleanup could not be completed."); return true }
+        match job.stage {
+            .WaitingOperation => {
+                if t.operations.contains(job.experiment_id.clone()) || ex.busy() ||
+                    ex.queued() || ex.loading { return false }
+                t.operations.push(job.experiment_id.clone())
+                job.claimed = true
+                job.stage = .Closing
+                tr_start_closing(mut job, mut c)
+                return false
+            }
+            .Closing => {
+                let pending = false
+                for i in 0..job.closes.len() {
+                    if job.closes[i].done { continue }
+                    let token = job.closes[i].token
+                    if token == 0 {
+                        job.closes[i].done = true
+                        job.closes[i].closed = false
+                        continue
+                    }
+                    let .Some(reply) = c.receipt(token) else { pending = true; continue }
+                    job.closes[i].token = 0
+                    job.closes[i].done = true
+                    job.closes[i].closed = reply.ok()
+                }
+                if pending { return false }
+                for i in 0..job.candidates.len() {
+                    job.results[i] = i < job.closes.len() && job.closes[i].closed
+                }
+                if job.project_location.is_empty() {
+                    job.stage = .FinishingCleanup
+                    continue
+                }
+                job.active = []
+                for i in 0..job.candidates.len() {
+                    if job.results[i] && job.candidates[i].worktree_state != .Removed {
+                        job.results[i] = false
+                        job.active.push(i)
+                    }
+                }
+                if job.active.is_empty() {
+                    job.stage = .FinishingCleanup
+                    continue
+                }
+                let payload = protocol.trial_retire_list_worktrees_payload(job.project_location.clone()) ?? ""
+                let issued: Option<u64> = .None
+                if !payload.is_empty() {
+                    let sent: Option<u64> = try c.call("gitListWorktrees", payload)
+                    issued = sent
+                }
+                if issued is .Some(token) {
+                    job.list_token = token
+                    job.stage = .Listing
+                    return false
+                }
+                let prepared = tr_prepared_unknown(job)
+                job.prepared = move prepared
+                tr_start_prepare_phase(mut t, mut job)
+                continue
+            }
+            .Listing => {
+                if job.list_token == 0 { return false }
+                let token = job.list_token
+                let .Some(reply) = c.receipt(token) else { return false }
+                job.list_token = 0
+                let parsed_ok = false
+                let trees: Vec<protocol.TrialRetireWorktree> = []
+                if reply.ok() {
+                    let parsed: Option<Vec<protocol.TrialRetireWorktree>> = try protocol.trial_retire_parse_worktrees(reply.data)
+                    if parsed is .Some(list) {
+                        trees = list
+                        parsed_ok = true
+                    }
+                }
+                job.list_known = parsed_ok
+                if parsed_ok { job.worktrees = move trees }
+                if !parsed_ok {
+                    let prepared = tr_prepared_unknown(job)
+                    job.prepared = move prepared
+                    tr_start_prepare_phase(mut t, mut job)
+                    continue
+                }
+                job.resolves = []
+                for idx in job.active {
+                    let candidate = job.candidates[idx].clone()
+                    let thread_path = tr_thread_worktree(c, candidate.thread_id)
+                    let resolved = protocol.trial_retire_resolve_worktree(candidate, thread_path,
+                        job.worktrees.clone(), job.windows)
+                    if resolved.kind == .Candidate {
+                        job.resolves.push(TrialRetireResolve {
+                            target_index: idx, path: resolved.path, need_owner: true
+                        })
+                    } else if resolved.kind == .SwitchedBranch {
+                        job.resolves.push(TrialRetireResolve {
+                            target_index: idx, refused: true
+                        })
+                    } else {
+                        job.resolves.push(TrialRetireResolve { target_index: idx })
+                    }
+                }
+                for i in 0..job.resolves.len() {
+                    if !job.resolves[i].need_owner { continue }
+                    let idx = job.resolves[i].target_index
+                    let branch = job.candidates[idx].worktree_branch.clone()
+                    let payload = protocol.trial_retire_owner_payload(job.project_location.clone(), branch) ?? ""
+                    let issued: Option<u64> = .None
+                    if !payload.is_empty() {
+                        let sent: Option<u64> = try c.call("gitGetWorktreeOwner", payload)
+                        issued = sent
+                    }
+                    if issued is .Some(token) {
+                        job.resolves[i].token = token
+                    } else {
+                        job.resolves[i].need_owner = false
+                        job.resolves[i].refused = true
+                        job.resolves[i].path = ""
+                    }
+                }
+                job.stage = .Resolving
+                continue
+            }
+            .Resolving => {
+                let pending = false
+                for i in 0..job.resolves.len() {
+                    if !job.resolves[i].need_owner { continue }
+                    let token = job.resolves[i].token
+                    if token == 0 {
+                        job.resolves[i].need_owner = false
+                        job.resolves[i].refused = true
+                        continue
+                    }
+                    let .Some(reply) = c.receipt(token) else { pending = true; continue }
+                    job.resolves[i].token = 0
+                    job.resolves[i].need_owner = false
+                    let idx = job.resolves[i].target_index
+                    let expected = job.candidates[idx].worktree_owner_token.clone()
+                    if !reply.ok() || expected.is_empty() {
+                        job.resolves[i].refused = true
+                        job.resolves[i].path = ""
+                        continue
+                    }
+                    let owner: Option<str> = try protocol.trial_retire_parse_owner(reply.data)
+                    if owner is .Some(value) && value == expected {
+                        continue
+                    }
+                    job.resolves[i].refused = true
+                    job.resolves[i].path = ""
+                }
+                if pending { return false }
+                job.prepared = []
+                for i in 0..job.resolves.len() {
+                    if job.resolves[i].refused { continue }
+                    let idx = job.resolves[i].target_index
+                    let candidate = job.candidates[idx].clone()
+                    job.prepared.push(TrialRetirePreparedEntry {
+                        target_index: idx, thread_id: candidate.thread_id,
+                        branch: candidate.worktree_branch,
+                        owner_token: candidate.worktree_owner_token,
+                        worktree_path: job.resolves[i].path.clone()
+                    })
+                }
+                tr_start_prepare_phase(mut t, mut job)
+                continue
+            }
+            .Preparing => {
+                let pending = false
+                let failed = false
+                for i in 0..job.prepared.len() {
+                    if job.prepared[i].worktree_path.is_empty() { continue }
+                    if !job.prepared[i].prepare_done { pending = true; continue }
+                    if !job.prepared[i].prepare_ok { failed = true }
+                }
+                if pending { return false }
+                if failed {
+                    tr_fail(mut job, "prepare-failed", "The experiment worktrees could not be prepared for removal.")
+                    continue
+                }
+                tr_queue_remove_intent(mut t, mut job)
+                continue
+            }
+            .RemovingWorktrees => {
+                if !job.remove_done { return false }
+                if !job.remove_ok {
+                    tr_fail(mut job, "worktree-removal-failed", "The experiment worktrees could not be removed.")
+                    continue
+                }
+                let parsed: Option<Vec<protocol.TrialRetireRemoval>> = try protocol.trial_retire_parse_removal_result(job.remove_data.clone())
+                let .Some(rows) = parsed else {
+                    tr_fail(mut job, "invalid-removal-result", "The experiment worktree removal response was invalid.")
+                    continue
+                }
+                let valid = rows.len() == job.prepared.len()
+                if valid {
+                    for i in 0..rows.len() {
+                        if rows[i].thread_id != job.prepared[i].thread_id ||
+                            rows[i].branch != job.prepared[i].branch { valid = false; break }
+                    }
+                }
+                if !valid {
+                    tr_fail(mut job, "invalid-removal-result", "The experiment worktree removal response was invalid.")
+                    continue
+                }
+                let detached = false
+                for i in 0..rows.len() {
+                    if !rows[i].error.is_empty() { continue }
+                    let idx = job.prepared[i].target_index
+                    if idx < job.results.len() { job.results[idx] = true }
+                    if job.kind != .Discard {
+                        if tr_detach_thread(mut c, job.prepared[i].thread_id.clone()) { detached = true }
+                    }
+                }
+                if detached {
+                    c.workspace.index_threads()
+                    c.revision += 1
+                }
+                job.stage = .FinishingCleanup
+                continue
+            }
+            .FinishingCleanup => {
+                tr_collect_cleaned(mut job)
+                job.out_cleanup_complete = tr_results_all(job)
+                if job.kind == .Discard {
+                    job.stage = .RemovingRecord
+                } else if job.kind == .RetryCleanup {
+                    job.stage = .ReplacingRecord
+                } else {
+                    job.stage = .MergeReplacing
+                }
+                continue
+            }
+            .RemovingRecord => {
+                if !job.host_sent {
+                    if ex.busy() || ex.queued() || ex.loading { return false }
+                    if ex.record(job.experiment_id.clone()) is .None {
+                        if job.record_source {
+                            ex.install(job.record.clone())
+                        } else {
+                            job.out_cleanup_complete = tr_results_all(job)
+                            job.out_success = job.out_cleanup_complete
+                            job.out_record_confirmed = true
+                            job.out_removal_confirmed = true
+                            job.out_dismissed = true
+                            if !job.out_cleanup_complete { job.out_notice_code = "cleanup-partial" }
+                            tr_delete_record_threads(mut c, job)
+                            job.stage = .Done
+                            continue
+                        }
+                    }
+                    let sent = ex.discard(mut c, job.experiment_id.clone())
+                    if !sent {
+                        job.out_cleanup_complete = tr_results_all(job)
+                        tr_fail(mut job, tr_exp_error_code(ex.notice_code, "remove-refused"),
+                            ex.notice_code.clone())
+                        continue
+                    }
+                    job.host_sent = true
+                    return false
+                }
+                if ex.busy() || ex.queued() || ex.loading { return false }
+                if ex.record(job.experiment_id.clone()) is .None {
+                    job.out_cleanup_complete = tr_results_all(job)
+                    job.out_success = job.out_cleanup_complete
+                    job.out_record_confirmed = true
+                    job.out_removal_confirmed = true
+                    job.out_dismissed = true
+                    if !job.out_cleanup_complete { job.out_notice_code = "cleanup-partial" }
+                    tr_delete_record_threads(mut c, job)
+                    job.stage = .Done
+                    continue
+                }
+                job.out_cleanup_complete = tr_results_all(job)
+                let notice = ex.notice_code.clone()
+                job.out_error = notice.clone()
+                job.out_error_code = tr_exp_error_code(notice, "remove-refused")
+                job.out_success = false
+                job.stage = .Failed
+                continue
+            }
+            .ReplacingRecord => {
+                if job.cleaned.is_empty() {
+                    job.out_cleanup_complete = tr_results_all(job)
+                    job.out_success = false
+                    job.out_error_code = "cleanup-partial"
+                    job.out_notice_code = "cleanup-partial"
+                    job.stage = .Done
+                    continue
+                }
+                if ex.record(job.experiment_id.clone()) is .None {
+                    if job.record_source {
+                        ex.install(job.record.clone())
+                    } else {
+                        job.out_cleanup_complete = tr_results_all(job)
+                        tr_fail(mut job, "no-record", "The experiment no longer exists on the host.")
+                        continue
+                    }
+                }
+                if ex.busy() || ex.queued() || ex.loading { return false }
+                if !job.host_sent {
+                    let at = tr_timestamp(job, c)
+                    let sent = ex.cleanup(mut c, job.experiment_id.clone(), job.cleaned.clone(), at)
+                    if !sent {
+                        job.out_cleanup_complete = tr_results_all(job)
+                        job.out_error = ex.notice_code.clone()
+                        job.out_error_code = tr_exp_error_code(ex.notice_code, "replace-refused")
+                        job.out_success = false
+                        job.stage = .Failed
+                        continue
+                    }
+                    job.host_sent = true
+                    return false
+                }
+                let confirmed = tr_record_cleaned(ex, job.experiment_id.clone(), job.cleaned.clone())
+                job.out_cleanup_complete = tr_results_all(job)
+                if confirmed {
+                    job.out_record_confirmed = true
+                    job.out_removal_confirmed = true
+                    job.out_success = job.out_cleanup_complete
+                    if !job.out_cleanup_complete { job.out_notice_code = "cleanup-partial" }
+                    job.stage = .Done
+                } else {
+                    job.out_success = false
+                    job.out_error = ex.notice_code.clone()
+                    job.out_error_code = tr_exp_error_code(ex.notice_code, "replace-refused")
+                    job.stage = .Failed
+                }
+                continue
+            }
+            .MergeReplacing => {
+                if job.merge_waiting_refresh {
+                    if ex.busy() || ex.queued() || ex.loading { return false }
+                    job.merge_waiting_refresh = false
+                    if job.merge_verify_projection {
+                        job.merge_verify_projection = false
+                        job.out_cleanup_complete = tr_results_all(job)
+                        if tr_merge_projection_confirmed(ex, job) {
+                            job.out_record_confirmed = true
+                            job.out_removal_confirmed = true
+                            job.out_success = true
+                            if !job.out_cleanup_complete { job.out_notice_code = "cleanup-partial" }
+                            job.stage = .Done
+                        } else {
+                            tr_fail(mut job, "replace-unconfirmed", "The experiment cleanup could not be verified on the host.")
+                        }
+                        continue
+                    }
+                    job.merge_sent = false
+                    job.merge_token = 0
+                    continue
+                }
+                if !job.merge_sent {
+                    if ex.busy() || ex.queued() || ex.loading { return false }
+                    if ex.revision.is_empty() || ex.status != .Ready {
+                        if !ex.loading { ex.refresh(mut c) }
+                        return false
+                    }
+                    let at = tr_timestamp(job, c)
+                    let planned = tr_merge_plan(job, ex, at)
+                    let .Some(pair) = planned else {
+                        tr_fail(mut job, "no-record", "The experiment no longer exists on the host.")
+                        continue
+                    }
+                    let (next, body) = pair
+                    let path = "/api/experiments/${protocol.encode_param(job.experiment_id.clone())}/command"
+                    let command_id = c.identity("trial-retire")
+                    let issued: Option<u64> = try c.request_json("experiment-command", Command {
+                        path, body: body.clone(), id: command_id.clone()
+                    })
+                    let .Some(token) = issued else {
+                        tr_fail(mut job, "replace-refused", "The desktop's own server refused the change.")
+                        continue
+                    }
+                    job.merge_body = body
+                    job.merge_planned = .Some(next)
+                    job.merge_id = command_id
+                    job.merge_token = token
+                    job.merge_start_revision = ex.revision.clone()
+                    job.merge_sent = true
+                    return false
+                }
+                if job.merge_token == 0 { return false }
+                let .Some(reply) = c.receipt(job.merge_token) else { return false }
+                job.merge_token = 0
+                if reply.ok() {
+                    let parsed: Option<str> = try protocol.experiment_command_result(reply.data)
+                    let .Some(revision) = parsed else {
+                        tr_fail(mut job, "invalid-response", "The experiment state could not be verified.")
+                        continue
+                    }
+                    if ex.revision != job.merge_start_revision && ex.revision != revision {
+                        job.merge_waiting_refresh = true
+                        job.merge_verify_projection = true
+                        if !ex.loading { ex.refresh(mut c) }
+                        return false
+                    }
+                    ex.revision = revision
+                    if job.merge_planned is .Some(planned_record) { ex.install(planned_record.clone()) }
+                    ex.local += 1
+                    ex.revision_seq += 1
+                    job.out_cleanup_complete = tr_results_all(job)
+                    job.out_record_confirmed = true
+                    job.out_removal_confirmed = true
+                    job.out_success = true
+                    if !job.out_cleanup_complete { job.out_notice_code = "cleanup-partial" }
+                    job.stage = .Done
+                    continue
+                }
+                let code = reply.code
+                let error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                if code == 409 && error == "experiment_revision_conflict" {
+                    job.merge_conflicts += 1
+                    if job.merge_conflicts >= 3 {
+                        tr_fail(mut job, "replace-conflict", "The experiment changed on the host while it was being saved. Reload and try again.")
+                        continue
+                    }
+                    job.merge_waiting_refresh = true
+                    job.merge_verify_projection = false
+                    job.merge_sent = false
+                    if !ex.loading { ex.refresh(mut c) }
+                    return false
+                }
+                if tr_exp_uncertain(code, error) {
+                    if job.merge_retries < 2 {
+                        let path = "/api/experiments/${protocol.encode_param(job.experiment_id.clone())}/command"
+                        let issued: Option<u64> = try c.request_json("experiment-command", Command {
+                            path, body: job.merge_body.clone(), id: job.merge_id.clone()
+                        })
+                        if issued is .Some(token) {
+                            job.merge_token = token
+                            job.merge_retries += 1
+                            job.merge_uncertain = true
+                            return false
+                        }
+                    }
+                    job.out_cleanup_complete = tr_results_all(job)
+                    job.out_error = if reply.message.is_empty() { reply.error.clone() } else { reply.message.clone() }
+                    job.out_error_code = "replace-uncertain"
+                    job.out_success = false
+                    job.stage = .Failed
+                    continue
+                }
+                job.out_cleanup_complete = tr_results_all(job)
+                job.out_error = if reply.message.is_empty() { reply.error.clone() } else { reply.message.clone() }
+                job.out_error_code = tr_exp_error_code(error, "replace-refused")
+                job.out_success = false
+                job.stage = .Failed
+                continue
+            }
+            .Done => return true,
+            .Failed => return true
+        }
+    }
+}

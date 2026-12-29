@@ -1,6 +1,9 @@
 import { composerValues, saveComposerEntries } from "./composer-settings.js";
 
 const key = "poracode-shared-settings";
+// The renderer keeps this answer in its own item, so both clients must too.
+const revertKey = "poracode-chat-checkpoint-revert-skip-confirm";
+const revertField = "skipRevertConfirm";
 const localFields = [
   "newsLineEnabled",
   "newsLineActivity",
@@ -28,6 +31,8 @@ const localFields = [
   "followUpBehavior",
   "threadRemoveAction",
   "openChatPullRequests",
+  "threadDocksOrder",
+  "threadToolRailOffset",
   "confirmThreadDelete",
   "sidebarShortcutOrder",
   "sidebarHiddenShortcuts",
@@ -61,9 +66,19 @@ function latest() {
   return data;
 }
 
+function revertAnswer() {
+  return localStorage.getItem(revertKey) === "1" ? { [revertField]: true } : {};
+}
+function saveRevertAnswer(change) {
+  if (Object.keys(change.patch).length !== 1 || change.patch[revertField] !== true)
+    throw Error("Invalid local setting");
+  localStorage.setItem(revertKey, "1");
+  return localStorage.getItem(revertKey) === "1";
+}
+
 export function deviceSettings(port, redraw, appearance, loadLanguage) {
   function read(event) {
-    if (event?.key && event.key !== key) return;
+    if (event?.key && event.key !== key && event.key !== revertKey) return;
     let current;
     try {
       current = latest();
@@ -72,7 +87,9 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
       if (event) return;
       current = { notificationsEnabled: false };
     }
-    port.preferences(JSON.stringify({ ...values(current), ...composerValues(current) }));
+    port.preferences(
+      JSON.stringify({ ...values(current), ...revertAnswer(), ...composerValues(current) }),
+    );
     if (event) {
       appearance();
       void loadLanguage(current.locale);
@@ -93,6 +110,17 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
       let current;
       let ok = false;
       try {
+        if (change.key === revertField) {
+          current = latest();
+          ok = saveRevertAnswer(change);
+          port.deviceReply(
+            change.revision,
+            ok,
+            JSON.stringify({ ...values(current), ...revertAnswer() }),
+          );
+          redraw();
+          return;
+        }
         const { key: field, patch, base } = change;
         if (
           !localFields.includes(field) ||
@@ -129,7 +157,11 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
       }
       // An absent document tells Blood to retain the last committed projection.
       // A compare-and-swap conflict instead returns the actual winning values.
-      port.deviceReply(change.revision, ok, current ? JSON.stringify(values(current)) : "");
+      port.deviceReply(
+        change.revision,
+        ok,
+        current ? JSON.stringify({ ...values(current), ...revertAnswer() }) : "",
+      );
       if (current) {
         appearance();
         if (change.key === "locale") void loadLanguage(current.locale);

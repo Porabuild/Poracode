@@ -1,0 +1,471 @@
+namespace state
+
+priv struct WfwActivityCase {
+    surface: str
+    field: str
+}
+
+priv fn wfw_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.advance(1000u64)
+    c.wall_ms = 1780000000000i64
+    move c
+}
+
+priv fn wfw_advance_clock(mut s: Connection, due: u64) {
+    if due > s.clock() {
+        let delta = due - s.clock()
+        s.advance(due)
+        s.wall_ms = s.wall_ms.saturating_add(delta.to_i64())
+    }
+}
+
+priv fn wfw_step(mut w: WorkflowWatch, mut s: Connection, code: u64, body: str) -> bool {
+    let due = w.deadline()
+    if due == 0u64 { return false }
+    wfw_advance_clock(mut s, due)
+    w.tick(mut s)
+    let request_opt = s.take()
+    let .Some(request) = request_opt else { return false }
+    if !s.accept(request, code, body, "") { return false }
+    w.update(mut s)
+    true
+}
+
+priv fn wfw_launch(mut w: WorkflowWatch, mut s: Connection) -> Option<protocol.Request> {
+    let due = w.deadline()
+    if due == 0u64 { return .None }
+    wfw_advance_clock(mut s, due)
+    w.tick(mut s)
+    s.take()
+}
+
+priv fn wfw_location(remote: str) -> str {
+    if remote.is_empty() { "{\"kind\":\"windows\",\"path\":\"C:/repo\"}" }
+    else { "{\"kind\":\"windows\",\"path\":\"C:/repo\",\"remoteServerId\":\"${remote}\"}" }
+}
+
+priv fn wfw_input(thread: str, item: str, manifest: str, location: str) -> WorkflowWatchInput {
+    WorkflowWatchInput { thread:thread.clone(), item:item.clone(), manifest:manifest.clone(), location:location.clone() }
+}
+
+priv fn wfw_reply_run(run: str) -> str { "{\"result\":{\"run\":${run}}}" }
+
+priv fn wfw_run(status: str) -> str {
+    "{\"runId\":\"wf-test\",\"status\":\"${status}\",\"agentCount\":0,\"phases\":[],\"unphasedAgents\":[]}"
+}
+
+priv fn wfw_null() -> str { "{\"result\":{\"run\":null}}" }
+priv fn wfw_completed() -> str { wfw_reply_run(wfw_run("completed")) }
+priv fn wfw_running_plain() -> str { wfw_reply_run(wfw_run("running")) }
+priv fn wfw_timestamp_free(status: str) -> str { wfw_reply_run(wfw_run(status)) }
+priv fn wfw_error() -> str { "{\"error\":{\"code\":\"read_failed\",\"message\":\"read failed\"}}" }
+
+priv fn wfw_running_at(time: i64) -> str {
+    "{\"result\":{\"run\":{\"runId\":\"wf-test\",\"status\":\"running\",\"startTime\":${time},\"agentCount\":1,\"phases\":[{\"title\":\"Run\",\"agents\":[{\"agentId\":\"agent-1\",\"label\":\"agent-1\",\"state\":\"running\",\"lastProgressAt\":${time}}]}],\"unphasedAgents\":[]}}}"
+}
+
+priv fn wfw_duration(ms: u64) -> str {
+    "{\"result\":{\"run\":{\"runId\":\"wf-test\",\"status\":\"running\",\"durationMs\":${ms},\"agentCount\":0,\"phases\":[],\"unphasedAgents\":[]}}}"
+}
+
+priv fn wfw_activity(surface: str, field: str, at: i64) -> str {
+    let agent = "{\"agentId\":\"agent\",\"label\":\"Agent\",\"${field}\":${at}}"
+    let phases = if surface == "phased" { "[{\"title\":\"Phase\",\"agents\":[${agent}]}]" } else { "[]" }
+    let unphased = if surface == "unphased" { "[${agent}]" } else { "[]" }
+    let start = if surface == "run" { ",\"startTime\":${at}" } else { "" }
+    "{\"result\":{\"run\":{\"runId\":\"run\",\"status\":\"running\",\"agentCount\":1,\"phases\":${phases},\"unphasedAgents\":${unphased}${start}}}}"
+}
+
+test "marks a thread live on register and clears on terminal" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("t1", "i1", "/m1.json", wfw_location("")))
+    assert w.is_live("t1") && w.deadline() != 0
+    assert w.mark_terminal("t1", "i1")
+    assert !w.is_live("t1") && w.deadline() == 0 && w.entries.is_empty()
+}
+
+test "keeps a thread live until all its concurrent workflows go terminal" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("t2", "a", "/a.json", wfw_location("")))
+    assert w.register(mut s, wfw_input("t2", "b", "/b.json", wfw_location("")))
+    assert w.is_live("t2") && w.entries.len() == 2
+    assert w.mark_terminal("t2", "a")
+    assert w.is_live("t2") && w.entries.len() == 1
+    assert w.mark_terminal("t2", "b")
+    assert !w.is_live("t2") && w.deadline() == 0 && w.entries.is_empty()
+}
+
+test "is idempotent when the same workflow re-registers" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("t3", "i", "/m.json", wfw_location("")))
+    let due = w.deadline()
+    assert w.register(mut s, wfw_input("t3", "i", "/m-updated.json", wfw_location("")))
+    assert w.entries.len() == 1 && w.entries[0].manifest == "/m-updated.json" && w.deadline() == due
+    assert w.register(mut s, wfw_input("t3", "i", "/m-updated.json", wfw_location("")))
+    assert w.entries.len() == 1 && w.is_live("t3") && w.deadline() == due
+    assert w.mark_terminal("t3", "i")
+    assert !w.is_live("t3") && w.deadline() == 0
+}
+
+test "stays working while the manifest is missing, well past the old 30s cliff" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("slow", "i", "/m.json", wfw_location("")))
+    for _ in 0..15u64 {
+        assert wfw_step(mut w, mut s, 200, wfw_null())
+    }
+    assert w.is_live("slow") && w.entries.len() == 1 && w.deadline() == s.clock() + 4000u64
+    assert wfw_step(mut w, mut s, 200, wfw_completed())
+    assert !w.is_live("slow") && w.deadline() == 0 && w.entries.is_empty()
+    assert !w.mark_terminal("slow", "i")
+}
+
+test "clears a dead launch whose manifest never appears" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("dead", "i", "/never.json", wfw_location("")))
+    assert w.is_live("dead")
+    let steps = 0u64
+    while w.entries.len() > 0 && steps < 200u64 {
+        assert wfw_step(mut w, mut s, 200, wfw_null())
+        steps += 1
+    }
+    assert !w.is_live("dead") && w.entries.is_empty() && w.deadline() == 0
+    assert steps > 150u64 && s.clock() > 600000u64
+    wfw_advance_clock(mut s, s.clock() + 8000u64)
+    w.tick(mut s)
+    assert s.take().is_none() && w.deadline() == 0
+}
+
+test "clears a dead launch whose manifest read keeps failing" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("error", "i", "/broken.json", wfw_location("")))
+    assert w.is_live("error")
+    let steps = 0u64
+    while w.entries.len() > 0 && steps < 200u64 {
+        assert wfw_step(mut w, mut s, 500, wfw_error())
+        steps += 1
+    }
+    assert !w.is_live("error") && w.entries.is_empty() && w.deadline() == 0
+    assert steps > 150u64 && w.entries.is_empty()
+    wfw_advance_clock(mut s, s.clock() + 8000u64)
+    w.tick(mut s)
+    assert s.take().is_none()
+}
+
+test "keeps polling a running manifest and never overlaps ticks" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("live", "i", "/m.json", wfw_location("")))
+    for _ in 0..3u64 {
+        assert wfw_step(mut w, mut s, 200, wfw_running_plain())
+    }
+    assert w.is_live("live") && w.entries[0].seen && w.deadline() == s.clock() + 4000u64
+    let request_opt = wfw_launch(mut w, mut s)
+    let .Some(pending) = request_opt else { assert false; return }
+    assert w.deadline() == 0
+    wfw_advance_clock(mut s, s.clock() + 4000u64)
+    w.tick(mut s)
+    assert s.take().is_none()
+    assert s.accept(pending, 200, wfw_running_plain(), "")
+    w.update(mut s)
+    assert w.is_live("live") && w.deadline() == s.clock() + 4000u64
+    assert wfw_step(mut w, mut s, 200, wfw_completed())
+    assert !w.is_live("live") && w.deadline() == 0
+}
+
+test "clears a running manifest when its own progress is stale" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("stale", "i", "/stale.json", wfw_location("")))
+    assert w.is_live("stale")
+    let stale_time = s.wall_ms.saturating_sub(10800000i64).saturating_sub(1i64)
+    assert wfw_step(mut w, mut s, 200, wfw_running_at(stale_time))
+    assert !w.is_live("stale") && w.entries.is_empty() && w.deadline() == 0
+}
+
+test "expires repeatedly successful timestamp-free running and unknown snapshots without extending their age on register" {
+    for status in ["running", "unknown"] {
+        let s = provide { std.sys.Host } { wfw_test_connection()? }
+        let w = WorkflowWatch.new()
+        let input = wfw_input("fallback", "i", "/fallback.json", wfw_location(""))
+        let registered = s.wall_ms
+        assert w.register(mut s, input)
+        for _ in 0..3u64 {
+            assert wfw_step(mut w, mut s, 200, wfw_timestamp_free(status))
+        }
+        assert w.is_live("fallback") && w.entries[0].seen
+        s.wall_ms = registered.saturating_add(10800000i64).saturating_sub(4000i64)
+        assert wfw_step(mut w, mut s, 200, wfw_timestamp_free(status))
+        assert w.is_live("fallback")
+        assert w.register(mut s, input)
+        assert w.entries.len() == 1 && w.entries[0].registered_ms == registered
+        let due = w.deadline()
+        assert wfw_step(mut w, mut s, 200, wfw_timestamp_free(status))
+        assert !w.is_live("fallback") && w.entries.is_empty() && w.deadline() == 0
+        wfw_advance_clock(mut s, s.clock() + 8000u64)
+        w.tick(mut s)
+        assert s.take().is_none() && w.deadline() == 0 && due != 0
+        assert !w.mark_terminal("fallback", "i")
+    }
+}
+
+test "keeps an old registration live when the workflow reports fresh progress" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("fresh", "i", "/fresh.json", wfw_location("")))
+    let first_opt = wfw_launch(mut w, mut s)
+    let .Some(first) = first_opt else { assert false; return }
+    assert s.accept(first, 200, wfw_running_at(s.wall_ms), "")
+    w.update(mut s)
+    assert w.is_live("fresh") && w.entries.len() == 1
+    let snapshot_live = w.live.clone()
+    let snapshot_rev = w.revision
+    s.wall_ms = s.wall_ms.saturating_add(10800000i64 * 2i64)
+    let second_opt = wfw_launch(mut w, mut s)
+    let .Some(second) = second_opt else { assert false; return }
+    assert s.accept(second, 200, wfw_running_at(s.wall_ms), "")
+    w.update(mut s)
+    assert w.is_live("fresh") && w.revision == snapshot_rev && w.live == snapshot_live
+    assert w.mark_terminal("fresh", "i")
+    assert !w.is_live("fresh") && w.deadline() == 0
+}
+
+test "honors fresh run and agent activity fields beyond the fallback lifetime" {
+    let cases: Vec<WfwActivityCase> = [
+        WfwActivityCase { surface:"run", field:"startTime" },
+        WfwActivityCase { surface:"phased", field:"queuedAt" },
+        WfwActivityCase { surface:"phased", field:"startedAt" },
+        WfwActivityCase { surface:"phased", field:"lastProgressAt" },
+        WfwActivityCase { surface:"unphased", field:"queuedAt" },
+        WfwActivityCase { surface:"unphased", field:"startedAt" },
+        WfwActivityCase { surface:"unphased", field:"lastProgressAt" }
+    ]
+    for item in cases {
+        let s = provide { std.sys.Host } { wfw_test_connection()? }
+        let w = WorkflowWatch.new()
+        assert w.register(mut s, wfw_input("timed", "i", "/timed.json", wfw_location("")))
+        assert wfw_step(mut w, mut s, 200, wfw_null())
+        s.wall_ms = s.wall_ms.saturating_add(10800000i64 * 2i64)
+        let before_rev = w.revision
+        let before_live = w.live.clone()
+        let body = wfw_activity(item.surface, item.field, s.wall_ms)
+        assert wfw_step(mut w, mut s, 200, body)
+        assert w.is_live("timed") && w.entries.len() == 1
+        assert w.revision == before_rev && w.live == before_live && w.deadline() != 0
+    }
+}
+
+test "uses fallback age when a duration has no start time and is not an activity timestamp" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("duration", "i", "/duration.json", wfw_location("")))
+    assert wfw_step(mut w, mut s, 200, wfw_duration(108000000u64))
+    assert w.is_live("duration") && w.entries[0].seen
+    s.wall_ms = s.wall_ms.saturating_add(10800000i64)
+    assert wfw_step(mut w, mut s, 200, wfw_duration(108000000u64))
+    assert !w.is_live("duration") && w.deadline() == 0 && w.entries.is_empty()
+}
+
+test "retains the longer seen-snapshot fallback for subsequent null and error responses" {
+    for response in ["null", "error"] {
+        let s = provide { std.sys.Host } { wfw_test_connection()? }
+        let w = WorkflowWatch.new()
+        assert w.register(mut s, wfw_input("seen", "i", "/seen.json", wfw_location("")))
+        assert wfw_step(mut w, mut s, 200, wfw_running_plain())
+        assert w.is_live("seen") && w.entries[0].seen
+        let code = if response == "null" { 200u64 } else { 500u64 }
+        let body = if response == "null" { wfw_null() } else { wfw_error() }
+        s.wall_ms = s.wall_ms.saturating_add(660000i64)
+        assert wfw_step(mut w, mut s, code, body)
+        assert w.is_live("seen")
+        s.wall_ms = s.wall_ms.saturating_add(10800000i64)
+        assert wfw_step(mut w, mut s, code, body)
+        assert !w.is_live("seen") && w.deadline() == 0 && w.entries.is_empty()
+    }
+}
+
+test "fences an old pending terminal or error result after a same-key owner refresh" {
+    for settle in ["terminal", "error"] {
+        let s = provide { std.sys.Host } { wfw_test_connection()? }
+        let w = WorkflowWatch.new()
+        assert w.register(mut s, wfw_input("owner", "i", "/old.json", wfw_location("")))
+        let request_opt = wfw_launch(mut w, mut s)
+        let .Some(pending) = request_opt else { assert false; return }
+        let old_payload = std.json.Cursor.new(pending.body).field("payload")?
+        assert old_payload.field("manifestPath")?.as_str()? == "/old.json"
+        s.wall_ms = s.wall_ms.saturating_add(660000i64)
+        let refreshed = WorkflowWatchInput {
+            thread:"owner", item:"i", manifest:"/latest.json",
+            location:wfw_location("latest-host"), transcript:.Some("/latest-transcripts")
+        }
+        assert w.register(mut s, refreshed)
+        assert w.is_live("owner")
+        let before_rev = w.revision
+        let before_live = w.live.clone()
+        if settle == "terminal" {
+            assert s.accept(pending, 200, wfw_completed(), "")
+        } else {
+            assert s.accept(pending, 500, wfw_error(), "")
+        }
+        w.update(mut s)
+        assert w.is_live("owner") && w.revision == before_rev && w.live == before_live
+        assert w.entries.len() == 1 && w.deadline() != 0
+        let next_opt = wfw_launch(mut w, mut s)
+        let .Some(next) = next_opt else { assert false; return }
+        let payload = std.json.Cursor.new(next.body).field("payload")?
+        assert payload.field("manifestPath")?.as_str()? == "/latest.json"
+        let location = payload.field("location")?
+        assert location.field("kind")?.as_str()? == "windows"
+        assert location.field("path")?.as_str()? == "C:/repo"
+        assert location.field("remoteServerId")?.as_str()? == "latest-host"
+        assert payload.field("transcriptDir")?.as_str()? == "/latest-transcripts"
+        assert payload.get_field("includeAgentChats")?.is_none()
+        assert s.accept(next, 200, wfw_running_at(s.wall_ms), "")
+        w.update(mut s)
+        assert w.is_live("owner") && w.entries.len() == 1
+    }
+}
+
+test "does not reset timestamp-free age when the source changes" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("age", "i", "/old.json", wfw_location("")))
+    assert wfw_step(mut w, mut s, 200, wfw_running_plain())
+    assert w.is_live("age") && w.entries[0].seen
+    s.wall_ms = s.wall_ms.saturating_add(10800000i64)
+    assert w.register(mut s, wfw_input("age", "i", "/new.json", wfw_location("new-host")))
+    let request_opt = wfw_launch(mut w, mut s)
+    let .Some(request) = request_opt else { assert false; return }
+    let payload = std.json.Cursor.new(request.body).field("payload")?
+    assert payload.field("manifestPath")?.as_str()? == "/new.json"
+    assert payload.field("location")?.field("remoteServerId")?.as_str()? == "new-host"
+    assert s.accept(request, 200, wfw_running_plain(), "")
+    w.update(mut s)
+    assert !w.is_live("age") && w.deadline() == 0 && w.entries.is_empty()
+}
+
+test "preserves same-key re-registration while an old terminal or error promise settles without overlapping batches" {
+    for settle in ["terminal", "error"] {
+        let s = provide { std.sys.Host } { wfw_test_connection()? }
+        let w = WorkflowWatch.new()
+        assert w.register(mut s, wfw_input("reopen", "i", "/old.json", wfw_location("")))
+        let request_opt = wfw_launch(mut w, mut s)
+        let .Some(pending) = request_opt else { assert false; return }
+        assert w.mark_terminal("reopen", "i")
+        assert !w.is_live("reopen") && w.entries.is_empty() && w.deadline() == 0
+        assert w.register(mut s, wfw_input("reopen", "i", "/new.json", wfw_location("")))
+        assert w.is_live("reopen") && w.entries.len() == 1 && w.deadline() == 0
+        wfw_advance_clock(mut s, s.clock() + 12000u64)
+        w.tick(mut s)
+        assert s.take().is_none() && w.deadline() == 0 && w.entries.len() == 1
+        if settle == "terminal" {
+            assert s.accept(pending, 200, wfw_completed(), "")
+        } else {
+            assert s.accept(pending, 500, wfw_error(), "")
+        }
+        w.update(mut s)
+        assert w.is_live("reopen") && w.deadline() == s.clock() + 4000u64
+        let next_opt = wfw_launch(mut w, mut s)
+        let .Some(next) = next_opt else { assert false; return }
+        let payload = std.json.Cursor.new(next.body).field("payload")?
+        assert payload.field("manifestPath")?.as_str()? == "/new.json"
+        assert s.accept(next, 200, wfw_running_plain(), "")
+        w.update(mut s)
+        assert w.is_live("reopen") && w.entries.len() == 1
+    }
+}
+
+test "consumes a removed entry's pending promise before allowing a new batch" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("removed", "i", "/removed.json", wfw_location("")))
+    let request_opt = wfw_launch(mut w, mut s)
+    let .Some(pending) = request_opt else { assert false; return }
+    assert w.mark_terminal("removed", "i")
+    assert !w.is_live("removed") && w.deadline() == 0 && w.entries.is_empty()
+    assert s.accept(pending, 200, wfw_running_plain(), "")
+    w.update(mut s)
+    assert !w.is_live("removed") && w.entries.is_empty() && w.deadline() == 0
+    assert w.register(mut s, wfw_input("next", "i", "/next.json", wfw_location("")))
+    assert w.is_live("next") && w.deadline() != 0
+    assert wfw_step(mut w, mut s, 200, wfw_completed())
+    assert !w.is_live("next") && w.deadline() == 0 && w.entries.is_empty()
+}
+
+test "workflow watch registration rejects malformed sources and unavailable scopes without marking live" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert !w.register(mut s, wfw_input("t", "i", "", wfw_location("")))
+    assert !w.register(mut s, wfw_input("t", "i", "/m.json", "not json"))
+    assert !w.register(mut s, wfw_input("t", "i", "/m.json", "{\"kind\":\"bogus\",\"path\":\"/repo\"}"))
+    assert !w.register(mut s, wfw_input("", "i", "/m.json", wfw_location("")))
+    assert w.entries.is_empty() && w.live.is_empty()
+    let scopes = s.scopes
+    s.scopes = 0
+    assert !w.register(mut s, wfw_input("t", "i", "/m.json", wfw_location("")))
+    assert w.entries.is_empty() && !w.is_live("t")
+    s.scopes = scopes
+    assert w.register(mut s, wfw_input("t", "i", "/m.json", wfw_location("")))
+    assert w.is_live("t") && w.entries.len() == 1
+}
+
+test "workflow watch clears and releases pending reads when the connection authority changes" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("t", "i", "/m.json", wfw_location("")))
+    let request_opt = wfw_launch(mut w, mut s)
+    assert request_opt is .Some(_)
+    s.disconnect()
+    w.update(mut s)
+    assert !w.is_live("t") && w.entries.is_empty() && w.live.is_empty() && w.deadline() == 0
+    let revision = w.revision
+    w.update(mut s)
+    assert w.revision == revision && w.entries.is_empty()
+    assert s.take().is_none()
+}
+
+test "workflow watch retains same-authority entries through recovery and baseline gaps" {
+    let s = provide { std.sys.Host } { wfw_test_connection()? }
+    let w = WorkflowWatch.new()
+    assert w.register(mut s, wfw_input("t", "i", "/m.json", wfw_location("")))
+    let due = w.deadline()
+    assert due != 0
+    s.phase = .Recovering
+    wfw_advance_clock(mut s, due)
+    w.tick(mut s)
+    assert s.take().is_none()
+    assert w.is_live("t") && w.entries.len() == 1
+    let retry_due = w.deadline()
+    assert retry_due > s.clock()
+    s.phase = .Live
+    let first_opt = wfw_launch(mut w, mut s)
+    let .Some(first) = first_opt else { assert false; return }
+    assert s.accept(first, 200, wfw_running_plain(), "")
+    w.update(mut s)
+    assert w.is_live("t") && w.entries[0].seen && w.deadline() == s.clock() + 4000u64
+    let pending_opt = wfw_launch(mut w, mut s)
+    let .Some(pending) = pending_opt else { assert false; return }
+    s.refresh_due = true
+    assert s.awaiting_baseline() && !s.can_call("workflowGetRun")
+    assert w.register(mut s, wfw_input("t", "i", "/m.json", wfw_location("")))
+    assert w.is_live("t") && w.entries.len() == 1
+    wfw_advance_clock(mut s, s.clock() + 4000u64)
+    w.tick(mut s)
+    assert s.take().is_none() && w.is_live("t") && w.entries.len() == 1
+    assert s.accept(pending, 200, wfw_running_plain(), "")
+    w.update(mut s)
+    assert w.is_live("t") && w.entries.len() == 1 && w.entries[0].seen
+    let pause_due = w.deadline()
+    assert pause_due > s.clock()
+    s.refresh_due = false
+    assert !s.awaiting_baseline() && s.can_call("workflowGetRun")
+    assert wfw_step(mut w, mut s, 200, wfw_completed())
+    assert !w.is_live("t") && w.entries.is_empty() && w.deadline() == 0
+}

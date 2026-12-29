@@ -125,7 +125,7 @@ pub fn Model.news_action(mut s:Model,action:NewsAction,mut cmds:ui.Cmds<Msg>) {
             } else {s.open_options("usage",true)}
         }
         .RunAppCommand {command_id}=>{
-            if command(s,command_id) is .Some(message) {
+            if command(s,command_id,s.keys.focus) is .Some(message) {
                 s.news.device.record("command:$command_id",s.news.now)
                 cmds.send(move message)
             }

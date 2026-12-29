@@ -31,6 +31,8 @@ pub struct ToolSegment {
     pub stats: Option<EditStats> = .None
     pub label: str = ""
     pub expanded: bool = false
+    /// Several edits of one file read as a single row.
+    pub row: Option<CallRow> = .None
 }
 
 pub struct ToolGroup {

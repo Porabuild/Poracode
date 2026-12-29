@@ -52,7 +52,8 @@ pub fn device_field(key:str) -> bool {
         "terminalPosition" | "collapseTerminalComposer" | "cliPickerTarget" | "scrollSpeed" |
         "terminalFontFamily" | "agentTerminalFontSize" | "terminalPanelFontSize" |
         "followUpBehavior" | "threadRemoveAction" | "openChatPullRequests" |
-        "confirmThreadDelete" | "workspaces" => true
+        "threadDocksOrder" | "threadToolRailOffset" |
+        "confirmThreadDelete" | "skipRevertConfirm" | "workspaces" => true
         _ => false
     }
 }

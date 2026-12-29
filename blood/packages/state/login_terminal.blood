@@ -1,0 +1,277 @@
+namespace state
+
+/// Outcome of one sign-in or install command, matched to its caller by shell.
+pub struct LoginTerminalResult {
+    pub shell_id: str = ""
+    pub exit_code: i64 = 0
+}
+
+/// One shell owned by the overlay. `receipt` is set until the host confirms
+/// the start; `closing` closes a shell whose start is still in flight.
+priv struct LoginTerminalRun {
+    shell_id: str = ""
+    flow: u64 = 0
+    receipt: u64 = 0
+    epoch: u64 = 0
+    closing: bool = false
+    script: TerminalTabsScriptSession = TerminalTabsScriptSession {}
+}
+
+/// Runs the sign-in terminal on the connected host. `LoginSessionState`
+/// decides what should happen; this type performs it: it starts the shell,
+/// types the command once the prompt is ready, and reports how it ended.
+pub struct LoginTerminal {
+    pub session: LoginSessionState = LoginSessionState {}
+    pub results: Vec<LoginTerminalResult> = []
+    pub links: Vec<str> = []
+    pub notice: str = ""
+    pub notice_serial: u64 = 0
+    /// Localized text for a shell that could not start; `{0}` is the agent.
+    pub unable: str = "Unable to open {0} login."
+    priv runs: Vec<LoginTerminalRun> = []
+    priv host: str = ""
+    priv client: str = ""
+    priv endpoint: str = ""
+}
+
+pub fn LoginTerminal.new() -> LoginTerminal { LoginTerminal {} }
+
+/// The shell the overlay shows, or empty when the overlay is closed.
+pub fn LoginTerminal.shell(l: LoginTerminal) -> str {
+    if l.session.active is .Some(active) { return active.shell_id.clone() }
+    ""
+}
+
+pub fn LoginTerminal.is_open(l: LoginTerminal) -> bool { l.session.active.is_some() }
+
+pub fn LoginTerminal.owns(l: LoginTerminal, shell_id: str) -> bool {
+    !shell_id.is_empty() && l.runs.any { run => run.shell_id == shell_id }
+}
+
+/// Shells belong to one host. A different host abandons the open command, and
+/// ids carry this client's nonce so two clients never share a shell.
+pub fn LoginTerminal.bind(mut l: LoginTerminal, c: Connection) {
+    if l.host == c.host_id && l.client == c.nonce && l.endpoint == c.endpoint { return }
+    if !l.host.is_empty() {
+        for flow in l.session.flows {
+            if !flow.fired { l.results.push(LoginTerminalResult { shell_id: flow.shell_id.clone(), exit_code: -1 }) }
+        }
+        l.session.flows.clear()
+        l.session.intents.clear()
+        l.session.active = .None
+        l.runs.clear()
+    }
+    l.host = c.host_id.clone()
+    l.client = c.nonce.clone()
+    l.endpoint = c.endpoint.clone()
+    l.session.id_prefix = c.nonce.clone()
+}
+
+/// Close the overlay on the user's request. Escape stays with the terminal.
+pub fn LoginTerminal.close(mut l: LoginTerminal, mut c: Connection, now: u64) {
+    let shell_id = l.shell()
+    if shell_id.is_empty() { return }
+    let _ = l.session.force_close(shell_id, true, now)
+    l.pump(mut c, now)
+}
+
+priv fn LoginTerminal.say(mut l: LoginTerminal, text: str) {
+    l.notice = text.clone()
+    l.notice_serial += 1
+}
+
+priv fn LoginTerminal.run_index(l: LoginTerminal, shell_id: str) -> Option<u64> {
+    l.runs.find_index { run => run.shell_id == shell_id }
+}
+
+priv fn LoginTerminal.start(mut l: LoginTerminal, mut c: Connection, intent: LoginSessionIntent, now: u64) {
+    let start = TerminalTabsStartShell {
+        shell_id: intent.shell_id.clone(), project_location: intent.project_location.clone()
+        start_in_home: intent.start_in_home, windows_shell_runtime: intent.windows_shell_runtime.clone()
+    }
+    if c.terminals.len() < 24 {
+        if (try shell_command(c, start)) is .Ok(command) {
+            if (try c.request_json("terminal-start", command)) is .Ok(receipt) {
+                l.runs.push(LoginTerminalRun {
+                    shell_id: intent.shell_id.clone(), flow: intent.flow_id, receipt, epoch: c.epoch
+                    // This client asked for the shell, so a prompt that is
+                    // already in the first snapshot belongs to it.
+                    script: TerminalTabsScriptSession { observed_spawn_reset: true }
+                })
+                return
+            }
+        }
+    }
+    let error = l.unable.replace("{0}", intent.label)
+    let _ = l.session.shell_result(intent.shell_id, false, error, now)
+}
+
+priv fn LoginTerminal.perform(mut l: LoginTerminal, mut c: Connection, now: u64) {
+    while l.session.take_intent() is .Some(intent) {
+        if intent.kind == "shell-start" { l.start(mut c, intent, now) }
+        else if intent.kind == "shell-write" {
+            if l.run_index(intent.shell_id) is .Some(i) { l.runs[i].script.write_data = "${intent.command}\r" }
+        }
+        else if intent.kind == "shell-close" {
+            let .Some(i) = l.run_index(intent.shell_id) else { continue }
+            if l.runs[i].receipt != 0 { l.runs[i].closing = true; continue }
+            let _ = (try c.terminal_close(intent.shell_id)).is_ok()
+            let _ = l.runs.try_remove(i)
+        }
+        else if intent.kind == "command-complete" {
+            l.results.push(LoginTerminalResult { shell_id: intent.shell_id.clone(), exit_code: intent.exit_code })
+        }
+        else if intent.kind == "browser-open" { l.links.push(intent.target.clone()) }
+        else if intent.kind.starts_with("toast-") { l.say(intent.value) }
+    }
+}
+
+priv fn LoginTerminal.settle(mut l: LoginTerminal, mut c: Connection, now: u64) {
+    let index = 0u64
+    while index < l.runs.len() {
+        let token = l.runs[index].receipt
+        if token == 0 { index += 1; continue }
+        let epoch = l.runs[index].epoch
+        let id = l.runs[index].shell_id.clone()
+        let label = l.label(id)
+        let failure = l.unable.replace("{0}", label)
+        let owner = CatalogAuthority { host: l.host.clone(), client: l.client.clone(), endpoint: l.endpoint.clone(), epoch }
+        if epoch != c.epoch || !c.issued_to(token, owner) {
+            // The host may have started it. Nobody can use it now, so close it.
+            if c.issued_to(token, owner) { c.retire_epoch(token, epoch) }
+            let _ = (try c.terminal_close(id)).is_ok()
+            let _ = l.runs.try_remove(index)
+            let _ = l.session.shell_result(id, false, failure, now)
+            continue
+        }
+        let .Some(reply) = c.receipt(token) else { index += 1; continue }
+        let ok = reply.ok() && (std.json.Cursor.new(reply.data).bool_or("ok", false) ?? false)
+        if !ok {
+            let error = if reply.explanation().is_empty() { failure } else { reply.explanation().to_owned() }
+            let _ = l.runs.try_remove(index)
+            let _ = l.session.shell_result(id, false, error, now)
+            continue
+        }
+        l.runs[index].receipt = 0
+        let _ = l.session.shell_result(id, true, "", now)
+        if l.runs[index].closing {
+            let _ = (try c.terminal_close(id)).is_ok()
+            let _ = l.runs.try_remove(index)
+            continue
+        }
+        if (try c.watch_terminal(id, true)).is_err() {
+            l.say(failure)
+            let _ = l.session.force_close(id, true, now)
+            index += 1
+            continue
+        }
+        for feed in mut c.terminals {
+            if feed.id == id { feed.bind_run(l.runs[index].flow); break }
+        }
+        index += 1
+    }
+}
+
+priv fn LoginTerminal.label(l: LoginTerminal, shell_id: str) -> str {
+    for flow in l.session.flows { if flow.shell_id == shell_id { return flow.label.clone() } }
+    ""
+}
+
+/// Type the command once. A refused write leaves the terminal open, so the
+/// person can still read it and close it.
+priv fn LoginTerminal.write(mut l: LoginTerminal, mut c: Connection, index: u64) {
+    l.runs[index].script.armed = false
+    l.runs[index].script.scheduled = false
+    l.runs[index].script.due_ms = 0
+    let data = l.runs[index].script.write_data.clone()
+    if data.is_empty() { return }
+    let _ = (try c.terminal_input(l.runs[index].shell_id, data)).is_ok()
+}
+
+priv fn LoginTerminal.prompt(mut l: LoginTerminal, mut c: Connection, index: u64, data: str, now: u64) {
+    if terminal_tabs_prompt_push(mut l.runs[index].script.prompt, data) == .Ready {
+        l.write(mut c, index)
+        return
+    }
+    l.runs[index].script.scheduled = true
+    l.runs[index].script.due_ms = now + l.runs[index].script.prompt.delay_ms
+}
+
+priv fn LoginTerminal.read(mut l: LoginTerminal, mut c: Connection, now: u64) {
+    for index in 0..l.runs.len() {
+        if l.runs[index].receipt != 0 { continue }
+        let id = l.runs[index].shell_id.clone()
+        let .Some(at) = c.terminals.find_index { feed => feed.id == id } else { continue }
+        if !c.terminals[at].has_tab_activity() { continue }
+        let watch = c.terminals[at].watch_serial
+        let row = std.mem.replace(mut c.terminals[at].routed, RoutedTerminalOutput {
+            run: l.runs[index].flow, epoch: c.terminals[at].connection_epoch, watch
+        })
+        if row.epoch != c.epoch || row.watch != watch { continue }
+        for event in row.events {
+            match event {
+                .Output(data) => {
+                    if l.runs[index].script.armed { l.prompt(mut c, index, data, now) }
+                    let _ = l.session.on_output(id, data, now)
+                }
+                .Snapshot(snapshot) => {
+                    let _ = l.session.on_snapshot(id, snapshot.data, now)
+                    if l.runs[index].script.armed && snapshot.running && !snapshot.data.is_empty() {
+                        terminal_tabs_prompt_reset(mut l.runs[index].script.prompt)
+                        l.prompt(mut c, index, snapshot.data, now)
+                    }
+                }
+                .Reset | .GenerationBoundary { .. } => {
+                    // A replaced shell lost the command. Type it again.
+                    terminal_tabs_prompt_reset(mut l.runs[index].script.prompt)
+                    l.runs[index].script.armed = true
+                    l.runs[index].script.scheduled = false
+                    l.runs[index].script.due_ms = 0
+                }
+                _ => {}
+            }
+        }
+        if row.exited { let _ = l.session.on_exited(id, now) }
+    }
+}
+
+/// Settle replies, read output and run timers. Cheap when nothing is open.
+pub fn LoginTerminal.pump(mut l: LoginTerminal, mut c: Connection, now: u64) {
+    l.bind(c)
+    if l.session.flows.is_empty() && l.session.intents.is_empty() && l.runs.is_empty() { return }
+    l.perform(mut c, now)
+    l.settle(mut c, now)
+    l.read(mut c, now)
+    for index in 0..l.runs.len() {
+        let script = l.runs[index].script
+        if script.armed && script.scheduled && now >= script.due_ms { l.write(mut c, index) }
+    }
+    l.session.advance(now)
+    l.perform(mut c, now)
+    let at = l.session.flows.len()
+    while at > 0 {
+        at -= 1
+        let id = l.session.flows[at].shell_id.clone()
+        if l.session.flows[at].fired && !l.session.active_is(id) && !l.owns(id) {
+            let _ = l.session.flows.try_remove(at)
+        }
+    }
+}
+
+pub fn LoginTerminal.next_wakeup(l: LoginTerminal) -> u64 {
+    let next = 0u64
+    for run in l.runs {
+        if run.script.armed && run.script.scheduled && (next == 0 || run.script.due_ms < next) { next = run.script.due_ms }
+    }
+    for flow in l.session.flows {
+        if flow.close_at != 0 && (next == 0 || flow.close_at < next) { next = flow.close_at }
+        if !flow.fired && !flow.watch_done && (next == 0 || flow.timeout_at < next) { next = flow.timeout_at }
+        if !flow.url.done && flow.url.flush_at != 0 && (next == 0 || flow.url.flush_at < next) { next = flow.url.flush_at }
+    }
+    next
+}
+
+/// Take finished commands. Each result is reported once.
+pub fn LoginTerminal.take_results(mut l: LoginTerminal) -> Vec<LoginTerminalResult> {
+    std.mem.replace(mut l.results, [])
+}

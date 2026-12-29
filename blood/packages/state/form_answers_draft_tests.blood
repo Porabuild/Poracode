@@ -1,0 +1,181 @@
+namespace state
+
+priv fn fad_test_form_ab() -> protocol.MessageReplyForm {
+    let payload = r#"{"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"},{"optionId":"B","label":"B"}]}]}}"#
+    let parsed = protocol.form_answers_read_reply_form(payload)
+    let .Some(form) = parsed else { return protocol.MessageReplyForm {} }
+    form
+}
+
+priv fn fad_test_form_ab_detail() -> protocol.MessageReplyForm {
+    let payload = r#"{"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"A","label":"A"},{"optionId":"B","label":"B"}]},{"id":"detail","question":"Details?","options":null}]}}"#
+    let parsed = protocol.form_answers_read_reply_form(payload)
+    let .Some(form) = parsed else { return protocol.MessageReplyForm {} }
+    form
+}
+
+priv fn fad_test_form_other() -> protocol.MessageReplyForm {
+    let payload = r#"{"replyForm":{"questions":[{"id":"scope","question":"Which scope?","options":[{"optionId":"C","label":"C"}]}]}}"#
+    let parsed = protocol.form_answers_read_reply_form(payload)
+    let .Some(form) = parsed else { return protocol.MessageReplyForm {} }
+    form
+}
+
+test "draft gates blank submit and builds the selected answer" {
+    let form = fad_test_form_ab()
+    let draft = form_answers_draft_new(form, "question")
+    assert !form_answers_draft_all_answered(draft)
+    assert form_answers_draft_submission(draft).is_none()
+    assert form_answers_draft_can_submit(draft, true, .None) == false
+    assert form_answers_draft_submit(mut draft, true, .None).is_none()
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    assert form_answers_draft_all_answered(draft)
+    let submission = form_answers_draft_submit(mut draft, true, .None)
+    let .Some(request) = submission else { assert false; return }
+    assert request.prompt == "Which scope?\nA"
+    assert protocol.form_answers_question_answer_json(request.question_answer) == r#"{"sourceItemId":"question","questions":[{"header":"","question":"Which scope?","selected":[{"label":"A"}]}]}"#
+    assert !form_answers_draft_visible(draft)
+    assert draft.submitting && draft.submitted && draft.submit_count == 1
+    assert form_answers_draft_submit(mut draft, true, .None).is_none()
+}
+
+test "draft collects multiple answers including trimmed free text" {
+    let form = fad_test_form_ab_detail()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_select_option(mut draft, "scope", "B")
+    assert draft.active_index == 1
+    assert !form_answers_draft_all_answered(draft)
+    assert form_answers_draft_submission(draft).is_none()
+    assert form_answers_draft_set_direct(mut draft, "detail", "  custom detail  ")
+    assert draft.active_index == 1
+    assert form_answers_draft_all_answered(draft)
+    let submission = form_answers_draft_submission(draft)
+    let .Some(request) = submission else { assert false; return }
+    assert request.prompt == "Which scope?\nB\n\nDetails?\ncustom detail"
+    assert protocol.form_answers_question_answer_json(request.question_answer) == r#"{"sourceItemId":"question","questions":[{"header":"","question":"Which scope?","selected":[{"label":"B"}]},{"header":"","question":"Details?","selected":[],"customAnswer":"custom detail"}]}"#
+}
+
+test "draft trims a custom answer and prevents a second in-flight send" {
+    let form = fad_test_form_ab()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_set_custom(mut draft, "scope", "  another scope  ")
+    assert form_answers_draft_all_answered(draft)
+    let submission = form_answers_draft_submission(draft)
+    let .Some(request) = submission else { assert false; return }
+    assert request.prompt == "Which scope?\nanother scope"
+    assert protocol.form_answers_question_answer_json(request.question_answer) == r#"{"sourceItemId":"question","questions":[{"header":"","question":"Which scope?","selected":[],"customAnswer":"another scope"}]}"#
+    let first = form_answers_draft_submit(mut draft, true, .None)
+    assert first.is_some() && draft.submitting && draft.submit_count == 1
+    assert form_answers_draft_submit(mut draft, true, .None).is_none()
+}
+
+test "draft uses the latest selected option without a stale choice" {
+    let form = fad_test_form_ab()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    assert form_answers_draft_select_option(mut draft, "scope", "B")
+    let submission = form_answers_draft_submission(draft)
+    let .Some(request) = submission else { assert false; return }
+    assert request.prompt == "Which scope?\nB"
+    assert form_answers_draft_set_custom(mut draft, "scope", "Custom")
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    let replaced = form_answers_draft_submission(draft)
+    let .Some(second) = replaced else { assert false; return }
+    assert second.prompt == "Which scope?\nA"
+    assert form_answers_draft_question_answered(draft, "scope")
+}
+
+test "draft hides immediately on send and restores the choice on definite failure" {
+    let form = fad_test_form_ab()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_select_option(mut draft, "scope", "B")
+    let sent = form_answers_draft_submit(mut draft, true, .None)
+    assert sent.is_some() && !form_answers_draft_visible(draft)
+    assert form_answers_draft_can_submit(draft, true, .None) == false
+    form_answers_draft_settle(mut draft, .DefiniteFailure)
+    assert form_answers_draft_visible(draft)
+    assert !draft.submitting && !draft.submitted
+    assert form_answers_draft_question_answered(draft, "scope")
+    let retry = form_answers_draft_submission(draft)
+    let .Some(request) = retry else { assert false; return }
+    assert request.prompt == "Which scope?\nB"
+    assert form_answers_draft_can_submit(draft, true, .None)
+}
+
+test "draft keeps retry available after definite failure and stays hidden after acceptance or uncertainty" {
+    let form = fad_test_form_ab()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    assert form_answers_draft_submit(mut draft, true, .None).is_some()
+    form_answers_draft_settle(mut draft, .DefiniteFailure)
+    assert form_answers_draft_submit(mut draft, true, .None).is_some()
+    assert draft.submit_count == 2
+    form_answers_draft_settle(mut draft, .Uncertain)
+    assert !form_answers_draft_visible(draft)
+    assert form_answers_draft_submit(mut draft, true, .None).is_none()
+    assert draft.submit_count == 2
+    let accepted = form_answers_draft_new(fad_test_form_ab(), "question")
+    assert form_answers_draft_select_option(mut accepted, "scope", "B")
+    assert form_answers_draft_submit(mut accepted, true, .None).is_some()
+    form_answers_draft_settle(mut accepted, .Accepted)
+    assert !form_answers_draft_visible(accepted)
+    assert form_answers_draft_submit(mut accepted, true, .None).is_none()
+}
+
+test "draft treats whitespace-only text as unanswered and keeps choices exclusive" {
+    let form = fad_test_form_ab_detail()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    assert form_answers_draft_set_custom(mut draft, "scope", "   ")
+    assert !form_answers_draft_question_answered(draft, "scope")
+    assert !form_answers_draft_all_answered(draft)
+    assert form_answers_draft_submission(draft).is_none()
+    assert form_answers_draft_select_option(mut draft, "scope", "B")
+    assert form_answers_draft_question_answered(draft, "scope")
+    assert form_answers_draft_set_direct(mut draft, "detail", "   ")
+    assert !form_answers_draft_question_answered(draft, "detail")
+    assert form_answers_draft_submission(draft).is_none()
+    assert form_answers_draft_set_direct(mut draft, "detail", "Ready")
+    assert form_answers_draft_all_answered(draft)
+    assert !form_answers_draft_select_option(mut draft, "missing", "A")
+}
+
+test "draft keeps independent forms available while another form is in flight" {
+    let first = form_answers_draft_new(fad_test_form_ab(), "question")
+    let second = form_answers_draft_new(fad_test_form_other(), "other-question")
+    assert form_answers_draft_select_option(mut first, "scope", "A")
+    assert form_answers_draft_select_option(mut second, "scope", "C")
+    assert form_answers_draft_submit(mut first, true, .None).is_some()
+    assert !form_answers_draft_visible(first)
+    assert form_answers_draft_visible(second)
+    assert form_answers_draft_can_submit(second, true, .None)
+    let second_submission = form_answers_draft_submission(second)
+    let .Some(second_request) = second_submission else { assert false; return }
+    assert second_request.prompt == "Which scope?\nC"
+    form_answers_draft_settle(mut first, .DefiniteFailure)
+    assert form_answers_draft_visible(first)
+    assert form_answers_draft_can_submit(first, true, .None)
+    assert form_answers_draft_submit(mut second, true, .None).is_some()
+    form_answers_draft_settle(mut second, .Accepted)
+    assert !form_answers_draft_visible(second)
+    assert form_answers_draft_visible(first)
+}
+
+test "draft requires an available thread and no pending reply state before submitting" {
+    let form = fad_test_form_ab()
+    let draft = form_answers_draft_new(form, "question")
+    assert form_answers_draft_select_option(mut draft, "scope", "A")
+    assert !form_answers_draft_can_submit(draft, false, .None)
+    assert form_answers_draft_submit(mut draft, false, .None).is_none()
+    assert !form_answers_draft_can_submit(draft, true, .Pending)
+    assert !form_answers_draft_can_submit(draft, true, .Answered)
+    assert form_answers_draft_submit(mut draft, true, .Pending).is_none()
+    assert form_answers_draft_can_submit(draft, true, .None)
+    assert form_answers_draft_submit(mut draft, true, .Answered).is_none()
+    assert form_answers_draft_submit(mut draft, true, .None).is_some()
+    let archived = form_answers_thread_available(true, "working", true)
+    let inactive = form_answers_thread_available(false, "inactive", false)
+    let resumable = form_answers_thread_available(false, "inactive", true)
+    let idle = form_answers_thread_available(false, "idle", false)
+    assert !archived && !inactive && resumable && idle
+}

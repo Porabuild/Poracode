@@ -25,11 +25,13 @@ pub fn upload_support(caps:std.json.Cursor) -> UploadSupport fails {std.json.Bad
     }
 }
 
-/// A range is a read capability for a previously selected file. Raw bytes
-/// never enter the JSON envelope, a retry cache, or the renderer document.
+/// A range describes a shell lease. File selections and transient package
+/// chunks use separate owners, even if their numeric handles coincide.
+/// Raw bytes never enter the JSON envelope or the auth retry cache.
 @derive(Copy,std.Json)
 pub struct UploadRange {
     pub handle:u32
+    pub transfer:bool=false
     pub offset:u64
     pub count:u64
     pub total:u64
@@ -38,6 +40,10 @@ pub struct UploadRange {
 pub fn UploadRange.valid(part:UploadRange,operation:str) -> bool {
     if part.handle==0 || part.total>MAX_UPLOAD || part.offset>=part.total ||
         part.count==0 || part.count>part.total-part.offset {return false}
+    if part.transfer {
+        return operation=="thread-transfer-upload" && part.total<=THREAD_TRANSFER_PACKAGE_MAX_BYTES &&
+            part.count<=THREAD_TRANSFER_CHUNK_MAX_BYTES
+    }
     match operation {
         "attachment-upload" => part.offset==0 && part.count==part.total && part.total<=ATTACHMENT_LIMIT
         "attachment-upload-chunk" => part.count<=CHUNK_BYTES
@@ -82,9 +88,12 @@ priv fn file_segment(file:AttachedFile) -> str {
     "{\"kind\":\"attachment\",\"path\":${std.json.encode(file.path)}$mime}"
 }
 
-/// Preserve the typed command at the front of the text. Canvas annotations
+/// `extras` carries inline references and review notes. Preserve the typed
+/// command at the front of the text. Canvas annotations
 /// stay adjacent to their own images at the end of the sequence.
-pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>,notes:Vec<PromptSegment>=[]) -> str fails {Rejection} {
+pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>,extras:Vec<PromptSegment>=[]) -> str fails {Rejection} {
+    if extras.len()>4096 {fail .Limit}
+    let notes=appended_notes(extras)
     let segments="["
     let areas=0u64
     for file in files {
@@ -93,11 +102,14 @@ pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>,notes:Vec<PromptSegmen
         if segments.len()>1 {segments.push(",")}
         segments.push(file_segment(file))
     }
-    if notes.len()>4096 {fail .Limit}
-    if !prompt.is_empty() {
+    let parts=link_prompt_segments(prompt,extras)
+    if !parts.is_empty() && !notes.is_empty() {
+        let last=parts.len()-1
+        if parts[last].kind=="text" {parts[last].content.push("\n\n")} else {parts.push(prompt_text("\n\n"))}
+    }
+    for part in parts {
         if segments.len()>1 {segments.push(",")}
-        let text=if notes.is_empty() {prompt.clone()} else {"$prompt\n\n"}
-        segments.push(prompt_segment_json(prompt_text(text)))
+        segments.push(prompt_segment_json(part))
     }
     for index in 0..notes.len() {
         let note=notes[index]

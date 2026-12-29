@@ -77,6 +77,8 @@ pub struct CatalogWalkCommands {
     pub next_command: u64 = 0
 }
 
+pub const CATALOG_WALK_COMMAND_MAX_OUTCOMES: u64 = 64
+
 pub fn CatalogWalkCommands.new(client_id:str) -> CatalogWalkCommands {
     CatalogWalkCommands {client_id:client_id.clone()}
 }
@@ -119,11 +121,11 @@ pub fn catalog_walk_thread_delete_group_body(ids: Vec<str>, project_id: str, wor
 }
 
 pub fn catalog_walk_thread_reorder_body(project_id: str, thread_ids: Vec<str>, target_thread_id: str, placement: str) -> str {
-    "{\"kind\":\"reorder\",\"placement\":${std.json.encode(placement)},\"projectId\":${std.json.encode(project_id)},\"targetThreadId\":${std.json.encode(target_thread_id)},\"threadIds\":${cw_json_ids(thread_ids)}}"
+    protocol.encode_thread_reorder(project_id,thread_ids,target_thread_id,placement)
 }
 
 pub fn catalog_walk_project_reorder_body(project_id: str, target_project_id: str, placement: str) -> str {
-    "{\"kind\":\"reorder\",\"placement\":${std.json.encode(placement)},\"projectId\":${std.json.encode(project_id)},\"targetProjectId\":${std.json.encode(target_project_id)}}"
+    protocol.encode_project_reorder(project_id,target_project_id,placement)
 }
 
 pub fn CatalogWalkCommands.origin_active(q: CatalogWalkCommands, origin: str) -> Option<u64> {
@@ -225,6 +227,9 @@ pub fn CatalogWalkCommands.complete(mut q: CatalogWalkCommands, id: u64, ok: boo
     q.outcomes.push(CatalogWalkCommandOutcome {
         id, kind, ok, error: if ok { "" } else { error }
     })
+    if q.outcomes.len() > CATALOG_WALK_COMMAND_MAX_OUTCOMES {
+        let _ = q.outcomes.try_remove(0)
+    }
     if removal {
         // Remove the active slot, then promote the first queued removal for
         // this origin in dispatch order.
@@ -239,6 +244,9 @@ pub fn CatalogWalkCommands.complete(mut q: CatalogWalkCommands, id: u64, ok: boo
             }
         }
         if promoted != 0 { cw_set_origin(mut q, origin, promoted) }
+    }
+    for i in 0..q.jobs.len() {
+        if q.jobs[i].id == id { let _ = q.jobs.try_remove(i); break }
     }
     true
 }

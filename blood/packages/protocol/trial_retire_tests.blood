@@ -1,0 +1,186 @@
+namespace protocol
+
+priv fn trial_retire_test_candidate(id: str, path: str, branch: str, token: str) -> ExperimentCandidate {
+    ExperimentCandidate {
+        thread_id: id.clone(), agent_kind: "sample", worktree_path: path.clone(),
+        worktree_branch: branch.clone(), worktree_owner_token: token.clone(), worktree_state: .Owned
+    }
+}
+
+priv fn trial_retire_test_record() -> Experiment {
+    Experiment {
+        id: "experiment-1", project_id: "project-1", title: "Experiment",
+        prompt: "Implement it", base_branch: "main", base_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        candidates: [
+            trial_retire_test_candidate("thread-1", "/repo/one", "poracode/one", "experiment-1:thread-1"),
+            trial_retire_test_candidate("thread-2", "/repo/two", "poracode/two", "experiment-1:thread-2")
+        ],
+        status: .Running, created_at: "2026-07-13T00:00:00.000Z",
+        updated_at: "2026-07-13T00:00:00.000Z"
+    }
+}
+
+test "trial retire protocol parses worktree owner and removal replies strictly" {
+    let trees = trial_retire_parse_worktrees(
+        "{\"worktrees\":[{\"path\":\"/repo/one\",\"branch\":\"poracode/one\",\"commit\":\"c\",\"isMain\":false},{\"path\":\"/repo/two\",\"branch\":\"\"}]}")?
+    assert trees.len() == 2 && trees[0].path == "/repo/one" && trees[0].branch == "poracode/one"
+    assert trees[1].path == "/repo/two" && trees[1].branch.is_empty()
+    let bad_trees = [
+        "[]", "{\"worktrees\":{}}", "{\"worktrees\":[{\"path\":\"\",\"branch\":\"b\"}]}",
+        "{\"worktrees\":[{\"path\":7,\"branch\":\"b\"}]}", "{\"worktrees\":[1]}"
+    ]
+    for bad in bad_trees {
+        let parsed: Option<Vec<TrialRetireWorktree>> = try trial_retire_parse_worktrees(bad)
+        assert parsed.is_none()
+    }
+    assert trial_retire_parse_owner("{\"ownerToken\":\"experiment-1:thread-1\"}")? == "experiment-1:thread-1"
+    assert trial_retire_parse_owner("{\"ownerToken\":null}")? == ""
+    assert trial_retire_parse_owner("{\"ownerToken\":\"\"}")? == ""
+    for bad in ["{}", "[]", "{\"ownerToken\":1}", "{\"ownerToken\":\"too long beyond 128 characters beyond 128 characters beyond 128 characters beyond 128 characters beyond 128 characters beyond 128 characters\"}"] {
+        let parsed: Option<str> = try trial_retire_parse_owner(bad)
+        assert parsed.is_none()
+    }
+    let removals = trial_retire_parse_removal_result(
+        "{\"candidates\":[{\"threadId\":\"thread-1\",\"branch\":\"poracode/one\",\"path\":\"/repo/one\"},{\"threadId\":\"thread-2\",\"branch\":\"poracode/two\",\"error\":\"removal failed\",\"path\":null}]}")?
+    assert removals.len() == 2 && removals[0].error.is_empty() && removals[0].path == "/repo/one"
+    assert removals[1].error == "removal failed" && removals[1].path.is_empty()
+    for bad in ["{}", "{\"candidates\":[{\"threadId\":\"\"}]}", "{\"candidates\":[{\"threadId\":\"t\",\"branch\":\"b\",\"error\":1}]}", "{\"candidates\":\"x\"}"] {
+        let parsed: Option<Vec<TrialRetireRemoval>> = try trial_retire_parse_removal_result(bad)
+        assert parsed.is_none()
+    }
+}
+
+test "trial retire protocol builds exact local cleanup payloads and refuses malformed input" {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    assert trial_retire_location_valid(location) && !trial_retire_location_valid("[]") && !trial_retire_location_valid("{} trailing")
+    let listed_payload = trial_retire_list_worktrees_payload(location)
+    let .Some(listed_payload) = listed_payload else { assert false; return }
+    assert listed_payload == "{\"projectLocation\":$location}"
+    let owner_opt = trial_retire_owner_payload(location, "poracode/one")
+    let .Some(owner) = owner_opt else { assert false; return }
+    let owner_row = std.json.Cursor.new(owner)
+    assert owner_row.field("branch")?.as_str()? == "poracode/one"
+    assert trial_retire_owner_payload(location, "").is_none() && trial_retire_owner_payload("[]", "b").is_none()
+    let prepared: Vec<TrialRetirePrepared> = [
+        TrialRetirePrepared { thread_id: "thread-1", branch: "poracode/one", owner_token: "experiment-1:thread-1", worktree_path: "/repo/one" },
+        TrialRetirePrepared { thread_id: "thread-2", branch: "poracode/two", owner_token: "experiment-1:thread-2" }
+    ]
+    let payload_opt = trial_retire_remove_worktrees_payload(location, prepared)
+    let .Some(payload) = payload_opt else { assert false; return }
+    let row = std.json.Cursor.new(payload.clone())
+    assert row.field("projectLocation")?.str_or("path", "")? == "/repo"
+    let list = row.field("candidates")?
+    let count = 0u64
+    let first_path = ""
+    let second_has_path = true
+    while list.next_elem()? is .Some(item) {
+        let id = item.field("threadId")?.as_str()?
+        if count == 0 {
+            first_path = item.field("worktreePath")?.as_str()?
+            assert id == "thread-1" && item.field("ownerToken")?.as_str()? == "experiment-1:thread-1"
+        } else {
+            second_has_path = item.get_field("worktreePath")?.is_some()
+            assert id == "thread-2" && item.field("branch")?.as_str()? == "poracode/two"
+        }
+        count += 1
+    }
+    assert count == 2 && first_path == "/repo/one" && !second_has_path
+    let body_opt = trial_retire_remove_supervisor_body(payload)
+    let .Some(body) = body_opt else { assert false; return }
+    assert body == "{\"name\":\"removeExperimentWorktrees\",\"payload\":$payload}"
+    assert trial_retire_remove_supervisor_body("").is_none()
+    let duplicate: Vec<TrialRetirePrepared> = [prepared[0].clone(), prepared[0].clone()]
+    assert trial_retire_remove_worktrees_payload(location, duplicate).is_none()
+    assert trial_retire_remove_worktrees_payload(location, []).is_none()
+    let too_many: Vec<TrialRetirePrepared> = []
+    for i in 0..9u64 {
+        too_many.push(TrialRetirePrepared { thread_id: "t$i", branch: "b$i", owner_token: "o$i" })
+    }
+    assert trial_retire_remove_worktrees_payload(location, too_many).is_none()
+    let prep_opt = trial_retire_prepare_payload("project-1", location, "/repo/one")
+    let .Some(prep) = prep_opt else { assert false; return }
+    let prep_row = std.json.Cursor.new(prep)
+    assert prep_row.field("projectId")?.as_str()? == "project-1" && prep_row.field("worktreePath")?.as_str()? == "/repo/one"
+    assert trial_retire_prepare_payload("", location, "/repo/one").is_none()
+    assert trial_retire_prepare_payload("p", location, "").is_none()
+    let close_opt = trial_retire_close_path("thread-1")
+    let .Some(close) = close_opt else { assert false; return }
+    assert close == "/api/threads/thread-1/close"
+    let close_space = trial_retire_close_path("thread 1/x")
+    let .Some(close_space) = close_space else { assert false; return }
+    assert close_space == "/api/threads/thread%201%2Fx/close"
+    assert trial_retire_close_path("").is_none()
+}
+
+test "trial retire protocol resolves recorded moved and switched worktrees with owner evidence" {
+    let candidate = trial_retire_test_candidate("thread-1", "/repo/one", "poracode/one", "experiment-1:thread-1")
+    let recorded: Vec<TrialRetireWorktree> = [TrialRetireWorktree { path: "/repo/one", branch: "poracode/one" }]
+    let direct = trial_retire_resolve_worktree(candidate, "", recorded, false)
+    assert direct.kind == .Candidate && direct.path == "/repo/one"
+    let moved: Vec<TrialRetireWorktree> = [TrialRetireWorktree { path: "/repo/moved-one", branch: "poracode/one" }]
+    let recovered = trial_retire_resolve_worktree(candidate, "/repo/stale-one", moved, false)
+    assert recovered.kind == .Candidate && recovered.path == "/repo/moved-one"
+    let switched: Vec<TrialRetireWorktree> = [TrialRetireWorktree { path: "/repo/one", branch: "feature/other" },
+        TrialRetireWorktree { path: "/repo/elsewhere", branch: "poracode/one" }]
+    let refused = trial_retire_resolve_worktree(candidate, "/repo/stale-one", switched, false)
+    assert refused.kind == .SwitchedBranch && refused.path.is_empty()
+    let empty_trees: Vec<TrialRetireWorktree> = []
+    let branch_only = trial_retire_resolve_worktree(candidate, "", empty_trees, false)
+    assert branch_only.kind == .NoWorktree && branch_only.path.is_empty()
+    let windows: Vec<TrialRetireWorktree> = [TrialRetireWorktree { path: "C:\\Work\\One", branch: "poracode/one" }]
+    let win = trial_retire_resolve_worktree(candidate, "c:/work/one/", windows, true)
+    assert win.kind == .Candidate && win.path == "C:\\Work\\One"
+    let other_windows: Vec<TrialRetireWorktree> = [TrialRetireWorktree { path: "C:\\Work\\One", branch: "feature/other" }]
+    let win_switched = trial_retire_resolve_worktree(candidate, "c:/work/one/", other_windows, true)
+    assert win_switched.kind == .SwitchedBranch
+    let case_miss = trial_retire_resolve_worktree(candidate, "c:/work/one/", other_windows, false)
+    assert case_miss.kind == .NoWorktree
+    for path in ["/a/b", "/a/b/", "/a\\b\\", "C:\\Repo\\Work\\", "//a//b//"] {
+        let normalized = trial_retire_normalize_path(path, false)
+        assert !normalized.contains("\\") && !normalized.ends_with("/")
+        assert trial_retire_normalize_path(path, true) == std.text.ascii_lower_str(normalized)
+    }
+}
+
+test "trial retire protocol applies cleanup only to selected candidates and canonical rows" {
+    let record = trial_retire_test_record()
+    let rows = trial_retire_cleanup_rows(record, ["thread-2"])
+    assert rows == "[{\"threadId\":\"thread-2\",\"worktree\":null,\"retire\":\"done\"}]"
+    assert trial_retire_cleanup_rows(record, []) == "[]"
+    let planned = trial_retire_apply_cleanup(record, ["thread-1"], "thread-1", true, "2026-07-13T00:01:00.000Z")
+    let .Some(next) = planned else { assert false; return }
+    assert next.status == .Decided && next.winner_thread_id == "thread-1"
+    assert next.candidates[0].worktree_state == .Removed && next.candidates[0].worktree_path.is_empty()
+    assert next.candidates[1].worktree_state == .Owned && next.candidates[1].worktree_path == "/repo/two"
+    assert next.updated_at == "2026-07-13T00:01:00.000Z"
+    assert trial_retire_apply_cleanup(record, ["thread-1"], "missing", true, "at").is_none()
+    assert trial_retire_apply_cleanup(record, ["thread-1"], "", true, "at").is_none()
+    let partial_opt = trial_retire_cleanup_replace_body("rev-1", record, ["thread-1"], "", false, "at")
+    let .Some(partial) = partial_opt else { assert false; return }
+    let parsed = std.json.Cursor.new(partial)
+    assert parsed.field("kind")?.as_str()? == "replace" && parsed.field("revision")?.as_str()? == "rev-1"
+    let rows_out = parsed.field("rows")?
+    let row_count = 0u64
+    while rows_out.next_elem()? is .Some(item) {
+        assert item.field("threadId")?.as_str()? == "thread-1"
+        row_count += 1
+    }
+    assert row_count == 1
+    assert trial_retire_cleanup_replace_body("", record, [], "", false, "at").is_none()
+    // Every one-candidate cleanup subset keeps the untouched candidate intact.
+    for selected in 0..2u64 {
+        let cleaned: Vec<str> = [record.candidates[selected].thread_id.clone()]
+        let applied = trial_retire_apply_cleanup(record, cleaned, "", false, "at")
+        let .Some(updated) = applied else { assert false; return }
+        for i in 0..2u64 {
+            if i == selected {
+                assert updated.candidates[i].worktree_state == .Removed && updated.candidates[i].worktree_path.is_empty()
+            } else {
+                assert updated.candidates[i].worktree_state == .Owned && !updated.candidates[i].worktree_path.is_empty()
+            }
+        }
+        let serialized = updated.encode()
+        let reparsed = experiment_record(std.json.Cursor.new(serialized))?
+        assert reparsed.candidates.len() == 2 && reparsed.status == .Running
+    }
+}

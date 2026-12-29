@@ -1,0 +1,199 @@
+namespace state
+
+/// Projection ownership matches `ProjectSync`: a paired controller owns only
+/// rows carrying its projection pair; a local controller owns only local rows.
+priv fn hr_project_owned(s: HostReorder, row: Project) -> bool {
+    let meta = project_sync_row(row)
+    if s.connection_key.is_empty() {
+        return meta.remote_server.is_empty() && meta.remote_id.is_empty()
+    }
+    meta.remote_server == s.connection_key && !meta.remote_id.is_empty()
+}
+
+priv fn hr_thread_owned(s: HostReorder, row: Thread) -> bool {
+    let server = handoff_outcome_thread_remote_server_id(row)
+    let remote = handoff_outcome_thread_remote_id(row)
+    if s.connection_key.is_empty() {
+        return server.is_empty() && remote.is_empty()
+    }
+    server == s.connection_key && !remote.is_empty()
+}
+
+/// Host-side project id for one view id, or none when another host owns it.
+priv fn hr_project_host_id(s: HostReorder, c: Connection, project_id: str) -> Option<str> {
+    let found = c.workspace.projects.find_index { row => row.id == project_id }
+    if found is .Some(index) {
+        let row = c.workspace.projects[index]
+        if !hr_project_owned(s, row) { return .None }
+        let meta = project_sync_row(row)
+        if !meta.remote_id.is_empty() { return .Some(meta.remote_id.clone()) }
+        return .Some(row.id.clone())
+    }
+    if s.connection_key.is_empty() {
+        if sidebar_rows_is_projected_remote_project_id(project_id) { return .None }
+        return .Some(project_id.clone())
+    }
+    sidebar_rows_unproject_remote_project_id(s.connection_key, project_id)
+}
+
+/// Host-side thread id for one view id, or none when another host owns it.
+priv fn hr_thread_host_id(s: HostReorder, c: Connection, thread_id: str) -> Option<str> {
+    let found = c.workspace.threads.find_index { row => row.id == thread_id }
+    if found is .Some(index) {
+        let row = c.workspace.threads[index]
+        if !hr_thread_owned(s, row) { return .None }
+        return .Some(handoff_outcome_thread_host_id(row))
+    }
+    if s.connection_key.is_empty() {
+        if sidebar_rows_is_projected_remote_thread_id(thread_id) { return .None }
+        return .Some(thread_id.clone())
+    }
+    sidebar_rows_unproject_remote_thread_id(s.connection_key, thread_id)
+}
+
+/// Paired hosts persist order only after advertising catalog mutations; a
+/// managed host owns its own order.
+priv fn hr_persists_order(s: HostReorder, c: Connection) -> bool {
+    if s.connection_key.is_empty() { return true }
+    if c.descriptor is .Some(env) { return env.catalog_mutations }
+    false
+}
+
+priv fn hr_flat_supported(c: Connection) -> bool {
+    if c.descriptor is .Some(env) { return env.flat_thread_reorder }
+    false
+}
+
+priv fn hr_apply_project_move(
+    rows: Vec<Project>, source_id: str, target_id: str, placement: str,
+) -> Vec<Project> {
+    let ids = catalog_walk_project_ids(rows)
+    let moved = catalog_walk_reorder_ids(ids, source_id, target_id, placement)
+    catalog_walk_order_projects(rows, moved)
+}
+
+priv fn hr_paint_projects(
+    mut s: HostReorder, mut c: Connection, source_id: str, target_id: str, placement: str,
+) -> bool {
+    s.paints += 1
+    let before = catalog_walk_project_ids(c.workspace.projects)
+    let next = hr_apply_project_move(
+        c.workspace.projects, source_id, target_id, placement
+    )
+    let after = catalog_walk_project_ids(next)
+    if before == after { return false }
+    c.workspace.projects = move next
+    c.workspace.index_threads()
+    c.revision += 1
+    true
+}
+
+priv fn hr_thread_project_ids(rows: Vec<Thread>, project_id: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in rows {
+        if row.project == project_id { ids.push(row.id.clone()) }
+    }
+    move ids
+}
+
+priv fn hr_apply_thread_project_move(
+    rows: Vec<Thread>, source_id: str, target_id: str, placement: str,
+) -> Vec<Thread> {
+    let source_index = rows.find_index { row => row.id == source_id }
+    let target_index = rows.find_index { row => row.id == target_id }
+    if source_index is .None || target_index is .None { return rows.clone() }
+    let .Some(si) = source_index else { return rows.clone() }
+    let .Some(ti) = target_index else { return rows.clone() }
+    let project_id = rows[si].project.clone()
+    if rows[ti].project != project_id { return rows.clone() }
+    let project_ids = hr_thread_project_ids(rows, project_id)
+    let moved = catalog_walk_reorder_ids(project_ids, source_id, target_id, placement)
+    let full_ids = catalog_walk_thread_ids(rows)
+    let next_ids: Vec<str> = []
+    let cursor = 0u64
+    for i in 0..rows.len() {
+        if rows[i].project == project_id {
+            if cursor < moved.len() { next_ids.push(moved[cursor].clone()) }
+            else { next_ids.push(full_ids[i].clone()) }
+            cursor += 1
+        } else {
+            next_ids.push(full_ids[i].clone())
+        }
+    }
+    catalog_walk_order_threads(rows, next_ids)
+}
+
+priv fn hr_apply_thread_catalog_move(
+    rows: Vec<Thread>, source_id: str, target_id: str, placement: str,
+) -> Vec<Thread> {
+    let ids = catalog_walk_thread_ids(rows)
+    let moved = catalog_walk_reorder_ids(ids, source_id, target_id, placement)
+    catalog_walk_order_threads(rows, moved)
+}
+
+priv fn hr_paint_threads(
+    mut s: HostReorder, mut c: Connection, scope: HostReorderScope,
+    source_id: str, target_id: str, placement: str,
+) -> bool {
+    s.paints += 1
+    let before = catalog_walk_thread_ids(c.workspace.threads)
+    let current = c.workspace.threads.clone()
+    let next = if scope == .ThreadCatalog {
+        hr_apply_thread_catalog_move(current, source_id, target_id, placement)
+    } else {
+        hr_apply_thread_project_move(current, source_id, target_id, placement)
+    }
+    let after = catalog_walk_thread_ids(next)
+    if before == after { return false }
+    c.workspace.threads = move next
+    c.workspace.index_threads()
+    c.revision += 1
+    true
+}
+
+priv struct HrLocalThreadMove {
+    scope: str
+    source_id: str
+    target_id: str
+    placement: str
+}
+
+priv fn hr_paint_local_threads(
+    mut s: HostReorder, mut c: Connection, req: HrLocalThreadMove,
+) -> bool {
+    if req.scope == "catalog" {
+        hr_paint_threads(mut s, mut c, .ThreadCatalog, req.source_id, req.target_id, req.placement)
+    } else {
+        hr_paint_threads(mut s, mut c, .ThreadProject, req.source_id, req.target_id, req.placement)
+    }
+}
+
+/// Restore the ordering just before one optimistic paint while keeping every
+/// current row object (unrelated metadata updates) and trailing new rows.
+priv fn hr_restore_projects(mut c: Connection, previous: Vec<str>) -> bool {
+    let before = catalog_walk_project_ids(c.workspace.projects)
+    let next = catalog_walk_order_projects(c.workspace.projects, previous)
+    let after = catalog_walk_project_ids(next)
+    if before == after { return false }
+    c.workspace.projects = move next
+    c.workspace.index_threads()
+    c.revision += 1
+    true
+}
+
+priv fn hr_restore_threads(mut c: Connection, previous: Vec<str>) -> bool {
+    let before = catalog_walk_thread_ids(c.workspace.threads)
+    let next = catalog_walk_order_threads(c.workspace.threads, previous)
+    let after = catalog_walk_thread_ids(next)
+    if before == after { return false }
+    c.workspace.threads = move next
+    c.workspace.index_threads()
+    c.revision += 1
+    true
+}
+
+priv fn hr_restore_paint(mut c: Connection, intent: HostReorderIntent) {
+    if !intent.painted { return }
+    if intent.kind == .Projects { let _ = hr_restore_projects(mut c, intent.previous_order) }
+    else { let _ = hr_restore_threads(mut c, intent.previous_order) }
+}

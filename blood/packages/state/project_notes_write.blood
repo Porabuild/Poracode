@@ -1,0 +1,162 @@
+/// Guarded project-notes write dispatch and receipt reconciliation over the
+/// exact v3 route. Captures the draft snapshot, base revision and owner before
+/// sending and never retries across a reset session or replacement owner.
+namespace state
+
+priv fn pn_persist_now(mut s: ProjectNotesStore, mut c: Connection, project_id: str, now: u64) -> bool {
+    let .Some(index) = pn_find(s, project_id) else { return false }
+    if c.host_id.is_empty() || c.endpoint.is_empty() || pn_no_bridge(c) { return false }
+    if s.entries[index].conflict { return false }
+    if s.entries[index].confirmed && s.entries[index].version == s.entries[index].confirmed_version {
+        return false
+    }
+    if s.entries[index].write.is_some() {
+        s.entries[index].queued = true
+        return true
+    }
+    let doc = s.entries[index].doc.clone()
+    let todos = s.entries[index].todos.clone()
+    let version = s.entries[index].version
+    let legacy = s.entries[index].legacy_writes
+    let base_revision: Option<str> = if s.entries[index].confirmed {
+        s.entries[index].revision.clone()
+    } else { .None }
+    let updated_at = protocol.iso_from_ms(now.to_i64())
+    let body_opt: Option<str> = try protocol.project_notes_write_body_for(
+        project_id, legacy, base_revision, doc, todos, updated_at
+    )
+    let .Some(body) = body_opt else {
+        pn_notice(mut s, project_id, .Save, PROJECT_NOTES_SAVE_ERROR)
+        return false
+    }
+    let token: Option<u64> = try c.request_json(
+        protocol.PROJECT_NOTES_WRITE_OPERATION,
+        Command { path: pn_notes_path(project_id), body: move body }
+    )
+    let .Some(token) = token else {
+        pn_notice(mut s, project_id, .Save, PROJECT_NOTES_SAVE_ERROR)
+        return false
+    }
+    s.entries[index].write = .Some(PnPendingWrite {
+        token, owner: pn_owner(c), generation: s.generation, version, doc: move doc,
+        todos: move todos, base_revision, legacy_writes: legacy, updated_at: move updated_at
+    })
+    true
+}
+
+priv fn pn_write_conflict(mut s: ProjectNotesStore, index: u64) {
+    s.entries[index].write = .None
+    s.entries[index].queued = false
+    s.entries[index].timer_due = 0
+    s.entries[index].conflict = true
+}
+
+priv fn pn_write_confirmed(
+    mut s: ProjectNotesStore,
+    mut c: Connection,
+    index: u64,
+    sent_version: u64,
+    revision: Option<str>,
+    now: u64,
+) {
+    let project_id = s.entries[index].project_id.clone()
+    s.entries[index].write = .None
+    s.entries[index].confirmed = true
+    s.entries[index].confirmed_version = sent_version
+    s.entries[index].revision = revision.clone()
+    if s.entries[index].queued {
+        s.entries[index].queued = false
+        s.entries[index].timer_due = 0
+        let _ = pn_persist_now(mut s, mut c, project_id, now)
+    }
+}
+
+priv fn pn_write_failed(mut s: ProjectNotesStore, mut c: Connection, index: u64, message: str, now: u64) {
+    if index >= s.entries.len() { return }
+    let project_id = s.entries[index].project_id.clone()
+    s.entries[index].write = .None
+    pn_notice(mut s, project_id, .Save, message)
+    if s.entries[index].queued {
+        s.entries[index].queued = false
+        s.entries[index].timer_due = 0
+        let _ = pn_persist_now(mut s, mut c, project_id, now)
+    }
+}
+
+priv fn pn_send_write_retry(mut s: ProjectNotesStore, mut c: Connection, index: u64, now: u64) {
+    let pending = s.entries[index].write.clone()
+    let .Some(pending_write) = pending else { return }
+    if pending_write.generation != s.generation { return }
+    let project_id = s.entries[index].project_id.clone()
+    let body_opt: Option<str> = try protocol.project_notes_write_body_for(
+        project_id, pending_write.legacy_writes, pending_write.base_revision,
+        pending_write.doc, pending_write.todos, pending_write.updated_at
+    )
+    let .Some(body) = body_opt else {
+        pn_write_failed(mut s, mut c, index, PROJECT_NOTES_SAVE_ERROR, now)
+        return
+    }
+    let token: Option<u64> = try c.request_json(
+        protocol.PROJECT_NOTES_WRITE_OPERATION,
+        Command { path: pn_notes_path(project_id), body: move body }
+    )
+    let .Some(token) = token else {
+        pn_write_failed(mut s, mut c, index, PROJECT_NOTES_SAVE_ERROR, now)
+        return
+    }
+    pending_write.token = token
+    pending_write.owner = pn_owner(c)
+    pending_write.retry_due = 0
+    s.entries[index].write = .Some(move pending_write)
+}
+
+priv fn pn_write_receipt(
+    mut s: ProjectNotesStore,
+    mut c: Connection,
+    index: u64,
+    reply: Receipt,
+    now: u64,
+) {
+    let pending = s.entries[index].write.clone()
+    let .Some(pending_write) = pending else { return }
+    if pending_write.generation != s.generation { return }
+    let project_id = s.entries[index].project_id.clone()
+    if reply.ok() {
+        let parsed: Option<protocol.ProjectNotesWriteOutcome> = try protocol.project_notes_write_outcome(reply.data)
+        let .Some(outcome) = parsed else {
+            pn_write_failed(mut s, mut c, index, PROJECT_NOTES_CONFIRM_ERROR, now)
+            return
+        }
+        match outcome {
+            .Missing => {
+                if pending_write.legacy_writes {
+                    pn_write_confirmed(mut s, mut c, index, pending_write.version, .None, now)
+                } else {
+                    pn_write_failed(mut s, mut c, index, PROJECT_NOTES_CONFIRM_ERROR, now)
+                }
+            }
+            .Saved(notes) => {
+                if notes.project_id != project_id {
+                    pn_write_failed(mut s, mut c, index, PROJECT_NOTES_CONFIRM_ERROR, now)
+                } else {
+                    pn_write_confirmed(mut s, mut c, index, pending_write.version, notes.revision, now)
+                }
+            }
+            .Conflict(_) => pn_write_conflict(mut s, index)
+        }
+        return
+    }
+    if pn_conflict_receipt(reply) {
+        pn_write_conflict(mut s, index)
+        return
+    }
+    if pn_transport_failure(reply) && pending_write.attempt == 0 {
+        pending_write.token = 0
+        pending_write.attempt = 1
+        pending_write.retry_due = now.saturating_add(PROJECT_NOTES_RETRY_MS)
+        s.entries[index].write = .Some(move pending_write)
+        return
+    }
+    let message = pn_receipt_message(reply, PROJECT_NOTES_SAVE_ERROR)
+    pn_write_failed(mut s, mut c, index, message, now)
+}

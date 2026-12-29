@@ -70,11 +70,11 @@ priv fn ps_apply_command_rows(
         // pending optimistic edits that must survive this acknowledgement.
         for i in 0..visible.len() {
             let row = visible[i].clone()
-            let edit_index = ps_find_edit(s, row.id.clone())
+            let edit_index = ps_find_edit(s, row.id)
             if edit_index is .Some(edit) {
                 ps_adopt_authoritative_row(mut s, edit, row)
             } else {
-                let existing = ps_project_index(c, row.id.clone())
+                let existing = ps_project_index(c, row.id)
                 if existing is .Some(index) {
                     c.workspace.projects[index] = row.clone()
                 } else {
@@ -122,7 +122,7 @@ fn ps_finish_update(
             if !applied_current {
                 // No authoritative row for this project: accept only fields a
                 // fresher observed snapshot did not change while in flight.
-                let _ = ps_accept_update_fields(mut s, edit_index, entry.clone())
+                let _ = ps_accept_update_fields(mut s, edit_index, entry)
             }
             ps_restore_edit_after_remove(mut s, mut c, edit_index)
         }

@@ -46,3 +46,24 @@ test "socket catalog changes capability requires a validated descriptor advertis
     let malformed: Option<bool> = try socket_epochs_catalog_changes_supported(broken)
     assert malformed.is_none()
 }
+
+test "socket close policy recognizes only the policy violation and session deadline reason" {
+    assert socket_epochs_unauthorized_close(1008, "")
+    assert socket_epochs_unauthorized_close(1000, SOCKET_SESSION_EXPIRED_REASON)
+    assert !socket_epochs_unauthorized_close(1000, "normal")
+    assert !socket_epochs_unauthorized_close(1006, "")
+    assert !socket_epochs_unauthorized_close(0, "network lost")
+}
+
+test "socket health ping encodes the generated client message and escapes its id" {
+    let ping = socket_epochs_ping("ping-1", 15000)
+    let row = std.json.Cursor.new(ping)
+    assert row.field("type")?.as_str()? == "ping"
+    assert row.field("id")?.as_str()? == "ping-1"
+    assert row.field("sentAt")?.as_u64()? == 15000
+    assert client_message(row.field("type")?.as_str()?)
+    let escaped = socket_epochs_ping("p\"ing", 0)
+    let escaped_row = std.json.Cursor.new(escaped)
+    assert escaped_row.field("id")?.as_str()? == "p\"ing"
+    assert escaped_row.field("sentAt")?.as_u64()? == 0
+}

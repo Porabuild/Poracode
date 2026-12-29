@@ -422,55 +422,54 @@ test "terminal font picker cancels partial queries, owns Escape and preserves IM
     let _=toggle
 }
 
-test "terminal font setting loads installed fonts, handles saved missing fonts, denial, unsupported and letter case" {
+priv const TP_FONT_CONTROL:str="surface/settings/detail/page/terminal/client/display/rows/font/control"
+
+priv fn tp_font_case_native() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Native clients enumerate automatically before the user sees an action.
-    let native=provide {std.sys.Host} {
-        let response=tp_settings_response("auto","auto","")?
-        let model=tp_model(.Desktop,"darwin",false,"",response)?
-        model.terminal_prefs_configure_fonts("native","prompt")
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
-        h.model.open_options("terminal",true)
-        h.redraw()
-        move h
-    }
-    let native=native
-    let page="surface/settings/detail/page/terminal"
-    let control="$page/client/display/rows/font/control"
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(.Desktop,"darwin",false,"",response)?
+    model.terminal_prefs_configure_fonts("native","prompt")
+    let native=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    native.model.open_options("terminal",true)
+    native.redraw()
     assert native.model.terminal_prefs.fonts.status==.Loading && native.model.terminal_prefs.fonts.request==1
-    assert native.find("$control/load/action").is_some()
-    assert native.speak("$control/load/action").contains("Loading fonts")
-    assert ((native.flags("$control/load/action")??0u8)&ui.DISABLED)!=0
+    assert native.find("$TP_FONT_CONTROL/load/action").is_some()
+    assert native.speak("$TP_FONT_CONTROL/load/action").contains("Loading fonts")
+    assert ((native.flags("$TP_FONT_CONTROL/load/action")??0u8)&ui.DISABLED)!=0
     assert native.model.terminal_prefs_fonts_result(1,true,["Menlo","Courier New"])
     native.redraw()
-    assert native.model.terminal_prefs.fonts.status==.Ready && native.find("$control/load/action").is_none()
+    assert native.model.terminal_prefs.fonts.status==.Ready && native.find("$TP_FONT_CONTROL/load/action").is_none()
     native.model.track_controls(native.scene)
     native.redraw()
-    tp_click_toggle(mut native,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut native,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     assert native.find("surface/terminal-font-menu/place/panel/options/#1/option/action").is_some()
     assert native.find("surface/terminal-font-menu/place/panel/options/#2/option/action").is_some()
+    true
+}
+
+priv fn tp_font_case_granted() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Browser clients with granted permission also enumerate automatically.
-    let granted=provide {std.sys.Host} {
-        let response=tp_settings_response("auto","auto","")?
-        let model=tp_model(.Browser,"darwin",false,"",response)?
-        model.terminal_prefs_configure_fonts("browser","granted")
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
-        h.model.open_options("terminal",true)
-        h.redraw()
-        move h
-    }
-    let granted=granted
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(.Browser,"darwin",false,"",response)?
+    model.terminal_prefs_configure_fonts("browser","granted")
+    let granted=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    granted.model.open_options("terminal",true)
+    granted.redraw()
     assert granted.model.terminal_prefs.fonts.loading && granted.model.terminal_prefs.fonts.request==1
     assert granted.model.terminal_prefs_fonts_result(1,true,["Menlo"])
     granted.redraw()
-    assert granted.model.terminal_prefs.fonts.status==.Ready && granted.find("$control/load/action").is_none()
+    assert granted.model.terminal_prefs.fonts.status==.Ready && granted.find("$TP_FONT_CONTROL/load/action").is_none()
+    true
+}
+
+priv fn tp_font_case_gesture() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // A browser gesture loads fonts, selection persists and Default clears it.
-    let gesture=provide {std.sys.Host} {tp_font_harness(.Browser,390.0,844.0,"","browser","prompt",[])?}
-    let gesture=gesture
+    let gesture=tp_font_harness(.Browser,390.0,844.0,"","browser","prompt",[])?
     let raw="{}"
     assert gesture.model.terminal_prefs.fonts.request==0 && gesture.model.terminal_prefs.fonts.status==.Idle
-    assert gesture.find("$control/load/action").is_some()
-    assert ((gesture.flags("$control/load/action")??0u8)&ui.DISABLED)==0
-    assert gesture.click("$control/load/action")
+    assert gesture.find("$TP_FONT_CONTROL/load/action").is_some()
+    assert ((gesture.flags("$TP_FONT_CONTROL/load/action")??0u8)&ui.DISABLED)==0
+    assert gesture.click("$TP_FONT_CONTROL/load/action")
     gesture.redraw()
     let req=gesture.model.terminal_prefs.fonts.request
     assert req==1 && gesture.model.terminal_prefs.fonts.loading
@@ -478,7 +477,7 @@ test "terminal font setting loads installed fonts, handles saved missing fonts, 
     gesture.redraw()
     gesture.model.track_controls(gesture.scene)
     gesture.redraw()
-    tp_click_toggle(mut gesture,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut gesture,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     assert gesture.click("surface/terminal-font-menu/place/panel/options/#2/option/action")
     gesture.redraw()
     assert gesture.model.prefs.pending && gesture.model.prefs.key=="terminalFontFamily" && gesture.model.prefs.value=="\"Menlo\""
@@ -487,31 +486,34 @@ test "terminal font setting loads installed fonts, handles saved missing fonts, 
     assert std.json.Cursor.new(gesture.model.prefs.local).str_or("terminalFontFamily","")?=="Menlo"
     gesture.model.track_controls(gesture.scene)
     gesture.redraw()
-    tp_click_toggle(mut gesture,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut gesture,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     assert gesture.click("surface/terminal-font-menu/place/panel/options/#0/option/action")
     gesture.redraw()
     assert gesture.model.prefs.pending && gesture.model.prefs.value=="\"\""
     tp_commit_device(mut gesture,next)?
     assert gesture.model.terminal_prefs.values.font_family.is_empty()
+    true
+}
+
+priv fn tp_font_case_missing() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Missing saved family stays visible and is not cleared by enumeration.
-    let missing=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Removed Mono\"}","browser","prompt",[])?}
-    let missing=missing
+    let missing=tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Removed Mono\"}","browser","prompt",[])?
     assert missing.model.terminal_prefs.values.font_family=="Removed Mono"
-    assert missing.click("$control/load/action")
+    assert missing.click("$TP_FONT_CONTROL/load/action")
     missing.redraw()
     let missing_req=missing.model.terminal_prefs.fonts.request
     assert missing.model.terminal_prefs_fonts_result(missing_req,true,["Menlo"])
     missing.redraw()
     missing.model.track_controls(missing.scene)
     missing.redraw()
-    tp_click_toggle(mut missing,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut missing,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     let saved_option="surface/terminal-font-menu/place/panel/options/#2/option/action"
     assert missing.speak(saved_option).contains("Removed Mono")
     let detail_path="surface/terminal-font-menu/place/panel/options/#2/option/content/text/detail"
     assert missing.find(detail_path).is_some()
     // The hint is drawn as a decorative child and announced exactly once
     // by the selectable option, so assistive focus stays on that option.
-    let .Some(option)=missing.scene.a11y.node(hero.scene.id(saved_option)) else {assert false;return}
+    let .Some(option)=missing.scene.a11y.node(hero.scene.id(saved_option)) else {assert false;return false}
     // UPSTREAM(blood/utf8-speech): Unavailable font tests preserve the em dash in the selected value.
     let bytes=missing.scene.a11y.curr.name_bytes()
     let start=option.value_at.to_u64()
@@ -524,86 +526,92 @@ test "terminal font setting loads installed fonts, handles saved missing fonts, 
     missing.key(.Escape)
     missing.redraw()
     assert missing.model.terminal_prefs.values.font_family=="Removed Mono"
+    true
+}
+
+priv fn tp_font_case_denied() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Denied gesture leaves selector usable, shows status and permits retry.
-    let denied=provide {std.sys.Host} {
-        let response=tp_settings_response("auto","auto","")?
-        let model=tp_model(.Browser,"darwin",false,"",response)?
-        model.prefs.local="{\"terminalFontFamily\":\"Menlo\"}"
-        model.terminal_prefs_configure_fonts("browser","prompt")
-        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
-        h.model.open_options("terminal",true)
-        h.redraw()
-        move h
-    }
-    let denied=denied
-    assert denied.click("$control/load/action")
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(.Browser,"darwin",false,"",response)?
+    model.prefs.local="{\"terminalFontFamily\":\"Menlo\"}"
+    model.terminal_prefs_configure_fonts("browser","prompt")
+    let denied=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    denied.model.open_options("terminal",true)
+    denied.redraw()
+    assert denied.click("$TP_FONT_CONTROL/load/action")
     denied.redraw()
     let denied_req=denied.model.terminal_prefs.fonts.request
     assert denied.model.terminal_prefs_fonts_failed(denied_req)
     denied.redraw()
     assert denied.model.terminal_prefs.fonts.status==.Failed
-    assert denied.find("$control/failed").is_some()
-    assert denied.speak("$control/failed").contains("Could not access installed fonts")
-    assert denied.find("$control/load/action").is_some()
-    assert ((denied.flags("$control/load/action")??0u8)&ui.DISABLED)==0
+    assert denied.find("$TP_FONT_CONTROL/failed").is_some()
+    assert denied.speak("$TP_FONT_CONTROL/failed").contains("Could not access installed fonts")
+    assert denied.find("$TP_FONT_CONTROL/load/action").is_some()
+    assert ((denied.flags("$TP_FONT_CONTROL/load/action")??0u8)&ui.DISABLED)==0
     denied.model.track_controls(denied.scene)
     denied.redraw()
-    tp_click_toggle(mut denied,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut denied,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     assert denied.click("surface/terminal-font-menu/place/panel/options/#0/option/action")
     denied.redraw()
     assert denied.model.prefs.pending && denied.model.prefs.value=="\"\""
+    true
+}
+
+priv fn tp_font_case_retry() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Retry after failure succeeds and shows installed families.
-    let retry=provide {std.sys.Host} {
-        let response=tp_settings_response("auto","auto","")?
-        let model=tp_model(.Browser,"darwin",false,"",response)?
-        model.terminal_prefs_configure_fonts("browser","prompt")
-        let h=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
-        h.model.open_options("terminal",true)
-        h.redraw()
-        move h
-    }
-    let retry=retry
-    assert retry.click("$control/load/action")
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(.Browser,"darwin",false,"",response)?
+    model.terminal_prefs_configure_fonts("browser","prompt")
+    let retry=hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    retry.model.open_options("terminal",true)
+    retry.redraw()
+    assert retry.click("$TP_FONT_CONTROL/load/action")
     retry.redraw()
     let failed_req=retry.model.terminal_prefs.fonts.request
     assert retry.model.terminal_prefs_fonts_failed(failed_req)
     retry.redraw()
-    assert retry.click("$control/load/action")
+    assert retry.click("$TP_FONT_CONTROL/load/action")
     retry.redraw()
     let retry_req=retry.model.terminal_prefs.fonts.request
     assert retry_req!=failed_req && retry.model.terminal_prefs.fonts.loading
     assert retry.model.terminal_prefs_fonts_result(retry_req,true,["Menlo","Courier New"])
     retry.redraw()
-    assert retry.model.terminal_prefs.fonts.status==.Ready && retry.find("$control/load/action").is_none()
+    assert retry.model.terminal_prefs.fonts.status==.Ready && retry.find("$TP_FONT_CONTROL/load/action").is_none()
     retry.model.track_controls(retry.scene)
     retry.redraw()
-    tp_click_toggle(mut retry,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut retry,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     assert retry.find("surface/terminal-font-menu/place/panel/options/#2/option/action").is_some()
+    true
+}
+
+priv fn tp_font_case_unsupported() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Unsupported clients keep Default and saved fonts usable, and accept typed families.
-    let unsupported=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Menlo\"}","unsupported","prompt",[])?}
-    let unsupported=unsupported
-    assert unsupported.find("$control/unsupported").is_some()
-    assert unsupported.speak("$control/unsupported").contains("Installed-font selection is unavailable in this client.")
-    assert unsupported.find("$control/load/action").is_none()
+    let unsupported=tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"Menlo\"}","unsupported","prompt",[])?
+    assert unsupported.find("$TP_FONT_CONTROL/unsupported").is_some()
+    assert unsupported.speak("$TP_FONT_CONTROL/unsupported").contains("Installed-font selection is unavailable in this client.")
+    assert unsupported.find("$TP_FONT_CONTROL/load/action").is_none()
     let uraw="{\"terminalFontFamily\":\"Menlo\"}"
-    tp_replace_input(mut unsupported,"$control/picker/field/action","My Local Mono")
+    tp_replace_input(mut unsupported,"$TP_FONT_CONTROL/picker/field/action","My Local Mono")
     unsupported.key(.Enter)
     unsupported.redraw()
     assert unsupported.model.prefs.pending && unsupported.model.prefs.key=="terminalFontFamily" && unsupported.model.prefs.value=="\"My Local Mono\""
     let unext=tp_commit_device(mut unsupported,uraw)?
     assert unsupported.model.terminal_prefs.values.font_family=="My Local Mono"
-    assert unsupported.find("$control/picker/default/action").is_some()
-    assert unsupported.click("$control/picker/default/action")
+    assert unsupported.find("$TP_FONT_CONTROL/picker/default/action").is_some()
+    assert unsupported.click("$TP_FONT_CONTROL/picker/default/action")
     unsupported.redraw()
     assert unsupported.model.prefs.pending && unsupported.model.prefs.value=="\"\""
     tp_commit_device(mut unsupported,unext)?
     assert unsupported.model.terminal_prefs.values.font_family.is_empty()
+    true
+}
+
+priv fn tp_font_case_lower() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // A typed lower-case installed name is kept as typed and is never marked missing.
-    let lower=provide {std.sys.Host} {tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"menlo\"}","browser","prompt",["Menlo","Courier New"])?}
-    let lower=lower
+    let lower=tp_font_harness(.Desktop,1280.0,800.0,"{\"terminalFontFamily\":\"menlo\"}","browser","prompt",["Menlo","Courier New"])?
     assert lower.model.terminal_prefs.values.font_family=="menlo"
     assert !lower.model.terminal_prefs.fonts.loading && lower.model.terminal_prefs.fonts.families.is_empty()
-    assert lower.click("$control/load/action")
+    assert lower.click("$TP_FONT_CONTROL/load/action")
     lower.redraw()
     assert lower.model.terminal_prefs.fonts.loading
     let lower_load=lower.model.terminal_prefs.fonts.request
@@ -614,41 +622,55 @@ test "terminal font setting loads installed fonts, handles saved missing fonts, 
     assert options.len()==4 && options[3].id=="font:menlo" && options[3].detail==.None
     lower.model.track_controls(lower.scene)
     lower.redraw()
-    tp_click_toggle(mut lower,"$control/picker/field/icon/mark/toggle")
+    tp_click_toggle(mut lower,"$TP_FONT_CONTROL/picker/field/icon/mark/toggle")
     assert lower.speak("surface/terminal-font-menu/place/panel/options/#3/option/action").contains("menlo")
     assert !lower.speak("surface/terminal-font-menu/place/panel/options/#3/option/action").contains("Unavailable")
+    true
+}
+
+priv fn tp_font_case_cancel() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
     // Cancel partial queries before Load or Default can take focus.
-    let cancel=provide {std.sys.Host} {
-        let response=tp_settings_response("auto","auto","")?
-        let model=tp_model(.Desktop,"darwin",false,"",response)?
-        model.prefs.local="{\"terminalFontFamily\":\"Menlo\"}"
-        model.terminal_prefs_configure_fonts("browser","prompt")
-        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
-        h.model.open_options("terminal",true)
-        h.redraw()
-        h.model.track_controls(h.scene)
-        h.redraw()
-        move h
-    }
-    let cancel=cancel
-    let cfield="$control/picker/field/action"
+    let response=tp_settings_response("auto","auto","")?
+    let model=tp_model(.Desktop,"darwin",false,"",response)?
+    model.prefs.local="{\"terminalFontFamily\":\"Menlo\"}"
+    model.terminal_prefs_configure_fonts("browser","prompt")
+    let cancel=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    cancel.model.open_options("terminal",true)
+    cancel.redraw()
+    cancel.model.track_controls(cancel.scene)
+    cancel.redraw()
+    let cfield="$TP_FONT_CONTROL/picker/field/action"
     let craw="{\"terminalFontFamily\":\"Menlo\"}"
     tp_replace_input(mut cancel,cfield,"Cour")
     assert cancel.model.terminal_prefs.picker.draft=="Cour"
-    assert cancel.click("$control/load/action")
+    assert cancel.click("$TP_FONT_CONTROL/load/action")
     cancel.redraw()
     let load_req=cancel.model.terminal_prefs.fonts.request
     assert cancel.model.terminal_prefs_fonts_result(load_req,true,["Menlo"])
     cancel.redraw()
     assert !cancel.model.prefs.pending && cancel.model.terminal_prefs.picker.draft=="Menlo"
     tp_replace_input(mut cancel,cfield,"Cour")
-    assert cancel.find("$control/picker/default/action").is_some()
-    assert cancel.click("$control/picker/default/action")
+    assert cancel.find("$TP_FONT_CONTROL/picker/default/action").is_some()
+    assert cancel.click("$TP_FONT_CONTROL/picker/default/action")
     cancel.redraw()
     assert cancel.model.prefs.pending && cancel.model.prefs.key=="terminalFontFamily" && cancel.model.prefs.value=="\"\""
     tp_commit_device(mut cancel,craw)?
     assert cancel.model.terminal_prefs.values.font_family.is_empty()
-    let _=page
+    true
+}
+
+test "terminal font setting loads installed fonts, handles saved missing fonts, denial, unsupported and letter case" {
+    provide { std.sys.Host } {
+        assert tp_font_case_native()?
+        assert tp_font_case_granted()?
+        assert tp_font_case_gesture()?
+        assert tp_font_case_missing()?
+        assert tp_font_case_denied()?
+        assert tp_font_case_retry()?
+        assert tp_font_case_unsupported()?
+        assert tp_font_case_lower()?
+        assert tp_font_case_cancel()?
+    }
 }
 
 test "terminal device controls persist position, switches, picker target and valid numeric ranges" {

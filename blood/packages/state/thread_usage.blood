@@ -1,0 +1,227 @@
+namespace state
+
+// ---------------------------------------------------------------------------
+// Agent usage dock
+
+pub struct UsageWindowRow {
+    pub id: str
+    pub label: str
+    pub used_percent: f64
+    pub bar_fraction: f64
+    pub value_text: str
+    pub secondary: str
+    pub reset_text: str
+    pub pace_text: str
+    pub pace_tone: str = "normal"
+    pub tone: str = "normal"
+}
+
+pub struct AgentUsageView {
+    pub visible: bool = false
+    pub provider_id: str = ""
+    pub label: str = ""
+    pub plan: str = ""
+    pub has_windows: bool = false
+    pub windows: Vec<UsageWindowRow> = []
+    pub window_summary: str = ""
+    pub ring_summary: str = ""
+    pub ring_tone: str = "normal"
+    pub nonwindow_summary: str = ""
+    pub show_cost: bool = false
+    pub cost_line: str = ""
+    pub has_tokens: bool = false
+    pub tokens_total: f64 = 0.0
+    pub show_tokens_line: bool = false
+    pub tokens_line: str = ""
+    pub has_credits: bool = false
+    pub credits_line: str = ""
+    pub has_footer: bool = false
+    pub remote: bool = false
+    pub remote_offline: bool = false
+    pub status_message: str = ""
+    pub has_details_header: bool = false
+}
+
+pub fn usage_tone_name(percent: f64) -> str {
+    if percent >= 90.0 { return "danger" }
+    if percent >= 70.0 { return "warning" }
+    "normal"
+}
+
+pub fn usage_window_pace(window: UsageWindowData, now_ms: u64) -> str {
+    let resets = window.resets_at ?? 0u64
+    if resets == 0u64 { return "" }
+    let projection = protocol.context_window_projection(window.id, window.used_percent, resets, window.unit, now_ms)
+    let .Some(plan) = projection else { return "" }
+    if plan.lasts_to_reset {
+        let rounded = std.f64.floor(plan.projected_percent + 0.5).to_i64()
+        return "≈${rounded}% by reset"
+    }
+    if plan.runs_out_at <= now_ms { return "Ran out" }
+    let countdown = usage_reset_countdown(.Some(plan.runs_out_at), now_ms)
+    if countdown.is_empty() { return "Runs out early" }
+    "Runs out in $countdown"
+}
+
+/// Minimal authenticated host reading for cards that have not completed their
+/// detailed provider-usage read yet. The connection projection carries only
+/// window percentages and reset times, never account or cost details.
+pub fn thread_usage_merge_quotas(snapshots: Vec<UsageSnapshotData>, usage: Usage) -> Vec<UsageSnapshotData> {
+    let out: Vec<UsageSnapshotData> = []
+    for item in snapshots { out.push(item.clone()) }
+    for quota in usage.accounts {
+        let exists = for i in 0..out.len() {
+            if out[i].provider_id == quota.account { break true }
+        } else { false }
+        if exists { continue }
+        let windows: Vec<UsageWindowData> = []
+        for row in quota.windows {
+            windows.push(UsageWindowData {
+                id: row.id.clone(), label: row.name.clone(), used_percent: row.used.to_f64()
+                resets_at: row.reset_at
+            })
+        }
+        out.push(UsageSnapshotData {
+            provider_id: quota.account.clone(), status: quota.status.clone(), windows, fetched_at: quota.at
+        })
+    }
+    move out
+}
+
+@derive(Copy)
+pub struct ThreadUsageOptions {
+    pub show_estimated_cost: bool = false
+    pub remaining: bool = false
+}
+
+/// Derive the thread agent usage card. Local hosts use the freshly read
+/// snapshots; remote threads use only the cached snapshots of their own host.
+pub fn thread_agent_usage(thread: Option<Thread>, project: Option<Project>,
+    snapshots: Vec<UsageSnapshotData>, cache: ThreadUsageCache, agents: Vec<Agent>,
+    options: ThreadUsageOptions, now_ms: u64, catalog: Catalog) -> AgentUsageView {
+    let out = AgentUsageView {}
+    let .Some(row) = thread.clone() else { return move out }
+    let remote_id = if !row.remote_server.is_empty() {
+        row.remote_server.clone()
+    } else if project is .Some(p) { project_remote_server(p) ?? "" } else { "" }
+    let account_key = if row.agent_instance.is_empty() { row.provider.clone() } else { "${row.provider}:${row.agent_instance}" }
+    let source: Vec<UsageSnapshotData> = if remote_id.is_empty() { snapshots }
+        else if cache.find(remote_id) is .Some(host) {
+            out.remote_offline = host.status == "offline"
+            out.status_message = thread_host_usage_message(host.status, host.snapshots.len() > 0u64, catalog)
+            host.snapshots
+        } else { return move out }
+    let found = usage_snapshot_find(source, account_key)
+    let .Some(snapshot) = found else {
+        if !remote_id.is_empty() {
+            out.remote = true
+            out.provider_id = row.provider.clone()
+            out.label = thread_agent_label(agents, row.provider)
+            out.status_message = thread_host_usage_message(
+                if cache.find(remote_id) is .Some(host) { host.status.clone() } else { "offline" },
+                false, catalog)
+            // Remote host status is only shown alongside reported usage.
+        }
+        return move out
+    }
+    if snapshot.status != "ok" { return move out }
+    out.remote = !remote_id.is_empty()
+    out.provider_id = snapshot.provider_id.clone()
+    out.label = thread_agent_label(agents, row.provider)
+    out.plan = snapshot.plan.clone()
+    let windows = snapshot.windows.clone()
+    out.has_windows = !windows.is_empty()
+    out.has_tokens = snapshot.has_tokens && snapshot.tokens_total is .Some(_)
+    out.tokens_total = snapshot.tokens_total ?? 0.0
+    let costs = snapshot.cost.clone()
+    let show_cost = costs is .Some(c) && (!c.estimated || options.show_estimated_cost)
+    out.show_cost = show_cost && costs is .Some(_)
+    let credit_values = snapshot.credits.clone()
+    let has_credits = credit_values is .Some(c) && usage_credits_displayable(c, windows)
+    out.has_credits = has_credits
+    if !out.has_windows && !out.show_cost && !out.has_tokens && !out.has_credits { return AgentUsageView {} }
+    out.visible = true
+    if costs is .Some(cost) && out.show_cost {
+        out.cost_line = thread_usage_cost_line(cost, out.has_tokens, out.tokens_total, catalog)
+    }
+    if credit_values is .Some(credits) && out.has_credits {
+        out.credits_line = if credits.balance.unlimited { catalog.text("Unlimited").to_owned() }
+            else { usage_credit_text(credits, catalog.locale) }
+    }
+    if out.has_tokens && (!out.show_cost || out.tokens_total == 0.0) {
+        out.show_tokens_line = true
+        out.tokens_line = "${usage_format_tokens(out.tokens_total)} tokens"
+    }
+    out.has_footer = out.show_tokens_line || out.show_cost || out.has_credits || !remote_id.is_empty()
+    out.has_details_header = !out.label.is_empty() || !out.plan.is_empty()
+    let mode = if options.remaining { "remaining" } else { "used" }
+    if out.has_windows {
+        let parts: Vec<str> = []
+        let labels: Vec<str> = []
+        let highest = 0.0f64
+        for window in windows {
+            let label = usage_window_label(window, catalog)
+            let value = usage_window_value(window, mode)
+            let row_view = UsageWindowRow {
+                id: window.id.clone(), label: label.clone(),
+                used_percent: window.used_percent,
+                bar_fraction: if options.remaining { 100.0 - std.f64.clamp(window.used_percent, 0.0, 100.0) } else { std.f64.clamp(window.used_percent, 0.0, 100.0) },
+                value_text: value.clone(),
+                secondary: usage_window_secondary(window, mode),
+                reset_text: usage_reset_countdown(window.resets_at, now_ms),
+                pace_text: usage_window_pace(window, now_ms),
+                pace_tone: usage_tone_name(std.f64.min(100.0, window.used_percent)),
+                tone: usage_tone_name(window.used_percent)
+            }
+            if window.used_percent > highest { highest = window.used_percent }
+            out.windows.push(move row_view)
+            parts.push(value.clone())
+            labels.push("$label $value")
+        }
+        out.ring_summary = std.text.join(parts, " · ")
+        out.window_summary = std.text.join(labels, " · ")
+        out.ring_tone = usage_tone_name(highest)
+    } else if out.show_cost && costs is .Some(cost) {
+        let money = usage_money(cost.amount, cost.currency, catalog.locale)
+        out.nonwindow_summary = if cost.estimated { "~$money" } else { money }
+    } else if out.has_credits && credit_values is .Some(credits) {
+        out.nonwindow_summary = if credits.balance.unlimited { catalog.text("Unlimited").to_owned() }
+            else { usage_credit_text(credits, catalog.locale) }
+    } else if out.has_tokens {
+        out.nonwindow_summary = "${usage_format_tokens(out.tokens_total)} tokens"
+    }
+    if out.remote && out.status_message.is_empty() {
+        out.status_message = thread_host_usage_message("online", true, catalog)
+    }
+    move out
+}
+
+priv fn thread_agent_label(agents: Vec<Agent>, kind: str) -> str {
+    for agent in agents {
+        if agent.kind == kind && !agent.name.is_empty() { return agent.name.clone() }
+    }
+    kind.clone()
+}
+
+pub fn thread_host_usage_message(status: str, has_snapshots: bool, catalog: Catalog) -> str {
+    match status {
+        "connecting" => catalog.text("Connecting…").to_owned(),
+        "error" | "offline" => if has_snapshots { catalog.text("Host offline. Showing last known usage.").to_owned() }
+            else if status == "error" { catalog.text("Could not load usage. Check the host connection and permissions, then try again.").to_owned() }
+            else { catalog.text("Host offline. No cached usage is available.").to_owned() },
+        "readonly" => catalog.text("This connection does not have permission to refresh usage.").to_owned(),
+        "no-read" => catalog.text("This connection does not have permission to read usage.").to_owned(),
+        "empty" => catalog.text("No usage data yet.").to_owned(),
+        _ => ""
+    }
+}
+
+priv fn thread_usage_cost_line(cost: UsageCostData, has_tokens: bool, tokens_total: f64, catalog: Catalog) -> str {
+    let money = usage_money(cost.amount, cost.currency, catalog.locale)
+    let tokens = if has_tokens && tokens_total > 0.0 {
+        " · ${usage_format_tokens(tokens_total)} tokens"
+    } else { "" }
+    if cost.estimated {
+        "~$money$tokens · ${cost.period} · est."
+    } else { "$money$tokens · ${cost.period}" }
+}

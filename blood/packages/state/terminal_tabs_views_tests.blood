@@ -396,6 +396,9 @@ test "BottomTerminalLayout: scope header, independent tabs, controls and localiz
     assert terminal_tabs_layout_select_key([global_tab.clone()], "__add__") == "__add__"
     let right_global = terminal_tabs_build_layout(.Right, [global_tab.clone()], global_tab.id, .Some("Global terminal"), TerminalTabsLayoutOptions { visible: true, hide_header: false }, [], .Some(global_tab.clone()), labels)
     assert right_global.layout == .Right && right_global.scope_visible && !right_global.show_collapse
+    assert right_global.scope_label == .Some("Global terminal")
+    assert right_global.rows.len() == 1 && right_global.rows[0].title == "Home" && right_global.rows[0].tab_id == "shell:global"
+    assert right_global.add.key == "__add__"
     assert right_global.close_terminal_label == .Some("Close terminal")
     assert right_global.rows[0].close_label == "Close tab" && right_global.add.aria_label == "New terminal"
 

@@ -1,0 +1,126 @@
+namespace state
+
+/// Split a script at CRLF or LF only, preserving empty lines like
+/// `split(/\r?\n/)`. A bare CR remains part of its line.
+priv fn console_text_split_lines(script: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < script.len() {
+        let b = script.byte(i)
+        if b == 10 {
+            lines.push(script[start..i].clone())
+            i += 1
+            start = i
+            continue
+        }
+        if b == 13 && i + 1 < script.len() && script.byte(i + 1) == 10 {
+            lines.push(script[start..i].clone())
+            i += 2
+            start = i
+            continue
+        }
+        i += 1
+    }
+    lines.push(script[start..script.len()].clone())
+    move lines
+}
+
+/// Trim every line and drop blank or comment-only lines, preserving order.
+pub fn console_text_normalize_script_lines(script: str) -> Vec<str> {
+    let source_lines = console_text_split_lines(script)
+    let lines: Vec<str> = []
+    for raw in source_lines {
+        let line = protocol.trim_js(raw)
+        if line.is_empty() || line.starts_with("#") { continue }
+        lines.push(move line)
+    }
+    move lines
+}
+
+/// Normalize a script and join its lines into one `&&` command chain.
+pub fn console_text_normalize_script(script: str) -> str {
+    let lines = console_text_normalize_script_lines(script)
+    if lines.is_empty() { return "" }
+    std.text.join(lines, " && ")
+}
+
+/// Append the shell-correct exit-on-success tail to a command chain.
+pub fn console_text_append_exit_on_success(command: str, location_kind: str) -> str {
+    if location_kind == "windows" {
+        return "${command}; if ($?) { exit }"
+    }
+    "${command} && exit"
+}
+
+/// Build a normalized script chain with a shell-correct exit-on-success tail.
+pub fn console_text_build_script_with_exit_on_success(script: str, location_kind: str) -> str {
+    let lines = console_text_normalize_script_lines(script)
+    if lines.is_empty() { return "" }
+    if location_kind == "windows" {
+        let tail = "exit"
+        let i = lines.len()
+        while i > 0 {
+            i -= 1
+            let step = "${lines[i]}; if ($?) { ${tail} }"
+            tail = move step
+        }
+        return move tail
+    }
+    let chain = std.text.join(lines, " && ")
+    "${chain} && exit"
+}
+
+priv fn console_text_windows_completion_script(lines: Vec<str>, token: str) -> str {
+    let succeeded = r"$poracodeSetupSucceeded"
+    let exit_code = r"$poracodeSetupExitCode"
+    let tail = succeeded.clone()
+    tail.push(r" = $true")
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let step = "${lines[i]}; if ($?) { ${tail} }"
+        tail = move step
+    }
+    let out = succeeded.clone()
+    out.push(r" = $false; $global:LASTEXITCODE = 0; try { ")
+    out.push(tail)
+    out.push(r" } catch { $_ | Out-String | Write-Host -NoNewline } finally { ")
+    out.push(exit_code)
+    out.push(r" = if (")
+    out.push(succeeded)
+    out.push(r") { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }; Write-Host ")
+    out.push("\"")
+    out.push(r"$([char]27)]777;poracode-shell-complete=")
+    out.push(token)
+    out.push(r":")
+    out.push(exit_code)
+    out.push(r#"$([char]7)" -NoNewline }; if ("#)
+    out.push(succeeded)
+    out.push(r") { exit }")
+    move out
+}
+
+/// Build the script that runs a normalized chain and emits the OSC completion
+/// marker with the exit code. The caller owns token generation and any
+/// trailing terminal carriage return.
+pub fn console_text_build_script_with_completion(
+    script: str,
+    location_kind: str,
+    token: str,
+) -> str {
+    let lines = console_text_normalize_script_lines(script)
+    if lines.is_empty() { return "" }
+    if location_kind == "windows" {
+        return console_text_windows_completion_script(lines, token)
+    }
+    let bash = ""
+    bash.push(r#"trap '__poracode_setup_exit=$?; printf "\033]777;poracode-shell-complete="#)
+    bash.push(token)
+    bash.push(r#":%s\007" "$__poracode_setup_exit"' EXIT; "#)
+    bash.push(std.text.join(lines, " && "))
+    let out = "command bash -c "
+    out.push(login_session_quote_posix(bash))
+    out.push(" && exit")
+    move out
+}

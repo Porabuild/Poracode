@@ -18,6 +18,8 @@ pub struct ToolView {
     pub patch: Option<Patch> = .None
     pub shown: u64 = 256
     pub selected: Option<u64> = .None
+    /// The collapsed row in the reader's language.
+    pub row: Option<CallRow> = .None
 }
 
 priv struct PresentationRead {
@@ -60,7 +62,7 @@ priv fn stream_document(item: Item) -> std.json.Value fails { std.json.Bad } {
 
 /// Build display data on mutation, never while painting. The compact view
 /// reads a header only. Expanding resolves sections from full live streams.
-priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std.json.Bad, protocol.Rejection } {
+priv fn render_tool(item: Item, layout: str, contents: str, open: bool) -> ToolView fails { std.json.Bad, protocol.Rejection } {
     let payload = if item.payload.is_empty() { "null" } else { item.payload.clone() }
     let raw = std.json.Cursor.new(payload)
     let view_data = ToolView {
@@ -71,7 +73,7 @@ priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std
     if layout.is_empty() { return move view_data }
     let doc = protocol.ToolDocument { payload: std.json.Value.parse(payload)? }
     if open { doc.streams = stream_document(item)? }
-    view_data.display = if open { protocol.tool_display(layout, doc)? } else { protocol.tool_header(layout, doc)? }
+    view_data.display = if open { protocol.tool_display(contents, doc)? } else { protocol.tool_header(layout, doc)? }
     if open {
         for section in view_data.display.sections {
             if section.part.language != "diff" { continue }
@@ -83,6 +85,9 @@ priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std
             view_data.shown = old.shown
             view_data.selected = old.selected
         }
+    }
+    if item.tool is .Some(old) && old.revision == item.revision {
+        view_data.row = old.row.clone()
     }
     for version in [1u64, 2, 3, 5, 4] {
         let digest: Option<str> = try protocol.item_digest(layout, version, item.kind, item.status, doc)
@@ -102,7 +107,10 @@ priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std
 
 priv fn replace_display(mut item: Item, catalog: protocol.ToolCatalog, open: bool) -> bool {
     let layout = catalog.layout(item.kind).to_owned()
-    let fresh: Option<ToolView> = try render_tool(item, layout, open)
+    // A web search opens like any other call: what was asked, then what came back.
+    let shared = if item.kind == "web_search" { catalog.layout("tool_call").to_owned() } else { "" }
+    let contents = if shared.is_empty() { layout.clone() } else { move shared }
+    let fresh: Option<ToolView> = try render_tool(item, layout, contents, open)
     item.tool = move fresh
     if item.tool is .Some(view_data) {
         return view_data.slots.any { slot => !slot.requested }
@@ -125,11 +133,15 @@ pub fn Timeline.project_tools(mut t: Timeline, catalog: protocol.ToolCatalog) {
     t.refresh_groups()
 }
 
-pub fn Connection.expand_tool(mut s: Connection, position: u64, revision: u64) {
-    if s.timeline.revision != revision || position >= s.timeline.items.len() { return }
-    let .Some(view_data) = s.timeline.items[position].tool else { return }
+pub fn Timeline.expand_tool(mut t: Timeline, catalog: protocol.ToolCatalog, position: u64, revision: u64) {
+    if t.revision != revision || position >= t.items.len() { return }
+    let .Some(view_data) = t.items[position].tool else { return }
     let open = !view_data.expanded
-    if replace_display(mut s.timeline.items[position], s.tools, open) { s.timeline.needs_advice = true }
+    if replace_display(mut t.items[position], catalog, open) { t.needs_advice = true }
+}
+
+pub fn Connection.expand_tool(mut s: Connection, position: u64, revision: u64) {
+    s.timeline.expand_tool(s.tools, position, revision)
 }
 
 pub fn Timeline.reveal(mut t: Timeline, index: u64, revision: u64, row: Option<u64>) {
@@ -200,6 +212,8 @@ pub fn Timeline.accept_tool(mut t: Timeline, move entry: protocol.Advisory) -> b
             break true
         }
     } else { false }
+    // The reply can name a workflow, so the row is titled again.
+    if accepted { view_data.row = .None }
     t.items[index].tool = .Some(move view_data)
     accepted
 }

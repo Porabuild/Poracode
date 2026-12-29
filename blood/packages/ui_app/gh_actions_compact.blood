@@ -61,7 +61,7 @@ priv fn gh_ui_mobile_workflows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Them
             }
             if a.loading_workflows && a.workflows.is_empty() {
                 v.col("loading", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
-                    utility_loader(mut v, "loader", s.catalog.text("Loading workflows"), t)
+                    utility_loader(s, mut v, "loader", s.catalog.text("Loading workflows"), t)
                 }
             } else if a.workflows.is_empty() {
                 v.col("empty-area",ui.Box { h:.Fixed(240.0) }) {mut v=>

@@ -1,0 +1,424 @@
+namespace ui_app
+
+pub enum FindAction {
+    Open
+    Query { surface: state.FindTarget, value: str }
+    ToggleCase { surface: state.FindTarget }
+    Next { surface: state.FindTarget }
+    Prev { surface: state.FindTarget }
+    Close { surface: state.FindTarget }
+}
+
+@derive(Copy, Eq)
+pub struct FindGitMatch {
+    pub line_index: u64
+    pub row_index: u64
+    pub occurrence: u64
+    pub file_index: u64
+    pub staged: bool
+    pub is_path: bool
+}
+
+@derive(Copy, Eq)
+pub struct FindTerminalMatch {
+    pub row_index: u64
+    pub start: u64
+    pub end: u64
+}
+
+pub struct FindUi {
+    pub chrome: state.FindChrome = state.FindChrome {}
+    pub editor_bridge: state.FindEditorBridge = state.FindEditorBridge {}
+    pub terminal_bridge: state.FindTerminalBridge = state.FindTerminalBridge {}
+    pub terminal_cursor: state.FindCursor = state.FindCursor {}
+    pub terminal_open: bool = false
+    pub terminal_id: str = ""
+    pub return_focus: ui.Id = ui.Id.none()
+    pub active_surface: Option<state.FindTarget> = .None
+    pub chat_matches: Vec<state.FindChatMatch> = []
+    pub chat_scan_thread: str = ""
+    pub chat_scan_revision: u64 = 0
+    pub chat_scan_query: str = ""
+    pub chat_scan_case: bool = false
+    pub git_matches: Vec<FindGitMatch> = []
+    pub git_scan_revision: u64 = 0
+    pub git_scan_path: str = ""
+    pub git_scan_query: str = ""
+    pub git_scan_case: bool = false
+    pub terminal_matches: Vec<FindTerminalMatch> = []
+    pub terminal_scan_id: str = ""
+    pub terminal_scan_query: str = ""
+    pub terminal_scan_case: bool = false
+    pub terminal_scan_rows: u64 = 0
+    pub highlights: protocol.FindHighlights = protocol.FindHighlights {}
+    pub reveal_pending: bool = false
+    pub viewport_width: f32 = 1440.0
+    pub last_scroll_top: f64 = 0.0
+    /// The transcript was already moved near a match that was not drawn.
+    sought: bool = false
+    pub scroll_count: u64 = 0
+}
+
+pub fn find_bar_id(surface: state.FindTarget) -> ui.Id {
+    let key = match surface {
+        .Chat => "find-chat"
+        .Git => "find-git"
+        .Terminal => "find-terminal"
+        .Browser => "find-browser"
+        _ => "find-bar"
+    }
+    ui.Id.root().child("surface").child(key)
+}
+
+pub fn find_input_id(surface: state.FindTarget) -> ui.Id {
+    find_bar_id(surface).child("place").child("bar").child("query").child("edit")
+}
+
+pub fn find_settings_search_id() -> ui.Id {
+    ui.Id.root().child("surface").child("settings").child("sidebar").child("search").child("edit")
+}
+
+pub fn find_tree_search_id(s: Model, small: bool) -> ui.Id {
+    let root = ui.Id.root().child("surface")
+    if s.explorer.session.active() {
+        if small || s.explorer.session.tabs.overlay == .Fullscreen {
+            return workspace_id().child("columns").child("tree").child("filters").child("search").child("edit")
+        }
+        return root.child("workspace").child("body").child("editor").child("columns").child("tree").child("filters").child("search").child("edit")
+    }
+    if small {
+        return workspace_id().child("files").child("query").child("edit")
+    }
+    let sidebar = sidebar_width(s.find.viewport_width, s.sidebar)
+    if panel_width(s, s.find.viewport_width, sidebar) == 0.0 {
+        return root.child("review-panel").child("place").child("panel").child("files-panel").child("files").child("query").child("edit")
+    }
+    root.child("workspace").child("files-panel").child("files").child("query").child("edit")
+}
+
+pub fn Model.find_chat_open(s: Model) -> bool {
+    if s.page != .Conversation || s.terminal_open || s.connection.timeline.thread.is_empty() { return false }
+    s.find.chrome.chat.visible(s.connection.timeline.thread)
+}
+
+pub fn Model.find_chat_has_highlights(s: Model) -> bool {
+    s.find_chat_open() && !s.find.chrome.chat.cursor.query.is_empty()
+}
+
+pub fn Model.find_git_open(s: Model) -> bool {
+    if !s.find.chrome.git.is_open { return false }
+    (s.git.visible && !s.git.files) || s.pullreq.open
+}
+
+pub fn Model.find_terminal_open(s: Model) -> bool {
+    if !s.find.terminal_open { return false }
+    s.terminal_open || s.terminal_hub_open() || (s.page == .Conversation && terminal_thread_presentation(s))
+}
+
+pub fn Model.find_any_open(s: Model) -> bool {
+    s.find_chat_open() || s.find_git_open() || s.find_terminal_open()
+}
+
+priv fn find_is_bar_focus(id: ui.Id) -> bool {
+    if id.is_none() { return false }
+    for surface in [state.FindTarget.Chat, state.FindTarget.Git, state.FindTarget.Terminal, state.FindTarget.Browser] {
+        let base = find_bar_id(surface).child("place").child("bar")
+        if id == base.child("query").child("edit") ||
+            id == base.child("case").child("action") ||
+            id == base.child("prev").child("action") ||
+            id == base.child("next").child("action") ||
+            id == base.child("close").child("action") {
+            return true
+        }
+    }
+    false
+}
+
+fn find_active_terminal_id(s: Model) -> str {
+    if s.terminal_open && !s.connection.active_terminal.is_empty() {
+        return s.connection.active_terminal.clone()
+    }
+    if s.page == .Conversation && terminal_thread_presentation(s) && !s.connection.timeline.thread.is_empty() {
+        return s.connection.timeline.thread.clone()
+    }
+    if s.terminal_hub_open() {
+        if s.terminal_hub.tabs.dev.source == .Global {
+            if s.terminal_hub.tabs.global.active_tab_id is .Some(id) { return id.clone() }
+        }
+        if s.terminal_hub.tabs.dev.active_tab_id is .Some(id) { return id.clone() }
+    }
+    s.connection.active_terminal.clone()
+}
+
+priv fn Model.find_sync_bridges(mut s: Model) {
+    if s.explorer.session.active() {
+        state.set_active_find_editor(mut s.find.editor_bridge, .Some(s.explorer.generation + 1))
+    } else if s.find.editor_bridge.owner is .Some(owner) {
+        state.clear_active_find_editor(mut s.find.editor_bridge, owner)
+    }
+    let term_active = s.terminal_open || s.terminal_hub_open() || (s.page == .Conversation && terminal_thread_presentation(s))
+    if term_active {
+        state.set_active_terminal_find(mut s.find.terminal_bridge, .Some(1u64))
+    } else if s.find.terminal_bridge.owner is .Some(owner) {
+        state.clear_active_terminal_find(mut s.find.terminal_bridge, owner)
+    }
+}
+
+priv fn find_focus_element(s: Model) -> state.FindFocusElement {
+    let focus = s.keys.focus
+    let in_settings = s.page == .Settings || s.project_options.open
+    let in_git = !in_settings && ((s.git.visible && !s.git.files) || s.pullreq.open)
+    let in_tree = !in_settings && ((s.git.visible && s.git.files) || s.explorer.session.active())
+    let in_chat = s.page == .Conversation && !s.terminal_open && !terminal_thread_presentation(s)
+    let editor = !in_settings && s.explorer.session.active() && s.explorer.is_document(focus)
+    let terminal = !in_settings && (s.terminal_focus(focus) ||
+        (s.terminal_open && !focus.is_none() && focus == screen_id()) ||
+        (s.page == .Conversation && terminal_thread_presentation(s) && s.keys.focus == thread_terminal_grid()) ||
+        (s.terminal_open && !s.git.visible))
+    let scope: Option<state.FindTarget> = if in_git && !focus.is_none() && (focus == find_input_id(.Git) ||
+        is_commit_field(focus.bits) ||
+        focus == ui.Id.root().child("surface").child("workspace").child("git").child("review").child("files")) {
+        .Some(.Git)
+    } else if in_chat && !focus.is_none() && focus == find_input_id(.Chat) {
+        .Some(.Chat)
+    } else if in_tree && !focus.is_none() && (focus == find_tree_search_id(s, false) || focus == find_tree_search_id(s, true)) {
+        .Some(.Tree)
+    } else if in_settings && !focus.is_none() && focus == find_settings_search_id() {
+        .Some(.Settings)
+    } else {
+        .None
+    }
+    let browser = !in_settings && s.browser.requested && !editor && !terminal && scope.is_none() &&
+        !s.git.visible && s.page != .Conversation
+    state.FindFocusElement { editor, terminal, scope, browser }
+}
+
+priv fn find_routing_snapshot(s: Model) -> state.FindRouting {
+    let has_thread = s.page == .Conversation && !s.connection.timeline.thread.is_empty() && !s.terminal_open && !terminal_thread_presentation(s)
+    let panes: Vec<str> = []
+    let focused_pane: Option<str> = .None
+    if has_thread {
+        panes.push(s.connection.timeline.thread.clone())
+        focused_pane = .Some(s.connection.timeline.thread.clone())
+    }
+    state.FindRouting {
+        focus: find_focus_element(s)
+        app_thread: has_thread
+        panes: move panes
+        focused_pane: move focused_pane
+        command_palette_open: s.navigation.menu == .Search
+        create_project_modal_open: s.add_project && s.project_form.page != .Clone
+        clone_project_modal_open: s.add_project && s.project_form.page == .Clone
+        remote_folder_picker_open: s.tree_prefs.browser.open
+        settings_open: s.page == .Settings
+        project_settings_open: s.project_options.open
+        git_overlay_open: s.git.visible && !s.git.files
+        pr_overlay_open: s.pullreq.open
+        file_editor_overlay_open: (s.git.visible && s.git.files) || s.explorer.session.active()
+        native_browser: s.surface == .Desktop && s.browser.requested
+    }
+}
+
+pub fn Model.find_close_all(mut s: Model) {
+    s.find.chrome.chat.close()
+    s.find.chrome.git.close()
+    s.find.chrome.browser.close()
+    s.find.terminal_open = false
+    s.find.active_surface = .None
+    s.find.chat_matches.clear()
+    s.find.git_matches.clear()
+    s.find.terminal_matches.clear()
+    s.find.chat_scan_query = ""
+    s.find.git_scan_query = ""
+    s.find.terminal_scan_query = ""
+    s.find.reveal_pending = false
+    let _ = protocol.clear_find_highlights(mut s.find.highlights)
+}
+
+pub fn Model.find_action(mut s: Model, action: FindAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Open => {
+            s.find_sync_bridges()
+            let routing = find_routing_snapshot(s)
+            let effects = state.open_find_for_active_surface(routing, mut s.find.chrome, .None)
+            for effect in effects {
+                match effect {
+                    .OpenChat => {
+                        if !find_is_bar_focus(s.keys.focus) { s.find.return_focus = s.keys.focus }
+                        s.find.chrome.git.close()
+                        s.find.terminal_open = false
+                        s.find.active_surface = .Some(.Chat)
+                        s.find.chat_scan_query = ""
+                        s.find_sync_chat()
+                        if !s.find.chat_matches.is_empty() { s.find.reveal_pending = true }
+                        cmds.focus(find_input_id(.Chat))
+                    }
+                    .OpenGit => {
+                        if !find_is_bar_focus(s.keys.focus) { s.find.return_focus = s.keys.focus }
+                        s.find.chrome.chat.close()
+                        s.find.terminal_open = false
+                        s.find.active_surface = .Some(.Git)
+                        s.find.git_scan_query = ""
+                        s.find_sync_git()
+                        if !s.find.git_matches.is_empty() { s.find.reveal_pending = true }
+                        cmds.focus(find_input_id(.Git))
+                    }
+                    .OpenTerminal => {
+                        let opened = state.open_terminal_find(s.find.terminal_bridge)
+                        if opened.opened {
+                            if !find_is_bar_focus(s.keys.focus) { s.find.return_focus = s.keys.focus }
+                            s.find.chrome.chat.close()
+                            s.find.chrome.git.close()
+                            s.find.terminal_open = true
+                            s.find.terminal_id = find_active_terminal_id(s)
+                            s.find.terminal_cursor.open_token += 1
+                            s.find.active_surface = .Some(.Terminal)
+                            s.find.terminal_scan_query = ""
+                            s.find_sync_terminal()
+                            cmds.focus(find_input_id(.Terminal))
+                        }
+                    }
+                    .RequestSettingsFocus => {
+                        if s.page == .Settings {
+                            if !s.directory.expanded { s.directory.expanded = true }
+                            cmds.focus(find_settings_search_id())
+                        }
+                    }
+                    .RequestTreeFocus => {
+                        if s.workspace_phone { s.explorer.searching = true }
+                        cmds.focus(find_tree_search_id(s, s.workspace_phone))
+                    }
+                    .OpenEditor => {
+                        let opened = state.open_editor_find(s.find.editor_bridge, s.explorer.session.active())
+                        if opened.opened {
+                            cmds.focus(find_tree_search_id(s, s.workspace_phone))
+                        }
+                    }
+                    .OpenBrowser => {
+                        if !find_is_bar_focus(s.keys.focus) { s.find.return_focus = s.keys.focus }
+                        s.find.active_surface = .Some(.Browser)
+                        cmds.focus(find_input_id(.Browser))
+                    }
+                }
+            }
+        }
+        .Query { surface, value } => {
+            match surface {
+                .Chat => {
+                    s.find.chrome.chat.cursor.set_query(value)
+                    s.find_sync_chat()
+                    s.find.reveal_pending = !s.find.chat_matches.is_empty()
+                }
+                .Git => {
+                    s.find.chrome.git.cursor.set_query(value)
+                    s.find_sync_git()
+                    s.find.reveal_pending = !s.find.git_matches.is_empty()
+                }
+                .Terminal => {
+                    s.find.terminal_cursor.set_query(value)
+                    s.find_sync_terminal()
+                    s.find.reveal_pending = !s.find.terminal_matches.is_empty()
+                }
+                .Browser => s.find.chrome.browser.set_query(value)
+                _ => ()
+            }
+        }
+        .ToggleCase { surface } => {
+            match surface {
+                .Chat => {
+                    s.find.chrome.chat.cursor.toggle_case_sensitive()
+                    s.find_sync_chat()
+                    s.find.reveal_pending = !s.find.chat_matches.is_empty()
+                }
+                .Git => {
+                    s.find.chrome.git.cursor.toggle_case_sensitive()
+                    s.find_sync_git()
+                    s.find.reveal_pending = !s.find.git_matches.is_empty()
+                }
+                .Terminal => {
+                    s.find.terminal_cursor.toggle_case_sensitive()
+                    s.find_sync_terminal()
+                    s.find.reveal_pending = !s.find.terminal_matches.is_empty()
+                }
+                .Browser => s.find.chrome.browser.toggle_match_case()
+                _ => ()
+            }
+        }
+        .Next { surface } => {
+            match surface {
+                .Chat => {
+                    s.find_sync_chat()
+                    s.find.chrome.chat.cursor.next()
+                    s.find_sync_highlights_chat()
+                    s.find.reveal_pending = !s.find.chat_matches.is_empty()
+                }
+                .Git => {
+                    s.find_sync_git()
+                    s.find.chrome.git.cursor.next()
+                    s.find.reveal_pending = !s.find.git_matches.is_empty()
+                }
+                .Terminal => {
+                    s.find_sync_terminal()
+                    s.find.terminal_cursor.next()
+                    s.find.reveal_pending = !s.find.terminal_matches.is_empty()
+                }
+                _ => ()
+            }
+        }
+        .Prev { surface } => {
+            match surface {
+                .Chat => {
+                    s.find_sync_chat()
+                    s.find.chrome.chat.cursor.prev()
+                    s.find_sync_highlights_chat()
+                    s.find.reveal_pending = !s.find.chat_matches.is_empty()
+                }
+                .Git => {
+                    s.find_sync_git()
+                    s.find.chrome.git.cursor.prev()
+                    s.find.reveal_pending = !s.find.git_matches.is_empty()
+                }
+                .Terminal => {
+                    s.find_sync_terminal()
+                    s.find.terminal_cursor.prev()
+                    s.find.reveal_pending = !s.find.terminal_matches.is_empty()
+                }
+                _ => ()
+            }
+        }
+        .Close { surface } => {
+            match surface {
+                .Chat => {
+                    s.find.chrome.chat.close()
+                    s.find.chat_matches.clear()
+                    s.find.chat_scan_query = ""
+                    let _ = protocol.clear_find_highlights(mut s.find.highlights)
+                }
+                .Git => {
+                    s.find.chrome.git.close()
+                    s.find.git_matches.clear()
+                    s.find.git_scan_query = ""
+                }
+                .Terminal => {
+                    s.find.terminal_open = false
+                    s.find.terminal_matches.clear()
+                    s.find.terminal_scan_query = ""
+                }
+                .Browser => s.find.chrome.browser.close()
+                _ => ()
+            }
+            s.find.active_surface = .None
+            s.find.reveal_pending = false
+            let restore = std.mem.replace(mut s.find.return_focus, ui.Id.none())
+            if !restore.is_none() {
+                cmds.focus(restore)
+            } else if surface == .Chat && s.page == .Conversation {
+                cmds.focus(s.prompt_id())
+            } else if surface == .Terminal && s.terminal_open {
+                cmds.focus(screen_id())
+            } else {
+                cmds.focus(ui.Id.none())
+            }
+        }
+    }
+}

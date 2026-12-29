@@ -1,0 +1,611 @@
+namespace protocol
+
+priv fn kc_defaults() -> Vec<Shortcut> {
+    let parsed: Option<Vec<Shortcut>> = try shortcuts(DEFAULT_KEYBINDINGS)
+    parsed ?? []
+}
+
+priv fn kc_platforms() -> Vec<str> {
+    let out: Vec<str> = ["darwin", "win32", "linux"]
+    move out
+}
+
+priv fn kc_cmd(id: str, title: str, description: str, group: str, when: str) -> KeyCatalogCommand {
+    KeyCatalogCommand {
+        id: id.clone(), title: title.clone(), description: description.clone(), group: group.clone(), when: when.clone()
+    }
+}
+
+priv fn kc_fixed(id: str, title: str, description: str) -> KeyCatalogFixedCommand {
+    KeyCatalogFixedCommand { id: id.clone(), title: title.clone(), description: description.clone() }
+}
+
+priv fn kc_local(id: str, title: str, description: str, group: str, when: str, keys: Vec<str>) -> KeyCatalogLocalShortcut {
+    KeyCatalogLocalShortcut {
+        id: id.clone(), title: title.clone(), description: description.clone(), group: group.clone(),
+        when: when.clone(), keys:keys.clone()
+    }
+}
+
+priv fn kc_rows(
+    commands: Vec<KeyCatalogCommand>,
+    composer: Vec<KeyCatalogFixedCommand>,
+    system: Vec<KeyCatalogFixedCommand>,
+    locals: Vec<KeyCatalogLocalShortcut>,
+    bindings: Vec<Shortcut>,
+    defaults: Vec<Shortcut>,
+    platform: str,
+) -> Vec<KeyCatalogRow> {
+    key_catalog_rows(commands, composer, system, locals, bindings, defaults, platform, KeyCatalogLabels {})
+}
+
+priv fn kc_command_rows(commands: Vec<KeyCatalogCommand>, platform: str) -> Vec<KeyCatalogRow> {
+    kc_rows(commands, Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), kc_defaults(), kc_defaults(), platform)
+}
+
+priv fn kc_composer_fixture() -> Vec<KeyCatalogFixedCommand> {
+    let out: Vec<KeyCatalogFixedCommand> = [
+        kc_fixed("composer.toggle-work-plan", "Toggle Work or Plan", "Composer controls"),
+        kc_fixed("composer.cycle-effort", "Cycle reasoning effort", "Composer controls"),
+        kc_fixed("composer.toggle-fast", "Toggle Fast mode", "Composer controls"),
+        kc_fixed("composer.cycle-permission", "Cycle permission mode", "Composer controls"),
+        kc_fixed("composer.open-model-picker", "Open model picker", "Composer controls"),
+        kc_fixed("composer.start-dictation", "Start dictation", "Start dictation in the current composer")
+    ]
+    move out
+}
+
+priv fn kc_last_binding(bindings: Vec<Shortcut>, command_id: str) -> Option<Shortcut> {
+    let found: Option<Shortcut> = .None
+    for binding in bindings {
+        if binding.command == command_id { found = .Some(binding.clone()) }
+    }
+    move found
+}
+
+priv fn kc_ctx(entries: Vec<(str, bool)>) -> str {
+    let out = "{"
+    for i in 0..entries.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(entries[i].0.clone()))
+        out.push(":")
+        out.push(if entries[i].1 { "true" } else { "false" })
+    }
+    out.push("}")
+    move out
+}
+
+priv fn kc_when(clause: str, entries: Vec<(str, bool)>) -> bool {
+    key_catalog_when_eligible(clause, kc_ctx(entries))
+}
+
+test "lists Shift+F5 for browser hard reload" {
+    for platform in kc_platforms() {
+        let locals: Vec<KeyCatalogLocalShortcut> = [
+            kc_local("browser.hard-reload", "Force reload browser page", "Browser", "Browser",
+                "browserFocus", ["Mod+Shift+R", "Shift+F5"])
+        ]
+        let rows = kc_rows(Vec.new<KeyCatalogCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+            Vec.new<KeyCatalogFixedCommand>(), locals, Vec.new<Shortcut>(), Vec.new<Shortcut>(), platform)
+        let .Some(row) = key_catalog_find(rows, "browser.hard-reload") else { assert false; return }
+        assert row.keys.contains(display_shortcut("Shift+F5", platform))
+    }
+}
+
+test "finds a command by keywords its title and description leave out" {
+    let command = KeyCatalogCommand {
+        id: "thread.star", title: "Pin chat or favorite model",
+        description: "Toggle the pin on the current chat, or the favorite on the selected model",
+        group: "Thread",
+        when: "((hasThread && (sidebarFocus || panelFocus)) || draftView)",
+        keywords: ["star", "unstar", "favorite", "favourite", "pin", "unpin"]
+    }
+    let rows = kc_command_rows([command], "darwin")
+    let .Some(row) = key_catalog_find(rows, "thread.star") else { assert false; return }
+    assert !std.text.lower("${row.title} ${row.description}").contains("star")
+    assert row.search_text.contains("star")
+}
+
+test "names both the chat pin and the model favorite, and stays searchable by star" {
+    let command = KeyCatalogCommand {
+        id: "thread.star", title: "Pin chat or favorite model",
+        description: "Toggle the pin on the current chat, or the favorite on the selected model",
+        group: "Thread",
+        when: "(hasThread && (sidebarFocus || panelFocus)) || draftView",
+        keywords: ["star", "unstar", "favorite", "favourite", "pin", "unpin"]
+    }
+    let rows = kc_command_rows([command], "darwin")
+    let .Some(row) = key_catalog_find(rows, "thread.star") else { assert false; return }
+    assert row.title == "Pin chat or favorite model"
+    assert row.search_text.contains("star") && row.search_text.contains("unstar")
+    assert row.search_text.contains("pin") && row.search_text.contains("unpin")
+}
+
+test "exposes composer controls as editable, store-backed rows" {
+    let rows = kc_rows(Vec.new<KeyCatalogCommand>(), kc_composer_fixture(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), kc_defaults(), kc_defaults(), "win32")
+    let ids: Vec<str> = [
+        "composer.toggle-work-plan", "composer.cycle-effort", "composer.toggle-fast",
+        "composer.cycle-permission", "composer.open-model-picker", "composer.start-dictation"
+    ]
+    for id in ids {
+        let .Some(row) = key_catalog_find(rows, id) else { assert false; return }
+        assert row.id == id
+        assert row.editable
+        assert row.command_id == .Some(id.clone())
+        assert row.section == "composer"
+    }
+    let .Some(effort) = key_catalog_find(rows, "composer.cycle-effort") else { assert false; return }
+    assert effort.keys.contains(display_shortcut("Ctrl+T", "win32"))
+}
+
+test "exposes the global quick composer binding with platform-specific keys" {
+    let system: Vec<KeyCatalogFixedCommand> = [
+        kc_fixed("quick-composer.toggle", "Toggle Quick Composer", "Global")
+    ]
+    for platform in kc_platforms() {
+        let rows = kc_rows(Vec.new<KeyCatalogCommand>(), Vec.new<KeyCatalogFixedCommand>(), system,
+            Vec.new<KeyCatalogLocalShortcut>(), kc_defaults(), kc_defaults(), platform)
+        let .Some(row) = key_catalog_find(rows, "quick-composer.toggle") else { assert false; return }
+        let expected = if platform == "darwin" { "Meta+Shift+Space" }
+            else if platform == "win32" { "Ctrl+Alt+Space" } else { "Ctrl+Shift+Space" }
+        assert row.title == "Toggle Quick Composer"
+        assert row.editable
+        assert row.command_id == .Some("quick-composer.toggle")
+        assert row.section == "general"
+        assert row.contexts == ["global"]
+        assert row.keys == [display_shortcut(expected, platform)]
+    }
+}
+
+test "does not expose chat slash commands as shortcut rows" {
+    let command = KeyCatalogCommand {
+        id: "chat.command.skill", title: "/skill", description: "",
+        group: "Chat Commands", show_in_shortcuts: false
+    }
+    let rows = kc_command_rows([command], "win32")
+    assert key_catalog_find(rows, "chat.command.skill").is_none()
+}
+
+test "does not expose inactive project script bindings as custom rows" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("script.active.run", "Run active", "", "Scripts", "hasProject")
+    ]
+    let bindings: Vec<Shortcut> = [
+        Shortcut { command: "script.active.run", key: "Ctrl+R" },
+        Shortcut { command: "script.other-project.run", key: "Ctrl+R" }
+    ]
+    let rows = kc_rows(commands, Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), bindings, Vec.new<Shortcut>(), "win32")
+    let found_active = false
+    let found_other = false
+    for row in rows {
+        if row.command_id is .Some(command_id) {
+            if command_id == "script.active.run" { found_active = true }
+            if command_id == "script.other-project.run" { found_other = true }
+        }
+    }
+    assert found_active && !found_other
+}
+
+test "exposes the browser focus-address-bar command as an editable browser row" {
+    let command = kc_cmd("browser.focus-address-bar", "Focus browser address bar",
+        "Focus the in-app browser address bar", "Browser", "browserFocus")
+    for platform in kc_platforms() {
+        let rows = kc_command_rows([command.clone()], platform)
+        let .Some(row) = key_catalog_find(rows, "browser.focus-address-bar") else { assert false; return }
+        assert row.editable
+        assert row.command_id == .Some("browser.focus-address-bar")
+        assert row.section == "browser"
+        assert row.contexts.contains("browser")
+        let expected = if platform == "darwin" { "Meta+L" } else { "Ctrl+L" }
+        assert row.keys.contains(display_shortcut(expected, platform))
+    }
+}
+
+test "exposes the new-browser-tab command as an editable browser row" {
+    let command = kc_cmd("browser.tab.new", "Open browser tab", "Open a new browser tab", "Browser", "browserFocus")
+    for platform in kc_platforms() {
+        let rows = kc_command_rows([command.clone()], platform)
+        let .Some(row) = key_catalog_find(rows, "browser.tab.new") else { assert false; return }
+        assert row.editable
+        assert row.command_id == .Some("browser.tab.new")
+        assert row.section == "browser"
+        assert row.contexts.contains("browser")
+        let expected = if platform == "darwin" { "Meta+T" } else { "Ctrl+T" }
+        assert row.keys.contains(display_shortcut(expected, platform))
+    }
+}
+
+test "exposes the toggle-file-tree command as an editable project row" {
+    let command = kc_cmd("files.toggle", "Toggle File Tree", "Toggle the file tree panel", "Project", "hasProject")
+    for platform in kc_platforms() {
+        let rows = kc_command_rows([command.clone()], platform)
+        let .Some(row) = key_catalog_find(rows, "files.toggle") else { assert false; return }
+        assert row.editable
+        assert row.command_id == .Some("files.toggle")
+        assert row.section == "project"
+        assert row.contexts.contains("project")
+        let expected = if platform == "darwin" { "Meta+Shift+E" } else { "Ctrl+Shift+E" }
+        assert row.keys.contains(display_shortcut(expected, platform))
+    }
+}
+
+test "exposes the add-project command as an editable project row" {
+    let command = kc_cmd("project.add", "Open folder", "Add a local project", "Project", "")
+    for platform in kc_platforms() {
+        let rows = kc_command_rows([command.clone()], platform)
+        let .Some(row) = key_catalog_find(rows, "project.add") else { assert false; return }
+        assert row.editable
+        assert row.command_id == .Some("project.add")
+        assert row.section == "project"
+        assert row.contexts.contains("project")
+        let expected = if platform == "darwin" { "Meta+O" } else { "Ctrl+O" }
+        assert row.keys.contains(display_shortcut(expected, platform))
+    }
+}
+
+test "exposes the toggle-side-panel command as an editable general row" {
+    let command = kc_cmd("sidebar.toggle", "Toggle sidebar", "Show or hide the sidebar", "Poracode", "")
+    for platform in kc_platforms() {
+        let rows = kc_command_rows([command.clone()], platform)
+        let .Some(row) = key_catalog_find(rows, "sidebar.toggle") else { assert false; return }
+        assert row.editable
+        assert row.command_id == .Some("sidebar.toggle")
+        assert row.section == "general"
+        let expected = if platform == "darwin" { "Meta+B" } else { "Ctrl+B" }
+        assert row.keys.contains(display_shortcut(expected, platform))
+    }
+}
+
+test "exposes next/previous chat as editable Thread rows" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("thread.next", "Next chat", "Switch to the next chat", "Thread",
+            "hasThread && !editorFocus && !terminalFocus && !browserFocus"),
+        kc_cmd("thread.previous", "Previous chat", "Switch to the previous chat", "Thread",
+            "hasThread && !editorFocus && !terminalFocus && !browserFocus")
+    ]
+    for platform in kc_platforms() {
+        let rows = kc_command_rows(commands, platform)
+        let .Some(next) = key_catalog_find(rows, "thread.next") else { assert false; return }
+        assert next.editable
+        assert next.command_id == .Some("thread.next")
+        assert next.section == "thread"
+        assert next.contexts.contains("thread")
+        let next_bracket = if platform == "darwin" { "Meta+Shift+]" } else { "Ctrl+Shift+]" }
+        let next_page = if platform == "darwin" { "Meta+PageDown" } else { "Ctrl+PageDown" }
+        assert next.keys.contains(display_shortcut(next_bracket, platform))
+        assert next.keys.contains(display_shortcut(next_page, platform))
+        let .Some(previous) = key_catalog_find(rows, "thread.previous") else { assert false; return }
+        assert previous.section == "thread"
+        let previous_bracket = if platform == "darwin" { "Meta+Shift+[" } else { "Ctrl+Shift+[" }
+        let previous_page = if platform == "darwin" { "Meta+PageUp" } else { "Ctrl+PageUp" }
+        assert previous.keys.contains(display_shortcut(previous_bracket, platform))
+        assert previous.keys.contains(display_shortcut(previous_page, platform))
+    }
+}
+
+test "exposes workspace chat commands as editable, unbound Thread rows" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("thread.nextInWorkspace", "Next chat in workspace", "Switch to the next chat in this workspace",
+            "Thread", "hasThread && !editorFocus && !terminalFocus && !browserFocus"),
+        kc_cmd("thread.previousInWorkspace", "Previous chat in workspace", "Switch to the previous chat in this workspace",
+            "Thread", "hasThread && !editorFocus && !terminalFocus && !browserFocus")
+    ]
+    for platform in kc_platforms() {
+        let rows = kc_command_rows(commands, platform)
+        for id in ["thread.nextInWorkspace", "thread.previousInWorkspace"] {
+            let .Some(row) = key_catalog_find(rows, id) else { assert false; return }
+            assert row.editable
+            assert row.command_id == .Some(id.clone())
+            assert row.section == "thread"
+            assert row.contexts.contains("thread")
+            assert row.keys.is_empty()
+            assert row.default_bindings.is_empty()
+        }
+    }
+}
+
+test "exposes next/previous tab as editable general rows scoped to editor and terminal" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("tab.next", "Next tab", "Switch to the next tab", "Poracode", "editorFocus || terminalFocus"),
+        kc_cmd("tab.previous", "Previous tab", "Switch to the previous tab", "Poracode", "editorFocus || terminalFocus")
+    ]
+    for platform in kc_platforms() {
+        let rows = kc_command_rows(commands, platform)
+        let .Some(next) = key_catalog_find(rows, "tab.next") else { assert false; return }
+        assert next.editable
+        assert next.command_id == .Some("tab.next")
+        assert next.section == "general"
+        assert next.contexts.contains("editor") && next.contexts.contains("terminal")
+        assert next.keys.contains(display_shortcut("Ctrl+Tab", platform))
+        let next_page = if platform == "darwin" { "Meta+PageDown" } else { "Ctrl+PageDown" }
+        assert next.keys.contains(display_shortcut(next_page, platform))
+        let .Some(previous) = key_catalog_find(rows, "tab.previous") else { assert false; return }
+        assert previous.editable
+        assert previous.command_id == .Some("tab.previous")
+        assert previous.section == "general"
+        assert previous.contexts.contains("editor") && previous.contexts.contains("terminal")
+        assert previous.keys.contains(display_shortcut("Ctrl+Shift+Tab", platform))
+        let previous_page = if platform == "darwin" { "Meta+PageUp" } else { "Ctrl+PageUp" }
+        assert previous.keys.contains(display_shortcut(previous_page, platform))
+    }
+}
+
+test "documents browser back/forward as read-only keyboard rows" {
+    let locals: Vec<KeyCatalogLocalShortcut> = [
+        kc_local("browser.back", "Back", "Go back in navigation history", "Browser", "browserFocus", ["Mod+["]),
+        kc_local("browser.forward", "Forward", "Go forward in navigation history", "Browser", "browserFocus", ["Mod+]"])
+    ]
+    for platform in kc_platforms() {
+        let rows = kc_rows(Vec.new<KeyCatalogCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+            Vec.new<KeyCatalogFixedCommand>(), locals, Vec.new<Shortcut>(), Vec.new<Shortcut>(), platform)
+        let .Some(back) = key_catalog_find(rows, "browser.back") else { assert false; return }
+        assert !back.editable
+        assert back.section == "browser"
+        assert back.contexts.contains("browser")
+        assert back.keys.contains(display_shortcut("Mod+[", platform))
+        let .Some(forward) = key_catalog_find(rows, "browser.forward") else { assert false; return }
+        assert !forward.editable
+        assert forward.section == "browser"
+        assert forward.contexts.contains("browser")
+        assert forward.keys.contains(display_shortcut("Mod+]", platform))
+    }
+}
+
+test "documents the editor close-tab key once, without a duplicate row" {
+    let command = KeyCatalogCommand {
+        id: "editor.close", title: "Close Editor Tab", description: "",
+        group: "Editor", when: "editorOpen", keys: ["Mod+W"]
+    }
+    for platform in kc_platforms() {
+        let rows = kc_command_rows([command.clone()], platform)
+        let close_rows: Vec<KeyCatalogRow> = []
+        for row in rows {
+            if std.text.lower(trim_js(row.title)) == "close editor tab" { close_rows.push(row.clone()) }
+        }
+        assert close_rows.len() == 1
+        assert close_rows[0].keys.contains(display_shortcut("Mod+W", platform))
+    }
+}
+
+test "does not list two rows with the same title in a single context" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("thread.next", "Next chat", "Switch to the next chat", "Thread", "hasThread"),
+        kc_cmd("thread.previous", "Previous chat", "Switch to the previous chat", "Thread", "hasThread"),
+        kc_cmd("files.toggle", "Toggle File Tree", "Toggle the file tree panel", "Project", "hasProject"),
+        kc_cmd("browser.tab.new", "Open browser tab", "Open a new browser tab", "Browser", "browserFocus"),
+        kc_cmd("editor.close", "Close Editor Tab", "", "Editor", "editorOpen")
+    ]
+    let bindings: Vec<Shortcut> = [
+        Shortcut { command: "thread.next", key: "Ctrl+Shift+]", condition: "hasThread" },
+        Shortcut { command: "thread.previous", key: "Ctrl+Shift+[", condition: "hasThread" },
+        Shortcut { command: "files.toggle", key: "Ctrl+Shift+E", condition: "hasProject" },
+        Shortcut { command: "browser.tab.new", key: "Ctrl+T", condition: "browserFocus" }
+    ]
+    let rows = kc_rows(commands, Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), bindings.clone(), Vec.new<Shortcut>(), "darwin")
+    assert key_catalog_duplicate_titles(rows).is_empty()
+    let duplicate = kc_cmd("fixture.duplicate", "Close Editor Tab", "", "Editor", "editorOpen")
+    let next_commands = commands.clone()
+    next_commands.push(duplicate)
+    let duplicates = key_catalog_duplicate_titles(kc_rows(next_commands, Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogLocalShortcut>(), bindings, Vec.new<Shortcut>(), "darwin"))
+    assert !duplicates.is_empty()
+}
+
+test "detects command contexts independent of the active locale" {
+    let context_labels: Vec<KeyCatalogLabel> = []
+    for context in key_catalog_contexts() {
+        if context == "all" { continue }
+        context_labels.push(KeyCatalogLabel {
+            id: context.clone(), label: "xx-${key_catalog_context_label(context)}"
+        })
+    }
+    let labels = KeyCatalogLabels { contexts: context_labels, sections: Vec.new<KeyCatalogLabel>() }
+    let commands: Vec<KeyCatalogCommand> = [
+        KeyCatalogCommand {
+            id: "terminal.toggle", title: "xx-Toggle Terminal", description: "xx-Terminal",
+            group: "Terminal", group_label: "xx-Terminal", when: "hasProject"
+        },
+        KeyCatalogCommand {
+            id: "palette.open", title: "xx-Search", description: "xx-Poracode",
+            group: "Poracode", group_label: "xx-Poracode"
+        },
+        KeyCatalogCommand {
+            id: "thread.search.open", title: "xx-Search", description: "xx-Poracode",
+            group: "Poracode", group_label: "xx-Poracode", show_in_shortcuts: false
+        }
+    ]
+    let rows = key_catalog_rows(commands, Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), kc_defaults(), kc_defaults(), "darwin", labels)
+    let .Some(terminal) = key_catalog_find(rows, "terminal.toggle") else { assert false; return }
+    assert terminal.contexts.contains("terminal")
+    let .Some(palette) = key_catalog_find(rows, "palette.open") else { assert false; return }
+    assert palette.contexts.contains("global")
+    assert key_catalog_find(rows, "thread.search.open").is_none()
+}
+
+test "does not show conflicting shortcuts inside a context" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("browser.tab.new", "Open browser tab", "Open a new browser tab", "Browser", "browserFocus"),
+        kc_cmd("composer.cycle-effort", "Cycle reasoning effort", "Composer controls", "Poracode", "composerFocus")
+    ]
+    let bindings: Vec<Shortcut> = [
+        Shortcut { command: "browser.tab.new", key: "Ctrl+T", condition: "browserFocus" },
+        Shortcut { command: "composer.cycle-effort", key: "Ctrl+T", condition: "composerFocus" }
+    ]
+    let rows = kc_rows(commands, Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), bindings, Vec.new<Shortcut>(), "win32")
+    assert key_catalog_key_conflicts(rows).is_empty()
+    let conflicting_commands = commands.clone()
+    conflicting_commands.push(kc_cmd("browser.other", "Other browser tab", "Other", "Browser", "browserFocus"))
+    let conflicting_bindings: Vec<Shortcut> = [
+        Shortcut { command: "browser.tab.new", key: "Ctrl+T", condition: "browserFocus" },
+        Shortcut { command: "browser.other", key: "Ctrl+T", condition: "browserFocus" }
+    ]
+    let conflicts = kc_rows(conflicting_commands, Vec.new<KeyCatalogFixedCommand>(), Vec.new<KeyCatalogFixedCommand>(),
+        Vec.new<KeyCatalogLocalShortcut>(), conflicting_bindings, Vec.new<Shortcut>(), "win32")
+    assert !key_catalog_key_conflicts(conflicts).is_empty()
+}
+
+test "do not collide on any supported platform within a keyspace" {
+    let composer_ids: Vec<str> = [
+        "composer.toggle-work-plan", "composer.cycle-effort", "composer.toggle-fast",
+        "composer.cycle-permission", "composer.open-model-picker", "composer.start-dictation"
+    ]
+    let surface_ids: Vec<str> = ["tab.next", "tab.previous"]
+    for platform in kc_platforms() {
+        assert key_catalog_binding_collisions(kc_defaults(), platform, composer_ids, surface_ids).is_empty()
+    }
+    let duplicate: Vec<Shortcut> = [
+        Shortcut { command: "settings.open", key: "Ctrl+," },
+        Shortcut { command: "palette.open", key: "Ctrl+," }
+    ]
+    assert !key_catalog_binding_collisions(duplicate, "linux", composer_ids, surface_ids).is_empty()
+}
+
+test "match intended app contexts" {
+    let bindings = kc_defaults()
+    let idle: Vec<(str, bool)> = [
+        ("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false)
+    ]
+    let .Some(pane_close) = kc_last_binding(bindings, "pane.close") else { assert false; return }
+    assert kc_when(pane_close.condition, idle)
+    assert !kc_when(pane_close.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", true), ("editorFocus", false), ("terminalFocus", false)])
+    assert !kc_when(pane_close.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false), ("panelFocus", true)])
+    assert !kc_when(pane_close.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false), ("browserFocus", true)])
+    assert !kc_when(pane_close.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false), ("composerFocus", true)])
+    let .Some(palette_open) = kc_last_binding(bindings, "palette.open") else { assert false; return }
+    assert kc_when(palette_open.condition, idle)
+    assert !kc_when(palette_open.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false), ("panelFocus", true)])
+    assert !kc_when(palette_open.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false), ("browserFocus", true)])
+    assert !kc_when(palette_open.condition, [("hasProject", true), ("hasThread", true), ("threadView", true),
+        ("inputFocus", false), ("editorFocus", false), ("terminalFocus", false), ("composerFocus", true)])
+    let .Some(editor_save) = kc_last_binding(bindings, "editor.save") else { assert false; return }
+    assert kc_when(editor_save.condition, [("editorFocus", true)])
+    assert !kc_when(editor_save.condition, [("editorOpen", true)])
+    let .Some(archive) = kc_last_binding(bindings, "thread.archive") else { assert false; return }
+    assert kc_when(archive.condition, [("hasThread", true), ("sidebarFocus", true)])
+    assert kc_when(archive.condition, [("hasThread", true), ("panelFocus", true)])
+    assert !kc_when(archive.condition, [("hasThread", true), ("composerFocus", true)])
+    assert !kc_when(archive.condition, [("hasThread", false), ("sidebarFocus", true)])
+    let .Some(star) = kc_last_binding(bindings, "thread.star") else { assert false; return }
+    assert kc_when(star.condition, [("hasThread", true), ("sidebarFocus", true)])
+    assert kc_when(star.condition, [("hasThread", true), ("panelFocus", true)])
+    assert !kc_when(star.condition, [("hasThread", true), ("panelFocus", true), ("inputFocus", true)])
+    assert !kc_when(star.condition, [("hasThread", true), ("composerFocus", true)])
+    assert !kc_when(star.condition, [("hasThread", false), ("sidebarFocus", true)])
+    assert kc_when(star.condition, [("draftView", true)])
+    assert !kc_when(star.condition, [("draftView", true), ("inputFocus", true)])
+    let .Some(rename) = kc_last_binding(bindings, "thread.rename") else { assert false; return }
+    assert kc_when(rename.condition, [("hasThread", true), ("sidebarFocus", true)])
+    assert kc_when(rename.condition, [("hasThread", true), ("panelFocus", true)])
+    assert !kc_when(rename.condition, [("hasThread", true), ("composerFocus", true)])
+    assert !kc_when(rename.condition, [("hasThread", false), ("sidebarFocus", true)])
+    let .Some(focus_address) = kc_last_binding(bindings, "browser.focus-address-bar") else { assert false; return }
+    assert kc_when(focus_address.condition, [("browserFocus", true)])
+    assert !kc_when(focus_address.condition, [("browserFocus", false)])
+    assert !kc_when(focus_address.condition, [("composerFocus", true)])
+    let .Some(new_tab) = kc_last_binding(bindings, "browser.tab.new") else { assert false; return }
+    assert kc_when(new_tab.condition, [("browserFocus", true)])
+    assert !kc_when(new_tab.condition, [("browserFocus", false)])
+    assert !kc_when(new_tab.condition, [("composerFocus", true)])
+    for id in ["thread.next", "thread.previous"] {
+        let .Some(binding) = kc_last_binding(bindings, id) else { assert false; return }
+        let clause = binding.condition.clone()
+        assert kc_when(clause, [("hasThread", true)])
+        assert kc_when(clause, [("hasThread", true), ("composerFocus", true)])
+        assert kc_when(clause, [("hasThread", true), ("panelFocus", true)])
+        assert kc_when(clause, [("hasThread", true), ("sidebarFocus", true)])
+        assert !kc_when(clause, [("hasThread", true), ("editorFocus", true)])
+        assert !kc_when(clause, [("hasThread", true), ("terminalFocus", true)])
+        assert !kc_when(clause, [("hasThread", true), ("browserFocus", true)])
+        assert !kc_when(clause, [("hasThread", false)])
+    }
+    for id in ["tab.next", "tab.previous"] {
+        let .Some(binding) = kc_last_binding(bindings, id) else { assert false; return }
+        let clause = binding.condition.clone()
+        assert kc_when(clause, [("editorFocus", true)])
+        assert kc_when(clause, [("terminalFocus", true)])
+        assert !kc_when(clause, Vec.new<(str, bool)>())
+        assert !kc_when(clause, [("composerFocus", true)])
+        assert !kc_when(clause, [("browserFocus", true)])
+    }
+    let .Some(preview) = kc_last_binding(bindings, "editor.toggle-markdown-preview") else { assert false; return }
+    let clause = preview.condition.clone()
+    let base: Vec<(str, bool)> = [("editorSurfaceOpen", true), ("markdownActive", true)]
+    let with_editor: Vec<(str, bool)> = [("editorSurfaceOpen", true), ("markdownActive", true), ("editorFocus", true)]
+    assert kc_when(clause, with_editor)
+    assert kc_when(clause, base)
+    assert !kc_when(clause, [("editorSurfaceOpen", true), ("markdownActive", true), ("inputFocus", true)])
+    assert !kc_when(clause, [("editorSurfaceOpen", true), ("markdownActive", true), ("composerFocus", true)])
+    assert !kc_when(clause, [("editorSurfaceOpen", true), ("markdownActive", true), ("terminalFocus", true)])
+    assert !kc_when(clause, [("editorSurfaceOpen", true), ("markdownActive", true), ("browserFocus", true)])
+    assert !kc_when(clause, [("editorSurfaceOpen", true), ("editorFocus", true)])
+    assert !kc_when(clause, [("editorSurfaceOpen", true)])
+    assert !kc_when(clause, Vec.new<(str, bool)>())
+}
+
+test "registers workspace chat commands without default chords or collisions" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("thread.nextInWorkspace", "Next chat in workspace", "Switch to the next chat in this workspace",
+            "Thread", "hasThread && !editorFocus && !terminalFocus && !browserFocus"),
+        kc_cmd("thread.previousInWorkspace", "Previous chat in workspace",
+            "Switch to the previous chat in this workspace", "Thread",
+            "hasThread && !editorFocus && !terminalFocus && !browserFocus"),
+        kc_cmd("thread.next", "Next chat", "Switch to the next chat", "Thread",
+            "hasThread && !editorFocus && !terminalFocus && !browserFocus"),
+        kc_cmd("thread.previous", "Previous chat", "Switch to the previous chat", "Thread",
+            "hasThread && !editorFocus && !terminalFocus && !browserFocus")
+    ]
+    let defaults = kc_defaults()
+    for id in ["thread.nextInWorkspace", "thread.previousInWorkspace"] {
+        let .Some(command) = key_catalog_command_by_id(commands, id) else { assert false; return }
+        assert command.show_in_palette && command.show_in_shortcuts
+        assert key_catalog_binding_count(defaults, id) == 0
+    }
+    assert key_catalog_binding_count(defaults, "thread.next") == 2
+    assert key_catalog_binding_count(defaults, "thread.previous") == 2
+}
+
+test "catalog guards flag missing registered defaults and malformed expressions" {
+    let commands: Vec<KeyCatalogCommand> = [
+        kc_cmd("settings.open", "Open Settings", "", "Poracode", "")
+    ]
+    let bindings: Vec<Shortcut> = [
+        Shortcut { command: "settings.open", key: "Ctrl+," },
+        Shortcut { command: "quick-composer.toggle", key: "Ctrl+Shift+Space" },
+        Shortcut { command: "thread.new", key: "Ctrl+N" }
+    ]
+    let excluded: Vec<str> = ["quick-composer.toggle"]
+    let missing = key_catalog_missing_registered_defaults(commands, bindings, excluded)
+    assert missing == ["thread.new"]
+    assert key_catalog_command_registered([kc_cmd("settings.open", "Open Settings", "", "Poracode", "")], "settings.open")
+    assert !key_catalog_command_registered([kc_cmd("settings.open", "Open Settings", "", "Poracode", "")], "settings.other")
+    assert key_catalog_is_project_script_command_id("script.a.run")
+    assert !key_catalog_is_project_script_command_id("script.a")
+    assert !key_catalog_is_project_script_command_id("other.a.run")
+    assert key_catalog_section_for_group("  project ") == "project"
+    assert key_catalog_section_for_group("unknown") == "general"
+    assert !key_catalog_when_eligible("hasProject &&", "{\"hasProject\":true}")
+    assert !key_catalog_when_eligible("hasProject", "{broken")
+    assert key_catalog_when_eligible("", "{}")
+    let command=kc_cmd("settings.open", "Open Settings", "", "Poracode", "hasProject")
+    let binding=Shortcut {command:"settings.open",key:"Ctrl+,",condition:"inputFocus"}
+    assert !key_catalog_command_dispatchable(command,binding,r#"{"hasProject":true,"inputFocus":false}"#)
+    assert !key_catalog_command_dispatchable(command,binding,r#"{"hasProject":false,"inputFocus":true}"#)
+    assert key_catalog_command_dispatchable(command,binding,r#"{"hasProject":true,"inputFocus":true}"#)
+    assert key_catalog_command_dispatchable(
+        kc_cmd("settings.open", "Open Settings", "", "Poracode", "hasProject"),
+        Shortcut { command: "settings.open", key: "Ctrl+,", condition: "!inputFocus" },
+        "{\"hasProject\":true,\"inputFocus\":false}")
+}

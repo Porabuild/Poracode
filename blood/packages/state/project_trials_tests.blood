@@ -1,0 +1,392 @@
+namespace state
+
+priv fn plt_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 7
+    c.host_id = "host-1"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.endpoint = "http://host.test"
+    c.nonce = "device"
+    c.descriptor = .Some(protocol.Environment {
+        id: "host-1", label: "Fixture Host", mode: "desktop", version: "1.0.0", platform: "macos"
+        scopes: ["session:read", "session:operate"], terminal_input: false, terminal_sync: 0u64
+        tool_presentation: "",experiments:true
+    })
+    move c
+}
+
+priv fn plt_test_candidate(id: str, kind: str, label: str, config: str, presentation: str) -> protocol.TrialLaunchCandidate {
+    protocol.TrialLaunchCandidate {
+        thread_id: id.clone(), agent_kind: kind.clone(), agent_label: label.clone()
+        config_json: config.clone(), presentation_mode: presentation.clone()
+    }
+}
+
+priv fn plt_test_input() -> protocol.TrialLaunchInput {
+    protocol.TrialLaunchInput {
+        experiment_id: "exp-1", project_id: "project-1"
+        project_location: "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+        prompt: "Implement it", base_branch: "main"
+        candidates: [
+            plt_test_candidate("thread-1", "agent-a", "Agent A", "{\"model\":\"model-a\",\"effort\":\"high\"}", "gui"),
+            plt_test_candidate("thread-2", "agent-b", "Agent B", "{\"model\":\"model-b\"}", "terminal")
+        ]
+        now: "2026-07-13T00:00:00.000Z", fallback_title: "Experiment", segments_json: "[]"
+    }
+}
+
+priv fn plt_test_three_input() -> protocol.TrialLaunchInput {
+    let input = plt_test_input()
+    input.candidates.push(plt_test_candidate("thread-3", "agent-c", "Agent C", "{\"model\":\"model-c\"}", "terminal"))
+    move input
+}
+
+priv fn plt_test_branches() -> str {
+    "{\"current\":\"main\",\"branches\":[{\"name\":\"main\",\"current\":true,\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"isRemote\":false}]}"
+}
+
+priv fn plt_test_next(mut l: TrialLaunch, kind: TrialLaunchEffectKind) -> TrialLaunchEffect {
+    let .Some(effect) = l.take_effect() else { assert false; return TrialLaunchEffect {} }
+    assert effect.kind == kind
+    move effect
+}
+
+priv fn plt_test_take_request(mut c: Connection) -> protocol.Request {
+    let .Some(req) = c.take() else {
+        assert false
+        return protocol.Request { epoch: 0u64, serial: 0u64, operation: "", endpoint: "", path: "", method: "" }
+    }
+    move req
+}
+
+priv fn plt_test_has_kind(l: TrialLaunch, kind: TrialLaunchEffectKind) -> bool {
+    for effect in l.effects { if effect.kind == kind { return true } }
+    for effect in l.inflight { if effect.kind == kind { return true } }
+    false
+}
+
+priv fn plt_test_count_kind(l: TrialLaunch, kind: TrialLaunchEffectKind) -> u64 {
+    let count = 0u64
+    for effect in l.effects { if effect.kind == kind { count += 1 } }
+    for effect in l.inflight { if effect.kind == kind { count += 1 } }
+    count
+}
+
+priv fn plt_test_branches_ok(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    let effect = plt_test_next(mut l, .ListBranches)
+    assert effect.wait && effect.epoch == 7 && effect.host_id == "host-1"
+    assert effect.payload == "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"includeRemote\":false}"
+    assert l.complete_effect(mut c, mut experiments, effect.id, .Ok, plt_test_branches())
+}
+
+priv fn plt_test_start_ok(mut l: TrialLaunch, c: Connection, input: protocol.TrialLaunchInput) {
+    assert l.start(c, input, TrialLaunchAuthority { reachable: true, supported: true })
+}
+
+priv fn plt_test_accept_command(mut c: Connection, mut l: TrialLaunch, mut experiments: Experiments,
+    req: protocol.Request, revision: str) {
+    assert req.operation == "experiment-command"
+    assert req.method == "POST" && req.path == "/api/experiments/exp-1/command"
+    assert !req.command.is_empty()
+    let ok = "{\"ok\":true,\"revision\":${std.json.encode(revision)}}"
+    assert c.accept(req, 200, ok, "")
+    assert l.update(mut c, mut experiments)
+}
+
+priv fn plt_test_batch(effect: TrialLaunchEffect, paths: Vec<str>, errors: Vec<str>) -> str {
+    let payload = std.json.Cursor.new(effect.payload)
+    let list = payload.field("candidates") catch { std.json.Bad { .. } => return "{\"candidates\":[]}" }
+    let out = "{\"candidates\":["
+    let i = 0u64
+    while (list.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(item) {
+        if i > 0 { out.push(",") }
+        let thread_id = item.str_or("threadId", "") ?? ""
+        let branch = item.str_or("branch", "") ?? ""
+        let path = if i < paths.len() { paths[i].clone() } else { "" }
+        let error = if i < errors.len() { errors[i].clone() } else { "" }
+        out.push("{\"threadId\":${std.json.encode(thread_id)},\"branch\":${std.json.encode(branch)}")
+        if !path.is_empty() { out.push(",\"path\":${std.json.encode(path)}") }
+        if !error.is_empty() { out.push(",\"error\":${std.json.encode(error)}") }
+        out.push("}")
+        i += 1
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn plt_test_worktrees_ok(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    paths: Vec<str>) {
+    let effect = plt_test_next(mut l, .CreateWorktrees)
+    assert effect.wait
+    let data = plt_test_batch(effect, paths, [])
+    assert l.complete_effect(mut c, mut experiments, effect.id, .Ok, data)
+}
+
+priv fn plt_test_begin_to_prepared(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    input: protocol.TrialLaunchInput, paths: Vec<str>) -> protocol.Request {
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    plt_test_worktrees_ok(mut l, mut c, mut experiments, paths)
+    plt_test_take_request(mut c)
+}
+
+priv fn plt_test_begin_to_launches(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    input: protocol.TrialLaunchInput, paths: Vec<str>) {
+    let prepared = plt_test_begin_to_prepared(mut l, mut c, mut experiments, input, paths)
+    plt_test_accept_command(mut c, mut l, mut experiments, prepared, "rev-2")
+    let prime = plt_test_next(mut l, .PrimeWorktreeStates)
+    assert !prime.wait && prime.worktree_paths == paths
+}
+
+// ── Tests mapped to reference suites ───────────────────────────────────────
+
+test "refuses to launch on a mirrored project before any local bridge work" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.project_mirrored = true
+    assert !l.start(c, input, TrialLaunchAuthority { reachable: true, supported: true })
+    assert l.outcome == .Declined && l.result_id().is_empty()
+    assert l.error == "Experiments run on the machine hosting the project. Open the project on its host to run an experiment."
+    assert l.effects.is_empty() && l.rows.is_empty() && l.inflight.is_empty()
+    assert experiments.records.is_empty() && c.take().is_none()
+}
+
+test "refuses before any local effect when the host does not advertise experiments" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    assert !l.start(c, input, TrialLaunchAuthority { reachable: true, supported: false })
+    assert l.outcome == .Declined && l.result_id().is_empty()
+    assert l.error == "Experiments are unavailable on this host. The change was not saved."
+    assert l.effects.is_empty() && l.rows.is_empty() && experiments.records.is_empty() && c.take().is_none()
+}
+
+test "refuses before any local effect when the loopback leg is down" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    assert !l.start(c, input, TrialLaunchAuthority { reachable: false, supported: true })
+    assert l.outcome == .Declined && l.result_id().is_empty()
+    assert l.error == "The desktop's own server is not connected. The experiment change was not saved."
+    assert l.effects.is_empty() && l.rows.is_empty() && experiments.records.is_empty() && c.take().is_none()
+}
+
+test "rejects an overlong prompt before creating threads or worktrees" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    let prompt = ""
+    for _i in 0..(protocol.MAX_EXPERIMENT_PROMPT_LENGTH + 1) { prompt.push("x") }
+    input.prompt = move prompt
+    assert !l.start(c, input, TrialLaunchAuthority { reachable: true, supported: true })
+    assert l.outcome == .Declined && l.result_id().is_empty()
+    assert l.error == "The experiment prompt is too long."
+    assert l.effects.is_empty() && l.rows.is_empty() && l.inflight.is_empty()
+    assert experiments.records.is_empty() && c.take().is_none()
+}
+
+test "does not prepare or retire a client submission refused during preflight" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.base_branch = "missing"
+    input.prepare_segments = true
+    input.acceptance_requested = true
+    assert l.start(c, input, TrialLaunchAuthority { reachable: true, supported: true })
+    let branches = plt_test_next(mut l, .ListBranches)
+    assert l.complete_effect(mut c, mut experiments, branches.id, .Ok, plt_test_branches())
+    assert l.outcome == .Declined && l.result_id().is_empty()
+    assert l.error == "Choose a local base branch for the experiment."
+    assert l.effects.is_empty() && l.rows.is_empty() && experiments.records.is_empty()
+    assert c.take().is_none()
+    assert !plt_test_has_kind(l, .PrepareSegments) && !plt_test_has_kind(l, .AcceptSubmission)
+}
+
+test "stops cleanly when the base branches cannot be loaded" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    plt_test_start_ok(mut l, c, plt_test_input())
+    let branches = plt_test_next(mut l, .ListBranches)
+    assert l.complete_effect(mut c, mut experiments, branches.id, .Failed, "Git unavailable")
+    assert l.outcome == .Declined && l.result_id().is_empty() && l.error == "Git unavailable"
+    assert l.effects.is_empty() && l.rows.is_empty() && experiments.records.is_empty() && c.take().is_none()
+}
+
+test "keeps the local create and skips worktrees and launches when the create outcome is uncertain" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let req1 = plt_test_take_request(mut c)
+    assert req1.operation == "experiment-command" && req1.path == "/api/experiments/exp-1/command"
+    let command_id = req1.command.clone()
+    let first_body = req1.body.clone()
+    assert first_body.contains("\"kind\":\"create\"") && first_body.contains("\"id\":\"exp-1\"")
+    let refused = "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"Outcome unknown.\"}}"
+    assert c.accept(req1, 409, refused, "")
+    assert l.update(mut c, mut experiments)
+    let req2 = plt_test_take_request(mut c)
+    assert req2.command == command_id && req2.body == first_body
+    assert c.accept(req2, 409, refused, "")
+    assert l.update(mut c, mut experiments)
+    let req3 = plt_test_take_request(mut c)
+    assert req3.command == command_id && req3.body == first_body
+    assert c.accept(req3, 409, refused, "")
+    assert l.update(mut c, mut experiments)
+    assert l.outcome == .UncertainCreate && l.result_id().is_empty()
+    assert l.error.contains("may still have been applied")
+    assert experiments.find_index("exp-1").is_some() && l.rows.len() == 2
+    assert l.effects.is_empty() && l.inflight.is_empty()
+    assert !plt_test_has_kind(l, .CreateWorktrees) && !plt_test_has_kind(l, .LaunchCandidate)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+priv fn plt_test_receipt_scenario(mut c: Connection, outcome: str) fails { std.json.Bad } {
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.has_segments = true
+    input.segments_json = "[{\"kind\":\"attachment\",\"path\":\"poracode-draft-asset:local/image.png\"}]"
+    input.prepare_segments = true
+    input.acceptance_requested = true
+    plt_test_start_ok(mut l, c, input)
+    let branches = plt_test_next(mut l, .ListBranches)
+    assert l.complete_effect(mut c, mut experiments, branches.id, .Ok, plt_test_branches())
+    let prepare = plt_test_next(mut l, .PrepareSegments)
+    assert prepare.wait && prepare.has_segments
+    assert prepare.segments_json == input.segments_json && prepare.payload.contains("poracode-draft-asset")
+    assert c.take().is_none()
+    let wire = "[{\"kind\":\"attachment\",\"path\":\"/host/image.png\",\"mimeType\":\"image/png\"}]"
+    assert l.complete_effect(mut c, mut experiments, prepare.id, .Ok, wire)
+    let create_req = plt_test_take_request(mut c)
+    let root = std.json.Cursor.new(create_req.body)
+    assert root.str_or("kind", "")? == "create"
+    let record = root.field("record")?
+    let segments = record.field("segments")?
+    assert segments.kind()? is .Array
+    let .Some(first_seg) = segments.next_elem()? else { assert false; return }
+    assert first_seg.str_or("path", "")? == "/host/image.png" && first_seg.str_or("mimeType", "")? == "image/png"
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    plt_test_worktrees_ok(mut l, mut c, mut experiments, ["/repo/one", "/repo/two"])
+    let prepared = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, prepared, "rev-2")
+    let prime = plt_test_next(mut l, .PrimeWorktreeStates)
+    assert !prime.wait && prime.worktree_paths == ["/repo/one", "/repo/two"]
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert launch1.has_segments && launch2.has_segments
+    assert launch1.segments_json == wire && launch2.segments_json == wire
+    assert launch1.payload.contains("/host/image.png") && launch2.payload.contains("/host/image.png")
+    assert !plt_test_has_kind(l, .AcceptSubmission)
+    if outcome == "accepted" {
+        assert l.complete_effect(mut c, mut experiments, launch1.id, .Ok, "")
+        assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+        assert plt_test_has_kind(l, .AcceptSubmission)
+        let refresh = plt_test_next(mut l, .RefreshGit)
+        assert !refresh.wait
+        let accept = plt_test_next(mut l, .AcceptSubmission)
+        assert accept.wait && accept.experiment_id == "exp-1" && accept.payload.contains("exp-1")
+        assert l.outcome == .Pending
+        assert l.complete_effect(mut c, mut experiments, accept.id, .Ok, "")
+        assert l.outcome == .Launched
+    } else if outcome == "partial" {
+        assert l.complete_effect(mut c, mut experiments, launch1.id, .Failed, "candidate refused")
+        assert !plt_test_has_kind(l, .AcceptSubmission)
+        assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+        assert !plt_test_has_kind(l, .AcceptSubmission)
+        assert l.outcome == .Launched
+    } else {
+        assert l.complete_effect(mut c, mut experiments, launch1.id, .Uncertain, "connection dropped after dispatch")
+        assert !plt_test_has_kind(l, .AcceptSubmission)
+        assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+        assert !plt_test_has_kind(l, .AcceptSubmission)
+        assert l.outcome == .Launched
+    }
+    assert l.result_id() == "exp-1"
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.segments.len() == 1 && rec.segments[0].kind == "attachment"
+    assert rec.segments[0].path == "/host/image.png"
+}
+
+test "settles the client receipt only after every candidate is confirmed (accepted, partial, uncertain)" {
+    for outcome in ["accepted", "partial", "uncertain"] {
+        let c = provide { std.sys.Host } { plt_test_connection()? }
+        plt_test_receipt_scenario(mut c, outcome)?
+        assert c.receipts_idle() && c.take().is_none()
+    }
+}
+
+test "confirms the candidate worktree row update before launching candidates" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let prepared = plt_test_begin_to_prepared(mut l, mut c, mut experiments, plt_test_input(), ["/repo/one", "/repo/two"])
+    assert prepared.path == "/api/experiments/exp-1/command" && prepared.method == "POST"
+    let body = std.json.Cursor.new(prepared.body)
+    assert body.str_or("kind", "")? == "replace" && body.str_or("revision", "")? == "rev-1"
+    let rows = body.field("rows")?
+    let .Some(row1) = rows.next_elem()? else { assert false; return }
+    let .Some(row2) = rows.next_elem()? else { assert false; return }
+    let work1 = row1.field("worktree")?
+    let work2 = row2.field("worktree")?
+    assert work1.str_or("path", "")? == "/repo/one" && work2.str_or("path", "")? == "/repo/two"
+    assert work1.str_or("branch", "")?.starts_with("poracode/experiment-")
+    assert work2.str_or("branch", "")?.starts_with("poracode/experiment-")
+    assert !plt_test_has_kind(l, .LaunchCandidate)
+    assert l.effects.is_empty()
+    plt_test_accept_command(mut c, mut l, mut experiments, prepared, "rev-2")
+    let prime = plt_test_next(mut l, .PrimeWorktreeStates)
+    assert !prime.wait && prime.worktree_paths == ["/repo/one", "/repo/two"]
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert launch1.worktree_path == "/repo/one" && launch2.worktree_path == "/repo/two"
+}
+
+priv fn plt_test_prepared_unconfirmed(mut c: Connection, uncertain: bool) {
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let prepared = plt_test_begin_to_prepared(mut l, mut c, mut experiments, plt_test_input(), ["/repo/one", "/repo/two"])
+    let first_command = prepared.command.clone()
+    let first_body = prepared.body.clone()
+    let error_body = if uncertain {
+        "{\"error\":{\"code\":\"host_error\",\"message\":\"worktree update failed\"}}"
+    } else {
+        "{\"error\":{\"code\":\"forbidden\",\"message\":\"worktree update failed\"}}"
+    }
+    let status = if uncertain { 500u64 } else { 403u64 }
+    assert c.accept(prepared, status, error_body, "")
+    assert l.update(mut c, mut experiments)
+    if uncertain {
+        let retry = plt_test_take_request(mut c)
+        assert retry.command == first_command && retry.body == first_body
+        assert c.accept(retry, status, error_body, "")
+        assert l.update(mut c, mut experiments)
+        let retry2 = plt_test_take_request(mut c)
+        assert retry2.command == first_command && retry2.body == first_body
+        assert c.accept(retry2, status, error_body, "")
+        assert l.update(mut c, mut experiments)
+    }
+    assert l.outcome == .Preserved && l.result_id() == "exp-1"
+    assert l.rows.len() == 2 && experiments.records.len() == 1
+    assert !plt_test_has_kind(l, .LaunchCandidate) && !plt_test_has_kind(l, .RunSetup)
+    assert !plt_test_has_kind(l, .RemoveWorktrees)
+    assert l.effects.is_empty() && l.inflight.is_empty()
+    assert c.take().is_none()
+}

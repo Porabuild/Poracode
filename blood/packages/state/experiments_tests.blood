@@ -1,0 +1,390 @@
+namespace state
+
+priv fn exp_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn exp_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = c.take() else { fail .Invalid }
+    let raw=exp_fixture("environment")?
+    let advertised=raw.replace("\"protocolVersion\":","\"capabilities\":{\"experiments\":{\"versions\":[1]}},\"protocolVersion\":")
+    c.answer(discover.epoch, discover.serial, 200, advertised, "")?
+    let .Some(grant) = c.take() else { fail .Invalid }
+    c.answer(grant.epoch, grant.serial, 200, exp_fixture("pairing-token-response")?, "")?
+    let .Some(shell) = c.take() else { fail .Invalid }
+    c.answer(shell.epoch, shell.serial, 200, exp_fixture("shell-snapshot")?, "")?
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.phase = .Live
+    c.nonce = "device"
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn exp_record_json(title: str, project: str) -> str {
+    "{\"id\":\"experiment\",\"projectId\":\"$project\",\"title\":\"$title\",\"prompt\":\"Improve the project\",\"baseBranch\":\"main\",\"baseCommit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidates\":[{\"threadId\":\"one\",\"agentKind\":\"boreal\",\"worktreeBranch\":\"branch-one\",\"worktreeOwnerToken\":\"experiment:one\",\"worktreeState\":\"pending\"},{\"threadId\":\"two\",\"agentKind\":\"boreal\",\"worktreeBranch\":\"branch-two\",\"worktreeOwnerToken\":\"experiment:two\",\"worktreeState\":\"pending\"}],\"status\":\"running\",\"createdAt\":\"2026-09-21\",\"updatedAt\":\"2026-09-21\"}"
+}
+
+priv fn exp_state_json(revision: str, records: str) -> str {
+    "{\"revision\":\"$revision\",\"experiments\":{\"experiment\":$records}}"
+}
+
+test "experiment authority reads canonical state and installs it verbatim" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    x.open(mut s)
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.operation == "experiment-state" && req.method == "GET" && req.bearer == "lc_access_fixture_001"
+    assert s.accept(req, 200, exp_state_json("rev-1", exp_record_json("Original", "project")), "")
+    x.update(mut s)
+    assert x.status == .Ready && x.revision == "rev-1" && x.records.len() == 1
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Original" && record.candidates.len() == 2
+}
+
+priv fn exp_record_named(id: str, title: str, project: str) -> str {
+    "{\"id\":\"$id\",\"projectId\":\"$project\",\"title\":\"$title\",\"prompt\":\"Improve the project\",\"baseBranch\":\"main\",\"baseCommit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"candidates\":[{\"threadId\":\"one\",\"agentKind\":\"boreal\",\"worktreeBranch\":\"branch-one\",\"worktreeOwnerToken\":\"$id:one\",\"worktreeState\":\"pending\"},{\"threadId\":\"two\",\"agentKind\":\"boreal\",\"worktreeBranch\":\"branch-two\",\"worktreeOwnerToken\":\"$id:two\",\"worktreeState\":\"pending\"}],\"status\":\"running\",\"createdAt\":\"2026-09-21\",\"updatedAt\":\"2026-09-21\"}"
+}
+
+priv fn exp_state_one(revision: str, record: str) -> str {
+    "{\"revision\":\"$revision\",\"experiments\":{\"experiment\":$record}}"
+}
+
+priv fn exp_load(mut s: Connection, mut x: Experiments, record: str) {
+    x.open(mut s)
+    let .Some(req) = s.take() else { assert false; return }
+    assert s.accept(req, 200, exp_state_one("rev-1", record), "")
+    x.update(mut s)
+}
+
+priv fn exp_agent_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let s = exp_connection()?
+    s.providers.clear()
+    let alpine = r#"{"kind":"alpine","installed":true,"label":"Alpine","authState":"authenticated","envKind":"posix","capabilities":{"presentationMode":"terminal","supportsOneShot":true,"models":[{"id":"fast-one","label":"Fast-One"},{"id":"slow-two","label":"Slow-Two"}],"efforts":["low","high"],"defaultEffort":"high","fastModels":["fast-one"]}}"#
+    let boreal = r#"{"kind":"boreal","installed":true,"label":"Boreal","authState":"authenticated","envKind":"posix","capabilities":{"presentationMode":"terminal","supportsOneShot":true,"models":[{"id":"field","label":"Field Display"},{"id":"forest","label":"Forest Display"}],"efforts":["low","high"],"defaultEffort":"high","fastModels":["field"]}}"#
+    let horizon = r#"{"kind":"horizon","installed":true,"label":"Horizon","authState":"authenticated","envKind":"posix","capabilities":{"presentationMode":"terminal","supportsOneShot":true,"models":[],"efforts":["high"],"defaultEffort":"high"}}"#
+    s.providers.push(agent(std.json.Cursor.new(alpine))?)
+    s.providers.push(agent(std.json.Cursor.new(boreal))?)
+    s.providers.push(agent(std.json.Cursor.new(horizon))?)
+    move s
+}
+
+test "experiment store projection matches canonical host ownership rules" {
+    let x = Experiments {}
+    let decided = protocol.experiment_record(std.json.Cursor.new(exp_record_named("experiment-1", "Try two approaches", "project-1").replace("\"status\":\"running\"",
+        "\"status\":\"decided\",\"winnerThreadId\":\"two\",\"crown\":{\"source\":\"user\",\"threadId\":\"two\",\"createdAt\":\"2026-09-21\"}")))?
+    x.install(decided)
+    let .Some(installed) = x.record("experiment-1") else { assert false; return }
+    assert installed.status == .Decided && installed.winner_thread_id == "two"
+    assert installed.crown is .Some(crown) && crown.source == .User && crown.thread_id == "two"
+    let one = protocol.experiment_record(std.json.Cursor.new(exp_record_named("experiment-1", "One", "project-1")))?
+    let two = protocol.experiment_record(std.json.Cursor.new(exp_record_named("experiment-2", "Two", "project-not-loaded")))?
+    x.replace_all([one.clone(), two.clone()])
+    assert x.records.len() == 2 && x.records[1].project_id == "project-not-loaded"
+    x.remove_confirmed("experiment-1")
+    assert x.records.len() == 1 && x.records[0].id == "experiment-2"
+    x.replace_all([one.clone(), two.clone()])
+    x.remove_project("project-1")
+    assert x.records.len() == 1 && x.records[0].id == "experiment-2"
+    x.install(one)
+    x.remap_project("project-1", "collapsed")
+    assert x.records.any { item => item.id == "experiment-1" && item.project_id == "collapsed" }
+    x.replace_all([decided, two])
+    let projects = Set.new<str>()
+    let _ = projects.insert("project-1")
+    x.reconcile(projects)
+    assert x.records.len() == 1 && x.records[0].id == "experiment-1" && x.records[0].candidates.len() == 2
+    assert x.find_thread("two") is .Some(record) && record.id == "experiment-1"
+    assert x.find_worktree("project-1", "").is_none()
+    let order = x.candidate_order("project-1")
+    assert order.get("one")? == 0 && order.get("two")? == 1
+}
+
+test "experiment authority paints manual crown optimistically and rolls back on a definite refusal" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    assert x.status == .Ready && x.revision == "rev-1"
+    assert x.crown(mut s, "experiment", "one", "2026-09-22T00:00:00Z")
+    let .Some(painted) = x.record("experiment") else { assert false; return }
+    assert painted.crown is .Some(c) && c.source == .User && c.thread_id == "one"
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.operation == "experiment-command" && req.method == "POST" && req.path == "/api/experiments/experiment/command"
+    assert !req.command.is_empty() && req.body.contains("\"kind\":\"replace\"") && req.body.contains("\"source\":\"user\"")
+    assert s.accept(req, 403, "{\"code\":\"forbidden\"}", "")
+    x.update(mut s)
+    let .Some(restored) = x.record("experiment") else { assert false; return }
+    assert restored.crown.is_none() && x.notice_code == "The desktop's own server refused the change."
+    assert !x.busy() && s.jobs.is_empty()
+    assert x.crown(mut s, "experiment", "two", "2026-09-23T00:00:00Z")
+    let .Some(second) = s.take() else { assert false; return }
+    assert s.accept(second, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    x.update(mut s)
+    let .Some(confirmed) = x.record("experiment") else { assert false; return }
+    assert confirmed.crown is .Some(c) && c.thread_id == "two" && x.revision == "rev-2" && x.notice_code.is_empty()
+    assert !x.crown(mut s, "experiment", "missing", "2026-09-24T00:00:00Z") && s.take().is_none()
+}
+
+test "experiment authority reads the successor record and CAS token before its first mutation" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Old host", "project"))
+    s.host_id = "next-host"
+    s.epoch += 1
+    s.active = .None
+    s.queue.clear()
+    assert x.rename(mut s, "experiment", "Current host edited", "2026-09-22T00:00:00Z")
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "experiment-state" && read.method == "GET" && read.epoch == s.epoch
+    assert x.records.is_empty() && x.revision.is_empty()
+    assert s.accept(read, 200, exp_state_one("rev-2", exp_record_json("Current host", "project")), "")
+    x.update(mut s)
+    let .Some(write) = s.take() else { assert false; return }
+    assert write.operation == "experiment-command" && write.command != read.command
+    let body = std.json.Cursor.new(write.body)
+    assert body.field("kind")?.as_str()? == "replace"
+    assert body.field("revision")?.as_str()? == "rev-2"
+    assert body.field("record")?.field("title")?.as_str()? == "Current host edited"
+    assert s.accept(write, 200, "{\"ok\":true,\"revision\":\"changed-2\"}", "")
+    x.update(mut s)
+    assert x.revision == "changed-2"
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Current host edited" && x.status == .Ready
+}
+
+test "experiment authority discards retired read and command outcomes and never retries on the old host" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    x.refresh(mut s)
+    let .Some(read) = s.take() else { assert false; return }
+    let old_epoch = s.epoch
+    s.host_id = "next-host"
+    s.epoch += 1
+    s.active = .None
+    s.queue.clear()
+    assert !s.accept(read, 200, exp_state_one("old", exp_record_json("Old host", "project")), "")
+    x.update(mut s)
+    assert x.records.is_empty() && !x.loading && s.take().is_none()
+    s.host_id = "third-host"
+    s.epoch += 1
+    s.active = .None
+    s.queue.clear()
+    x.open(mut s)
+    let .Some(fresh) = s.take() else { assert false; return }
+    assert fresh.operation == "experiment-state" && fresh.epoch != old_epoch
+    assert s.accept(fresh, 200, exp_state_one("rev-new", exp_record_json("Current host", "project")), "")
+    x.update(mut s)
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Current host" && x.status == .Ready
+}
+
+test "experiment authority discards a stale read without overwriting a confirmed edit" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    x.refresh(mut s)
+    let .Some(stale) = s.take() else { assert false; return }
+    let confirmed = protocol.experiment_record(std.json.Cursor.new(exp_record_json("Confirmed edit", "project")))?
+    x.install(confirmed)
+    x.local += 1
+    assert s.accept(stale, 200, exp_state_one("rev-2", exp_record_json("Original", "project")), "")
+    x.update(mut s)
+    let .Some(kept) = x.record("experiment") else { assert false; return }
+    assert kept.title == "Confirmed edit"
+    let .Some(reread) = s.take() else { assert false; return }
+    assert reread.operation == "experiment-state" && x.loading
+    assert s.accept(reread, 200, exp_state_one("rev-3", exp_record_json("Confirmed edit", "project")), "")
+    x.update(mut s)
+    let .Some(final) = x.record("experiment") else { assert false; return }
+    assert final.title == "Confirmed edit" && x.revision == "rev-3" && !x.loading
+}
+
+test "experiment authority preserves a newer host snapshot when an older command acknowledgement arrives" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    assert x.rename(mut s, "experiment", "First edit", "2026-09-22T00:00:00Z")
+    let .Some(write) = s.take() else { assert false; return }
+    let newer = protocol.experiment_state(exp_state_one("newer-host-edit", exp_record_json("Second edit", "project")))?
+    x.install_host_state(newer)
+    assert s.accept(write, 200, "{\"ok\":true,\"revision\":\"first-edit\"}", "")
+    x.update(mut s)
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Second edit"
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "experiment-state"
+    assert s.accept(read, 200, exp_state_one("newer-host-edit-2", exp_record_json("Second edit", "project")), "")
+    x.update(mut s)
+    let .Some(final) = x.record("experiment") else { assert false; return }
+    assert final.title == "Second edit" && x.revision == "newer-host-edit-2"
+}
+
+test "experiment authority projects a removal only after the host confirms and refuses removal of a successor record" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    assert x.release(mut s, "experiment")
+    let .Some(remove) = s.take() else { assert false; return }
+    assert std.json.Cursor.new(remove.body).field("kind")?.as_str()? == "remove"
+    assert std.json.Cursor.new(remove.body).field("candidateDisposition")?.as_str()? == "release"
+    let recreated = protocol.experiment_state(exp_state_one("recreated-state", exp_record_json("Recreated", "project")))?
+    x.install_host_state(recreated)
+    assert s.accept(remove, 200, "{\"ok\":true,\"revision\":\"removed-state\"}", "")
+    x.update(mut s)
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Recreated" && x.notice_code == "The experiment changed on the host while it was being saved. Reload and try again."
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "experiment-state"
+    assert s.accept(read, 200, exp_state_one("recreated-2", exp_record_json("Recreated", "project")), "")
+    x.update(mut s)
+    assert x.release(mut s, "experiment")
+    let .Some(second) = s.take() else { assert false; return }
+    assert second.operation == "experiment-command"
+    assert s.accept(second, 200, "{\"ok\":true,\"revision\":\"removed-2\"}", "")
+    x.update(mut s)
+    assert x.record("experiment").is_none() && x.records.is_empty()
+}
+
+test "experiment authority retries an uncertain command under the same id and body then confirms it" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    assert x.rename(mut s, "experiment", "Retried edit", "2026-09-22T00:00:00Z")
+    let .Some(first) = s.take() else { assert false; return }
+    assert !first.command.is_empty()
+    assert s.accept(first, 409, "{\"code\":\"command_outcome_uncertain\"}", "")
+    x.update(mut s)
+    let .Some(retry) = s.take() else { assert false; return }
+    assert retry.operation == first.operation && retry.path == first.path
+    assert retry.body == first.body && retry.command == first.command
+    assert s.accept(retry, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    x.update(mut s)
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Retried edit" && x.revision == "rev-2" && x.notice_code.is_empty()
+    assert x.records.len() == 1 && s.jobs.is_empty()
+}
+
+test "experiment authority rebases a revision conflict onto the fresh host record under a new command id" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    assert x.rename(mut s, "experiment", "Original edited", "2026-09-22T00:00:00Z")
+    let .Some(first) = s.take() else { assert false; return }
+    assert s.accept(first, 409, "{\"code\":\"experiment_revision_conflict\"}", "")
+    x.update(mut s)
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "experiment-state" && read.method == "GET"
+    assert s.accept(read, 200, exp_state_one("rev-2", exp_record_json("Host edit", "project")), "")
+    x.update(mut s)
+    assert x.notice_code.is_empty() && !x.queued()
+    let .Some(second) = s.take() else { assert false; return }
+    assert second.operation == "experiment-command" && second.path == first.path
+    assert second.command != first.command && second.body != first.body
+    let body = std.json.Cursor.new(second.body)
+    assert body.field("kind")?.as_str()? == "replace" && body.field("revision")?.as_str()? == "rev-2"
+    assert body.field("record")?.field("title")?.as_str()? == "Original edited"
+    let rows = body.field("rows")?
+    let row_list = rows.decode<Vec<std.json.Value>>()?
+    assert rows.kind()? is .Array && row_list.len() == 2
+    assert s.accept(second, 200, "{\"ok\":true,\"revision\":\"rev-3\"}", "")
+    x.update(mut s)
+    let .Some(record) = x.record("experiment") else { assert false; return }
+    assert record.title == "Original edited" && x.revision == "rev-3"
+}
+
+test "experiment authority waits for an earlier operation before a confirmed removal" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    assert x.crown(mut s, "experiment", "one", "2026-09-22T00:00:00Z")
+    let .Some(crown) = s.take() else { assert false; return }
+    assert x.discard(mut s, "experiment")
+    assert s.take().is_none()
+    let _ = crown
+    assert s.accept(crown, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    x.update(mut s)
+    let .Some(remove) = s.take() else { assert false; return }
+    assert remove.operation == "experiment-command"
+    let body = std.json.Cursor.new(remove.body)
+    assert body.field("kind")?.as_str()? == "remove" && body.field("revision")?.as_str()? == "rev-2"
+    assert s.accept(remove, 200, "{\"ok\":true,\"revision\":\"rev-3\"}", "")
+    x.update(mut s)
+    assert x.record("experiment").is_none() && !x.busy() && x.revision == "rev-3"
+}
+
+test "experiment authority refuses before any local effect without capability, scope or transport readiness" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    s.scopes = 0
+    x.refresh(mut s)
+    assert s.take().is_none() && x.status == .Unsupported && x.records.is_empty()
+    assert !x.crown(mut s, "experiment", "one", "2026-09-22T00:00:00Z")
+    s.scopes = 31
+    let .Some(host) = std.mem.replace(mut s.descriptor, .None) else { assert false; return }
+    host.mode = "helper"
+    s.descriptor = .Some(move host)
+    x.status = .Idle
+    x.refresh(mut s)
+    assert s.take().is_none() && x.status == .Unsupported
+    s.disconnect()
+    x.status = .Idle
+    x.refresh(mut s)
+    assert s.take().is_none() && x.status == .Offline && x.records.is_empty()
+}
+
+test "experiment authority keeps an acknowledged create uncertain when its required refresh fails" {
+    let s = provide { std.sys.Host } { exp_connection()? }
+    let x = Experiments {}
+    exp_load(mut s, mut x, exp_record_json("Original", "project"))
+    let created = protocol.experiment_record(std.json.Cursor.new(exp_record_named("new-experiment", "New experiment", "project")))?
+    let threads = r#"[{"threadId":"one","projectId":"project","title":"New experiment","agentKind":"boreal","config":{"model":"test-model"},"worktreeBranch":"branch-one"},{"threadId":"two","projectId":"project","title":"New experiment","agentKind":"boreal","config":{"model":"test-model"},"worktreeBranch":"branch-two"}]"#
+    assert x.create(mut s, created, threads)
+    let .Some(create) = s.take() else { assert false; return }
+    assert create.operation == "experiment-command" && std.json.Cursor.new(create.body).field("kind")?.as_str()? == "create"
+    let with_new = "{\"revision\":\"newer-host-state\",\"experiments\":{\"experiment\":${exp_record_json("Another edit", "project")},\"new-experiment\":${created.encode()}}}"
+    let host_now = protocol.experiment_state(with_new)?
+    x.install_host_state(host_now)
+    assert s.accept(create, 200, "{\"ok\":true,\"revision\":\"created-state\"}", "")
+    x.update(mut s)
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "experiment-state"
+    assert s.accept(read, 503, "{\"code\":\"experiment_state_unavailable\"}", "")
+    x.update(mut s)
+    assert x.record("new-experiment") is .Some(record) && record.title == "New experiment"
+    assert x.status == .Failed
+}
+
+test "only a v1 offer can read experiments and lapsed scope tears down command and read state" {
+    let raw=provide {std.sys.Host} {exp_fixture("environment")?}
+    let s=provide {std.sys.Host} {exp_connection()?}
+    let x=Experiments.new()
+    for versions in ["[]","[2]","[1,2]"] {
+        let value=raw.replace("\"protocolVersion\":","\"capabilities\":{\"experiments\":{\"versions\":$versions}},\"protocolVersion\":")
+        s.descriptor=.Some(protocol.environment(value)?)
+        x.open(mut s)
+        if versions!="[1,2]" {
+            assert x.status==.Unsupported && s.take().is_none()
+        } else {
+            let .Some(req)=s.take() else {assert false;return}
+            assert req.operation=="experiment-state"
+            assert s.accept(req,200,exp_state_json("r1",exp_record_json("One","p")),"")
+            x.update(mut s)
+            assert x.ready(s) && x.records.len()==1
+            x.refresh(mut s)
+            let .Some(pending)=s.take() else {assert false;return}
+            s.scopes=0
+            x.update(mut s)
+            assert !x.ready(s) && x.records.is_empty() && x.read_token==0 && !x.busy()
+            assert s.accept(pending,200,exp_state_json("r2",exp_record_json("Old","p")),"")
+            x.update(mut s)
+            assert x.records.is_empty() && s.take().is_none()
+        }
+    }
+}

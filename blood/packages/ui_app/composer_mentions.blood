@@ -1,0 +1,287 @@
+/// The `@` menu beside the caret, shared by drafts, threads and the quick
+/// composer on every surface.
+namespace ui_app
+
+@derive(Copy)
+pub enum MentionEvent {
+    Focus { revision: u64, index: u64 }
+    Pick { revision: u64, index: u64 }
+    Dismiss { revision: u64 }
+}
+
+/// Revisions of everything the menu lists besides files. A change while the
+/// menu is open gathers the list again.
+@derive(Copy,Eq)
+struct MentionSeen {
+    host:u64=0
+    model:u64=0
+    skills:u64=0
+    servers:u64=0
+    plugins:u64=0
+}
+
+priv const MENTION_LABEL:f32=24.0
+priv const MENTION_ROW:f32=32.4
+priv const MENTION_BREAK:f32=9.0
+priv const MENTION_INSET:f32=4.0
+
+priv fn mention_crew(s:Model,config:str) -> Vec<protocol.MentionSource> {
+    let out:Vec<protocol.MentionSource> = []
+    let .Some(crew)=state.experiment_hub_crew_binding(config) else {return []}
+    for role in crew.roles {
+        out.push(protocol.MentionSource {id:role.label.clone(),name:role.label.clone(),
+            detail:state.crew_policy_model_label(s.connection.providers,role.selection)})
+    }
+    move out
+}
+
+priv fn Model.mention_context(mut s:Model,thread:Option<u64>) -> state.MentionContext {
+    // Drafts read the configured servers; an open thread keeps the ones it started with.
+    if thread.is_none() && s.servers.project!=s.selected_project {s.servers.open(mut s.connection,s.selected_project)}
+    s.refresh_additions()
+    let config=if thread is .Some(i) {s.connection.workspace.threads[i].config.clone()} else {s.composer.current.selection.saved.clone()}
+    let tools:Vec<state.ComposerTool> = []
+    for item in s.additions.plugins {tools.push(item.clone())}
+    if !s.additions.owner && !protocol.map_flag(std.json.Cursor.new(s.connection.settings),"disabledBuiltInMcpServers","app-controls") {
+        tools.push(state.ComposerTool {id:"app-controls",name:"Poracode",enabled:true})
+    }
+    let hidden:Vec<str> = []
+    for row in s.connection.workspace.threads {
+        if !row.archived && !s.workspaces.thread_visible(row,s.workspace_phone) {hidden.push(row.id.clone())}
+    }
+    state.MentionContext {
+        project:if thread is .Some(i) {s.connection.workspace.threads[i].project.clone()} else {s.selected_project.clone()}
+        agent:s.composer.current.selection.provider.clone(),hidden:move hidden,crew:mention_crew(s,config)
+        servers:s.additions.servers.clone(),tools:move tools
+        skills:s.palette.skills(s.connection,s.composer.current.selection)
+    }
+}
+
+/// Runs before the slash menu: an open `@` query takes its keys and asks it
+/// for the skills that plugins are listed by.
+fn Model.track_mentions(mut s:Model,thread:Option<u64>,worktree:str,editable:bool) -> bool {
+    if !s.mentions.follows(s.connection,s.composer.current.key,s.composer.generation,worktree) {
+        let owner=palette_owner(s,thread)
+        s.mentions.follow(mut s.connection,move owner)
+    }
+    let range=s.composer.current.doc.range()
+    let opened=s.mentions.track(mut s.connection,s.composer.current.doc.value(),s.composer.current.doc.revision(),
+        range.anchor,range.caret,editable)
+    s.palette.wants_skills=s.mentions.listening() || s.recall.waiting.is_some() || s.revert_wants_skills()
+    opened
+}
+
+fn Model.gather_mentions(mut s:Model,thread:Option<u64>,opened:bool) {
+    if !s.mentions.listening() {return}
+    let project=if thread is .Some(i) {s.connection.workspace.threads[i].project.clone()} else {s.selected_project.clone()}
+    s.mentions.poll(mut s.connection,project)
+    let seen=MentionSeen {host:s.connection.revision,model:s.connection.model_revision,skills:s.palette.scanned
+        servers:s.servers.revision,plugins:s.mentions.catalogue}
+    if opened || seen!=s.mention_seen {
+        s.mention_seen=seen
+        let context=s.mention_context(thread)
+        s.mentions.gather(mut s.connection,context)
+    }
+}
+
+fn Model.mention_action(mut s:Model,event:MentionEvent,mut cmds:ui.Cmds<Msg>) {
+    match event {
+        .Focus {revision,index}=>{
+            s.mentions.focus(revision,index)
+            s.mention_reveal=true
+        }
+        .Dismiss {revision}=>if revision==s.mentions.revision {s.mentions.dismiss(mut s.connection)}
+        .Pick {revision,index}=>{
+            let picked=s.mentions.pick(mut s.connection,revision,index,s.composer.current.doc.value())
+            let .Some(entry)=picked else {return}
+            if entry.reference is .Some(link) {s.palette.remember(link)}
+            // One paste keeps the insertion a single undo step.
+            let change=ui.FieldChange {operation:.Paste,text:entry.text.clone(),basis:.Some(s.composer.current.doc.revision())
+                selection:ui.FieldSelection {anchor:entry.start,caret:entry.end}}
+            let _=s.apply_prompt_edit(change)
+            cmds.focus(s.prompt_id())
+        }
+    }
+}
+
+/// Bound to the editor itself, ahead of the send key.
+fn mention_keys(s:Model,mut v:ui.View<Msg>) {
+    let m=s.mentions
+    if !m.open() {return}
+    let revision=m.revision
+    let count=m.rows.len()
+    v.on_key(.Down,ui.Mods {},.Mention(.Focus {revision,index:(m.active+1)%count}))
+    v.on_key(.Up,ui.Mods {},.Mention(.Focus {revision,index:(m.active+count-1)%count}))
+    v.on_key(.Enter,ui.Mods {},.Mention(.Pick {revision,index:m.active}))
+    v.on_key(.Tab,ui.Mods {},.Mention(.Pick {revision,index:m.active}))
+    v.on_key(.Escape,ui.Mods {},.Mention(.Dismiss {revision}))
+}
+
+/// Row top and total height, so the keyboard can bring a row into view
+/// without measuring text.
+priv fn mention_extent(s:Model,index:u64) -> (f32,f32) {
+    let y=MENTION_INSET
+    let top=0.0f32
+    let rows=s.mentions.rows
+    for i in 0..rows.len() {
+        if i==0 || protocol.mention_section(rows[i])!=protocol.mention_section(rows[i-1]) {
+            if i>0 {y+=MENTION_BREAK}
+            y+=MENTION_LABEL
+        }
+        if i==index {top=y}
+        y+=MENTION_ROW
+    }
+    (top,y+MENTION_INSET)
+}
+
+/// Where the `@` sits, in viewport points.
+priv fn mention_point(s:Model,mut v:ui.View<Msg>) -> ui.Rect {
+    let field=s.composer.prompt_layout
+    let look=composer_text(s,v.width(),s.page!=.Conversation && !s.quick_drawing)
+    let text=s.composer.current.doc.value()
+    let at=std.num.min(s.mentions.anchor_byte(),text.len())
+    let wide=std.f32.max(1.0,field.w-2.0*look.side)
+    let (line,x)=prompt_line(mut v,text,at,look,wide)
+    let y=std.f32.min(field.y+look.top+line.to_f32()*look.line,field.y+std.f32.max(0.0,field.h-look.line))
+    ui.Rect.new(field.x+look.side+x,y,0.0,look.line)
+}
+
+/// Above the caret unless only the space below can hold a useful list.
+priv fn mention_popover(point:ui.Rect,viewport:ui.Size,total:f32) -> hero.Popover {
+    let above=point.y-8.0
+    let below=viewport.h-point.y-point.h-8.0
+    let up=above>=160.0 || above>=below
+    let room=std.f32.max(48.0,std.f32.min(320.0,if up {above} else {below}))
+    hero.Popover {anchor:point,placement:if up {.TopStart} else {.BottomStart},offset:6.0,padding:0.0
+        width:std.f32.min(480.0,viewport.w-16.0),height:std.f32.min(total,room),dismiss_outside:false}
+}
+
+priv fn mention_list_id() -> ui.Id {
+    ui.Id.root().child("surface").child("mentions").child("place").child("panel").child("list")
+}
+
+fn Model.reveal_mentions(mut s:Model,mut scene:ui.Scene<Msg>) {
+    if !s.mention_reveal {return}
+    s.mention_reveal=false
+    let id=mention_list_id()
+    if !s.mentions.open() || scene.rect_of(id).is_none() {return}
+    let (top,total)=mention_extent(s,s.mentions.active)
+    let view=if scene.rect_of(id) is .Some(rect) {rect.h} else {0.0}
+    let at=scene.eph.scroll_of(id)
+    // The section label is pinned, so a row must clear it to be readable.
+    let delta=if s.mentions.active==0 {-at} else if top-MENTION_LABEL<at {top-MENTION_LABEL-at}
+        else if top+MENTION_ROW>at+view {top+MENTION_ROW-at-view} else {0.0}
+    if delta==0.0 {return}
+    if scene.eph.scroll_by(id,delta,std.f32.max(0.0,total-view),scene.now_ns) {scene.invalidate()}
+}
+
+/// Bundled plugins have a symbol of their own; any other plugin shows its
+/// initials, as the reference does without artwork.
+priv fn plugin_mark(mut v:ui.View<Msg>,id:str,side:f32,t:hero.theme.Theme) {
+    match id {
+        "app-controls"=>draw_icon(mut v,"mark",.Settings2,side,t.foreground)
+        "terminal"=>draw_lucide(mut v,"mark",.Extra(.SquareTerminal),side,t.foreground)
+        "devices"=>draw_lucide(mut v,"mark",.Extra(.Smartphone),side,t.foreground)
+        "browser-tools" | "chrome-tools"=>draw_icon(mut v,"mark",.Globe,side,t.foreground)
+        "computer-use"=>draw_icon(mut v,"mark",.Monitor,side,t.foreground)
+        "subagent-delegation"=>draw_lucide(mut v,"mark",.Extra(.Network),side,t.foreground)
+        _=>{
+            let initials=""
+            let start=true
+            for i in 0..id.len() {
+                let byte=id.byte(i)
+                if byte==45u8 || byte==46u8 {start=true;continue}
+                if start && initials.len()<2 && byte<128u8 {initials.push(id[i..i+1])}
+                start=false
+            }
+            v.row("mark",ui.Box {w:.Fixed(side),h:.Fixed(side),align:.Center,justify:.Center}) {mut v=>
+                hero.text(mut v,"initials",std.text.upper(initials),t,hero.Text {size:side*0.42,face:ui.FACE_SEMIBOLD,
+                    color:.Some(hero.core.with_alpha(t.foreground,0.65))})
+            }
+        }
+    }
+}
+
+priv fn mention_mark(s:Model,mut v:ui.View<Msg>,row:protocol.MentionEntry,t:hero.theme.Theme) {
+    let side=18.0f32
+    match row.kind {
+        "directory" | "file"=>file_mark(s,mut v,"mark",row.name,row.kind=="directory",side,t)
+        "thread"=>draw_lucide(mut v,"mark",.Extra(.MessagesSquare),side,t.muted)
+        "crew"=>draw_lucide(mut v,"mark",.Extra(.UsersRound),side,t.muted)
+        "mcp"=>draw_lucide(mut v,"mark",.Extra(.Webhook),side,t.muted)
+        _=>plugin_mark(mut v,row.id,side,t)
+    }
+}
+
+priv fn mention_heading(s:Model,section:str) -> view str from {s} {
+    match section {
+        "plugin"=>s.catalog.text("Plugins")
+        "mcp"=>s.catalog.text("MCP servers")
+        "crew"=>s.catalog.text("Crew")
+        "thread"=>s.catalog.text("Threads")
+        _=>s.catalog.text("Files")
+    }
+}
+
+priv fn mention_row(s:Model,mut v:ui.View<Msg>,index:u64,width:f32,t:hero.theme.Theme) {
+    let row=s.mentions.rows[index]
+    let revision=s.mentions.revision
+    let active=index==s.mentions.active
+    let clear=ui.Color.clear()
+    let tint=hero.core.mix_oklab(t.foreground,t.accent,0.45)
+    let fill=hero.core.with_alpha(tint,if active {0.12} else {0.0})
+    let style=ui.Style {bg:.Some(hero.ink(fill)),hover_bg:.Some(hero.ink(fill)),color:.Some(clear),radius:8.0,pad:ui.Insets.zero()}
+    v.stack_at("row",index,ui.Box {h:.Fixed(MENTION_ROW)}) {mut v=>
+        v.button_box("option",row.name,.Fill,.Fill,v.style(style),.Mention(.Pick {revision,index}))
+        v.describe(if active {ui.SELECTABLE|ui.SELECTED} else {ui.SELECTABLE},row.detail)
+        v.on_input {move e=>match e.kind {
+            .Move=>if active {.Pass} else {.Send(.Mention(.Focus {revision,index}))}
+            _=>.Pass
+        }}
+        v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(10.4,0.0)}) {mut v=>
+            v.decorative()
+            mention_mark(s,mut v,row,t)
+            v.text_box("name",row.name,.Fill,.Fixed(18.0),v.style(ui.Style {
+                font:ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true},color:.Some(hero.ink(t.foreground)),clip_children:true
+            }))
+            if !row.detail.is_empty() {
+                let font=ui.Font {size_pt:12.0,face:ui.FACE_REGULAR,explicit_face:true}
+                let natural=v.measure_text(row.detail,font)+1.0
+                v.text_box("detail",row.detail,.Fixed(std.f32.min(natural,(width-28.8)*0.55)),.Fixed(18.0),
+                    v.style(ui.Style {font,color:.Some(hero.ink(t.muted)),clip_children:true}))
+            }
+        }
+    }
+}
+
+pub fn mention_menu(s:Model,mut v:ui.View<Msg>) {
+    if !s.mentions.open() || s.composer.prompt_layout.w<=0.0 {return}
+    let t=popover_theme(s,page_theme(s))
+    let (_,total)=mention_extent(s,0)
+    let viewport=ui.Size {w:v.width(),h:v.height()}
+    let spec=mention_popover(mention_point(s,mut v),viewport,total)
+    let height=spec.height
+    let width=spec.width-2.0*MENTION_INSET
+    let revision=s.mentions.revision
+    app_hover_card(s,mut v,"mentions",t,spec,.Mention(.Dismiss {revision})) {mut v=>
+        v.scroll("list",ui.Box {h:.Fixed(height),pad:ui.Insets.xy(MENTION_INSET,MENTION_INSET)}) {mut v=>
+            let rows=s.mentions.rows
+            for i in 0..rows.len() {
+                let section=protocol.mention_section(rows[i])
+                if i==0 || section!=protocol.mention_section(rows[i-1]) {
+                    if i>0 {
+                        v.col_at("break",i,ui.Box {h:.Fixed(MENTION_BREAK),pad:ui.Insets {top:4.0}}) {mut v=>
+                            let line=hero.core.with_alpha(t.border,t.border.a*0.6)
+                            v.row("line",ui.Box {h:.Fixed(1.0),style:v.style(ui.Style {bg:.Some(hero.ink(line))})}) {mut _=>()}
+                        }
+                    }
+                    v.row_at("heading",i,ui.Box {h:.Fixed(MENTION_LABEL),align:.Center,pad:ui.Insets.xy(10.4,4.0)}) {mut v=>
+                        hero.text(mut v,"title",std.text.upper(mention_heading(s,section)),t,hero.Text {size:11.0,
+                            face:ui.FACE_MEDIUM,muted:true})
+                    }
+                }
+                mention_row(s,mut v,i,width,t)
+            }
+        }
+    }
+}

@@ -32,6 +32,7 @@ pub fn Model.device_result(mut s:Model,revision:u64,ok:bool,raw:str) {
 
 pub fn Model.take_external_url(mut s:Model) -> str {
     if !s.request_ui.link.is_empty() {return s.take_request_link()}
+    if !s.login_terminal.links.is_empty() {return s.login_terminal.links.try_remove(0) ?? ""}
     if !s.news.device.external.is_empty() {
         let url=std.mem.replace(mut s.news.device.external,"")
         if protocol.allowed_news_url(url) {return move url}

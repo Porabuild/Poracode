@@ -1,11 +1,10 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum SidebarMenu { Closed, Filter, Search, More, Overflow }
+pub enum SidebarMenu { Closed, Search, More, Overflow }
 
 pub struct Navigation {
     pub menu: SidebarMenu = .Closed
-    pub filter: str = ""
     pub query: str = ""
     pub done: bool = false
     pub visible: u64 = 80
@@ -17,16 +16,6 @@ pub struct Navigation {
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {
     if !expanded || viewport < 890.0 { return 48.0 }
     350.0
-}
-
-priv fn filter_name(s: Model) -> view str from { s } {
-    if !s.navigation.filter.is_empty() {
-        for p in s.connection.workspace.projects {
-            if p.id == s.navigation.filter { return p.name }
-        }
-    }
-    if s.navigation.done { return s.catalog.text("Done") }
-    s.catalog.text("All projects")
 }
 
 pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme.Theme) {
@@ -52,18 +41,22 @@ fn thread_link(s:Model,mut v:ui.View<Msg>,i:u64,small:bool,position:Option<u64> 
     v.stack_at("thread",position??i,box) { mut v =>
         v.button_box("open", row.title, .Fill, .Fill, v.style(style), .Thread(i))
         v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), row.project_name)
+        menu_trigger(mut v, .Thread { id: row.id.clone() }, v.scope_id())
         v.row("item", ui.Box {
             h: .Fill, align: .Center, gap: if small { m.thread_row_gap } else { 7.0 }
             pad: ui.Insets.xy(if small { m.thread_row_pad } else { 7.0 }, if small {8.0} else {3.0}), style: v.style(ui.Style { clip_children: true })
         }) { mut v =>
-            v.decorative()
+            let renaming = s.thread_rename.thread == row.id
+            if !renaming {v.decorative()}
             thread_mark(s,mut v, row, t)
             let height=if small {m.thread_caption_height} else {14.0}
             v.col("info", ui.Box { gap: if small { 2.0 } else { 3.0 } }) { mut v =>
                 v.row("first", ui.Box { align: .Center, h: .Fixed(if small {height} else {17.0}), gap: 8.0 }) { mut v =>
                     let face = ui.Font { size_pt: 12.0, explicit_face: true, face: ui.FACE_MEDIUM }
                     let color=if small {mobile} else if active {t.foreground} else {t.muted}
-                    v.text_box("name", row.title, .Fill, .Fixed(17.0), v.style(ui.Style { font: face, color: .Some(hero.ink(color)) }))
+                    let ink=ui.Style { font: face, color: .Some(hero.ink(color)) }
+                    if renaming {thread_rename_field(s,mut v,ink,17.0)}
+                    else {v.text_box("name", row.title, .Fill, .Fixed(17.0), v.style(ink))}
                     hero.text(mut v, "age", row.age, t, hero.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
                 }
                 v.row("project", ui.Box {gap:4.0,h:.Fixed(height),align:.Center}) {mut v=>
@@ -94,12 +87,12 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
     let count = 0u64
     for i in 0..threads.len() {
         let row = threads[i]
-        if row.archived || (!search && !s.workspaces.thread_visible(row,small)) { continue }
+        if row.archived || s.is_auxiliary_thread(row.id) || (!search && !s.workspaces.thread_visible(row,small)) { continue }
         if search {
             if !s.navigation.query.is_empty() && !row.search.contains(s.navigation.query) { continue }
         } else {
             if row.done != s.navigation.done { continue }
-            if !s.navigation.filter.is_empty() && row.project != s.navigation.filter { continue }
+            if s.mobile_ui.flat_filter is .Some(ids) && !ids.contains(row.project) { continue }
         }
         if count == s.navigation.visible {
             app_button(s,mut v, "more", s.catalog.text("See more"), t, hero.Button { variant: .Ghost, full_width: true }, .MoreThreads)
@@ -135,7 +128,7 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             for i in 0..s.connection.workspace.threads.len() {
                 if visible>=s.navigation.visible {break}
                 let row = s.connection.workspace.threads[i]
-                if row.status=="inactive" || row.done || row.archived || !s.workspaces.thread_visible(row,false) {continue}
+                if row.status=="inactive" || row.done || row.archived || s.is_auxiliary_thread(row.id) || !s.workspaces.thread_visible(row,false) {continue}
                 visible+=1
                 let active=s.page==.Conversation && row.id==s.connection.timeline.thread
                 v.col_ix(i, ui.Box {w:.Fixed(side)}) {mut v=>
@@ -210,7 +203,11 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             } else {brand_control(s,mut v,t,false,.Home)}
             header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))
             header_action(s,mut v,"add",s.catalog.text("Add Project"),.Builtin(.FolderPlus),t,false,.AddProject)
-            header_action(s,mut v,"list",s.catalog.text("List options"),.Builtin(.ArrowUpDown),t,false,.Navigate(.Filter))
+            let order:Lucide=if !s.side.grouped {.Builtin(.List)} else {match s.mobile_sort {
+                .Updated=>.Extra(.ArrowDownUp), .Created=>.Extra(.CalendarClock), .Manual=>.Builtin(.GripVertical)
+            }}
+            header_action(s,mut v,"list",s.catalog.text("List options"),order,t,false,
+                .Side(.Options {button:v.scope_id().child("list").child("action")}))
             if browser {
                 let name=s.catalog.text(if s.browser.requested {"Hide browser"} else {"Open browser"})
                 header_action(s,mut v,"browser",name,.Builtin(.Globe),t,false,.Browser(.Toggle(s.browser.target())))
@@ -221,14 +218,20 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
                     .TerminalHub(.ToggleGlobal),.Some(selected))
             }
         }
-        v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
-            action(mut v, "all", s.catalog.text("Filter by project"), filter_name(s), t,
-                ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown) }, .Navigate(.Filter))
+        // Two or more projects are needed for a filter to choose between.
+        if s.side.filtered && !s.side.grouped {v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
+            let button = v.scope_id().child("all").child("action")
+            action(mut v, "all", s.catalog.text("Filter by project"), s.side.filter_name, t,
+                ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown), expanded: s.context_menu.target is .Filter }, .Side(.Filter { button }))
             let label = s.catalog.text("New thread")
             action(mut v, "new", label, label, t,
                 ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: s.page == .Draft || (s.page == .Start && !web) }, .NewThread)
+        }}
+        else if !s.side.grouped {
+            let label=s.catalog.text("New thread")
+            action(mut v,"new",label,label,t,ActionStyle {icon:.Some(.Plus),glyph:14.0,active:s.page==.Draft || (s.page==.Start && !web)},.NewThread)
         }
-        v.scroll("threads", ui.Box { h: .Fill, gap: 2.0, pad:ui.Insets {top:2.0} }) { mut v => thread_rows(s, mut v, false) }
+        side_list(s,mut v)
         quota_rail(s,mut v,.None)
         v.spacer("footer-margin",.Hug,.Fixed(margin))
         sidebar_footer_edge(s, mut v, t)
@@ -251,6 +254,7 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
         v.row("bottom",ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
             action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), actions,
                 ActionStyle {extra:.Some(.PanelLeftClose),..entry}, if floating {.Dismiss} else {.Sidebar})
+            rail_button(s,mut v,"feedback",.Feedback,t,.Feedback(.Open))
             rail_button(s,mut v,"collapse",.CollapseFooter,t,.Workspaces(.ToggleFooter))
         }
     }
@@ -263,7 +267,7 @@ priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating
     let side=s.appearance_ui.css.metrics.rail_side
     let gap=s.appearance_ui.css.metrics.unit
     let slots=std.f32.floor(std.f32.max(0.0,width+gap)/(side+gap)).to_u64()
-    let reserved=2u64+(if forced {0u64} else {1u64})+
+    let reserved=3u64+(if forced {0u64} else {1u64})+
         (if s.workspaces.filter.names.len()>1 {1u64} else {0u64})+
         (if s.releases.visible() {1u64} else {0u64})
     let room=slots.saturating_sub(reserved)
@@ -275,6 +279,7 @@ priv fn compact_footer(s:Model,mut v:ui.View<Msg>,width:f32,forced:bool,floating
         release_link(s,mut v,true)
         pinned_links(s,mut v,true,room)
         rail_button(s,mut v,"settings",.Settings,t,.Settings)
+        rail_button(s,mut v,"feedback",.Feedback,t,.Feedback(.Open))
         if !forced {
             v.spacer("space",.Fill,.Hug)
             rail_button(s,mut v,"expand",.ExpandFooter,t,.Workspaces(.ToggleFooter))

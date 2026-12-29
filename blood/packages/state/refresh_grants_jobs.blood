@@ -1,0 +1,249 @@
+namespace state
+
+priv fn refresh_job_effect_kind(kind: RefreshJobKind) -> RefreshGrantEffectKind {
+    match kind {
+        .Write => .WriteGrant
+        .Delete => .DeleteGrant
+        .Commit => .CommitCredential
+    }
+}
+
+priv fn refresh_emit_job_effect(mut g:RefreshGrants,index:u64) {
+    let job=g.jobs[index]
+    g.effects.push(RefreshGrantEffect {
+        id:job.id,kind:refresh_job_effect_kind(job.kind),key:job.key.clone(),
+        token:job.token.clone(),expected:job.expected.clone(),bearer_key:job.bearer_key.clone(),
+        bearer:job.bearer.clone(),owner:job.owner,epoch:job.epoch,supersede:job.supersede
+    })
+}
+
+priv fn refresh_start_next(mut g: RefreshGrants, key: str) {
+    loop {
+        let active = 0u64
+        let first: Option<u64> = .None
+        let i = 0u64
+        while i < g.jobs.len() {
+            if g.jobs[i].key == key {
+                if g.jobs[i].started { active += 1 }
+                else if first.is_none() { first = .Some(i) }
+            }
+            i += 1
+        }
+        if active > 0 { return }
+        let .Some(index) = first else { return }
+        let epoch = refresh_effective_epoch(g, key)
+        if g.jobs[index].epoch != epoch {
+            let dropped = g.jobs.try_remove(index) ?? RefreshJob {}
+            refresh_store_result(mut g, dropped.id, .Conflict)
+            continue
+        }
+        g.jobs[index].started = true
+        refresh_emit_job_effect(mut g,index)
+        return
+    }
+}
+
+/// Clear an owned grant on explicit host omission/revocation: removes the
+/// live token, fences pending work, and queues a vault deletion without
+/// dropping ownership so the same live authority can rotate again later.
+/// Returns none before mutating when ownership is stale/revoked or the
+/// bounded job queue cannot schedule the deletion.
+pub fn refresh_grants_forget_owned(mut g: RefreshGrants, subject: protocol.RefreshSubject,
+    owner: u64) -> Option<u64> {
+    if owner == 0 { return .None }
+    let key = protocol.refresh_subject_vault_key(subject)
+    if key.is_empty() { return .None }
+    if !refresh_owns_key(g, key, owner) || refresh_revoked(g, key) { return .None }
+    if g.jobs.len() >= REFRESH_JOB_LIMIT { return .None }
+    let _ = g.tokens.remove(key.clone())
+    let _ = refresh_bump_revision(mut g, key)
+    refresh_retire_flows_for_key(mut g, key)
+    refresh_retire_jobs_for_key(mut g, key)
+    let id = refresh_enqueue_delete(mut g, key)
+    if id == 0 { return .None }
+    .Some(id)
+}
+
+/// Rotate the owned grant: update the live token and enqueue its vault write,
+/// including the first write on a newly paired child. Refusals before the
+/// enqueue leave the previous grant untouched. If the queued write later
+/// aborts (Failed/Conflict) the runtime token stays current and a fenced
+/// DeleteGrant retires the spent vault slot.
+pub fn refresh_grants_rotate_owned(mut g:RefreshGrants,subject:protocol.RefreshSubject,
+    token:str,owner:u64) -> Option<u64> {
+    if owner==0 {return .None}
+    refresh_start_write_key(mut g,protocol.refresh_subject_vault_key(subject),token,owner,true)
+}
+
+priv fn refresh_start_write_key(mut g: RefreshGrants, key: str, token: str, owner: u64,
+    rotate:bool=false) -> Option<u64> {
+    if owner != 0 {
+        if !refresh_owns_key(g, key, owner) || refresh_revoked(g, key) { return .None }
+    } else {
+        if refresh_owner(g, key) != 0 || refresh_revoked(g, key) { return .None }
+    }
+    if token.is_empty() || !protocol.header_value(token) { return .None }
+    if g.failed_reads.lookup(key) ?? false { return .None }
+    if g.jobs.len() >= REFRESH_JOB_LIMIT { return .None }
+    if rotate {refresh_remember_at(mut g,key,token)}
+    let id = refresh_next_id(mut g)
+    let epoch = refresh_effective_epoch(g, key)
+    let revision = refresh_revision(g, key)
+    g.jobs.push(RefreshJob {
+        id: id, kind: .Write, key: key.clone(), epoch: epoch, revision: revision,
+        owner: owner, token: token.clone(), rotate: rotate
+    })
+    refresh_start_next(mut g, key)
+    .Some(id)
+}
+
+pub fn refresh_grants_write(mut g: RefreshGrants, subject: protocol.RefreshSubject,
+    token: str, owner: u64) -> Option<u64> {
+    let key = protocol.refresh_subject_vault_key(subject)
+    // A caller may omit the temporary owner when establishing a slot.
+    // Bind that write to the initial claim at enqueue time. Once the slot
+    // has been superseded, only its explicit owner may submit a new write.
+    if owner == 0 {
+        if refresh_effective_epoch(g, key) > 1 { return .None }
+        let current = refresh_owner(g, key)
+        return refresh_start_write_key(mut g, key, token, current)
+    }
+    refresh_start_write_key(mut g, key, token, owner)
+}
+
+priv fn refresh_enqueue_delete_keep(mut g: RefreshGrants, key: str, keep_token: bool) -> u64 {
+    if g.jobs.len() >= REFRESH_JOB_LIMIT { return 0 }
+    let id = refresh_next_id(mut g)
+    let epoch = refresh_effective_epoch(g, key)
+    let revision = refresh_revision(g, key)
+    g.jobs.push(RefreshJob {
+        id: id, kind: .Delete, key: key.clone(), epoch: epoch, revision: revision,
+        keep_token: keep_token
+    })
+    refresh_start_next(mut g, key)
+    id
+}
+
+priv fn refresh_enqueue_delete(mut g: RefreshGrants, key: str) -> u64 {
+    refresh_enqueue_delete_keep(mut g, key, false)
+}
+
+/// Removes the in-memory grant and connection bearer (only for connection
+/// subjects), revokes every claim immediately, retires pending work and queues
+/// the vault deletion. Returns 0 when the bounded job queue cannot schedule it.
+pub fn refresh_grants_delete(mut g: RefreshGrants, subject: protocol.RefreshSubject) -> u64 {
+    let key = protocol.refresh_subject_vault_key(subject)
+    if subject.kind == .Connection { let _ = g.bearers.remove(subject.owner.clone()) }
+    let _ = g.tokens.remove(key.clone())
+    let _ = g.owners.remove(key.clone())
+    let _ = g.failed_reads.remove(key.clone())
+    let _ = g.dead.remove(key.clone())
+    g.revoked.insert(key.clone(), true)
+    let _ = refresh_bump_authority(mut g, key)
+    let _ = refresh_bump_revision(mut g, key)
+    let _ = refresh_bump_epoch(mut g, key)
+    refresh_retire_flows_for_key(mut g, key)
+    refresh_retire_jobs_for_key(mut g, key)
+    refresh_enqueue_delete(mut g, key)
+}
+
+priv fn refresh_start_commit(mut g:RefreshGrants,move job:RefreshJob) -> Option<u64> {
+    if refresh_revoked(g,job.key) {return .None}
+    if job.owner!=0 {
+        if !refresh_owns_key(g,job.key,job.owner) {return .None}
+    } else if refresh_owner(g,job.key)!=0 {return .None}
+    if !job.token.is_empty() && !protocol.header_value(job.token) {return .None}
+    if !job.bearer.is_empty() && !protocol.header_value(job.bearer) {return .None}
+    if g.jobs.len()>=REFRESH_JOB_LIMIT {return .None}
+    let id=refresh_next_id(mut g)
+    job.id=id
+    job.kind=.Commit
+    job.epoch=refresh_effective_epoch(g,job.key)
+    job.revision=refresh_revision(g,job.key)
+    job.started=job.supersede
+    let index=g.jobs.len()
+    let immediate=job.supersede
+    let key=job.key.clone()
+    g.jobs.push(move job)
+    if immediate {refresh_emit_job_effect(mut g,index)}
+    else {refresh_start_next(mut g,key)}
+    .Some(id)
+}
+
+/// Apply an opaque platform outcome to a queued write, delete or commit.
+/// Returns true only when the effect committed under the current fences.
+pub fn refresh_grants_complete(mut g: RefreshGrants, job_id: u64,
+    outcome: RefreshWriteOutcome, digest: str) -> bool {
+    let .Some(index) = g.jobs.find_index { job => job.id == job_id } else { return false }
+    if !g.jobs[index].started { return false }
+    let _ = refresh_remove_effect(mut g, job_id)
+    let job = g.jobs.try_remove(index) ?? RefreshJob {}
+    let epoch = refresh_effective_epoch(g, job.key)
+    let revision = refresh_revision(g, job.key)
+    let owner = refresh_owner(g, job.key)
+    let effective = if job.retired {RefreshWriteOutcome.Conflict} else {outcome}
+    if effective == .Pending { effective = .Failed }
+    if effective == .Committed {
+        if job.epoch != epoch { effective = .Conflict }
+        else if job.kind == .Write {
+            if job.revision != revision || refresh_revoked(g, job.key) { effective = .Conflict }
+        } else if job.kind == .Delete && job.keep_token {
+            if job.revision != revision || refresh_revoked(g, job.key) { effective = .Conflict }
+        } else if job.kind == .Commit {
+            if job.revision != revision { effective = .Conflict }
+            else if job.owner != 0 {
+                if owner != job.owner { effective = .Conflict }
+            } else if owner != 0 { effective = .Conflict }
+        }
+    }
+    refresh_store_result(mut g, job.id, effective)
+    // A failed/aborted rotation keeps the new runtime token (the host already
+    // rotated it), but retires the spent persisted slot so a later start can
+    // never reuse it. Only the still-current revision, with no queued retry
+    // write ahead of it, may schedule that delete.
+    let pending_job = false
+    for pending in g.jobs {
+        if pending.key == job.key && !pending.retired {
+            pending_job = true
+        }
+    }
+    if effective != .Committed && job.kind == .Write && job.rotate &&
+        !refresh_revoked(g, job.key) && job.revision == revision && !pending_job &&
+        (g.tokens.lookup(job.key.clone()) ?? "") == job.token {
+        let _ = refresh_enqueue_delete_keep(mut g, job.key, true)
+    }
+    if effective == .Committed {
+        match job.kind {
+            .Write => {
+                let marker = refresh_slot_marker(true, digest)
+                g.observed.insert(job.key.clone(), marker)
+            }
+            .Delete => {
+                if !job.keep_token { let _ = g.tokens.remove(job.key.clone()) }
+                let marker = refresh_slot_marker(false, "")
+                g.observed.insert(job.key.clone(), marker)
+            }
+            .Commit => {
+                if job.token.is_empty() { let _ = g.tokens.remove(job.key.clone()) }
+                else { g.tokens.insert(job.key.clone(), job.token.clone()) }
+                if !job.bearer_key.is_empty() && !job.bearer.is_empty() {
+                    g.bearers.insert(job.bearer_key.clone(), job.bearer.clone())
+                }
+                let marker = refresh_slot_marker(true, digest)
+                g.observed.insert(job.key.clone(), marker)
+                if job.supersede {
+                    let _ = refresh_bump_epoch(mut g, job.key)
+                    let _ = refresh_bump_revision(mut g, job.key)
+                }
+            }
+        }
+    }
+    if job.kind == .Commit && job.flow != 0 {
+        refresh_pairing_commit_done(mut g, job.id, job.flow, job.owner, effective)
+    }
+    if job.kind == .Write {
+        refresh_hydration_write_done(mut g, job.id, effective)
+    }
+    refresh_start_next(mut g, job.key)
+    effective == .Committed
+}

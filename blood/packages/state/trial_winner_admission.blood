@@ -1,0 +1,306 @@
+namespace state
+
+// App-experiment admission: read the canonical host experiment store, refuse
+// a stale or mismatched revision before any action, let the caller complete
+// its admission round trip, re-read the store and refuse if the revision
+// changed while admission was pending. Only then is the chosen action
+// dispatched with the exact explicit judge selection preserved.
+
+@derive(Copy, Eq)
+pub enum TrialWinnerAdmissionAction { Judge, MergeWinner, CreatePr }
+
+@derive(Copy, Eq)
+pub enum TrialWinnerAdmissionPhase {
+    Idle
+    ReadingInitial
+    AwaitingAdmission
+    ReadingAdmission
+    CheckingComparison
+    Admitted
+    Failed
+    Cancelled
+}
+
+pub struct TrialWinnerAdmissionRequest {
+    pub experiment_id: str
+    pub workflow_experiment_id: str
+    pub revision: str
+    pub action: TrialWinnerAdmissionAction = .Judge
+    pub thread_id: str = ""
+    pub selection: Option<JudgeReviewSelection> = .None
+    pub language: str = ""
+}
+
+pub struct TrialWinnerAdmission {
+    pub phase: TrialWinnerAdmissionPhase = .Idle
+    pub active: bool = false
+    pub completed: bool = false
+    pub succeeded: bool = false
+    pub action: TrialWinnerAdmissionAction = .Judge
+    pub experiment_id: str = ""
+    pub workflow_experiment_id: str = ""
+    pub requested_revision: str = ""
+    pub admitted_revision: str = ""
+    pub thread_id: str = ""
+    pub selection: Option<JudgeReviewSelection> = .None
+    pub language: str = ""
+    pub begin_requested: bool = false
+    pub begin_calls: u64 = 0
+    pub action_started: bool = false
+    pub error_kind: TrialWinnerErrorKind = .None
+    pub error: str = ""
+    pub compare: TrialWinnerCompare = TrialWinnerCompare {}
+    priv owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    priv generation: u64 = 0
+    priv token: u64 = 0
+    priv attempts: u64 = 0
+    priv starting_revision: str = ""
+}
+
+pub fn TrialWinnerAdmission.new() -> TrialWinnerAdmission { TrialWinnerAdmission {} }
+
+pub fn trial_winner_admission_busy(a: TrialWinnerAdmission) -> bool { a.active }
+
+priv fn twa_release(mut a: TrialWinnerAdmission, mut c: Connection) {
+    if a.token != 0 {
+        c.release_read(a.token)
+        a.token = 0
+    }
+}
+
+priv fn twa_fail(mut a: TrialWinnerAdmission, mut c: Connection, kind: TrialWinnerErrorKind, message: str) {
+    twa_release(mut a, mut c)
+    a.phase = .Failed
+    a.active = false
+    a.completed = true
+    a.succeeded = false
+    a.error_kind = kind
+    a.error = message.clone()
+}
+
+priv fn twa_fail_from_compare(mut a: TrialWinnerAdmission) {
+    a.phase = .Failed
+    a.active = false
+    a.completed = true
+    a.succeeded = false
+    a.error_kind = a.compare.error_kind
+    a.error = if a.compare.error.is_empty() { "Unable to compare candidates." } else { a.compare.error.clone() }
+    if a.error_kind == .None { a.error_kind = .Refused }
+}
+
+priv fn twa_issue_read(mut a: TrialWinnerAdmission, mut c: Connection, experiments: Experiments) -> bool {
+    if !c.experiment_authority() {
+        let kind = trial_winner_authority_error(c)
+        let message = if kind == .Authority { "The desktop's own server could not be verified." } else { trial_winner_authority_message(kind) }
+        twa_fail(mut a, mut c, kind, message)
+        return false
+    }
+    let issued: Option<u64> = try c.request_json("experiment-state", Command {})
+    let .Some(token) = issued else {
+        twa_fail(mut a, mut c, .Permission, "The desktop's own server refused the change.")
+        return false
+    }
+    a.owner = CatalogAuthority.capture(c)
+    a.token = token
+    a.starting_revision = experiments.revision.clone()
+    true
+}
+
+/// Begin an app-experiment admission. Refuses before reading when the managed
+/// desktop experiment authority is unavailable.
+pub fn trial_winner_admission_start(mut a: TrialWinnerAdmission, mut c: Connection, experiments: Experiments,
+    request: TrialWinnerAdmissionRequest) -> bool {
+    twa_release(mut a, mut c)
+    trial_winner_compare_reset(mut a.compare, mut c)
+    let next_generation = a.generation + 1
+    a = TrialWinnerAdmission { generation: next_generation }
+    a.action = request.action
+    a.experiment_id = request.experiment_id.clone()
+    a.workflow_experiment_id = request.workflow_experiment_id.clone()
+    a.requested_revision = request.revision.clone()
+    a.thread_id = request.thread_id.clone()
+    a.selection = request.selection.clone()
+    a.language = request.language.clone()
+    let authority = trial_winner_authority_error(c)
+    if authority != .None {
+        let message = if authority == .Authority { "The desktop's own server could not be verified." } else { trial_winner_authority_message(authority) }
+        twa_fail(mut a, mut c, authority, message)
+        return false
+    }
+    a.phase = .ReadingInitial
+    a.active = true
+    a.attempts = 1
+    twa_issue_read(mut a, mut c, experiments)
+}
+
+/// Signal that the consumer's admission round trip has completed. Issues the
+/// second authoritative read that decides whether the revision is still
+/// current.
+pub fn trial_winner_admission_admit(mut a: TrialWinnerAdmission, mut c: Connection, experiments: Experiments) -> bool {
+    if !a.active || a.phase != .AwaitingAdmission { return false }
+    if !CatalogAuthority.matches(a.owner, c) || c.phase != .Live || !c.experiment_authority() {
+        twa_fail(mut a, mut c, .Stale, "The desktop's own server is not connected. The experiment change was not saved.")
+        return false
+    }
+    a.phase = .ReadingAdmission
+    a.attempts = 1
+    twa_issue_read(mut a, mut c, experiments)
+}
+
+priv fn twa_install(mut experiments: Experiments, c: Connection, incoming: protocol.ExperimentState) {
+    experiments.host = c.host_id.clone()
+    experiments.epoch = c.epoch
+    experiments.install_host_state(incoming)
+}
+
+priv fn twa_dispatch(mut a: TrialWinnerAdmission, mut c: Connection, mut experiments: Experiments,
+    mut judge: JudgeReview, mut winner: TrialWinner) {
+    if a.action == .Judge {
+        let started = trial_winner_compare_start(mut a.compare, mut c, judge, experiments,
+            a.experiment_id, a.selection)
+        a.action_started = started
+        if !started {
+            twa_fail_from_compare(mut a)
+            return
+        }
+        if a.compare.active {
+            a.phase = .CheckingComparison
+            return
+        }
+        if a.compare.status == .Accepted && a.compare.judge_started {
+            a.phase = .Admitted
+            a.active = false
+            a.completed = true
+            a.succeeded = true
+            a.error_kind = .None
+            a.error = ""
+        } else {
+            twa_fail_from_compare(mut a)
+        }
+        return
+    }
+    if a.action == .MergeWinner {
+        let started = trial_winner_merge_start(mut winner, mut c, experiments, a.experiment_id)
+        a.action_started = started
+        a.completed = true
+        a.active = false
+        if started {
+            a.phase = .Admitted
+            a.succeeded = true
+            a.error_kind = .None
+            a.error = ""
+        } else {
+            a.phase = .Failed
+            a.succeeded = false
+            a.error_kind = winner.error_kind
+            a.error = winner.error.clone()
+        }
+        return
+    }
+    let started = trial_winner_pr_start(mut winner, mut c, experiments,
+        a.experiment_id, a.thread_id, a.language)
+    a.action_started = started
+    a.completed = true
+    a.active = false
+    if started {
+        a.phase = .Admitted
+        a.succeeded = true
+        a.error_kind = .None
+        a.error = ""
+    } else {
+        a.phase = .Failed
+        a.succeeded = false
+        a.error_kind = winner.error_kind
+        a.error = winner.error.clone()
+    }
+}
+
+/// Advance the admission reads and (once admitted) drive comparison branch
+/// checks. Returns true when admission state or its compare preflight changed.
+pub fn trial_winner_admission_update(mut a: TrialWinnerAdmission, mut c: Connection, mut experiments: Experiments,
+    mut judge: JudgeReview, mut winner: TrialWinner) -> bool {
+    if !a.active { return false }
+    if !CatalogAuthority.matches(a.owner, c) || c.phase != .Live || !c.experiment_authority() {
+        if a.phase == .CheckingComparison {
+            let _ = trial_winner_compare_update(mut a.compare, mut c, mut judge, mut experiments)
+        }
+        twa_fail(mut a, mut c, .Stale, "The desktop's own server is not connected. The experiment change was not saved.")
+        return true
+    }
+    if a.phase == .CheckingComparison {
+        let changed = trial_winner_compare_update(mut a.compare, mut c, mut judge, mut experiments)
+        if a.compare.active { return changed }
+        if a.compare.status == .Accepted && a.compare.judge_started {
+            a.phase = .Admitted
+            a.active = false
+            a.completed = true
+            a.succeeded = true
+            a.error_kind = .None
+            a.error = ""
+        } else {
+            twa_fail_from_compare(mut a)
+        }
+        return true
+    }
+    if a.phase != .ReadingInitial && a.phase != .ReadingAdmission { return false }
+    if a.token == 0 { return false }
+    let .Some(reply) = c.receipt(a.token) else { return false }
+    a.token = 0
+    if !reply.ok() {
+        let code = reply.code
+        let error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+        if (code == 503 || code == 404 || code == 501) &&
+            (error == "experiments_unavailable" || code == 404 || code == 501) {
+            twa_fail(mut a, mut c, .Unsupported, "Experiments are unavailable on this host. The change was not saved.")
+        } else if code == 413 || error == "experiments_too_large" {
+            twa_fail(mut a, mut c, .Refused, "The experiment state is too large to load or change safely.")
+        } else {
+            twa_fail(mut a, mut c, .Host, "The experiment state could not be verified.")
+        }
+        return true
+    }
+    let parsed: Option<protocol.ExperimentState> = try protocol.experiment_state(reply.data)
+    let .Some(incoming) = parsed else {
+        twa_fail(mut a, mut c, .Invalid, "The experiment state could not be verified.")
+        return true
+    }
+    if experiments.revision != a.starting_revision {
+        if a.attempts < 3 {
+            a.attempts += 1
+            if !twa_issue_read(mut a, mut c, experiments) { return true }
+            return true
+        }
+        twa_fail(mut a, mut c, .Conflict, "The experiment changed on the host while it was being saved. Reload and try again.")
+        return true
+    }
+    twa_install(mut experiments, c, incoming)
+    if a.phase == .ReadingInitial {
+        let exists = experiments.find_index(a.experiment_id).is_some()
+        if !exists || a.workflow_experiment_id != a.experiment_id || a.requested_revision != experiments.revision {
+            twa_fail(mut a, mut c, .Revision, "Experiment revision changed. Read the experiment again.")
+            return true
+        }
+        a.admitted_revision = experiments.revision.clone()
+        a.phase = .AwaitingAdmission
+        a.begin_requested = true
+        a.begin_calls += 1
+        return true
+    }
+    if a.requested_revision != experiments.revision {
+        twa_fail(mut a, mut c, .Revision, "Experiment revision changed during admission. Read the experiment again.")
+        return true
+    }
+    a.admitted_revision = experiments.revision.clone()
+    twa_dispatch(mut a, mut c, mut experiments, mut judge, mut winner)
+    true
+}
+
+/// Release any pending read and forget the admission state.
+pub fn trial_winner_admission_reset(mut a: TrialWinnerAdmission, mut c: Connection) {
+    twa_release(mut a, mut c)
+    trial_winner_compare_reset(mut a.compare, mut c)
+    let next_generation = a.generation + 1
+    a = TrialWinnerAdmission { generation: next_generation }
+    a.phase = .Cancelled
+    a.completed = true
+}

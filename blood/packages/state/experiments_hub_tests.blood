@@ -1,0 +1,212 @@
+namespace state
+
+priv fn ehub_test_agent(kind: str, label: str, models: str, efforts: str, default_effort: str,
+    fast_models: str, hidden: str, one_shot: bool) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let one = if one_shot { "true" } else { "false" }
+    let wire = "{\"kind\":${std.json.encode(kind)},\"installed\":true,\"label\":${std.json.encode(label)},\"authState\":\"authenticated\",\"envKind\":\"posix\",\"capabilities\":{\"presentationMode\":\"gui\",\"supportsOneShot\":$one,\"models\":$models,\"efforts\":$efforts,\"defaultEffort\":${std.json.encode(default_effort)},\"fastModels\":$fast_models,\"defaultHiddenModels\":$hidden}}"
+    agent(std.json.Cursor.new(wire))?
+}
+
+priv fn ehub_test_draft(id: str, kind: str, label: str, config: str, presentation: str, model_label: str) -> ExperimentHubDraft {
+    ExperimentHubDraft {
+        id: id.clone(), agent_kind: kind.clone(), agent_label: label.clone(), config: config.clone(),
+        presentation_mode: presentation.clone(), model_label: model_label.clone()
+    }
+}
+
+test "experiment hub draft parts keep model labels, provider details and crew identity" {
+    let catalog = Catalog.source()
+    let providers: Vec<Agent> = [
+        ehub_test_agent("agent-a", "Agent A", "[{\"id\":\"model-a\",\"label\":\"Model A\"}]", "[\"low\"]", "low", "[]", "[]", true)?,
+        ehub_test_agent("agent-b", "Agent B", "[{\"id\":\"model-b\",\"label\":\"Model B\"}]", "[\"high\"]", "high", "[]", "[]", true)?
+    ]
+    let plain = ehub_test_draft("one", "agent-b", "Agent B",
+        "{\"model\":\"model-b\",\"effort\":\"high\",\"fast\":true}", "gui", "Model B Display")
+    let parts = experiment_hub_draft_parts(catalog, providers, plain)
+    assert !parts.crew && parts.helpers == 0
+    assert parts.title == "Model B Display · High · Fast"
+    assert parts.details == "Agent B · Chat"
+    assert parts.provider == "Agent B"
+
+    let terminal = ehub_test_draft("two", "agent-a", "Agent A", "{\"model\":\"model-a\",\"effort\":\"low\"}", "terminal", "Model A")
+    let tparts = experiment_hub_draft_parts(catalog, providers, terminal)
+    assert tparts.title == "Model A · Low"
+    assert tparts.details == "Agent A · CLI"
+
+    // Unknown provider for the crew lead falls back to the raw model id.
+    let crew_config = "{\"model\":\"gpt-5\",\"crew\":{\"version\":1,\"crewId\":\"crew-1\",\"name\":\"Night shift\",\"policy\":\"crew-only\",\"roles\":[{\"id\":\"helper-0\",\"label\":\"Helper 0\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"model-a\"},\"parallel\":4},{\"id\":\"helper-1\",\"label\":\"Helper 1\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"model-a\"},\"parallel\":4},{\"id\":\"helper-2\",\"label\":\"Helper 2\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"model-a\"},\"parallel\":4},{\"id\":\"helper-3\",\"label\":\"Helper 3\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"model-a\"},\"parallel\":4},{\"id\":\"helper-4\",\"label\":\"Helper 4\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"model-a\"},\"parallel\":4}]}}"
+    let crew_draft = ehub_test_draft("three", "agent-c", "Agent C", crew_config, "gui", "GPT-5")
+    let crew_parts = experiment_hub_draft_parts(catalog, providers, crew_draft)
+    assert crew_parts.crew && crew_parts.helpers == 20
+    assert crew_parts.title == "Night shift"
+    assert crew_parts.details == "gpt-5 + 20 · Chat"
+}
+
+test "experiment hub counts crew helpers and total agent capacity" {
+    let crew_config = "{\"model\":\"gpt-5\",\"crew\":{\"version\":1,\"crewId\":\"crew-1\",\"name\":\"Night shift\",\"policy\":\"crew-only\",\"roles\":[{\"id\":\"a\",\"label\":\"A\",\"selection\":{\"agentKind\":\"x\",\"model\":\"m\"},\"parallel\":4},{\"id\":\"b\",\"label\":\"B\",\"selection\":{\"agentKind\":\"x\",\"model\":\"m\"},\"parallel\":3}]}}"
+    let candidates: Vec<ExperimentHubDraft> = [
+        ehub_test_draft("one", "agent-a", "Agent A", "{\"model\":\"model-a\"}", "gui", "Model A"),
+        ehub_test_draft("two", "agent-b", "Agent B", "{\"model\":\"model-b\"}", "gui", "Model B"),
+        ehub_test_draft("three", "agent-c", "Agent C", crew_config, "gui", "GPT-5")
+    ]
+    assert experiment_hub_agent_count(candidates) == 10
+    let single = ehub_test_draft("four", "agent-c", "Agent C", crew_config, "gui", "GPT-5")
+    let single_list: Vec<ExperimentHubDraft> = [single]
+    assert experiment_hub_agent_count(single_list) == 8
+    let binding = experiment_hub_crew_binding(crew_config)
+    assert experiment_hub_crew_helpers(binding) == 7
+    assert experiment_hub_crew_name(binding, Catalog.source()) == "Night shift"
+    assert experiment_hub_crew_binding("{}") is .None
+    assert experiment_hub_crew_helpers(.None) == 0
+}
+
+test "experiment hub parses, upserts and serializes saved crews from settings" {
+    let saved_one = "{\"id\":\"crew-1\",\"name\":\"Current saved name\",\"lead\":{\"agentKind\":\"agent-b\",\"model\":\"gpt-5.5\"},\"roles\":[{\"id\":\"reviewer\",\"label\":\"Reviewer\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"opus\"}}],\"policy\":\"crew-first\",\"updatedAt\":1}"
+    let bad = "{\"id\":\"bad-role\",\"name\":\"Bad\",\"lead\":{\"agentKind\":\"agent-a\",\"model\":\"opus\"},\"roles\":[],\"policy\":\"crew-only\"}"
+    let settings = "{\"crews\":[$saved_one,$bad],\"disabledAgents\":[\"x\"]}"
+    let crews = experiment_hub_parse_crews(settings)
+    assert crews.len() == 1 && crews[0].id == "crew-1" && crews[0].name == "Current saved name"
+    assert crews[0].policy == "crew-first" && crews[0].roles.len() == 1
+    assert experiment_hub_parse_crews("").is_empty()
+    assert experiment_hub_parse_crews("not json").is_empty()
+    assert experiment_hub_parse_crews("{\"crews\":\"nope\"}").is_empty()
+
+    let saved_two = protocol.CrewPolicySaved {
+        id: "crew-2", name: "Night crew",
+        lead: protocol.CrewPolicySelection { agent_kind: "agent-a", model: "opus" },
+        roles: [protocol.CrewPolicyRole { id: "builder", label: "Builder", selection: protocol.CrewPolicySelection { agent_kind: "agent-a", model: "opus" } }],
+        policy: "crew-only", updated_at: .Some(9)
+    }
+    let updated = experiment_hub_crews_upsert(crews, saved_two)
+    assert updated.len() == 2 && updated[0].id == "crew-1" && updated[1].id == "crew-2"
+    let json = experiment_hub_crews_json(updated)
+    assert json.contains("\"builder\"")
+    let reparsed = experiment_hub_parse_crews(experiment_hub_settings_with_crews(settings, json))
+    assert reparsed.len() == 2 && reparsed[1].name == "Night crew"
+    let merged = experiment_hub_settings_with_crews(settings, experiment_hub_crews_json(crews))
+    assert merged.contains("\"disabledAgents\":[\"x\"]") && merged.contains("\"crew-1\"")
+    assert experiment_hub_crews_upsert(crews, saved_two).len() == 2
+}
+
+test "experiment hub winner crew refresh resolves saved crews and project draft composition" {
+    let catalog = Catalog.source()
+    let crew_config = "{\"model\":\"gpt-5.5\",\"crew\":{\"version\":1,\"crewId\":\"crew-1\",\"name\":\"Old name\",\"policy\":\"crew-only\",\"roles\":[{\"id\":\"builder\",\"label\":\"Builder\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"opus\"}}]}}"
+    let saved = "{\"id\":\"crew-1\",\"name\":\"Current saved name\",\"lead\":{\"agentKind\":\"agent-b\",\"model\":\"gpt-5.5\"},\"roles\":[{\"id\":\"reviewer\",\"label\":\"Reviewer\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"opus\"}}],\"policy\":\"crew-first\",\"updatedAt\":1}"
+    let crews = experiment_hub_parse_crews("{\"crews\":[$saved]}")
+    let resolved = experiment_hub_winner_crew(catalog, crew_config, crews)
+    let .Some(info) = resolved else { assert false; return }
+    assert info.saved && info.name == "Current saved name"
+    assert info.binding.name is .Some(current_name) && current_name == "Current saved name"
+    assert info.binding.policy == "crew-first" && info.binding.roles[0].id == "reviewer"
+
+    let unsaved_config = "{\"model\":\"gpt-5.5\",\"crew\":{\"version\":1,\"policy\":\"crew-only\",\"roles\":[{\"id\":\"builder\",\"label\":\"Builder\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"opus\"},\"parallel\":2}]}}"
+    let unsaved = experiment_hub_winner_crew(catalog, unsaved_config, crews)
+    let .Some(plain) = unsaved else { assert false; return }
+    assert !plain.saved && plain.name == "Crew" && plain.label == "Crew"
+    let none_crews: Vec<protocol.CrewPolicySaved> = []
+    assert experiment_hub_winner_crew(catalog, "{}", none_crews).is_none()
+
+    let binding = protocol.CrewPolicyBinding {
+        version: 1, crew_id: .Some("crew-1"), name: .Some("Current saved name"),
+        policy: "crew-first",
+        roles: [protocol.CrewPolicyRole { id: "reviewer", label: "Reviewer", selection: protocol.CrewPolicySelection { agent_kind: "agent-a", model: "opus" } }]
+    }
+    let merged = experiment_hub_project_crew_config(
+        "{\"model\":\"gpt-5.5\",\"effort\":\"high\"}", "agent-b",
+        "{\"agentKind\":\"agent-z\",\"model\":\"draft-model\",\"mode\":\"plan\"}", binding)
+    assert experiment_hub_json_string(merged, "agentKind") == "agent-z"
+    assert experiment_hub_json_string(merged, "model") == "draft-model"
+    assert experiment_hub_json_string(merged, "mode") == "plan"
+    assert experiment_hub_json_string(merged, "effort") == "high"
+    let crew_raw = protocol.model_choice_json_get(merged, "crew") ?? ""
+    let parsed = protocol.crew_policy_binding_from_json(crew_raw)
+    let .Some(applied) = parsed else { assert false; return }
+    assert applied.policy == "crew-first" && applied.roles[0].id == "reviewer"
+    assert applied.crew_id is .Some(id_value) && id_value == "crew-1"
+}
+
+test "experiment hub candidate stats cache, refresh, retry and stale reply fencing" {
+    let t = ExperimentHubStats.new()
+    let fp_one = experiment_hub_stats_fingerprint("{\"branch\":\"candidate-a\",\"totalInsertions\":0,\"totalDeletions\":0,\"staged\":[],\"unstaged\":[]}")
+    let fp_two = experiment_hub_stats_fingerprint("{\"branch\":\"candidate-a\",\"totalInsertions\":4436,\"totalDeletions\":0,\"staged\":[],\"unstaged\":[{\"path\":\"bench/new.ts\",\"status\":\"?\",\"insertions\":4436,\"deletions\":0}]}")
+    assert fp_one != fp_two
+    assert experiment_hub_stats_fingerprint("") == "none"
+
+    // Pending candidates without a worktree path stay loading and issue nothing.
+    assert t.sync("thread-1", "/repo", "", "aaaa", "pending", "none", false, 100).is_none()
+    assert t.phase("thread-1") == .Loading
+    // Owned candidates without a bridge-provided location become unavailable.
+    assert t.sync("thread-2", "", "", "aaaa", "owned", "none", false, 100).is_none()
+    assert t.phase("thread-2") == .Unavailable
+
+    let first = t.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, false, 100)
+    let .Some(req) = first else { assert false; return }
+    assert req.thread_id == "thread-1" && req.request_id == 1
+    assert req.payload.contains("\"baseRef\":\"aaaa\"")
+    assert req.payload.contains("\"/repo/one\"")
+    assert t.complete("thread-1", 1, true, "{\"insertions\":261,\"deletions\":0,\"files\":3}", 120)
+    assert t.phase("thread-1") == .Ready && !t.refreshing("thread-1")
+    let values = t.values("thread-1")
+    assert values.0 == 261 && values.1 == 0 && values.2 == 3
+
+    // A fresher status keeps completed stats painted while the refresh is pending.
+    let second = t.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_two, false, 130)
+    let .Some(refresh) = second else { assert false; return }
+    assert refresh.request_id == 2
+    assert t.refreshing("thread-1")
+    let kept = t.values("thread-1")
+    assert kept.0 == 261 && kept.1 == 0 && kept.2 == 3
+    assert t.complete("thread-1", 2, true, "{\"insertions\":4436,\"deletions\":0,\"files\":267}", 140)
+    let fresh = t.values("thread-1")
+    assert fresh.0 == 4436 && fresh.1 == 0 && fresh.2 == 267 && !t.refreshing("thread-1")
+
+    // Cache hit paints immediately when the same path and commit refresh.
+    let cached_sync = ExperimentHubStats.new()
+    assert cached_sync.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, false, 100) is .Some(_)
+    assert cached_sync.complete("thread-1", 1, true, "{\"insertions\":5,\"deletions\":2,\"files\":1}", 110)
+    let cached_pending = cached_sync.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "pending", fp_one, false, 120)
+    assert cached_pending is .Some(r2) && r2.request_id == 2
+    let reuse = cached_sync.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, false, 130)
+    assert reuse is .Some(req3) && req3.request_id == 3
+    let painted = cached_sync.values("thread-1")
+    assert painted.0 == 5 && painted.1 == 2 && painted.2 == 1 && cached_sync.refreshing("thread-1")
+
+    // Failure while active retries after 500 ms and does not clear painted stats.
+    let retrying = ExperimentHubStats.new()
+    assert retrying.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, true, 100) is .Some(_)
+    assert retrying.complete("thread-1", 1, true, "{\"insertions\":7,\"deletions\":0,\"files\":1}", 110)
+    assert retrying.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_two, true, 120) is .Some(_)
+    assert retrying.complete("thread-1", 2, false, "{}", 130)
+    let preserved = retrying.values("thread-1")
+    assert preserved.0 == 7 && preserved.1 == 0 && preserved.2 == 1
+    assert retrying.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_two, true, 600).is_none()
+    let retry = retrying.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_two, true, 630)
+    assert retry is .Some(r3) && r3.request_id == 3
+    assert retrying.complete("thread-1", 3, true, "{\"insertions\":12,\"deletions\":1,\"files\":2}", 640)
+    let final_values = retrying.values("thread-1")
+    assert final_values.0 == 12 && final_values.1 == 1 && final_values.2 == 2 && !retrying.refreshing("thread-1")
+
+    // Late or replaced replies never overwrite the current projection.
+    assert !retrying.complete("thread-1", 2, true, "{\"insertions\":99,\"deletions\":9,\"files\":9}", 650)
+    let after_late = retrying.values("thread-1")
+    assert after_late.0 == 12 && after_late.1 == 1 && after_late.2 == 2
+    assert !retrying.complete("thread-1", 4, true, "{\"insertions\":1,\"deletions\":1,\"files\":1}", 660)
+
+    // Inactive failure becomes unavailable and never schedules a retry.
+    let idle = ExperimentHubStats.new()
+    assert idle.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, false, 100) is .Some(_)
+    assert idle.complete("thread-1", 1, false, "{}", 110)
+    assert idle.phase("thread-1") == .Unavailable && !idle.refreshing("thread-1")
+    assert idle.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, false, 1000).is_none()
+
+    // A different path with the same thread drops an outstanding reply.
+    let moved = ExperimentHubStats.new()
+    assert moved.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/one", "aaaa", "owned", fp_one, false, 100) is .Some(_)
+    let next_path = moved.sync("thread-1", "{\"kind\":\"posix\",\"path\":\"/repo\"}", "/repo/two", "aaaa", "owned", fp_one, false, 110)
+    assert next_path is .Some(m2) && m2.request_id == 2
+    assert !moved.complete("thread-1", 1, true, "{\"insertions\":9,\"deletions\":9,\"files\":9}", 120)
+    assert moved.phase("thread-1") == .Loading
+    assert moved.complete("thread-1", 2, true, "{\"insertions\":1,\"deletions\":1,\"files\":1}", 130)
+    let moved_values = moved.values("thread-1")
+    assert moved_values.0 == 1 && moved_values.1 == 1 && moved_values.2 == 1
+}

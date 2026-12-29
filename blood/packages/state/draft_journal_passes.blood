@@ -1,0 +1,532 @@
+namespace state
+
+priv fn dj_start_journal_pass(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    journal.active = DraftJournalActive {
+        kind: "journal_pass", phase: "write", journal_pressure_relieved: false
+    }
+    let plans: Vec<DraftJournalJournalPlan> = []
+    for i in 0..journal.pending.len() {
+        let entry = journal.pending[i].clone()
+        if !entry.name.starts_with(protocol.DRAFT_JOURNAL_PREFIX) { continue }
+        let record_json = if entry.has_record {
+            protocol.draft_journal_record_json(entry.record)
+        } else {
+            "null"
+        }
+        let observed = dj_observed_lookup(journal.observed, entry.name)
+        let has_base = false
+        let base = ""
+        if observed is .Some(value) && value.has_value {
+            has_base = true
+            base = value.value.clone()
+        }
+        let key = protocol.draft_journal_entry_key(journal.writer_id, entry.name)
+        let value = protocol.draft_journal_entry_json(entry.name, has_base, base,
+            entry.has_record, entry.record)
+        plans.push(DraftJournalJournalPlan {
+            name: entry.name.clone(),
+            has_record: entry.has_record,
+            record_json: record_json,
+            has_base: has_base,
+            base: base,
+            key: key,
+            value: value
+        })
+    }
+    journal.active.journal_plans = plans
+    journal.active.journal_index = 0
+    dj_journal_pass_advance(mut journal, snapshot)
+}
+
+priv fn dj_journal_pass_advance(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if journal.disposed || journal.active.kind != "journal_pass" { return }
+    if journal.active.journal_index >= journal.active.journal_plans.len() {
+        dj_start_flush_required(mut journal, snapshot, true)
+        return
+    }
+    let plan = journal.active.journal_plans[journal.active.journal_index].clone()
+    journal.active.journal_name = plan.name.clone()
+    journal.active.journal_has_record = plan.has_record
+    journal.active.journal_record_json = plan.record_json.clone()
+    journal.active.journal_key = plan.key.clone()
+    journal.active.journal_value = plan.value.clone()
+    let token = dj_emit_write(mut journal, plan.key, plan.value)
+    journal.active.await_token = token
+    journal.active.await_kind = "journal_write"
+}
+
+priv fn dj_journal_pass_fail(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, message: str) {
+    dj_emit_report(mut journal, message)
+    dj_start_flush_required(mut journal, snapshot, true)
+}
+
+priv fn dj_journal_write_result(mut journal: DraftJournal, status: DraftJournalWriteStatus,
+    message: str, snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if status is .Ok {
+        journal.active.journal_index += 1
+        dj_journal_pass_advance(mut journal, snapshot)
+        return
+    }
+    let msg = if message.is_empty() {
+        if status is .QuotaExceeded {
+            protocol.DRAFT_JOURNAL_QUOTA_MESSAGE
+        } else {
+            protocol.DRAFT_JOURNAL_WRITE_FAILED_MESSAGE
+        }
+    } else {
+        message.clone()
+    }
+    if status is .QuotaExceeded && !journal.active.journal_pressure_relieved {
+        journal.active.journal_pressure_relieved = true
+        journal.active.failure_message = msg.clone()
+        let min_bytes = protocol.draft_journal_relief_bytes(
+            journal.active.journal_name, journal.active.journal_has_record,
+            journal.active.journal_record_json)
+        let token = dj_emit_relief(mut journal, min_bytes)
+        journal.active.await_token = token
+        journal.active.await_kind = "journal_relief"
+        return
+    }
+    dj_journal_pass_fail(mut journal, snapshot, msg)
+}
+
+priv fn dj_start_flush_required(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, report: bool) {
+    journal.active = DraftJournalActive {
+        kind: "flush_required", report_on_failure: report, phase: "barrier"
+    }
+    if journal.pending.is_empty() {
+        dj_job_done(mut journal, snapshot, true, "")
+        return
+    }
+    if journal.async_metadata {
+        let token = dj_emit_barrier(mut journal)
+        journal.active.await_token = token
+        journal.active.await_kind = "req_barrier"
+        return
+    }
+    dj_start_write_pass(mut journal, snapshot, "", false, false, report)
+}
+
+priv fn dj_start_flush_scope(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str) {
+    let name = protocol.draft_journal_key(kind, owner_id)
+    journal.active = DraftJournalActive {
+        kind: "flush_scope", phase: "scope", only_name: name.clone(), has_only_name: true
+    }
+    dj_scope_iteration(mut journal, snapshot)
+}
+
+priv fn dj_scope_iteration(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    let name = journal.active.only_name.clone()
+    if !dj_pending_has(journal.pending, name) {
+        if journal.pending.is_empty() { dj_stop_timer(mut journal) }
+        if journal.active.kind == "acknowledge" {
+            dj_ack_begin_retire(mut journal, snapshot)
+        } else {
+            dj_job_done(mut journal, snapshot, true, "")
+        }
+        return
+    }
+    if journal.async_metadata {
+        let token = dj_emit_barrier(mut journal)
+        journal.active.await_token = token
+        journal.active.await_kind = "scope_barrier"
+        return
+    }
+    let name_copy = journal.active.only_name.clone()
+    dj_start_write_pass(mut journal, snapshot, name_copy, true, false, false)
+}
+
+priv fn dj_start_write_pass(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, only_name: str, has_only_name: bool,
+    backup_enabled: bool, report: bool) {
+    journal.active.phase = "write_pass"
+    journal.active.await_token = 0
+    journal.active.await_kind = ""
+    journal.active.backup_enabled = backup_enabled
+    journal.active.report_on_failure = report
+    journal.active.only_name = only_name.clone()
+    journal.active.has_only_name = has_only_name
+    journal.active.has_failure = false
+    journal.active.failure_message = ""
+    journal.active.work = DraftJournalEntryWork {}
+    let names: Vec<str> = []
+    for entry in journal.pending {
+        if has_only_name && entry.name != only_name { continue }
+        names.push(entry.name.clone())
+    }
+    journal.active.pass_names = names
+    journal.active.pass_index = 0
+    if !has_only_name { dj_stop_timer(mut journal) }
+    dj_write_pass_advance(mut journal, snapshot)
+}
+
+priv fn dj_write_pass_advance(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    loop {
+        if journal.disposed || journal.active.kind == "" { return }
+        if journal.active.await_token != 0 { return }
+        if journal.active.pass_index >= journal.active.pass_names.len() {
+            dj_write_pass_finish(mut journal, snapshot)
+            return
+        }
+        if !journal.active.work.active {
+            let name = journal.active.pass_names[journal.active.pass_index].clone()
+            let stored = dj_stored_lookup(journal.pending, name)
+            match stored {
+                .Some(entry) => {
+                    journal.active.work = DraftJournalEntryWork {
+                        active: true,
+                        name: name.clone(),
+                        has_record: entry.has_record,
+                        record: entry.record,
+                        stage: "begin"
+                    }
+                }
+                .None => {
+                    journal.active.pass_index += 1
+                    continue
+                }
+            }
+        }
+        let waiting = dj_entry_advance(mut journal, snapshot)
+        if waiting { return }
+    }
+}
+
+priv fn dj_entry_advance(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) -> bool {
+    loop {
+        let stage = journal.active.work.stage.clone()
+        if stage == "begin" {
+            let name = journal.active.work.name.clone()
+            if journal.active.work.has_record {
+                let record_json = protocol.draft_journal_record_json(
+                    journal.active.work.record)
+                journal.active.work.record_json = record_json
+            } else {
+                journal.active.work.record_json = "null"
+            }
+            let raw_opt = dj_snapshot_value(snapshot, name)
+            let has_raw = raw_opt.is_some()
+            let raw = raw_opt ?? ""
+            journal.active.work.has_raw = has_raw
+            journal.active.work.raw = raw.clone()
+            let observed = dj_observed_lookup(journal.observed, name)
+            let base_has = false
+            let base = ""
+            if observed is .Some(value) && value.has_value {
+                base_has = true
+                base = value.value.clone()
+            }
+            journal.active.work.base_has = base_has
+            journal.active.work.base = base.clone()
+            let already_removed = !journal.active.work.has_record && !has_raw
+            journal.active.work.already_removed = already_removed
+            if has_raw && !protocol.draft_journal_base_matches(base_has, base, true,
+                raw) && !already_removed {
+                dj_entry_fail(mut journal, protocol.DRAFT_JOURNAL_CONFLICT_MESSAGE)
+                return false
+            }
+            if has_raw && !raw.is_empty() {
+                let parsed: Option<protocol.DraftJournalRecord> = try protocol.draft_journal_record_parse(raw)
+                let .Some(previous) = parsed else {
+                    dj_entry_fail(mut journal, protocol.DRAFT_JOURNAL_UNSUPPORTED_MESSAGE)
+                    return false
+                }
+                let previous_json = protocol.draft_journal_record_json(previous)
+                journal.active.work.has_previous = true
+                journal.active.work.previous = previous
+                journal.active.work.previous_json = previous_json
+            }
+            if journal.active.work.has_record {
+                let value = journal.active.work.record_json.clone()
+                let token = dj_emit_write(mut journal, name, value)
+                journal.active.await_token = token
+                journal.active.await_kind = "entry_write"
+                journal.active.work.stage = "write_wait"
+                return true
+            }
+            let token = dj_emit_remove(mut journal, name, false, "")
+            journal.active.await_token = token
+            journal.active.await_kind = "entry_remove"
+            journal.active.work.stage = "remove_wait"
+            return true
+        }
+        if stage == "journals_start" {
+            let name = journal.active.work.name.clone()
+            let entries = protocol.draft_journal_read_entries(snapshot)
+            let keys: Vec<str> = []
+            let expected: Vec<str> = []
+            for entry in entries {
+                if entry.name != name { continue }
+                let base_match = protocol.draft_journal_base_matches(entry.has_base,
+                    entry.base, journal.active.work.has_raw,
+                    journal.active.work.raw)
+                if !base_match && journal.active.work.already_removed {
+                    base_match = protocol.draft_journal_base_matches(entry.has_base,
+                        entry.base, journal.active.work.base_has,
+                        journal.active.work.base)
+                }
+                if !base_match { continue }
+                let record_match = if journal.active.work.has_record {
+                    entry.record_valid && entry.record_json ==
+                        journal.active.work.record_json
+                } else {
+                    entry.record_is_null
+                }
+                if record_match {
+                    keys.push(entry.key.clone())
+                    expected.push(entry.raw.clone())
+                }
+            }
+            journal.active.work.journal_keys = keys
+            journal.active.work.journal_expected = expected
+            journal.active.work.journal_index = 0
+            if journal.active.work.journal_keys.is_empty() {
+                journal.active.work.stage = "migration"
+                continue
+            }
+            let key = journal.active.work.journal_keys[0].clone()
+            let raw = journal.active.work.journal_expected[0].clone()
+            let token = dj_emit_remove(mut journal, key, true, raw)
+            journal.active.await_token = token
+            journal.active.await_kind = "entry_journal_remove"
+            journal.active.work.stage = "journal_wait"
+            return true
+        }
+        if stage == "migration" {
+            let name = journal.active.work.name.clone()
+            let has_fp = false
+            let fp = ""
+            if journal.active.work.has_record &&
+                journal.active.work.record.has_legacy_fingerprint {
+                has_fp = true
+                fp = journal.active.work.record.legacy_fingerprint.clone()
+            } else if journal.active.work.has_previous &&
+                journal.active.work.previous.has_legacy_fingerprint {
+                has_fp = true
+                fp = journal.active.work.previous.legacy_fingerprint.clone()
+            } else {
+                let legacy = dj_legacy_lookup(journal.legacy_observed, name)
+                if legacy is .Some(entry) {
+                    has_fp = true
+                    fp = protocol.metadata_ops_legacy_fingerprint(entry.raw)
+                }
+            }
+            if has_fp {
+                journal.active.work.has_fingerprint = true
+                journal.active.work.fingerprint = fp.clone()
+                let migration_key = protocol.draft_journal_migration_key(name)
+                let token = dj_emit_write(mut journal, migration_key, fp)
+                journal.active.await_token = token
+                journal.active.await_kind = "entry_migration"
+                journal.active.work.stage = "migration_wait"
+                return true
+            }
+            dj_legacy_delete(mut journal.legacy_observed, name)
+            journal.active.work.stage = "reclaim"
+            continue
+        }
+        if stage == "reclaim" {
+            let retained: Vec<str> = []
+            if journal.active.work.has_record {
+                let paths = protocol.draft_journal_content_asset_paths(
+                    journal.active.work.record.content)
+                for path in paths { retained.push(path.clone()) }
+            }
+            let reclaim: Vec<str> = []
+            if journal.active.work.has_previous {
+                let previous_paths = protocol.draft_journal_content_asset_paths(
+                    journal.active.work.previous.content)
+                for path in previous_paths {
+                    if !retained.contains(path) { reclaim.push(path.clone()) }
+                }
+            }
+            if !reclaim.is_empty() { dj_emit_reclaim(mut journal, reclaim) }
+            journal.active.work.active = false
+            journal.active.pass_index += 1
+            return false
+        }
+        return false
+    }
+}
+
+priv fn dj_entry_fail(mut journal: DraftJournal, message: str) {
+    if !journal.active.has_failure {
+        journal.active.has_failure = true
+        journal.active.failure_message = message.clone()
+    }
+    if journal.active.work.has_record && journal.active.work.record.revision > 0 &&
+        journal.active.backup_enabled {
+        let id = "checkpoint-conflict:${journal.writer_id}:${journal.active.work.record.draft_id}"
+        let recovery = protocol.draft_journal_recovery_json(id,
+            journal.active.work.name, journal.active.work.record)
+        if !recovery.is_empty() { dj_emit_backup(mut journal, recovery) }
+    }
+    journal.active.work.active = false
+    journal.active.pass_index += 1
+}
+
+priv fn dj_entry_storage_result(mut journal: DraftJournal, await_kind: str,
+    status: DraftJournalWriteStatus, message: str,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if status is .Ok {
+        if await_kind == "entry_write" {
+            let name = journal.active.work.name.clone()
+            let encoded = journal.active.work.record_json.clone()
+            dj_observed_put(mut journal.observed, name, true, encoded)
+            dj_stored_delete(mut journal.pending, name)
+            journal.active.work.pending_deleted = true
+            journal.active.work.stage = "journals_start"
+            dj_write_pass_advance(mut journal, snapshot)
+            return
+        }
+        if await_kind == "entry_remove" {
+            let name = journal.active.work.name.clone()
+            dj_observed_put(mut journal.observed, name, false, "")
+            dj_stored_delete(mut journal.pending, name)
+            journal.active.work.pending_deleted = true
+            journal.active.work.stage = "journals_start"
+            dj_write_pass_advance(mut journal, snapshot)
+            return
+        }
+        if await_kind == "entry_journal_remove" {
+            journal.active.work.journal_index += 1
+            if journal.active.work.journal_index < journal.active.work.journal_keys.len() {
+                let index = journal.active.work.journal_index
+                let key = journal.active.work.journal_keys[index].clone()
+                let raw = journal.active.work.journal_expected[index].clone()
+                let token = dj_emit_remove(mut journal, key, true, raw)
+                journal.active.await_token = token
+                journal.active.await_kind = "entry_journal_remove"
+                journal.active.work.stage = "journal_wait"
+                return
+            }
+            journal.active.work.stage = "migration"
+            dj_write_pass_advance(mut journal, snapshot)
+            return
+        }
+        if await_kind == "entry_migration" {
+            let name = journal.active.work.name.clone()
+            dj_legacy_delete(mut journal.legacy_observed, name)
+            journal.active.work.stage = "reclaim"
+            dj_write_pass_advance(mut journal, snapshot)
+            return
+        }
+        return
+    }
+    let msg = if message.is_empty() {
+        if status is .QuotaExceeded {
+            protocol.DRAFT_JOURNAL_QUOTA_MESSAGE
+        } else {
+            protocol.DRAFT_JOURNAL_WRITE_FAILED_MESSAGE
+        }
+    } else {
+        message.clone()
+    }
+    if status is .QuotaExceeded && !journal.active.work.pressure_relieved {
+        journal.active.work.failure_message = msg.clone()
+        let min_bytes = protocol.draft_journal_relief_bytes(
+            journal.active.work.name, journal.active.work.has_record,
+            journal.active.work.record_json)
+        let token = dj_emit_relief(mut journal, min_bytes)
+        journal.active.await_token = token
+        journal.active.await_kind = "entry_relief"
+        return
+    }
+    dj_entry_fail(mut journal, msg)
+    dj_write_pass_advance(mut journal, snapshot)
+}
+
+priv fn dj_write_pass_finish(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    let kind = journal.active.kind.clone()
+    let had_failure = journal.active.has_failure
+    let message = journal.active.failure_message.clone()
+    if !had_failure { journal.reported = false }
+    if kind == "write_sync" {
+        if had_failure && journal.active.report_on_failure {
+            dj_emit_report(mut journal, message)
+        }
+        dj_job_done(mut journal, snapshot, !had_failure, message)
+        return
+    }
+    if journal.active.barrier_held {
+        dj_emit_release(mut journal)
+        journal.active.barrier_held = false
+    }
+    if kind == "flush_required" {
+        if had_failure {
+            if journal.active.report_on_failure { dj_emit_report(mut journal, message) }
+            dj_job_done(mut journal, snapshot, false, message)
+            return
+        }
+        if !journal.pending.is_empty() {
+            if journal.async_metadata {
+                journal.active.await_token = 0
+                journal.active.await_kind = ""
+                journal.active.phase = "barrier"
+                let token = dj_emit_barrier(mut journal)
+                journal.active.await_token = token
+                journal.active.await_kind = "req_barrier"
+                return
+            }
+            let report = journal.active.report_on_failure
+            dj_start_write_pass(mut journal, snapshot, "", false, false, report)
+            return
+        }
+        dj_job_done(mut journal, snapshot, true, "")
+        return
+    }
+    if kind == "flush_scope" || kind == "acknowledge" {
+        if had_failure {
+            dj_job_done(mut journal, snapshot, false, message)
+            return
+        }
+        let name = journal.active.only_name.clone()
+        if dj_pending_has(journal.pending, name) {
+            journal.active.await_token = 0
+            journal.active.await_kind = ""
+            journal.active.phase = "scope"
+            dj_scope_iteration(mut journal, snapshot)
+            return
+        }
+        if journal.pending.is_empty() { dj_stop_timer(mut journal) }
+        if kind == "acknowledge" {
+            dj_ack_begin_retire(mut journal, snapshot)
+            return
+        }
+        dj_job_done(mut journal, snapshot, true, "")
+    }
+}
+
+priv fn dj_job_done(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, ok: bool, message: str) {
+    journal.active = DraftJournalActive {}
+    journal.failure = if ok { .None } else { .Some(message.clone()) }
+    if journal.queued_flush_required {
+        journal.queued_flush_required = false
+        let report = journal.queued_flush_report
+        journal.queued_flush_report = false
+        dj_start_flush_required(mut journal, snapshot, report)
+        return
+    }
+    if journal.queued_scope_has {
+        journal.queued_scope_has = false
+        let kind = journal.queued_scope_kind.clone()
+        let owner = journal.queued_scope_owner.clone()
+        dj_start_flush_scope(mut journal, snapshot, kind, owner)
+        return
+    }
+    if journal.queued_ack_has {
+        journal.queued_ack_has = false
+        let checkpoint = journal.queued_ack_checkpoint.clone()
+        dj_start_acknowledge(mut journal, snapshot, checkpoint)
+    }
+}

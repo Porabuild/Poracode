@@ -1,0 +1,93 @@
+/// Pure workflow polling projections shared by the state watchers. No host,
+/// transport, timer or UI policy lives here.
+namespace protocol
+
+/// Parsed `workflowGetRun` result projection. `valid` separates a malformed
+/// reply from a valid null manifest (`Missing`).
+pub struct WorkflowWatchReply {
+    pub valid: bool = false
+    pub missing: bool = false
+    pub run: Option<WorkflowRun> = .None
+}
+
+pub fn workflow_watch_reply(data: str) -> WorkflowWatchReply {
+    let row = std.json.Cursor.new(data)
+    let kind = row.kind() catch { std.json.Bad { .. } => return WorkflowWatchReply {} }
+    if !(kind is .Object) { return WorkflowWatchReply {} }
+    let run_field = row.get_field("run") catch { std.json.Bad { .. } => return WorkflowWatchReply {} }
+    let .Some(field) = run_field else { return WorkflowWatchReply {} }
+    let run_kind = field.kind() catch { std.json.Bad { .. } => return WorkflowWatchReply {} }
+    if run_kind is .Null { return WorkflowWatchReply { valid:true, missing:true } }
+    let decoded: Option<WorkflowRun> = try field.decode<WorkflowRun>()
+    let .Some(run) = decoded else { return WorkflowWatchReply {} }
+    WorkflowWatchReply { valid:true, run:.Some(run) }
+}
+
+/// Canonical, validated project location JSON. Unknown fields are dropped
+/// and every required path component must be non-empty before dispatch.
+pub fn workflow_watch_location_json(source: str) -> Option<str> {
+    let place: Option<Location> = try location(std.json.Cursor.new(source))
+    let .Some(item) = place else { return .None }
+    if item.kind == "wsl" {
+        if item.distro.is_empty() || item.path.is_empty() || item.unc.is_empty() { return .None }
+    } else if item.kind == "windows" || item.kind == "posix" {
+        if item.path.is_empty() { return .None }
+    } else {
+        return .None
+    }
+    .Some(workflow_watch_location_wire(item))
+}
+
+priv fn workflow_watch_location_wire(place: Location) -> str {
+    if place.kind == "wsl" {
+        let out = "{\"kind\":\"wsl\",\"distro\":${std.json.encode(place.distro)},\"linuxPath\":${std.json.encode(place.path)},\"uncPath\":${std.json.encode(place.unc)}"
+        if !place.remote.is_empty() {
+            out.push(",\"remoteServerId\":${std.json.encode(place.remote)}")
+        }
+        out.push("}")
+        return move out
+    }
+    let out = "{\"kind\":${std.json.encode(place.kind)},\"path\":${std.json.encode(place.path)}"
+    if !place.remote.is_empty() {
+        out.push(",\"remoteServerId\":${std.json.encode(place.remote)}")
+    }
+    out.push("}")
+    move out
+}
+
+/// Activity timestamps read by `WorkflowRun.live`. A duration needs a start
+/// time to sit on the clock, so duration alone is not an activity timestamp.
+pub fn WorkflowRun.has_activity_timestamp(run: WorkflowRun) -> bool {
+    if run.started.is_some() { return true }
+    for phase in run.phases {
+        for agent in phase.agents {
+            if agent.queued.is_some() || agent.started.is_some() || agent.progress.is_some() {
+                return true
+            }
+        }
+    }
+    for agent in run.unphased {
+        if agent.queued.is_some() || agent.started.is_some() || agent.progress.is_some() {
+            return true
+        }
+    }
+    false
+}
+
+/// Remove reconstructible per-agent chats without mutating the input run.
+pub fn WorkflowRun.without_agent_chats(run: WorkflowRun) -> WorkflowRun {
+    let view = run.clone()
+    for p in 0..view.phases.len() {
+        for i in 0..view.phases[p].agents.len() {
+            view.phases[p].agents[i].chat.clear()
+        }
+    }
+    for i in 0..view.unphased.len() {
+        view.unphased[i].chat.clear()
+    }
+    move view
+}
+
+pub fn workflow_watch_run_equal(left: WorkflowRun, right: WorkflowRun) -> bool {
+    std.json.encode(left) == std.json.encode(right)
+}

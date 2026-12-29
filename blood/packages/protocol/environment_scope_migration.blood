@@ -1,0 +1,152 @@
+/// Remote-servers persisted-document v1 -> v2 metadata migration.
+/// Pure JSON rewriting preserves every untouched field value verbatim, never
+/// invents a connection id for an unknown shape, and passes v2 through as-is.
+namespace protocol
+
+pub struct EnvironmentScopeMigration {
+    pub document: str = ""
+    pub changed: bool = false
+    pub server_count: u64 = 0
+}
+
+priv fn environment_scope_migration_raw(cursor: std.json.Cursor) -> Option<str> {
+    let bytes: Option<[u8]> = try cursor.raw()
+    let .Some(raw) = bytes else { return .None }
+    let text: Option<str> = try std.text.from_utf8_slice(raw)
+    text
+}
+
+priv fn environment_scope_migration_append(mut out: str, mut first: bool, key: str, value: str) {
+    if !first { out.push(",") }
+    let encoded = std.json.encode(key)
+    out.push(encoded)
+    out.push(":")
+    out.push(value)
+    first = false
+}
+
+priv fn environment_scope_migration_server(cursor: std.json.Cursor) -> Option<str> {
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let out = "{"
+    let first = true
+    let found_connection = false
+    let has_connection_value = false
+    let connection_null = false
+    let has_desktop = false
+    let desktop_id = ""
+    let fields = cursor
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => return .None }
+        let .Some(pair) = next else { break }
+        let key = pair.key_str() catch { std.json.Bad { .. } => return .None }
+        if key == "connectionId" {
+            found_connection = true
+            let value_kind = pair.value.kind() catch { std.json.Bad { .. } => return .None }
+            if value_kind is .Null {
+                connection_null = true
+            } else {
+                has_connection_value = true
+                let raw = environment_scope_migration_raw(pair.value)
+                let .Some(value) = raw else { return .None }
+                environment_scope_migration_append(mut out, mut first, key, value)
+            }
+            continue
+        }
+        if key == "desktopId" {
+            let value_kind = pair.value.kind() catch { std.json.Bad { .. } => return .None }
+            if value_kind is .Str {
+                let value = pair.value.as_str() catch { std.json.Bad { .. } => return .None }
+                desktop_id = value.clone()
+                has_desktop = true
+            }
+        }
+        let raw = environment_scope_migration_raw(pair.value)
+        let .Some(value) = raw else { return .None }
+        environment_scope_migration_append(mut out, mut first, key, value)
+    }
+    if !has_connection_value && has_desktop && (!found_connection || connection_null) {
+        let encoded = std.json.encode(desktop_id)
+        environment_scope_migration_append(mut out, mut first, "connectionId", encoded)
+    } else if found_connection && connection_null {
+        environment_scope_migration_append(mut out, mut first, "connectionId", "null")
+    }
+    out.push("}")
+    .Some(move out)
+}
+
+priv fn environment_scope_migration_servers(cursor: std.json.Cursor) -> Option<(str, u64)> {
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Array) { return .None }
+    let out = "["
+    let first = true
+    let count = 0u64
+    let items = cursor
+    loop {
+        let next = items.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(item) = next else { break }
+        if count >= 10000 { return .None }
+        let item_kind = item.kind() catch { std.json.Bad { .. } => return .None }
+        let migrated = if item_kind is .Object {
+            environment_scope_migration_server(item)
+        } else {
+            environment_scope_migration_raw(item)
+        }
+        let .Some(value) = migrated else { return .None }
+        if !first { out.push(",") }
+        out.push(value)
+        first = false
+        count += 1
+    }
+    out.push("]")
+    .Some((out, count))
+}
+
+pub fn environment_scope_migrate_servers(
+    raw: str, version: u64,
+) -> Option<EnvironmentScopeMigration> {
+    if version >= 2 {
+        return .Some(EnvironmentScopeMigration {
+            document: raw.clone(), changed: false, server_count: 0
+        })
+    }
+    if raw.is_empty() || raw.len() > 16777216 { return .None }
+    let check = std.json.Cursor.new(raw)
+    check.skip_value() catch { std.json.Bad { .. } => return .None }
+    if !check.at_end() { return .None }
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let out = "{"
+    let first = true
+    let found_servers = false
+    let server_count = 0u64
+    let fields = root
+    loop {
+        let next = fields.next_field() catch { std.json.Bad { .. } => return .None }
+        let .Some(pair) = next else { break }
+        let key = pair.key_str() catch { std.json.Bad { .. } => return .None }
+        if key == "servers" {
+            found_servers = true
+            let servers_kind = pair.value.kind() catch { std.json.Bad { .. } => return .None }
+            if servers_kind is .Null {
+                environment_scope_migration_append(mut out, mut first, key, "[]")
+                continue
+            }
+            let migrated = environment_scope_migration_servers(pair.value)
+            let .Some(result) = migrated else { return .None }
+            let (servers_json, count) = result
+            server_count = count
+            environment_scope_migration_append(mut out, mut first, key, servers_json)
+            continue
+        }
+        let raw_value = environment_scope_migration_raw(pair.value)
+        let .Some(value) = raw_value else { return .None }
+        environment_scope_migration_append(mut out, mut first, key, value)
+    }
+    if !found_servers {
+        environment_scope_migration_append(mut out, mut first, "servers", "[]")
+    }
+    out.push("}")
+    .Some(EnvironmentScopeMigration { document: out, changed: true, server_count: server_count })
+}

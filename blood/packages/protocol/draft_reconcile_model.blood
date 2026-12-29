@@ -1,0 +1,259 @@
+/// Persisted client draft checkpoint records and crash-reconciliation helpers.
+///
+/// The checkpoint schema is versioned independently from the journal envelope
+/// and browser storage keys, which remain owned by their storage adapters. This
+/// module reuses the shared draft content codec and legacy payload fingerprint
+/// so reconciliation never invents a second wire shape.
+namespace protocol
+
+pub const DRAFT_RECONCILE_RECORD_FORMAT_VERSION: u64 = 2
+pub const DRAFT_RECONCILE_LEGACY_FORMAT_VERSION: u64 = 1
+pub const DRAFT_RECONCILE_LOCAL_CHECKPOINT_TARGET: str = "local-checkpoint"
+
+@derive(Copy, Eq)
+pub enum DraftReconcileParseKind { Ok, Invalid, Future }
+
+/// One decoded format-2 composer draft checkpoint record. Kind and owner scope
+/// are supplied by the storage key adapter when it turns a record into a
+/// state checkpoint; they are not duplicated inside the persisted JSON.
+pub struct DraftReconcileRecord {
+    pub format_version: u64 = DRAFT_RECONCILE_RECORD_FORMAT_VERSION
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+    pub content: DraftDeliveryContent = DraftDeliveryContent {}
+    pub has_selection: bool = false
+    pub selection_json: str = ""
+    pub has_legacy_fingerprint: bool = false
+    pub legacy_fingerprint: str = ""
+}
+
+pub struct DraftReconcileParseResult {
+    pub kind: DraftReconcileParseKind = .Invalid
+    pub format_version: u64 = 0
+    pub record: DraftReconcileRecord = DraftReconcileRecord {}
+}
+
+pub struct DraftReconcileScope {
+    pub valid: bool = false
+    pub kind: str = ""
+    pub owner_id: str = ""
+}
+
+pub struct DraftReconcileLegacyContent {
+    pub ok: bool = false
+    pub content: DraftDeliveryContent = DraftDeliveryContent {}
+}
+
+/// Canonical persisted JSON for one format-2 checkpoint record in the released
+/// field order. Empty optional selection and legacy fingerprint stay absent.
+pub fn draft_reconcile_record_json(record: DraftReconcileRecord) -> str {
+    let out = "{\"formatVersion\":${record.format_version},\"draftId\":${std.json.encode(record.draft_id)},\"revision\":${record.revision},\"content\":"
+    out.push(draft_delivery_content_json(record.content))
+    if record.has_selection || !record.selection_json.is_empty() {
+        out.push(",\"selection\":")
+        if record.selection_json.is_empty() {
+            out.push("{}")
+        } else {
+            out.push(record.selection_json)
+        }
+    }
+    if record.has_legacy_fingerprint || !record.legacy_fingerprint.is_empty() {
+        out.push(",\"legacyFingerprint\":${std.json.encode(record.legacy_fingerprint)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn dr_record_decode(row: std.json.Cursor) -> DraftReconcileRecord
+    fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let draft_id = row.field("draftId")?.as_str()?
+    let revision = row.field("revision")?.as_u64()?
+    let content_raw = field_json(row, "content")?
+    if content_raw.is_empty() { fail .Invalid }
+    let content = draft_delivery_content_parse(content_raw)?
+    let record = DraftReconcileRecord {
+        draft_id: move draft_id,
+        revision: revision,
+        content: move content
+    }
+    if row.get_field("selection")? is .Some(_) {
+        let selection_raw = field_json(row, "selection")?
+        if !dr_selection_valid_inner(selection_raw)? { fail .Invalid }
+        record.has_selection = true
+        record.selection_json = move selection_raw
+    }
+    if row.get_field("legacyFingerprint")? is .Some(legacy) {
+        record.has_legacy_fingerprint = true
+        record.legacy_fingerprint = legacy.as_str()?
+    }
+    move record
+}
+
+/// Parse one persisted checkpoint record. Future format versions are reported
+/// separately so writes can fail closed while loads preserve their raw bytes;
+/// malformed current records are never rewritten.
+pub fn draft_reconcile_record_parse(text: str) -> DraftReconcileParseResult {
+    if text.is_empty() { return DraftReconcileParseResult {} }
+    let root = std.json.Cursor.new(text)
+    let root_kind = root.kind() catch { std.json.Bad { .. } => return DraftReconcileParseResult {} }
+    if !(root_kind is .Object) { return DraftReconcileParseResult {} }
+    let version_cursor = root.field("formatVersion") catch {
+        std.json.Bad { .. } => return DraftReconcileParseResult {}
+    }
+    let version = version_cursor.as_u64() catch {
+        std.json.Bad { .. } => return DraftReconcileParseResult {}
+    }
+    if version != DRAFT_RECONCILE_RECORD_FORMAT_VERSION {
+        return DraftReconcileParseResult { kind: .Future, format_version: version }
+    }
+    let decoded: Option<DraftReconcileRecord> = try dr_record_decode(root)
+    match decoded {
+        .Some(record) => DraftReconcileParseResult {
+            kind: .Ok,
+            format_version: version,
+            record: move record
+        },
+        .None => DraftReconcileParseResult { kind: .Invalid, format_version: version }
+    }
+}
+
+/// Exact normalized record comparison used for journal retirement and recovery.
+pub fn draft_reconcile_record_equal(left: DraftReconcileRecord, right: DraftReconcileRecord) -> bool {
+    draft_reconcile_record_json(left) == draft_reconcile_record_json(right)
+}
+
+/// Parse a persisted `[kind, ownerId]` draft scope. Malformed scopes never
+/// authorize recovery or retirement.
+pub fn draft_reconcile_scope_parse(text: str) -> DraftReconcileScope {
+    let decoded: Option<(str, str)> = try dr_scope_decode(text)
+    match decoded {
+        .Some(value) => {
+            let (kind, owner_id) = value
+            DraftReconcileScope { valid: true, kind: move kind, owner_id: move owner_id }
+        }
+        .None => DraftReconcileScope {}
+    }
+}
+
+priv fn dr_scope_decode(text: str) -> (str, str) fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let list = row
+    let .Some(first) = list.next_elem()? else { fail .Invalid }
+    let kind = first.as_str()?
+    let .Some(second) = list.next_elem()? else { fail .Invalid }
+    let owner_id = second.as_str()?
+    if list.next_elem()? is .Some(_) { fail .Invalid }
+    (kind, owner_id)
+}
+
+priv fn dr_selection_valid_inner(text: str) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return false }
+    let agent_kind = row.field("agentKind")?.as_str()?
+    if agent_kind.is_empty() { return false }
+    let model = row.field("model")?.as_str()?
+    let _ = model
+    for key in ["mode", "effort", "contextSize", "runtimeVariant"] {
+        if row.get_field(key)? is .Some(value) {
+            if !(value.kind()? is .Str) { return false }
+        }
+    }
+    for key in ["fast", "thinking", "workflows", "worktreeMode"] {
+        if row.get_field(key)? is .Some(value) {
+            if !(value.kind()? is .Bool) { return false }
+        }
+    }
+    if row.get_field("selectionBinding")? is .Some(value) {
+        if !(value.kind()? is .Object) { return false }
+    }
+    if row.get_field("crew")? is .Some(value) {
+        let crew_kind = value.kind()?
+        if !(crew_kind is .Object) && !(crew_kind is .Null) { return false }
+    }
+    true
+}
+
+/// Validate the persisted composer selection envelope. It keeps the raw JSON
+/// untouched for round-trip preservation and rejects malformed values before a
+/// checkpoint can overwrite an existing durable selection.
+pub fn draft_reconcile_selection_valid(text: str) -> bool {
+    if text.is_empty() { return false }
+    dr_selection_valid_inner(text) catch { std.json.Bad { .. } => false }
+}
+
+/// Parse a released format-1 legacy draft payload (the content object alone).
+pub fn draft_reconcile_parse_legacy_content(raw: str) -> DraftReconcileLegacyContent {
+    let parsed: Option<DraftDeliveryContent> = try draft_delivery_content_parse(raw)
+    match parsed {
+        .Some(content) => DraftReconcileLegacyContent { ok: true, content: move content },
+        .None => DraftReconcileLegacyContent {}
+    }
+}
+
+/// Fingerprint of legacy bytes, bound to the shared metadata migration marker
+/// implementation so an older tab's later edit is never treated as migrated.
+pub fn draft_reconcile_legacy_fingerprint(raw: str) -> str {
+    metadata_ops_legacy_fingerprint(raw)
+}
+
+/// Explicit recovery merge: keep the local branch first, separate two non-empty
+/// segment branches with a blank line, and let duplicate attachment ids win
+/// while preserving the first-seen attachment order.
+pub fn draft_reconcile_merge_content(canonical: DraftDeliveryContent,
+    duplicate: DraftDeliveryContent) -> DraftDeliveryContent {
+    let canonical_json = draft_delivery_content_json(canonical)
+    let duplicate_json = draft_delivery_content_json(duplicate)
+    if canonical_json == duplicate_json { return canonical.clone() }
+    if canonical.segments.is_empty() && canonical.attachments.is_empty() {
+        return duplicate.clone()
+    }
+    if duplicate.segments.is_empty() && duplicate.attachments.is_empty() {
+        return canonical.clone()
+    }
+    let segments: Vec<PromptSegment> = []
+    for segment in canonical.segments { segments.push(segment.clone()) }
+    if !canonical.segments.is_empty() && !duplicate.segments.is_empty() {
+        segments.push(PromptSegment { kind: "text", content: "\n\n" })
+    }
+    for segment in duplicate.segments { segments.push(segment.clone()) }
+    let attachments: Vec<DraftDeliveryAttachment> = []
+    let ids: Vec<str> = []
+    for attachment in canonical.attachments {
+        ids.push(attachment.id.clone())
+        attachments.push(attachment.clone())
+    }
+    for attachment in duplicate.attachments {
+        let found: Option<u64> = .None
+        for index in 0..ids.len() {
+            if ids[index] == attachment.id { found = .Some(index); break }
+        }
+        match found {
+            .Some(index) => attachments[index] = attachment.clone(),
+            .None => {
+                ids.push(attachment.id.clone())
+                attachments.push(attachment.clone())
+            }
+        }
+    }
+    DraftDeliveryContent { segments: move segments, attachments: move attachments }
+}
+
+/// Distinct device-local asset references in one draft content: attachment
+/// bar paths first, then attachment-segment paths. Host paths are ignored.
+pub fn draft_reconcile_content_asset_paths(content: DraftDeliveryContent) -> Vec<str> {
+    let out: Vec<str> = []
+    for attachment in content.attachments {
+        if draft_delivery_is_client_asset(attachment.path) && !out.contains(attachment.path) {
+            out.push(attachment.path.clone())
+        }
+    }
+    for segment in content.segments {
+        if segment.kind == "attachment" && draft_delivery_is_client_asset(segment.path) &&
+            !out.contains(segment.path) {
+            out.push(segment.path.clone())
+        }
+    }
+    move out
+}

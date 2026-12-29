@@ -646,6 +646,11 @@ test "terminalActions: openNewTerminalTab shows scope panel on first tab and add
     let tab2 = dev.tabs[1].clone()
     assert tab2.project_id == .Some("p1") && tab2.title == "Poracode" && tab2.worktree_path.is_none()
     assert tab2.id != tab1.id && dev.active_tab_id == .Some(tab2.id.clone())
+    let third = terminal_tabs_open_new_terminal_tab(mut dev, mut panel, env, projects, "p1", .None)
+    assert third.opened && third.created_tab_id.is_some() && dev.tabs.len() == 3
+    let tab3 = dev.tabs[2].clone()
+    assert tab3.project_id == .Some("p1") && tab3.title == "Poracode" && tab3.worktree_path.is_none()
+    assert tab3.id != tab2.id && dev.active_tab_id == .Some(tab3.id.clone())
 }
 
 test "terminalActions: project open toggle closes panel and show selects existing or targeted tab" {
@@ -762,15 +767,32 @@ test "terminalTabActions: exited shell removes tab, keeps panel for siblings or 
     let launches5 = terminal_tabs_launches_new()
     let actions5 = terminal_tabs_actions_new()
     let panel5 = tta_panel()
+    let _ = pane_focus_set_files_panel_context(mut panel5, .Some(tta_files_context()))
     let project_tab = tta_open_project_tab(mut dev5, "p1")
     let _ = terminal_tabs_global_add_tab(mut global5)
     let global_tab = global5.tabs[0].clone()
     let effects5: Vec<TerminalTabsEffect> = []
     let closed_global = terminal_tabs_close_exited_shell(mut dev5, mut global5, mut launches5, mut actions5, mut panel5, env, global_tab.id, mut effects5)
-    assert closed_global.global && global5.tabs.is_empty() && global5.active_tab_id.is_none()
+    assert closed_global.global && !closed_global.hidden && panel5.files_panel_context.is_some()
+    assert global5.tabs.is_empty() && global5.active_tab_id.is_none()
     assert dev5.is_open && dev5.source == .Project && dev5.active_tab_id == .Some(project_tab.id.clone())
     assert dev5.tabs.len() == 1 && dev5.tabs[0].id == project_tab.id
     assert tta_closes(effects5) == [global_tab.id.clone()]
+    // Same background global exit in right-panel mode must not closeAllPanels.
+    let dev5_r = terminal_tabs_dev_new()
+    let global5_r = terminal_tabs_global_new()
+    let launches5_r = terminal_tabs_launches_new()
+    let actions5_r = terminal_tabs_actions_new()
+    let panel5_r = tta_panel()
+    panel5_r.right_panel_tab = .Terminal
+    let _ = pane_focus_set_files_panel_context(mut panel5_r, .Some(tta_files_context()))
+    let project_tab_r = tta_open_project_tab(mut dev5_r, "p1")
+    let _ = terminal_tabs_global_add_tab(mut global5_r)
+    let global_tab_r = global5_r.tabs[0].clone()
+    let effects5_r: Vec<TerminalTabsEffect> = []
+    let closed_global_r = terminal_tabs_close_exited_shell(mut dev5_r, mut global5_r, mut launches5_r, mut actions5_r, mut panel5_r, tta_env(.Right), global_tab_r.id, mut effects5_r)
+    assert closed_global_r.global && !closed_global_r.hidden && panel5_r.files_panel_context.is_some() && panel5_r.right_panel_tab == .Terminal
+    assert dev5_r.is_open && dev5_r.source == .Project && dev5_r.active_tab_id == .Some(project_tab_r.id.clone())
 
     // Case 6: global panel closes only after its last shell exits, once.
     let dev6 = terminal_tabs_dev_new()

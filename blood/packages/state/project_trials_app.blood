@@ -1,0 +1,191 @@
+namespace state
+
+// App-controls experiment launch admission: read the host experiment store,
+// refuse an existing reserved identity, wait for the owning desktop's native
+// admission, then run the ordinary managed launch workflow with the reserved
+// identity. The admission effect is emitted only after the state read and
+// must complete before any launch effect is produced.
+
+/// Admission workflow stages.
+@derive(Copy, Eq)
+pub enum TrialLaunchAppPhase { Idle, ReadingState, Admitting, Launching, Done }
+
+/// One App-controls launch in flight. Drive with `start`, `update`,
+/// `take_effect`, and `complete_effect`; `launch` exposes the shared workflow.
+pub struct TrialLaunchApp {
+    pub phase: TrialLaunchAppPhase = .Idle
+    pub done: bool = false
+    pub ok: bool = false
+    pub experiment_id: str = ""
+    pub error: str = ""
+    pub launch: TrialLaunch = TrialLaunch {}
+    priv token: u64 = 0
+    priv epoch: u64 = 0
+    priv host_id: str = ""
+    priv request: protocol.TrialLaunchInput = protocol.TrialLaunchInput {}
+    priv authority: TrialLaunchAuthority = TrialLaunchAuthority {}
+    priv admission: Option<TrialLaunchEffect> = .None
+    priv admission_id: u64 = 0
+    priv admission_taken: bool = false
+}
+
+pub fn TrialLaunchApp.new() -> TrialLaunchApp { TrialLaunchApp {} }
+
+pub fn TrialLaunchApp.fail_app(mut a: TrialLaunchApp, message: str) {
+    a.error = message.clone()
+    a.ok = false
+    a.done = true
+    a.phase = .Done
+}
+
+pub fn TrialLaunchApp.settle(mut a: TrialLaunchApp) {
+    if a.phase != .Launching || !a.launch.finished() { return }
+    let id = a.launch.result_id()
+    a.ok = !id.is_empty() && id == a.experiment_id
+    a.error = a.launch.error.clone()
+    a.done = true
+    a.phase = .Done
+}
+
+/// Start admission for a reserved experiment identity. Returns false when the
+/// authority rejected synchronously (see `error` and `done`).
+pub fn TrialLaunchApp.start(mut a: TrialLaunchApp, mut c: Connection,
+    input: protocol.TrialLaunchInput, authority: TrialLaunchAuthority) -> bool {
+    a = TrialLaunchApp {
+        request: input.clone(), authority, experiment_id: input.experiment_id.clone()
+        epoch: c.epoch, host_id: c.host_id.clone(), phase: .ReadingState
+    }
+    if input.experiment_id.is_empty() {
+        a.fail_app("The experiment could not be started.")
+        return false
+    }
+    if !authority.reachable {
+        a.fail_app("The desktop's own server is not connected. The experiment change was not saved.")
+        return false
+    }
+    if !authority.supported {
+        a.fail_app("Experiments are unavailable on this host. The change was not saved.")
+        return false
+    }
+    if !c.experiment_authority() {
+        a.fail_app("The desktop's own server is not connected. The experiment change was not saved.")
+        return false
+    }
+    let issued: Option<u64> = try c.request_json("experiment-state", Command {})
+    let .Some(token) = issued else {
+        a.fail_app("The experiment state could not be verified.")
+        return false
+    }
+    a.token = token
+    true
+}
+
+/// Poll the state read or delegate to the launch workflow. Returns true when
+/// observable state changed.
+pub fn TrialLaunchApp.update(mut a: TrialLaunchApp, mut c: Connection, mut experiments: Experiments) -> bool {
+    if a.phase == .Idle { return false }
+    if a.phase != .Done && (a.epoch != c.epoch || a.host_id != c.host_id) {
+        if a.token != 0 {
+            c.release_read(a.token)
+            a.token = 0
+        }
+        a.fail_app("Connection changed during the experiment launch.")
+        return true
+    }
+    if a.phase == .ReadingState {
+        let token = a.token
+        if token == 0 { return false }
+        let reply_opt = c.receipt(token)
+        let .Some(reply) = reply_opt else { return false }
+        a.token = 0
+        if !reply.ok() {
+            a.fail_app("The experiment state could not be verified.")
+            return true
+        }
+        let parsed: Option<protocol.ExperimentState> = try protocol.experiment_state(reply.data)
+        let .Some(state) = parsed else {
+            a.fail_app("The experiment state could not be verified.")
+            return true
+        }
+        let exists = false
+        for item in state.experiments {
+            if item.id == a.experiment_id { exists = true }
+        }
+        if exists {
+            a.fail_app("This experiment has already been created.")
+            return true
+        }
+        let payload = protocol.trial_launch_admission_payload(a.request)
+        a.admission_id = 1
+        let effect = TrialLaunchEffect {
+            id: 1, kind: .RequestAdmission, epoch: a.epoch, host_id: a.host_id.clone(), wait: true, payload
+            experiment_id: a.experiment_id.clone(), project_id: a.request.project_id.clone()
+            project_location: a.request.project_location.clone(), prompt: a.request.prompt.clone()
+            has_segments: a.request.has_segments, segments_json: a.request.segments_json.clone()
+        }
+        a.admission = .Some(effect)
+        a.admission_taken = false
+        a.phase = .Admitting
+        return true
+    }
+    if a.phase == .Admitting { return false }
+    if a.phase == .Launching || a.phase == .Done {
+        let changed = a.launch.update(mut c, mut experiments)
+        a.settle()
+        return changed
+    }
+    false
+}
+
+/// Take the next effect: the native admission request first, then the launch
+/// workflow effects only after admission completed.
+pub fn TrialLaunchApp.take_effect(mut a: TrialLaunchApp) -> Option<TrialLaunchEffect> {
+    if a.phase == .Admitting {
+        let .Some(effect) = std.mem.replace(mut a.admission, .None) else { return .None }
+        a.admission_taken = true
+        return .Some(effect)
+    }
+    if a.phase == .Launching || a.phase == .Done { return a.launch.take_effect() }
+    .None
+}
+
+/// Release an in-flight admission read or launch command on teardown.
+pub fn TrialLaunchApp.release(mut a: TrialLaunchApp, mut c: Connection) {
+    if a.phase == .ReadingState && a.token != 0 {
+        c.release_read(a.token)
+        a.token = 0
+    }
+    a.admission = .None
+    a.admission_taken = false
+    if a.phase == .Launching || a.phase == .Done { a.launch.release(mut c) }
+    if !a.done {
+        a.error = "The experiment launch was cancelled."
+        a.ok = false
+        a.done = true
+        a.phase = .Done
+    }
+}
+
+/// Complete the admission request or one awaited launch effect.
+pub fn TrialLaunchApp.complete_effect(mut a: TrialLaunchApp, mut c: Connection,
+    mut experiments: Experiments, id: u64, status: TrialLaunchEffectStatus, data: str) -> bool {
+    if a.phase == .Admitting {
+        if !a.admission_taken || id != a.admission_id { return false }
+        if a.epoch != c.epoch || a.host_id != c.host_id { return false }
+        a.admission_taken = false
+        if status != .Ok {
+            a.fail_app(if data.is_empty() { "The experiment launch was not admitted." } else { data })
+            return true
+        }
+        a.phase = .Launching
+        let _ = a.launch.start(c, a.request.clone(), a.authority.clone())
+        a.settle()
+        return true
+    }
+    if a.phase == .Launching || a.phase == .Done {
+        let changed = a.launch.complete_effect(mut c, mut experiments, id, status, data)
+        a.settle()
+        return changed
+    }
+    false
+}

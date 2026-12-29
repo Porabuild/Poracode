@@ -1,0 +1,196 @@
+namespace state
+
+/// Discard an already-created experiment: wait for a prior operation on the
+/// same experiment, stop every candidate runtime, remove worktrees and
+/// owner-marked branches, then ask the host to delete the record with
+/// confirmed candidate retirement before deleting local thread rows.
+pub fn TrialRetirement.discard(mut t: TrialRetirement, mut c: Connection, ex: Experiments,
+    experiment_id: str, now_ms: i64) -> u64 {
+    let op_id = t.next_op_id
+    t.next_op_id += 1
+    let .Some(found_index) = ex.find_index(experiment_id) else {
+        return tr_refuse_code(mut t, op_id, experiment_id, .Discard, "no-record")
+    }
+    let record = ex.records[found_index].clone()
+    tr_start_discard(mut t, mut c, ex, op_id, record, false, now_ms)
+}
+
+/// Discard a caller-supplied experiment record (for example a record from an
+/// interrupted or failed launch). The supplied record is the cleanup target;
+/// when the projection is present its host confirmation path is composed.
+pub fn TrialRetirement.discard_record(mut t: TrialRetirement, mut c: Connection, ex: Experiments,
+    record: protocol.Experiment, now_ms: i64) -> u64 {
+    let op_id = t.next_op_id
+    t.next_op_id += 1
+    tr_start_discard(mut t, mut c, ex, op_id, record, true, now_ms)
+}
+
+priv fn tr_start_discard(mut t: TrialRetirement, mut c: Connection, ex: Experiments,
+    op_id: u64, record: protocol.Experiment, record_source: bool, now_ms: i64) -> u64 {
+    let experiment_id = record.id.clone()
+    if experiment_id.is_empty() || record.candidates.len() < 2 {
+        return tr_refuse_code(mut t, op_id, experiment_id, .Discard, "no-record")
+    }
+    let auth = tr_authority_error(c)
+    if !auth.is_empty() {
+        return tr_refuse_code(mut t, op_id, experiment_id, .Discard, auth)
+    }
+    let location = tr_project_location(c, record.project_id)
+    let windows = tr_location_windows(location)
+    let waiting = t.operations.contains(experiment_id.clone()) || ex.busy() ||
+        ex.queued() || ex.loading
+    let generation = t.generation + 1
+    t.generation = generation
+    let project_id = record.project_id.clone()
+    let initial_candidates = record.candidates.clone()
+    let job = TrialRetireJob {
+        op_id, kind: .Discard, experiment_id: experiment_id.clone(), record: record.clone(),
+        record_source, project_id, project_location: location,
+        windows, owner: CatalogAuthority.capture(c), generation, claimed: false,
+        now_ms, stage: .WaitingOperation, candidates: initial_candidates
+    }
+    if waiting {
+        t.jobs.push(move job)
+        return op_id
+    }
+    t.operations.push(experiment_id.clone())
+    job.claimed = true
+    job.stage = .Closing
+    tr_start_closing(mut job, mut c)
+    t.jobs.push(move job)
+    op_id
+}
+
+/// Retry cleanup for a decided experiment. Requires the live experiment
+/// authority and a confirmed winner, refuses while a candidate is active or
+/// another operation is pending, cleans only still-owned candidates, and
+/// persists exactly the candidates whose removal was physically confirmed.
+pub fn TrialRetirement.retry_cleanup(mut t: TrialRetirement, mut c: Connection, ex: Experiments,
+    experiment_id: str, now_ms: i64) -> u64 {
+    let op_id = t.next_op_id
+    t.next_op_id += 1
+    let auth = tr_authority_error(c)
+    if !auth.is_empty() {
+        return tr_refuse_code(mut t, op_id, experiment_id, .RetryCleanup, auth)
+    }
+    let .Some(found_index) = ex.find_index(experiment_id) else {
+        return tr_refuse_code(mut t, op_id, experiment_id, .RetryCleanup, "no-record")
+    }
+    let record = ex.records[found_index].clone()
+    tr_start_retry(mut t, mut c, ex, op_id, record, false, now_ms)
+}
+
+/// Retry cleanup against a caller-supplied experiment record. Host replace
+/// still composes the active Experiments projection and revision CAS.
+pub fn TrialRetirement.retry_cleanup_record(mut t: TrialRetirement, mut c: Connection,
+    ex: Experiments, record: protocol.Experiment, now_ms: i64) -> u64 {
+    let op_id = t.next_op_id
+    t.next_op_id += 1
+    let auth = tr_authority_error(c)
+    if !auth.is_empty() {
+        return tr_refuse_code(mut t, op_id, record.id, .RetryCleanup, auth)
+    }
+    tr_start_retry(mut t, mut c, ex, op_id, record, true, now_ms)
+}
+
+priv fn tr_start_retry(mut t: TrialRetirement, mut c: Connection, ex: Experiments,
+    op_id: u64, record: protocol.Experiment, record_source: bool, now_ms: i64) -> u64 {
+    let experiment_id = record.id.clone()
+    if record.status != .Decided || record.winner_thread_id.is_empty() {
+        return tr_refuse_code(mut t, op_id, experiment_id, .RetryCleanup, "not-decided")
+    }
+    if t.operations.contains(experiment_id.clone()) {
+        return tr_refuse_code(mut t, op_id, experiment_id, .RetryCleanup, "busy")
+    }
+    let location = tr_project_location(c, record.project_id)
+    if location.is_empty() {
+        return tr_refuse_code(mut t, op_id, experiment_id, .RetryCleanup, "no-project")
+    }
+    let pending: Vec<protocol.ExperimentCandidate> = []
+    for candidate in record.candidates {
+        if candidate.worktree_state != .Removed { pending.push(candidate.clone()) }
+    }
+    if pending.is_empty() {
+        tr_noop_success(mut t, op_id, experiment_id, .RetryCleanup)
+        return op_id
+    }
+    if tr_has_active_candidate(c, t, pending) {
+        return tr_refuse_code(mut t, op_id, experiment_id, .RetryCleanup, "active-candidates")
+    }
+    let windows = tr_location_windows(location)
+    let generation = t.generation + 1
+    t.generation = generation
+    t.operations.push(experiment_id.clone())
+    let project_id = record.project_id.clone()
+    let winner_thread_id = record.winner_thread_id.clone()
+    let job = TrialRetireJob {
+        op_id, kind: .RetryCleanup, experiment_id, record: record.clone(), record_source,
+        project_id, project_location: location, windows,
+        owner: CatalogAuthority.capture(c), generation, claimed: true, now_ms,
+        winner_thread_id, stage: .Closing, candidates: pending
+    }
+    tr_start_closing(mut job, mut c)
+    t.jobs.push(move job)
+    op_id
+}
+
+/// Clean up all candidates after the caller has merged its chosen winner.
+/// The confirmed replace records the chosen winner, decided status, removed
+/// candidate states and retire rows for exactly the removed candidates.
+pub fn TrialRetirement.cleanup_after_merge(mut t: TrialRetirement, mut c: Connection,
+    ex: Experiments, experiment_id: str, winner_thread_id: str, now_ms: i64) -> u64 {
+    let op_id = t.next_op_id
+    t.next_op_id += 1
+    let auth = tr_authority_error(c)
+    if !auth.is_empty() {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, auth)
+    }
+    let .Some(found_index) = ex.find_index(experiment_id) else {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, "no-record")
+    }
+    let record = ex.records[found_index].clone()
+    if winner_thread_id.is_empty() || record.candidate_index(winner_thread_id) is .None {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, "no-winner")
+    }
+    if !record.winner_thread_id.is_empty() && record.winner_thread_id != winner_thread_id {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, "winner-mismatch")
+    }
+    if t.operations.contains(experiment_id.clone()) {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, "busy")
+    }
+    let location = tr_project_location(c, record.project_id)
+    if location.is_empty() {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, "no-project")
+    }
+    let pending: Vec<protocol.ExperimentCandidate> = []
+    for candidate in record.candidates {
+        if candidate.worktree_state != .Removed { pending.push(candidate.clone()) }
+    }
+    if record.status == .Decided && record.winner_thread_id == winner_thread_id && pending.is_empty() {
+        tr_noop_success(mut t, op_id, experiment_id, .MergeCleanup)
+        return op_id
+    }
+    if tr_has_active_candidate(c, t, pending) {
+        return tr_refuse_code(mut t, op_id, experiment_id, .MergeCleanup, "active-candidates")
+    }
+    let windows = tr_location_windows(location)
+    let generation = t.generation + 1
+    t.generation = generation
+    t.operations.push(experiment_id.clone())
+    let project_id = record.project_id.clone()
+    let job = TrialRetireJob {
+        op_id, kind: .MergeCleanup, experiment_id: experiment_id.clone(), record: record.clone(), record_source: false,
+        project_id, project_location: location, windows,
+        owner: CatalogAuthority.capture(c), generation, claimed: true, now_ms,
+        winner_thread_id: winner_thread_id.clone(), stage: .Closing, candidates: pending
+    }
+    if job.candidates.is_empty() {
+        job.stage = .MergeReplacing
+    } else {
+        tr_start_closing(mut job, mut c)
+    }
+    t.jobs.push(move job)
+    op_id
+}
+
+// ── Close/prepare helpers ──────────────────────────────────────────────────

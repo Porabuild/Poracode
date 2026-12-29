@@ -20,7 +20,7 @@ Apply [007](007-composite-labels.patch) then [012](012-textarea-events.patch) to
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — app_area offers corner gestures and blur to the field before the built-in editor consumes its input.
+- [`packages/ui_app/field_controls.blood`](../../packages/ui_app/field_controls.blood) — app_area offers corner gestures and blur to the field before the built-in editor consumes its input.
 
 <!-- /sites -->
 

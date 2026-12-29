@@ -1,0 +1,91 @@
+/// The Revert question and the touch menu that leads to it.
+namespace ui_app
+
+fn revert_problem(s:Model) -> str {
+    if s.revert.error==.Ambiguous {
+        return s.catalog.text("Revert state is unknown; the provider did not confirm the rollback in time.").to_owned()
+    }
+    if !s.revert.message.is_empty() {return s.revert.message.clone()}
+    s.catalog.text("The checkpoint could not be restored.").to_owned()
+}
+
+priv fn revert_repositories(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let rows=s.revert.repositories
+    hero.text(mut v,"scope",s.catalog.text("Files go back in these repositories. Commits stay."),t,
+        hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+    v.scroll("repositories",ui.Box {max_h:192.0,gap:4.0}) {mut v=>
+        for i in 0..rows.len() {
+            let paint=v.style(content_surface_style(s,ui.Style {}))
+            v.row_ix(i,ui.Box {h:.Fixed(32.0),align:.Center,gap:8.0,pad:ui.Insets.xy(10.0,0.0),style:paint}) {mut v=>
+                v.row("mark",ui.Box {w:.Fixed(14.0),align:.Center}) {mut v=>
+                    v.decorative()
+                    draw_lucide(mut v,"icon",.Extra(.FolderGit2),14.0,t.muted)
+                }
+                hero.text(mut v,"name",rows[i].name,t,hero.Text {size:12.0,width:.Fill})
+                let count=state.profile_render(s.catalog,"{0, plural, one {# file} other {# files}}",[("0","${rows[i].files}")])
+                hero.text(mut v,"count",count,t,hero.Text {size:12.0,muted:true})
+            }
+        }
+    }
+}
+
+fn revert_dialog(s:Model,mut v:ui.View<Msg>) {
+    let t=page_theme(s)
+    let busy=s.revert.busy()
+    let panel=hero.Panel {width:416.0,gap:8.0,dismiss_outside:false,close_button:false}
+    let about=s.catalog.text("This removes later messages and restores files when a checkpoint snapshot is available.")
+    modal_tone_desc(s,mut v,"revert",s.catalog.text("Revert to checkpoint?"),about,t,panel,.Default,busy,Msg.Prompt {action:.Dismiss}) {mut v=>
+        if s.revert.files_known && !s.revert.has_files {
+            let paint=v.style(content_surface_style(s,ui.Style {}))
+            v.row("no-files",ui.Box {pad:ui.Insets.xy(10.0,8.0),style:paint}) {mut v=>
+                hero.text(mut v,"text",s.catalog.text("No file checkpoint is stored for this message."),t,
+                    hero.Text {size:12.0,line_height:20.0,muted:true,width:.Fill})
+            }
+        }
+        if !s.revert.repositories.is_empty() {revert_repositories(s,mut v,t)}
+        if !s.revert.left_alone.is_empty() {
+            let text=s.catalog.text("Added later and left as they are: {names}").to_owned().replace("{names}",s.revert.left_alone)
+            hero.text(mut v,"left-alone",text,t,hero.Text {size:12.0,line_height:16.0,muted:true,width:.Fill})
+        }
+        let sharing=s.revert.sharing(s.connection)
+        if sharing>0 {
+            let text=if sharing==1 {
+                s.catalog.text("Another chat uses this same tree. File restore could overwrite that chat's changes.").to_owned()
+            } else {
+                state.profile_render(s.catalog,"{0, plural, other {# other chats use this same tree. File restore could overwrite their changes.}}",[("0","$sharing")])
+            }
+            inline_alert(s,mut v,"shared",InlineAlert {tone:.Warning,compact:true},ui.Box {},text)
+        }
+        if s.revert.error!=.None {
+            let text=revert_problem(s)
+            inline_alert(s,mut v,"problem",InlineAlert {tone:.Danger,compact:true},ui.Box {},text)
+        }
+        app_checkbox(s,mut v,"skip",s.catalog.text("Don't ask again"),s.revert.skip,t,hero.Choice {disabled:busy},.Prompt(.Skip))
+        v.row("buttons",ui.Box {gap:8.0,justify:.End,pad:ui.Insets {top:8.0}}) {mut v=>
+            app_button(s,mut v,"dismiss",s.catalog.text("Cancel"),t,hero.Button {variant:.Ghost,disabled:busy},.Prompt(.Dismiss))
+            let label=if busy {"Reverting…"} else {"Revert"}
+            app_button(s,mut v,"confirm",s.catalog.text(label),t,hero.Button {icon:.Some(.RotateCcw),disabled:busy,pending:busy},.Prompt(.Confirm))
+        }
+    }
+}
+
+fn prompt_sheet(s:Model,mut v:ui.View<Msg>) {
+    let t=page_theme(s)
+    let .Some(index)=s.connection.timeline.index(s.prompts.sheet) else {return}
+    let item=s.connection.timeline.items[index]
+    let text=protocol.user_prompt_text(item.blocks)
+    let first=text[0..text.find_from("\n",0) ?? text.len()].trim_view()
+    let title=if first.is_empty() {s.catalog.text("Message actions")} else {first}
+    let m=s.appearance_ui.css.metrics
+    let rows=if s.prompts.rows.allows(index) {2.0f32} else {1.0f32}
+    let height=compact_sheet_insets(m)+rows*m.sheet_row_h+(rows-1.0)*m.sheet_row_gap+m.sheet_list_after
+    compact_layer(s,mut v,"message-actions",title,t,hero.Panel {height,gap:m.sheet_row_gap},true,Msg.Prompt {action:.CloseSheet}) {mut v=>
+        let look=menu_row_style(s,true)
+        let paint=menu_choice_theme(s,t,true)
+        action(mut v,"copy",s.catalog.text("Copy message"),"",paint,ActionStyle {icon:.Some(.Copy),..look},.Prompt(.SheetCopy))
+        if rows>1.0 {
+            action(mut v,"revert",s.catalog.text("Revert to this checkpoint"),"",paint,ActionStyle {icon:.Some(.RotateCcw),..look},
+                .Prompt(.SheetRevert))
+        }
+    }
+}

@@ -14,6 +14,7 @@ import sys
 import catalogs
 import libraries
 import kit_gate
+import reachability
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -121,21 +122,29 @@ THEME_LITERAL = re.compile(
     r"(?i)\b0x[\da-f_]{6,8}(?:u32)?\b|#[\da-f]{3,8}\b|\boklcha?\s*\("
     r"|\b(?:ui\.Color\.srgb|hero\.core\.rgba32|protocol\.rgb)\s*\(\s*\d"
 )
-HERO_ADAPTERS = {"controls.blood", "dialog_controls.blood", "panels.blood", "appearance_theme.blood"}
+# Each HeroUI primitive has one adapter module. Pages draw through those.
+ADAPTERS = (
+    ({"panels.blood", "modals.blood"}, r"popover|hover_card|modal|alert_dialog|drawer",
+     "raw overlay in {}, use the shared panel adapters"),
+    ({"icon_controls.blood"}, r"hero_icon(?:_rotated)?|paint_icon",
+     "raw icon in {}, use draw_icon or draw_lucide for current geometry and stroke alpha"),
+    ({"button_controls.blood"}, r"button|pressable",
+     "raw button in {}, use the shared app_button adapter"),
+    ({"controls.blood", "field_controls.blood"}, r"input|search_field|checkbox|switch|select",
+     "raw form control in {}, use the shared control adapter"),
+)
+HERO_ADAPTERS = {"dialog_controls.blood", "appearance_theme.blood", "empty_states.blood", "inline_alerts.blood",
+                 *(name for names, _, _ in ADAPTERS for name in names)}
 
 
 def audit_ui_tokens(name, code, label):
     for line, text in enumerate(code.splitlines(), 1):
-        if THEME_LITERAL.search(text.partition("//")[0]):
+        shown = text.partition("//")[0]
+        if THEME_LITERAL.search(shown):
             yield f"hand-set theme color in {label}:{line}, use the generated CSS role"
-        if name != "panels.blood" and re.search(r"\bhero\.(?:popover|hover_card|modal|alert_dialog|drawer)\s*\(", text.partition("//")[0]):
-            yield f"raw overlay in {label}:{line}, use the shared panel adapters"
-        if name != "controls.blood" and re.search(r"\bhero\.(?:hero_icon(?:_rotated)?|paint_icon)\s*\(", text.partition("//")[0]):
-            yield f"raw icon in {label}:{line}, use draw_icon or draw_lucide for current geometry and stroke alpha"
-        if name != "controls.blood" and re.search(r"\bhero\.(?:button|pressable)\s*\(", text.partition("//")[0]):
-            yield f"raw button in {label}:{line}, use the shared app_button adapter"
-        if name != "controls.blood" and re.search(r"\bhero\.(?:input|search_field|checkbox|switch|select)\s*\(", text.partition("//")[0]):
-            yield f"raw form control in {label}:{line}, use the shared control adapter"
+        for names, calls, message in ADAPTERS:
+            if name not in names and re.search(rf"\bhero\.(?:{calls})\s*\(", shown):
+                yield message.format(f"{label}:{line}")
         if re.search(r"UPSTREAM\(bloodheroui/", text) and name not in HERO_ADAPTERS:
             yield f"move the HeroUI workaround at {label}:{line} to a shared adapter"
 
@@ -249,6 +258,13 @@ def audit_ui_coverage(features, suites):
             yield f"{row['id']} claims parity with {len(missing)} pending suites including {missing[0]}"
 
 
+def audit_reachability(proofs):
+    """A module that no client can reach cannot complete a behavior on its own."""
+    for name, stale, every in reachability.coverage(proofs):
+        if every:
+            yield f"{name} is complete but no client reaches {stale[0]}"
+
+
 def build():
     reference = domains()
     translations = catalogs.export()
@@ -282,6 +298,7 @@ def build():
         "declarations": sum(len(row["cases"]) for row in test_rows),
     }, "suites": test_rows}
     findings = audit_packages(reference["providers"])
+    findings.extend(audit_reachability(proofs))
     findings.extend(audit_ui_coverage(feature_rows, test_rows))
     return feature_doc, test_doc, findings
 

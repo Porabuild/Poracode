@@ -20,7 +20,7 @@ Version `0.2.0` · Platforms Blood Desktop and Wasm · Status allocation bug
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — Copy an icon-only accessible label straight into the retained control bytes.
+- [`packages/ui_app/button_controls.blood`](../../packages/ui_app/button_controls.blood) — Copy an icon-only accessible label straight into the retained control bytes.
 
 <!-- /sites -->
 

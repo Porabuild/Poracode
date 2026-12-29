@@ -156,3 +156,61 @@ pub fn Connection.active_model(s: Connection, current: Selection) -> bool {
         (current.fast != .Some(true) || choice.fast || choice.family) &&
         (current.thinking != .Some(true) || choice.thinking || choice.family)
 }
+
+priv fn carry_policy_fields(raw: str, current: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let old = std.json.Cursor.new(raw)
+    if !(old.kind()? is .Object) { return current.clone() }
+    let chosen = std.json.Cursor.new(current)
+    let record = "{"
+    for key in ["approvalPolicy","approvalsReviewer","sandboxMode","crew",
+        "browserMcp","crossagentMcp","computerUse","chromeMcp",
+        "mcpServerOverrides","pluginOverrides"] {
+        let value = protocol.field_json(old, key)?
+        if value.is_empty() || chosen.get_field(key)?.is_some() { continue }
+        if record.len() > 1 { record.push(",") }
+        record.push("\"$key\":$value")
+    }
+    record.push("}")
+    merge(record, current)?
+}
+
+/// Builds a side-chat launch or follow-up config JSON by reusing the shared
+/// selection/draft config pipeline so permission policy, sandbox, reviewer,
+/// thinking, crew, MCP and plugin overrides are never dropped or broadened.
+pub fn side_chat_config(c: Connection, source_provider: str, source_config: str,
+    selected: Selection, existing_thread_id: str) -> str {
+    if !existing_thread_id.is_empty() {
+        for row in c.workspace.threads {
+            if row.id != existing_thread_id { continue }
+            if row.provider == selected.provider {
+                let rebased: Option<str> = try edited_config(row, selected)
+                if rebased is .Some(cfg) && !cfg.is_empty() { return move cfg }
+            }
+            break
+        }
+    }
+    let base = if !selected.saved.is_empty() { selected.saved.clone() } else { source_config.clone() }
+    let same_provider = source_provider.is_empty() || source_provider == selected.provider
+    if !base.is_empty() && same_provider {
+        if selected.edits == 0 { return move base }
+        let synthetic = Thread {
+            id: "", title: "", provider: selected.provider.clone(), presentation: "gui"
+            status: "idle", attention: "none", updated: "", raw: ""
+            config: base.clone(), project: "", worktree: ""
+        }
+        let rebased: Option<str> = try edited_config(synthetic, selected)
+        if rebased is .Some(cfg) && !cfg.is_empty() { return move cfg }
+    }
+    let resolved = if c.resolve(selected) is .Some(slot) { c.selection(slot) ?? selected.clone() } else { selected.clone() }
+    let draft = selected.draft(resolved, "", "")
+    if draft.permission.is_none() && (!selected.approval.is_empty() || !selected.reviewer.is_empty() || !selected.sandbox.is_empty()) {
+        draft.permission = .Some(selected.permission())
+    }
+    let built: Option<str> = try draft_config(draft, "")
+    let config = built ?? "{\"model\":${std.json.encode(selected.model)}}"
+    if !base.is_empty() {
+        let carried: Option<str> = try carry_policy_fields(base, config)
+        if carried is .Some(merged) && !merged.is_empty() { return move merged }
+    }
+    move config
+}

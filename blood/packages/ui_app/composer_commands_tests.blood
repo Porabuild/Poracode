@@ -1,0 +1,127 @@
+namespace ui_app
+
+priv const COMMAND_PATH:str="surface/workspace/body/stage/compose/card"
+
+/// A draft whose provider registers local commands, on any surface.
+priv fn command_harness(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m=ready_model(surface)?
+    m.connection.providers.clear()
+    let wire="{\"kind\":\"sample\",\"installed\":true,\"label\":\"Fixture\",\"capabilities\":{\"presentationMode\":\"gui\",\"modes\":[\"agent\",\"plan\"],\"models\":[{\"id\":\"basic\"},{\"id\":\"advanced\"}],\"efforts\":[\"low\",\"high\"],\"fastModels\":[\"basic\"]}}"
+    m.connection.providers.push(state.agent(std.json.Cursor.new(wire))?)
+    m.connection.refresh_picker()?
+    m.set_command_registrations(state.CommandRegistrations {
+        entries: [state.LocalCommands { kind: "sample", extras: [("goal", "Set or view an experimental goal")] }]
+    })
+    m.composer.current.selection=state.Selection {provider:"sample",presentation:"gui",model:"basic",mode:"agent"}
+    m.reconcile()
+    let h=hero.scene.Harness.open<Model,Msg>(move m,width,height,true)
+    h.redraw()
+    move h
+}
+
+priv fn command_prompt(h:hero.scene.Harness<Model,Msg>) -> str {
+    "$COMMAND_PATH/entry/#${h.model.composer.generation}/prompt"
+}
+
+test "slash opens the command list above the prompt and the keyboard runs it" {
+    let h=provide {std.sys.Host} {command_harness(.Desktop,1440.0,900.0)?}
+    let edit=command_prompt(h)
+    h.input(.Focus(hero.scene.id(edit)))
+    assert h.find("$COMMAND_PATH/commands").is_none()
+    h.input(.Commit {text:"/"})
+    h.redraw()
+    let .Some(panel)=h.find("$COMMAND_PATH/commands") else {assert false;return}
+    let .Some(field)=h.find(edit) else {assert false;return}
+    assert panel.y+panel.h<=field.y+0.5 && h.model.palette.rows.len()==7
+    assert h.speak("$COMMAND_PATH/commands/list/row/#0/option").contains("/model")
+    h.key(.Up)
+    h.redraw()
+    assert h.model.palette.active==6 && h.model.composer.current.doc.value()=="/"
+    h.key(.Down)
+    h.redraw()
+    assert h.model.palette.active==0
+    h.input(.Commit {text:"pl"})
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.composer.current.doc.value()=="/plan " && !h.model.connection.sending
+    assert h.find("$COMMAND_PATH/commands").is_none()
+    // A local command changes this composer and is never sent.
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.composer.current.selection.mode=="plan" && h.model.composer.current.doc.value().is_empty()
+    assert !h.model.connection.sending
+}
+
+test "Escape hides the list, Tab and a pointer accept, and Shift Enter still adds a line" {
+    let h=provide {std.sys.Host} {command_harness(.Desktop,1440.0,900.0)?}
+    let edit=command_prompt(h)
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit {text:"/mo"})
+    h.redraw()
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.palette.open() && h.model.composer.current.doc.value()=="/mo"
+    h.input(.Commit {text:"d"})
+    h.redraw()
+    h.key(.Tab)
+    h.redraw()
+    assert h.model.composer.current.doc.value()=="/model "
+    h.model.composer.current.doc=hero.TextAreaState.new("")
+    h.model.reconcile()
+    h.redraw()
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit {text:"/fa"})
+    h.redraw()
+    assert h.click("$COMMAND_PATH/commands/list/row/#0/option")
+    h.redraw()
+    assert h.model.composer.current.doc.value()=="/fast "
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.composer.current.selection.fast==.Some(true) && (h.model.composer.current.selection.edits & state.EDIT_FAST)!=0
+}
+
+test "opening a control clears the command and shows the picker" {
+    let h=provide {std.sys.Host} {command_harness(.Desktop,1440.0,900.0)?}
+    h.input(.Focus(hero.scene.id(command_prompt(h))))
+    h.input(.Commit {text:"/effort"})
+    h.redraw()
+    h.key(.Space)
+    h.redraw()
+    assert h.model.composer.current.doc.value()=="/effort "
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.composer.menu==.Effort && h.model.composer.current.doc.value().is_empty()
+}
+
+test "keyboard movement scrolls the active command into a short window" {
+    let h=provide {std.sys.Host} {command_harness(.Desktop,1024.0,320.0)?}
+    h.input(.Focus(hero.scene.id(command_prompt(h))))
+    h.input(.Commit {text:"/"})
+    h.model.reveal_palette(mut h.scene)
+    h.redraw()
+    let list=hero.scene.id("$COMMAND_PATH/commands/list")
+    assert h.scene.eph.scroll_of(list)==0.0
+    h.key(.Up)
+    h.model.reveal_palette(mut h.scene)
+    h.redraw()
+    assert h.model.palette.active==6 && h.scene.eph.scroll_of(list)>0.0
+    h.key(.Down)
+    h.model.reveal_palette(mut h.scene)
+    h.redraw()
+    assert h.scene.eph.scroll_of(list)==0.0
+}
+
+test "a phone draft shows the same list inside its sheet" {
+    let h=provide {std.sys.Host} {command_harness(.Browser,390.0,844.0)?}
+    assert h.click("surface/workspace/body/dock/compose/new/action")
+    h.redraw()
+    let card="surface/workspace/body/stage/sheet/compose/card"
+    h.model.composer.current.selection=state.Selection {provider:"sample",presentation:"gui",model:"basic",mode:"agent"}
+    h.input(.Focus(hero.scene.id("$card/entry/#${h.model.composer.generation}/prompt")))
+    h.input(.Commit {text:"/"})
+    h.redraw()
+    let .Some(panel)=h.find("$card/commands") else {assert false;return}
+    assert panel.x>=0.0 && panel.x+panel.w<=390.0 && h.model.palette.rows.len()==7
+}

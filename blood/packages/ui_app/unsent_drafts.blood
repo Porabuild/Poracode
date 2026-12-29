@@ -1,0 +1,146 @@
+/// Keeps unsent prompts across a reload or restart of this client.
+namespace ui_app
+
+@derive(Copy)
+priv struct DraftMark {
+    doc:u64=0
+    files:u64=0
+}
+
+pub struct UnsentDrafts {
+    pub store:state.DraftStore=state.DraftStore.new()
+    /// Composers opened since the client started, at their last seen edit.
+    priv seen:std.OrderedMap<str,DraftMark> = std.OrderedMap.new<str,DraftMark>()
+    priv dirty:Vec<str> = []
+    /// Files only another client can read, kept with their draft until it is sent.
+    priv held:std.OrderedMap<str,Vec<protocol.DraftDeliveryAttachment>> = std.OrderedMap.new<str,Vec<protocol.DraftDeliveryAttachment>>()
+    priv told:bool=false
+}
+
+pub fn UnsentDrafts.new() -> UnsentDrafts {UnsentDrafts {}}
+
+/// The saved name of a composer. The quick composer is never saved.
+priv fn draft_scope(key:str) -> Option<protocol.DraftJournalScope> {
+    let kind=if key.starts_with("thread:") {"thread"} else if key.starts_with("draft:") {"project"} else {return .None}
+    let at=key.find(":")??0u64
+    let owner=key[at+1..].clone()
+    if owner.is_empty() {return .None}
+    .Some(protocol.DraftJournalScope {kind:kind.clone(),owner_id:move owner})
+}
+
+priv fn draft_name(kind:str,owner:str) -> str {if kind=="thread" {"thread:$owner"} else {"draft:$owner"}}
+
+/// Runs after every message and host reply. It only compares counters unless
+/// a composer opens for the first time.
+fn Model.watch_drafts(mut s:Model) {
+    if !s.unsent.store.ready || s.quick_drawing {return}
+    let key=s.composer.current.key.clone()
+    let .Some(scope)=draft_scope(key) else {return}
+    let edited=false
+    if (try s.unsent.seen.get(key)) is .Ok(mark) {
+        edited=mark.doc!=s.composer.current.doc.revision() || mark.files!=s.composer.current.files.revision
+        if !edited {return}
+    } else {
+        edited=!s.composer.current.files.empty() || !s.composer.current.doc.value().is_empty()
+        if s.unsent.store.find(scope.kind,scope.owner_id) is .Some(content) {s.open_unsent(content)}
+    }
+    s.unsent.seen.insert(key.clone(),DraftMark {doc:s.composer.current.doc.revision(),files:s.composer.current.files.revision})
+    if edited {s.unsent_changed(key)}
+}
+
+fn Model.unsent_changed(mut s:Model,key:str) {
+    if !s.unsent.dirty.contains(key) {s.unsent.dirty.push(key.clone())}
+    s.unsent.store.edited(s.connection.clock())
+}
+
+/// A delivered prompt is no longer unsent, even in a composer not on screen.
+fn Model.unsent_delivered(mut s:Model,key:str) {
+    let _=s.unsent.held.remove(key)
+    s.unsent_changed(key)
+}
+
+/// Add a saved prompt below review notes that arrived before it.
+priv fn Model.open_unsent(mut s:Model,content:protocol.DraftDeliveryContent) {
+    if !s.composer.current.doc.value().is_empty() {return}
+    let saved=protocol.unsent_draft_open(content)
+    let key=s.composer.current.key.clone()
+    if !saved.held.is_empty() {s.unsent.held.insert(move key,saved.held.clone())}
+    let prompt=saved.prompt.clone()
+    let notes=s.composer.current.files.review_notes()
+    for note in saved.prompt.notes {
+        let text=protocol.prompt_segment_json(note)
+        if !(notes.any {row=>protocol.prompt_segment_json(row)==text}) {notes.push(note.clone())}
+    }
+    prompt.notes=move notes
+    s.update_palette()
+    s.restore_prompt(prompt,.Newer)
+    s.recall.stop()
+}
+
+priv fn Model.unsent_content(s:Model,key:str) -> protocol.DraftDeliveryContent {
+    let empty=protocol.DraftDeliveryContent {}
+    let editor=if s.composer.current.key==key {s.composer.current.clone()} else {
+        let .Ok(saved)=try s.composer.drafts.get(key) else {return move empty}
+        saved.clone()
+    }
+    let text=editor.doc.value().to_owned()
+    let draft=protocol.UnsentDraft {prompt:protocol.RevertedPrompt {
+        links:s.palette.typed_links(key,text),text:move text,notes:editor.files.review_notes(),files:editor.files.kept.clone()}}
+    draft.held=s.unsent.held.get(key)??[]
+    protocol.unsent_draft_content(draft)
+}
+
+/// Queue every edited composer and write. The platform calls this when
+/// `store.wanted` is set, and before the client closes or is hidden.
+pub fn Model.save_drafts(mut s:Model) {
+    if !s.unsent.store.ready {return}
+    if !s.unsent.store.failed {s.unsent.told=false}
+    s.unsent.store.failed=false
+    let keys=std.mem.replace(mut s.unsent.dirty,[])
+    for key in keys {
+        let .Some(scope)=draft_scope(key) else {continue}
+        s.unsent.store.put(scope.kind,scope.owner_id,s.unsent_content(key))
+    }
+    s.unsent.store.flush()
+    let merged=std.mem.replace(mut s.unsent.store.merged,[])
+    for row in merged {s.show_merged(row)}
+    s.tell_unsaved()
+}
+
+/// Another window edited the same draft, so this composer now shows both.
+priv fn Model.show_merged(mut s:Model,row:state.MergedDraft) {
+    let key=draft_name(row.kind,row.owner)
+    let saved=protocol.unsent_draft_open(row.content)
+    if s.composer.current.key!=key {
+        // It is read again when its composer opens.
+        let _=s.composer.drafts.remove(key)
+        let _=s.unsent.seen.remove(key)
+        return
+    }
+    if !saved.held.is_empty() {s.unsent.held.insert(key.clone(),saved.held.clone())}
+    let local=std.mem.take(mut s.composer.current.files.files)
+    s.restore_prompt(saved.prompt,.Newer)
+    s.composer.current.files.files=move local
+    s.unsent.seen.insert(move key,DraftMark {doc:s.composer.current.doc.revision(),files:s.composer.current.files.revision})
+}
+
+/// The platform could not write one entry.
+pub fn Model.draft_rejected(mut s:Model,key:str) {
+    s.unsent.store.reject(key)
+    s.tell_unsaved()
+}
+
+/// One notice per run of failures, not one per edit.
+priv fn Model.tell_unsaved(mut s:Model) {
+    if !s.unsent.store.failed || s.unsent.told {return}
+    s.unsent.told=true
+    let title=s.catalog.text("Couldn't save this draft on this device. Your content is still in the composer.").to_owned()
+    s.prompts.say(title,"",.Danger)
+}
+
+/// A different host has different threads. Save first, then start over.
+fn Model.leave_drafts(mut s:Model) {
+    s.save_drafts()
+    s.unsent.seen.clear()
+    s.unsent.held.clear()
+}

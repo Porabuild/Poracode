@@ -1,0 +1,94 @@
+namespace protocol
+
+pub fn judge_review_snapshot_result(text: str) -> Option<JudgeReviewSnapshotResult> {
+    if text.is_empty() || text.len() > 4194304 { return .None }
+    let parsed: Option<JudgeReviewSnapshotResult> = try jr_snapshot_result(text)
+    parsed
+}
+
+priv fn jr_snapshot_result(text: str) -> JudgeReviewSnapshotResult fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let hash = jr_required_string(root, "hash")?
+    let list = root.field("candidates")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let candidates: Vec<JudgeReviewSnapshotCandidateResult> = []
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let thread_id = jr_required_string(item, "threadId")?
+        let head = jr_required_string(item, "headCommit")?
+        let files = jr_u64_field(item, "files")?
+        let insertions = jr_u64_field(item, "insertions")?
+        let deletions = jr_u64_field(item, "deletions")?
+        let omitted = jr_optional_u64(item, "omittedFiles")?
+        candidates.push(JudgeReviewSnapshotCandidateResult {
+            thread_id, head_commit: head, files, insertions, deletions, omitted_files: omitted
+        })
+    }
+    JudgeReviewSnapshotResult { hash, candidates }
+}
+
+pub fn judge_review_judge_result(text: str) -> Option<JudgeReviewJudgeResult> {
+    if text.is_empty() || text.len() > 4194304 { return .None }
+    let parsed: Option<JudgeReviewJudgeResult> = try jr_judge_result(text)
+    parsed
+}
+
+priv fn jr_judge_result(text: str) -> JudgeReviewJudgeResult fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let hash = jr_required_string(root, "hash")?
+    let winner = jr_required_string(root, "winnerThreadId")?
+    let rationale = jr_string_field(root, "rationale")?
+    let list = root.field("assessments")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let assessments: Vec<ExperimentAssessment> = []
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) { fail .Invalid }
+        let thread_id = jr_required_string(item, "threadId")?
+        let rationale = jr_required_string(item, "rationale")?
+        assessments.push(ExperimentAssessment { thread_id, rationale })
+    }
+    JudgeReviewJudgeResult {
+        hash, winner_thread_id: winner, rationale, assessments
+    }
+}
+
+pub fn judge_review_progress_event(text: str) -> Option<JudgeReviewProgressEvent> {
+    if text.is_empty() || text.len() > 1048576 { return .None }
+    let parsed: Option<JudgeReviewProgressEvent> = try jr_progress_event(text)
+    parsed
+}
+
+priv fn jr_progress_event(text: str) -> JudgeReviewProgressEvent fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let kind_name = jr_required_string(root, "type")?
+    if kind_name != "experiment-judge-progress" { fail .Invalid }
+    let experiment_id = jr_required_string(root, "experimentId")?
+    let progress = root.field("progress")?
+    if !(progress.kind()? is .Object) { fail .Invalid }
+    let kind = jr_required_string(progress, "kind")?
+    if kind == "captured" {
+        let thread_id = jr_required_string(progress, "threadId")?
+        let files = jr_u64_field(progress, "files")?
+        let insertions = jr_u64_field(progress, "insertions")?
+        let deletions = jr_u64_field(progress, "deletions")?
+        let omitted = jr_optional_u64(progress, "omittedFiles")?
+        return JudgeReviewProgressEvent {
+            experiment_id, kind: .Captured, thread_id, files, insertions, deletions,
+            omitted_files: omitted
+        }
+    }
+    if kind == "captured-response" {
+        let thread_id = jr_required_string(progress, "threadId")?
+        let characters = jr_u64_field(progress, "characters")?
+        return JudgeReviewProgressEvent {
+            experiment_id, kind: .CapturedResponse, thread_id, characters
+        }
+    }
+    if kind == "judging" {
+        return JudgeReviewProgressEvent { experiment_id, kind: .Judging }
+    }
+    fail .Invalid
+}

@@ -1,0 +1,224 @@
+/// The composer's `@` menu: which plugins, servers, crew roles, threads and
+/// files a typed query lists, and in what order.
+namespace protocol
+
+pub struct MentionTrigger {
+    pub query: str
+    /// Byte offset of the `@` that opened the menu.
+    pub start: u64
+}
+
+/// One row of the menu. `id` is a plugin, server or thread id, a role label,
+/// or a project-relative path.
+pub struct MentionEntry {
+    pub kind: str
+    pub id: str
+    pub name: str
+    pub detail: str = ""
+    pub enabled: bool = true
+}
+
+/// A plugin or server, matched by the start of its name or of an alias.
+pub struct MentionSource {
+    pub id: str
+    pub name: str
+    pub aliases: Vec<str> = []
+    pub detail: str = ""
+    pub enabled: bool = true
+}
+
+pub struct MentionThread {
+    pub id: str
+    pub title: str = ""
+    pub project: str = ""
+    pub environment: str = ""
+    pub worktree: str = ""
+}
+
+pub struct MentionSources {
+    pub plugins: Vec<MentionSource> = []
+    pub servers: Vec<MentionSource> = []
+    pub crew: Vec<MentionSource> = []
+    pub threads: Vec<MentionThread> = []
+}
+
+/// The `@` query ending at a collapsed caret, given as a byte offset.
+pub fn mention_trigger(text: str, caret: u64) -> Option<MentionTrigger> {
+    if caret > text.len() { return .None }
+    let .Some(found) = pal_trigger(text, utf16_len(text[0..caret]), 64u32, true, true) else { return .None }
+    .Some(MentionTrigger { query: found.query.clone(), start: found.start_byte })
+}
+
+priv fn mention_word(text: str, at: u64) -> bool {
+    std.text.is_alphanumeric(std.text.decode_char(text, at).c)
+}
+
+/// Whether `at` separates two characters that are not both letters or digits.
+priv fn mention_boundary(text: str, at: u64) -> bool {
+    if at == 0 || at >= text.len() { return true }
+    let before = at - 1
+    while before > 0 && (text.byte(before) & 192u8) == 128u8 { before -= 1 }
+    !mention_word(text, before) || !mention_word(text, at)
+}
+
+/// 0 for a whole-word match, 1 for the start of a word, 2 inside a word.
+/// Both arguments are already lower case.
+pub fn mention_label_rank(label: str, query: str) -> Option<u64> {
+    if query.is_empty() { return .Some(0) }
+    let best: Option<u64> = .None
+    let from = 0u64
+    while from < label.len() {
+        let found: Option<u64> = try label.find_from(query, from)
+        let .Some(at) = found else { break }
+        if best.is_none() { best = .Some(2) }
+        if mention_boundary(label, at) {
+            if mention_boundary(label, at + query.len()) { return .Some(0) }
+            best = .Some(1)
+        }
+        from = at + std.text.decode_char(label, at).len
+    }
+    best
+}
+
+priv fn mention_label(item: MentionThread) -> view str from { item } {
+    if item.title.is_empty() { item.id } else { item.title }
+}
+
+/// Raw ids match only on longer queries. They are hexadecimal, so "ed" would
+/// otherwise fill the short list with threads whose titles do not match.
+priv fn mention_thread_rank(item: MentionThread, query: str) -> Option<u64> {
+    if query.is_empty() { return .Some(0) }
+    let rank = mention_label_rank(std.text.lower(mention_label(item)), query)
+    if rank.is_some() { return rank }
+    if std.text.lower(item.project).contains(query) || std.text.lower(item.environment).contains(query) ||
+        std.text.lower(item.worktree).contains(query) { return .Some(3) }
+    if utf16_len(query) >= 6 && std.text.lower(item.id).contains(query) { return .Some(3) }
+    .None
+}
+
+priv fn mention_named(item: MentionSource, query: str) -> bool {
+    if std.text.lower(item.name).starts_with(query) { return true }
+    item.aliases.any { name => std.text.lower(name).starts_with(query) }
+}
+
+priv fn mention_sources(mut out: Vec<MentionEntry>, kind: str, items: [MentionSource], query: str) {
+    for item in items {
+        if !mention_named(item, query) { continue }
+        out.push(MentionEntry { kind: kind.clone(), id: item.id.clone(), name: item.name.clone(),
+            detail: item.detail.clone(), enabled: item.enabled })
+    }
+}
+
+priv fn mention_thread_detail(item: MentionThread) -> str {
+    let start = if item.id.len() > 8 { edit_actions_clamp_boundary(item.id, item.id.len() - 8) } else { 0u64 }
+    let place = if item.worktree.is_empty() { item.id[start..item.id.len()].clone() } else { item.worktree.clone() }
+    let out = ""
+    for part in [item.project.clone(), item.environment.clone(), move place] {
+        if part.is_empty() { continue }
+        if !out.is_empty() { out.push(" · ") }
+        out.push(part)
+    }
+    move out
+}
+
+/// Plugins, servers, crew roles, threads, then files. Threads keep the
+/// caller's order among equal matches; the empty query shows three of them.
+pub fn mention_results(sources: MentionSources, files: [FileEntry], typed: str) -> Vec<MentionEntry> {
+    let query = std.text.lower(trim_js(typed))
+    let out: Vec<MentionEntry> = []
+    mention_sources(mut out, "plugin", sources.plugins, query)
+    mention_sources(mut out, "mcp", sources.servers, query)
+    mention_sources(mut out, "crew", sources.crew, query)
+    let ranked: Vec<Vec<u64>> = [[], [], [], []]
+    let matched = 0u64
+    for i in 0..sources.threads.len() {
+        let .Some(rank) = mention_thread_rank(sources.threads[i], query) else { continue }
+        ranked[rank].push(i)
+        matched += 1
+        if query.is_empty() && matched == 3 { break }
+    }
+    let shown = 0u64
+    for group in ranked {
+        for i in group {
+            if shown == 5 { break }
+            shown += 1
+            let item = sources.threads[i]
+            out.push(MentionEntry { kind: "thread", id: item.id.clone(), name: mention_label(item).to_owned(),
+                detail: mention_thread_detail(item) })
+        }
+    }
+    for item in files {
+        let slash = item.path.rfind("/") ?? 0
+        out.push(MentionEntry { kind: if item.folder { "directory" } else { "file" }, id: item.path.clone(),
+            name: item.name.clone(), detail: item.path[0..slash].clone() })
+    }
+    move out
+}
+
+/// Directories share the file section.
+pub fn mention_section(entry: MentionEntry) -> str {
+    match entry.kind {
+        "plugin" => "plugin"
+        "mcp" => "mcp"
+        "crew" => "crew"
+        "thread" => "thread"
+        _ => "file"
+    }
+}
+
+/// A plugin as the host's catalogue describes it, reduced to what a mention
+/// needs. Paths and server definitions stay out.
+pub struct MentionPlugin {
+    pub id: str
+    pub title: str
+    pub core: str
+    pub keywords: Vec<str> = []
+    pub tools: Vec<str> = []
+    pub project_kinds: Vec<str> = []
+}
+
+priv fn mention_strings(row: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let .Some(list) = row.opt_field(key)? else { return [] }
+    while list.next_elem()? is .Some(cell) {
+        if out.len() == 64 { break }
+        out.push(cell.as_str()?)
+    }
+    move out
+}
+
+/// The skill an `@Plugin` mention stands for: the declared core skill, the
+/// skill named like the plugin, or the only one it ships.
+priv fn mention_core(meta: std.json.Cursor, row: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
+    let folders: Vec<str> = []
+    if row.opt_field("skills")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(cell) { folders.push(cell.str_or("folder", "")?) }
+    }
+    let wanted = meta.str_or("coreSkill", "")?
+    if !wanted.is_empty() { return if folders.contains(wanted) { move wanted } else { "" } }
+    if folders.contains(name) { return name.clone() }
+    if folders.len() == 1 { folders[0].clone() } else { "" }
+}
+
+pub fn mention_plugins(data: str) -> Vec<MentionPlugin> fails { std.json.Bad, Rejection } {
+    let list = std.json.Cursor.new(data).field("plugins")?
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let titles = mcp_plugin_owners(data)?
+    let out: Vec<MentionPlugin> = []
+    while list.next_elem()? is .Some(row) {
+        if out.len() == 512 { break }
+        let name = required(row, "name")?
+        let meta = row.field("poracode")?
+        let core = mention_core(meta, row, name)?
+        if core.is_empty() { continue }
+        let tools = mention_strings(meta, "builtInMcpServerIds")?
+        let title = meta.str_or("title", name)?
+        for item in titles { if tools.contains(item.key) { title = item.value.clone(); break } }
+        let words: Vec<str> = if row.opt_field("manifest")? is .Some(manifest) { mention_strings(manifest, "keywords")? }
+            else { [] }
+        out.push(MentionPlugin { id: move name, title: move title, core: move core, keywords: move words,
+            tools: move tools, project_kinds: mention_strings(meta, "projectKinds")? })
+    }
+    move out
+}

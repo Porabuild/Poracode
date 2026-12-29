@@ -1,0 +1,139 @@
+/// Thread/draft slash-command adapters over host agent descriptors, skill scan
+/// responses and model capability helpers. Pure data and logic only: no UI, OS,
+/// transport or provider-specific branches.
+namespace state
+
+/// Build the local discovery command catalogue from a validated skill scan.
+/// Only effective skills are offered; a skill's own invocation overrides the
+/// scan-wide form; malformed invocation forms fail closed and are omitted.
+/// Matches the reference builder, including omitting `pluginName` because that
+/// marks a whole-plugin mention rather than a slash-picked skill.
+pub fn command_palette_skill_commands(scan: Option<protocol.SkillScan>)
+    -> Vec<protocol.SlashCommand> {
+    let out: Vec<protocol.SlashCommand> = []
+    let .Some(value) = scan else { return move out }
+    let scan_invocation = value.invocation.clone()
+    if scan_invocation.is_empty() { return move out }
+    let effective = Set.new<str>()
+    for i in 0..value.effective.len() {
+        let _ = effective.insert(value.effective[i].clone())
+    }
+    for i in 0..value.skills.len() {
+        let skill = value.skills[i].clone()
+        if !effective.contains(skill.id.clone()) { continue }
+        let form = if !skill.invocation.is_empty() { skill.invocation.clone() } else { scan_invocation }
+        let invocation = protocol.command_palette_format_skill_invocation(form, skill.name)
+        if invocation.is_empty() { continue }
+        let description = skill.description.clone()
+        let label = if description.is_empty() {
+            skill.name.clone()
+        } else {
+            "${skill.name} — $description"
+        }
+        let plugin_id: Option<str> = if skill.plugin_id.is_empty() { .None } else { .Some(skill.plugin_id.clone()) }
+        out.push(protocol.SlashCommand {
+            id: skill.name.clone(),
+            label: label,
+            description: description,
+            argument_hint: "",
+            section: "skills",
+            skill_name: .Some(skill.name.clone()),
+            skill_path: .Some(skill.skill_file_path.clone()),
+            skill_invocation: .Some(invocation),
+            skill_provider: .Some(skill.provider_label.clone()),
+            skill_scope: skill.scope.clone(),
+            plugin_id: plugin_id,
+            plugin_name: .None
+        })
+    }
+    move out
+}
+
+pub fn command_palette_capabilities_disabled_skills(caps_json: str) -> Vec<str> {
+    let values:Option<Vec<str>> = try protocol.crew_policy_capability_string_list(caps_json,"disabledSkillNames")
+    values ?? []
+}
+
+pub fn command_palette_disabled_skills(agent: Agent) -> Vec<str> {
+    command_palette_capabilities_disabled_skills(agent.capabilities)
+}
+
+pub fn command_palette_capabilities_report_skill_catalog(caps_json: str) -> bool {
+    protocol.model_choice_json_get(caps_json, "reportsSkillCatalog") is .Some("true")
+}
+
+pub fn command_palette_agent_runtime_label(agent: Agent) -> str {
+    protocol.model_choice_capability_string(agent.capabilities, "runtimeLabel") ?? ""
+}
+
+pub fn command_palette_capability_runtime_label(caps_json: str) -> str {
+    protocol.model_choice_capability_string(caps_json, "runtimeLabel") ?? ""
+}
+
+/// Selectable reasoning mirrors the renderer's `efforts.length > 1` gate: one
+/// advertised level is still sent but has no picker control.
+pub fn command_palette_has_selectable_reasoning(caps_json: str, model: str) -> bool {
+    let selection: Option<protocol.CrewPolicyModelSelection> = try protocol.crew_policy_capability_model_selection(caps_json, model)
+    if selection is .Some(value) { return value.efforts.len() > 1 }
+    false
+}
+
+pub fn command_palette_usable_fast(caps_json: str, model: str) -> bool {
+    protocol.model_choice_usable_fast(caps_json, model)
+}
+
+/// Renderer guard for an authoritative provider skill catalog: only a GUI
+/// thread whose capabilities report the catalog and whose thread payload
+/// carries a slash-command list (even empty) suppresses local discovery.
+pub fn command_palette_thread_skill_catalog_authoritative(agent: Agent,
+    presentation: str, has_thread_commands: bool) -> bool {
+    if presentation != "gui" { return false }
+    if !has_thread_commands { return false }
+    command_palette_capabilities_report_skill_catalog(agent.capabilities)
+}
+
+/// Resolve available commands for a thread from its descriptor, session
+/// command list (possibly absent or empty), skill scan, model-independent
+/// context and generic GUI registration. Thread commands win over capability
+/// commands; local skills merge unless the provider catalog is authoritative.
+pub fn command_palette_thread_available_commands(agent: Agent,
+    thread_commands: Option<Vec<protocol.SlashCommand>>, presentation: str,
+    supports_side_chat: bool, skill_scan: Option<protocol.SkillScan>,
+    local_registration: Option<protocol.CommandPaletteRegistration>)
+    -> Vec<protocol.SlashCommand> {
+    let has_thread_commands = thread_commands is .Some(_)
+    let capability = agent_slash_commands(agent)
+    let skills = command_palette_skill_commands(skill_scan)
+    let disabled = command_palette_disabled_skills(agent)
+    let authoritative = command_palette_thread_skill_catalog_authoritative(agent,
+        presentation, has_thread_commands)
+    let context = protocol.CommandPaletteContext {
+        presentation: presentation.clone(),
+        supports_side_chat: supports_side_chat,
+        local_registration: local_registration.clone(),
+        skill_commands: skills,
+        disabled_skill_names: disabled,
+        skill_catalog_authoritative: authoritative
+    }
+    protocol.resolve_available_slash_commands(thread_commands, .Some(capability), .Some(context))
+}
+
+/// Resolve available commands for a draft: drafts never pass a thread command
+/// list and never enable provider-authoritative skill suppression.
+pub fn command_palette_draft_available_commands(agent: Agent, presentation: str,
+    supports_side_chat: bool, skill_scan: Option<protocol.SkillScan>,
+    local_registration: Option<protocol.CommandPaletteRegistration>)
+    -> Vec<protocol.SlashCommand> {
+    let capability = agent_slash_commands(agent)
+    let skills = command_palette_skill_commands(skill_scan)
+    let disabled = command_palette_disabled_skills(agent)
+    let context = protocol.CommandPaletteContext {
+        presentation: presentation.clone(),
+        supports_side_chat: supports_side_chat,
+        local_registration: local_registration.clone(),
+        skill_commands: skills,
+        disabled_skill_names: disabled,
+        skill_catalog_authoritative: false
+    }
+    protocol.resolve_available_slash_commands(.None, .Some(capability), .Some(context))
+}

@@ -1,0 +1,769 @@
+namespace state
+
+priv fn hrt_project_view(server: str, remote_id: str) -> str {
+    sidebar_rows_remote_project_id(server, remote_id)
+}
+
+priv fn hrt_thread_view(server: str, remote_id: str) -> str {
+    sidebar_rows_remote_thread_id(server, remote_id)
+}
+
+priv fn hrt_project_raw(id: str, name: str, server: str, remote_id: str) -> str {
+    if server.is_empty() {
+        "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":${std.json.encode("/tmp/$id")}},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}"
+    } else {
+        "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"remoteServerId\":${std.json.encode(server)},\"remoteId\":${std.json.encode(remote_id)},\"location\":{\"kind\":\"posix\",\"path\":${std.json.encode("/tmp/$id")},\"remoteServerId\":${std.json.encode(server)}},\"createdAt\":\"2026-01-01T00:00:00.000Z\"}"
+    }
+}
+
+priv fn hrt_project(id: str, name: str, server: str, remote_id: str) -> Project
+    fails { std.json.Bad, protocol.Rejection } {
+    project_sync_row_from_raw(hrt_project_raw(id, name, server, remote_id))?
+}
+
+priv fn hrt_thread(id: str, project_id: str, server: str, remote_id: str) -> Thread {
+    let remote = if server.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(server)},\"remoteId\":${std.json.encode(remote_id)}"
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project_id)},\"title\":${std.json.encode(id)},\"agentKind\":\"sample\",\"config\":{},\"status\":\"idle\",\"attention\":\"none\",\"presentationMode\":\"gui\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"$remote}"
+    Thread {
+        id: id.clone(), project: project_id.clone(), title: id.clone(), provider: "sample",
+        presentation: "gui", status: "idle", attention: "none",
+        updated: "2026-01-01T00:00:00.000Z", raw: move raw
+    }
+}
+
+priv fn hrt_connection(
+    projects: Vec<Project>, threads: Vec<Thread>, catalog: bool, flat: bool,
+) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.endpoint = "http://host.test"
+    c.nonce = "device-1"
+    c.workspace = snapshot(source)?
+    c.workspace.projects = projects.clone()
+    c.workspace.threads = threads.clone()
+    c.workspace.index_threads()
+    let owner_json = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?
+    let env = protocol.environment(owner_json)?
+    env.catalog_mutations = catalog
+    env.flat_thread_reorder = flat
+    c.descriptor = .Some(move env)
+    move c
+}
+
+priv fn hrt_set_capabilities(mut c: Connection, catalog: bool, flat: bool) {
+    let .Some(env) = c.descriptor.take() else { return }
+    env.catalog_mutations = catalog
+    env.flat_thread_reorder = flat
+    c.descriptor = .Some(move env)
+}
+
+priv fn hrt_fixture(catalog: bool, flat: bool) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    let t3 = hrt_thread_view("desktop-1", "t3")
+    let projects: Vec<Project> = []
+    projects.push(hrt_project(p1, "One", "desktop-1", "p1")?)
+    projects.push(hrt_project(p2, "Two", "desktop-1", "p2")?)
+    let threads: Vec<Thread> = []
+    threads.push(hrt_thread(t1, p1, "desktop-1", "t1"))
+    threads.push(hrt_thread(t2, p1, "desktop-1", "t2"))
+    threads.push(hrt_thread(t3, p2, "desktop-1", "t3"))
+    hrt_connection(projects, threads, catalog, flat)?
+}
+
+priv fn hrt_other_host_fixture() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let p9 = hrt_project_view("desktop-2", "p9")
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    let t9 = hrt_thread_view("desktop-2", "t9")
+    let local = "local-p1"
+    let local_thread = "local-t1"
+    let projects: Vec<Project> = []
+    projects.push(hrt_project(p1, "One", "desktop-1", "p1")?)
+    projects.push(hrt_project(p2, "Two", "desktop-1", "p2")?)
+    projects.push(hrt_project(p9, "Other", "desktop-2", "p9")?)
+    projects.push(hrt_project(local, "Local", "", "")?)
+    let threads: Vec<Thread> = []
+    threads.push(hrt_thread(t1, p1, "desktop-1", "t1"))
+    threads.push(hrt_thread(t2, p1, "desktop-1", "t2"))
+    threads.push(hrt_thread(t9, p9, "desktop-2", "t9"))
+    threads.push(hrt_thread(local_thread, local, "", ""))
+    hrt_connection(projects, threads, true, true)?
+}
+
+priv fn hrt_local_fixture() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let local1 = "local-p1"
+    let local2 = "local-p2"
+    let local_t1 = "local-t1"
+    let local_t2 = "local-t2"
+    let projects: Vec<Project> = []
+    projects.push(hrt_project(local1, "Local one", "", "")?)
+    projects.push(hrt_project(local2, "Local two", "", "")?)
+    let threads: Vec<Thread> = []
+    threads.push(hrt_thread(local_t1, local1, "", ""))
+    threads.push(hrt_thread(local_t2, local1, "", ""))
+    hrt_connection(projects, threads, true, true)?
+}
+
+priv fn hrt_shell() -> str {
+    "{\"snapshotSeq\":1,\"reads\":\"bounded-v1\",\"projects\":[],\"threads\":[],\"runtimeSummariesByThread\":{},\"updatedAt\":\"now\",\"threadsNextCursor\":null,\"projectsNextCursor\":null}"
+}
+
+priv fn hrt_walk() -> CatalogWalk {
+    let walk = CatalogWalk.new()
+    walk.configure_consumer("paired", ["desktop-1"], true)
+    walk.set_live("desktop-1", 1, "desktop-1")
+    assert walk.install_shell_page("desktop-1", hrt_shell(), 0, .None)
+    move walk
+}
+
+priv fn hrt_take_request(mut c: Connection) -> protocol.Request {
+    let .Some(request) = c.take() else {
+        assert false
+        return protocol.Request { epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: "" }
+    }
+    assert request.serial != 0
+    move request
+}
+
+priv fn hrt_refusal(message: str) -> str {
+    "{\"error\":{\"code\":\"refused\",\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn hrt_project_body(body: str, project_id: str, target_project_id: str, placement: str) -> bool {
+    let row = std.json.Cursor.new(body)
+    let kind = row.str_or("kind", "") ?? ""
+    let project = row.str_or("projectId", "") ?? ""
+    let target = row.str_or("targetProjectId", "") ?? ""
+    let side = row.str_or("placement", "") ?? ""
+    kind == "reorder" && project == project_id && target == target_project_id && side == placement
+}
+
+test "host-reorder: paints, fences, and sends the host-id command, then converges on success" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let dispatched = s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    assert dispatched && s.paints == 1
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2.clone(), p1.clone()]
+    assert walk.order_intent_in_flight("desktop-1", .Projects)
+    assert s.intents.len() == 1 && !s.intents[0].awaiting_capability && s.intents[0].painted
+    let request = hrt_take_request(mut c)
+    assert request.operation == "project-command" && request.path == "/api/projects/command"
+    assert request.method == "POST" && !request.command.is_empty()
+    assert hrt_project_body(request.body, "p1", "p2", "after")
+    let token = request.serial
+    assert s.intents[0].token == token
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert s.confirmed_orders == 1 && s.recovered_orders == 0
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].confirmed && !outcomes[0].recovered
+    assert outcomes[0].order_revision == 1
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2, p1]
+    assert s.pins.is_empty() && s.effects.is_empty()
+    assert c.take().is_none()
+}
+
+test "host-reorder: surfaces a refusal and restores the host's order" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2.clone(), p1.clone()]
+    let request = hrt_take_request(mut c)
+    assert c.accept(request, 409, hrt_refusal("nope"), "")
+    let _ = s.reconcile(mut c, mut walk)
+    let effects = s.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .ToastDanger && effects[0].message == "nope"
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert s.recovered_orders == 1 && s.confirmed_orders == 0
+    assert catalog_walk_project_ids(c.workspace.projects) == [p1, p2]
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && !outcomes[0].ok && outcomes[0].recovered && outcomes[0].refused
+    assert s.intents.is_empty() && c.take().is_none()
+}
+
+test "host-reorder: keeps a project move local when no host owns the row" {
+    let c = provide { std.sys.Host } { hrt_local_fixture()? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let dispatched = s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: "local-p1", target_project_id: "local-p2", placement: "after"
+    })
+    assert !dispatched && s.paints == 1 && s.intents.is_empty()
+    assert catalog_walk_project_ids(c.workspace.projects) == ["local-p2", "local-p1"]
+    assert c.take().is_none() && s.effects.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+}
+
+test "host-reorder: keeps a move local while the host cannot persist it" {
+    let c = provide { std.sys.Host } { hrt_fixture(false, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let dispatched = s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    assert !dispatched && s.paints == 1 && s.intents.is_empty()
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2, p1]
+    assert c.take().is_none() && s.effects.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+}
+
+test "host-reorder: drops a move onto another host's project without painting" {
+    let c = provide { std.sys.Host } { hrt_other_host_fixture()? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p9 = hrt_project_view("desktop-2", "p9")
+    let before = catalog_walk_project_ids(c.workspace.projects)
+    let dispatched = s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1, target_project_id: p9, placement: "after"
+    })
+    assert !dispatched && s.paints == 0 && s.intents.is_empty()
+    assert catalog_walk_project_ids(c.workspace.projects) == before
+    assert c.take().is_none()
+    let effects = s.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .ToastWarning
+    assert effects[0].message == HOST_REORDER_CROSS_HOST_MESSAGE
+}
+
+test "host-reorder: paints, pins, and sends the project-scope command in host ids" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2.clone(), placement: "before"
+    })
+    assert s.paints == 1 && s.is_thread_pinned(t1)
+    assert walk.order_intent_in_flight("desktop-1", .Threads)
+    let request = hrt_take_request(mut c)
+    assert request.operation == "thread-command" && request.path == "/api/threads/t1/command"
+    assert request.method == "POST" && !request.command.is_empty()
+    let body = request.body.clone()
+    let row = std.json.Cursor.new(body)
+    assert row.str_or("kind", "")? == "reorder"
+    assert row.str_or("projectId", "")? == "p1" && row.str_or("targetThreadId", "")? == "t2"
+    assert row.str_or("placement", "")? == "before"
+    assert row.field("threadIds")?.decode<Vec<str>>()? == ["t1"]
+    assert row.get_field("threadId")?.is_none()
+    assert s.intents[0].token == request.serial
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    assert s.confirmed_orders == 1 && s.recovered_orders == 0
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].confirmed
+    assert outcomes[0].scope == .ThreadProject && outcomes[0].order_revision == 1
+    assert c.take().is_none()
+}
+
+test "host-reorder: surfaces a refusal, restores the host's order, and unpins" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    let before = catalog_walk_thread_ids(c.workspace.threads)
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2.clone(), placement: "before"
+    })
+    assert s.is_thread_pinned(t1)
+    let request = hrt_take_request(mut c)
+    assert c.accept(request, 409, hrt_refusal("nope"), "")
+    let _ = s.reconcile(mut c, mut walk)
+    let effects = s.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .ToastDanger && effects[0].message == "nope"
+    assert s.recovered_orders == 1 && s.confirmed_orders == 0
+    assert catalog_walk_thread_ids(c.workspace.threads) == before
+    assert !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    assert s.intents.is_empty() && c.take().is_none()
+}
+
+test "host-reorder: keeps a project-scope move local across projects or without persistence" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    let t3 = hrt_thread_view("desktop-1", "t3")
+    assert !s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t3, placement: "before"
+    })
+    assert s.paints == 1 && s.pins.is_empty() && c.take().is_none()
+    hrt_set_capabilities(mut c, false, false)
+    assert !s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1, target_thread_id: t2, placement: "before"
+    })
+    assert s.paints == 2 && s.pins.is_empty() && c.take().is_none()
+    assert s.effects.is_empty() && s.intents.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+}
+
+test "host-reorder: drops a move onto another host's thread without painting" {
+    let c = provide { std.sys.Host } { hrt_other_host_fixture()? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t9 = hrt_thread_view("desktop-2", "t9")
+    let dispatched = s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1, target_thread_id: t9, placement: "before", scope: "catalog"
+    })
+    assert !dispatched && s.paints == 0 && s.pins.is_empty() && s.intents.is_empty()
+    assert c.take().is_none()
+    let effects = s.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .ToastWarning
+    assert effects[0].message == HOST_REORDER_CROSS_HOST_MESSAGE
+}
+
+test "host-reorder: keeps a thread move local when no host owns the row" {
+    let c = provide { std.sys.Host } { hrt_local_fixture()? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let dispatched = s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: "local-t1", target_thread_id: "local-t2", placement: "after", scope: "catalog"
+    })
+    assert !dispatched && s.paints == 1 && s.pins.is_empty() && s.intents.is_empty()
+    assert catalog_walk_thread_ids(c.workspace.threads) == ["local-t2", "local-t1"]
+    assert c.take().is_none() && s.effects.is_empty()
+}
+
+test "host-reorder: sends reorder-flat first and paints only once the host accepted the capability" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, true)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t3 = hrt_thread_view("desktop-1", "t3")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t3.clone(), placement: "before", scope: "catalog"
+    })
+    assert s.paints == 0 && s.is_thread_pinned(t1)
+    assert s.intents.len() == 1 && s.intents[0].awaiting_capability && !s.intents[0].painted
+    assert walk.order_intent_in_flight("desktop-1", .Threads) && c.take().is_none()
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.paints == 1 && !s.intents[0].awaiting_capability && s.intents[0].painted
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert catalog_walk_thread_ids(c.workspace.threads) == [t2, t1.clone(), t3]
+    let request = hrt_take_request(mut c)
+    assert request.operation == "thread-command" && request.path == "/api/threads/t1/command"
+    assert !request.command.is_empty()
+    let body = request.body.clone()
+    let row = std.json.Cursor.new(body)
+    assert row.str_or("kind", "")? == "reorder-flat"
+    assert row.str_or("projectId", "")? == "p1" && row.str_or("targetThreadId", "")? == "t3"
+    assert row.str_or("placement", "")? == "before"
+    assert row.get_field("threadIds")?.is_none() && row.get_field("threadId")?.is_none()
+    assert s.is_thread_pinned(t1)
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.confirmed_orders == 1 && s.recovered_orders == 0
+    assert !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && outcomes[0].ok && outcomes[0].scope == .ThreadCatalog
+}
+
+test "host-reorder: refuses with the host's message and no paint when the capability is absent" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    s.flat_refusal_message = "flat refused"
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2, placement: "before", scope: "catalog"
+    })
+    assert s.is_thread_pinned(t1) && walk.order_intent_in_flight("desktop-1", .Threads)
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.paints == 0 && c.take().is_none()
+    let effects = s.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .ToastDanger && effects[0].message == "flat refused"
+    assert s.recovered_orders == 1 && s.confirmed_orders == 0
+    assert !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && !outcomes[0].ok && outcomes[0].refused && outcomes[0].error == "flat refused"
+}
+
+test "host-reorder: refuses silently when the host supplies no refusal message" {
+    let c = provide { std.sys.Host } { hrt_fixture(false, true)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    s.flat_refusal_message = ""
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2, placement: "before", scope: "catalog"
+    })
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.paints == 0 && c.take().is_none()
+    assert s.effects.is_empty()
+    assert !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && outcomes[0].refused && outcomes[0].error == ""
+}
+
+test "host-reorder: refuses when the connection was replaced while the capability was read" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, true)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2, placement: "before", scope: "catalog"
+    })
+    assert s.paints == 0 && s.is_thread_pinned(t1)
+    c.epoch += 1
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.paints == 0 && c.take().is_none()
+    let effects = s.take_effects()
+    assert effects.len() == 1 && effects[0].kind == .ToastDanger
+    assert s.stale_replies == 1 && !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && outcomes[0].stale && !outcomes[0].ok
+    assert s.intents.is_empty()
+}
+
+test "host-reorder: refuses when the source row left its project while the capability was read" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, true)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2, placement: "before", scope: "catalog"
+    })
+    let .Some(source_index) = c.workspace.threads.find_index { row => row.id == t1 } else {
+        assert false
+        return
+    }
+    c.workspace.threads[source_index].project = p2
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.paints == 0 && c.take().is_none()
+    assert !s.is_thread_pinned(t1) && s.pins.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1 && outcomes[0].refused && !outcomes[0].ok
+}
+
+test "host-reorder: refusal rollback preserves unrelated incoming updates and a new row" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let p4 = hrt_project_view("desktop-1", "p4")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    let request = hrt_take_request(mut c)
+    let index = c.workspace.projects.find_index { row => row.id == p1 }
+    let .Some(found) = index else { assert false; return }
+    let renamed = project_sync_row_patched(c.workspace.projects[found].clone(), "{\"name\":\"Renamed\"}")?
+    c.workspace.projects[found] = renamed.clone()
+    c.workspace.projects.push(hrt_project(p4, "Arrived", "desktop-1", "p4")?)
+    assert c.accept(request, 409, hrt_refusal("nope"), "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert catalog_walk_project_ids(c.workspace.projects) == [p1.clone(), p2.clone(), p4.clone()]
+    let updated = c.workspace.projects.find_index { row => row.id == p1 }
+    let .Some(updated_index) = updated else { assert false; return }
+    assert c.workspace.projects[updated_index].name == "Renamed"
+    assert c.workspace.projects[updated_index].raw.contains("Renamed")
+    assert s.recovered_orders == 1 && s.confirmed_orders == 0
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger && effect.message == "nope" }
+}
+
+test "host-reorder: reconciles concurrent intents with independent revisions and settlements" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let p3 = "remote:desktop-1:project:p3"
+    c.workspace.projects.push(hrt_project(p3, "Three", "desktop-1", "p3")?)
+    let base_revision = walk.order_generation("desktop-1", .Projects)
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p3.clone(), placement: "after"
+    })
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2.clone(), p3.clone(), p1.clone()]
+    let first = hrt_take_request(mut c)
+    let first_revision = walk.order_generation("desktop-1", .Projects)
+    assert first_revision == base_revision + 1 && s.intents[0].order_revision == first_revision
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p2.clone(), target_project_id: p1.clone(), placement: "after"
+    })
+    assert catalog_walk_project_ids(c.workspace.projects) == [p3.clone(), p1.clone(), p2.clone()]
+    let second_revision = walk.order_generation("desktop-1", .Projects)
+    assert second_revision == first_revision + 1 && s.intents[1].order_revision == second_revision
+    assert walk.order_intent_in_flight("desktop-1", .Projects) && s.intents.len() == 2
+    assert c.take().is_none()
+    assert c.accept(first, 200, "{\"ok\":true}", "")
+    let second = hrt_take_request(mut c)
+    assert c.accept(second, 409, hrt_refusal("second refused"), "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2.clone(), p3.clone(), p1.clone()]
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert walk.order_generation("desktop-1", .Projects) == base_revision + 4
+    assert s.confirmed_orders == 1 && s.recovered_orders == 1
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 2
+    assert outcomes[0].ok && outcomes[0].confirmed && outcomes[0].order_revision == first_revision
+    assert !outcomes[1].ok && outcomes[1].recovered && outcomes[1].order_revision == second_revision
+    assert outcomes[1].error == "second refused"
+}
+
+test "host-reorder: rolls back a painted move on reconnect and rejects the late reply" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    assert catalog_walk_project_ids(c.workspace.projects) == [p2.clone(), p1.clone()]
+    let request = hrt_take_request(mut c)
+    c.epoch += 1
+    let _ = s.reconcile(mut c, mut walk)
+    assert catalog_walk_project_ids(c.workspace.projects) == [p1.clone(), p2.clone()]
+    assert s.stale_replies == 1 && s.generation == 2
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger }
+    assert !c.accept(request, 200, "{\"ok\":true}", "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.confirmed_orders == 0 && s.outcomes.len() == 1 && s.outcomes[0].stale
+}
+
+test "host-reorder: drops a stale authority intent without touching the new owner" {
+    let old_c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut old_c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_project_reorder(mut old_c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    let old_request = hrt_take_request(mut old_c)
+    assert catalog_walk_project_ids(old_c.workspace.projects) == [p2.clone(), p1.clone()]
+    let new_c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    new_c.host_id = "host-2"
+    new_c.epoch = 8
+    new_c.nonce = "device-2"
+    let new_before = catalog_walk_project_ids(new_c.workspace.projects)
+    let _ = s.reconcile(mut new_c, mut walk)
+    assert catalog_walk_project_ids(new_c.workspace.projects) == new_before
+    assert new_before == [p1.clone(), p2.clone()]
+    assert s.stale_replies == 1 && s.generation == 2 && s.intents.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert s.take_effects().any { effect => effect.kind == .ToastDanger }
+    assert !new_c.accept(old_request, 200, "{\"ok\":true}", "")
+    let _ = s.reconcile(mut new_c, mut walk)
+    assert s.confirmed_orders == 0 && s.outcomes.len() == 1 && s.outcomes[0].stale
+}
+
+test "host-reorder: releases receipts, pins, and optimistic order on dispose" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t2.clone(), target_thread_id: t1.clone(), placement: "before"
+    })
+    assert catalog_walk_thread_ids(c.workspace.threads) == [t2.clone(), t1.clone(), hrt_thread_view("desktop-1", "t3")]
+    assert s.is_thread_pinned(t2)
+    let request = hrt_take_request(mut c)
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    assert !c.receipts_idle()
+    s.dispose(mut c, mut walk)
+    assert c.receipts_idle() && c.jobs.is_empty()
+    assert s.pins.is_empty() && !walk.order_intent_in_flight("desktop-1", .Threads)
+    assert s.intents.is_empty() && s.outcomes.is_empty()
+    assert catalog_walk_thread_ids(c.workspace.threads) == [t1.clone(), t2.clone(), hrt_thread_view("desktop-1", "t3")]
+}
+
+test "host-reorder: fails closed on missing permissions without leaking paint or fence" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, true)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    let t3 = hrt_thread_view("desktop-1", "t3")
+    c.scopes = protocol.scope_bit("session:read")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "after"
+    })
+    assert s.paints == 1 && s.recovered_orders == 1 && s.confirmed_orders == 0
+    assert catalog_walk_project_ids(c.workspace.projects) == [p1.clone(), p2.clone()]
+    assert c.take().is_none() && c.receipts_idle() && s.intents.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert s.take_effects().any { effect => effect.message == HOST_REORDER_SAVE_ERROR }
+
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t2.clone(), target_thread_id: t1.clone(), placement: "before"
+    })
+    assert s.recovered_orders == 2 && s.pins.is_empty() && s.intents.is_empty()
+    assert catalog_walk_thread_ids(c.workspace.threads) == [t1.clone(), t2.clone(), t3.clone()]
+    assert c.take().is_none() && c.receipts_idle()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+
+    assert s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t3.clone(), placement: "before", scope: "catalog"
+    })
+    assert s.paints == 2 && s.is_thread_pinned(t1)
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.paints == 2 && s.recovered_orders == 3 && s.pins.is_empty()
+    assert catalog_walk_thread_ids(c.workspace.threads) == [t1.clone(), t2.clone(), t3]
+    assert c.take().is_none() && c.receipts_idle()
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+}
+
+test "host-reorder: keeps the receipt and command identity across a bearer retry" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    c.grant.refresh = "refresh-1"
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1, target_project_id: p2, placement: "after"
+    })
+    let original = hrt_take_request(mut c)
+    let command = original.command.clone()
+    let body = original.body.clone()
+    assert !command.is_empty()
+    assert c.accept(original, 401, "{}", "")
+    let rotate = hrt_take_request(mut c)
+    assert rotate.operation == "token-exchange"
+    assert c.accept(rotate, 200, "{\"tokenType\":\"Bearer\",\"accessToken\":\"token-b\",\"expiresAt\":\"2099-01-01T00:00:00.000Z\",\"refreshToken\":\"refresh-2\",\"scopes\":[\"session:read\",\"projects:manage\"]}", "")
+    let retried = hrt_take_request(mut c)
+    assert retried.operation == "project-command" && retried.command == command && retried.body == body
+    assert retried.serial != original.serial
+    assert s.intents.len() == 1 && s.intents[0].token != retried.serial
+    assert c.accept(retried, 200, "{\"ok\":true}", "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.confirmed_orders == 1 && s.recovered_orders == 0 && s.intents.is_empty()
+    assert s.take_effects().is_empty() && c.receipts_idle()
+}
+
+test "host-reorder: rejects malformed placements and missing rows without painting" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, true)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    let t1 = hrt_thread_view("desktop-1", "t1")
+    let t2 = hrt_thread_view("desktop-1", "t2")
+    assert !s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1.clone(), target_project_id: p2.clone(), placement: "middle"
+    })
+    assert !s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: "missing-project", target_project_id: p2.clone(), placement: "after"
+    })
+    assert !s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2.clone(), placement: "inside", scope: "catalog"
+    })
+    assert !s.dispatch_thread_reorder(mut c, mut walk, HostReorderThreadRequest {
+        thread_id: t1.clone(), target_thread_id: t2.clone(), placement: "before", scope: "sideways"
+    })
+    assert s.paints == 0 && s.intents.is_empty() && s.pins.is_empty()
+    assert c.take().is_none() && s.effects.is_empty()
+    assert !walk.order_intent_in_flight("desktop-1", .Projects)
+    assert !walk.order_intent_in_flight("desktop-1", .Threads)
+}
+
+test "host-reorder: settlement refresh goes through the catalog walk fence" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = hrt_walk()
+    assert walk.take_request().is_none()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1, target_project_id: p2, placement: "after"
+    })
+    let request = hrt_take_request(mut c)
+    assert c.accept(request, 409, hrt_refusal("nope"), "")
+    let _ = s.reconcile(mut c, mut walk)
+    let .Some(refresh) = walk.take_request() else { assert false; return }
+    assert refresh.connection == "desktop-1" && refresh.kind == .Projects
+    assert refresh.purpose == .Paint && refresh.operation == "project-list"
+    assert refresh.path.contains("mode=page") && refresh.path.contains("order=manual")
+}
+
+test "host-reorder: a late refusal from a replaced connection never settles" {
+    let c = provide { std.sys.Host } { hrt_fixture(true, false)? }
+    let walk = CatalogWalk.new()
+    let s = HostReorder.paired("desktop-1")
+    let _ = s.reconcile(mut c, mut walk)
+    let p1 = hrt_project_view("desktop-1", "p1")
+    let p2 = hrt_project_view("desktop-1", "p2")
+    assert s.dispatch_project_reorder(mut c, mut walk, HostReorderProjectRequest {
+        project_id: p1, target_project_id: p2, placement: "after"
+    })
+    let request = hrt_take_request(mut c)
+    c.epoch += 1
+    let _ = s.reconcile(mut c, mut walk)
+    let _ = c.accept(request, 409, hrt_refusal("late"), "")
+    let _ = s.reconcile(mut c, mut walk)
+    assert s.outcomes.len() == 1 && s.outcomes[0].stale
+    assert s.recovered_orders == 0 && s.confirmed_orders == 0
+    assert s.effects.len() == 1 && s.effects[0].kind == .ToastDanger
+}

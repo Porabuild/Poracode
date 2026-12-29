@@ -1,0 +1,1003 @@
+namespace ui_app
+
+priv const DH_GEN: str = "5468f955-91e6-4629-9b19-998164332157"
+priv const DH_LEASE1: str = "11111111-1111-4111-8111-111111111111"
+priv const DH_LEASE2: str = "22222222-2222-4222-8222-222222222222"
+priv const DH_PREVIEW1: str = "33333333-3333-4333-8333-333333333333"
+priv const DH_FRAME1: str = "44444444-4444-4444-8444-444444444444"
+priv const DH_FRAME2: str = "55555555-5555-4555-8555-555555555555"
+priv const DH_FRAME9: str = "66666666-6666-4666-8666-666666666666"
+priv const DH_LIVE_CAPS: str = "{\"deviceWorkspace\":{\"versions\":[1],\"livePreview\":{\"versions\":[1],\"modes\":[\"h264\"]}}}"
+priv const DH_PLAIN_CAPS: str = "{\"deviceWorkspace\":{\"versions\":[1]}}"
+
+priv fn dh_model(surface: Surface, caps: str) -> Model needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let m = new(surface, true)
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    assert m.connection.install_contract(schema)
+    m.connection.nonce = "client"
+    m.connection.start(protocol.parse_pairing("https://host.example/relay#token=token-a")?,
+        if surface == .Desktop { "desktop" } else { "browser" })?
+
+    let .Some(discover) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(discover.epoch, discover.serial, 200,
+        std.sys.Fs.read_text("../protocol/remote/v3/fixtures/environment.json")?, "")?
+    let .Some(grant) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(grant.epoch, grant.serial, 200,
+        std.sys.Fs.read_text("../protocol/remote/v3/fixtures/pairing-token-response.json")?, "")?
+    let .Some(shell) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(shell.epoch, shell.serial, 200,
+        std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?, "")?
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = m.connection.take()
+    m.connection.phase = .Live
+    m.connection.epoch = 1
+    m.connection.host_id = "host-a"
+    m.connection.endpoint = "https://host.example"
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.connection.nonce = "client"
+    m.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    m.page = .Conversation
+    m.title = "Fixture thread"
+    m.selected_project = "project-fixture-001"
+    m.sidebar = false
+    m.connection.descriptor = .Some(protocol.Environment {
+        id: "host-a", label: "Fixture", mode: "desktop", version: "3.0", platform: "darwin",
+        scopes: ["session:read", "session:operate"], uploads: protocol.UploadSupport {},
+        terminal_input: false, terminal_sync: 0u64, tool_presentation: "", capabilities_raw: caps.clone(),
+    })
+    move m
+}
+
+priv fn dh_target(
+    id: str,
+    platform: str,
+    name: str,
+    state: str,
+    foldable: bool,
+    controls: str,
+) -> str {
+    let fold = if foldable { ",\"foldable\":true" } else { "" }
+    let caps = if controls.is_empty() { "" } else { ",\"controls\":$controls" }
+    "{\"id\":${std.json.encode(id)},\"platform\":${std.json.encode(platform)},\"name\":${std.json.encode(name)},\"state\":${std.json.encode(state)},\"input\":true,\"accessibility\":true$fold$caps}"
+}
+
+priv fn dh_inventory(devices: str, platforms: str) -> str {
+    "{\"version\":1,\"generation\":\"$DH_GEN\",\"platforms\":$platforms,\"devices\":$devices}"
+}
+
+priv fn dh_android(state: str) -> str {
+    let target = dh_target("android:fixture", "android", "Fixture Emulator", state, false, "")
+    dh_inventory("[$target]", "[{\"platform\":\"ios\",\"status\":\"unsupported_host\"}]")
+}
+
+priv fn dh_controls(actions: str) -> str {
+    "{\"version\":1,\"bootId\":\"$DH_GEN\",\"actions\":$actions}"
+}
+
+priv fn dh_duo_inventory() -> str {
+    let target = dh_target("ios:duo", "ios", "Fixture Duo", "running", true, dh_controls("[\"read\",\"fold\"]"))
+    dh_inventory("[$target]", "[{\"platform\":\"ios\",\"status\":\"ready\",\"foldableRuntimeAvailable\":true,\"foldableDeviceExists\":true}]")
+}
+
+priv fn dh_session(
+    lease: str,
+    access: str,
+    agent: str,
+    platform: str,
+    name: str,
+    foldable: bool,
+    controls: str,
+) -> str {
+    let id = if platform == "ios" { "ios:duo" } else { "android:fixture" }
+    let target = dh_target(id, platform, name, "running", foldable, controls)
+    "{\"version\":1,\"generation\":\"$DH_GEN\",\"id\":\"$lease\",\"threadId\":\"thread-fixture-001\",\"device\":$target,\"access\":\"$access\",\"agentAccess\":\"$agent\",\"expiresAt\":1000000}"
+}
+
+priv fn dh_frame(frame_id: str) -> str {
+    "{\"version\":1,\"id\":\"$frame_id\",\"capturedAt\":1,\"mimeType\":\"image/jpeg\",\"base64\":\"AA==\",\"width\":20,\"height\":40}"
+}
+
+priv fn dh_preview(preview_id: str, session_id: str, platform: str, access: str) -> str {
+    let client = if platform == "android" { "emulator-5554" } else { "ios-duo-fixture" }
+    "{\"version\":1,\"id\":\"$preview_id\",\"generation\":\"$DH_GEN\",\"sessionId\":\"$session_id\",\"platform\":\"$platform\",\"clientDeviceId\":\"$client\",\"access\":\"$access\",\"mode\":\"h264\",\"expiresAt\":1000000}"
+}
+
+priv fn dh_vision(source: str, tool: str, status: str, image: bool) -> str {
+    let image_field = if image { ",\"image\":\"data:image/jpeg;base64,aGVsbG8=\"" } else { "" }
+    "{\"version\":1,\"streamVersion\":1,\"source\":\"$source\",\"toolName\":\"$tool\",\"status\":\"$status\",\"updatedAt\":1,\"target\":\"https://example.test\"$image_field,\"capturedAt\":1}"
+}
+
+priv fn dh_action_result(controls: str) -> str {
+    if controls.is_empty() {
+        "{\"version\":1,\"delivered\":true}"
+    } else {
+        "{\"version\":1,\"delivered\":true,\"controls\":$controls}"
+    }
+}
+
+priv fn dh_mount_to_inventory(mut s: Model, inventory: str) -> bool {
+    let .Some(adopt) = s.connection.take() else { return false }
+    if adopt.operation != "device-adopt-session" { return false }
+    if !s.connection.accept(adopt, 200, "{\"session\":null}", "") { return false }
+    s.reconcile_devices()
+    let .Some(inv) = s.connection.take() else { return false }
+    if inv.operation != "device-inventory" || inv.path != "/api/devices" { return false }
+    if !s.connection.accept(inv, 200, inventory, "") { return false }
+    s.reconcile_devices()
+    true
+}
+
+priv fn dh_accept_read(mut h: hero.scene.Harness<Model, Msg>, controls: str) {
+    let .Some(read) = h.model.connection.take() else { assert false; return }
+    assert read.operation == "device-action" &&
+        read.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    assert h.model.connection.accept(read, 200, dh_action_result(controls), "")
+    h.model.reconcile_devices()
+}
+
+priv fn dh_settle(mut h: hero.scene.Harness<Model, Msg>) {
+    let _ = h.settle(120)
+    h.redraw()
+}
+
+test "desktop devices panel lists devices, attaches view and control leases and sends scoped input" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let base = "surface/workspace/devices"
+    let .Some(panel) = h.find(base) else { assert false; return }
+    assert panel.w == 520.0 && h.model.devices.open && h.model.devices.mounted
+    assert h.find("$base/panel/body/loading").is_some()
+    assert dh_mount_to_inventory(mut h.model, dh_android("running"))
+    h.redraw()
+    let open0 = "$base/panel/body/list/#0/row/open/action"
+    assert h.find(open0).is_some()
+    assert h.speak(open0).contains("Fixture Emulator")
+    assert h.speak(open0).contains("Android") && h.speak(open0).contains("Running")
+    assert h.find("$base/panel/body/list/#0/menu").is_none()
+    // Row press opens a view-only lease; no agent-consent toggle exists.
+    assert h.click(open0)
+    let .Some(attach) = h.model.connection.take() else { assert false; return }
+    assert attach.operation == "device-attach"
+    assert attach.body == "{\"version\":1,\"generation\":\"$DH_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"view\",\"agentAccess\":\"view\"}"
+    assert h.model.connection.accept(attach, 200, dh_session(DH_LEASE1, "view", "view", "android", "Fixture Emulator", false, ""), "")
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { assert false; return }
+    assert frame.operation == "device-frame" && frame.path.ends_with("/$DH_LEASE1/frame")
+    assert h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "")
+    h.model.reconcile_devices()
+    h.model.sync_pictures()
+    h.redraw()
+    // The stage takes its size from the finished layout.
+    assert h.model.fit_pictures(h.scene)
+    h.redraw()
+    let session = "$base/panel/session"
+    assert h.find("$session/stage/snapshot").is_some()
+    assert h.speak("$base/panel/header/access").contains("View only")
+    assert h.speak("$session/stage/snapshot").contains("Live device preview")
+    let home = "$session/controls/navigation/nav/buttons/home/action"
+    assert ((h.flags(home) ?? 0u8) & ui.DISABLED) != 0
+    assert h.find("$session/controls/navigation/nav/buttons/recents/action").is_none()
+    assert h.find("$session/controls/fold").is_none()
+    assert h.find("$session/controls/text").is_none()
+    // Detach returns to the inventory list.
+    assert h.click("$base/panel/header/detach/action")
+    let .Some(detach) = h.model.connection.take() else { assert false; return }
+    assert detach.operation == "device-detach" && detach.path.ends_with("/$DH_LEASE1/detach")
+    assert h.model.connection.accept(detach, 200, "{\"ok\":true}", "")
+    h.model.reconcile_devices()
+    let .Some(adopt_after_detach) = h.model.connection.take() else { assert false; return }
+    assert adopt_after_detach.operation == "device-adopt-session"
+    assert h.model.connection.accept(adopt_after_detach, 200, "{\"session\":null}", "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.model.devices.workspace.session is .None && h.find("$base/panel/body/list").is_some()
+    // Row actions offer control access without an agent-consent toggle.
+    assert h.click("$base/panel/body/list/#0/row/more/action")
+    h.redraw()
+    assert h.find("$base/panel/body/list/#0/menu/view/action").is_some()
+    assert h.find("$base/panel/body/list/#0/menu/control/action").is_some()
+    assert h.find("$base/panel/body/list/#0/menu/start/action").is_none()
+    assert h.click("$base/panel/body/list/#0/menu/control/action")
+    let .Some(attach2) = h.model.connection.take() else { assert false; return }
+    assert attach2.operation == "device-attach"
+    assert attach2.body == "{\"version\":1,\"generation\":\"$DH_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"control\"}"
+    assert h.model.connection.accept(attach2, 200, dh_session(DH_LEASE2, "control", "control", "android", "Fixture Emulator", false, ""), "")
+    h.model.reconcile_devices()
+    let .Some(frame2) = h.model.connection.take() else { assert false; return }
+    assert frame2.operation == "device-frame"
+    assert h.model.connection.accept(frame2, 200, dh_frame(DH_FRAME2), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert ((h.flags(home) ?? 0u8) & ui.DISABLED) == 0
+    assert h.click(home)
+    let .Some(key_req) = h.model.connection.take() else { assert false; return }
+    assert key_req.operation == "device-action" && key_req.body == "{\"kind\":\"key\",\"key\":\"home\"}"
+    assert h.model.connection.accept(key_req, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.click("$session/controls/navigation/enter/action")
+    let .Some(enter_req) = h.model.connection.take() else { assert false; return }
+    assert enter_req.body == "{\"kind\":\"key\",\"key\":\"enter\"}"
+    assert h.model.connection.accept(enter_req, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.click("$session/controls/navigation/backspace/action")
+    let .Some(back_req) = h.model.connection.take() else { assert false; return }
+    assert back_req.body == "{\"kind\":\"key\",\"key\":\"backspace\"}"
+    assert h.model.connection.accept(back_req, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    // Rotated preview is view-only and restores input in flat view without sending input.
+    assert h.click("$session/controls/capture/capture-left/buttons/depth/action")
+    h.redraw()
+    assert h.model.devices.workspace.depth
+    assert ((h.flags(home) ?? 0u8) & ui.DISABLED) != 0
+    assert h.find("$session/stage/orbit/target").is_some()
+    assert h.click("$session/stage/orbit/target")
+    h.input(.Key { key: .Right })
+    h.redraw()
+    assert h.model.devices.workspace.orbit_y == 19.0 && h.model.connection.take().is_none()
+    assert h.click("$session/controls/capture/capture-left/buttons/depth/action")
+    h.redraw()
+    assert !h.model.devices.workspace.depth && ((h.flags(home) ?? 0u8) & ui.DISABLED) == 0
+    // Framed/flat preview toggle and text input drawer toggle stay local.
+    assert h.click("$session/controls/capture/capture-left/buttons/framed/action")
+    h.redraw()
+    assert h.model.devices.workspace.framed
+    assert h.click("$session/controls/capture/capture-left/buttons/framed/action")
+    h.redraw()
+    assert !h.model.devices.workspace.framed
+    assert h.click("$session/controls/navigation/toggle-text/action")
+    h.redraw()
+    assert h.find("$session/controls/text").is_none()
+    assert h.click("$session/controls/navigation/toggle-text/action")
+    h.redraw()
+    assert h.find("$session/controls/text").is_some()
+    // Text entry blocks duplicate submissions and clears only after success.
+    let input = "$session/controls/text/input/edit"
+    h.input(.Focus(hero.scene.id(input)))
+    h.input(.Commit { text: "device text" })
+    h.redraw()
+    assert h.model.devices.workspace.text == "device text"
+    assert h.click("$session/controls/text/send/action")
+    let .Some(text_req) = h.model.connection.take() else { assert false; return }
+    assert text_req.operation == "device-action" && text_req.body.contains("\"kind\":\"text\"") && text_req.body.contains("device text")
+    h.redraw()
+    assert ((h.flags("$session/controls/text/send/action") ?? 0u8) & ui.DISABLED) != 0
+    let submit_cmds = ui.Cmds.new<Msg>()
+    h.model.device_action(.SubmitText, mut submit_cmds)
+    assert h.model.connection.take().is_none()
+    assert h.model.connection.accept(text_req, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.model.devices.workspace.text.is_empty()
+    // Closing the panel disposes the lease on the current host.
+    let close_cmds = ui.Cmds.new<Msg>()
+    h.model.device_action(.Close, mut close_cmds)
+    let .Some(close_detach) = h.model.connection.take() else { assert false; return }
+    assert close_detach.operation == "device-detach" && close_detach.path.ends_with("/$DH_LEASE2/detach")
+    assert h.model.connection.accept(close_detach, 200, "{\"ok\":true}", "")
+    assert !h.model.devices.open && h.model.devices.workspace.session is .None
+}
+
+test "compact phone devices page runs the start lease and opens view only through row actions" {
+    let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    h.redraw()
+    let base = "surface/devices-page/devices"
+    let .Some(page) = h.find(base) else { assert false; return }
+    assert page.w == 390.0
+    assert h.find("$base/panel/header/back/action").is_some()
+    assert h.speak("$base/panel/header/title").contains("Devices")
+    // A stopped device is started with a temporary control lease that grants no agent access.
+    assert dh_mount_to_inventory(mut h.model, dh_android("stopped"))
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/row/more/action")
+    h.redraw()
+    let start = "$base/panel/body/list/#0/menu/start/action"
+    assert h.find(start).is_some()
+    assert h.click(start)
+    let .Some(start_attach) = h.model.connection.take() else { assert false; return }
+    assert start_attach.operation == "device-attach"
+    assert start_attach.body == "{\"version\":1,\"generation\":\"$DH_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"none\"}"
+    assert h.model.connection.accept(start_attach, 200, dh_session(DH_LEASE1, "control", "none", "android", "Fixture Emulator", false, ""), "")
+    h.model.reconcile_devices()
+    let .Some(start_req) = h.model.connection.take() else { assert false; return }
+    assert start_req.operation == "device-action" && start_req.body == "{\"kind\":\"start\"}"
+    assert h.model.connection.accept(start_req, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    let .Some(detach) = h.model.connection.take() else { assert false; return }
+    assert detach.operation == "device-detach" && detach.path.ends_with("/$DH_LEASE1/detach")
+    assert h.model.connection.accept(detach, 200, "{\"ok\":true}", "")
+    h.model.reconcile_devices()
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert refresh.operation == "device-inventory"
+    assert h.model.connection.accept(refresh, 200, dh_android("running"), "")
+    h.model.reconcile_devices()
+    // Start alone stops after the refresh and does not open a viewer.
+    assert h.model.connection.take().is_none()
+    h.redraw()
+    // Pressing the now-running row opens a view-only lease.
+    assert h.click("$base/panel/body/list/#0/row/open/action")
+    let .Some(attach2) = h.model.connection.take() else { assert false; return }
+    assert attach2.operation == "device-attach"
+    assert attach2.body == "{\"version\":1,\"generation\":\"$DH_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"view\",\"agentAccess\":\"view\"}"
+    assert h.model.connection.accept(attach2, 200, dh_session(DH_LEASE2, "view", "view", "android", "Fixture Emulator", false, ""), "")
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { assert false; return }
+    assert frame.operation == "device-frame"
+    assert h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    let session = "$base/panel/session"
+    assert h.model.devices.workspace.session is .Some(_)
+    assert ((h.flags("$session/controls/navigation/nav/buttons/home/action") ?? 0u8) & ui.DISABLED) != 0
+    assert h.find("$session/controls/text").is_none()
+    assert h.click("$base/panel/header/back/action")
+    let .Some(close_detach) = h.model.connection.take() else { assert false; return }
+    assert close_detach.operation == "device-detach" && close_detach.path.ends_with("/$DH_LEASE2/detach")
+    assert h.model.connection.accept(close_detach, 200, "{\"ok\":true}", "")
+    assert !h.model.devices.open && !h.model.devices.mounted
+}
+
+test "devices tools admit advertised settings, validate typed input and close cleanly" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let base = "surface/workspace/devices"
+    let controls = dh_controls("[\"read\",\"appearance\",\"network\",\"reduceMotion\",\"openUrl\",\"launchApp\",\"permission\",\"location\",\"powerOff\"]")
+    let target = dh_target("android:fixture", "android", "Fixture Emulator", "running", false, controls)
+    assert dh_mount_to_inventory(mut h.model, dh_inventory("[$target]", "[]"))
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/row/more/action")
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/menu/control/action")
+    let .Some(attach) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(attach, 200, dh_session(DH_LEASE1, "control", "control", "android", "Fixture Emulator", false, controls), "")
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { assert false; return }
+    assert frame.operation == "device-frame"
+    assert h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    // Opening tools sends an initial read; unadvertised orientation stays absent.
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/tools/action")
+    let .Some(read_req) = h.model.connection.take() else { assert false; return }
+    assert read_req.operation == "device-action" && read_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    let read_body = "{\"version\":1,\"appearance\":\"dark\",\"networkEnabled\":true,\"reduceMotion\":true}"
+    assert h.model.connection.accept(read_req, 200, dh_action_result(read_body), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    dh_settle(mut h)
+    let modal = "surface/device-tools/place/panel"
+    let form = "$modal/form"
+    assert h.find("$form").is_some()
+    assert h.find("$form/selects-row2/orientation").is_none()
+    assert h.find("$form/url-row/url/edit").is_some()
+    assert h.find("$form/app-block").is_some()
+    // Control opens only after the reply populates the advertised state.
+    let .Some(control) = h.model.devices.workspace.control_state.clone() else { assert false; return }
+    assert control.appearance is .Some("dark") && control.network_enabled == .Some(true)
+    assert h.click("$form/selects-row3/network/select/field/control/action")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.find("$form/selects-row3/network/select/place/panel/menu/rows/#1") is .Some(_)
+    assert h.click("$form/selects-row3/network/select/place/panel/menu/rows/#1")
+    h.redraw()
+    dh_settle(mut h)
+    let .Some(net_req) = h.model.connection.take() else { assert false; return }
+    assert net_req.operation == "device-action"
+    assert net_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"network\",\"enabled\":false}}"
+    let control_json = "{\"version\":1,\"appearance\":\"dark\",\"networkEnabled\":false,\"reduceMotion\":true}"
+    assert h.model.connection.accept(net_req, 200, dh_action_result(control_json), "")
+    h.model.reconcile_devices()
+    dh_accept_read(mut h, control_json)
+    h.redraw()
+    // URL validation admits only safe schemes and sends the typed control.
+    let url_input = "$form/url-row/url/edit"
+    let open_button = "$form/url-row/open/action"
+    h.input(.Focus(hero.scene.id(url_input)))
+    h.input(.Commit { text: "file:///host" })
+    h.redraw()
+    assert ((h.flags(open_button) ?? 0u8) & ui.DISABLED) != 0
+    h.input(.Focus(hero.scene.id(url_input)))
+    h.input(.Key { key: .Char(97), mods: ui.Mods { cmd: true } })
+    h.input(.Commit { text: "myapp://safe" })
+    h.redraw()
+    assert ((h.flags(open_button) ?? 0u8) & ui.DISABLED) == 0
+    assert h.click(open_button)
+    let .Some(url_req) = h.model.connection.take() else { assert false; return }
+    assert url_req.operation == "device-action" && url_req.body.contains("\"type\":\"openUrl\"") && url_req.body.contains("myapp://safe")
+    assert h.model.connection.accept(url_req, 200, dh_action_result("{\"version\":1}"), "")
+    h.model.reconcile_devices()
+    dh_accept_read(mut h, control_json)
+    h.redraw()
+    // App launch and permission controls share the validated package field.
+    let app_input = "$form/app-block/app-row/app/edit"
+    h.input(.Focus(hero.scene.id(app_input)))
+    h.input(.Commit { text: "com.example.app" })
+    h.redraw()
+    assert h.click("$form/app-block/app-row/launch/action")
+    let .Some(launch_req) = h.model.connection.take() else { assert false; return }
+    assert launch_req.operation == "device-action" && launch_req.body.contains("\"type\":\"launchApp\"") && launch_req.body.contains("com.example.app")
+    assert h.model.connection.accept(launch_req, 200, dh_action_result("{\"version\":1}"), "")
+    h.model.reconcile_devices()
+    dh_accept_read(mut h, control_json)
+    h.redraw()
+    assert h.click("$form/app-block/permission-row/permission-field/select/field/control/action")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.click("$form/app-block/permission-row/permission-field/select/place/panel/menu/rows/#1")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.model.devices.tools_permission == "microphone"
+    assert h.click("$form/app-block/permission-row/grant/action")
+    let .Some(perm_req) = h.model.connection.take() else { assert false; return }
+    assert perm_req.operation == "device-action" && perm_req.body.contains("\"permission\":\"microphone\"") && perm_req.body.contains("\"decision\":\"grant\"")
+    assert h.model.connection.accept(perm_req, 200, dh_action_result("{\"version\":1}"), "")
+    h.model.reconcile_devices()
+    dh_accept_read(mut h, control_json)
+    h.redraw()
+    // Location validates both typed coordinates.
+    h.input(.Focus(hero.scene.id("$form/location/latitude/edit")))
+    h.input(.Commit { text: "12.5" })
+    h.input(.Focus(hero.scene.id("$form/location/longitude/edit")))
+    h.input(.Commit { text: "-70.25" })
+    h.redraw()
+    assert h.click("$form/location/set-location/action")
+    let .Some(loc_req) = h.model.connection.take() else { assert false; return }
+    assert loc_req.operation == "device-action" && loc_req.body.contains("\"type\":\"location\"") && loc_req.body.contains("\"longitude\":-70.25}")
+    assert h.model.connection.accept(loc_req, 200, dh_action_result("{\"version\":1}"), "")
+    h.model.reconcile_devices()
+    dh_accept_read(mut h, control_json)
+    h.redraw()
+    assert h.click("$modal/title/close/action")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.find(modal).is_none() && !h.model.devices.tools_open
+}
+
+test "device screenshot, inspector copy, live error retry and power-off confirmation stay scoped" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let base = "surface/workspace/devices"
+    let controls = dh_controls("[\"read\",\"powerOff\"]")
+    let target = dh_target("android:fixture", "android", "Fixture Emulator", "running", false, controls)
+    assert dh_mount_to_inventory(mut h.model, dh_inventory("[$target]", "[]"))
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/row/more/action")
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/menu/control/action")
+    let .Some(attach) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(attach, 200, dh_session(DH_LEASE1, "control", "control", "android", "Fixture Emulator", false, controls), "")
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    // Window placement is a shell handoff: blocked keeps the panel, dock requests the open window close.
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/window/action")
+    assert h.model.take_device_window_request() is .Some(request) && request == "open"
+    let open_false = ui.Cmds.new<Msg>()
+    h.model.device_action(.WindowOpened { opened: false }, mut open_false)
+    h.redraw()
+    assert !h.model.devices.workspace.detached
+    assert h.speak("$base/panel/session/error").contains("Unable to open device window.")
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/window/action")
+    assert h.model.take_device_window_request() is .Some(request2) && request2 == "open"
+    let open_true = ui.Cmds.new<Msg>()
+    h.model.device_action(.WindowOpened { opened: true }, mut open_true)
+    h.redraw()
+    assert h.model.devices.workspace.detached
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/dock/action")
+    assert h.model.take_device_window_request() is .Some(request3) && request3 == "close"
+    assert !h.model.devices.workspace.detached
+    let closed_cmds = ui.Cmds.new<Msg>()
+    h.model.device_action(.WindowClosed, mut closed_cmds)
+    h.redraw()
+    // Inspect -> copy places the tree on the shared clipboard queue -> close.
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/inspect/action")
+    let .Some(inspect) = h.model.connection.take() else { assert false; return }
+    assert inspect.operation == "device-inspect" && inspect.path.ends_with("/$DH_LEASE1/accessibility")
+    assert h.model.connection.accept(inspect, 200, "{\"version\":1,\"format\":\"android-uiautomator-xml\",\"text\":\"<hierarchy/>\"}", "")
+    h.model.reconcile_devices()
+    h.redraw()
+    let inspector = "$base/panel/session/controls/inspector"
+    assert h.speak("$inspector/tree/text").contains("<hierarchy/>")
+    assert h.click("$inspector/bar/copy/action")
+    assert h.model.devices.workspace.copied_inspection && h.model.selection.source == "<hierarchy/>"
+    assert h.click("$inspector/bar/close/action")
+    h.redraw()
+    assert h.find(inspector).is_none()
+    // Screenshot exports the bounded frame once.
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/screenshot/action")
+    let .Some(shot) = h.model.connection.take() else { assert false; return }
+    assert shot.operation == "device-frame"
+    assert h.model.connection.accept(shot, 200, dh_frame(DH_FRAME9), "")
+    h.model.reconcile_devices()
+    let .Some(download) = h.model.take_device_capture_download() else { assert false; return }
+    assert download.id == DH_FRAME9 && h.model.take_device_capture_download() is .None
+    // Power-off requires explicit confirmation and keeps every viewer connected until then.
+    h.redraw()
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/power-off/action")
+    h.redraw()
+    dh_settle(mut h)
+    let confirm = "surface/power-off/place/panel"
+    assert h.find(confirm).is_some() && h.model.devices.workspace.confirm_power_off
+    assert h.model.connection.take().is_none()
+    assert h.click("$confirm/buttons/cancel/action")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.find(confirm).is_none() && !h.model.devices.workspace.confirm_power_off
+    assert h.click("$base/panel/header/menu/action")
+    h.redraw()
+    assert h.click("$base/panel/actions-menu/power-off/action")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.click("$confirm/buttons/confirm/action")
+    let .Some(power_req) = h.model.connection.take() else { assert false; return }
+    assert power_req.operation == "device-action" && power_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"powerOff\"}}"
+    assert h.model.connection.accept(power_req, 200, dh_action_result("{\"version\":1}"), "")
+    h.model.reconcile_devices()
+    let .Some(detach) = h.model.connection.take() else { assert false; return }
+    assert detach.operation == "device-detach" && detach.path.ends_with("/$DH_LEASE1/detach")
+    assert h.model.connection.accept(detach, 200, "{\"ok\":true}", "")
+    h.model.reconcile_devices()
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert refresh.operation == "device-inventory"
+    assert h.model.connection.accept(refresh, 200, dh_inventory("[$target]", "[]"), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.model.devices.workspace.session is .None && h.find("$base/panel/body/list").is_some()
+}
+
+test "live preview failure offers retry and snapshots while view-only sessions keep capture controls" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_LIVE_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let base = "surface/workspace/devices"
+    assert dh_mount_to_inventory(mut h.model, dh_android("running"))
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/row/open/action")
+    let .Some(attach) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(attach, 200, dh_session(DH_LEASE1, "view", "view", "android", "Fixture Emulator", false, ""), "")
+    h.model.reconcile_devices()
+    let .Some(open_preview) = h.model.connection.take() else { assert false; return }
+    assert open_preview.operation == "device-preview-open" && open_preview.method == "POST"
+    assert open_preview.path == "/api/threads/thread-fixture-001/devices/$DH_LEASE1/preview/v1"
+    assert open_preview.body == "{\"version\":1,\"generation\":\"$DH_GEN\"}"
+    assert h.model.connection.accept(open_preview, 501, "{\"error\":{\"code\":\"device_preview_unavailable\",\"message\":\"Host does not support live preview.\"}}", "")
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { assert false; return }
+    assert frame.operation == "device-frame"
+    assert h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    let session = "$base/panel/session"
+    assert h.find("$session/controls/live-error").is_some()
+    assert h.speak("$session/controls/live-error").contains("Live preview is unavailable for this device on this host. Use snapshots.")
+    let retry = "$session/controls/live-error/buttons/retry/action"
+    let snapshots = "$session/controls/live-error/buttons/snapshots/action"
+    assert h.find(retry).is_some() && h.find(snapshots).is_some()
+    // Retry opens a fresh lease without changing access.
+    assert h.click(retry)
+    let .Some(open2) = h.model.connection.take() else { assert false; return }
+    assert open2.operation == "device-preview-open" && open2.body == "{\"version\":1,\"generation\":\"$DH_GEN\"}"
+    assert h.model.connection.accept(open2, 200, dh_preview(DH_PREVIEW1, DH_LEASE1, "android", "view"), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.find("$session/controls/live-error").is_none()
+    assert h.model.devices.workspace.live_available
+    // View-only session: capture stays available; Home stays disabled even with a live preview.
+    let home = "$session/controls/navigation/nav/buttons/home/action"
+    assert ((h.flags(home) ?? 0u8) & ui.DISABLED) != 0
+    let shot_button = "$session/controls/capture/capture-left/buttons/screenshot/action"
+    assert ((h.flags(shot_button) ?? 0u8) & ui.DISABLED) == 0
+    assert h.click(shot_button)
+    let .Some(shot) = h.model.connection.take() else { assert false; return }
+    assert shot.operation == "device-frame"
+    assert h.model.connection.accept(shot, 200, dh_frame(DH_FRAME2), "")
+    h.model.reconcile_devices()
+    assert h.model.take_device_capture_download() is .Some(frame_download) && frame_download.id == DH_FRAME2
+}
+
+test "compact fold controls, Duo creation and old-host errors keep honest states" {
+    let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 390.0, 844.0, true)
+    h.redraw()
+    let base = "surface/devices-page/devices"
+    assert dh_mount_to_inventory(mut h.model, dh_duo_inventory())
+    h.redraw()
+    assert h.speak("$base/panel/body/list/#0/row/open/action").contains("Foldable")
+    assert h.click("$base/panel/body/list/#0/row/more/action")
+    h.redraw()
+    assert h.click("$base/panel/body/list/#0/menu/control/action")
+    let .Some(attach) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(attach, 200, dh_session(DH_LEASE1, "control", "control", "ios", "Fixture Duo", true, dh_controls("[\"read\",\"fold\"]")), "")
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { assert false; return }
+    assert frame.operation == "device-frame"
+    assert h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "")
+    h.model.reconcile_devices()
+    let .Some(pose_req) = h.model.connection.take() else { assert false; return }
+    assert pose_req.operation == "device-action" && pose_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    assert h.model.connection.accept(pose_req, 200, dh_action_result("{\"version\":1,\"hingeAngle\":0,\"activeDisplay\":\"outer\"}"), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    let fold = "$base/panel/session/controls/fold"
+    assert h.speak("$fold/pose").contains("Closed") && h.speak("$fold/pose").contains("Outer display")
+    assert h.find("$fold/buttons/closed/action").is_some()
+    assert h.find("$fold/buttons/half/action").is_some()
+    assert h.find("$fold/buttons/open/action").is_some()
+    assert h.click("$fold/buttons/open/action")
+    let .Some(fold_req) = h.model.connection.take() else { assert false; return }
+    assert fold_req.operation == "device-action" && fold_req.body.contains("\"type\":\"fold\"") && fold_req.body.contains("\"angle\":180")
+    assert h.model.connection.accept(fold_req, 200, dh_action_result("{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"inner\"}"), "")
+    h.model.reconcile_devices()
+    dh_accept_read(mut h, "{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"inner\"}")
+    h.redraw()
+    assert h.speak("$fold/pose").contains("Open") && h.speak("$fold/pose").contains("Inner display")
+    // Slider drag debounces into one control action at the due tick.
+    let fold_angle_cmds = ui.Cmds.new<Msg>()
+    h.model.device_action(.FoldAngle { value: 65.0 }, mut fold_angle_cmds)
+    h.model.connection.advance(200)
+    h.model.tick_reads(200)
+    let .Some(slider_req) = h.model.connection.take() else { assert false; return }
+    assert slider_req.operation == "device-action" && slider_req.body.contains("\"angle\":65")
+    assert h.model.connection.accept(slider_req, 200, dh_action_result("{\"version\":1,\"hingeAngle\":65,\"activeDisplay\":\"outer\"}"), "")
+    h.model.reconcile_devices()
+    // Devices is active, so the hidden Agent Vision dock must stay idle.
+    assert !h.model.vision_visible() && h.model.vision_deadline()==0
+    // The timer also hydrates the focused GUI thread's follow-up queue.
+    let .Some(queue)=h.model.connection.take() else {assert false;return}
+    assert queue.operation=="procedure-call" && protocol.call_name(queue.body)?=="getThreadFollowUpQueue"
+    assert std.json.Cursor.new(queue.body).field("payload")?.field("threadId")?.as_str()?==h.model.connection.timeline.thread
+    assert h.model.connection.accept(queue,200,r#"{"result":null}"#,"")
+    h.model.reconcile_pending_queue()
+    let .Some(fold_read) = h.model.connection.take() else { assert false; return }
+    assert fold_read.operation == "device-action" &&
+        fold_read.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    assert h.model.connection.accept(fold_read, 200, dh_action_result("{\"version\":1,\"hingeAngle\":65,\"activeDisplay\":\"outer\"}"), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.speak("$fold/pose").contains("65") && h.speak("$fold/pose").contains("Outer display")
+    // Create Duo appears only when the runtime is installed and no device exists.
+    let m2 = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
+    m2.open_devices()
+    let h2 = hero.scene.Harness.open<Model, Msg>(move m2, 390.0, 844.0, true)
+    h2.redraw()
+    let empty = dh_inventory("[]", "[{\"platform\":\"ios\",\"status\":\"ready\",\"foldableRuntimeAvailable\":true,\"foldableDeviceExists\":false}]")
+    assert dh_mount_to_inventory(mut h2.model, empty)
+    h2.redraw()
+    let b2 = "surface/devices-page/devices"
+    assert h2.speak("$b2/panel/body/create-duo/create/action").contains("Create iPhone Duo")
+    assert h2.click("$b2/panel/body/create-duo/create/action")
+    let .Some(duo_req) = h2.model.connection.take() else { assert false; return }
+    assert duo_req.operation == "device-create-duo" && duo_req.method == "POST" && duo_req.path == "/api/devices/duo"
+    assert h2.model.connection.accept(duo_req, 200, dh_duo_inventory(), "")
+    h2.model.reconcile_devices()
+    h2.redraw()
+    assert h2.find("$b2/panel/body/create-duo/create/action").is_none()
+    assert h2.speak("$b2/panel/body/list/#0/row/open/action").contains("Fixture Duo")
+    // Older host reports once without loading forever and issues no route request.
+    let m3 = provide { std.sys.Host } { dh_model(.Desktop, "{}")? }
+    m3.open_devices()
+    let h3 = hero.scene.Harness.open<Model, Msg>(move m3, 1440.0, 900.0, true)
+    h3.redraw()
+    assert h3.model.connection.take().is_none()
+    assert h3.find("surface/workspace/devices/panel/body/loading").is_none()
+    assert h3.speak("surface/workspace/devices/panel/error-wrap/error").contains("This host does not support the device workspace.")
+    assert h3.find("surface/workspace/devices/panel/header/refresh/action").is_some()
+    // Missing read/operate scopes refuses before issuing any host route.
+    let m4 = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m4.connection.scopes = protocol.ALL_SCOPES & (protocol.scope_bit("session:read") ^ protocol.ALL_SCOPES) & (protocol.scope_bit("session:operate") ^ protocol.ALL_SCOPES)
+    m4.open_devices()
+    let h4 = hero.scene.Harness.open<Model, Msg>(move m4, 1440.0, 900.0, true)
+    h4.redraw()
+    assert h4.model.connection.take().is_none()
+    assert h4.speak("surface/workspace/devices/panel/error-wrap/error").contains("Device operation failed.")
+}
+
+test "agent vision dock polls, collapses, opens preview and follows reconnect grace" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.reconcile_vision()
+    assert m.connection.take().is_none() && m.vision_deadline()==0
+    m.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let dock = "surface/workspace/thread-tool-panel/content/body/vision-dock-row/vision-dock"
+    assert h.find("surface/workspace/body/stage/vision-dock-row").is_none()
+    assert h.find(dock).is_none()
+    let .Some(first) = h.model.connection.take() else { assert false; return }
+    assert first.operation == "thread-agent-vision" && first.path == "/api/threads/thread-fixture-001/agent-vision?preview=1"
+    assert h.model.connection.accept(first, 200, dh_vision("browser", "press", "running", true), "")
+    h.model.reconcile_vision()
+    h.redraw()
+    assert h.find(dock).is_some()
+    assert h.speak("$dock/header/title").contains("Agent vision")
+    assert h.speak("$dock/header/status").contains("Browser: Press key")
+    assert h.model.vision.status_text == "Browser: Press key"
+    assert !h.speak("$dock/header/title").contains("https://example.test")
+    assert !h.speak("$dock/header/status").contains("https://example.test")
+    assert !h.speak("$dock/header/status").contains("Last activity")
+    assert !h.model.vision.status_text.contains("https://example.test")
+    assert !h.model.vision.status_text.contains("Last activity")
+    assert h.speak("$dock/header/source").contains("Browser")
+    assert h.find("$dock/body/preview/open").is_some()
+    assert h.speak("$dock/body/preview/open").contains("Agent's view")
+    // Collapsing keeps polling with preview=0 and hides the frame.
+    assert h.click("$dock/header/collapse/action")
+    h.model.reconcile_vision()
+    h.redraw()
+    assert h.model.vision.collapsed
+    assert h.find("$dock/body").is_none()
+    assert h.speak("$dock/header/collapse/action").contains("Expand agent vision")
+    let .Some(collapsed_poll) = h.model.connection.take() else { assert false; return }
+    assert collapsed_poll.operation == "thread-agent-vision" && collapsed_poll.path.ends_with("?preview=0")
+    assert h.model.connection.accept(collapsed_poll, 200, dh_vision("browser", "press", "running", true), "")
+    h.model.reconcile_vision()
+    h.redraw()
+    assert h.click("$dock/header/collapse/action")
+    h.model.reconcile_vision()
+    h.redraw()
+    assert !h.model.vision.collapsed && h.find("$dock/body").is_some()
+    let .Some(expanded_poll) = h.model.connection.take() else { assert false; return }
+    assert expanded_poll.path.ends_with("?preview=1")
+    assert h.model.connection.accept(expanded_poll, 200, dh_vision("browser", "press", "running", true), "")
+    h.model.reconcile_vision()
+    h.redraw()
+    // Preview opens as a modal, follows source changes and closes with Escape.
+    assert h.click("$dock/body/preview/open")
+    h.redraw()
+    dh_settle(mut h)
+    let modal = "surface/vision-preview/place/panel"
+    assert h.find(modal).is_some() && h.model.vision.preview_open
+    assert h.speak("$modal/title/text").contains("Browser")
+    assert h.speak("$modal/image").contains("Agent's view")
+    // New frame changes source while the dialog is open.
+    h.model.connection.advance(1000)
+    h.model.reconcile_vision()
+    let .Some(next_poll) = h.model.connection.take() else { assert false; return }
+    assert next_poll.operation == "thread-agent-vision"
+    assert h.model.connection.accept(next_poll, 200, dh_vision("computer", "click", "running", true).replace("aGVsbG8=", "bmV3"), "")
+    h.model.reconcile_vision()
+    h.model.sync_pictures()
+    h.redraw()
+    assert h.speak("$modal/title/text").contains("Computer use")
+    assert h.model.vision.state.vision is .Some(updated) && updated.image == .Some("data:image/jpeg;base64,bmV3")
+    assert h.model.picture_data(.Vision) is .Some(updated_pic) && updated_pic == "bmV3"
+    h.input(.Key { key: .Escape })
+    h.redraw()
+    dh_settle(mut h)
+    assert h.find(modal).is_none() && !h.model.vision.preview_open
+    assert h.speak("$dock/header/status").contains("Computer use: Click")
+    // A failed poll marks reconnecting; the grace window then clears the dock.
+    h.model.connection.advance(2000)
+    h.model.reconcile_vision()
+    let .Some(failed_poll) = h.model.connection.take() else { assert false; return }
+    assert failed_poll.operation == "thread-agent-vision"
+    assert h.model.connection.accept(failed_poll, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"No host\"}}", "")
+    h.model.reconcile_vision()
+    h.redraw()
+    assert h.model.vision.state.reconnecting
+    assert h.find(dock).is_some()
+    assert h.speak("$dock/header/status").contains("Computer use: Reconnecting")
+    assert h.find("$dock/body/preview/open").is_some()
+    assert h.speak("$dock/body/preview/open").contains("Agent's view")
+    assert h.model.vision.state.vision is .Some(kept) && kept.image == .Some("data:image/jpeg;base64,bmV3")
+    assert h.model.deadline() > 0
+    h.model.connection.advance(2000 + 10000)
+    h.model.reconcile_vision()
+    h.redraw()
+    assert h.find(dock).is_none() && h.model.vision.state.vision is .None
+    let _ = h.model.connection.take()
+    // Hidden page stops polling and clears any open preview.
+    h.model.page = .Home
+    h.model.reconcile_vision()
+    h.model.connection.advance(20000)
+    h.model.reconcile_vision()
+    assert h.model.deadline() == 0
+    assert h.model.connection.take().is_none()
+}
+
+test "failed-start platform notices refresh and Duo diagnostics stay localized" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let base = "surface/workspace/devices/panel/body"
+    let platform = "[{\"platform\":\"android\",\"status\":\"ready\",\"diagnostic\":\"Fixture: emulator exited during startup (1).\"}]"
+    assert dh_mount_to_inventory(mut h.model, dh_inventory("[]", platform))
+    h.redraw()
+    assert h.speak("$base/#0/message").contains("A device failed to start.")
+    assert h.speak("$base/#0/details/detail").contains("Fixture: emulator exited during startup (1).")
+    assert h.click("surface/workspace/devices/panel/header/refresh/action")
+    let .Some(refresh) = h.model.connection.take() else { assert false; return }
+    assert refresh.operation == "device-inventory"
+    assert h.model.connection.accept(refresh, 200, dh_inventory("[]", "[{\"platform\":\"android\",\"status\":\"ready\"}]"), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    assert h.find("$base/#0/message").is_none()
+    let no_runtime = "[{\"platform\":\"ios\",\"status\":\"ready\",\"diagnostic\":\"Install the iOS runtime.\",\"foldableRuntimeAvailable\":false,\"foldableDeviceExists\":false}]"
+    let m2 = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m2.open_devices()
+    let h2 = hero.scene.Harness.open<Model, Msg>(move m2, 1440.0, 900.0, true)
+    h2.redraw()
+    assert dh_mount_to_inventory(mut h2.model, dh_inventory("[]", no_runtime))
+    h2.redraw()
+    assert h2.speak("$base/#0/message").contains("iPhone Duo is unavailable on this host.")
+    assert h2.speak("$base/#0/details/detail").contains("Install the iOS runtime.")
+    assert h2.find("$base/create-duo").is_none()
+}
+
+/// One control lease with its first 20 by 40 frame, measured and drawn.
+priv fn dh_control_stage(mut h: hero.scene.Harness<Model, Msg>, base: str) -> bool {
+    h.redraw()
+    if !dh_mount_to_inventory(mut h.model, dh_android("running")) { return false }
+    h.redraw()
+    if !h.click("$base/panel/body/list/#0/row/more/action") { return false }
+    h.redraw()
+    if !h.click("$base/panel/body/list/#0/menu/control/action") { return false }
+    let .Some(attach) = h.model.connection.take() else { return false }
+    if !h.model.connection.accept(attach, 200, dh_session(DH_LEASE1, "control", "control", "android", "Fixture Emulator", false, ""), "") { return false }
+    h.model.reconcile_devices()
+    let .Some(frame) = h.model.connection.take() else { return false }
+    if frame.operation != "device-frame" || !h.model.connection.accept(frame, 200, dh_frame(DH_FRAME1), "") { return false }
+    h.model.reconcile_devices()
+    h.model.sync_pictures()
+    h.redraw()
+    if !h.model.fit_pictures(h.scene) { return false }
+    h.redraw()
+    !h.model.fit_pictures(h.scene)
+}
+
+test "device taps and swipes map to the fitted picture, not the panel origin or the empty stage" {
+    let m = provide { std.sys.Host } { dh_model(.Desktop, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let base = "surface/workspace/devices"
+    assert dh_control_stage(mut h, base)
+    let snapshot = "$base/panel/session/stage/snapshot"
+    let .Some(box) = h.find(snapshot) else { assert false; return }
+    // A small frame keeps its natural width and the panel starts far from zero.
+    assert box.w == 20.0 && box.h > 40.0 && box.x > 900.0
+    let top = box.y + (box.h - 40.0) * 0.5
+    h.input(.Down { x: box.x + 5.0, y: top + 30.0 })
+    h.input(.Up { x: box.x + 5.0, y: top + 30.0 })
+    let .Some(tap) = h.model.connection.take() else { assert false; return }
+    assert tap.body == "{\"kind\":\"tap\",\"frameId\":\"$DH_FRAME1\",\"x\":0.25,\"y\":0.75}"
+    assert h.model.connection.accept(tap, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    // Leaving the picture clamps to its nearest edge, as the image rect does.
+    h.input(.Down { x: box.x + 10.0, y: top + 20.0 })
+    h.input(.Move { x: box.x - 200.0, y: top + 20.0 })
+    h.input(.Up { x: box.x - 200.0, y: top + 20.0 })
+    let .Some(swipe) = h.model.connection.take() else { assert false; return }
+    let body = std.json.Cursor.new(swipe.body)
+    assert body.field("kind")?.as_str()? == "swipe" && body.field("x")?.as_f64()? == 0.5
+    assert body.field("endX")?.as_f64()? == 0.0 && body.field("endY")?.as_f64()? == 0.5
+    assert h.model.connection.accept(swipe, 200, dh_action_result(""), "")
+    h.model.reconcile_devices()
+    h.redraw()
+    for name in ["enter", "backspace", "home"] {
+        h.input(.Focus(hero.scene.id("$snapshot/hit")))
+        if name == "enter" { h.input(.Key { key: .Enter }) }
+        else if name == "home" { h.input(.Key { key: .Home }) }
+        else { h.input(.Key { key: .Backspace }) }
+        let .Some(sent) = h.model.connection.take() else { assert false; return }
+        assert sent.body == "{\"kind\":\"key\",\"key\":\"$name\"}"
+        assert h.model.connection.accept(sent, 200, dh_action_result(""), "")
+        h.model.reconcile_devices()
+        h.redraw()
+    }
+    // The bezel surrounds the picture without moving its coordinates.
+    assert h.click("$base/panel/session/controls/capture/capture-left/buttons/framed/action")
+    h.redraw()
+    let .Some(framed) = h.find(snapshot) else { assert false; return }
+    assert framed.w == 32.0
+    h.input(.Down { x: framed.x + 11.0, y: framed.y + (framed.h - 40.0) * 0.5 + 30.0 })
+    h.input(.Up { x: framed.x + 11.0, y: framed.y + (framed.h - 40.0) * 0.5 + 30.0 })
+    let .Some(again) = h.model.connection.take() else { assert false; return }
+    let point = std.json.Cursor.new(again.body)
+    assert std.f64.abs(point.field("x")?.as_f64()? - 0.25) < 0.0001
+    assert std.f64.abs(point.field("y")?.as_f64()? - 0.75) < 0.0001
+}
+
+test "a browser reserves the fitted device slot and exposes only current device pixels" {
+    let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
+    m.open_devices()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    let base = "surface/workspace/devices"
+    assert dh_control_stage(mut h, base)
+    let .Some(image) = h.find("$base/panel/session/stage/snapshot/image") else { assert false; return }
+    assert image.w == 20.0 && image.h == 40.0
+    let lease = h.model.picture_stamp(.Device, true)
+    let serial = h.model.picture_stamp(.Device, false)
+    assert lease != 0 && serial != 0
+    assert h.model.picture_data(.Device) is .Some(data) && data == "AA=="
+    h.model.sync_pictures()
+    assert h.model.picture_stamp(.Device, false) == serial
+    // Another host may not inherit the picture, and a closed panel has none.
+    let host = h.model.connection.host_id.clone()
+    h.model.connection.host_id = "host-b"
+    assert h.model.picture_data(.Device).is_none() && h.model.picture_stamp(.Device, true) == 0
+    h.model.connection.host_id = move host
+    h.model.close_devices()
+    h.model.sync_pictures()
+    assert h.model.picture_data(.Device).is_none() && h.model.device_picture.lease > lease
+}
+
+test "agent vision pixels follow the visible thread, advance with each picture and place both slots" {
+    let m = provide { std.sys.Host } { dh_model(.Browser, DH_PLAIN_CAPS)? }
+    m.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1440.0, 900.0, true)
+    h.redraw()
+    let .Some(first) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(first, 200, dh_vision("browser", "press", "running", true), "")
+    h.model.reconcile_vision()
+    h.model.sync_pictures()
+    h.redraw()
+    let dock = "surface/workspace/thread-tool-panel/content/body/vision-dock-row/vision-dock"
+    let .Some(preview) = h.find("$dock/body/preview") else { assert false; return }
+    assert std.f32.abs(preview.w * 9.0 / 16.0 - preview.h) < 0.5
+    let .Some(image) = h.find("$dock/body/preview/picture/image") else { assert false; return }
+    assert std.f32.abs(image.w - preview.w) < 0.5
+    assert h.model.picture_data(.Vision) is .Some(data) && data == "aGVsbG8="
+    let lease = h.model.picture_stamp(.Vision, true)
+    let serial = h.model.picture_stamp(.Vision, false)
+    assert lease != 0 && serial != 0
+    assert h.click("$dock/body/preview/open")
+    h.redraw()
+    dh_settle(mut h)
+    assert h.find("surface/vision-preview/place/panel/image/image").is_some()
+    h.model.connection.advance(1000)
+    h.model.reconcile_vision()
+    let .Some(next) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(next, 200, dh_vision("computer", "click", "idle", true), "")
+    h.model.reconcile_vision()
+    h.model.sync_pictures()
+    assert h.model.picture_stamp(.Vision, true) == lease && h.model.picture_stamp(.Vision, false) > serial
+    h.model.page = .Home
+    assert h.model.picture_data(.Vision).is_none() && h.model.picture_stamp(.Vision, true) == 0
+    h.model.reconcile_vision()
+    h.model.sync_pictures()
+    assert h.model.vision_picture.lease > lease
+}
+
+test "picture fitting never enlarges and only admitted image formats reach a decoder" {
+    let same = fit_picture(20.0, 40.0, ui.Size { w: 400.0, h: 400.0 })
+    assert same.w == 20.0 && same.h == 40.0
+    let tall = fit_picture(1000.0, 2000.0, ui.Size { w: 400.0, h: 400.0 })
+    assert tall.w == 200.0 && tall.h == 400.0
+    let empty = fit_picture(0.0, 40.0, ui.Size { w: 400.0, h: 400.0 })
+    assert empty.w == 0.0 && empty.h == 0.0
+    assert picture_admitted(.Browser, "/9j/AA==") && picture_admitted(.Device, "/9j/AA==")
+    assert picture_admitted(.Vision, "/9j/AA==") && picture_admitted(.Vision, "iVBORw0KGgo=")
+    assert !picture_admitted(.Browser, "iVBORw0KGgo=") && !picture_admitted(.Device, "iVBORw0KGgo=")
+    assert !picture_admitted(.Vision, "PHN2Zz4=") && !picture_admitted(.Vision, "")
+}

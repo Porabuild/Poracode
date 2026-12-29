@@ -52,7 +52,8 @@ pub fn side_chat_release_auxiliary(mut s: SideChatState, id: str) {
 
 pub fn side_chat_auxiliary_has(s: SideChatState, id: str) -> bool {
     if id.is_empty() { return false }
-    if s.native_aux.contains(id) || s.own_window.contains(id) { return true }
+    if s.native_aux.contains(id) || s.own_window.contains(id) ||
+        s.disposing_ids.contains(id) || s.pending_disposals.contains(id) { return true }
     for item in s.retained {
         if item.id == id && item.count > 0 { return true }
     }
@@ -63,6 +64,8 @@ pub fn side_chat_auxiliary_ids(s: SideChatState) -> Vec<str> {
     let out: Vec<str> = []
     for id in s.native_aux { if !out.contains(id) { out.push(id.clone()) } }
     for id in s.own_window { if !out.contains(id) { out.push(id.clone()) } }
+    for id in s.disposing_ids { if !out.contains(id) { out.push(id.clone()) } }
+    for id in s.pending_disposals { if !out.contains(id) { out.push(id.clone()) } }
     for item in s.retained {
         if item.count > 0 && !out.contains(item.id) { out.push(item.id.clone()) }
     }
@@ -255,6 +258,16 @@ pub fn side_chat_take_closed(mut s: SideChatState) -> str {
 pub fn side_chat_next_disposal(s: SideChatState) -> Option<str> {
     if s.pending_disposals.is_empty() { return .None }
     .Some(s.pending_disposals[0].clone())
+}
+
+pub fn side_chat_queue_disposal(mut s: SideChatState, id: str) {
+    if id.is_empty() { return }
+    if !s.pending_disposals.contains(id) { s.pending_disposals.push(id.clone()) }
+    if !s.disposing_ids.contains(id) { s.disposing_ids.push(id.clone()) }
+}
+
+pub fn side_chat_disposal_failed(mut s: SideChatState, id: str) {
+    s.disposing_ids.retain { item => item != id }
 }
 
 pub fn side_chat_disposal_complete(mut s: SideChatState, id: str) {

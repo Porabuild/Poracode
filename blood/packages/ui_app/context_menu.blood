@@ -1,0 +1,348 @@
+/// Right-click menus. One surface draws every menu; the owner of a row says
+/// which entries it has and what choosing one does.
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum MenuTone { Default, Warning, Danger }
+
+/// What a menu was opened on.
+@derive(Eq)
+pub enum MenuTarget {
+    Closed
+    Thread { id: str }
+    /// The open conversation, from its header on a phone.
+    Conversation { id: str }
+    Project { id: str }
+    Worktree { project: str, path: str }
+    Group { id: str }
+    /// The pull requests linked to a conversation.
+    Pulls { thread: str }
+    /// How the conversation list is ordered and laid out.
+    List
+    /// Which projects the conversation list shows.
+    Filter
+}
+
+pub struct MenuEntry {
+    pub id: str = ""
+    pub label: str = ""
+    pub icon: Option<Lucide> = .None
+    pub tone: MenuTone = .Default
+    pub disabled: bool = false
+    /// Why a disabled entry cannot be used.
+    pub reason: str = ""
+    pub separator: bool = false
+    /// Set for an entry that is one of several choices.
+    pub chosen: Option<bool> = .None
+    /// Choosing it leaves the menu open.
+    pub stays: bool = false
+    pub heading: bool = false
+    /// A project's own mark stands in for the icon.
+    pub project: str = ""
+    /// A small number after the label.
+    pub note: str = ""
+    /// Name of the "…" button that opens this row's own menu.
+    pub more: str = ""
+    pub items: Vec<MenuEntry> = []
+}
+
+pub struct ContextMenu {
+    pub target: MenuTarget = .Closed
+    pub anchor: ui.Rect = ui.Rect.zero()
+    pub entries: Vec<MenuEntry> = []
+    /// Entry whose submenu is open, and where that entry is.
+    pub branch: str = ""
+    pub branch_rect: ui.Rect = ui.Rect.zero()
+    /// The row it belongs to. Its "open" control gets the focus back.
+    pub origin: ui.Id = ui.Id.none()
+    /// Opened from a row of the project filter, which comes back afterwards.
+    from_filter: bool = false
+    owner: Option<state.CatalogAuthority> = .None
+    revision: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum MenuMove { Next, Previous, First, Last, Enter, Leave }
+
+pub enum MenuEvent {
+    Open { target: MenuTarget, anchor: ui.Rect, origin: ui.Id }
+    Choose { id: str }
+    Branch { id: str }
+    /// The menu behind a filter row's "…".
+    Aside { id: str }
+    Move { step: MenuMove }
+    Close
+}
+
+priv const MENU_WIDTH: f32 = 232.0
+
+pub fn Model.context_menu_open(s: Model) -> bool {
+    !(s.context_menu.target is .Closed) && !s.context_menu.entries.is_empty() &&
+        s.context_menu.owner is .Some(owner) && owner.matches(s.connection)
+}
+
+fn Model.close_context_menu(mut s: Model) { s.context_menu = ContextMenu {} }
+
+fn Model.menu_entries(s: Model, target: MenuTarget) -> Vec<MenuEntry> {
+    match target {
+        .Thread { id } => thread_menu_entries(s, id)
+        .Conversation { id } => conversation_menu_entries(s, id)
+        .Closed => []
+        .Filter => filter_menu_entries(s)
+        _ => side_menu_entries(s, target)
+    }
+}
+
+/// Entries follow the live rows while the menu is open.
+fn Model.reconcile_context_menu(mut s: Model) {
+    if s.context_menu.target is .Closed { return }
+    if !s.context_menu_open() { s.close_context_menu(); return }
+    if s.context_menu.revision == s.connection.revision { return }
+    let entries = s.menu_entries(s.context_menu.target)
+    if entries.is_empty() { s.close_context_menu(); return }
+    s.context_menu.entries = move entries
+    s.context_menu.revision = s.connection.revision
+}
+
+priv fn menu_panel(branch: bool) -> ui.Id {
+    ui.Id.root().child("surface").child(if branch { "context-branch" } else { "context-menu" }).child("place").child("panel").child("items")
+}
+
+priv fn menu_find(entries: Vec<MenuEntry>, id: str) -> Option<u64> { entries.find_index { entry => !entry.separator && entry.id == id } }
+
+priv fn Model.menu_level(s: Model, branch: bool) -> Vec<MenuEntry> {
+    let menu = s.context_menu
+    if !branch { return menu.entries.clone() }
+    if menu_find(menu.entries, menu.branch) is .Some(i) { menu.entries[i].items.clone() } else { [] }
+}
+
+/// Focus the next usable entry, wrapping at both ends.
+priv fn menu_step(entries: Vec<MenuEntry>, at: Option<u64>, step: MenuMove) -> Option<str> {
+    let usable: Vec<u64> = []
+    for i in 0..entries.len() { if !entries[i].separator && !entries[i].disabled { usable.push(i) } }
+    if usable.is_empty() { return .None }
+    let place: Option<u64> = if at is .Some(index) { usable.find_index { i => i == index } } else { .None }
+    let last = usable.len() - 1
+    let next = match step {
+        .First => 0u64
+        .Last => last
+        .Previous => if place is .Some(p) && p > 0 { p - 1 } else { last }
+        _ => if place is .Some(p) && p < last { p + 1 } else { 0u64 }
+    }
+    .Some(entries[usable[next]].id.clone())
+}
+
+/// Returns the entry that should take the focus.
+fn Model.open_context_menu(mut s: Model, target: MenuTarget, anchor: ui.Rect, origin: ui.Id) -> Option<ui.Id> {
+    let entries = s.menu_entries(target)
+    // Arranging the list needs no host.
+    let local = target is .Filter || target is .List
+    if (s.connection.phase != .Live && !local) || entries.is_empty() { return .None }
+    s.composer.menu = .Closed
+    s.project_context = ProjectContext {}
+    s.context_menu = ContextMenu {
+        target: target.clone(), anchor, origin, entries: move entries
+        owner: .Some(state.CatalogAuthority.capture(s.connection)), revision: s.connection.revision
+    }
+    let first = menu_step(s.context_menu.entries, .None, .First)?
+    .Some(menu_panel(false).child(first).child("action"))
+}
+
+fn Model.context_menu_event(mut s: Model, event: MenuEvent, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .Open { target, anchor, origin } => {
+            if s.open_context_menu(target, anchor, origin) is .Some(first) { cmds.focus(first) }
+        }
+        .Aside { id } => {
+            if !s.context_menu_open() { return }
+            let .Some(i) = menu_find(s.context_menu.entries, id) else { return }
+            let anchor = s.context_menu.anchor
+            let origin = s.context_menu.origin
+            s.context_menu_event(.Open { target: .Project { id: s.context_menu.entries[i].project.clone() }, anchor, origin }, mut cmds)
+            s.context_menu.from_filter = true
+        }
+        .Close => {
+            let origin = s.context_menu.origin
+            let anchor = s.context_menu.anchor
+            let back = s.context_menu.from_filter
+            let header = s.context_menu.target is .Conversation { .. }
+            s.close_context_menu()
+            if back { s.context_menu_event(.Open { target: .Filter, anchor, origin }, mut cmds); return }
+            if !origin.is_none() { cmds.focus(if header { origin.child("more").child("action") } else { menu_return(origin) }) }
+        }
+        .Branch { id } => {
+            if !s.context_menu_open() { return }
+            s.context_menu.branch = if s.context_menu.branch == id { "" } else { id.clone() }
+            if !s.context_menu.branch.is_empty() && menu_step(s.menu_level(true), .None, .First) is .Some(first) {
+                cmds.focus(menu_panel(true).child(first).child("action"))
+            }
+        }
+        .Move { step } => {
+            if !s.context_menu_open() { return }
+            let branch = !s.context_menu.branch.is_empty()
+            if step == .Leave {
+                if !branch { return }
+                let back = std.mem.replace(mut s.context_menu.branch, "")
+                cmds.focus(menu_panel(false).child(back).child("action"))
+                return
+            }
+            let entries = s.menu_level(branch)
+            let panel = menu_panel(branch)
+            let at = entries.find_index { entry => !entry.separator && panel.child(entry.id).child("action") == s.menu_focus }
+            if step == .Enter {
+                if !branch && at is .Some(i) && !entries[i].items.is_empty() { cmds.send(.ContextMenu(.Branch { id: entries[i].id.clone() })) }
+                return
+            }
+            if menu_step(entries, at, step) is .Some(id) { cmds.focus(panel.child(id).child("action")) }
+        }
+        .Choose { id } => {
+            if !s.context_menu_open() { return }
+            let branch = !s.context_menu.branch.is_empty()
+            let entries = s.menu_level(branch)
+            // A press on the first level still lands while a submenu is open.
+            let found = menu_find(entries, id)
+            let level = if found.is_some() { move entries } else { s.menu_level(false) }
+            let .Some(i) = menu_find(level, id) else { return }
+            if level[i].disabled { return }
+            if s.context_menu.target is .Filter {
+                s.filter_menu_choice(id)
+                s.name_filter()
+                s.context_menu.entries = filter_menu_entries(s)
+                return
+            }
+            let target = s.context_menu.target.clone()
+            let anchor = s.context_menu.anchor
+            let origin = s.context_menu.origin
+            s.close_context_menu()
+            match target {
+                .Thread { id: thread } => s.thread_menu_choice(thread, id, anchor, origin, mut cmds)
+                .Conversation { id: thread } => s.conversation_menu_choice(thread, id, anchor, origin, mut cmds)
+                .Closed | .Filter => ()
+                _ => s.side_menu_choice(target, id, anchor, origin, mut cmds)
+            }
+        }
+    }
+}
+
+/// A header button takes the focus itself. A row gives it to its main control.
+priv fn menu_return(origin: ui.Id) -> ui.Id {
+    let root = ui.Id.root().child("surface").child("workspace")
+    let options = root.child("sidebar").child("actions").child("list").child("action")
+    if origin == options || origin == filter_button(false) || origin == filter_button(true) { origin } else { origin.child("open") }
+}
+
+/// Runs once a frame: where the open submenu hangs, and which entry has focus.
+fn Model.track_context_menu(mut s: Model, scene: ui.Scene<Msg>) {
+    if s.context_menu.target is .Closed { return }
+    s.menu_focus = scene.focused()
+    if s.context_menu.branch.is_empty() { return }
+    if scene.rect_of(menu_panel(false).child(s.context_menu.branch)) is .Some(rect) { s.context_menu.branch_rect = rect }
+}
+
+/// Open a menu from a right click, or from the keyboard on the focused row.
+fn menu_trigger(mut v: ui.View<Msg>, target: MenuTarget, origin: ui.Id) {
+    let keyed = target.clone()
+    let clicked = target.clone()
+    v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .ContextMenu(.Open { target: move keyed, anchor: ui.Rect.zero(), origin }))
+    v.on_input { move event =>
+        if event.kind is .Down { button, .. } && button == .Right {
+            let point = ui.Rect.new(event.rect.x + event.x, event.rect.y + event.y, 1.0, 1.0)
+            return .Send(.ContextMenu(.Open { target: clicked.clone(), anchor: point, origin }))
+        }
+        .Pass
+    }
+}
+
+priv fn menu_height(entries: Vec<MenuEntry>, row: f32, gap: f32) -> f32 {
+    let h = 0.0f32
+    for entry in entries { h += if entry.separator { 9.0 } else { row }; h += gap }
+    h
+}
+
+priv fn menu_list(s: Model, mut v: ui.View<Msg>, entries: Vec<MenuEntry>, phone: bool, branch: bool) {
+    let page = page_theme(s)
+    let t = menu_choice_theme(s, page, phone)
+    let base = menu_row_style(s, phone)
+    let row_h = base.height
+    v.scroll("items", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Down, ui.Mods {}, .ContextMenu(.Move { step: .Next }))
+        v.key(.Up, ui.Mods {}, .ContextMenu(.Move { step: .Previous }))
+        v.key(.Home, ui.Mods {}, .ContextMenu(.Move { step: .First }))
+        v.key(.End, ui.Mods {}, .ContextMenu(.Move { step: .Last }))
+        v.key(.Right, ui.Mods {}, .ContextMenu(.Move { step: .Enter }))
+        v.key(.Left, ui.Mods {}, .ContextMenu(.Move { step: .Leave }))
+        for i in 0..entries.len() {
+            let entry = entries[i]
+            if entry.separator {
+                v.col_ix(i, ui.Box { h: .Fixed(9.0), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+                }
+                continue
+            }
+            if entry.heading {
+                v.col_ix(i, ui.Box { h: .Fixed(row_h), pad: ui.Insets.xy(base.inset, 0.0), justify: .Center }) { mut v =>
+                    hero.text(mut v, "heading", entry.label, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                }
+                continue
+            }
+            if !entry.project.is_empty() { filter_line(s, mut v, entry, t, base, phone); continue }
+            let ink = match entry.tone { .Danger => t.danger, .Warning => t.warning, .Default => t.foreground }
+            let mark = match entry.tone { .Default => t.muted, _ => ink }
+            let more = !entry.items.is_empty()
+            let open = more && !branch && s.context_menu.branch == entry.id
+            let send = if more { Msg.ContextMenu(.Branch { id: entry.id.clone() }) } else { Msg.ContextMenu(.Choose { id: entry.id.clone() }) }
+            action_with_leading(mut v, entry.id, entry.label, entry.label, hero.theme.Theme { foreground: ink, ..t }, ActionStyle {
+                disabled: entry.disabled, active: open, expanded: open
+                toggle: entry.chosen
+                trailing: if more { .Some(.ChevronRight) } else if entry.chosen == .Some(true) { .Some(.Check) } else { .None }, ..base
+            }, move send) { mut v =>
+                if entry.icon is .Some(icon) { draw_lucide(mut v, "icon", icon, base.glyph, mark) }
+                else { v.spacer("icon", .Fixed(base.glyph), .Hug) }
+            }
+            if entry.disabled && !entry.reason.is_empty() { v.describe(0u8, entry.reason) }
+        }
+    }
+}
+
+pub fn context_menu(s: Model, mut v: ui.View<Msg>) {
+    let menu = s.context_menu
+    let phone = compact(s.surface, v.width())
+    let t = page_theme(s)
+    let close = Msg.ContextMenu(.Close)
+    let m = s.appearance_ui.css.metrics
+    let row = menu_row_style(s, phone)
+    let most = std.f32.max(120.0, v.height() - 24.0)
+    if phone {
+        let nested = !menu.branch.is_empty()
+        let entries = s.menu_level(nested)
+        let height = compact_sheet_insets(m) + menu_height(entries, row.height, m.sheet_row_gap) + m.sheet_list_after
+        height = std.f32.min(height, most)
+        let title = s.menu_title()
+        compact_layer(s, mut v, if nested { "context-branch" } else { "context-menu" }, title, t,
+            hero.Panel { height, padding: 0.0, gap: 0.0 }, true, move close) { mut v => menu_list(s, mut v, entries, true, nested) }
+        return
+    }
+    app_popover(s, mut v, "context-menu", t, hero.Popover {
+        anchor: menu.anchor, placement: .BottomStart, width: MENU_WIDTH, offset: 2.0, padding: m.menu_inset
+        height: std.f32.min(menu_height(menu.entries, row.height, 0.0) + 2.0 * m.menu_inset, std.f32.min(most, if menu.target is .Filter { 420.0 } else { most }))
+    }, move close) { mut v => menu_list(s, mut v, menu.entries, false, false) }
+    if menu.branch.is_empty() { return }
+    let entries = s.menu_level(true)
+    app_popover(s, mut v, "context-branch", t, hero.Popover {
+        anchor: menu.branch_rect, placement: .RightTop, width: MENU_WIDTH, offset: 2.0, padding: m.menu_inset
+        height: menu_height(entries, row.height, 0.0) + 2.0 * m.menu_inset, dismiss_outside: false
+    }, .ContextMenu(.Move { step: .Leave })) { mut v => menu_list(s, mut v, entries, false, true) }
+}
+
+priv fn Model.menu_title(s: Model) -> str {
+    match s.context_menu.target {
+        .Thread { id } => if s.connection.workspace.threads.find_index({ row => row.id == id }) is .Some(i) {
+            s.connection.workspace.threads[i].title.clone()
+        } else { "" }
+        .Conversation { .. } => s.catalog.text("Thread actions").to_owned()
+        .List => s.catalog.text("List options").to_owned()
+        .Filter => s.catalog.text("Filter threads").to_owned()
+        .Project { id } => { for row in s.connection.workspace.projects { if row.id == id { return row.name.clone() } }; "" }
+        _ => ""
+    }
+}

@@ -1,0 +1,2044 @@
+namespace state
+
+// ---- Fixtures and helpers ----
+
+priv fn wr_t_conn() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    prf_test_conn()?
+}
+
+priv fn wr_t_key() -> str { "__branchname:p1:feature" }
+
+priv fn wr_t_head() -> str { std.text.repeat("a", 40) }
+
+priv fn wr_t_caps() -> protocol.Capabilities {
+    protocol.Capabilities {
+        merge_methods: ["merge", "squash"], review_decisions: ["approve", "comment"],
+        draft: true, reopen: true, update_branch: false, rebase_branch: true,
+        edit: true, checks: true, review_threads: true, expected_head_merge: true,
+        admin_merge: false
+    }
+}
+
+priv fn wr_t_source() -> protocol.Source {
+    prf_source(wr_t_caps(), true)
+}
+
+priv fn wr_t_source_edit_false() -> protocol.Source {
+    let caps = wr_t_caps()
+    caps.edit = false
+    prf_source(caps, true)
+}
+
+priv fn wr_t_source_admin() -> protocol.Source {
+    let caps = wr_t_caps()
+    caps.admin_merge = true
+    prf_source(caps, true)
+}
+
+priv fn wr_t_source_unsupported_head() -> protocol.Source {
+    let caps = wr_t_caps()
+    caps.expected_head_merge = false
+    caps.admin_merge = false
+    prf_source(caps, true)
+}
+
+priv fn wr_t_source_draft() -> protocol.Source {
+    let caps = wr_t_caps()
+    caps.convert_to_draft = true
+    prf_source(caps, true)
+}
+
+priv fn wr_t_source_stack() -> protocol.Source {
+    let caps = wr_t_caps()
+    caps.merge_queue = true
+    caps.stacks = true
+    caps.stack_actions = true
+    caps.admin_merge = false
+    prf_source(caps, true)
+}
+
+priv fn wr_t_source_replace_account(base: protocol.Source) -> protocol.Source {
+    let next = base.clone()
+    if base.account is .Some(acc) {
+        next.account = .Some(protocol.PrAccount {
+            forge: acc.forge.clone(), host: acc.host.clone(), login: "bob"
+        })
+    }
+    move next
+}
+
+priv fn wr_t_source_replace_host(base: protocol.Source) -> protocol.Source {
+    let next = base.clone()
+    next.host = "https://other.example"
+    if base.account is .Some(acc) {
+        next.account = .Some(protocol.PrAccount {
+            forge: acc.forge.clone(), host: "https://other.example", login: acc.login.clone()
+        })
+    }
+    move next
+}
+
+priv fn wr_t_source_replace_repository(base: protocol.Source, repository: str) -> protocol.Source {
+    let next = base.clone()
+    next.repository = repository.clone()
+    move next
+}
+
+priv fn wr_t_replacements(base: protocol.Source) -> Vec<protocol.Source> {
+    let out: Vec<protocol.Source> = []
+    out.push(wr_t_source_replace_account(base))
+    out.push(wr_t_source_replace_host(base))
+    out.push(wr_t_source_replace_repository(base, "other/app"))
+    move out
+}
+
+priv fn wr_t_open_pr() -> protocol.PrData {
+    protocol.PrData {
+        number: 7, state: "open", title: "Land the thing",
+        url: "https://example.test/owner/repo/pull/7", base_branch: "main",
+        is_draft: false, checks_status: "SUCCESS", updated_at: "2026-07-20T00:00:00.000Z"
+    }
+}
+
+priv fn wr_t_scoped_pr(source: protocol.Source, head: str) -> protocol.PrData {
+    let row = wr_t_open_pr()
+    row.source = .Some(source.clone())
+    row.head_sha = head.clone()
+    move row
+}
+
+priv fn wr_t_review_details(source: Option<protocol.Source>) -> protocol.Details {
+    protocol.Details {
+        number: 7, title: "Land the thing", body: "", base_branch: "main",
+        head_branch: "feature", additions: 0, deletions: 0, changed_files: 0,
+        source: source.clone()
+    }
+}
+
+priv fn wr_t_stale_details(source: protocol.Source) -> protocol.Details {
+    protocol.Details {
+        number: 7, title: "Old title", body: "Loaded body", base_branch: "main",
+        head_branch: "feature", additions: 0, deletions: 0, changed_files: 0,
+        source: .Some(source.clone())
+    }
+}
+
+priv fn wr_t_loc(path: str) -> GitRefreshLocation {
+    GitRefreshLocation { kind: "posix", path: path.clone() }
+}
+
+priv fn wr_t_ctx(pr_key: str, project_id: str) -> PrWriteContext {
+    PrWriteContext {
+        location: wr_t_loc("/repo"), pr_key: pr_key.clone(), branch: "feature",
+        project_id: project_id.clone()
+    }
+}
+
+priv fn wr_t_checkout_ctx(pr_key: str, project_id: str) -> PrWriteContext {
+    let ctx = wr_t_ctx(pr_key, project_id)
+    ctx.local_sync_location = .Some(wr_t_loc("/repo-worktree"))
+    move ctx
+}
+
+priv fn wr_t_str_list_json(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(items[i]))
+    }
+    out.push("]")
+    move out
+}
+
+priv fn wr_t_source_json(src: protocol.Source) -> str {
+    let caps = src.capabilities.clone()
+    let account_part = if src.account is .Some(acc) {
+        ",\"account\":{\"forge\":${std.json.encode(acc.forge)},\"host\":${std.json.encode(acc.host)},\"login\":${std.json.encode(acc.login)}}"
+    } else { "" }
+    let caps_json = "{\"adminMerge\":${std.json.encode(caps.admin_merge)},\"autoFix\":true,\"autoMerge\":true,\"checks\":${std.json.encode(caps.checks)},\"draft\":${std.json.encode(caps.draft)},\"edit\":${std.json.encode(caps.edit)},\"expectedHeadMerge\":${std.json.encode(caps.expected_head_merge)},\"mergeMethods\":${wr_t_str_list_json(caps.merge_methods)},\"rebaseBranch\":${std.json.encode(caps.rebase_branch)},\"reopen\":${std.json.encode(caps.reopen)},\"reviewDecisions\":${wr_t_str_list_json(caps.review_decisions)},\"reviewThreads\":${std.json.encode(caps.review_threads)},\"updateBranch\":${std.json.encode(caps.update_branch)}"
+    if caps.convert_to_draft { caps_json.push(",\"convertToDraft\":true") }
+    if caps.merge_queue { caps_json.push(",\"mergeQueue\":true") }
+    if caps.stacks { caps_json.push(",\"stacks\":true") }
+    if caps.stack_actions { caps_json.push(",\"stackActions\":true") }
+    caps_json.push("}")
+    "{\"forge\":${std.json.encode(src.forge)},\"host\":${std.json.encode(src.host)},\"repository\":${std.json.encode(src.repository)},\"remote\":${std.json.encode(src.remote)}$account_part,\"capabilities\":$caps_json}"
+}
+
+priv fn wr_t_pr_json(pr: protocol.PrData) -> str {
+    let out = "{\"number\":${pr.number},\"state\":${std.json.encode(pr.state)},\"title\":${std.json.encode(pr.title)},\"url\":${std.json.encode(pr.url)},\"baseBranch\":${std.json.encode(pr.base_branch)},\"isDraft\":${std.json.encode(pr.is_draft)},\"headSha\":${std.json.encode(pr.head_sha)},\"updatedAt\":${std.json.encode(pr.updated_at)},\"checksStatus\":${std.json.encode(pr.checks_status)}"
+    if pr.source is .Some(src) {
+        out.push(",\"source\":${wr_t_source_json(src)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn wr_t_details_reply(number: u64, title: str, body: str, pr_opt: Option<protocol.PrData>) -> str {
+    let pr_part = if pr_opt is .Some(pr) {
+        ",\"pr\":${wr_t_pr_json(pr)}"
+    } else { "" }
+    "{\"result\":{\"details\":{\"number\":$number,\"title\":${std.json.encode(title)},\"body\":${std.json.encode(body)},\"baseBranch\":\"main\",\"headBranch\":\"feature\",\"additions\":0,\"deletions\":0,\"changedFiles\":0,\"commits\":[],\"comments\":[],\"reviews\":[],\"checks\":[]},\"isMergeQueueEnabled\":false,\"isInMergeQueue\":false$pr_part}}"
+}
+
+priv fn wr_t_status_reply(branch: str, tracking: str, behind: i64) -> str {
+    "{\"result\":{\"isRepo\":true,\"detail\":\"summary\",\"branch\":${std.json.encode(branch)},\"tracking\":${std.json.encode(tracking)},\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":$behind,\"staged\":[],\"unstaged\":[],\"totalInsertions\":0,\"totalDeletions\":0,\"mergeInProgress\":false}}"
+}
+
+priv fn wr_t_stack_json() -> str {
+    "{\"kind\":\"derived\",\"base\":\"main\",\"layers\":[{\"number\":7,\"title\":\"Base\",\"state\":\"open\",\"isDraft\":false,\"headBranch\":\"feature\",\"baseBranch\":\"main\"},{\"number\":8,\"title\":\"Top\",\"state\":\"open\",\"isDraft\":false,\"headBranch\":\"feature-2\",\"baseBranch\":\"feature\"}]}"
+}
+
+priv fn wr_t_pins() -> Vec<protocol.PrFlowStackPin> {
+    let pins: Vec<protocol.PrFlowStackPin> = []
+    pins.push(protocol.PrFlowStackPin {
+        number: 7, head_branch: "feature", head_sha: wr_t_head()
+    })
+    move pins
+}
+
+priv fn wr_t_error(message: str) -> str {
+    "{\"error\":{\"code\":\"request_failed\",\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn wr_t_take(mut c: Connection) -> protocol.Request fails { protocol.Rejection } {
+    let .Some(req) = c.take() else { fail .Invalid }
+    move req
+}
+
+priv fn wr_t_name(req: protocol.Request) -> str fails { std.json.Bad, protocol.Rejection } {
+    protocol.call_name(req.body)?
+}
+
+priv fn wr_t_payload(req: protocol.Request) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(req.body).field("payload")?
+}
+
+priv fn wr_t_has(payload: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
+    let value = payload.get_field(name)?
+    value is .Some(_)
+}
+
+priv fn wr_t_accept(mut c: Connection, req: protocol.Request, code: u64, body: str) {
+    let _ = c.accept(req, code, body, "")
+}
+
+priv fn wr_t_ok(mut c: Connection, req: protocol.Request) {
+    wr_t_accept(mut c, req, 200, "{}")
+}
+
+priv fn wr_t_last_notice(s: PrWriteActions) -> PrWriteNotice {
+    if s.notices.is_empty() {
+        assert false
+        return PrWriteNotice {}
+    }
+    s.notices[s.notices.len() - 1].clone()
+}
+
+priv fn wr_t_login(source: protocol.Source) -> str {
+    if source.account is .Some(acc) { return acc.login.clone() }
+    ""
+}
+
+// ---- Merge receipts and stale fencing ----
+
+test "syncs the base checkout after a direct merge without a matching worktree thread" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let _ = s.set_row(key, wr_t_open_pr())
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    assert s.pending_action == "merge" && s.pr_loading()
+    assert s.store.merge_method == "squash"
+    let merge_req = wr_t_take(mut c)?
+    assert wr_t_name(merge_req)? == "ghMergePr"
+    let payload = wr_t_payload(merge_req.clone())?
+    assert payload.field("prNumber")?.as_u64()? == 7
+    assert payload.field("method")?.as_str()? == "squash"
+    assert payload.field("admin")?.as_bool()? == false
+    assert !wr_t_has(payload, "expectedHeadSha")?
+    wr_t_ok(mut c, merge_req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "merged" && row.title == "Land the thing"
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    let status_payload = wr_t_payload(status_req.clone())?
+    assert status_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert status_payload.field("detail")?.as_str()? == "summary"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("main", "origin/main", 0))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    assert wr_t_name(pull_req)? == "gitPull"
+    let pull_payload = wr_t_payload(pull_req.clone())?
+    assert pull_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert pull_payload.field("remote")?.as_str()? == "origin"
+    wr_t_ok(mut c, pull_req)
+    s.update(mut c)
+    let recheck_req = wr_t_take(mut c)?
+    assert wr_t_name(recheck_req)? == "getGitStatus"
+    wr_t_accept(mut c, recheck_req, 200, wr_t_status_reply("main", "origin/main", 1))
+    s.update(mut c)
+    let .Some(final_row) = s.row(key) else { assert false; return }
+    assert final_row.state == "merged"
+    assert s.refresh_count == 1
+    assert s.base_status_updates.len() == 1
+    let base_update = s.base_status_updates[0].clone()
+    assert base_update.project_id == "p1" && base_update.status.branch == "main"
+    assert s.notices.is_empty()
+    assert s.pending_action.is_empty() && !s.pr_loading()
+    assert c.take() is .None && c.receipts_idle()
+}
+
+test "keeps a successful queued merge request pending without repeating it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let login = wr_t_login(source)
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let merge_req = wr_t_take(mut c)?
+    assert wr_t_name(merge_req)? == "forgeMergePrAtHead"
+    let payload = wr_t_payload(merge_req.clone())?
+    assert payload.field("expectedHeadSha")?.as_str()? == prior.head_sha
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == login
+    assert payload.field("admin")?.as_bool()? == false
+    wr_t_ok(mut c, merge_req)
+    s.update(mut c)
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let read_payload = wr_t_payload(read_req.clone())?
+    assert read_payload.field("prNumber")?.as_u64()? == 7
+    assert read_payload.field("forgeRepository")?.as_str()? == source.repository
+    assert read_payload.field("forgeAccount")?.field("login")?.as_str()? == login
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .Some(prior.clone())))
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.title == "Land the thing"
+    let .Some(details) = s.details("p1#7") else { assert false; return }
+    assert details.title == "Land the thing"
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "info" && s.notices[0].message == "Merge requested. Refresh to check its progress."
+    assert s.refresh_count == 1 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "keeps a successful readback-failure merge request pending without repeating it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let merge_req = wr_t_take(mut c)?
+    assert wr_t_name(merge_req)? == "forgeMergePrAtHead"
+    wr_t_ok(mut c, merge_req)
+    s.update(mut c)
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 400, wr_t_error("readback unavailable"))
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.head_sha == prior.head_sha
+    assert s.details("p1#7") is .None
+    assert s.notices.len() == 1 && s.notices[0].tone == "info"
+    assert s.notices[0].message == "Merge requested. Refresh to check its progress."
+    assert s.refresh_count == 1 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "keeps an accepted merge pending when readback cannot be dispatched" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    c.scopes = 2
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let merge_req = wr_t_take(mut c)?
+    assert wr_t_name(merge_req)? == "forgeMergePrAtHead"
+    wr_t_ok(mut c, merge_req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.head_sha == prior.head_sha
+    assert s.notices.len() == 1 && s.notices[0].tone == "info"
+    assert s.notices[0].message == "Merge requested. Refresh to check its progress."
+    assert s.notices[0].action is .None
+    assert s.refresh_count == 1 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None && c.receipts_idle()
+}
+
+test "keeps an accepted merge pending when readback response is malformed" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let merge_req = wr_t_take(mut c)?
+    wr_t_ok(mut c, merge_req)
+    s.update(mut c)
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let _ = c.accept(read_req, 200, "{\"result\":{\"details\":{\"number\":7}}}", "")
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.head_sha == prior.head_sha
+    assert s.notices.len() == 1 && s.notices[0].tone == "info"
+    assert s.notices[0].message == "Merge requested. Refresh to check its progress."
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "discards a held merge completion without retargeting it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let replacements = wr_t_replacements(source)
+    for i in 0..replacements.len() {
+        let replacement_source = replacements[i].clone()
+        let s = PrWriteActions.new()
+        let prior = wr_t_scoped_pr(source, wr_t_head())
+        let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+        replacement.title = "Current B"
+        let _ = s.set_row(key, prior)
+        let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+        assert s.handle_merge(mut c, ctx, "squash", false)
+        let held = wr_t_take(mut c)?
+        assert wr_t_name(held)? == "forgeMergePrAtHead"
+        let payload = wr_t_payload(held.clone())?
+        assert payload.field("forgeRepository")?.as_str()? == source.repository
+        assert payload.field("forgeAccount")?.field("login")?.as_str()? == wr_t_login(source)
+        let row_version = s.set_row(key, replacement)
+        let details = wr_t_review_details(.Some(replacement_source.clone()))
+        details.title = "Current B"
+        let details_version = s.set_details("p1#7", details)
+        wr_t_ok(mut c, held)
+        s.update(mut c)
+        assert s.row_version(key) == row_version
+        let .Some(row) = s.row(key) else { assert false; return }
+        assert row.title == "Current B"
+        assert protocol.source_identity(row.source) == protocol.source_identity(.Some(replacement_source.clone()))
+        assert s.details_version("p1#7") == details_version
+        let .Some(stored_details) = s.details("p1#7") else { assert false; return }
+        assert stored_details.title == "Current B"
+        assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+        assert s.pending_action.is_empty() && c.take() is .None
+    }
+}
+
+test "discards a held close completion without retargeting it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let replacements = wr_t_replacements(source)
+    for i in 0..replacements.len() {
+        let replacement_source = replacements[i].clone()
+        let s = PrWriteActions.new()
+        let prior = wr_t_scoped_pr(source, wr_t_head())
+        let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+        replacement.title = "Current B"
+        let _ = s.set_row(key, prior)
+        let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+        assert s.handle_close(mut c, ctx)
+        let .Some(optimistic) = s.row(key) else { assert false; return }
+        assert optimistic.state == "closed"
+        let held = wr_t_take(mut c)?
+        assert wr_t_name(held)? == "forgeClosePr"
+        let payload = wr_t_payload(held.clone())?
+        assert payload.field("forgeRepository")?.as_str()? == source.repository
+        let row_version = s.set_row(key, replacement)
+        let details = wr_t_review_details(.Some(replacement_source.clone()))
+        details.title = "Current B"
+        let details_version = s.set_details("p1#7", details)
+        wr_t_ok(mut c, held)
+        s.update(mut c)
+        assert s.row_version(key) == row_version
+        let .Some(row) = s.row(key) else { assert false; return }
+        assert row.title == "Current B" && row.state == "open"
+        assert s.details_version("p1#7") == details_version
+        assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+        assert s.pending_action.is_empty() && c.take() is .None
+    }
+}
+
+test "discards a held ready completion without retargeting it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let replacements = wr_t_replacements(source)
+    for i in 0..replacements.len() {
+        let replacement_source = replacements[i].clone()
+        let s = PrWriteActions.new()
+        let prior = wr_t_scoped_pr(source, wr_t_head())
+        let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+        replacement.title = "Current B"
+        let _ = s.set_row(key, prior)
+        let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+        assert s.handle_ready(mut c, ctx)
+        let held = wr_t_take(mut c)?
+        assert wr_t_name(held)? == "forgeMarkPrReady"
+        let payload = wr_t_payload(held.clone())?
+        assert payload.field("forgeRepository")?.as_str()? == source.repository
+        let row_version = s.set_row(key, replacement)
+        let details = wr_t_review_details(.Some(replacement_source.clone()))
+        details.title = "Current B"
+        let details_version = s.set_details("p1#7", details)
+        wr_t_ok(mut c, held)
+        s.update(mut c)
+        assert s.row_version(key) == row_version
+        let .Some(row) = s.row(key) else { assert false; return }
+        assert row.title == "Current B" && row.is_draft == false
+        assert s.details_version("p1#7") == details_version
+        assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+        assert s.pending_action.is_empty() && c.take() is .None
+    }
+}
+
+test "discards a held update completion without retargeting it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let replacements = wr_t_replacements(source)
+    for i in 0..replacements.len() {
+        let replacement_source = replacements[i].clone()
+        let s = PrWriteActions.new()
+        let prior = wr_t_scoped_pr(source, wr_t_head())
+        let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+        replacement.title = "Current B"
+        let _ = s.set_row(key, prior)
+        let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+        assert s.handle_update_branch(mut c, ctx, false)
+        let held = wr_t_take(mut c)?
+        assert wr_t_name(held)? == "forgeUpdatePrBranch"
+        let payload = wr_t_payload(held.clone())?
+        assert payload.field("rebase")?.as_bool()? == false
+        assert payload.field("forgeRepository")?.as_str()? == source.repository
+        let row_version = s.set_row(key, replacement)
+        let details = wr_t_review_details(.Some(replacement_source.clone()))
+        details.title = "Current B"
+        let details_version = s.set_details("p1#7", details)
+        wr_t_ok(mut c, held)
+        s.update(mut c)
+        assert s.row_version(key) == row_version
+        let .Some(row) = s.row(key) else { assert false; return }
+        assert row.title == "Current B"
+        assert s.details_version("p1#7") == details_version
+        assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+        assert s.pending_action.is_empty() && c.take() is .None
+    }
+}
+
+test "discards a held merge readback after the current row changes" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let replacements = wr_t_replacements(source)
+    for i in 0..replacements.len() {
+        let replacement_source = replacements[i].clone()
+        let s = PrWriteActions.new()
+        let prior = wr_t_scoped_pr(source, wr_t_head())
+        let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+        let _ = s.set_row(key, prior)
+        assert s.handle_merge(mut c, ctx, "squash", false)
+        let merge_req = wr_t_take(mut c)?
+        assert wr_t_name(merge_req)? == "forgeMergePrAtHead"
+        wr_t_ok(mut c, merge_req)
+        s.update(mut c)
+        let read_req = wr_t_take(mut c)?
+        assert wr_t_name(read_req)? == "forgeGetPrDetails"
+        let row_version = s.set_row(key, replacement)
+        let details = wr_t_review_details(.Some(replacement_source.clone()))
+        let details_version = s.set_details("p1#7", details)
+        let merged = prior.clone()
+        merged.state = "merged"
+        wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .Some(merged)))
+        s.update(mut c)
+        assert s.row_version(key) == row_version
+        assert s.details_version("p1#7") == details_version
+        let .Some(row) = s.row(key) else { assert false; return }
+        assert protocol.source_identity(row.source) == protocol.source_identity(.Some(replacement_source.clone()))
+        assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+        assert s.pending_action.is_empty() && c.take() is .None
+    }
+}
+
+test "suppresses an error from a held merge after replacement" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeMergePrAtHead"
+    let payload = wr_t_payload(held.clone())?
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == wr_t_login(source)
+    let replacement_source = wr_t_source_replace_repository(source, "other/app")
+    let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+    replacement.title = "Current B"
+    let row_version = s.set_row(key, replacement)
+    let details = wr_t_review_details(.Some(replacement_source))
+    details.title = "Current B"
+    let details_version = s.set_details("p1#7", details)
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "suppresses an error from a held ready after replacement" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_ready(mut c, ctx)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeMarkPrReady"
+    let replacement_source = wr_t_source_replace_repository(source, "other/app")
+    let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+    replacement.title = "Current B"
+    let row_version = s.set_row(key, replacement)
+    let details = wr_t_review_details(.Some(replacement_source))
+    details.title = "Current B"
+    let details_version = s.set_details("p1#7", details)
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "suppresses an error from a held update after replacement" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_update_branch(mut c, ctx, false)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeUpdatePrBranch"
+    let replacement_source = wr_t_source_replace_repository(source, "other/app")
+    let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+    replacement.title = "Current B"
+    let row_version = s.set_row(key, replacement)
+    let details = wr_t_review_details(.Some(replacement_source))
+    details.title = "Current B"
+    let details_version = s.set_details("p1#7", details)
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "suppresses an error from a held edit after replacement" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some("Renamed") })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .None))
+    s.update(mut c)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeEditPr"
+    let payload = wr_t_payload(held.clone())?
+    assert payload.field("title")?.as_str()? == "Renamed"
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    assert payload.field("prNumber")?.as_u64()? == 7
+    let replacement_source = wr_t_source_replace_repository(source, "other/app")
+    let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+    replacement.title = "Current B"
+    let row_version = s.set_row(key, replacement)
+    let details = wr_t_review_details(.Some(replacement_source))
+    details.title = "Current B"
+    let details_version = s.set_details("p1#7", details)
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+    assert s.edit_completions.len() == 1 && !s.edit_completions[0].ok
+}
+
+test "reports a held edit rejection for the same PR" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let row_version = s.set_row(key, prior)
+    let details_version = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some("Renamed") })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .None))
+    s.update(mut c)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeEditPr"
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger" && s.notices[0].message == "base branch policy"
+    assert s.notices[0].description.is_empty() && s.notices[0].action is .None
+    assert s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+    assert s.edit_completions.len() == 1 && !s.edit_completions[0].ok
+}
+
+test "suppresses a held PR 7 edit rejection after same-source PR 8 replaces it" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some("Renamed") })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let read_payload = wr_t_payload(read_req.clone())?
+    assert read_payload.field("prNumber")?.as_u64()? == 7
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .None))
+    s.update(mut c)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeEditPr"
+    let payload = wr_t_payload(held.clone())?
+    assert payload.field("prNumber")?.as_u64()? == 7
+    let replacement = wr_t_scoped_pr(source, wr_t_head())
+    replacement.number = 8
+    replacement.url = "https://example.test/owner/repo/pull/8"
+    let row_version = s.set_row(key, replacement)
+    let details = wr_t_review_details(.Some(source.clone()))
+    details.number = 8
+    let details_version = s.set_details("p1#8", details)
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.number == 8
+    let .Some(prior_details) = s.details("p1#7") else { assert false; return }
+    assert prior_details.number == 7 && prior_details.title == "Land the thing"
+    assert s.details_version("p1#8") == details_version
+    let .Some(new_details) = s.details("p1#8") else { assert false; return }
+    assert new_details.number == 8
+    assert s.notices.is_empty() && s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "does not let a captured admin retry operate on a replacement row" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeMergePrAtHead"
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger" && s.notices[0].message == "base branch policy"
+    assert s.notices[0].description == "Branch protection rules blocked this merge."
+    assert s.notices[0].timeout_zero
+    let action_opt = s.notices[0].action.clone()
+    let .Some(action) = action_opt else { assert false; return }
+    assert action.kind == "admin-merge-retry" && action.label == "Retry with admin"
+    assert action.method == "squash" && action.pr_key == key
+    let replacement_source = wr_t_source_replace_account(source)
+    let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+    replacement.title = "Current B"
+    let _ = s.set_row(key, replacement)
+    let retried = s.retry_admin(mut c, action, ctx)
+    assert !retried
+    assert c.take() is .None
+    assert s.notices.len() == 1 && s.pending_action.is_empty()
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.title == "Current B"
+}
+
+test "reports a local sync failure without offering to repeat an accepted merge" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let merge_req = wr_t_take(mut c)?
+    assert wr_t_name(merge_req)? == "forgeMergePrAtHead"
+    wr_t_ok(mut c, merge_req)
+    s.update(mut c)
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let merged = prior.clone()
+    merged.state = "merged"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .Some(merged)))
+    s.update(mut c)
+    let .Some(stored) = s.row(key) else { assert false; return }
+    assert stored.state == "merged"
+    let stored_version = s.row_version(key)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 400, wr_t_error("base branch policy: local checkout unavailable"))
+    s.update(mut c)
+    assert s.row_version(key) == stored_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "merged" && row.title == "Land the thing"
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger"
+    assert s.notices[0].message == "base branch policy: local checkout unavailable"
+    assert s.notices[0].action is .None && s.notices[0].description.is_empty()
+    assert s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "loudly refuses an unsupported supplied head without an unconditional merge" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_unsupported_head()
+    let scoped_pr = wr_t_scoped_pr(source, wr_t_head())
+    let row_version = s.set_row(key, scoped_pr)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeMergePrAtHead"
+    let payload = wr_t_payload(req.clone())?
+    assert payload.field("expectedHeadSha")?.as_str()? == scoped_pr.head_sha
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == wr_t_login(source)
+    wr_t_accept(mut c, req, 400, wr_t_error("Expected head merge is unsupported."))
+    s.update(mut c)
+    assert s.row_version(key) == row_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.head_sha == scoped_pr.head_sha
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger"
+    assert s.notices[0].message == "Expected head merge is unsupported."
+    assert s.notices[0].action is .None
+    assert s.refresh_count == 0 && s.base_status_updates.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+    assert c.receipts_idle()
+}
+
+test "never drops supplied condition for an invalid head in a merge" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let row = wr_t_scoped_pr(source, "not-a-head")
+    let row_version = s.set_row(key, row)
+    assert !s.handle_merge(mut c, ctx, "squash", false)
+    assert c.take() is .None && c.receipts_idle()
+    assert s.row_version(key) == row_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.head_sha == "not-a-head"
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger" && s.notices[0].message == "Invalid request"
+    assert s.notices[0].action is .None
+    assert s.refresh_count == 0 && s.pending_action.is_empty()
+}
+
+test "a rejected conditional merge preserves the expected version and never retries unconditionally" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let row = wr_t_scoped_pr(source, wr_t_head())
+    let version = s.set_row(key, row)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let request = wr_t_take(mut c)?
+    assert wr_t_name(request)? == "forgeMergePrAtHead"
+    let payload = wr_t_payload(request.clone())?
+    assert payload.field("expectedHeadSha")?.as_str()? == wr_t_head()
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    wr_t_accept(mut c, request, 400, wr_t_error("Invalid head"))
+    s.update(mut c)
+    assert s.row_version(key) == version
+    assert s.notices.len() == 1 && s.notices[0].message == "Invalid head"
+    assert s.refresh_count == 0 && s.pending_action.is_empty() && c.take() is .None
+    assert c.receipts_idle()
+}
+
+test "preserves the unconditional no-head merge for a scoped review" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeMergePr"
+    let payload = wr_t_payload(req.clone())?
+    assert !wr_t_has(payload, "expectedHeadSha")?
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == wr_t_login(source)
+    wr_t_ok(mut c, req)
+    s.update(mut c)
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .Some(prior)))
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open"
+    assert s.notices.len() == 1 && s.notices[0].tone == "info"
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+}
+
+// ---- Edit actions ----
+
+test "does not send an edit when the source host cannot edit the review" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_edit_false()
+    let _ = s.set_row(key, wr_t_scoped_pr(source, ""))
+    let started = s.handle_edit(mut c, ctx, protocol.PrWriteEditInput {
+        title: .Some("Renamed"), body: .Some("Notes")
+    })
+    assert !started
+    assert c.take() is .None
+    assert s.pending_action.is_empty() && s.notices.is_empty()
+    assert s.edit_completions.is_empty() && s.refresh_count == 0
+}
+
+test "sends the live description for a title-only edit, not the loaded copy" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_stale_details(source))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some(" Renamed ") })
+    assert s.pending_action == "edit"
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let read_payload = wr_t_payload(read_req.clone())?
+    assert read_payload.field("prNumber")?.as_u64()? == 7
+    assert read_payload.field("forgeRepository")?.as_str()? == source.repository
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Live title", "Newer host description", .None))
+    s.update(mut c)
+    let edit_req = wr_t_take(mut c)?
+    assert wr_t_name(edit_req)? == "forgeEditPr"
+    let payload = wr_t_payload(edit_req.clone())?
+    assert payload.field("title")?.as_str()? == "Renamed"
+    assert payload.field("body")?.as_str()? == "Newer host description"
+    assert payload.field("prNumber")?.as_u64()? == 7
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    wr_t_ok(mut c, edit_req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.title == "Renamed"
+    let .Some(details) = s.details("p1#7") else { assert false; return }
+    assert details.title == "Renamed" && details.body == "Newer host description"
+    assert s.edit_completions.len() == 1 && s.edit_completions[0].ok
+    assert s.refresh_count == 1 && s.notices.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+}
+
+test "sends the live title for a description-only edit" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_stale_details(source))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput {
+        body: .Some("Rewritten"), expected_body: .Some("Loaded body")
+    })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Live title", "Loaded body", .None))
+    s.update(mut c)
+    let edit_req = wr_t_take(mut c)?
+    assert wr_t_name(edit_req)? == "forgeEditPr"
+    let payload = wr_t_payload(edit_req.clone())?
+    assert payload.field("title")?.as_str()? == "Live title"
+    assert payload.field("body")?.as_str()? == "Rewritten"
+    wr_t_ok(mut c, edit_req)
+    s.update(mut c)
+    let .Some(details) = s.details("p1#7") else { assert false; return }
+    assert details.body == "Rewritten" && details.title == "Live title"
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.title == "Live title"
+    assert s.edit_completions.len() == 1 && s.edit_completions[0].ok
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "refuses a description edit started from a stale copy without writing" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let row_version = s.set_row(key, prior)
+    let details_version = s.set_details("p1#7", wr_t_stale_details(source))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput {
+        body: .Some("Rewritten"), expected_body: .Some("Loaded body")
+    })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Live title", "Newer host description", .None))
+    s.update(mut c)
+    assert c.take() is .None
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    let .Some(details) = s.details("p1#7") else { assert false; return }
+    assert details.body == "Loaded body"
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger"
+    assert s.notices[0].message == "The description changed since you started editing. Reload and reapply your edit."
+    assert s.notices[0].action is .None
+    assert s.refresh_count == 0 && s.pending_action.is_empty()
+    assert s.edit_completions.len() == 1 && !s.edit_completions[0].ok
+    assert c.receipts_idle()
+}
+
+test "writes nothing when neither field is edited or the title is blank" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let row_version = s.set_row(key, prior)
+    let details_version = s.set_details("p1#7", wr_t_stale_details(source))
+    assert !s.handle_edit(mut c, ctx, protocol.PrWriteEditInput {})
+    assert !s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some("   ") })
+    assert c.take() is .None
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.edit_completions.is_empty() && s.notices.is_empty()
+    assert s.refresh_count == 0 && s.pending_action.is_empty()
+    assert c.receipts_idle()
+}
+
+test "saves a scoped edit and drops it when the source is replaced first" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, prior)
+    let _ = s.set_details("p1#7", wr_t_review_details(.Some(source.clone())))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput {
+        title: .Some(" Renamed "), body: .Some("Notes")
+    })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .None))
+    s.update(mut c)
+    let held = wr_t_take(mut c)?
+    assert wr_t_name(held)? == "forgeEditPr"
+    let payload = wr_t_payload(held.clone())?
+    assert payload.field("prNumber")?.as_u64()? == 7
+    assert payload.field("title")?.as_str()? == "Renamed"
+    assert payload.field("body")?.as_str()? == "Notes"
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == wr_t_login(source)
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    let replacement_source = wr_t_source_replace_repository(source, "other/app")
+    let replacement = wr_t_scoped_pr(replacement_source, "")
+    let row_version = s.set_row(key, replacement)
+    let details_version = s.details_version("p1#7")
+    wr_t_ok(mut c, held)
+    s.update(mut c)
+    assert s.row_version(key) == row_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.title == "Land the thing"
+    assert protocol.source_identity(row.source) == protocol.source_identity(replacement.source)
+    assert s.details_version("p1#7") == details_version
+    let .Some(details) = s.details("p1#7") else { assert false; return }
+    assert details.body == ""
+    assert s.edit_completions.len() == 1 && !s.edit_completions[0].ok
+    assert s.refresh_count == 0 && s.notices.is_empty()
+    assert s.pending_action.is_empty() && c.take() is .None
+    assert c.receipts_idle()
+}
+
+test "keeps the replacement review busy when the old close fails" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_close(mut c, ctx)
+    assert s.pending_action == "close"
+    let close_req = wr_t_take(mut c)?
+    assert wr_t_name(close_req)? == "forgeClosePr"
+    let replacement_source = wr_t_source_replace_repository(source, "other/app")
+    let replacement = wr_t_scoped_pr(replacement_source, wr_t_head())
+    let row_version = s.set_row(key, replacement)
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput {
+        title: .Some("Current"), body: .Some("Notes")
+    })
+    assert s.pending_action == "edit"
+    wr_t_accept(mut c, close_req, 400, wr_t_error("old close failed"))
+    s.update(mut c)
+    assert s.pending_action == "edit"
+    assert s.notices.is_empty() && s.row_version(key) == row_version
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let read_payload = wr_t_payload(read_req.clone())?
+    assert read_payload.field("forgeRepository")?.as_str()? == "other/app"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .None))
+    s.update(mut c)
+    let edit_req = wr_t_take(mut c)?
+    assert wr_t_name(edit_req)? == "forgeEditPr"
+    let payload = wr_t_payload(edit_req.clone())?
+    assert payload.field("title")?.as_str()? == "Current"
+    assert payload.field("body")?.as_str()? == "Notes"
+    assert payload.field("forgeRepository")?.as_str()? == "other/app"
+    assert s.pending_action == "edit"
+    wr_t_ok(mut c, edit_req)
+    s.update(mut c)
+    assert s.pending_action.is_empty()
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.title == "Current" && row.state == "open"
+    assert protocol.source_identity(row.source) == protocol.source_identity(.Some(replacement_source))
+    assert s.edit_completions.len() == 1 && s.edit_completions[0].ok
+    assert s.refresh_count == 1 && s.notices.is_empty()
+    assert c.take() is .None && c.receipts_idle()
+}
+
+// ---- Optimistic state changes ----
+
+priv fn wr_t_optimistic_setup(source: protocol.Source, state_value: str, draft: bool) -> protocol.PrData {
+    let row = wr_t_scoped_pr(source, "")
+    row.state = state_value.clone()
+    row.is_draft = draft
+    move row
+}
+
+test "shows close in the store before the host answers and keeps it on success" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, start)
+    assert s.handle_close(mut c, ctx)
+    let .Some(optimistic) = s.row(key) else { assert false; return }
+    assert optimistic.state == "closed"
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeClosePr"
+    let payload = wr_t_payload(req.clone())?
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    wr_t_ok(mut c, req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "closed"
+    assert s.notices.is_empty() && s.pending_action.is_empty()
+    assert s.refresh_count == 0
+}
+
+test "shows reopen in the store before the host answers and keeps it on success" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_optimistic_setup(source, "closed", false)
+    let _ = s.set_row(key, start)
+    assert s.handle_reopen(mut c, ctx)
+    let .Some(optimistic) = s.row(key) else { assert false; return }
+    assert optimistic.state == "open"
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeReopenPr"
+    wr_t_ok(mut c, req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open"
+    assert s.notices.is_empty() && s.pending_action.is_empty()
+    assert s.refresh_count == 1
+}
+
+test "shows draft in the store before the host answers and keeps it on success" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_draft()
+    let start = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, start)
+    assert s.handle_draft(mut c, ctx)
+    let .Some(optimistic) = s.row(key) else { assert false; return }
+    assert optimistic.state == "draft" && optimistic.is_draft
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeConvertPrToDraft"
+    let payload = wr_t_payload(req.clone())?
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    assert payload.field("forgeAccount")?.field("login")?.as_str()? == wr_t_login(source)
+    wr_t_ok(mut c, req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "draft" && row.is_draft
+    assert s.notices.is_empty() && s.pending_action.is_empty()
+    assert s.refresh_count == 1
+}
+
+test "restores the previous review and reports the error when close fails" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let start = wr_t_scoped_pr(wr_t_source(), "")
+    let _ = s.set_row(key, start)
+    assert s.handle_close(mut c, ctx)
+    let optimistic = s.row_version(key)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeClosePr"
+    wr_t_accept(mut c, req, 400, wr_t_error("host refused"))
+    s.update(mut c)
+    assert s.row_version(key) != optimistic
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.title == "Land the thing"
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.notices[0].message == "host refused" && s.notices[0].action is .None
+    assert s.pending_action.is_empty() && s.refresh_count == 0
+}
+
+test "restores the previous review and reports the error when reopen fails" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let start = wr_t_optimistic_setup(wr_t_source(), "closed", false)
+    let _ = s.set_row(key, start)
+    assert s.handle_reopen(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeReopenPr"
+    wr_t_accept(mut c, req, 400, wr_t_error("host refused"))
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "closed"
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.notices[0].message == "host refused"
+    assert s.pending_action.is_empty() && s.refresh_count == 0
+}
+
+test "restores the previous review and reports the error when draft fails" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let start = wr_t_scoped_pr(wr_t_source_draft(), "")
+    let _ = s.set_row(key, start)
+    assert s.handle_draft(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeConvertPrToDraft"
+    wr_t_accept(mut c, req, 400, wr_t_error("host refused"))
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && !row.is_draft
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.notices[0].message == "host refused"
+    assert s.pending_action.is_empty() && s.refresh_count == 0
+}
+
+test "does not roll back over a newer poll of the same review but still surfaces the error" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, start)
+    assert s.handle_close(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeClosePr"
+    let newer = start.clone()
+    newer.title = "Refetched"
+    newer.state = "open"
+    let newer_version = s.set_row(key, newer)
+    wr_t_accept(mut c, req, 400, wr_t_error("host refused"))
+    s.update(mut c)
+    assert s.row_version(key) == newer_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.title == "Refetched" && row.state == "open"
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.notices[0].message == "host refused"
+}
+
+test "suppresses the error toast when a different review replaced the optimistic one" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, start)
+    assert s.handle_close(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeClosePr"
+    let different = start.clone()
+    different.number = 999
+    different.title = "Other PR"
+    different.state = "open"
+    let different_version = s.set_row(key, different)
+    wr_t_accept(mut c, req, 400, wr_t_error("host refused"))
+    s.update(mut c)
+    assert s.row_version(key) == different_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.number == 999 && row.title == "Other PR"
+    assert s.notices.is_empty() && s.pending_action.is_empty()
+}
+
+test "re-applies closed state if a background poll overwrote it before close succeeded" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, start)
+    assert s.handle_close(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeClosePr"
+    let polled = start.clone()
+    polled.title = "Refetched"
+    polled.state = "open"
+    let _ = s.set_row(key, polled)
+    wr_t_ok(mut c, req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "closed" && row.title == "Refetched"
+    assert s.notices.is_empty() && s.pending_action.is_empty()
+    assert s.refresh_count == 0
+}
+
+// ---- Merge queue and stacked PR actions ----
+
+test "enqueues and dequeues a PR and keeps state unchanged on failure" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    assert s.handle_enqueue(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeEnqueuePr"
+    let payload = wr_t_payload(req.clone())?
+    assert payload.field("prNumber")?.as_u64()? == 7
+    assert payload.field("expectedHeadSha")?.as_str()? == start.head_sha
+    assert payload.field("forgeRepository")?.as_str()? == source.repository
+    wr_t_ok(mut c, req)
+    s.update(mut c)
+    let .Some(queued) = s.row(key) else { assert false; return }
+    assert queued.is_merge_queue_enabled && queued.is_in_merge_queue
+    assert s.notices.len() == 1 && s.notices[0].tone == "success"
+    assert s.notices[0].message == "Added pull request #7 to the merge queue."
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+
+    assert s.handle_dequeue(mut c, ctx)
+    let dequeue_req = wr_t_take(mut c)?
+    assert wr_t_name(dequeue_req)? == "forgeDequeuePr"
+    let dequeue_payload = wr_t_payload(dequeue_req.clone())?
+    assert dequeue_payload.field("prNumber")?.as_u64()? == 7
+    wr_t_ok(mut c, dequeue_req)
+    s.update(mut c)
+    let .Some(dequeued) = s.row(key) else { assert false; return }
+    assert !dequeued.is_in_merge_queue && dequeued.merge_queue is .None
+    assert dequeued.is_merge_queue_enabled
+    assert s.notices.len() == 2 && s.notices[1].tone == "info"
+    assert s.notices[1].message == "Removed pull request #7 from the merge queue."
+    assert s.refresh_count == 2 && s.pending_action.is_empty()
+
+    let row_version = s.row_version(key)
+    assert s.handle_enqueue(mut c, ctx)
+    let failed = wr_t_take(mut c)?
+    assert wr_t_name(failed)? == "forgeEnqueuePr"
+    wr_t_accept(mut c, failed, 400, wr_t_error("queue refused"))
+    s.update(mut c)
+    assert s.row_version(key) == row_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert !row.is_in_merge_queue && row.merge_queue is .None
+    assert s.notices.len() == 3 && s.notices[2].tone == "danger"
+    assert s.notices[2].message == "queue refused"
+    assert s.refresh_count == 2 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "links, restacks, and merges stacks while updating prStacks cache" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    assert s.handle_link_stack(mut c, ctx)
+    let link_req = wr_t_take(mut c)?
+    assert wr_t_name(link_req)? == "forgeLinkPrStack"
+    let link_payload = wr_t_payload(link_req.clone())?
+    assert link_payload.field("prNumber")?.as_u64()? == 7
+    assert link_payload.field("forgeRepository")?.as_str()? == source.repository
+    wr_t_accept(mut c, link_req, 200, "{\"result\":{\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let .Some(linked) = s.stack("p1#7") else { assert false; return }
+    assert linked.kind == "derived" && linked.base == "main" && linked.layers.len() == 2
+    assert s.notices.len() == 1 && s.notices[0].tone == "success"
+    assert s.notices[0].message == "Linked pull request stack."
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    let restack_payload = wr_t_payload(restack_req.clone())?
+    assert restack_payload.field("prNumber")?.as_u64()? == 7
+    assert restack_payload.field("expectedLayers")?.kind()? is .Array
+    let layers = restack_payload.field("expectedLayers")?
+    let layer = layers.next_elem()?
+    let .Some(pin_row) = layer else { assert false; return }
+    assert pin_row.field("number")?.as_u64()? == 7
+    assert pin_row.field("headBranch")?.as_str()? == "feature"
+    assert pin_row.field("headSha")?.as_str()? == start.head_sha
+    assert !wr_t_has(restack_payload, "targetBaseBranch")?
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":2,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    assert s.stack("p1#7") is .Some(_)
+    assert s.notices.len() == 2 && s.notices[1].tone == "success"
+    assert s.notices[1].message == "Restacked 2 layer(s)."
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 0))
+    s.update(mut c)
+    assert s.refresh_count == 2 && s.pending_action.is_empty() && c.take() is .None
+
+    assert s.handle_merge_stack(mut c, ctx, pins, "squash", .None)
+    let queued_req = wr_t_take(mut c)?
+    assert wr_t_name(queued_req)? == "forgeMergePrStack"
+    let queued_payload = wr_t_payload(queued_req.clone())?
+    assert queued_payload.field("method")?.as_str()? == "squash"
+    assert queued_payload.field("expectedLayers")?.kind()? is .Array
+    wr_t_accept(mut c, queued_req, 200, "{\"result\":{\"status\":\"queued\",\"completedNumbers\":[],\"queuedNumber\":7}}")
+    s.update(mut c)
+    assert s.notices.len() == 3 && s.notices[2].tone == "info"
+    assert s.notices[2].message == "Stack merge paused: #7 is in the merge queue."
+    assert s.refresh_count == 3 && s.pending_action.is_empty()
+
+    assert s.handle_merge_stack(mut c, ctx, pins, "squash", .None)
+    let merged_req = wr_t_take(mut c)?
+    assert wr_t_name(merged_req)? == "forgeMergePrStack"
+    wr_t_accept(mut c, merged_req, 200, "{\"result\":{\"status\":\"merged\",\"completedNumbers\":[7,8]}}")
+    s.update(mut c)
+    assert s.notices.len() == 4 && s.notices[3].tone == "success"
+    assert s.notices[3].message == "Merged 2 pull request(s)."
+    assert s.refresh_count == 4 && s.pending_action.is_empty()
+
+    assert s.handle_merge_stack(mut c, ctx, pins, "squash", .None)
+    let partial_req = wr_t_take(mut c)?
+    assert wr_t_name(partial_req)? == "forgeMergePrStack"
+    wr_t_accept(mut c, partial_req, 200, "{\"result\":{\"status\":\"partial\",\"completedNumbers\":[7]}}")
+    s.update(mut c)
+    assert s.notices.len() == 5 && s.notices[4].tone == "info"
+    assert s.notices[4].message == "Merged 1 layer(s). Refresh to check status."
+    assert s.refresh_count == 5 && s.pending_action.is_empty() && c.take() is .None
+}
+
+// ---- Local checkout after a restack ----
+
+test "follows the rewritten remote branch" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    let fetch_payload = wr_t_payload(fetch_req.clone())?
+    assert fetch_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo-worktree"
+    assert fetch_payload.field("remote")?.as_str()? == "origin"
+    assert fetch_payload.field("prune")?.as_bool()? == false
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    let status_payload = wr_t_payload(status_req.clone())?
+    assert status_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo-worktree"
+    assert status_payload.field("detail")?.as_str()? == "summary"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 2))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    assert wr_t_name(pull_req)? == "gitPullRebase"
+    let pull_payload = wr_t_payload(pull_req.clone())?
+    assert pull_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo-worktree"
+    assert pull_payload.field("remote")?.as_str()? == "origin"
+    assert pull_payload.field("preserveLocalChanges")?.as_bool()? == false
+    wr_t_ok(mut c, pull_req)
+    s.update(mut c)
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    assert s.notices.len() == 1 && s.notices[0].message == "Restacked 1 layer(s)."
+    assert c.take() is .None && c.receipts_idle()
+}
+
+test "still follows it when a poll reports the new head first" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    let polled = start.clone()
+    polled.head_sha = std.text.repeat("b", 40)
+    let _ = s.set_row(key, polled)
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    assert s.notices.len() == 1 && s.notices[0].tone == "success"
+    assert s.notices[0].message == "Restacked 1 layer(s)."
+    assert s.stack("p1#7") is .Some(_)
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 2))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    assert wr_t_name(pull_req)? == "gitPullRebase"
+    wr_t_ok(mut c, pull_req)
+    s.update(mut c)
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.head_sha == polled.head_sha
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "follows the layers a failed restack had already rewritten" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 400, wr_t_error("Conflict while restacking PR #8"))
+    s.update(mut c)
+    assert !s.has_stack("p1#7")
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.notices[0].message == "Conflict while restacking PR #8"
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 2))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    assert wr_t_name(pull_req)? == "gitPullRebase"
+    wr_t_ok(mut c, pull_req)
+    s.update(mut c)
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "leaves the checkout alone when another branch is checked out" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("other", "origin/other", 2))
+    s.update(mut c)
+    assert c.take() is .None
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    assert s.notices.len() == 1 && s.notices[0].tone == "success"
+}
+
+test "leaves the checkout alone when the branch did not move" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 0))
+    s.update(mut c)
+    assert c.take() is .None
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    assert s.notices.len() == 1 && s.notices[0].tone == "success"
+}
+
+test "does not touch any checkout for a review opened without one" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    ctx.skip_local_sync = true
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    assert c.take() is .None
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    assert c.receipts_idle()
+}
+
+test "reports a failed pull and still refreshes" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 2))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    assert wr_t_name(pull_req)? == "gitPullRebase"
+    wr_t_accept(mut c, pull_req, 400, wr_t_error("rebase stopped"))
+    s.update(mut c)
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    assert s.notices.len() == 2
+    let notice = s.notices[1].clone()
+    assert notice.tone == "danger" && notice.message == "rebase stopped"
+    assert notice.action is .None && notice.description.is_empty()
+    assert c.take() is .None
+}
+
+// ---- Guards: authority, requests, read separation, malformed data ----
+
+test "admin retry merges with admin true on the unchanged row" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let first = wr_t_take(mut c)?
+    assert wr_t_name(first)? == "forgeMergePrAtHead"
+    wr_t_accept(mut c, first, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    assert s.notices.len() == 1
+    let action_opt = s.notices[0].action.clone()
+    let .Some(action) = action_opt else { assert false; return }
+    assert s.retry_admin(mut c, action, ctx)
+    let retry_req = wr_t_take(mut c)?
+    assert wr_t_name(retry_req)? == "forgeMergePrAtHead"
+    let payload = wr_t_payload(retry_req.clone())?
+    assert payload.field("admin")?.as_bool()? == true
+    assert payload.field("method")?.as_str()? == "squash"
+    wr_t_ok(mut c, retry_req)
+    s.update(mut c)
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    wr_t_accept(mut c, read_req, 200, wr_t_details_reply(7, "Land the thing", "", .Some(prior)))
+    s.update(mut c)
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+    assert s.notices.len() == 2 && s.notices[1].message == "Merge requested. Refresh to check its progress."
+}
+
+test "unsourced conditional merges fail closed without an unconditional fallback" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let row = wr_t_open_pr()
+    row.head_sha = wr_t_head()
+    let row_version = s.set_row(key, row)
+    let started = s.handle_merge(mut c, ctx, "squash", false)
+    assert !started
+    assert c.take() is .None && c.receipts_idle()
+    assert s.row_version(key) == row_version
+    let .Some(stored) = s.row(key) else { assert false; return }
+    assert stored.state == "open" && stored.head_sha == row.head_sha
+    assert s.notices.len() == 1
+    assert s.notices[0].tone == "danger" && s.notices[0].message == "Permission denied"
+    assert s.notices[0].action is .None
+    assert s.refresh_count == 0 && s.pending_action.is_empty()
+}
+
+test "fails closed without host scopes for optimistic and edit actions" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    c.scopes = 0
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_scoped_pr(source, "")
+    let row_version = s.set_row(key, start)
+    assert !s.handle_close(mut c, ctx)
+    assert s.row_version(key) != row_version
+    let .Some(restored) = s.row(key) else { assert false; return }
+    assert restored.state == "open" && restored.title == "Land the thing"
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.notices[0].message == "Permission denied"
+    assert s.pending_action.is_empty() && c.take() is .None
+
+    let edit_started = s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some("Renamed") })
+    assert !edit_started
+    assert s.notices.len() == 2 && s.notices[1].message == "Permission denied"
+    assert s.edit_completions.len() == 1 && !s.edit_completions[0].ok
+    assert s.pending_action.is_empty() && c.take() is .None
+
+    let merge_started = s.handle_merge(mut c, ctx, "squash", false)
+    assert !merge_started
+    assert s.notices.len() == 3 && s.notices[2].message == "Permission denied"
+    assert s.pending_action.is_empty() && c.take() is .None && c.receipts_idle()
+}
+
+test "drops late replies after host epoch change and releases old receipts" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let start = wr_t_open_pr()
+    let row_version = s.set_row(key, start)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    assert s.pending_action == "merge"
+    c.epoch += 1
+    s.update(mut c)
+    assert s.pending_action.is_empty()
+    assert s.row_version(key) == row_version
+    let .Some(row) = s.row(key) else { assert false; return }
+    assert row.state == "open" && row.title == "Land the thing"
+    assert s.notices.is_empty() && s.refresh_count == 0
+    assert c.take() is .None && c.receipts_idle()
+}
+
+test "keeps PR read refresh separate from pending write actions" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let start = wr_t_scoped_pr(source, "")
+    let _ = s.set_row(key, start)
+    assert s.handle_close(mut c, ctx)
+    assert s.pending_action == "close"
+    let ctx_refresh = PrWriteContext {
+        location: wr_t_loc("/repo"), pr_key: key.clone(), branch: "feature", project_id: "p1"
+    }
+    let world = GitRefreshWorld {
+        projects: [GitRefreshProject { id: "p1", location: wr_t_loc("/repo") }],
+        source_batch_available: true
+    }
+    let g = git_refresh_new(c.host_id.clone(), c.epoch)
+    let refresh_opt = s.refresh(mut c, ctx_refresh, mut g, world.clone())
+    let .Some(refresh) = refresh_opt else { assert false; return }
+    assert s.is_refreshing && s.pending_action == "close"
+    assert refresh.output.calls.len() >= 1
+    let first_call = refresh.output.calls[0].clone()
+    assert first_call.kind == .PollPr && first_call.branch == "feature"
+    let second_opt = s.refresh(mut c, ctx_refresh, mut g, world.clone())
+    assert second_opt is .None
+    s.finish_refresh(refresh.generation)
+    assert !s.is_refreshing && s.pending_action == "close"
+    let close_req = wr_t_take(mut c)?
+    assert wr_t_name(close_req)? == "forgeClosePr"
+    wr_t_ok(mut c, close_req)
+    s.update(mut c)
+    assert s.pending_action.is_empty()
+}
+
+test "treats malformed edit read data as a failure without writing" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source()
+    let prior = wr_t_scoped_pr(source, "")
+    let row_version = s.set_row(key, prior)
+    let details_version = s.set_details("p1#7", wr_t_stale_details(source))
+    assert s.handle_edit(mut c, ctx, protocol.PrWriteEditInput { title: .Some("Renamed") })
+    let read_req = wr_t_take(mut c)?
+    assert wr_t_name(read_req)? == "forgeGetPrDetails"
+    let _ = c.accept(read_req, 200, "{\"result\":{\"details\":{\"number\":7}}}", "")
+    s.update(mut c)
+    assert c.take() is .None
+    assert s.row_version(key) == row_version && s.details_version("p1#7") == details_version
+    assert s.edit_completions.len() == 1 && !s.edit_completions[0].ok
+    assert s.notices.len() == 1 && s.notices[0].tone == "danger"
+    assert s.pending_action.is_empty() && s.refresh_count == 0 && c.receipts_idle()
+}
+
+test "forwards stack merge numbers and restack target branches" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "main")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    let restack_payload = wr_t_payload(restack_req.clone())?
+    assert restack_payload.field("targetBaseBranch")?.as_str()? == "main"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":0,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    assert s.notices.len() == 1 && s.notices[0].message == "Stack is already up to date."
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/other", 0))
+    s.update(mut c)
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+
+    assert s.handle_merge_stack(mut c, ctx, pins, "squash", .Some(3))
+    let merge_req = wr_t_take(mut c)?
+    assert wr_t_name(merge_req)? == "forgeMergePrStack"
+    let merge_payload = wr_t_payload(merge_req.clone())?
+    assert merge_payload.field("stackNumber")?.as_u64()? == 3
+    wr_t_accept(mut c, merge_req, 200, "{\"result\":{\"status\":\"queued\",\"completedNumbers\":[]}}")
+    s.update(mut c)
+    assert s.notices.len() == 2 && s.notices[1].tone == "info"
+    assert s.notices[1].message == "Stack merge queued."
+    assert s.refresh_count == 2 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "reports native stacks unavailable when linking returns no stack" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    assert s.handle_link_stack(mut c, ctx)
+    let req = wr_t_take(mut c)?
+    assert wr_t_name(req)? == "forgeLinkPrStack"
+    wr_t_accept(mut c, req, 200, "{\"result\":{\"stack\":null}}")
+    s.update(mut c)
+    assert s.has_stack("p1#7") && s.stack("p1#7") is .None
+    assert s.notices.len() == 1 && s.notices[0].tone == "info"
+    assert s.notices[0].message == "Native stacks are unavailable for this repository."
+    assert s.refresh_count == 1 && s.pending_action.is_empty() && c.take() is .None
+}
+
+test "failed stash retry reports the error without offering another retry" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let fetch_req = wr_t_take(mut c)?
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 2))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    wr_t_accept(mut c, pull_req, 400, wr_t_error("git pull failed: local changes would be overwritten"))
+    s.update(mut c)
+    let .Some(action) = wr_t_last_notice(s).action else { assert false; return }
+    assert action.kind == "stash-pull-retry"
+    assert s.retry_stash_pull(mut c, action)
+    let retry_req = wr_t_take(mut c)?
+    assert wr_t_name(retry_req)? == "gitPullRebase"
+    wr_t_accept(mut c, retry_req, 400,
+        wr_t_error("git pull failed: local changes would be overwritten"))
+    s.update(mut c)
+    let notice = wr_t_last_notice(s)
+    assert notice.tone == "danger" && notice.timeout_zero == false
+    assert notice.message == "git pull failed: local changes would be overwritten"
+    assert notice.action is .None
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    assert c.take() is .None && c.receipts_idle()
+}
+
+test "dirty pull failure offers a stash retry that preserves local changes" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_checkout_ctx(key, "p1")
+    let source = wr_t_source_stack()
+    let start = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, start)
+    let pins = wr_t_pins()
+    assert s.handle_restack(mut c, ctx, pins, "")
+    let restack_req = wr_t_take(mut c)?
+    assert wr_t_name(restack_req)? == "forgeRestackPr"
+    wr_t_accept(mut c, restack_req, 200, "{\"result\":{\"updatedCount\":1,\"stack\":${wr_t_stack_json()}}}")
+    s.update(mut c)
+    let fetch_req = wr_t_take(mut c)?
+    assert wr_t_name(fetch_req)? == "gitFetch"
+    wr_t_ok(mut c, fetch_req)
+    s.update(mut c)
+    let status_req = wr_t_take(mut c)?
+    assert wr_t_name(status_req)? == "getGitStatus"
+    wr_t_accept(mut c, status_req, 200, wr_t_status_reply("feature", "origin/feature", 2))
+    s.update(mut c)
+    let pull_req = wr_t_take(mut c)?
+    assert wr_t_name(pull_req)? == "gitPullRebase"
+    wr_t_accept(mut c, pull_req, 400, wr_t_error("git pull failed: local changes would be overwritten"))
+    s.update(mut c)
+    assert s.refresh_count == 1 && s.pending_action.is_empty()
+    let notice = wr_t_last_notice(s)
+    assert notice.tone == "danger" && notice.timeout_zero
+    assert notice.message == "git pull failed: local changes would be overwritten"
+    let action_opt = notice.action.clone()
+    let .Some(action) = action_opt else { assert false; return }
+    assert action.kind == "stash-pull-retry" && action.label == "Stash & Pull"
+    assert s.retry_stash_pull(mut c, action)
+    let retry_req = wr_t_take(mut c)?
+    assert wr_t_name(retry_req)? == "gitPullRebase"
+    let retry_payload = wr_t_payload(retry_req.clone())?
+    assert retry_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo-worktree"
+    assert retry_payload.field("remote")?.as_str()? == "origin"
+    assert retry_payload.field("preserveLocalChanges")?.as_bool()? == true
+    wr_t_ok(mut c, retry_req)
+    s.update(mut c)
+    assert s.refresh_count == 2 && c.take() is .None && c.receipts_idle()
+}
+
+test "rejects a held admin or stash retry after switching to another host" {
+    let c = provide { std.sys.Host } { wr_t_conn()? }
+    let s = PrWriteActions.new()
+    let key = wr_t_key()
+    let ctx = wr_t_ctx(key, "p1")
+    let source = wr_t_source_admin()
+    let prior = wr_t_scoped_pr(source, wr_t_head())
+    let _ = s.set_row(key, prior)
+    assert s.handle_merge(mut c, ctx, "squash", false)
+    let held = wr_t_take(mut c)?
+    wr_t_accept(mut c, held, 400, wr_t_error("base branch policy"))
+    s.update(mut c)
+    let old_action_opt = s.notices[0].action.clone()
+    let .Some(old_action) = old_action_opt else { assert false; return }
+    c.host_id = "host-b"
+    let _ = s.update(mut c)
+    assert s.notices.is_empty()
+    let other_version = s.set_row(key, wr_t_open_pr())
+    assert other_version == 1
+    assert !s.retry_admin(mut c, old_action, ctx)
+    assert c.take() is .None && s.pending_action.is_empty()
+    let stash_action = PrWriteNoticeAction {
+        kind: "stash-pull-retry", label: "Stash & Pull",
+        location: GitRefreshLocation.json(wr_t_loc("/repo-worktree")), remote: "origin",
+        owner: "stale-owner"
+    }
+    assert !s.retry_stash_pull(mut c, stash_action)
+    assert c.take() is .None
+}

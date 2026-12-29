@@ -1,0 +1,449 @@
+/// On-demand deferred history item detail coordinator over the bounded
+/// `thread-history-item` route. Reads are keyed by the current connection
+/// authority, view/host thread identity, item id and caller row source token.
+/// One in-flight read is shared, cancelled only after the last caller releases,
+/// and completed details are retained in a bounded 32-entry / 8 MiB cache.
+/// Every reply is fenced by owner, server event epoch, live phase, route scope
+/// and contract, then parsed by the shared located-item validator.
+namespace state
+
+pub const HISTORY_DETAIL_MAX_CACHE_BYTES: u64 = 8388608
+pub const HISTORY_DETAIL_MAX_CACHE_ENTRIES: u64 = 32
+
+pub struct HistoryDetailSource {
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub item_id: str = ""
+    /// Caller row-instance identity. Replacing a row under the same id must
+    /// change this token so a late old read cannot satisfy the new row.
+    pub source: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum HistoryDetailCallState { Cached, Pending, Ready, Failed, Cancelled, Stale }
+
+pub struct HistoryDetailCall {
+    pub id: u64 = 0
+    pub state: HistoryDetailCallState = .Failed
+    pub item: Option<Item> = .None
+    pub error: str = ""
+    pub message: str = ""
+    pub status: u64 = 0
+    pub source: HistoryDetailSource = HistoryDetailSource {}
+    pub pending: u64 = 0
+}
+
+priv struct HistoryDetailPending {
+    id: u64 = 0
+    owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    origin: str = ""
+    view_thread_id: str = ""
+    host_thread_id: str = ""
+    item_id: str = ""
+    source: u64 = 0
+    token: u64 = 0
+    readers: u64 = 0
+    active: bool = true
+}
+
+priv struct HistoryDetailCacheEntry {
+    owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    view_thread_id: str = ""
+    host_thread_id: str = ""
+    item_id: str = ""
+    source: u64 = 0
+    item: Item = Item { id: "", kind: "", status: "" }
+    bytes: u64 = 0
+}
+
+pub struct HistoryDetailState {
+    priv cache: Vec<HistoryDetailCacheEntry> = []
+    priv pending: Vec<HistoryDetailPending> = []
+    priv calls: Vec<HistoryDetailCall> = []
+    priv next_call: u64 = 1
+    priv next_pending: u64 = 1
+}
+
+pub fn history_detail_new() -> HistoryDetailState { HistoryDetailState {} }
+
+pub fn history_detail_cache_len(state: HistoryDetailState) -> u64 { state.cache.len() }
+
+pub fn history_detail_cache_bytes(state: HistoryDetailState) -> u64 {
+    let total = 0u64
+    for entry in state.cache { total = total.saturating_add(entry.bytes) }
+    total
+}
+
+pub fn history_detail_pending_count(state: HistoryDetailState) -> u64 { state.pending.len() }
+
+pub fn history_detail_call(state: HistoryDetailState, call_id: u64) -> Option<HistoryDetailCall> {
+    for i in 0..state.calls.len() {
+        if state.calls[i].id == call_id { return .Some(state.calls[i].clone()) }
+    }
+    .None
+}
+
+priv fn hd_call_slot(state: HistoryDetailState, call_id: u64) -> Option<u64> {
+    for i in 0..state.calls.len() {
+        if state.calls[i].id == call_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hd_pending_slot(state: HistoryDetailState, pending_id: u64) -> Option<u64> {
+    for i in 0..state.pending.len() {
+        if state.pending[i].id == pending_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hd_owner_known(owner: CatalogAuthority) -> bool {
+    !owner.host.is_empty() && !owner.client.is_empty() && !owner.endpoint.is_empty()
+}
+
+priv fn hd_slot_fields_match(owner: CatalogAuthority, view_id: str, host_id: str,
+    item_id: str, source: HistoryDetailSource, c: Connection) -> bool {
+    view_id == source.view_thread_id && host_id == source.host_thread_id &&
+        item_id == source.item_id && CatalogAuthority.matches(owner, c)
+}
+
+priv fn hd_cache_slot(state: HistoryDetailState, c: Connection,
+    source: HistoryDetailSource) -> Option<u64> {
+    for i in 0..state.cache.len() {
+        if state.cache[i].source != source.source { continue }
+        if hd_slot_fields_match(state.cache[i].owner, state.cache[i].view_thread_id,
+            state.cache[i].host_thread_id, state.cache[i].item_id, source, c) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn hd_cache_slot_any_source(state: HistoryDetailState, c: Connection,
+    pending: HistoryDetailPending) -> Option<u64> {
+    for i in 0..state.cache.len() {
+        if state.cache[i].view_thread_id == pending.view_thread_id &&
+            state.cache[i].host_thread_id == pending.host_thread_id &&
+            state.cache[i].item_id == pending.item_id &&
+            CatalogAuthority.matches(state.cache[i].owner, c) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn hd_active_pending_slot(state: HistoryDetailState, c: Connection,
+    source: HistoryDetailSource) -> Option<u64> {
+    for i in 0..state.pending.len() {
+        if !state.pending[i].active { continue }
+        if state.pending[i].source != source.source { continue }
+        if state.pending[i].origin != c.origin { continue }
+        if hd_slot_fields_match(state.pending[i].owner, state.pending[i].view_thread_id,
+            state.pending[i].host_thread_id, state.pending[i].item_id, source, c) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn hd_supersede_active(mut state: HistoryDetailState, c: Connection,
+    source: HistoryDetailSource) {
+    for i in 0..state.pending.len() {
+        if !state.pending[i].active { continue }
+        if state.pending[i].view_thread_id == source.view_thread_id &&
+            state.pending[i].host_thread_id == source.host_thread_id &&
+            state.pending[i].item_id == source.item_id &&
+            CatalogAuthority.matches(state.pending[i].owner, c) {
+            state.pending[i].active = false
+        }
+    }
+}
+
+priv fn hd_new_call(mut state: HistoryDetailState, source: HistoryDetailSource,
+    call_state: HistoryDetailCallState, move item: Option<Item>, status: u64, error: str,
+    message: str, pending_id: u64) -> u64 {
+    let id = state.next_call
+    state.next_call += 1
+    state.calls.push(HistoryDetailCall {
+        id, state: call_state, item, status, error: error.clone(),
+        message: message.clone(), source: source.clone(), pending: pending_id
+    })
+    id
+}
+
+priv fn hd_complete_calls(mut state: HistoryDetailState, pending_id: u64,
+    call_state: HistoryDetailCallState, item: Option<Item>, status: u64, error: str,
+    message: str) {
+    for i in 0..state.calls.len() {
+        if state.calls[i].pending != pending_id || state.calls[i].state != .Pending { continue }
+        state.calls[i].state = call_state
+        state.calls[i].item = item.clone()
+        state.calls[i].status = status
+        state.calls[i].error = error.clone()
+        state.calls[i].message = message.clone()
+        state.calls[i].pending = 0
+    }
+}
+
+priv fn hd_string_bytes(value: str) -> u64 {
+    16u64.saturating_add(protocol.utf16_len(value).saturating_mul(2u64))
+}
+
+/// Content-size estimate matching the renderer's string/field heuristic so one
+/// response cannot pin more than the bounded detail cache budget.
+pub fn history_detail_estimate_item_bytes(item: Item) -> u64 {
+    let bytes = 16u64
+    bytes = bytes.saturating_add(hd_string_bytes(item.id))
+    bytes = bytes.saturating_add(hd_string_bytes(item.parent))
+    bytes = bytes.saturating_add(hd_string_bytes(item.kind))
+    bytes = bytes.saturating_add(hd_string_bytes(item.status))
+    bytes = bytes.saturating_add(hd_string_bytes(item.payload))
+    bytes = bytes.saturating_add(hd_string_bytes(item.text))
+    bytes = bytes.saturating_add(hd_string_bytes(item.caption))
+    bytes = bytes.saturating_add(hd_string_bytes(item.elapsed))
+    bytes = bytes.saturating_add(hd_string_bytes(item.timestamp))
+    bytes = bytes.saturating_add(hd_string_bytes(item.turn_start))
+    bytes = bytes.saturating_add(hd_string_bytes(item.turn_end))
+    bytes = bytes.saturating_add(hd_string_bytes(item.worked_label))
+    for i in 0..item.streams.len() {
+        bytes = bytes.saturating_add(16u64)
+        bytes = bytes.saturating_add(hd_string_bytes(item.streams[i].role))
+        bytes = bytes.saturating_add(hd_string_bytes(item.streams[i].prefix))
+        bytes = bytes.saturating_add(hd_string_bytes(item.streams[i].tail()))
+    }
+    bytes
+}
+
+priv fn hd_cache_store(mut state: HistoryDetailState, c: Connection,
+    pending: HistoryDetailPending, item: Item) {
+    let bytes = history_detail_estimate_item_bytes(item)
+    if bytes > HISTORY_DETAIL_MAX_CACHE_BYTES { return }
+    if hd_cache_slot_any_source(state, c, pending) is .Some(slot) {
+        let _ = state.cache.try_remove(slot)
+    }
+    state.cache.push(HistoryDetailCacheEntry {
+        owner: pending.owner.clone(), view_thread_id: pending.view_thread_id.clone(),
+        host_thread_id: pending.host_thread_id.clone(), item_id: pending.item_id.clone(),
+        source: pending.source, item: item.clone(), bytes
+    })
+    while state.cache.len() > HISTORY_DETAIL_MAX_CACHE_ENTRIES ||
+        history_detail_cache_bytes(state) > HISTORY_DETAIL_MAX_CACHE_BYTES {
+        if state.cache.is_empty() { break }
+        let _ = state.cache.try_remove(0)
+    }
+}
+
+priv fn hd_cancel_receipt(mut c: Connection, pending: HistoryDetailPending) {
+    if pending.token == 0 { return }
+    if !CatalogAuthority.matches(pending.owner, c) { return }
+    if c.issued_to(pending.token, pending.owner) {
+        let _ = c.retract(pending.token)
+    }
+}
+
+/// Acquire one deferred history item detail. A completed cached row for the
+/// same source resolves immediately; a matching in-flight read is shared;
+/// otherwise one bounded read is issued for the current connection owner. A
+/// different source for the same row supersedes the active read without
+/// cancelling its readers, so a late old reply can never replace newer data.
+pub fn history_detail_acquire(mut state: HistoryDetailState, mut c: Connection,
+    source: HistoryDetailSource) -> u64 {
+    if source.view_thread_id.is_empty() || source.host_thread_id.is_empty() ||
+        source.item_id.is_empty() {
+        return hd_new_call(mut state, source, .Failed, .None, 0u64, "invalid",
+            "History detail source is incomplete.", 0)
+    }
+    let owner = CatalogAuthority.capture(c)
+    if !hd_owner_known(owner) {
+        return hd_new_call(mut state, source, .Stale, .None, 0u64, "owner_unavailable",
+            "History detail owner is unavailable.", 0)
+    }
+    if hd_cache_slot(state, c, source) is .Some(slot) {
+        let .Some(entry) = state.cache.try_remove(slot) else {
+            return hd_new_call(mut state, source, .Failed, .None, 0u64, "request_failed",
+                "History detail cache entry disappeared.", 0)
+        }
+        let item = entry.item.clone()
+        state.cache.push(move entry)
+        return hd_new_call(mut state, source, .Cached, .Some(item), 200u64, "", "", 0)
+    }
+    if c.phase != .Live {
+        return hd_new_call(mut state, source, .Stale, .None, 0u64, "offline",
+            "The thread's host is not connected.", 0)
+    }
+    if c.awaiting_baseline() {
+        return hd_new_call(mut state, source, .Stale, .None, 0u64, "stale",
+            "The thread's host is resynchronizing.", 0)
+    }
+    if !c.permits("thread-history-item") || c.contract.is_none() {
+        return hd_new_call(mut state, source, .Failed, .None, 0u64, "scopes",
+            "History detail read is not permitted.", 0)
+    }
+    if c.grant.access.is_empty() {
+        return hd_new_call(mut state, source, .Failed, .None, 0u64, "grant",
+            "History detail read has no credential.", 0)
+    }
+    if hd_active_pending_slot(state, c, source) is .Some(slot) {
+        state.pending[slot].readers += 1
+        let pending_id = state.pending[slot].id
+        return hd_new_call(mut state, source, .Pending, .None, 0u64, "", "", pending_id)
+    }
+    if c.jobs.len() >= 32 {
+        return hd_new_call(mut state, source, .Failed, .None, 0u64, "limit",
+            "History detail request limit reached.", 0)
+    }
+    hd_supersede_active(mut state, c, source)
+    let path_opt: Option<str> = try protocol.bounded_located_item_path(
+        source.host_thread_id, source.item_id)
+    let .Some(path) = path_opt else {
+        return hd_new_call(mut state, source, .Failed, .None, 0u64, "invalid",
+            "History detail source cannot form a request path.", 0)
+    }
+    let token_opt: Option<u64> = try c.request_json("thread-history-item",
+        Command { path: move path })
+    let .Some(token) = token_opt else {
+        return hd_new_call(mut state, source, .Failed, .None, 0u64, "request_failed",
+            "History detail request was rejected.", 0)
+    }
+    let pending_id = state.next_pending
+    state.next_pending += 1
+    state.pending.push(HistoryDetailPending {
+        id: pending_id, owner: CatalogAuthority.capture(c), origin: c.origin.clone(),
+        view_thread_id: source.view_thread_id.clone(),
+        host_thread_id: source.host_thread_id.clone(),
+        item_id: source.item_id.clone(), source: source.source, token, readers: 1u64,
+        active: true
+    })
+    hd_new_call(mut state, source, .Pending, .None, 0u64, "", "", pending_id)
+}
+
+/// Poll every pending detail read. Returns whether any call or pending state
+/// changed. Owner, event epoch, live phase, route scope and contract are
+/// checked before a receipt is consumed; a stale owner never touches another
+/// connection's jobs even when the token numbers collide.
+pub fn history_detail_poll(mut state: HistoryDetailState, mut c: Connection) -> bool {
+    let changed = false
+    let i = 0u64
+    while i < state.pending.len() {
+        let pending = state.pending[i].clone()
+        if !CatalogAuthority.matches(pending.owner, c) {
+            let _ = state.pending.try_remove(i)
+            hd_complete_calls(mut state, pending.id, .Stale, .None, 0u64,
+                "connection_changed", "History detail connection changed.")
+            changed = true
+            continue
+        }
+        if pending.origin != c.origin {
+            let _ = state.pending.try_remove(i)
+            hd_cancel_receipt(mut c, pending)
+            hd_complete_calls(mut state, pending.id, .Stale, .None, 0u64,
+                "origin_changed", "History detail epoch changed.")
+            changed = true
+            continue
+        }
+        if c.phase != .Live {
+            let _ = state.pending.try_remove(i)
+            hd_cancel_receipt(mut c, pending)
+            hd_complete_calls(mut state, pending.id, .Stale, .None, 0u64,
+                "offline", "The thread's host is not connected.")
+            changed = true
+            continue
+        }
+        if !c.permits("thread-history-item") || c.contract.is_none() {
+            let _ = state.pending.try_remove(i)
+            hd_cancel_receipt(mut c, pending)
+            hd_complete_calls(mut state, pending.id, .Stale, .None, 0u64,
+                "scopes", "History detail read is not permitted.")
+            changed = true
+            continue
+        }
+        let .Some(reply) = c.receipt(pending.token) else {
+            if (c.jobs.any { job => job.token == pending.token }) {
+                i += 1
+                continue
+            }
+            let _ = state.pending.try_remove(i)
+            hd_complete_calls(mut state, pending.id, .Stale, .None, 0u64,
+                "receipt_lost", "History detail reply is no longer available.")
+            changed = true
+            continue
+        }
+        let _ = state.pending.try_remove(i)
+        if !reply.ok() {
+            let code = if reply.error.is_empty() { "request_failed" } else { reply.error.clone() }
+            let message = reply.explanation().to_owned()
+            hd_complete_calls(mut state, pending.id, .Failed, .None, reply.code, code, message)
+            changed = true
+            continue
+        }
+        let parsed = bounded_reads_located_item(reply.data, pending.item_id)
+        let .Some(located) = parsed else {
+            hd_complete_calls(mut state, pending.id, .Failed, .None, reply.code,
+                "invalid_response",
+                "History detail response was malformed or had a different item identity.")
+            changed = true
+            continue
+        }
+        if located.item.details_deferred {
+            hd_complete_calls(mut state, pending.id, .Failed, .None, reply.code,
+                "invalid_response", "History detail response still deferred the item body.")
+            changed = true
+            continue
+        }
+        if pending.active && pending.readers > 0 {
+            hd_cache_store(mut state, c, pending, located.item)
+        }
+        let item = located.item
+        hd_complete_calls(mut state, pending.id, .Ready, .Some(item), reply.code, "", "")
+        changed = true
+    }
+    changed
+}
+
+/// Release one caller. A shared read stays in flight until its last reader
+/// leaves; the last release retracts the owner's receipt and drops the pending
+/// attempt so a late reply is discarded instead of cached.
+pub fn history_detail_release(mut state: HistoryDetailState, mut c: Connection,
+    call_id: u64) -> bool {
+    let .Some(slot) = hd_call_slot(state, call_id) else { return false }
+    let pending_id = state.calls[slot].pending
+    let _ = state.calls.try_remove(slot)
+    if pending_id == 0 { return true }
+    let .Some(pending_slot) = hd_pending_slot(state, pending_id) else { return true }
+    if state.pending[pending_slot].readers > 0 {
+        state.pending[pending_slot].readers -= 1
+    }
+    if state.pending[pending_slot].readers == 0 {
+        let pending = state.pending[pending_slot].clone()
+        let _ = state.pending.try_remove(pending_slot)
+        hd_cancel_receipt(mut c, pending)
+        hd_complete_calls(mut state, pending.id, .Cancelled, .None, 0u64,
+            "cancelled", "")
+    }
+    true
+}
+
+/// Retry one failed, stale or cancelled call once with its captured source.
+/// Unknown, pending and already-resolved calls start no request and return 0.
+pub fn history_detail_retry(mut state: HistoryDetailState, mut c: Connection,
+    call_id: u64) -> u64 {
+    let .Some(slot) = hd_call_slot(state, call_id) else { return 0u64 }
+    let call_state = state.calls[slot].state
+    if call_state == .Pending || call_state == .Ready || call_state == .Cached { return 0u64 }
+    let source = state.calls[slot].source.clone()
+    let _ = history_detail_release(mut state, mut c, call_id)
+    history_detail_acquire(mut state, mut c, source)
+}
+
+/// Cancel every pending read on its own connection owner, settle its callers
+/// as cancelled, clear the bounded cache and retain no receipt for a replaced
+/// connection whose token numbers may be reused.
+pub fn history_detail_dispose(mut state: HistoryDetailState, mut c: Connection) {
+    let pending = std.mem.replace(mut state.pending, [])
+    for entry in pending {
+        hd_cancel_receipt(mut c, entry)
+        hd_complete_calls(mut state, entry.id, .Cancelled, .None, 0u64,
+            "disposed", "")
+    }
+    state.cache.clear()
+}

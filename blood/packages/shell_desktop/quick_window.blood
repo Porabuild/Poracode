@@ -136,7 +136,7 @@ priv fn quick_window_pump(mut q:QuickWindow,mut main:ui.Window,mut model:ui_app.
             q.scene.set_pixel_scale(display.scale)
             q.scene.invalidate()
         }
-        ui_app.advance_indicators(mut model.indicator_clock,mut q.scene)
+        ui_app.prepare_frame(mut model,mut q.scene)
         let frame=q.scene.step_host(model,mut q.window)
         announce_notices(mut q.notices,q.window,q.scene.a11y)
         model.track_controls(q.scene)
@@ -170,7 +170,7 @@ priv fn quick_deadline(q:QuickWindow,model:ui_app.Model) -> u64 {
     let timer=model.quick.deadline()
     if model.connection.phase!=.Live || model.quick.session.phase==.Closing {return timer}
     let device=quick_wait(q.buffer.media.transfer.deadline(),q.buffer.voice_job.deadline())
-    quick_wait(quick_wait(timer,device),q.buffer.voice.timer())
+    quick_wait(quick_wait(quick_wait(timer,device),q.buffer.voice.timer()),q.buffer.mentions.deadline())
 }
 
 priv fn quick_wait(main:u64,panel:u64) -> u64 {

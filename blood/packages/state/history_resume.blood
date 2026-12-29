@@ -1,0 +1,539 @@
+/// Bounded thread-history resume registry, recovery command and reducer over
+/// the real `Connection` receipt/authority/epoch path. Cursors bind to the
+/// owner authority, event epoch, removed epoch and read-proof generation;
+/// replay applies only unapplied frames while deduplicating delivered turn
+/// controls via the independent control sequence.
+namespace state
+
+pub const HISTORY_RESUME_MAX_ENTRIES: u64 = 256
+
+pub const HISTORY_RESUME_MAX_BASELINES: u64 = 256
+
+pub struct HistoryResumeEntry {
+    pub id: u64 = 0
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+    pub cursor: str = ""
+    pub applied_seq: u64 = 0
+    pub control_seq: u64 = 0
+    pub coverage_lost: bool = false
+    pub unsafe: bool = false
+    pub removed_epoch: u64 = 0
+    pub generation: u64 = 0
+}
+
+pub struct HistoryResumeRead {
+    pub id: u64 = 0
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+    pub removed_epoch: u64 = 0
+    pub applied_seq: u64 = 0
+    pub control_seq: u64 = 0
+    pub coverage_lost: bool = false
+    pub unsafe: bool = false
+}
+
+pub struct HistoryResumeBaseline {
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+    pub removed_epoch: u64 = 0
+    pub snapshot_seq: u64 = 0
+}
+
+pub struct HistoryResumeStore {
+    pub resumes: Vec<HistoryResumeEntry> = []
+    pub reads: Vec<HistoryResumeRead> = []
+    pub baselines: Vec<HistoryResumeBaseline> = []
+    priv next_id: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct HistoryResumeFence {
+    pub removed_epoch: u64 = 0
+    pub generation: u64 = 0
+}
+
+@derive(Copy)
+pub struct HistoryResumeInstallOptions {
+    pub last_seen_event_seq: Option<u64> = .None
+}
+
+@derive(Copy)
+pub struct HistoryResumeRequestOptions {
+    pub target_timeline_entry_count: Option<u64> = .None
+    pub omit_scrollback: bool = false
+    pub max_wire_bytes: u64 = protocol.WIRE_LIMIT
+    pub max_decode_bytes: u64 = protocol.DECODE_LIMIT
+    pub last_seen_event_seq: Option<u64> = .None
+}
+
+@derive(Copy, Eq)
+pub enum HistoryResumeStatus { Idle, Pending, Events, Snapshot, Stale, Failed, Unsupported }
+
+pub struct HistoryResumeHandle {
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub status: HistoryResumeStatus = .Idle
+    pub token: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+    pub removed_epoch: u64 = 0
+    pub generation: u64 = 0
+    pub captured_id: u64 = 0
+    pub cursor: str = ""
+    pub applied_seq: u64 = 0
+    pub snapshot_seq: u64 = 0
+    pub runtime_resume_cursor: str = ""
+    pub discard_through: u64 = 0
+    pub applied: bool = false
+    pub batches_applied: u64 = 0
+    pub events_applied: u64 = 0
+    pub control_events_skipped: u64 = 0
+    pub metadata_applied: bool = false
+    pub stale: bool = false
+    pub error_code: str = ""
+    pub error_message: str = ""
+    pub last_seen_event_seq: Option<u64> = .None
+    pub snapshot: Option<HistoryResumeSnapshot> = .None
+}
+
+pub struct HistoryResumeSnapshot {
+    pub host_thread_id: str
+    pub snapshot_seq: u64
+    pub runtime_resume_cursor: Option<str>
+    pub meta: protocol.BoundedHistoryMeta
+    pub row: Thread
+    pub timeline: Timeline
+}
+
+pub struct HistoryResumeInstallOutcome {
+    pub applied: bool = false
+    pub stale: bool = false
+    pub failed: bool = false
+    pub metadata_applied: bool = false
+    pub batches_applied: u64 = 0
+    pub events_applied: u64 = 0
+    pub control_events_skipped: u64 = 0
+    pub discard_through: u64 = 0
+    pub snapshot_seq: u64 = 0
+    pub runtime_resume_cursor: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum HistoryResumeSnapshotOutcome { Installed, Declined, Stale, Failed }
+
+pub fn history_resume_store_new() -> HistoryResumeStore { HistoryResumeStore {} }
+
+pub fn history_resume_handle_new() -> HistoryResumeHandle { HistoryResumeHandle {} }
+
+priv fn history_resume_owner_valid(owner: CatalogAuthority) -> bool {
+    !owner.host.is_empty() && !owner.client.is_empty() && !owner.endpoint.is_empty()
+}
+
+priv fn history_resume_owner_equal(left: CatalogAuthority, left_origin: str,
+    right: CatalogAuthority, right_origin: str) -> bool {
+    prompt_index_owner_equal(left, right) && left_origin == right_origin
+}
+
+pub fn history_resume_view_fence(store: BoundedHistoryStore, view_thread_id: str) -> HistoryResumeFence {
+    let .Some(view) = bounded_reads_view(store, view_thread_id) else {
+        return HistoryResumeFence {}
+    }
+    HistoryResumeFence { removed_epoch: view.removed_epoch, generation: view.generation }
+}
+
+pub fn history_resume_view_ensure(mut store: BoundedHistoryStore, view_thread_id: str) -> u64 {
+    for i in 0..store.views.len() {
+        if store.views[i].view_thread_id == view_thread_id { return i }
+    }
+    store.views.push(BoundedHistoryView { view_thread_id: view_thread_id.clone() })
+    store.views.len() - 1
+}
+
+priv fn history_resume_resume_index(r: HistoryResumeStore, view_thread_id: str) -> Option<u64> {
+    for i in 0..r.resumes.len() {
+        if r.resumes[i].view_thread_id == view_thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn history_resume_read_index(r: HistoryResumeStore, view_thread_id: str) -> Option<u64> {
+    for i in 0..r.reads.len() {
+        if r.reads[i].view_thread_id == view_thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn history_resume_baseline_index(r: HistoryResumeStore, view_thread_id: str) -> Option<u64> {
+    for i in 0..r.baselines.len() {
+        if r.baselines[i].view_thread_id == view_thread_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Raw entry accessor for diagnostics; use `history_resume_read` for the
+/// authority/epoch/boundary-gated resumable state.
+pub fn history_resume_entry(r: HistoryResumeStore, view_thread_id: str) -> Option<HistoryResumeEntry> {
+    let .Some(index) = history_resume_resume_index(r, view_thread_id) else { return .None }
+    .Some(r.resumes[index].clone())
+}
+
+pub fn history_resume_read(store: BoundedHistoryStore, r: HistoryResumeStore,
+    view_thread_id: str, owner: CatalogAuthority, origin: str) -> Option<HistoryResumeEntry> {
+    if !history_resume_owner_valid(owner) { return .None }
+    let .Some(entry) = history_resume_entry(r, view_thread_id) else { return .None }
+    if entry.unsafe || !history_resume_owner_equal(entry.owner, entry.origin, owner, origin) {
+        return .None
+    }
+    let fence = history_resume_view_fence(store, view_thread_id)
+    if entry.removed_epoch != fence.removed_epoch || entry.generation != fence.generation {
+        return .None
+    }
+    .Some(entry)
+}
+
+/// The baseline prefix remains useful for scheduling a rebuild after replay
+/// became unsafe, as long as the authority and thread lifecycle still match.
+pub fn history_resume_transcript_prefix(store: BoundedHistoryStore, r: HistoryResumeStore,
+    view_thread_id: str, owner: CatalogAuthority, origin: str) -> Option<u64> {
+    if !history_resume_owner_valid(owner) { return .None }
+    let .Some(entry) = history_resume_entry(r, view_thread_id) else { return .None }
+    if !history_resume_owner_equal(entry.owner, entry.origin, owner, origin) { return .None }
+    let fence = history_resume_view_fence(store, view_thread_id)
+    if entry.removed_epoch != fence.removed_epoch || entry.generation != fence.generation {
+        return .None
+    }
+    .Some(entry.applied_seq)
+}
+
+pub fn history_resume_note_baseline(mut r: HistoryResumeStore, mut store: BoundedHistoryStore,
+    view_thread_id: str, host_thread_id: str, owner: CatalogAuthority, origin: str,
+    snapshot_seq: u64) {
+    let fence = history_resume_view_fence(store, view_thread_id)
+    let next_seq = if history_resume_baseline_index(r, view_thread_id) is .Some(index) {
+        let existing = r.baselines[index].clone()
+        let same = history_resume_owner_equal(existing.owner, existing.origin, owner, origin) &&
+            existing.removed_epoch == fence.removed_epoch
+        let updated = if same { std.num.max(existing.snapshot_seq, snapshot_seq) } else { snapshot_seq }
+        if same {
+            r.baselines[index].host_thread_id = host_thread_id.clone()
+            r.baselines[index].owner = owner.clone()
+            r.baselines[index].origin = origin.clone()
+            r.baselines[index].removed_epoch = fence.removed_epoch
+            r.baselines[index].snapshot_seq = updated
+        } else {
+            let _ = r.baselines.try_remove(index)
+            r.baselines.push(HistoryResumeBaseline {
+                view_thread_id: view_thread_id.clone(), host_thread_id: host_thread_id.clone(),
+                owner: owner.clone(), origin: origin.clone(),
+                removed_epoch: fence.removed_epoch, snapshot_seq: updated
+            })
+        }
+        updated
+    } else {
+        r.baselines.push(HistoryResumeBaseline {
+            view_thread_id: view_thread_id.clone(), host_thread_id: host_thread_id.clone(),
+            owner: owner.clone(), origin: origin.clone(),
+            removed_epoch: fence.removed_epoch, snapshot_seq
+        })
+        snapshot_seq
+    }
+    while r.baselines.len() > HISTORY_RESUME_MAX_BASELINES { let _ = r.baselines.try_remove(0) }
+    let vi = history_resume_view_ensure(mut store, view_thread_id)
+    store.views[vi].baseline_seq = .Some(next_seq)
+}
+
+pub fn history_resume_baseline_covers(r: HistoryResumeStore, store: BoundedHistoryStore,
+    view_thread_id: str, owner: CatalogAuthority, origin: str, seq: u64) -> bool {
+    if !history_resume_owner_valid(owner) { return false }
+    let .Some(index) = history_resume_baseline_index(r, view_thread_id) else { return false }
+    let baseline = r.baselines[index].clone()
+    if !history_resume_owner_equal(baseline.owner, baseline.origin, owner, origin) { return false }
+    let fence = history_resume_view_fence(store, view_thread_id)
+    if baseline.removed_epoch != fence.removed_epoch { return false }
+    seq <= baseline.snapshot_seq
+}
+
+priv fn history_resume_apply_read_progress(mut read: HistoryResumeRead, sequence: Option<u64>,
+    complete_transcript: bool, contains_bulk: bool) {
+    if sequence is .None {
+        read.unsafe = true
+        return
+    }
+    let seq = sequence ?? 0u64
+    read.control_seq = std.num.max(read.control_seq, seq)
+    if !complete_transcript { read.coverage_lost = true }
+    if read.coverage_lost {
+        if contains_bulk { read.unsafe = true }
+    } else {
+        read.applied_seq = std.num.max(read.applied_seq, seq)
+    }
+}
+
+priv fn history_resume_apply_entry_progress(mut entry: HistoryResumeEntry, sequence: Option<u64>,
+    complete_transcript: bool, contains_bulk: bool) {
+    if sequence is .None {
+        entry.unsafe = true
+        return
+    }
+    let seq = sequence ?? 0u64
+    entry.control_seq = std.num.max(entry.control_seq, seq)
+    if !complete_transcript { entry.coverage_lost = true }
+    if entry.coverage_lost {
+        if contains_bulk { entry.unsafe = true }
+    } else {
+        entry.applied_seq = std.num.max(entry.applied_seq, seq)
+    }
+}
+
+/// Record one applied runtime delivery. `sequence` is the loopback sequence
+/// only for a complete sequenced frame; a partial or unsequenced delivery
+/// marks the resume unsafe and requires a fresh baseline.
+priv fn history_resume_note_applied(mut r: HistoryResumeStore, view_thread_id: str,
+    owner: CatalogAuthority, origin: str, sequence: Option<u64>,
+    complete_transcript: bool, contains_bulk: bool) -> bool {
+    if !history_resume_owner_valid(owner) { return false }
+    let changed = false
+    if history_resume_read_index(r, view_thread_id) is .Some(index) {
+        let current = r.reads[index].clone()
+        if history_resume_owner_equal(current.owner, current.origin, owner, origin) {
+            history_resume_apply_read_progress(mut r.reads[index], sequence, complete_transcript, contains_bulk)
+            changed = true
+        }
+    }
+    if history_resume_resume_index(r, view_thread_id) is .Some(index) {
+        let current = r.resumes[index].clone()
+        if history_resume_owner_equal(current.owner, current.origin, owner, origin) {
+            history_resume_apply_entry_progress(mut r.resumes[index], sequence, complete_transcript, contains_bulk)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Preserve the useful cursor, freezing transcript coverage until recovery.
+pub fn history_resume_note_delivery_gap(mut r: HistoryResumeStore, view_thread_id: str) {
+    if history_resume_read_index(r, view_thread_id) is .Some(index) {
+        r.reads[index].coverage_lost = true
+    }
+    if history_resume_resume_index(r, view_thread_id) is .Some(index) {
+        r.resumes[index].coverage_lost = true
+    }
+}
+
+pub fn history_resume_advance(mut r: HistoryResumeStore, store: BoundedHistoryStore,
+    view_thread_id: str, owner: CatalogAuthority, origin: str, captured_id: u64,
+    cursor: str, seq: u64) -> bool {
+    if cursor.is_empty() || !history_resume_owner_valid(owner) { return false }
+    let .Some(index) = history_resume_resume_index(r, view_thread_id) else { return false }
+    let current = r.resumes[index].clone()
+    if current.id != captured_id || current.unsafe ||
+        !history_resume_owner_equal(current.owner, current.origin, owner, origin) {
+        return false
+    }
+    let fence = history_resume_view_fence(store, view_thread_id)
+    if current.removed_epoch != fence.removed_epoch || current.generation != fence.generation {
+        return false
+    }
+    r.next_id += 1
+    r.resumes[index] = HistoryResumeEntry {
+        id: r.next_id, view_thread_id: current.view_thread_id.clone(),
+        host_thread_id: current.host_thread_id.clone(), owner: current.owner.clone(),
+        origin: current.origin.clone(), cursor: cursor.clone(),
+        applied_seq: std.num.max(current.applied_seq, seq),
+        control_seq: std.num.max(current.control_seq, seq),
+        coverage_lost: false, unsafe: current.unsafe,
+        removed_epoch: current.removed_epoch, generation: current.generation
+    }
+    true
+}
+
+pub fn history_resume_forget_view(mut r: HistoryResumeStore, view_thread_id: str) -> bool {
+    let before = r.resumes.len() + r.reads.len()
+    let resumes: Vec<HistoryResumeEntry> = []
+    for i in 0..r.resumes.len() {
+        if r.resumes[i].view_thread_id != view_thread_id {
+            resumes.push(r.resumes[i].clone())
+        }
+    }
+    r.resumes = move resumes
+    let reads: Vec<HistoryResumeRead> = []
+    for i in 0..r.reads.len() {
+        if r.reads[i].view_thread_id != view_thread_id {
+            reads.push(r.reads[i].clone())
+        }
+    }
+    r.reads = move reads
+    before != r.resumes.len() + r.reads.len()
+}
+
+pub fn history_resume_forget_authority(mut r: HistoryResumeStore, owner: CatalogAuthority,
+    origin: str) -> bool {
+    let before = r.resumes.len() + r.reads.len() + r.baselines.len()
+    let resumes: Vec<HistoryResumeEntry> = []
+    for i in 0..r.resumes.len() {
+        let row = r.resumes[i].clone()
+        if !history_resume_owner_equal(row.owner, row.origin, owner, origin) {
+            resumes.push(row)
+        }
+    }
+    r.resumes = move resumes
+    let reads: Vec<HistoryResumeRead> = []
+    for i in 0..r.reads.len() {
+        let row = r.reads[i].clone()
+        if !history_resume_owner_equal(row.owner, row.origin, owner, origin) {
+            reads.push(row)
+        }
+    }
+    r.reads = move reads
+    let baselines: Vec<HistoryResumeBaseline> = []
+    for i in 0..r.baselines.len() {
+        let row = r.baselines[i].clone()
+        if !history_resume_owner_equal(row.owner, row.origin, owner, origin) {
+            baselines.push(row)
+        }
+    }
+    r.baselines = move baselines
+    before != r.resumes.len() + r.reads.len() + r.baselines.len()
+}
+
+/// Install an ordered replay response onto the real `Connection`. Only frames
+/// above the captured applied sequence are considered; batches at or below
+/// the current control sequence replay bulk content only. Metadata updates
+/// are applied only when not older than the applied/last-seen sequence.
+pub fn history_resume_install(mut store: BoundedHistoryStore, mut r: HistoryResumeStore,
+    mut c: Connection, view_thread_id: str, host_thread_id: str,
+    owner: CatalogAuthority, origin: str, captured_id: u64,
+    move response: protocol.HistoryResumeResponse, options: HistoryResumeInstallOptions)
+    -> HistoryResumeInstallOutcome {
+    if !history_resume_owner_valid(owner) || !CatalogAuthority.matches(owner, c) ||
+        origin != c.origin {
+        return HistoryResumeInstallOutcome { stale: true }
+    }
+    let .Some(current) = history_resume_read(store, r, view_thread_id, owner, origin) else {
+        return HistoryResumeInstallOutcome { stale: true }
+    }
+    if current.id != captured_id || current.host_thread_id != host_thread_id {
+        return HistoryResumeInstallOutcome { stale: true }
+    }
+    if c.timeline.thread != host_thread_id {
+        return HistoryResumeInstallOutcome { stale: true }
+    }
+    if response.kind != .Events || response.thread_id != host_thread_id ||
+        response.runtime_resume_cursor.is_empty() {
+        return HistoryResumeInstallOutcome { failed: true }
+    }
+    let protocol.HistoryResumeResponse {
+        snapshot_seq, thread_json, runtime_resume_cursor, runtime_notice,
+        completed_turns, completed_turns_next_cursor, context_usage_json,
+        background_tasks_json, follow_up_queue, follow_up_queue_present, batches, ..
+    } = move response
+    if snapshot_seq > protocol.HISTORY_MAX_SAFE_INTEGER {
+        return HistoryResumeInstallOutcome { failed: true }
+    }
+    let row_opt: Option<Thread> = try thread(std.json.Cursor.new(thread_json))
+    let .Some(row) = row_opt else { return HistoryResumeInstallOutcome { failed: true } }
+    if row.id != host_thread_id { return HistoryResumeInstallOutcome { failed: true } }
+    let applied_before = current.applied_seq
+    let control_before = current.control_seq
+    let outcome = HistoryResumeInstallOutcome {
+        applied: true, discard_through: snapshot_seq, snapshot_seq,
+        runtime_resume_cursor: runtime_resume_cursor.clone()
+    }
+    let batches_applied = 0u64
+    let events_applied = 0u64
+    let control_skipped = 0u64
+    let failed = for batch in batches {
+        if batch.seq <= applied_before { continue }
+        let applied_count = 0u64
+        let skipped_count = 0u64
+        if batch.seq > control_before {
+            applied_count = batch.events.len()
+            let applied_opt: Option<()> = try c.runtime_batch(host_thread_id,
+                batch.seq, batch.events_json)
+            if applied_opt.is_none() { break true }
+        } else {
+            let bulk_opt: Option<protocol.HistoryResumeFilteredEvents> =
+                try protocol.history_resume_bulk_events(batch.events_json)
+
+            let .Some(bulk) = bulk_opt else { break true }
+            applied_count = bulk.applied
+            skipped_count = bulk.skipped
+            if bulk.applied > 0u64 {
+                let applied_opt: Option<()> = try c.runtime_batch(host_thread_id,
+                    batch.seq, bulk.json)
+                if applied_opt.is_none() { break true }
+            }
+        }
+        if applied_count > 0u64 { batches_applied += 1u64 }
+        events_applied += applied_count
+        control_skipped += skipped_count
+    } else { false }
+    if failed {
+        outcome.applied = false
+        outcome.failed = true
+        return move outcome
+    }
+    outcome.batches_applied = batches_applied
+    outcome.events_applied = events_applied
+    outcome.control_events_skipped = control_skipped
+    let metadata_seq = std.num.max(applied_before, options.last_seen_event_seq ?? 0u64)
+    if metadata_seq <= snapshot_seq {
+        let updated = for i in 0..c.workspace.threads.len() {
+            if c.workspace.threads[i].id == host_thread_id {
+                c.workspace.threads[i] = row.clone()
+                break true
+            }
+        } else { false }
+        if updated { c.workspace.index_threads() }
+        if c.timeline.thread == host_thread_id {
+            let incoming_records = bounded_reads_to_turn_records(completed_turns)
+            let records: Vec<CompletedTurnRecord> = if completed_turns_next_cursor is .Some(_) {
+                let existing_records = bounded_reads_from_timeline_turns(c.timeline.turns)
+                let merged = bounded_reads_turn_merge(existing_records, incoming_records)
+                merged.turns
+            } else {
+                incoming_records
+            }
+            c.timeline.turns = bounded_reads_timeline_turns(records)
+            if !context_usage_json.is_empty() && context_usage_json != "null" {
+                c.timeline.context = context_usage_json.clone()
+            }
+            if background_tasks_json.is_empty() || background_tasks_json == "null" {
+                c.timeline.tasks = "[]"
+            } else {
+                c.timeline.tasks = background_tasks_json.clone()
+            }
+            if follow_up_queue_present {
+                let queue_opt = follow_up_queue.clone()
+                if queue_opt is .Some(queue) {
+                    c.timeline.followups = .Some(queue)
+                } else {
+                    c.timeline.followups = .None
+                }
+            }
+        }
+        outcome.metadata_applied = true
+        c.revision += 1u64
+    }
+    bounded_reads_notice_read(mut store, view_thread_id, owner, origin,
+        runtime_notice)
+    let advanced = history_resume_advance(mut r, store, view_thread_id, owner,
+        origin, captured_id, runtime_resume_cursor, snapshot_seq)
+    if !advanced {
+        outcome.applied = false
+        outcome.stale = true
+        return move outcome
+    }
+    bounded_reads_note_applied_seq(mut store, view_thread_id,
+        std.num.max(applied_before, snapshot_seq))
+    history_resume_note_baseline(mut r, mut store, view_thread_id, host_thread_id,
+        owner, origin, snapshot_seq)
+    move outcome
+}

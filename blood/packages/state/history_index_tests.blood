@@ -1,0 +1,206 @@
+namespace state
+
+priv fn hit_item(id: str, text: str) -> Item {
+    let item = Item { id: id.clone(), kind: "assistant_message", status: "completed", payload: "{}" }
+    if !text.is_empty() { item.streams.push(Stream.hydrate("assistant_text", text)) }
+    move item
+}
+
+priv fn hit_item_rev(id: str, text: str, revision: u64) -> Item {
+    let item = hit_item(id, text)
+    item.revision = revision
+    move item
+}
+
+priv fn hit_find(items: Vec<Item>, id: str) -> Option<Item> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+priv fn hit_item_ids(items: Vec<Item>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..items.len() { ids.push(items[i].id.clone()) }
+    move ids
+}
+
+priv fn hit_stream(item: Item, role: str) -> str {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].materialize() }
+    }
+    ""
+}
+
+priv struct HitVictim {
+    id: str,
+    entry: HistoryIndexEntry,
+    ids: Vec<str>,
+    items: Vec<Item>
+}
+
+test "keeps merged ids stable when only itemsById changes" {
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-8"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let .Some(boundary) = history_index_boundary(state, thread) else { assert false; return }
+    let older = hit_item("older-1", "older")
+    let tail = hit_item("loaded-tail", "tail")
+    let entry_items: Vec<Item> = []
+    entry_items.push(older.clone())
+    let entry = HistoryIndexEntry {
+        status: .Complete, items: entry_items, generation: boundary.generation
+    }
+    let ids: Vec<str> = ["loaded-tail"]
+    let first_items: Vec<Item> = []
+    first_items.push(tail.clone())
+    let first = history_index_merged_view(mut state, thread, ids, first_items,
+        .Some(entry.clone()))
+    assert first.entry_applied && !first.ids_reused
+    assert first.item_ids == ["older-1", "loaded-tail"]
+    let .Some(first_older) = hit_find(first.items_by_id, "older-1") else { assert false; return }
+    assert first_older.id == older.id
+
+    let updated_same_rev = hit_item("loaded-tail", "cool")
+    let second_items: Vec<Item> = []
+    second_items.push(updated_same_rev)
+    let second = history_index_merged_view(mut state, thread, ids, second_items,
+        .Some(entry.clone()))
+    assert second.entry_applied && second.ids_reused && !second.rows_reused
+    assert second.item_ids == first.item_ids
+    assert second.item_ids_revision == first.item_ids_revision
+    let .Some(second_tail) = hit_find(second.items_by_id, "loaded-tail") else { assert false; return }
+    assert hit_stream(second_tail, "assistant_text") == "cool"
+
+    let updated_tail = hit_item_rev("loaded-tail", "updated", 1u64)
+    let third_items: Vec<Item> = []
+    third_items.push(updated_tail)
+    let third = history_index_merged_view(mut state, thread, ids, third_items,
+        .Some(entry))
+    assert third.entry_applied && third.ids_reused && !third.rows_reused
+    assert third.item_ids == first.item_ids
+    assert third.item_ids_revision == first.item_ids_revision
+    let .Some(third_tail) = hit_find(third.items_by_id, "loaded-tail") else { assert false; return }
+    assert hit_stream(third_tail, "assistant_text") == "updated"
+    let .Some(third_older) = hit_find(third.items_by_id, "older-1") else { assert false; return }
+    assert third_older.id == "older-1" && hit_stream(third_older, "assistant_text") == "older"
+}
+
+test "bounds the merged cache to 8 threads and still returns correct views after eviction" {
+    let state = HistoryIndexState {}
+    let base = "thread-history-index-9"
+    let victims: Vec<HitVictim> = []
+    for index in 0..9u64 {
+        let victim_id = "$base-victim-$index"
+        history_index_seed_cursor(mut state, victim_id, .Some(100u64), false)
+        let .Some(boundary) = history_index_boundary(state, victim_id) else { assert false; return }
+        let older_id = "$victim_id-older"
+        let tail_id = "$victim_id-tail"
+        let older = hit_item(older_id, "older")
+        let tail = hit_item(tail_id, "tail")
+        let entry_items: Vec<Item> = []
+        entry_items.push(older.clone())
+        let entry = HistoryIndexEntry {
+            status: .Complete, items: entry_items, generation: boundary.generation
+        }
+        let ids: Vec<str> = []
+        ids.push(tail_id.clone())
+        let items: Vec<Item> = []
+        items.push(tail.clone())
+        let merged = history_index_merged_view(mut state, victim_id, ids,
+            items, .Some(entry.clone()))
+        assert merged.entry_applied && !merged.ids_reused
+        assert merged.item_ids == [older_id, tail_id]
+        victims.push(HitVictim { id: victim_id, entry, ids, items })
+    }
+    assert victims.len() == 9u64
+    assert history_index_merged_ids_cache_len(state) == 8u64
+    assert history_index_merged_rows_cache_len(state) == 8u64
+
+    let first = victims[0].clone()
+    let rebound = history_index_merged_view(mut state, first.id, first.ids,
+        first.items, .Some(first.entry.clone()))
+    assert rebound.entry_applied && !rebound.ids_reused && !rebound.rows_reused
+    assert rebound.item_ids == ["${first.id}-older", "${first.id}-tail"]
+    let recent = victims[8].clone()
+    let recent_view = history_index_merged_view(mut state, recent.id, recent.ids,
+        recent.items, .Some(recent.entry.clone()))
+    assert recent_view.entry_applied && recent_view.ids_reused && recent_view.rows_reused
+    assert recent_view.item_ids == ["${recent.id}-older", "${recent.id}-tail"]
+}
+
+test "forgets the index entry when the older-page cursor is re-seeded" {
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-10"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let .Some(boundary) = history_index_boundary(state, thread) else { assert false; return }
+    let items: Vec<Item> = []
+    items.push(hit_item("older-1", "older"))
+    history_index_set_entry(mut state, thread, HistoryIndexEntry {
+        status: .Complete, items, generation: boundary.generation
+    })
+    assert history_index_entry(state, thread) is .Some(_)
+    history_index_seed_cursor(mut state, thread, .Some(42u64), false)
+    assert history_index_entry(state, thread) is .None
+    let .Some(next_boundary) = history_index_boundary(state, thread) else { assert false; return }
+    assert next_boundary.cursor == .Some(42u64) && next_boundary.has_cursor
+    assert next_boundary.generation > boundary.generation
+}
+
+test "history index: keeps only top-level relevant row types" {
+    let allowed: Vec<str> = ["user_message", "assistant_message", "image_view", "tool_call",
+        "mcp_tool_call", "dynamic_tool_call", "command_execution", "file_change", "web_search"]
+    for i in 0..allowed.len() {
+        let item = Item { id: "row", kind: allowed[i].clone(), status: "completed" }
+        assert history_index_is_item(item)
+    }
+    let excluded: Vec<str> = ["goal", "plan", "reasoning", "error", "pending_request"]
+    for i in 0..excluded.len() {
+        let item = Item { id: "row", kind: excluded[i].clone(), status: "completed" }
+        assert !history_index_is_item(item)
+    }
+    let child = Item {
+        id: "child", parent: "tool-1", kind: "assistant_message", status: "completed"
+    }
+    assert !history_index_is_item(child)
+}
+
+test "history index: live trimming overlays newest rows and separates seed, paging and hydration fences" {
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-trim"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let .Some(first_boundary) = history_index_boundary(state, thread) else { assert false; return }
+    assert history_index_readable_generation(state, thread) == .Some(first_boundary.generation)
+    let page_rows: Vec<Item> = []
+    page_rows.push(hit_item("older", "old page"))
+    history_index_set_entry(mut state, thread, HistoryIndexEntry {
+        status: .Complete, items: page_rows, generation: first_boundary.generation
+    })
+    let trimmed: Vec<Item> = []
+    trimmed.push(hit_item("older", "newest trim"))
+    trimmed.push(hit_item("interior", "interior"))
+    history_index_note_live_trim(mut state, thread, trimmed, false)
+    let .Some(trimmed_entry) = history_index_entry(state, thread) else { assert false; return }
+    assert hit_item_ids(trimmed_entry.items) == ["older", "interior"]
+    assert hit_item_ids(trimmed_entry.trimmed) == ["older", "interior"]
+    let .Some(older) = hit_find(trimmed_entry.items, "older") else { assert false; return }
+    assert hit_stream(older, "assistant_text") == "newest trim"
+
+    history_index_move_cursor(mut state, thread, .Some(90u64))
+    let .Some(moved) = history_index_boundary(state, thread) else { assert false; return }
+    assert moved.generation == first_boundary.generation && moved.cursor == .Some(90u64)
+    assert history_index_readable_generation(state, thread) == .Some(first_boundary.generation)
+
+    history_index_invalidate_read(mut state, thread)
+    assert history_index_entry(state, thread) is .None
+    let .Some(invalidated) = history_index_boundary(state, thread) else { assert false; return }
+    assert invalidated.generation > first_boundary.generation && invalidated.needs_rebase
+    assert history_index_page_cursor(state, thread) == .At(protocol.HISTORY_MAX_SAFE_INTEGER)
+    assert history_index_readable_generation(state, thread) == .Some(invalidated.generation)
+
+    history_index_note_hydrated_cursor(mut state, thread, .Some(77u64))
+    let .Some(hydrated) = history_index_boundary(state, thread) else { assert false; return }
+    assert hydrated.generation == invalidated.generation && hydrated.cursor == .Some(77u64)
+    history_index_forget_thread(mut state, thread)
+    assert history_index_boundary(state, thread) is .None && history_index_entry(state, thread) is .None
+}

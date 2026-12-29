@@ -1,0 +1,590 @@
+/// Live preview authority above responsive mounts. One lease is opened per
+/// session/attempt change, renewal keeps the exact owner, and release joins
+/// any held setup or close before a replacement opens. Consent is never
+/// elevated: the returned preview must match the session platform and access.
+namespace state
+
+/// Installed preview lease plus its resolved capture base URL.
+pub struct DevicesSurfaceLivePreview {
+    pub preview: protocol.DevicePreview
+    pub base_url: str = ""
+    pub authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+}
+
+/// Notification for a permission or ownership refusal; the workspace reports
+/// it and drops a matching local session.
+pub struct DevicesSurfaceDenied {
+    pub session_id: str = ""
+    pub status: u64 = 0
+    pub code: str = ""
+    pub message: str = "Device access expired. Attach again."
+}
+
+/// Close effect that could not be issued on the current connection because
+/// the captured host changed; the parent dispatches it on the original host.
+pub struct DevicesSurfaceDeferredClose {
+    pub authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    pub preview: protocol.DevicePreview
+}
+
+priv struct DevicesSurfaceOpenPending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    attempt: u64 = 0
+    session_id: str = ""
+    generation: str = ""
+    platform: str = ""
+    access: str = ""
+}
+
+priv struct DevicesSurfaceRenewPending {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    preview: protocol.DevicePreview
+}
+
+priv struct DevicesSurfaceRetireOpen {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+}
+
+priv struct DevicesSurfaceRetireClose {
+    token: u64 = 0
+    authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+}
+
+/// Portable preview lifecycle state driven by `sync`, `poll` and `dispose`.
+pub struct DevicesSurfacePreview {
+    pub attempt: u64 = 0
+    pub active: Option<DevicesSurfaceLivePreview> = .None
+    pub failure_message: str = ""
+    pub denied: Vec<DevicesSurfaceDenied> = []
+    pub deferred_closes: Vec<DevicesSurfaceDeferredClose> = []
+    pub renew_due_ms: u64 = 0
+    pub disposed: bool = false
+    pub revision: u64 = 0
+    priv failure_attempt: u64 = 0
+    priv failure_session: str = ""
+    priv open_pending: Option<DevicesSurfaceOpenPending> = .None
+    priv renew_pending: Option<DevicesSurfaceRenewPending> = .None
+    priv retire_open: Option<DevicesSurfaceRetireOpen> = .None
+    priv retire_close: Option<DevicesSurfaceRetireClose> = .None
+    priv desired_valid: bool = false
+    priv desired_enabled: bool = false
+    priv desired_thread: str = ""
+    priv desired_host_thread: str = ""
+    priv desired_session_id: str = ""
+    priv desired_generation: str = ""
+    priv desired_platform: str = ""
+    priv desired_access: str = ""
+    priv desired_capabilities: str = ""
+    priv desired_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    priv synced_attempt: u64 = 0
+}
+
+/// Create an idle preview controller.
+pub fn DevicesSurfacePreview.new() -> DevicesSurfacePreview {
+    DevicesSurfacePreview {}
+}
+
+priv fn ds_preview_status(reply: Receipt) -> u64 {
+    if reply.code >= 400 { return reply.code }
+    if reply.code == 200 && !reply.ok() { return 502u64 }
+    reply.code
+}
+
+priv fn ds_preview_failure_message(status: u64) -> str {
+    if status == 501 { DEVICES_SURFACE_MSG_LIVE_HOST_UNAVAILABLE } else { DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE }
+}
+
+priv fn ds_begin_close(
+    mut p: DevicesSurfacePreview,
+    mut c: Connection,
+    authority: DevicesSurfaceAuthority,
+    preview: protocol.DevicePreview,
+) {
+    if devices_surface_authority_matches(authority, c) {
+        let path = protocol.devices_surface_preview_close_path(authority.host_thread, preview) ?? ""
+        let body = protocol.devices_surface_preview_id_body(preview.id) ?? ""
+        if !path.is_empty() && !body.is_empty() {
+            let token = devices_surface_request(mut c, "device-preview-close", Command { path, body })
+            if token is .Some(value) {
+                p.retire_close = .Some(DevicesSurfaceRetireClose { token: value, authority: authority.clone() })
+                p.revision += 1
+                return
+            }
+        }
+    }
+    p.deferred_closes.push(DevicesSurfaceDeferredClose { authority: authority.clone(), preview: preview.clone() })
+    p.revision += 1
+}
+
+priv fn ds_record_failure(
+    mut p: DevicesSurfacePreview,
+    status: u64,
+    code: str,
+    session_id: str,
+) {
+    p.failure_message = ds_preview_failure_message(status)
+    p.failure_attempt = p.attempt
+    p.failure_session = session_id.clone()
+    if status == 401 || status == 403 || status == 404 || status == 410 {
+        p.denied.push(DevicesSurfaceDenied {
+            session_id: session_id.clone(),
+            status,
+            code: code.clone(),
+            message: DEVICES_SURFACE_MSG_ACCESS_EXPIRED.clone(),
+        })
+    }
+    p.revision += 1
+}
+
+priv fn ds_abort_attempt(mut p: DevicesSurfacePreview) {
+    p.renew_due_ms = 0
+    let current = std.mem.replace(mut p.renew_pending, .None)
+    let _ = current
+}
+
+priv fn ds_preview_key_changed(
+    p: DevicesSurfacePreview,
+    enabled: bool,
+    thread_id: str,
+    host_thread: str,
+    session: Option<protocol.DeviceSession>,
+    capabilities: str,
+    c: Connection,
+) -> bool {
+    if p.desired_enabled != enabled || p.desired_thread != thread_id ||
+        p.desired_host_thread != host_thread || p.desired_capabilities != capabilities ||
+        p.synced_attempt != p.attempt ||
+        p.desired_authority.endpoint != c.endpoint || p.desired_authority.host != c.host_id ||
+        p.desired_authority.epoch != c.epoch {
+        return true
+    }
+    match session {
+        .Some(value) => !(p.desired_valid && p.desired_session_id == value.id &&
+            p.desired_generation == value.generation && p.desired_platform == value.device.platform &&
+            p.desired_access == value.access)
+        .None => p.desired_valid
+    }
+}
+
+priv fn ds_remember_desired(
+    mut p: DevicesSurfacePreview,
+    enabled: bool,
+    thread_id: str,
+    host_thread: str,
+    session: Option<protocol.DeviceSession>,
+    capabilities: str,
+    c: Connection,
+) {
+    p.desired_enabled = enabled
+    p.desired_thread = thread_id.clone()
+    p.desired_host_thread = host_thread.clone()
+    p.desired_capabilities = capabilities.clone()
+    p.desired_authority = devices_surface_authority(c, host_thread)
+    p.synced_attempt = p.attempt
+    match session {
+        .Some(value) => {
+            p.desired_valid = true
+            p.desired_session_id = value.id.clone()
+            p.desired_generation = value.generation.clone()
+            p.desired_platform = value.device.platform.clone()
+            p.desired_access = value.access.clone()
+        }
+        .None => {
+            p.desired_valid = false
+            p.desired_session_id = ""
+            p.desired_generation = ""
+            p.desired_platform = ""
+            p.desired_access = ""
+        }
+    }
+}
+
+/// Reconcile the preview with the current lease, visibility and consent. A
+/// responsive or placement rerender with the same inputs keeps the lease.
+pub fn devices_surface_preview_sync(
+    mut p: DevicesSurfacePreview,
+    mut c: Connection,
+    thread_id: str,
+    host_thread: str,
+    session: Option<protocol.DeviceSession>,
+    enabled: bool,
+    capabilities: str,
+    now_ms: u64,
+) -> bool {
+    if p.disposed { return false }
+    if !ds_preview_key_changed(p, enabled, thread_id, host_thread, session, capabilities, c) {
+        return false
+    }
+    // Cleanup of the previous attempt: clear stale failure/consent state,
+    // detach an in-flight open into retirement, and release an active lease.
+    p.failure_message = ""
+    p.failure_attempt = 0
+    p.failure_session = ""
+    let pending = std.mem.replace(mut p.open_pending, .None)
+    if pending is .Some(value) {
+        if p.retire_open.is_none() {
+            p.retire_open = .Some(DevicesSurfaceRetireOpen { token: value.token, authority: value.authority })
+        } else {
+            // A second replacement while the first open is still held: the
+            // first retirement still owns the in-flight result.
+            let _ = value
+        }
+    }
+    let renew = std.mem.replace(mut p.renew_pending, .None)
+    if renew is .Some(value) {
+        if devices_surface_authority_matches(value.authority, c) {
+            c.release_read(value.token)
+        }
+    }
+    ds_abort_attempt(mut p)
+    let active = std.mem.replace(mut p.active, .None)
+    if active is .Some(value) {
+        ds_begin_close(mut p, mut c, value.authority, value.preview)
+    }
+    ds_remember_desired(mut p, enabled, thread_id, host_thread, session, capabilities, c)
+    p.revision += 1
+    ds_preview_try_start(mut p, mut c, now_ms)
+    true
+}
+
+priv fn ds_preview_try_start(
+    mut p: DevicesSurfacePreview,
+    mut c: Connection,
+    now_ms: u64,
+) {
+    if p.disposed || !p.desired_valid || !p.desired_enabled { return }
+    if p.active.is_some() || p.open_pending.is_some() || p.retire_open.is_some() || p.retire_close.is_some() {
+        return
+    }
+    if !p.failure_message.is_empty() && p.failure_attempt == p.attempt &&
+        p.failure_session == p.desired_session_id { return }
+    if p.attempt != p.synced_attempt { return }
+    if !protocol.devices_surface_supports_workspace(p.desired_capabilities) ||
+        !protocol.devices_surface_supports_live_preview(p.desired_capabilities) {
+        p.failure_message = DEVICES_SURFACE_MSG_LIVE_HOST_UNAVAILABLE
+        p.failure_attempt = p.attempt
+        p.failure_session = p.desired_session_id.clone()
+        p.revision += 1
+        return
+    }
+    if !devices_surface_authority_matches(p.desired_authority, c) {
+        ds_record_failure(mut p, 410, "device_preview_expired", p.desired_session_id.clone())
+        return
+    }
+    let path = protocol.devices_surface_preview_open_path(
+        p.desired_authority.host_thread,
+        p.desired_session_id,
+    ) ?? ""
+    let body = protocol.devices_surface_preview_start_body(p.desired_generation) ?? ""
+    if path.is_empty() || body.is_empty() {
+        ds_record_failure(mut p, 0, "invalid-device-preview", p.desired_session_id.clone())
+        return
+    }
+    let issued = devices_surface_request(mut c, "device-preview-open", Command { path, body })
+    if issued is .Some(token) {
+        p.open_pending = .Some(DevicesSurfaceOpenPending {
+            token,
+            authority: p.desired_authority.clone(),
+            attempt: p.attempt,
+            session_id: p.desired_session_id.clone(),
+            generation: p.desired_generation.clone(),
+            platform: p.desired_platform.clone(),
+            access: p.desired_access.clone(),
+        })
+        p.revision += 1
+        let _ = now_ms
+    } else {
+        ds_record_failure(mut p, 0, "invalid-device-preview", p.desired_session_id.clone())
+    }
+}
+
+priv fn ds_finish_open_result(
+    mut p: DevicesSurfacePreview,
+    mut c: Connection,
+    pending: DevicesSurfaceOpenPending,
+    reply: Receipt,
+    current: bool,
+    now_ms: u64,
+) {
+    let ok = reply.ok()
+    let status = ds_preview_status(reply)
+    let code = reply.error.clone()
+    let explanation = reply.explanation().to_owned()
+    let preview_opt: Option<protocol.DevicePreview> = if ok {
+        protocol.devices_surface_preview(reply.data) catch { std.json.Bad { .. } => .None }
+    } else { .None }
+    if !current {
+        if ok {
+            if preview_opt is .Some(preview) {
+                ds_begin_close(mut p, mut c, pending.authority, preview)
+            }
+            // Stale result with an unreadable body is swallowed too.
+        }
+        return
+    }
+    if !ok {
+        let final_status = if status >= 400 { status } else { 502u64 }
+        ds_record_failure(mut p, final_status, code, pending.session_id)
+        return
+    }
+    let .Some(preview) = preview_opt else {
+        ds_record_failure(mut p, 502, "invalid-response", pending.session_id)
+        return
+    }
+    if !protocol.devices_surface_preview_matches_session(
+        preview, pending.session_id, pending.generation, pending.platform, pending.access,
+    ) {
+        ds_begin_close(mut p, mut c, pending.authority, preview)
+        ds_record_failure(mut p, 410, "device_preview_expired", pending.session_id)
+        return
+    }
+    let base = protocol.devices_surface_preview_base_url(
+        c.endpoint, pending.authority.host_thread, preview,
+    ) ?? ""
+    p.active = .Some(DevicesSurfaceLivePreview { preview: preview.clone(), base_url: base, authority: pending.authority.clone() })
+    p.failure_message = ""
+    p.failure_attempt = 0
+    p.failure_session = ""
+    p.renew_due_ms = now_ms + protocol.DEVICE_PREVIEW_RENEW_INTERVAL_MS
+    p.revision += 1
+    let _ = explanation
+}
+
+/// Consume receipts, drive expiry renewal, and start pending setups once
+/// retirement joins complete. Returns true when published state changed.
+pub fn devices_surface_preview_poll(
+    mut p: DevicesSurfacePreview,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    let before = p.revision
+    let open = std.mem.replace(mut p.open_pending, .None)
+    if open is .Some(pending) {
+        let found = c.receipt(pending.token)
+        if found is .Some(reply) {
+            let current = !p.disposed && p.desired_valid && p.desired_enabled &&
+                p.attempt == pending.attempt && p.synced_attempt == pending.attempt &&
+                p.desired_session_id == pending.session_id &&
+                p.desired_generation == pending.generation &&
+                p.desired_platform == pending.platform &&
+                p.desired_access == pending.access &&
+                devices_surface_authority_matches(pending.authority, c) &&
+                p.retire_open.is_none() && p.retire_close.is_none()
+            ds_finish_open_result(mut p, mut c, pending, reply, current, now_ms)
+        } else {
+            p.open_pending = .Some(pending)
+        }
+    }
+    let retire_open = std.mem.replace(mut p.retire_open, .None)
+    if retire_open is .Some(pending) {
+        let found = c.receipt(pending.token)
+        if found is .Some(reply) {
+            p.revision += 1
+            if reply.ok() {
+                let preview = protocol.devices_surface_preview(reply.data) catch { std.json.Bad { .. } => .None }
+                if preview is .Some(value) {
+                    ds_begin_close(mut p, mut c, pending.authority.clone(), value.clone())
+                }
+            }
+        } else {
+            p.retire_open = .Some(pending)
+        }
+    }
+    let retire_close = std.mem.replace(mut p.retire_close, .None)
+    if retire_close is .Some(pending) {
+        let found = c.receipt(pending.token)
+        if found is .Some(reply) {
+            let _ = reply
+            p.revision += 1
+        } else {
+            p.retire_close = .Some(pending)
+        }
+    }
+    let renew = std.mem.replace(mut p.renew_pending, .None)
+    if renew is .Some(pending) {
+        let found = c.receipt(pending.token)
+        if found is .None {
+            p.renew_pending = .Some(pending)
+        } else if found is .Some(reply) {
+            let current = !p.disposed && p.active is .Some(active) &&
+                p.attempt == p.synced_attempt &&
+                devices_surface_authority_matches(pending.authority, c) &&
+                active.preview.id == pending.preview.id &&
+                active.authority.host_thread == pending.authority.host_thread
+            if current {
+                let ok = reply.ok()
+                let status = ds_preview_status(reply)
+                let code = reply.error.clone()
+                if !ok {
+                    let session_id = p.desired_session_id.clone()
+                    let active_now = std.mem.replace(mut p.active, .None)
+                    if active_now is .Some(value) {
+                        ds_begin_close(mut p, mut c, value.authority.clone(), value.preview.clone())
+                    }
+                    p.renew_due_ms = 0
+                    ds_record_failure(mut p, if status >= 400 { status } else { 502u64 }, code, session_id)
+                } else {
+                    let renewed = protocol.devices_surface_preview(reply.data) catch { std.json.Bad { .. } => .None }
+                    let matched = renewed is .Some(value) && p.active is .Some(active) &&
+                        protocol.devices_surface_preview_same_owner(active.preview, value)
+                    if matched {
+                        let active_now = std.mem.replace(mut p.active, .None)
+                        if renewed is .Some(value) && active_now is .Some(active) {
+                            p.active = .Some(DevicesSurfaceLivePreview {
+                                preview: value.clone(),
+                                base_url: active.base_url.clone(),
+                                authority: active.authority.clone(),
+                            })
+                        }
+                        p.renew_due_ms = now_ms + protocol.DEVICE_PREVIEW_RENEW_INTERVAL_MS
+                        p.revision += 1
+                    } else {
+                        let session_id = p.desired_session_id.clone()
+                        let active_now = std.mem.replace(mut p.active, .None)
+                        if active_now is .Some(active) {
+                            ds_begin_close(mut p, mut c, active.authority.clone(), active.preview.clone())
+                        }
+                        p.renew_due_ms = 0
+                        ds_record_failure(mut p, 410, "device_preview_expired", session_id)
+                    }
+                }
+            }
+        }
+    }
+    if p.active is .Some(active) && p.renew_pending.is_none() && !p.disposed &&
+        p.renew_due_ms != 0 && now_ms >= p.renew_due_ms &&
+        p.attempt == p.synced_attempt && devices_surface_authority_matches(active.authority, c) {
+        let path = protocol.devices_surface_preview_renew_path(active.authority.host_thread, active.preview) ?? ""
+        let body = protocol.devices_surface_preview_id_body(active.preview.id) ?? ""
+        if !path.is_empty() && !body.is_empty() {
+            let token = devices_surface_request(mut c, "device-preview-renew", Command { path, body })
+            if token is .Some(value) {
+                p.renew_pending = .Some(DevicesSurfaceRenewPending {
+                    token: value, authority: active.authority.clone(), preview: active.preview.clone(),
+                })
+            } else {
+                let session_id = p.desired_session_id.clone()
+                let active_now = std.mem.replace(mut p.active, .None)
+                if active_now is .Some(value) {
+                    ds_begin_close(mut p, mut c, value.authority.clone(), value.preview.clone())
+                }
+                p.renew_due_ms = 0
+                ds_record_failure(mut p, 502, "invalid-response", session_id)
+            }
+        }
+    }
+    ds_preview_try_start(mut p, mut c, now_ms)
+    p.revision != before
+}
+
+/// Fail a live attempt after media/stream failure, retiring its owned lease.
+pub fn devices_surface_preview_fail_media(
+    mut p: DevicesSurfacePreview,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    if p.disposed || !p.desired_valid || !p.desired_enabled || p.attempt != p.synced_attempt {
+        return false
+    }
+    let active = std.mem.replace(mut p.active, .None)
+    if active is .Some(value) {
+        ds_begin_close(mut p, mut c, value.authority, value.preview)
+        p.renew_due_ms = 0
+        p.failure_message = DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE.clone()
+        p.failure_attempt = p.attempt
+        p.failure_session = p.desired_session_id.clone()
+        p.revision += 1
+        let _ = now_ms
+        return true
+    }
+    let pending = std.mem.replace(mut p.open_pending, .None)
+    if pending is .Some(value) {
+        if p.retire_open.is_none() {
+            p.retire_open = .Some(DevicesSurfaceRetireOpen { token: value.token, authority: value.authority })
+        }
+        p.renew_due_ms = 0
+        p.failure_message = DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE.clone()
+        p.failure_attempt = p.attempt
+        p.failure_session = p.desired_session_id.clone()
+        p.revision += 1
+        let _ = now_ms
+        return true
+    }
+    false
+}
+
+/// Unmount cleanup: release the exact owned preview once and leave late
+/// opens in retirement so a subsequent poll can close them on their host.
+pub fn devices_surface_preview_dispose(mut p: DevicesSurfacePreview, mut c: Connection) -> bool {
+    if p.disposed { return false }
+    p.disposed = true
+    p.desired_enabled = false
+    p.failure_message = ""
+    p.failure_attempt = 0
+    p.failure_session = ""
+    p.renew_due_ms = 0
+    let renew = std.mem.replace(mut p.renew_pending, .None)
+    if renew is .Some(value) {
+        if devices_surface_authority_matches(value.authority, c) {
+            c.release_read(value.token)
+        }
+    }
+    let pending = std.mem.replace(mut p.open_pending, .None)
+    if pending is .Some(value) {
+        if p.retire_open.is_none() {
+            p.retire_open = .Some(DevicesSurfaceRetireOpen { token: value.token, authority: value.authority })
+        }
+    }
+    let active = std.mem.replace(mut p.active, .None)
+    if active is .Some(value) {
+        ds_begin_close(mut p, mut c, value.authority, value.preview)
+    }
+    p.revision += 1
+    true
+}
+
+/// Request an explicit retry by starting a fresh attempt. The session's
+/// consent is untouched; the next sync joins any pending close first.
+pub fn devices_surface_preview_retry(mut p: DevicesSurfacePreview) -> bool {
+    if p.disposed { return false }
+    p.attempt += 1
+    p.revision += 1
+    true
+}
+
+/// Next timer wake needed by an active preview lease (renewal only).
+pub fn devices_surface_preview_deadline(p: DevicesSurfacePreview) -> u64 {
+    if p.disposed || !p.desired_enabled || !p.desired_valid { return 0 }
+    if p.active is .Some(_) && p.renew_pending is .None && p.renew_due_ms != 0 { return p.renew_due_ms }
+    0
+}
+
+/// Drain denied notifications for the workspace to report.
+pub fn devices_surface_preview_take_denied(mut p: DevicesSurfacePreview) -> Vec<DevicesSurfaceDenied> {
+    std.mem.replace(mut p.denied, [])
+}
+
+/// Published error for the current lease and attempt, never for a stale one.
+pub fn devices_surface_preview_error(p: DevicesSurfacePreview) -> Option<str> {
+    if p.disposed || !p.desired_valid || !p.desired_enabled || p.active.is_some() { return .None }
+    if p.failure_message.is_empty() || p.failure_attempt != p.attempt ||
+        p.failure_session != p.desired_session_id { return .None }
+    .Some(p.failure_message.clone())
+}
+
+/// Current live preview state for rendering, if one is installed.
+pub fn devices_surface_preview_state(p: DevicesSurfacePreview) -> Option<DevicesSurfaceLivePreview> {
+    if p.disposed || !p.desired_valid || !p.desired_enabled { return .None }
+    match p.active {
+        .Some(value) => if value.preview.session_id == p.desired_session_id { .Some(value.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+/// Drain deferred closes that must be executed on a different host connection.
+pub fn devices_surface_preview_take_deferred(mut p: DevicesSurfacePreview) -> Vec<DevicesSurfaceDeferredClose> {
+    std.mem.replace(mut p.deferred_closes, [])
+}

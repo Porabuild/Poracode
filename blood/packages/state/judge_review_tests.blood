@@ -1,0 +1,342 @@
+namespace state
+
+priv fn jrt_read_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn jrt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = c.take() else { fail .Invalid }
+    c.answer(discover.epoch, discover.serial, 200, jrt_read_fixture("environment")?.replace("\"protocolVersion\":","\"capabilities\":{\"experiments\":{\"versions\":[1]}},\"protocolVersion\":"), "")?
+    let .Some(grant) = c.take() else { fail .Invalid }
+    c.answer(grant.epoch, grant.serial, 200, jrt_read_fixture("pairing-token-response")?, "")?
+    let .Some(shell) = c.take() else { fail .Invalid }
+    c.answer(shell.epoch, shell.serial, 200, jrt_read_fixture("shell-snapshot")?, "")?
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "judge-review-test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "access-secret"
+    c.grant.refresh = "refresh-secret"
+    c.wall_ms = 1752364800000i64
+    c.revision = 1
+    c.contract = .Some(protocol.Schema.load(std.sys.Fs.read_text("contracts/v3.schema")?)?)
+    move c
+}
+
+priv fn jrt_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+priv fn jrt_thread(id: str, worktree: str, provider: str, config: str) -> Thread {
+    Thread {
+        id: id.clone(), project: "project-1", title: id.clone(), provider: provider.clone(),
+        worktree: worktree.clone(), config: config.clone(), presentation: "gui",
+        status: "idle", attention: "none", updated: "2026-07-13T00:00:00.000Z", raw: "{}"
+    }
+}
+
+priv fn jrt_threads_standard(mut c: Connection) {
+    c.workspace.threads = [
+        jrt_thread("thread-1", "/repo/one", "sample", "{\"model\":\"basic\",\"effort\":\"high\",\"fast\":true}"),
+        jrt_thread("thread-2", "/repo/two", "sample", "{\"model\":\"basic\",\"effort\":\"high\",\"fast\":true}")
+    ]
+}
+
+priv fn jrt_add_agent(mut c: Connection, kind: str, label: str, installed: bool, auth: str,
+    one_shot: bool, model_id: str) fails { std.json.Bad, protocol.Rejection } {
+    let wire = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":${jrt_bool(installed)},\"authState\":${std.json.encode(auth)},\"capabilities\":{\"models\":[{\"id\":${std.json.encode(model_id)},\"label\":\"Model\"}],\"supportsOneShot\":${jrt_bool(one_shot)},\"supportsTextOnlyOneShot\":true,\"presentationMode\":\"gui\"}}"
+    c.providers.push(agent(std.json.Cursor.new(wire))?)
+}
+
+priv fn jrt_experiment() -> protocol.Experiment {
+    protocol.Experiment {
+        id: "experiment-1", project_id: "project-1", title: "Experiment", prompt: "Implement it",
+        base_branch: "main", base_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        candidates: [
+            protocol.ExperimentCandidate {
+                thread_id: "thread-1", agent_kind: "sample", model: "basic", effort: "high", fast: .Some(true),
+                worktree_path: "/repo/one", worktree_branch: "experiment/one",
+                worktree_owner_token: "experiment-1:thread-1", worktree_state: .Owned
+            },
+            protocol.ExperimentCandidate {
+                thread_id: "thread-2", agent_kind: "sample", model: "basic", effort: "high", fast: .Some(true),
+                worktree_path: "/repo/two", worktree_branch: "experiment/two",
+                worktree_owner_token: "experiment-1:thread-2", worktree_state: .Owned
+            }
+        ],
+        status: .Running, created_at: "2026-07-13T00:00:00.000Z", updated_at: "2026-07-13T00:00:00.000Z"
+    }
+}
+
+priv fn jrt_seed(mut c: Connection, experiment: protocol.Experiment) -> Experiments
+    fails { std.json.Bad, protocol.Rejection } {
+    c.workspace.projects = [Project {
+        id: "project-1", name: "Project", initial: "P", path: "/repo",
+        location: "{\"kind\":\"posix\",\"path\":\"/repo\"}", raw: "{}"
+    }]
+    let record = experiment.encode()
+    let raw = "{\"revision\":\"rev-1\",\"experiments\":{\"experiment-1\":$record}}"
+    let parsed: protocol.ExperimentState = protocol.experiment_state(raw)?
+    let x=Experiments.for_owner(c)
+    x.install_host_state(parsed)
+    move x
+}
+
+priv fn jrt_item(id: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]},\"streams\":{}}"
+}
+
+priv fn jrt_page(items: Vec<str>, next: Option<u64>) -> str {
+    let out = "{\"reads\":\"bounded-v1\",\"items\":["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("],\"nextCursor\":")
+    if next is .Some(value) { out.push("$value") } else { out.push("null") }
+    out.push("}")
+    move out
+}
+
+priv fn jrt_assessments() -> str {
+    "\"assessments\":[{\"threadId\":\"thread-1\",\"rationale\":\"Assessment for thread-1\"},{\"threadId\":\"thread-2\",\"rationale\":\"Assessment for thread-2\"}]"
+}
+
+test "walks every bounded page to exhaustion in ascending order" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    let reader = JudgeReviewRead.new("candidate-1")
+    assert judge_review_read_start(mut reader, mut c)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-history-items" && first.method == "GET"
+    assert first.path == "/api/threads/candidate-1/history/items?reads=bounded-v1&limit=500&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert !first.path.contains("beforePosition")
+    assert first.required == protocol.scope_bit("session:read")
+    let page1 = jrt_page([jrt_item("c", "third"), jrt_item("d", "fourth")], .Some(8))
+    assert c.accept(first, 200, page1, "")
+    assert judge_review_read_update(mut reader, mut c)
+    assert !reader.done && reader.page_count == 1 && reader.before == .Some(8)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "thread-history-items"
+    assert second.path == "/api/threads/candidate-1/history/items?reads=bounded-v1&limit=500&beforePosition=8&maxBytes=33554432&maxDecodeBytes=67108864"
+    let page2 = jrt_page([jrt_item("a", "first"), jrt_item("b", "second")], .None)
+    assert c.accept(second, 200, page2, "")
+    assert judge_review_read_update(mut reader, mut c)
+    assert reader.done && !reader.failed && reader.has_transcript
+    assert reader.transcript == "Assistant:\nfirst\n\nAssistant:\nsecond\n\nAssistant:\nthird\n\nAssistant:\nfourth"
+    let first_index = reader.transcript.find("first") ?? 999999u64
+    let third_index = reader.transcript.find("third") ?? 0u64
+    assert first_index < third_index
+    assert reader.page_count == 2 && reader.token == 0
+    assert c.take().is_none() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "builds the same empty response a completed walk of an empty thread always produced" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    let reader = JudgeReviewRead.new("candidate-2")
+    assert judge_review_read_start(mut reader, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, jrt_page([], .None), "")
+    assert judge_review_read_update(mut reader, mut c)
+    assert reader.done && !reader.failed && reader.has_transcript
+    assert reader.transcript == "" && reader.page_count == 1
+    assert c.take().is_none()
+}
+
+test "refuses typed instead of judging a transcript truncated by the page budget" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    let reader = JudgeReviewRead.new("candidate-3")
+    assert judge_review_read_start(mut reader, mut c)
+    for i in 0..20u64 {
+        let .Some(req) = c.take() else { assert false; return }
+        assert c.accept(req, 200, jrt_page([jrt_item("i-$i", "more")], .Some(1)), "")
+        assert judge_review_read_update(mut reader, mut c)
+        if i < 19 {
+            assert reader.active && !reader.failed && reader.done == false
+        } else {
+            assert reader.failed && reader.too_large && reader.error_kind == .TooLarge
+        }
+    }
+    assert reader.thread_id == "candidate-3"
+    assert reader.error == protocol.JUDGE_REVIEW_RESPONSE_TOO_LARGE
+    assert !reader.has_transcript && reader.transcript.is_empty()
+    assert reader.page_count == 20 && reader.token == 0
+    assert c.take().is_none() && c.jobs.is_empty()
+}
+
+test "propagates a failed page read instead of judging partial data" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    let reader = JudgeReviewRead.new("candidate-4")
+    assert judge_review_read_start(mut reader, mut c)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 503, "{\"error\":{\"code\":\"host_unreachable\",\"message\":\"host unreachable\"}}", "")
+    assert judge_review_read_update(mut reader, mut c)
+    assert reader.failed && !reader.done && reader.error_kind == .Host
+    assert reader.error == "host unreachable"
+    assert !reader.has_transcript && reader.transcript.is_empty()
+    assert reader.page_count == 0 && reader.token == 0
+    assert c.take().is_none() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "judges the complete frozen-base candidate patches and records the winning snapshot" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    assert j.active && j.phase == .WaitingDesktop && j.mode == .Changes
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert req.kind == .JudgeSnapshot && req.operation == "judgeExperimentSnapshot"
+    assert req.experiment_id == "experiment-1"
+    let body = std.json.Cursor.new(req.body.clone())
+    assert body.field("name")?.as_str()? == "judgeExperimentSnapshot"
+    let payload = body.field("payload")?
+    assert payload.field("experimentId")?.as_str()? == "experiment-1"
+    assert payload.field("projectLocation")?.field("kind")?.as_str()? == "posix"
+    assert payload.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert payload.field("baseCommit")?.as_str()? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert payload.field("agentKind")?.as_str()? == "sample"
+    assert payload.field("mode")?.as_str()? == "changes"
+    assert payload.field("prompt")?.as_str()? == "Implement it"
+    let selection = payload.field("selection")?
+    assert selection.field("model")?.as_str()? == "basic"
+    assert selection.field("effort")?.as_str()? == "high"
+    assert selection.field("fast")?.as_bool()? == true
+    assert payload.get_field("model")?.is_none() && payload.get_field("effort")?.is_none() && payload.get_field("fast")?.is_none()
+    let candidates = payload.field("candidates")?
+    assert candidates.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert candidates.index(0)?.field("branch")?.as_str()? == "experiment/one"
+    assert candidates.index(0)?.field("ownerToken")?.as_str()? == "experiment-1:thread-1"
+    assert candidates.index(0)?.field("worktreePath")?.as_str()? == "/repo/one"
+    assert candidates.index(1)?.field("threadId")?.as_str()? == "thread-2"
+    assert candidates.index(1)?.field("branch")?.as_str()? == "experiment/two"
+    assert candidates.index(1)?.field("worktreePath")?.as_str()? == "/repo/two"
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, true,
+        "{\"hash\":\"changes-hash\",\"winnerThreadId\":\"thread-2\",\"rationale\":\"The second solution is simpler.\",${jrt_assessments()}}",
+        1752364800000i64)
+    assert j.phase == .CommittingCrown && j.active
+    let .Some(command) = c.take() else { assert false; return }
+    assert command.operation == "experiment-command" && command.method == "POST"
+    assert command.path == "/api/experiments/experiment-1/command"
+    let command_body = std.json.Cursor.new(command.body.clone())
+    assert command_body.field("kind")?.as_str()? == "replace"
+    assert command_body.field("revision")?.as_str()? == "rev-1"
+    let crown_row = command_body.field("record")?.field("crown")?
+    assert crown_row.field("threadId")?.as_str()? == "thread-2"
+    assert crown_row.field("source")?.as_str()? == "ai"
+    assert crown_row.field("rationale")?.as_str()? == "The second solution is simpler."
+    assert crown_row.field("comparisonMode")?.as_str()? == "changes"
+    assert crown_row.field("snapshotHash")?.as_str()? == "changes-hash"
+    assert crown_row.field("modelLabel")?.as_str()? == "Sample · basic"
+    assert crown_row.field("assessments")?.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert c.accept(command, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded && j.completed && !j.active && j.phase == .Done
+    assert !judge_review_pending_effects(j)
+    let index = x.find_index("experiment-1") ?? 0
+    let record = x.records[index].clone()
+    let .Some(crown) = record.crown.clone() else { assert false; return }
+    assert crown.thread_id == "thread-2" && crown.source == .Ai
+    assert crown.rationale == "The second solution is simpler."
+    assert crown.comparison_mode == .Some(.Changes) && crown.snapshot_hash == "changes-hash"
+    assert x.revision == "rev-2"
+    assert j.winner is .Some(winner) && winner.thread_id == "thread-2"
+    assert j.progress[0].kind == .Capturing && j.progress[0].mode == .Changes
+    assert j.progress[j.progress.len() - 1].kind == .Winner
+    assert c.take().is_none()
+}
+
+test "reports parallel candidate snapshots in experiment order" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    let payload = std.json.Cursor.new(req.body.clone()).field("payload")?
+    assert payload.field("candidates")?.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert payload.field("candidates")?.index(1)?.field("threadId")?.as_str()? == "thread-2"
+    // Parallel capture finishes thread-2 before thread-1; reporting must stay in experiment order.
+    let second = "{\"type\":\"experiment-judge-progress\",\"experimentId\":\"experiment-1\",\"progress\":{\"kind\":\"captured\",\"threadId\":\"thread-2\",\"files\":1,\"insertions\":1,\"deletions\":0}}"
+    assert judge_review_on_supervisor_event(mut j, second)
+    assert j.progress.len() == 1
+    let first = "{\"type\":\"experiment-judge-progress\",\"experimentId\":\"experiment-1\",\"progress\":{\"kind\":\"captured\",\"threadId\":\"thread-1\",\"files\":1,\"insertions\":1,\"deletions\":0,\"omittedFiles\":83}}"
+    assert judge_review_on_supervisor_event(mut j, first)
+    assert j.progress.len() == 3
+    assert j.progress[1].kind == .Captured && j.progress[1].thread_id == "thread-1"
+    assert j.progress[1].omitted_files == .Some(83)
+    assert j.progress[2].kind == .Captured && j.progress[2].thread_id == "thread-2"
+    assert j.progress[2].omitted_files is .None
+    let judging = "{\"type\":\"experiment-judge-progress\",\"experimentId\":\"experiment-1\",\"progress\":{\"kind\":\"judging\"}}"
+    assert judge_review_on_supervisor_event(mut j, judging)
+    assert j.progress[3].kind == .Judging && j.progress[3].mode == .Changes
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, true,
+        "{\"hash\":\"first|second\",\"winnerThreadId\":\"thread-1\",\"rationale\":\"Solution 1 is safer.\",${jrt_assessments()}}",
+        1752364800000i64)
+    let .Some(command) = c.take() else { assert false; return }
+    assert command.path == "/api/experiments/experiment-1/command"
+    assert c.accept(command, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded && j.winner is .Some(winner) && winner.thread_id == "thread-1"
+}
+
+test "uses an installed one-shot judge even when it is not a candidate provider" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    jrt_add_agent(mut c, "alternate", "Alternate", true, "authenticated", true, "alt-model")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .None)
+    assert j.judge_agent_kind == "alternate" && j.judge_label == "Alternate"
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    let payload = std.json.Cursor.new(req.body.clone()).field("payload")?
+    assert payload.field("agentKind")?.as_str()? == "alternate"
+    assert payload.get_field("selection")?.is_none()
+    assert payload.get_field("model")?.is_none()
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, true,
+        "{\"hash\":\"h\",\"winnerThreadId\":\"thread-1\",\"rationale\":\"The first solution is safer.\",${jrt_assessments()}}",
+        1752364800000i64)
+    let .Some(command) = c.take() else { assert false; return }
+    assert c.accept(command, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded
+    assert j.crown is .Some(crown) && crown.model_label == "Alternate"
+}
+
+test "uses the explicitly selected judge configuration" {
+    let c = provide { std.sys.Host } { jrt_connection()? }
+    jrt_threads_standard(mut c)
+    c.workspace.threads[1] = jrt_thread("thread-2", "/repo/two", "sample", "{\"model\":\"model-mini\",\"effort\":\"low\",\"fast\":false}")
+    jrt_add_agent(mut c, "sample", "Sample", true, "authenticated", true, "model-full")?
+    let experiment = jrt_experiment()
+    let x = jrt_seed(mut c, experiment)?
+    let j = JudgeReview.new()
+    let selection = JudgeReviewSelection {
+        agent_kind: "sample", model: "model-mini", effort: .Some("low"), fast: .Some(false), mode: .None
+    }
+    assert judge_review_start(mut j, mut c, x, "experiment-1", .Some(selection))
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    let payload = std.json.Cursor.new(req.body.clone()).field("payload")?
+    assert payload.field("agentKind")?.as_str()? == "sample"
+    let selection_row = payload.field("selection")?
+    assert selection_row.field("model")?.as_str()? == "model-mini"
+    assert selection_row.field("effort")?.as_str()? == "low"
+    assert selection_row.field("fast")?.as_bool()? == false
+    assert payload.get_field("model")?.is_none() && payload.get_field("effort")?.is_none() && payload.get_field("fast")?.is_none()
+    assert judge_review_complete_desktop(mut j, mut c, mut x, req.id, true,
+        "{\"hash\":\"h\",\"winnerThreadId\":\"thread-1\",\"rationale\":\"The first solution is safer.\",${jrt_assessments()}}",
+        1752364800000i64)
+    let .Some(command) = c.take() else { assert false; return }
+    assert c.accept(command, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert judge_review_update(mut j, mut c, mut x)
+    assert j.succeeded && j.crown is .Some(crown) && crown.model_label == "Sample · model-mini"
+}

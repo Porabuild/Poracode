@@ -92,9 +92,13 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     v.row("pullreq", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
         let has_menu=p.timeline_menu || p.host_menu || p.filter_menu || p.sort_menu || p.checkout_menu || p.state_menu || p.more_menu || p.merge_menu
         if !has_menu && !p.editing_title && !p.editing_body && !p.review_open && p.merge_method.is_empty() {
-            let escape=if small && p.search_open && !p.selected {PullRequestsAction.CloseSearch}
-                else if small && p.selected {PullRequestsAction.Back} else {PullRequestsAction.Close}
-            v.key(.Escape,ui.Mods {},.PullRequests(escape))
+            if s.pr_ask_open() {
+                v.key(.Escape,ui.Mods {},.PrAsk(.Close))
+            } else {
+                let escape=if small && p.search_open && !p.selected {PullRequestsAction.CloseSearch}
+                    else if small && p.selected {PullRequestsAction.Back} else {PullRequestsAction.Close}
+                v.key(.Escape,ui.Mods {},.PullRequests(escape))
+            }
         }
         if small {
             compact_surface(s, mut v, t, width, height)
@@ -120,11 +124,14 @@ pub fn pullreq_view(s: Model, mut v: ui.View<Msg>) {
     if p.selected && !p.active_merge_method().is_empty() { merge_dialog(s, mut v, t, small) }
     if p.editing_title || p.editing_body { edit_dialog(s, mut v, t, small) }
     if p.review_open { review_dialog(s, mut v, t, small) }
+    if !small && s.pr_ask_open() && width < 980.0 { pr_ask_drawer(s, mut v, t) }
 }
 
 priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
     let p = s.pullreq
     let narrow=if width<890.0 {!p.sidebar_open} else {p.sidebar_hidden}
+    let ask_inline = s.pr_ask_open() && width >= 980.0
+    let ask_w: f32 = if ask_inline { std.f32.clamp(width * 0.32, 320.0, 440.0) } else { 0.0 }
     v.row("desktop", ui.Box { h: .Fill, w: .Fill }) { mut v =>
         if narrow {
             pr_rail(s, mut v, t)
@@ -132,7 +139,7 @@ priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, widt
             full_sidebar(s,mut v,t,std.f32.min(width,350.0))
         }
         if !narrow && width<540.0 {return}
-        v.col("detail", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        v.stack("detail", ui.Box { h: .Fill, w: .Fill }) { mut v =>
             if !p.selected {
                 v.col("empty-detail", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
                     draw_icon(mut v, "icon", .GitPullRequest, 32.0, t.muted, "")
@@ -141,8 +148,12 @@ priv fn desktop_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, widt
                         hero.Text { size: 12.0, muted: true, width:.Fixed(std.f32.min(250.0,width-52.0)),line_height:16.0,align:.Center })
                 }
             } else {
-                detail_desktop(s, mut v, t, width)
+                detail_desktop(s, mut v, t, width - ask_w)
+                pr_ask_floating_button(s, mut v, t)
             }
+        }
+        if ask_inline {
+            pr_ask_panel_desktop(s, mut v, t, ask_w)
         }
     }
 }

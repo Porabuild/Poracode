@@ -1,0 +1,233 @@
+namespace state
+
+test "does not launch when the prepared worktrees are unconfirmed" {
+    let c1 = provide { std.sys.Host } { plt_test_connection()? }
+    plt_test_prepared_unconfirmed(mut c1, false)
+    let c2 = provide { std.sys.Host } { plt_test_connection()? }
+    plt_test_prepared_unconfirmed(mut c2, true)
+    assert c1.receipts_idle() && c2.receipts_idle()
+}
+
+test "fans out from one frozen commit using normal thread creation and launch semantics" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.setup_script = "workspace-setup"
+    input.has_segments = true
+    input.segments_json = "[{\"kind\":\"text\",\"content\":\"Implement it\"}]"
+    input.copy_ignored_patterns = [".env.example"]
+    input.candidates = [
+        plt_test_candidate("thread-1", "agent-a", "Agent A", "{\"model\":\"model-a\",\"effort\":\"high\",\"crew\":{\"version\":1,\"crewId\":\"crew-a\",\"name\":\"Crew A\",\"policy\":\"crew-only\",\"roles\":[{\"id\":\"builder\",\"label\":\"Builder\",\"selection\":{\"agentKind\":\"agent-b\",\"model\":\"model-b\"}}]}}", "gui"),
+        plt_test_candidate("thread-2", "agent-b", "Agent B", "{\"model\":\"model-b\",\"crew\":{\"version\":1,\"crewId\":\"crew-b\",\"name\":\"Crew B\",\"policy\":\"crew-first\",\"roles\":[{\"id\":\"reviewer\",\"label\":\"Reviewer\",\"selection\":{\"agentKind\":\"agent-a\",\"model\":\"model-a\"},\"parallel\":2}]}}", "terminal")
+    ]
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    assert create_req.operation == "experiment-command" && create_req.path == "/api/experiments/exp-1/command"
+    let create = std.json.Cursor.new(create_req.body)
+    assert create.str_or("kind", "")? == "create"
+    let record = create.field("record")?
+    assert record.str_or("id", "")? == "exp-1" && record.str_or("status", "")? == "running"
+    assert record.str_or("baseBranch", "")? == "main"
+    assert record.str_or("baseCommit", "")? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let record_candidates = record.field("candidates")?
+    let .Some(rc1) = record_candidates.next_elem()? else { assert false; return }
+    assert rc1.str_or("worktreeState", "")? == "pending"
+    assert rc1.str_or("worktreeOwnerToken", "")?.starts_with("exp-1:")
+    let threads = create.field("threads")?
+    let .Some(spec1) = threads.next_elem()? else { assert false; return }
+    let .Some(spec2) = threads.next_elem()? else { assert false; return }
+    assert spec1.str_or("projectId", "")? == "project-1" && spec1.str_or("title", "")? == "model-a · High · Agent A"
+    assert spec2.str_or("title", "")? == "model-b · Agent B"
+    assert spec1.str_or("worktreeBranch", "")?.starts_with("poracode/experiment-")
+    assert spec2.str_or("worktreeBranch", "")?.starts_with("poracode/experiment-")
+    assert l.effects.is_empty()
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    assert l.view_kind == "experiment" && l.view_experiment_id == "exp-1" && l.view_project_id == "project-1"
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let wt = std.json.Cursor.new(worktrees.payload)
+    assert wt.str_or("sourceBranch", "")? == "main"
+    assert wt.str_or("baseCommit", "")? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let wt_candidates = wt.field("candidates")?
+    let .Some(wt1) = wt_candidates.next_elem()? else { assert false; return }
+    let .Some(wt2) = wt_candidates.next_elem()? else { assert false; return }
+    assert wt_candidates.next_elem()? is .None
+    let token1 = wt1.str_or("ownerToken", "")?
+    let token2 = wt2.str_or("ownerToken", "")?
+    assert token1 == "exp-1:thread-1" && token2 == "exp-1:thread-2" && token1 != token2
+    let patterns = wt.field("copyIgnoredPatterns")?
+    let .Some(pattern) = patterns.next_elem()? else { assert false; return }
+    assert pattern.as_str()? == ".env.example"
+    let data = plt_test_batch(worktrees, ["/repo/one", "/repo/two"], [])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let prepared = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, prepared, "rev-2")
+    let prime = plt_test_next(mut l, .PrimeWorktreeStates)
+    assert !prime.wait && prime.payload == protocol.trial_launch_prime_payload("project-1", input.project_location, ["/repo/one", "/repo/two"])
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert l.effects.is_empty()
+    assert l.rows.len() == 2
+    assert launch1.worktree_path == "/repo/one" && launch2.worktree_path == "/repo/two"
+    let t1 = std.json.Cursor.new(launch1.thread_json)
+    let t2 = std.json.Cursor.new(launch2.thread_json)
+    assert t1.str_or("agentKind", "")? == "agent-a" && t2.str_or("agentKind", "")? == "agent-b"
+    assert t1.str_or("worktreePath", "")? == "/repo/one" && t2.str_or("worktreePath", "")? == "/repo/two"
+    let cfg1 = t1.field("config")?
+    let cfg2 = t2.field("config")?
+    let crew1 = cfg1.field("crew")?
+    let crew2 = cfg2.field("crew")?
+    assert crew1.str_or("crewId", "")? == "crew-a" && crew2.str_or("crewId", "")? == "crew-b"
+    let loc = std.json.Cursor.new(launch1.project_location)
+    assert loc.str_or("path", "")? == "/repo/one"
+    let payload1 = std.json.Cursor.new(launch1.payload)
+    assert payload1.str_or("prompt", "")? == "Implement it"
+    let size = payload1.field("initialSize")?
+    assert size.u64_or("cols", 0)? == 120 && size.u64_or("rows", 0)? == 30
+    assert launch1.has_segments && launch1.segments_json == input.segments_json
+    assert !plt_test_has_kind(l, .RunSetup)
+    assert l.complete_effect(mut c, mut experiments, launch1.id, .Ok, "")
+    assert plt_test_has_kind(l, .RunSetup)
+    assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+    let setup1 = plt_test_next(mut l, .RunSetup)
+    let setup2 = plt_test_next(mut l, .RunSetup)
+    assert !setup1.wait && !setup2.wait
+    assert setup1.worktree_path == "/repo/one" && setup2.worktree_path == "/repo/two"
+    assert setup1.setup_script == "workspace-setup" && setup2.setup_script == "workspace-setup"
+    let setup_target = protocol.TrialLaunchSetupTarget {
+        project_id: "project-1", project_location: input.project_location.clone()
+        worktree_path: "/repo/one", setup_script: "workspace-setup"
+    }
+    assert setup1.payload == protocol.trial_launch_setup_payload(setup_target)
+    assert l.outcome == .Launched && l.result_id() == "exp-1"
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.base_branch == "main" && rec.base_commit == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert rec.segments.len() == 1 && rec.segments[0].kind == "text" && rec.segments[0].raw.contains("Implement it")
+    assert rec.status == .Running && rec.candidates.len() == 2
+    assert rec.candidates[0].worktree_state == .Owned && rec.candidates[0].worktree_path == "/repo/one"
+    assert rec.candidates[1].worktree_state == .Owned && rec.candidates[1].worktree_path == "/repo/two"
+}
+
+test "creates candidate worktrees in parallel without changing candidate order" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_three_input()
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let wt = std.json.Cursor.new(worktrees.payload)
+    let list = wt.field("candidates")?
+    let .Some(c1) = list.next_elem()? else { assert false; return }
+    let .Some(c2) = list.next_elem()? else { assert false; return }
+    let .Some(c3) = list.next_elem()? else { assert false; return }
+    assert c1.str_or("threadId", "")? == "thread-1" && c2.str_or("threadId", "")? == "thread-2" && c3.str_or("threadId", "")? == "thread-3"
+    let data = plt_test_batch(worktrees, ["/repo/one", "/repo/two", "/repo/three"], [])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let prepared = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, prepared, "rev-2")
+    let prime = plt_test_next(mut l, .PrimeWorktreeStates)
+    assert prime.worktree_paths == ["/repo/one", "/repo/two", "/repo/three"]
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    let launch3 = plt_test_next(mut l, .LaunchCandidate)
+    assert launch1.thread_id == "thread-1" && launch2.thread_id == "thread-2" && launch3.thread_id == "thread-3"
+    assert launch1.worktree_path == "/repo/one" && launch2.worktree_path == "/repo/two" && launch3.worktree_path == "/repo/three"
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.candidates[0].worktree_path == "/repo/one"
+    assert rec.candidates[1].worktree_path == "/repo/two"
+    assert rec.candidates[2].worktree_path == "/repo/three"
+}
+
+test "starts candidates without waiting for hidden setup tabs" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.setup_script = "workspace-setup"
+    plt_test_begin_to_launches(mut l, mut c, mut experiments, input, ["/repo/one", "/repo/two"])
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert l.complete_effect(mut c, mut experiments, launch1.id, .Ok, "")
+    assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+    assert l.outcome == .Launched && l.result_id() == "exp-1"
+    assert l.inflight.is_empty()
+    let setup1 = plt_test_next(mut l, .RunSetup)
+    let setup2 = plt_test_next(mut l, .RunSetup)
+    assert !setup1.wait && !setup2.wait
+    assert plt_test_next(mut l, .RefreshGit).wait == false
+    assert l.effects.is_empty() && l.inflight.is_empty()
+}
+
+priv fn plt_test_title_state(experiments: Experiments, l: TrialLaunch) {
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.title == "AI experiment title"
+    assert l.rows.len() == 2
+    for row in l.rows { assert row.group_name == "AI experiment title" }
+}
+
+test "replaces the prompt fallback with an AI-generated experiment title" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.title_generation = true
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let title_effect = plt_test_next(mut l, .GenerateTitle)
+    assert title_effect.wait && title_effect.prompt == "Implement it"
+    assert title_effect.payload.contains("/repo")
+    assert l.complete_effect(mut c, mut experiments, title_effect.id, .Ok, "AI experiment title")
+    let title_req = plt_test_take_request(mut c)
+    assert title_req.operation == "experiment-command" && title_req.path == "/api/experiments/exp-1/command"
+    let body = std.json.Cursor.new(title_req.body)
+    assert body.str_or("kind", "")? == "replace" && body.str_or("revision", "")? == "rev-1"
+    let record = body.field("record")?
+    assert record.str_or("title", "")? == "AI experiment title"
+    let rows = body.field("rows")?
+    let .Some(row1) = rows.next_elem()? else { assert false; return }
+    assert row1.str_or("groupName", "")? == "AI experiment title"
+    plt_test_accept_command(mut c, mut l, mut experiments, title_req, "rev-2")
+    plt_test_title_state(experiments, l)
+    let worktrees = plt_test_next(mut l, .CreateWorktrees)
+    let data = plt_test_batch(worktrees, ["/repo/one", "/repo/two"], [])
+    assert l.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let prepared = plt_test_take_request(mut c)
+    let prepared_body = std.json.Cursor.new(prepared.body)
+    assert prepared_body.str_or("revision", "")? == "rev-2"
+    let prepared_record = prepared_body.field("record")?
+    assert prepared_record.str_or("title", "")? == "AI experiment title"
+    plt_test_accept_command(mut c, mut l, mut experiments, prepared, "rev-3")
+    plt_test_title_state(experiments, l)
+}
+
+test "does not overwrite a newer user title with a late generated title" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.title_generation = true
+    plt_test_start_ok(mut l, c, input)
+    plt_test_branches_ok(mut l, mut c, mut experiments)
+    let create_req = plt_test_take_request(mut c)
+    plt_test_accept_command(mut c, mut l, mut experiments, create_req, "rev-1")
+    let title_effect = plt_test_next(mut l, .GenerateTitle)
+    let .Some(ri) = experiments.find_index("exp-1") else { assert false; return }
+    let renamed = experiments.records[ri].clone()
+    renamed.title = "User title"
+    experiments.install(renamed)
+    assert l.complete_effect(mut c, mut experiments, title_effect.id, .Ok, "AI experiment title")
+    assert c.take().is_none()
+    let rec_opt = experiments.record("exp-1")
+    let .Some(rec) = rec_opt else { assert false; return }
+    assert rec.title == "User title"
+    for row in l.rows { assert row.group_name == "Implement it" }
+}

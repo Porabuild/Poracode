@@ -1,0 +1,178 @@
+namespace protocol
+
+// Pure wire helpers, selection extraction, result decoders and experiment
+// record decisions for the experiment winner, merge and pull-request flows.
+// Host Git/PR procedures go through the real v3 contract; desktop-only
+// snapshot/retirement effects are shaped by the state controller.
+
+pub const TRIAL_WINNER_MERGE_COMMIT_MESSAGE: str = "chore: apply experiment winner"
+pub const TRIAL_WINNER_PR_COMMIT_MESSAGE: str = "chore: apply experiment candidate"
+
+pub struct TrialWinnerSelection {
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub context_size: Option<str> = .None
+}
+
+priv fn trial_winner_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+/// Canonical utility selection for `generatePrSummary`: only the actual
+/// execution controls are carried; selection bindings are deliberately inert
+/// evidence and never transport into the summary request.
+pub fn TrialWinnerSelection.encode(s: TrialWinnerSelection) -> str {
+    let out = "{\"model\":${std.json.encode(s.model)}"
+    if s.effort is .Some(value) { out.push(",\"effort\":${std.json.encode(value)}") }
+    if s.fast is .Some(value) { out.push(",\"fast\":${trial_winner_bool(value)}") }
+    if s.thinking is .Some(value) { out.push(",\"thinking\":${trial_winner_bool(value)}") }
+    if s.context_size is .Some(value) { out.push(",\"contextSize\":${std.json.encode(value)}") }
+    out.push("}")
+    move out
+}
+
+priv fn trial_winner_config_text(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if !(value.kind()? is .Str) { fail .Invalid }
+    .Some(value.as_str()?)
+}
+
+priv fn trial_winner_config_flag(row: std.json.Cursor, key: str) -> Option<bool> fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if !(value.kind()? is .Bool) { fail .Invalid }
+    .Some(value.as_bool()?)
+}
+
+priv fn trial_winner_config_selection(config: str) -> TrialWinnerSelection fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(config)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let model_field = trial_winner_config_text(row, "model")?
+    let model = if model_field is .Some(value) { value } else { "" }
+    TrialWinnerSelection {
+        model,
+        effort: trial_winner_config_text(row, "effort")?,
+        fast: trial_winner_config_flag(row, "fast")?,
+        thinking: trial_winner_config_flag(row, "thinking")?,
+        context_size: trial_winner_config_text(row, "contextSize")?
+    }
+}
+
+/// Extract the actual execution controls from a candidate thread config.
+/// Missing fields remain absent, while explicit empty strings and false flags
+/// are preserved. Unknown keys (including `selectionBinding`) are ignored.
+pub fn trial_winner_selection_from_config(config: str) -> Option<TrialWinnerSelection> {
+    if config.is_empty() || config.len() > 1048576 { return .None }
+    let parsed: Option<TrialWinnerSelection> = try trial_winner_config_selection(config)
+    parsed
+}
+
+/// Fallback selection from legacy candidate metadata (used only when the
+/// candidate thread is absent or carries no config).
+pub fn trial_winner_selection_from_candidate(c: ExperimentCandidate) -> TrialWinnerSelection {
+    TrialWinnerSelection {
+        model: c.model.clone(),
+        effort: if c.effort.is_empty() { .None } else { .Some(c.effort.clone()) },
+        fast: c.fast,
+        thinking: .None,
+        context_size: .None
+    }
+}
+
+/// Pick the actual thread config when present, otherwise the unstamped
+/// candidate metadata. Returns None only for a present but malformed config.
+pub fn trial_winner_pr_selection(candidate: ExperimentCandidate, thread_config: Option<str>) -> Option<TrialWinnerSelection> {
+    if thread_config is .Some(config) {
+        if config.is_empty() { return .Some(trial_winner_selection_from_candidate(candidate)) }
+        return trial_winner_selection_from_config(config)
+    }
+    .Some(trial_winner_selection_from_candidate(candidate))
+}
+
+/// Build the canonical worktree location matching the project location kind.
+pub fn trial_winner_worktree_location(project_location: str, worktree_path: str) -> Option<str> {
+    if worktree_path.is_empty() { return .None }
+    let .Some(base) = judge_review_project_location(project_location) else { return .None }
+    let built = side_chat_build_worktree_location(base, worktree_path)
+    judge_review_project_location(built)
+}
+
+/// Payload shared by project-location procedures (`getGitStatus`,
+/// `gitListWorktrees`).
+pub fn trial_winner_location_payload(location: str) -> Option<str> {
+    let .Some(canonical) = judge_review_project_location(location) else { return .None }
+    .Some("{\"projectLocation\":${canonical}}")
+}
+
+pub fn trial_winner_worktree_branch_payload(location: str, branch: str) -> Option<str> {
+    if branch.is_empty() { return .None }
+    let .Some(canonical) = judge_review_project_location(location) else { return .None }
+    .Some("{\"projectLocation\":${canonical},\"branch\":${std.json.encode(branch)}}")
+}
+
+pub fn trial_winner_git_commit_payload(location: str, message: str, add_all: bool) -> Option<str> {
+    if trim_js(message).is_empty() { return .None }
+    let .Some(canonical) = judge_review_project_location(location) else { return .None }
+    .Some("{\"projectLocation\":${canonical},\"message\":${std.json.encode(message)},\"addAll\":${trial_winner_bool(add_all)}}")
+}
+
+pub fn trial_winner_git_push_payload(location: str, branch: str, set_upstream: bool) -> Option<str> {
+    if branch.is_empty() { return .None }
+    let .Some(canonical) = judge_review_project_location(location) else { return .None }
+    .Some("{\"projectLocation\":${canonical},\"branch\":${std.json.encode(branch)},\"setUpstream\":${trial_winner_bool(set_upstream)}}")
+}
+
+pub struct TrialWinnerMergeRequest {
+    pub project_location: str
+    pub worktree_location: str
+    pub worktree_branch: str
+    pub source_branch: str
+    pub expected_commit: Option<str> = .None
+}
+
+pub fn trial_winner_merge_to_source_payload(request: TrialWinnerMergeRequest) -> Option<str> {
+    if request.worktree_branch.is_empty() || request.source_branch.is_empty() { return .None }
+    let .Some(project) = judge_review_project_location(request.project_location) else { return .None }
+    let .Some(worktree) = judge_review_project_location(request.worktree_location) else { return .None }
+    let out = "{\"projectLocation\":${project},\"worktreeLocation\":${worktree},\"worktreeBranch\":${std.json.encode(request.worktree_branch)},\"sourceBranch\":${std.json.encode(request.source_branch)}"
+    if request.expected_commit is .Some(commit) {
+        if !full_commit(commit) { return .None }
+        out.push(",\"expectedWorktreeCommit\":${std.json.encode(commit)}")
+    }
+    out.push("}")
+    .Some(move out)
+}
+
+pub struct TrialWinnerPrSummaryRequest {
+    pub location: str
+    pub agent_kind: str
+    pub branch: str
+    pub base_branch: str
+    pub selection: TrialWinnerSelection
+    pub language: str = ""
+}
+
+pub fn trial_winner_pr_summary_payload(request: TrialWinnerPrSummaryRequest) -> Option<str> {
+    if request.agent_kind.is_empty() || request.branch.is_empty() || request.base_branch.is_empty() { return .None }
+    let .Some(canonical) = judge_review_project_location(request.location) else { return .None }
+    let out = "{\"projectLocation\":${canonical},\"agentKind\":${std.json.encode(request.agent_kind)},\"branch\":${std.json.encode(request.branch)},\"baseBranch\":${std.json.encode(request.base_branch)},\"selection\":${request.selection.encode()}"
+    if !request.language.is_empty() { out.push(",\"language\":${std.json.encode(request.language)}") }
+    out.push("}")
+    .Some(move out)
+}
+
+pub struct TrialWinnerCreatePrRequest {
+    pub location: str
+    pub branch: str
+    pub base_branch: str
+    pub title: str
+    pub body: str
+    pub is_draft: bool = false
+}
+
+pub fn trial_winner_create_pr_payload(request: TrialWinnerCreatePrRequest) -> Option<str> {
+    if request.branch.is_empty() || request.base_branch.is_empty() || request.title.is_empty() { return .None }
+    let .Some(canonical) = judge_review_project_location(request.location) else { return .None }
+    .Some("{\"projectLocation\":${canonical},\"branch\":${std.json.encode(request.branch)},\"baseBranch\":${std.json.encode(request.base_branch)},\"title\":${std.json.encode(request.title)},\"body\":${std.json.encode(request.body)},\"isDraft\":${trial_winner_bool(request.is_draft)}}")
+}

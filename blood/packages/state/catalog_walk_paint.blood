@@ -38,8 +38,13 @@ fn cw_commit_project_page(mut w: CatalogWalk, ci: u64, incoming: Vec<Project>) {
     w.connections[ci].runtime_projects = move merged
     w.connections[ci].last_served_ids = catalog_walk_project_ids(incoming)
     w.connections[ci].last_commit_kind = .Projects
+    let key = w.connections[ci].key.clone()
     for i in 0..incoming.len() {
         let row = incoming[i]
+        if w.connections[ci].hidden_project_ids.contains(row.id.clone()) {
+            cw_update_hidden_project_row(mut w, key, row)
+            continue
+        }
         let found = for j in 0..w.connections[ci].app_projects.len() {
             if w.connections[ci].app_projects[j].id == row.id {
                 w.connections[ci].app_projects[j] = row.clone()
@@ -150,9 +155,18 @@ fn cw_paint_finish(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: 
 
 fn cw_complete_paint_pass(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, paint: CatalogWalkPaint) {
     let manual = cw_is_manual_order(w, ci)
-    if !manual || paint.ordered_ids.is_empty() { return }
+    if !manual || paint.ordered_ids.is_empty() {
+        cw_set_order_recovery(mut w, ci, kind, .None)
+        return
+    }
     let key = w.connections[ci].key.clone()
     let generation = w.order_generation(key, kind)
+    if cw_order_recovery(w, ci, kind) is .Some(active) {
+        if active.generation != generation {
+            cw_set_order_recovery(mut w, ci, kind, .None)
+            return
+        }
+    }
     if generation != paint.generation {
         cw_set_refresh_requested(mut w, ci, kind, true)
         return
@@ -175,6 +189,7 @@ fn cw_complete_paint_pass(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, pa
         connection: key.clone(), owner: w.connections[ci].owner_id.clone(), kind,
         ids: ordered, generation: paint.generation
     })
+    cw_set_order_recovery(mut w, ci, kind, .None)
 }
 
 fn cw_paint_step(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: u64) {

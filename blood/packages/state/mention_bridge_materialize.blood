@@ -1,0 +1,380 @@
+/// Scoped Connection controllers for cross-host materialization: managed relay
+/// registration on the target host and bounded history reads on the source
+/// host. Every request is a real `request_json` receipt fenced by the captured
+/// connection generation; cancellation and stale epochs release their reads.
+namespace state
+
+pub const MENTION_BRIDGE_REGISTRATION_ROUTE: str = "cross-host-read-relay-register"
+pub const MENTION_BRIDGE_HISTORY_ROUTE: str = "thread-history"
+
+/// One in-flight managed relay registration.
+pub struct MentionBridgeRegistrationOp {
+    pub active: bool = false
+    pub done: bool = false
+    pub fallback: bool = false
+    pub accepted: bool = false
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub target_thread_id: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub grant_id: str = ""
+    pub responder: str = "managed"
+    pub issued: str = ""
+    pub error: protocol.MentionBridgeError = protocol.MentionBridgeError {}
+}
+
+/// One in-flight bounded source history snapshot read.
+pub struct MentionBridgeHistoryOp {
+    pub active: bool = false
+    pub done: bool = false
+    pub ok: bool = false
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub thread_id: str = ""
+    pub has_expected: bool = false
+    pub expected_source_host_id: str = ""
+    pub expected_source_thread_id: str = ""
+    pub notices_capable: bool = false
+    pub page: protocol.MentionBridgeHistoryPage = protocol.MentionBridgeHistoryPage {}
+    pub error: protocol.MentionBridgeError = protocol.MentionBridgeError {}
+}
+
+priv fn mbm_normalize_error_code(code: str) -> str {
+    if code == "invalid-response" || code == "invalid-result" || code == "invalid-envelope" {
+        return "invalid_response"
+    }
+    if code == "over-budget" { return "response_too_large" }
+    if code == "missing-contract" { return "missing_contract" }
+    code.clone()
+}
+
+priv fn mbm_receipt_error(reply: Receipt) -> protocol.MentionBridgeError {
+    if reply.code == 0 {
+        let message = if reply.message.is_empty() { reply.error.clone() } else { reply.message.clone() }
+        return protocol.MentionBridgeError {
+            code: "network", status: 0, message: message.clone(), msgid: message,
+            remote: true, transport: true
+        }
+    }
+    let code = mbm_normalize_error_code(if !reply.error.is_empty() { reply.error.clone() }
+        else { "request_failed" })
+    let message = if reply.message.is_empty() { reply.error.clone() } else { reply.message.clone() }
+    if reply.code == 200 {
+        return protocol.MentionBridgeError {
+            code: code.clone(), status: 500, message: message.clone(), msgid: message,
+            remote: true
+        }
+    }
+    protocol.MentionBridgeError {
+        code: code.clone(), status: reply.code, message: message.clone(), msgid: message,
+        remote: true
+    }
+}
+
+/// Begin one managed relay registration on the target host connection. Scope
+pub struct MentionBridgeRegistrationTarget {
+    pub target_thread_id: str
+    pub source_host_id: str
+    pub source_thread_id: str
+    pub grant_id: str
+    pub responder: str
+}
+
+/// and phase are checked before queueing; no request is created for a target
+/// that cannot carry the route.
+pub fn mention_bridge_registration_begin(mut op: MentionBridgeRegistrationOp, mut c: Connection,
+    target: MentionBridgeRegistrationTarget) -> bool {
+    op = MentionBridgeRegistrationOp {
+        target_thread_id: target.target_thread_id.clone(),
+        source_host_id: target.source_host_id.clone(),
+        source_thread_id: target.source_thread_id.clone(),
+        grant_id: target.grant_id.clone(),
+        responder: target.responder.clone()
+    }
+    let body = protocol.mention_bridge_relay_registration_body(target.target_thread_id,
+        target.source_host_id, target.source_thread_id, target.grant_id, target.responder)
+    if body is .None {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("invalid_request", 400, "", false)
+        return false
+    }
+    if c.phase != .Live {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("network", 0, "", true)
+        return false
+    }
+    if c.contract.is_none() || !c.permits(MENTION_BRIDGE_REGISTRATION_ROUTE) {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("missing_scope", 403, "", false)
+        return false
+    }
+    let issued: Option<u64> = try c.request_json(MENTION_BRIDGE_REGISTRATION_ROUTE,
+        Command { body: body ?? "" })
+    match issued {
+        .Some(token) => {
+            op.token = token
+            op.active = true
+            op.epoch = c.epoch
+            op.nonce = c.nonce.clone()
+            op.endpoint = c.endpoint.clone()
+            op.host = c.host_id.clone()
+            true
+        }
+        .None => {
+            op.done = true
+            op.error = protocol.mention_bridge_error_remote("request_rejected", 403, "", false)
+            false
+        }
+    }
+}
+
+/// Poll one managed relay registration. Returns true when the operation
+/// settles. Authoritative refusals and identity mismatches propagate; only
+/// unanswered/stale generations or explicitly retryable statuses fall back.
+/// A valid host-issued reference is accepted only if the source still reports
+/// current and the target still permits live reads.
+priv fn mention_bridge_registration_poll(mut op: MentionBridgeRegistrationOp, mut c: Connection,
+    source_still_current: bool, target_still_readable: bool) -> bool {
+    if !op.active || op.done { return false }
+    if c.nonce != op.nonce || c.endpoint != op.endpoint || c.host_id != op.host ||
+        c.epoch != op.epoch {
+        if c.nonce == op.nonce {
+            if c.epoch != op.epoch { c.retire_epoch(op.token, op.epoch) }
+            else { c.release_read(op.token) }
+        }
+        op.active = false
+        op.done = true
+        op.fallback = true
+        op.token = 0
+        return true
+    }
+    let received: Option<Receipt> = c.receipt(op.token)
+    let .Some(reply) = received else { return false }
+    op.token = 0
+    op.active = false
+    op.done = true
+    if reply.ok() {
+        let parsed = protocol.mention_bridge_relay_registration_parse(reply.data)
+        if parsed is .None {
+            op.error = protocol.mention_bridge_error_remote(
+                protocol.MENTION_BRIDGE_ERROR_INVALID_RESPONSE.clone(), 500, "", false)
+            return true
+        }
+        let response = parsed ?? protocol.MentionBridgeRegistrationResponse {}
+        let decision = mention_bridge_validate_registration(true, response.reference,
+            MentionBridgeExpectedRegistration {
+                source_host_id: op.source_host_id.clone(), source_thread_id: op.source_thread_id.clone(),
+                grant_id: op.grant_id.clone(), responder: op.responder.clone()
+            })
+        if !decision.proceed {
+            op.error = decision.error.clone()
+            return true
+        }
+        if !source_still_current || !target_still_readable {
+            op.fallback = true
+            return true
+        }
+        op.accepted = true
+        op.issued = response.reference.clone()
+        return true
+    }
+    let error = mbm_receipt_error(reply)
+    let action = mention_bridge_registration_error_action(error)
+    if action == .Fallback {
+        op.fallback = true
+        op.error = protocol.MentionBridgeError {}
+        return true
+    }
+    op.error = error
+    true
+}
+
+/// Cancel an in-flight registration and release/retract its receipt. Late
+/// replies are discarded by the connection and never accepted.
+pub fn mention_bridge_registration_cancel(mut op: MentionBridgeRegistrationOp, mut c: Connection) {
+    if op.active && op.token != 0 && c.nonce == op.nonce {
+        let _ = c.retract(op.token)
+    }
+    op.active = false
+    op.done = true
+    op.token = 0
+    op.issued = ""
+    op.accepted = false
+    op.fallback = true
+}
+
+/// Dispose local bookkeeping without touching a different connection
+/// generation. Use after the caller's connection was replaced or closed.
+pub fn mention_bridge_registration_dispose(mut op: MentionBridgeRegistrationOp) {
+    op.active = false
+    op.done = true
+    op.token = 0
+    op.issued = ""
+    op.accepted = false
+    op.fallback = true
+}
+
+/// Begin one bounded source history snapshot read. Expected source identity is
+/// checked against the source owner thread id and the connection's verified
+/// environment descriptor before any request is queued; this is the source
+/// identity pin enforced during registration retries and forced snapshots.
+priv fn mention_bridge_history_begin(mut op: MentionBridgeHistoryOp, mut c: Connection,
+    thread_id: str, source_present: bool, source_thread_id: str, has_expected: bool,
+    expected_source_host_id: str, expected_source_thread_id: str,
+    notices_capable: bool) -> bool {
+    op = MentionBridgeHistoryOp {
+        thread_id: thread_id.clone(),
+        has_expected,
+        expected_source_host_id: expected_source_host_id.clone(),
+        expected_source_thread_id: expected_source_thread_id.clone(),
+        notices_capable
+    }
+    if thread_id.is_empty() {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("invalid_request", 400, "", false)
+        return false
+    }
+    if has_expected {
+        let identity = mention_bridge_check_expected_source(true,
+            expected_source_host_id, expected_source_thread_id,
+            source_present, source_thread_id)
+        if !identity.ok {
+            op.done = true
+            op.error = identity.error.clone()
+            return false
+        }
+        let has_descriptor = c.descriptor is .Some(_)
+        let actual_host = if c.descriptor is .Some(env) { env.id.clone() } else { "" }
+        let environment = mention_bridge_check_history_environment(
+            expected_source_host_id, actual_host, has_descriptor)
+        if !environment.ok {
+            op.done = true
+            op.error = environment.error.clone()
+            return false
+        }
+    }
+    if c.phase != .Live {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("network", 0, "", true)
+        return false
+    }
+    if c.contract.is_none() || !c.permits(MENTION_BRIDGE_HISTORY_ROUTE) {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("missing_scope", 403, "", false)
+        return false
+    }
+    let path = protocol.mention_bridge_history_path(thread_id, notices_capable)
+    if path is .None {
+        op.done = true
+        op.error = protocol.mention_bridge_error_remote("invalid_request", 400, "", false)
+        return false
+    }
+    let issued: Option<u64> = try c.request_json(MENTION_BRIDGE_HISTORY_ROUTE,
+        Command { path: path ?? "" })
+    match issued {
+        .Some(token) => {
+            op.token = token
+            op.active = true
+            op.epoch = c.epoch
+            op.nonce = c.nonce.clone()
+            op.endpoint = c.endpoint.clone()
+            op.host = c.host_id.clone()
+            true
+        }
+        .None => {
+            op.done = true
+            op.error = protocol.mention_bridge_error_remote("request_rejected", 403, "", false)
+            false
+        }
+    }
+}
+
+/// Poll one bounded history snapshot read. Returns true when it settles.
+/// A different thread identity from the host is preserved as the exact
+/// bounded-read protocol error; a transport failure remains unanswered so the
+/// caller can decide on resident-cache fallback.
+pub fn mention_bridge_history_poll(mut op: MentionBridgeHistoryOp, mut c: Connection,
+    source_still_current: bool) -> bool {
+    if !op.active || op.done { return false }
+    if c.nonce != op.nonce || c.endpoint != op.endpoint || c.host_id != op.host ||
+        c.epoch != op.epoch {
+        if c.nonce == op.nonce {
+            if c.epoch != op.epoch { c.retire_epoch(op.token, op.epoch) }
+            else { c.release_read(op.token) }
+        }
+        op.active = false
+        op.done = true
+        op.token = 0
+        op.error = protocol.mention_bridge_error_remote("network", 0, "", true)
+        return true
+    }
+    let received: Option<Receipt> = c.receipt(op.token)
+    let .Some(reply) = received else { return false }
+    op.token = 0
+    op.active = false
+    op.done = true
+    if reply.ok() {
+        let parsed = protocol.mention_bridge_history_parse(reply.data, op.thread_id)
+        if !parsed.ok {
+            op.error = parsed.error.clone()
+            return true
+        }
+        if op.has_expected && !source_still_current {
+            op.error = protocol.mention_bridge_error_host_identity(
+                protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_UNAVAILABLE.clone())
+            return true
+        }
+        if op.has_expected {
+            let has_descriptor = c.descriptor is .Some(_)
+            let actual_host = if c.descriptor is .Some(env) { env.id.clone() } else { "" }
+            let environment = mention_bridge_check_history_environment(
+                op.expected_source_host_id, actual_host, has_descriptor)
+            if !environment.ok {
+                op.error = environment.error.clone()
+                return true
+            }
+        }
+        op.page = parsed.page.clone()
+        op.ok = true
+        return true
+    }
+    if reply.code == 200 {
+        op.error = protocol.mention_bridge_error_bounded("bounded_response_invalid",
+            "The host returned an invalid bounded thread history page.",
+            "The host returned an invalid bounded thread history page.")
+        return true
+    }
+    op.error = mbm_receipt_error(reply)
+    true
+}
+
+/// Cancel an in-flight history read. Queued requests are retracted; an active
+/// request keeps its serial while its receipt is released so a late reply is
+/// never retained. The failure is a cancelled remote read (cache-eligible).
+pub fn mention_bridge_history_cancel(mut op: MentionBridgeHistoryOp, mut c: Connection) {
+    if op.active && op.token != 0 && c.nonce == op.nonce {
+        let _ = c.retract(op.token)
+    }
+    op.active = false
+    op.done = true
+    op.ok = false
+    op.token = 0
+    op.error = protocol.mention_bridge_error_remote("cancelled",
+        protocol.MENTION_BRIDGE_STATUS_CANCELLED, "", false)
+}
+
+/// Dispose local history operation bookkeeping without touching another
+/// connection generation.
+pub fn mention_bridge_history_dispose(mut op: MentionBridgeHistoryOp) {
+    op.active = false
+    op.done = true
+    op.ok = false
+    op.token = 0
+}

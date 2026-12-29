@@ -138,6 +138,8 @@ pub struct TerminalTabsStartShell {
     pub worktree_path: Option<str> = .None
     pub initial_size: Option<TerminalTabsSize> = .None
     pub start_in_home: bool = false
+    /// Forces one Windows shell for scripts written in its syntax.
+    pub windows_shell_runtime: str = ""
     pub label: str = ""
     pub mode: TerminalTabsStartMode = .Deferred
 }

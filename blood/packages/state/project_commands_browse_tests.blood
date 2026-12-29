@@ -1,0 +1,93 @@
+namespace state
+
+priv fn pctb_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(source)
+    c.phase = .Live
+    c.host_id = "d1"
+    c.nonce = "client-1"
+    c.endpoint = "https://d1.example.test"
+    c.epoch = 1
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn pctb_listing(path: str) -> str {
+    "{\"path\":${std.json.encode(path)},\"parentPath\":\"/\",\"homePath\":\"/home/remote\",\"entries\":[{\"name\":\"app\",\"path\":\"/srv/app\",\"type\":\"directory\"}],\"truncated\":false}"
+}
+
+test "browse host directory uses the selected remote server's exact procedure payload" {
+    let c = provide { std.sys.Host } { pctb_connection()? }
+    let browser = ProjectCommandBrowse.new()
+    assert browser.browse(mut c, "/srv")
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "procedure-call" && request.method == "POST"
+    assert request.path == "/api/git/call" && request.bearer == "token"
+    assert request.body == r#"{"procedure":"browseHostDirectory","payload":{"path":"/srv"}}"#
+    let listing = pctb_listing("/srv")
+    assert c.accept(request, 200, "{\"result\":$listing}", "")
+    assert browser.poll(mut c)
+    assert browser.completed && !browser.failed && browser.error.is_empty()
+    let .Some(result) = browser.listing else { assert false; return }
+    assert result.path == "/srv" && result.home_path == "/home/remote"
+    assert result.parent_path is .Some(parent) && parent == "/"
+    assert result.entries.len() == 1 && result.entries[0].name == "app"
+    assert result.entries[0].path == "/srv/app" && result.entries[0].directory
+    assert !result.truncated && c.receipts_idle()
+}
+
+test "a failed replacement browse retires the previous pending receipt" {
+    let c = provide { std.sys.Host } { pctb_connection()? }
+    let browser = ProjectCommandBrowse.new()
+    assert browser.browse(mut c, "/old")
+    let .Some(old) = c.take() else { assert false; return }
+    c.scopes = 0u64
+    assert !browser.browse(mut c, "/new")
+    assert browser.failed && browser.error == "permission_denied"
+    assert c.accept(old, 200, "{\"result\":${pctb_listing("/old")}}", "")
+    assert !browser.poll(mut c)
+    assert browser.failed && browser.error == "permission_denied" && browser.listing.is_none()
+    assert c.receipts_idle()
+}
+
+test "browse host directory refuses missing scope, fails closed on refusal and recovers after authority change" {
+    let c = provide { std.sys.Host } { pctb_connection()? }
+    let browser = ProjectCommandBrowse.new()
+    c.scopes = 0u64
+    assert !browser.browse(mut c, "/srv")
+    assert browser.failed && browser.error == "permission_denied" && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert browser.browse(mut c, "/srv")
+    let .Some(refused) = c.take() else { assert false; return }
+    let failure = "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}"
+    assert c.accept(refused, 403, failure, "")
+    assert browser.poll(mut c)
+    assert browser.completed && browser.failed && browser.error == "Denied"
+    assert browser.listing is .None && c.receipts_idle()
+
+    assert browser.browse(mut c, "/next")
+    let .Some(pending) = c.take() else { assert false; return }
+    assert pending.body == r#"{"procedure":"browseHostDirectory","payload":{"path":"/next"}}"#
+    c.disconnect()
+    assert browser.poll(mut c)
+    assert browser.completed && browser.failed && browser.error == "connection-changed"
+    assert browser.listing is .None
+    assert !c.accept(pending, 200, "{\"result\":${pctb_listing("/next")}}", "")
+    c.phase = .Live
+    c.host_id = "d1"
+    c.endpoint = "https://d1.example.test"
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    assert browser.browse(mut c, "/srv")
+    let .Some(recovered) = c.take() else { assert false; return }
+    assert recovered.operation == "procedure-call" && recovered.path == "/api/git/call"
+    assert recovered.body == r#"{"procedure":"browseHostDirectory","payload":{"path":"/srv"}}"#
+    assert c.accept(recovered, 200, "{\"result\":${pctb_listing("/srv")}}", "")
+    assert browser.poll(mut c)
+    assert browser.completed && !browser.failed && browser.error.is_empty()
+    let .Some(result) = browser.listing else { assert false; return }
+    assert result.path == "/srv" && c.receipts_idle()
+}

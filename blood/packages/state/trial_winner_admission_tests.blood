@@ -1,0 +1,136 @@
+namespace state
+
+priv fn twa_accept_read(mut c: Connection, revision: str, experiment: protocol.Experiment) -> bool {
+    let .Some(req) = c.take() else { return false }
+    if req.operation != "experiment-state" || req.method != "GET" || req.path != "/api/experiments" { return false }
+    if req.required != protocol.scope_bit("session:read") { return false }
+    c.accept(req, 200, twt_state_json(revision, experiment), "")
+}
+
+priv fn twa_request(revision: str, selection: Option<JudgeReviewSelection>) -> TrialWinnerAdmissionRequest {
+    TrialWinnerAdmissionRequest {
+        experiment_id: "comparison", workflow_experiment_id: "comparison", revision: revision.clone(),
+        action: .Judge, selection: selection.clone(), language: ""
+    }
+}
+
+test "uses the current revision and preserves explicit judge choices" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    twt_workspace(mut c)
+    twt_add_agent(mut c)?
+    let exp = twt_experiment_with("comparison", .None)
+    let x = twt_seed_rev(mut c, exp, "current")?
+    let j = JudgeReview.new()
+    let winner = TrialWinner.new()
+    let a = TrialWinnerAdmission.new()
+    let selection = JudgeReviewSelection {
+        agent_kind: "sample", model: "example", effort: .Some("low"),
+        fast: .Some(false), mode: .Some(.Responses)
+    }
+    assert trial_winner_admission_start(mut a, mut c, x, twa_request("earlier", .Some(selection.clone())))
+    assert a.active && a.phase == .ReadingInitial
+    assert twa_accept_read(mut c, "current", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert !a.active && a.completed && !a.succeeded && a.phase == .Failed
+    assert a.error_kind == .Revision && a.error.contains("revision")
+    assert !a.begin_requested && a.begin_calls == 0
+    assert a.compare.judge_start_calls == 0 && !j.active
+    assert c.take().is_none()
+
+    assert trial_winner_admission_start(mut a, mut c, x, twa_request("current", .Some(selection.clone())))
+    assert twa_accept_read(mut c, "current", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert a.active && a.phase == .AwaitingAdmission && a.begin_requested && a.begin_calls == 1
+    assert a.compare.judge_start_calls == 0 && !j.active
+    assert trial_winner_admission_admit(mut a, mut c, x)
+    assert a.phase == .ReadingAdmission
+    assert twa_accept_read(mut c, "newer", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert !a.active && a.completed && !a.succeeded && a.phase == .Failed
+    assert a.error_kind == .Revision && a.error.contains("during admission")
+    assert a.begin_calls == 1
+    assert a.compare.judge_start_calls == 0 && !j.active
+    assert c.take().is_none()
+
+    assert trial_winner_admission_start(mut a, mut c, x, twa_request("current", .Some(selection.clone())))
+    assert twa_accept_read(mut c, "current", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert a.begin_requested && a.begin_calls == 1
+    assert trial_winner_admission_admit(mut a, mut c, x)
+    assert twa_accept_read(mut c, "current", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert a.phase == .CheckingComparison && a.active && a.action_started
+    assert a.compare.judge_start_calls == 0 && !j.active
+    let .Some(first_status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(first_status_req.body)? == "getGitStatus"
+    assert c.accept(first_status_req, 200, twt_git_status_json("poracode/one", false), "")
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    let .Some(second_status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(second_status_req.body)? == "getGitStatus"
+    assert c.accept(second_status_req, 200, twt_git_status_json("poracode/two", false), "")
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert a.phase == .Admitted && !a.active && a.completed && a.succeeded
+    assert a.experiment_id == "comparison" && a.begin_calls == 1
+    assert a.error_kind == .None && a.error.is_empty()
+    assert a.compare.status == .Accepted && a.compare.judge_started
+    assert a.compare.judge_start_calls == 1
+    let .Some(saved) = a.selection.clone() else { assert false; return }
+    assert saved.agent_kind == "sample" && saved.model == "example"
+    let saved_effort_ok = if saved.effort is .Some(value) { value == "low" } else { false }
+    let saved_fast_ok = if saved.fast is .Some(value) { value == false } else { false }
+    let saved_mode_ok = if saved.mode is .Some(value) { value == .Responses } else { false }
+    assert saved_effort_ok && saved_fast_ok && saved_mode_ok
+    assert j.active && j.phase == .ReadingResponses && j.mode == .Responses
+    assert j.judge_agent_kind == "sample" && j.judge_model == "example"
+    assert j.judge_effort is .Some(low) && low == "low"
+    assert j.judge_fast is .Some(fast) && fast == false
+    assert j.queue.is_empty()
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner) == false
+    assert a.compare.judge_start_calls == 1
+    trial_winner_admission_reset(mut a, mut c)
+    judge_review_reset(mut j, mut c)
+    assert a.phase == .Cancelled && a.completed
+    assert c.take().is_none()
+}
+
+test "re-reads the experiment store when its revision moved during a read" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    twt_workspace(mut c)
+    let exp = twt_experiment_with("comparison", .None)
+    let x = twt_seed_rev(mut c, exp, "rev-1")?
+    let j = JudgeReview.new()
+    let winner = TrialWinner.new()
+    let a = TrialWinnerAdmission.new()
+    assert trial_winner_admission_start(mut a, mut c, x, twa_request("rev-3", .None))
+    assert a.active && a.phase == .ReadingInitial
+    x.revision = "rev-2"
+    assert twa_accept_read(mut c, "rev-1", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert a.active && a.phase == .ReadingInitial && a.attempts == 2
+    assert twa_accept_read(mut c, "rev-3", exp)
+    assert trial_winner_admission_update(mut a, mut c, mut x, mut j, mut winner)
+    assert a.active && a.phase == .AwaitingAdmission && a.admitted_revision == "rev-3"
+    assert x.revision == "rev-3"
+    trial_winner_admission_reset(mut a, mut c)
+    assert c.take().is_none()
+}
+
+test "refuses an unavailable experiment authority before any admission read" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    twt_workspace(mut c)
+    let exp = twt_experiment_with("comparison", .None)
+    let x = twt_seed_rev(mut c, exp, "rev-1")?
+    let j = JudgeReview.new()
+    let winner = TrialWinner.new()
+    let a = TrialWinnerAdmission.new()
+    c.phase = .Disconnected
+    assert !trial_winner_admission_start(mut a, mut c, x, twa_request("rev-1", .None))
+    assert a.phase == .Failed && !a.active && a.completed && !a.succeeded
+    assert a.error_kind == .Offline
+    assert a.error == "The desktop's own server is not connected. The experiment change was not saved."
+    assert !a.begin_requested && a.begin_calls == 0
+    assert a.compare.judge_start_calls == 0
+    assert !j.active && !winner.active && !winner.completed
+    assert c.take().is_none()
+    assert c.jobs.is_empty()
+}

@@ -1,0 +1,281 @@
+namespace state
+
+priv fn GitFlowReview.gf_handle_commit_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        r.gf_action_fail(key, job, text)
+        return
+    }
+    let result = gf_decode_commit_result(reply.data)
+    if result is .None {
+        r.gf_action_fail(key, job, "invalid-response")
+        return
+    }
+    let .Some(commit) = result else { return }
+    if job.pull_stash_commit is .Some(_) {
+        gf_apply_pull_stash_result(mut r, key, GitFlowPulledStash {
+            reapplied: commit.stash_reapplied, conflicting: commit.reapply_conflicting,
+            preserved: commit.stash_preserved
+        })
+    }
+    let panel = r.panel(key)
+    let attributed = false
+    let agent_kind = ""
+    let model = ""
+    if job.auto_generated_message {
+        attributed = true
+        agent_kind = job.generated_agent_kind.clone()
+        model = job.generated_model.clone()
+    } else if panel.commit_gen is .Some(meta) && meta.text.trim() == job.message {
+        attributed = true
+        agent_kind = meta.agent_kind.clone()
+        model = meta.model.clone()
+    }
+    gf_emit(mut r, GitFlowEvent {
+        kind: "commit-created", key: key.clone(), action: job.kind.clone(), ok: true
+        location: job.location.clone(), project_id: job.project_id.clone()
+        worktree_path: job.worktree_path.clone(), is_worktree: job.is_worktree_status
+        add_all: job.add_all, push_after: job.push_after, auto_generated: attributed
+        agent_kind, model
+    })
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+        commit_message: .Some(""), commit_gen: .Some(.None)
+    })
+    r.gf_action_status_commit(job)
+    if job.push_after && job.has_remote {
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_syncing: .Some(true) })
+        if !r.gf_action_phase(key, job, .Pushing) {
+            r.gf_action_fail(key, job, "connection_changed")
+            return
+        }
+        job.phase = .Some(.Pushing)
+        job.stage = "push"
+        job.token = 0
+        r.actions.insert(key.clone(), job)
+        r.revision += 1
+        r.gf_action_dispatch(mut c, key)
+        return
+    }
+    gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree_status, 0)
+    r.gf_issue_aux_fetch(mut c, job)
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_committing: .Some(false) })
+    if job.kind == "commit-push-pr" {
+        r.gf_action_enter_pr(mut c, key, job)
+        return
+    }
+    r.gf_action_finish(key, job, true)
+}
+
+priv fn GitFlowReview.gf_handle_push_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        if job.kind == "sync" { r.gf_sync_failed(key, job, text) }
+        else { r.gf_action_fail(key, job, text) }
+        return
+    }
+    r.gf_action_status_ahead_zero(job)
+    if !job.effective_pr_key.is_empty() && !job.effective_branch.is_empty() {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "pr-refresh", key: key.clone(), ok: true, project_id: job.project_id.clone()
+            location: job.location.clone(), branch: job.effective_branch.clone(), pr_key: job.effective_pr_key.clone()
+        })
+    }
+    if !job.skip_delayed_refresh {
+        gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree_status, 2000)
+    }
+    if job.kind == "sync" {
+        r.gf_action_finish(key, job, true)
+        return
+    }
+    if job.kind == "commit-push" {
+        r.gf_action_finish(key, job, true)
+        return
+    }
+    if job.kind == "commit-push-pr" {
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+            is_committing: .Some(false), is_syncing: .Some(false)
+        })
+        r.gf_action_enter_pr(mut c, key, job)
+        return
+    }
+    if job.kind == "push-pr" {
+        r.gf_action_enter_pr(mut c, key, job)
+        return
+    }
+    r.gf_action_finish(key, job, true)
+}
+
+priv fn GitFlowReview.gf_handle_sync_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        r.gf_sync_failed(key, job, text)
+        return
+    }
+    gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree_status, 0)
+    r.gf_action_finish(key, job, true)
+}
+
+priv fn GitFlowReview.gf_handle_pull_source_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        r.gf_action_fail(key, job, text)
+        return
+    }
+    let result = gf_decode_pull_source(reply.data)
+    if result is .None {
+        r.gf_action_fail(key, job, "invalid-response")
+        return
+    }
+    let .Some(pulled) = result else { return }
+    job.merge_result_merged = pulled.merged
+    job.merge_result_conflicting = pulled.conflicting
+    job.merge_result_error = pulled.error
+    if pulled.needs_stash && !job.worktree_path.is_empty() {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "pull-from-source-dialog", key: key.clone(), action: "pull-from-source", ok: true
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+            source_branch: job.source_branch.clone()
+        })
+        r.gf_action_finish(key, job, true)
+        return
+    }
+    if !job.worktree_path.is_empty() {
+        job.stage = "pull-source-refresh"
+    } else {
+        job.stage = "pull-source-finish"
+    }
+    job.token = 0
+    r.actions.insert(key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, key)
+}
+
+priv fn GitFlowReview.gf_handle_pull_source_refresh_wait(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    job_in: GitFlowActionJob,
+    reply: Receipt,
+) {
+    let job = job_in.clone()
+    if reply.ok() {
+        let row = std.json.Cursor.new(reply.data.clone())
+        let parsed: Option<protocol.GitStatus> = try protocol.git_status(row)
+        if parsed is .Some(status) && !job.worktree_path.is_empty() {
+            let _ = git_flow_status_cache_set(mut r.status, job.worktree_path, status, true)
+            r.revision += 1
+        }
+    }
+    job.stage = "pull-source-finish"
+    job.token = 0
+    r.actions.insert(key.clone(), job)
+    r.revision += 1
+    r.gf_action_dispatch(mut c, key)
+}
+
+/// Poll tracked action receipts and advance their state machines.
+pub fn GitFlowReview.pump_actions(mut r: GitFlowReview, mut c: Connection) -> bool {
+    let before = r.revision
+    let _=r.sync_authority(mut c)
+    let keys = r.actions.keys()
+    for key in keys {
+        let .Some(view) = r.actions.get_view(key) else { continue }
+        let job = view.to_owned()
+        if job.token == 0 { continue }
+        if job.host_id != r.host_id || job.epoch != r.epoch ||
+            job.host_id != c.host_id || job.epoch != c.epoch { continue }
+        let .Some(reply) = c.receipt(job.token) else { continue }
+        if job.stage == "generate-message-wait" {
+            r.gf_handle_generate_message_wait(mut c, key, job, reply)
+        } else if job.stage == "generate-pr-summary-wait" {
+            r.gf_handle_generate_pr_summary_wait(mut c, key, job, reply)
+        } else if job.stage == "commit-wait" {
+            r.gf_handle_commit_wait(mut c, key, job, reply)
+        } else if job.stage == "push-wait" {
+            r.gf_handle_push_wait(mut c, key, job, reply)
+        } else if job.stage == "sync-wait" {
+            r.gf_handle_sync_wait(mut c, key, job, reply)
+        } else if job.stage == "pull-source-wait" {
+            r.gf_handle_pull_source_wait(mut c, key, job, reply)
+        } else if job.stage == "pull-source-refresh-wait" {
+            r.gf_handle_pull_source_refresh_wait(mut c, key, job, reply)
+        }
+    }
+    r.revision != before
+}
+
+/// Poll tracked action receipts (internal update hook).
+pub fn GitFlowReview.gf_pump_actions(mut r: GitFlowReview, mut c: Connection) {
+    let _ = r.pump_actions(mut c)
+}
+
+/// Poll background fetches and stash-pull retries.
+pub fn GitFlowReview.pump_aux_jobs(mut r: GitFlowReview, mut c: Connection) -> bool {
+    let before = r.revision
+    let _=r.sync_authority(mut c)
+    let jobs = std.mem.replace(mut r.aux_jobs, Vec.new<GitFlowAuxJob>())
+    for job in jobs {
+        if job.token == 0 { continue }
+        if job.host_id != r.host_id || job.epoch != r.epoch ||
+            job.host_id != c.host_id || job.epoch != c.epoch {
+            gf_drop_token(mut c, job.token, r.owner)
+            continue
+        }
+        let .Some(reply) = c.receipt(job.token) else {
+            r.aux_jobs.push(job.clone())
+            continue
+        }
+        if job.kind == "post-commit-fetch" {
+            // Fetch errors are swallowed; the completion still refreshes.
+            gf_emit_refresh(mut r, job.key, job.location, job.worktree_path, job.is_worktree, 0)
+        } else if job.kind == "stash-pull-retry" {
+            if reply.ok() {
+                gf_emit_refresh(mut r, job.key, job.location, job.worktree_path, job.is_worktree, 0)
+                gf_emit_action_complete(mut r, job.key, "stash-pull", true, job.command)
+            } else {
+                let text = gf_reply_message(reply)
+                gf_emit(mut r, GitFlowEvent {
+                    kind: "error", key: job.key.clone(), action: "stash-pull", message: text
+                    command: job.command.clone(), location: job.location.clone()
+                    worktree_path: job.worktree_path.clone(), is_worktree: job.is_worktree
+                })
+                gf_emit_action_complete(mut r, job.key, "stash-pull", false, job.command)
+            }
+        }
+    }
+    r.revision != before
+}
+
+/// Poll background fetch and stash-pull receipts (internal update hook).
+pub fn GitFlowReview.gf_pump_aux_jobs(mut r: GitFlowReview, mut c: Connection) {
+    let _ = r.pump_aux_jobs(mut c)
+}

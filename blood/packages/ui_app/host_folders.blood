@@ -89,7 +89,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                     })
                 }
                 if b.loading && listing_ready {
-                    hero.spinner(mut v, "busy", s.catalog.text("Loading…"), t, .Default, 14.0)
+                    pixel_loader(s, mut v, "busy", 14.0, t.muted, s.catalog.text("Loading…"))
                 }
             }
             v.row("search-row", ui.Box { gap: 6.0, align: .Center, w: .Fill }) { mut v =>
@@ -123,7 +123,7 @@ fn host_folder_browser(s:Model,mut v:ui.View<Msg>,b:state.HostBrowser,title:view
                     }
                 } else if b.listing is .None {
                     v.col("loading", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
-                        hero.spinner(mut v, "spinner", "", t, .Default, 16.0)
+                        pixel_loader(s, mut v, "spinner", 16.0, t.muted)
                         hero.text(mut v, "label", s.catalog.text("Loading…"), t, hero.Text { size: 12.0, muted: true })
                     }
                 } else if b.listing is .Some(current) {

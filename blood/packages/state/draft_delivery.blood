@@ -1,0 +1,318 @@
+/// Client draft delivery state machine: checkpoint preservation, submission
+/// admission, dispatch, acceptance, retirement, preview warming and attachment
+/// materialization. Device storage, blob reads, object URLs, uploads and image
+/// cache admission cross the boundary only as typed intents.
+namespace state
+
+@derive(Copy, Eq)
+pub enum DraftDeliveryIntentKind {
+    ProbeAsset
+    ReadAsset
+    CreatePreviewUrl
+    UploadAsset
+    AdmitPairedImage
+    AdmitBridgeImage
+    RemoveDraftStorage
+    FetchLegacyImage
+    StageAsset
+}
+
+/// One device or host boundary request. `token` correlates the completion;
+/// `op` identifies the pure operation that asked for it.
+pub struct DraftDeliveryIntent {
+    pub token: u64 = 0
+    pub op: u64 = 0
+    pub kind: DraftDeliveryIntentKind = .ProbeAsset
+    pub purpose: str = ""
+    pub path: str = ""
+    pub source_path: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub data: Vec<u8> = []
+    pub thread_id: str = ""
+    pub transport: str = ""
+    pub owner_key: str = ""
+    pub owner_kind: str = ""
+    pub connection_key: str = ""
+    pub bridge_key: str = ""
+    pub extension: str = ""
+    pub cache_key: str = ""
+    pub content_type: str = ""
+    pub draft_kind: str = ""
+    pub draft_owner_id: str = ""
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+}
+
+pub struct DraftDeliveryPreview {
+    pub path: str = ""
+    pub url: str = ""
+}
+
+pub struct DraftDeliverySubmission {
+    pub id: str = ""
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub target: DraftDeliveryTargetRef = DraftDeliveryTargetRef {}
+}
+
+pub struct DraftDeliveryPreserveInput {
+    pub kind: str = "project"
+    pub owner_id: str = ""
+    pub target: DraftDeliveryTarget = DraftDeliveryTarget {}
+    pub content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub intent: str = "launch"
+    pub configuration_json: str = "{}"
+    pub submission_id: str = ""
+}
+
+pub struct DraftDeliveryPreserveImport {
+    pub path: str = ""
+    pub source_path: str = ""
+    pub mime_type: str = ""
+    pub has_mime: bool = false
+    pub imported_path: str = ""
+    pub imported_mime: str = ""
+    pub imported_has_mime: bool = false
+    pub done: bool = false
+    pub probe_token: u64 = 0
+    pub probe_pending: bool = false
+    pub read_token: u64 = 0
+    pub read_pending: bool = false
+    pub name: str = ""
+    pub stage_mime: str = ""
+    pub fetch_token: u64 = 0
+    pub fetch_pending: bool = false
+    pub stage_token: u64 = 0
+    pub stage_pending: bool = false
+}
+
+pub struct DraftDeliveryPreserveProbe {
+    pub path: str = ""
+    pub token: u64 = 0
+    pub pending: bool = false
+    pub done: bool = false
+}
+
+pub struct DraftDeliveryPreviewWarm {
+    pub path: str = ""
+    pub stage: str = "read"
+    pub read_token: u64 = 0
+    pub create_token: u64 = 0
+    pub name: str = ""
+    pub mime_type: str = ""
+}
+
+pub struct DraftDeliveryPreserveOp {
+    pub op: u64 = 0
+    pub id: str = ""
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub target: DraftDeliveryTargetRef = DraftDeliveryTargetRef {}
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+    pub input_segments: Vec<protocol.PromptSegment> = []
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub intent: str = "launch"
+    pub configuration_json: str = "{}"
+    pub target_json: str = ""
+    pub fingerprint: str = ""
+    pub recovery_content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+    pub stage: str = "importing"
+    pub imports: Vec<DraftDeliveryPreserveImport> = []
+    pub assets: Vec<str> = []
+    pub admission_probes: Vec<DraftDeliveryPreserveProbe> = []
+    pub previews: Vec<DraftDeliveryPreviewWarm> = []
+    pub done: bool = false
+    pub ok: bool = false
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+    pub submission: Option<DraftDeliverySubmission> = .None
+}
+
+pub struct DraftDeliveryPreserveResult {
+    pub op: u64 = 0
+    pub ok: bool = false
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+    pub submission: Option<DraftDeliverySubmission> = .None
+}
+
+pub struct DraftDeliveryAcceptResult {
+    pub done: bool = true
+    pub pending: bool = false
+    pub token: u64 = 0
+    pub acknowledged: bool = false
+    pub retired: bool = false
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+}
+
+pub struct DraftDeliveryAcceptOp {
+    pub token: u64 = 0
+    pub id: str = ""
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+    pub pending: bool = true
+    pub result: DraftDeliveryAcceptResult = DraftDeliveryAcceptResult {}
+}
+
+pub struct DraftDeliveryDispatchResult {
+    pub token: u64 = 0
+    pub started: bool = false
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+}
+
+@derive(Copy, Eq)
+pub enum DraftDeliveryDispatchOutcome {
+    Succeeded
+    DefiniteFailure
+    Uncertain
+}
+
+pub struct DraftDeliveryDispatchSettlement {
+    pub outcome: DraftDeliveryDispatchOutcome = .Succeeded
+    pub message: str = ""
+}
+
+pub struct DraftDeliveryDispatchOp {
+    pub token: u64 = 0
+    pub id: str = ""
+    pub active: bool = true
+}
+
+/// Pure client-draft delivery state. All records, drafts, preview URLs and
+/// pending operations are deterministic values; no I/O occurs here.
+pub struct DraftDelivery {
+    pub drafts: DraftDeliveryDraftStore = DraftDeliveryDraftStore {}
+    pub outbox: DraftDeliveryOutbox = DraftDeliveryOutbox {}
+    pub world: DraftDeliveryWorld = DraftDeliveryWorld {}
+    pub intents: Vec<DraftDeliveryIntent> = []
+    pub previews: Vec<DraftDeliveryPreview> = []
+    pub preserves: Vec<DraftDeliveryPreserveOp> = []
+    pub materials: Vec<DraftDeliveryMaterializeOp> = []
+    pub accepts: Vec<DraftDeliveryAcceptOp> = []
+    pub dispatches: Vec<DraftDeliveryDispatchOp> = []
+    pub next_token: u64 = 0
+    pub next_op: u64 = 0
+    pub next_submission: u64 = 0
+    pub notified_errors: Vec<str> = []
+}
+
+pub fn draft_delivery_new() -> DraftDelivery {
+    DraftDelivery {}
+}
+
+/// Upload thread id and materialize options shared by draft submission and
+/// deferred launch. `attach` uses this id instead of a host thread id.
+pub struct DraftDeliveryUploadScope {
+    pub attachment_thread_id: str = ""
+    pub defer_read_thread_availability: bool = true
+    pub target_thread_id: str = ""
+}
+
+pub fn draft_delivery_upload_scope(submission_id: str) -> DraftDeliveryUploadScope {
+    DraftDeliveryUploadScope {
+        attachment_thread_id: "draft-${submission_id}",
+        defer_read_thread_availability: true,
+        target_thread_id: submission_id.clone()
+    }
+}
+
+fn dd_next_token(mut d: DraftDelivery) -> u64 {
+    d.next_token += 1
+    d.next_token
+}
+
+/// Drain queued boundary intents for the device/host adapter.
+pub fn draft_delivery_take_intents(mut d: DraftDelivery) -> Vec<DraftDeliveryIntent> {
+    std.mem.replace(mut d.intents, [])
+}
+
+pub fn draft_delivery_set_owner(mut d: DraftDelivery, owner: DraftDeliveryOwner) {
+    d.world.set_owner(owner)
+}
+
+pub fn draft_delivery_set_owner_current(mut d: DraftDelivery, key: str, current: bool) {
+    d.world.set_owner_current(key, current)
+}
+
+pub fn draft_delivery_remove_owner(mut d: DraftDelivery, key: str) {
+    d.world.remove_owner(key)
+}
+
+pub fn draft_delivery_set_bridge(mut d: DraftDelivery, key: str, endpoint: str) {
+    d.world.set_bridge(key, endpoint)
+}
+
+pub fn draft_delivery_set_guard_live(mut d: DraftDelivery, live: bool) {
+    d.world.set_guard_live(live)
+}
+
+pub fn draft_delivery_save_draft(mut d: DraftDelivery, kind: str, owner_id: str,
+    content: protocol.DraftDeliveryContent) -> DraftDeliveryCheckpoint {
+    d.drafts.save(kind, owner_id, content)
+}
+
+pub fn draft_delivery_load_draft(d: DraftDelivery, kind: str, owner_id: str) -> Option<protocol.DraftDeliveryContent> {
+    d.drafts.load(kind, owner_id)
+}
+
+pub fn draft_delivery_preview_url(d: DraftDelivery, path: str) -> str {
+    for preview in d.previews {
+        if preview.path == path { return preview.url.clone() }
+    }
+    ""
+}
+
+pub fn draft_delivery_read_submission(d: DraftDelivery, id: str) -> Option<DraftDeliveryRecord> {
+    d.outbox.read(id)
+}
+
+pub fn draft_delivery_list_submissions(d: DraftDelivery) -> Vec<DraftDeliveryRecord> {
+    d.outbox.list()
+}
+
+pub fn draft_delivery_claim_submission(mut d: DraftDelivery, id: str) -> bool {
+    d.outbox.claim(id)
+}
+
+pub fn draft_delivery_update_submission_state(mut d: DraftDelivery, id: str, next_state: str) -> bool {
+    d.outbox.update(id, next_state)
+}
+
+pub fn draft_delivery_take_reclamation(mut d: DraftDelivery) -> Vec<str> {
+    d.outbox.take_reclamation()
+}
+
+/// Remember that one refusal has already surfaced so a retry path or outer
+/// catch does not show a second toast for the same operation.
+pub fn draft_delivery_mark_error_notified(mut d: DraftDelivery, notice_key: str) {
+    if !d.notified_errors.contains(notice_key) {
+        d.notified_errors.push(notice_key.clone())
+    }
+}
+
+pub fn draft_delivery_was_error_notified(d: DraftDelivery, notice_key: str) -> bool {
+    d.notified_errors.contains(notice_key)
+}
+
+/// Set a sweep settlement state when a stable submission id exists. An
+/// accepted record is terminal, and uncertainty is never downgraded to failed.
+pub fn draft_delivery_settle_submission(mut d: DraftDelivery, id: str, next_state: str) {
+    if id.is_empty() { return }
+    let _ = d.outbox.update(id, next_state)
+}
+
+/// Recovery content stored with a submission envelope.
+pub fn draft_delivery_recovery_content(record: DraftDeliveryRecord) -> protocol.DraftDeliveryContent {
+    record.content.recovery_content.clone()
+}
+
+/// Whether a current draft still equals the submission's recovery or
+/// checkpoint content, so automatic recovery may safely retire it.
+pub fn draft_delivery_matches_recovery_content(record: DraftDeliveryRecord,
+    draft: protocol.DraftDeliveryContent) -> bool {
+    let current = protocol.draft_delivery_content_json(draft)
+    protocol.draft_delivery_content_json(record.content.recovery_content) == current ||
+        protocol.draft_delivery_content_json(record.content.checkpoint.content) == current
+}

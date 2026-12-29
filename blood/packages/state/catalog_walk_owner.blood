@@ -138,6 +138,74 @@ pub fn CatalogWalk.settle_order_intent(mut w: CatalogWalk, mut intent: CatalogWa
     let _ = w.bump_order_generation(intent.key, intent.kind)
 }
 
+fn cw_order_recovery(w: CatalogWalk, ci: u64, kind: CatalogWalkKind) -> Option<CatalogWalkOrderRecovery> {
+    if kind == .Threads { w.connections[ci].threads_recovery }
+    else { w.connections[ci].projects_recovery }
+}
+
+fn cw_set_order_recovery(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, recovery: Option<CatalogWalkOrderRecovery>) {
+    if kind == .Threads { w.connections[ci].threads_recovery = recovery }
+    else { w.connections[ci].projects_recovery = recovery }
+}
+
+pub fn CatalogWalk.order_recovery_active(w: CatalogWalk, key: str, kind: CatalogWalkKind) -> bool {
+    let .Some(ci) = cw_conn_index(w, key) else { return false }
+    cw_order_recovery(w, ci, kind).is_some()
+}
+
+/// Record the outcome of the command that owned `begin_order_intent`. A
+/// failure starts one generation-fenced authoritative paint reread of that
+/// kind; a success abandons any older failed-intent recovery and requests one
+/// coalesced confirmation paint refresh for manual-order consumers.
+pub fn CatalogWalk.note_order_intent_result(mut w: CatalogWalk, key: str, kind: CatalogWalkKind, ok: bool) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    if ok {
+        cw_set_order_recovery(mut w, ci, kind, .None)
+        if cw_is_manual_order(w, ci) { w.request_paint_refresh(key, kind) }
+        return
+    }
+    if !cw_is_manual_order(w, ci) { return }
+    let generation = w.order_generation(key, kind)
+    if cw_order_recovery(w, ci, kind) is .Some(active) {
+        if active.generation == generation { return }
+    }
+    cw_set_order_recovery(mut w, ci, kind, .Some(CatalogWalkOrderRecovery { generation }))
+    w.request_paint_refresh(key, kind)
+}
+
+/// Settle an intent with its command outcome so a failed order command
+/// recovers without waiting for an unrelated membership event.
+pub fn CatalogWalk.finish_order_intent(mut w: CatalogWalk, mut intent: CatalogWalkOrderIntent, ok: bool) {
+    if intent.settled { return }
+    let key = intent.key.clone()
+    let kind = intent.kind
+    w.settle_order_intent(mut intent)
+    w.note_order_intent_result(key, kind, ok)
+}
+
+/// A failed recovery pass requests exactly one coalesced ordinary paint
+/// refresh; a failed fallback clears recovery without scheduling another.
+fn cw_paint_recovery_failed(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind) {
+    let .Some(recovery) = cw_order_recovery(w, ci, kind) else { return }
+    if !cw_is_manual_order(w, ci) {
+        cw_set_order_recovery(mut w, ci, kind, .None)
+        return
+    }
+    let key = w.connections[ci].key.clone()
+    if recovery.generation != w.order_generation(key, kind) {
+        cw_set_order_recovery(mut w, ci, kind, .None)
+        return
+    }
+    if recovery.fallback {
+        cw_set_order_recovery(mut w, ci, kind, .None)
+        return
+    }
+    cw_set_order_recovery(mut w, ci, kind, .Some(CatalogWalkOrderRecovery {
+        generation: recovery.generation, fallback: true
+    }))
+    w.request_paint_refresh(key, kind)
+}
+
 pub fn CatalogWalk.forget_order_fence(mut w: CatalogWalk, key: str) {
     for i in 0..w.fences.len() {
         if w.fences[i].key == key {

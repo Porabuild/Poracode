@@ -1,0 +1,292 @@
+namespace state
+
+// Portable experiment judging reducer. Judge, cancel and candidate-snapshot
+// capture are local desktop operations behind the authenticated
+// `call-supervisor` boundary; they are emitted as typed effects and never as
+// fabricated v3 procedures. The crown itself is written through the real
+// `experiment-command` replace route with revision CAS, and confirmed host
+// records are installed into `Experiments` only after the host accepts them.
+
+@derive(Copy, Eq)
+pub enum JudgeReviewStage { Idle, ReadingResponses, WaitingDesktop, CommittingCrown, Done, Failed, Cancelled }
+
+@derive(Copy, Eq)
+pub enum JudgeReviewErrorKind {
+    None
+    Busy
+    Offline
+    Unsupported
+    Authority
+    NotFound
+    Unavailable
+    Permission
+    Invalid
+    Host
+    TooLarge
+    Refused
+    Conflict
+    Uncertain
+    Stale
+}
+
+@derive(Copy, Eq)
+pub enum JudgeReviewSnapshotStatus { None, Pending, Matching, Changed, Unavailable, Stale }
+
+@derive(Copy, Eq)
+pub enum JudgeReviewDesktopKind { CaptureSnapshot, JudgeSnapshot, CancelJudge }
+
+pub struct JudgeReviewSelection {
+    pub agent_kind: str
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub mode: Option<protocol.ExperimentJudgeMode> = .None
+}
+
+pub struct JudgeReviewWinner {
+    pub thread_id: str = ""
+    pub rationale: str = ""
+    pub assessments: Vec<protocol.ExperimentAssessment> = []
+}
+
+pub struct JudgeReviewProgress {
+    pub kind: protocol.JudgeReviewProgressKind = .Capturing
+    pub thread_id: str = ""
+    pub mode: protocol.ExperimentJudgeMode = .Changes
+    pub files: u64 = 0
+    pub insertions: u64 = 0
+    pub deletions: u64 = 0
+    pub omitted_files: Option<u64> = .None
+    pub characters: u64 = 0
+    pub rationale: str = ""
+    pub assessments: Vec<protocol.ExperimentAssessment> = []
+}
+
+/// One typed local-desktop request for the desktop shell. `operation` is one of
+/// the closed allowlist names and `body` is the exact validated
+/// `{"name":...,"payload":...}` call-supervisor envelope.
+pub struct JudgeReviewDesktopRequest {
+    pub id: u64 = 0
+    pub experiment_id: str = ""
+    pub kind: JudgeReviewDesktopKind = .JudgeSnapshot
+    pub operation: str = ""
+    pub payload: str = ""
+    pub body: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub generation: u64 = 0
+}
+
+pub struct JudgeReviewSnapshotState {
+    pub active: bool = false
+    pub experiment_id: str = ""
+    pub expected_hash: str = ""
+    pub actual_hash: str = ""
+    pub status: JudgeReviewSnapshotStatus = .None
+    pub error: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub experiment_revision: str = ""
+    pub experiment_seq: u64 = 0
+    pub generation: u64 = 0
+}
+
+priv struct JudgeReviewCrownPending {
+    pub token: u64
+    pub command_id: str
+    pub body: str
+    pub starting_revision: str
+    pub record: protocol.Experiment
+    pub crown: protocol.ExperimentCrown
+    pub retries: u64 = 0
+    pub uncertain: bool = false
+}
+
+pub struct JudgeReview {
+    pub active: bool = false
+    pub phase: JudgeReviewStage = .Idle
+    pub generation: u64 = 0
+    pub experiment_id: str = ""
+    pub mode: protocol.ExperimentJudgeMode = .Changes
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub experiment_revision: str = ""
+    pub experiment_seq: u64 = 0
+    pub judge_agent_kind: str = ""
+    pub judge_label: str = ""
+    pub judge_model: str = ""
+    pub judge_effort: Option<str> = .None
+    pub judge_fast: Option<bool> = .None
+    pub candidate_order: Vec<str> = []
+    pub judge_payload: str = ""
+    pub responses: Vec<JudgeReviewRead> = []
+    pub progress: Vec<JudgeReviewProgress> = []
+    priv captured_slots: Vec<Option<JudgeReviewProgress>> = []
+    priv captured_next: u64 = 0
+    priv response_slots: Vec<Option<JudgeReviewProgress>> = []
+    priv response_next: u64 = 0
+    pub winner: Option<JudgeReviewWinner> = .None
+    pub crown: Option<protocol.ExperimentCrown> = .None
+    pub error_kind: JudgeReviewErrorKind = .None
+    pub error: str = ""
+    pub error_thread_id: str = ""
+    pub cancelled: bool = false
+    pub completed: bool = false
+    pub succeeded: bool = false
+    pub snapshot: JudgeReviewSnapshotState = JudgeReviewSnapshotState {}
+    pub queue: Vec<JudgeReviewDesktopRequest> = []
+    pub inflight: Vec<JudgeReviewDesktopRequest> = []
+    pub next_request_id: u64 = 1
+    priv crown_pending: Option<JudgeReviewCrownPending> = .None
+    priv experiment: Option<protocol.Experiment> = .None
+    priv project_location: str = ""
+}
+
+pub fn JudgeReview.new() -> JudgeReview { JudgeReview {} }
+
+pub fn judge_review_busy(j: JudgeReview) -> bool {
+    j.active || j.snapshot.active
+}
+
+/// True when the AI crown has a snapshot hash that must be re-verified before
+/// merging the winner.
+pub fn judge_review_snapshot_check_required(experiment: protocol.Experiment) -> bool {
+    if experiment.crown is .Some(crown) {
+        return crown.source == .Ai && !crown.snapshot_hash.is_empty()
+    }
+    false
+}
+
+/// True only after a fresh candidate snapshot matched the recorded hash.
+pub fn judge_review_snapshot_allows_merge(j: JudgeReview) -> bool {
+    j.snapshot.status == .Matching
+}
+
+pub fn judge_review_pending_effects(j: JudgeReview) -> bool {
+    !j.queue.is_empty() || !j.inflight.is_empty()
+}
+
+priv fn jrj_selection_wire(model: str, effort: Option<str>, fast: Option<bool>) -> Option<protocol.JudgeReviewSelectionValue> {
+    if model.is_empty() && effort is .None && fast is .None { return .None }
+    .Some(protocol.JudgeReviewSelectionValue { model: model.clone(), effort: effort.clone(), fast })
+}
+
+priv fn jrj_authority_error(c: Connection) -> JudgeReviewErrorKind {
+    if c.phase != .Live || c.descriptor is .None || c.host_id.is_empty() { return .Offline }
+    if !c.experiment_authority() { return .Unsupported }
+    let owner = CatalogAuthority.capture(c)
+    if owner.host.is_empty() || owner.client.is_empty() || owner.endpoint.is_empty() { return .Authority }
+    .None
+}
+
+priv fn jrj_config_text(config: str, key: str) -> Option<str> {
+    if config.is_empty() { return .None }
+    let row = std.json.Cursor.new(config)
+    let found: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = found else { return .None }
+    let kind = value.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Str) { return .None }
+    let text = value.as_str() catch { std.json.Bad { .. } => return .None }
+    .Some(text)
+}
+
+priv fn jrj_config_bool(config: str, key: str) -> Option<bool> {
+    if config.is_empty() { return .None }
+    let row = std.json.Cursor.new(config)
+    let found: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = found else { return .None }
+    let kind = value.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Bool) { return .None }
+    let flag = value.as_bool() catch { std.json.Bad { .. } => return .None }
+    .Some(flag)
+}
+
+priv fn jrj_project_location(c: Connection, project_id: str) -> Option<str> {
+    for i in 0..c.workspace.projects.len() {
+        let project = c.workspace.projects[i].clone()
+        if project.id != project_id { continue }
+        let .Some(location) = protocol.judge_review_project_location(project.location) else { return .None }
+        return .Some(location)
+    }
+    .None
+}
+
+priv fn jrj_reset_run(mut j: JudgeReview) {
+    j.generation += 1
+    j.active = false
+    j.phase = .Idle
+    j.experiment_id = ""
+    j.mode = .Changes
+    j.owner = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    j.experiment_revision = ""
+    j.experiment_seq = 0
+    j.judge_agent_kind = ""
+    j.judge_label = ""
+    j.judge_model = ""
+    j.judge_effort = .None
+    j.judge_fast = .None
+    j.candidate_order.clear()
+    j.judge_payload = ""
+    j.responses.clear()
+    j.progress.clear()
+    j.captured_slots.clear()
+    j.captured_next = 0
+    j.response_slots.clear()
+    j.response_next = 0
+    j.winner = .None
+    j.crown = .None
+    j.error_kind = .None
+    j.error = ""
+    j.error_thread_id = ""
+    j.cancelled = false
+    j.completed = false
+    j.succeeded = false
+    j.crown_pending = .None
+    j.experiment = .None
+    j.project_location = ""
+}
+
+priv fn jrj_fail(mut j: JudgeReview, kind: JudgeReviewErrorKind, message: str) {
+    j.active = false
+    j.phase = .Failed
+    j.completed = true
+    j.succeeded = false
+    j.error_kind = kind
+    j.error = message.clone()
+    j.error_thread_id = ""
+    j.crown_pending = .None
+}
+
+priv fn jrj_finish_cancelled(mut j: JudgeReview) {
+    j.active = false
+    j.phase = .Cancelled
+    j.completed = true
+    j.succeeded = false
+    j.cancelled = true
+    j.error_kind = .None
+    j.error = ""
+    j.error_thread_id = ""
+    j.crown_pending = .None
+}
+
+priv fn jrj_queue_effect(mut j: JudgeReview, c: Connection, kind: JudgeReviewDesktopKind,
+    experiment_id: str, payload: str, generation: u64) -> bool {
+    let operation = match kind {
+        .CaptureSnapshot => protocol.JUDGE_REVIEW_CAPTURE_PROCEDURE
+        .JudgeSnapshot => protocol.JUDGE_REVIEW_JUDGE_PROCEDURE
+        .CancelJudge => protocol.JUDGE_REVIEW_CANCEL_PROCEDURE
+    }
+    let .Some(body) = protocol.judge_review_supervisor_body(operation, payload) else { return false }
+    let id = j.next_request_id
+    j.next_request_id += 1
+    j.queue.push(JudgeReviewDesktopRequest {
+        id, experiment_id: experiment_id.clone(), kind, operation: operation.clone(),
+        payload: payload.clone(), body, owner: CatalogAuthority.capture(c), generation
+    })
+    true
+}
+
+priv fn jrj_release_readers(mut j: JudgeReview, mut c: Connection) {
+    for i in 0..j.responses.len() {
+        let reader = j.responses[i].clone()
+        judge_review_read_cancel(mut reader, mut c)
+        j.responses[i] = reader
+    }
+}

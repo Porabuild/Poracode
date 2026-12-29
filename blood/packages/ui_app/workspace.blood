@@ -60,36 +60,34 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     let small = compact(s.surface, v.width())
     if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = page_theme(s)
-    let inset = if small { 6.0 } else { std.f32.max(12.0, (width - s.appearance.column(width)) * 0.5) }
-    v.row("top", ui.Box { h: .Fixed(if small { 48.0 } else { 32.0 }), pad: ui.Insets.xy(inset, 0.0), align: .Center, gap: 6.0 }) { mut v =>
-        if small { icon_button(s,mut v, "menu", s.catalog.text("Home"), .ChevronLeft, t, .Home) }
-        else if s.page == .Conversation && s.project_index() is .Some(i) {
-            let project = s.connection.workspace.projects[i]
+    let inset=if small {6.0f32} else {8.0f32}
+    let height=if small {48.0f32} else {32.0f32}
+    v.row("top",ui.Box {h:.Fixed(height),pad:ui.Insets.xy(inset,0.0),align:.Center}) {mut v=>
+        if small {icon_button(s,mut v,"menu",s.catalog.text("Home"),.ChevronLeft,t,.Home)}
+        else if s.page==.Conversation && s.project_index() is .Some(i) {
+            let project=s.connection.workspace.projects[i]
             let tight=width<400.0
             let maximum=if width<560.0 {128.0f32} else {160.0f32}
             let extent=advance(s,mut v,project.name,ui.Font {size_pt:13.0,face:ui.FACE_REGULAR,explicit_face:true})
-            let target=if tight {24.0} else {std.f32.min(maximum,extent+34.0)}
-            action_with_leading(mut v,"project",project.name,project.name,t,ActionStyle {
-                width:target,height:24.0,radius:5.0,inset:if tight {0.0} else {6.0},
+            let target=if tight {24.0f32} else {std.f32.min(maximum,extent+34.0)}
+            let name:view str=if s.project_caption.is_empty() {project.name} else {s.project_caption}
+            action_with_leading(mut v,"project",name,project.name,t,ActionStyle {
+                width:target,height:24.0,radius:5.0,inset:if tight {0.0} else {6.0},gap:6.0,
                 project_context:true,muted:true,face:ui.FACE_REGULAR,size:13.0,center:tight,label:!tight
             },.Project(i)) {mut v=>project_avatar(s,mut v,"avatar",project,t)}
-            hero.text(mut v, "separator", "/", t, hero.Text { size: 12.0, muted: true })
+            hero.text(mut v,"separator","/",t,hero.Text {size:12.0,muted:true,width:.Fixed(18.0),align:.Center})
         }
+        let font=ui.Font {size_pt:if small {14.0} else {12.0},face:ui.FACE_SEMIBOLD,explicit_face:true}
         if !small && s.page==.Conversation {
-            for row in s.connection.workspace.threads {
-                if row.id!=s.connection.timeline.thread {continue}
-                if row.presentation=="terminal" {terminal_icon(mut v,"provider",row.tone()==.Working,16.0,t.muted,s.indicator_clock)}
-                else {status_mark(s,mut v,"provider",row.provider,row.tone(),14.0,t)}
-                break
-            }
+            thread_status_button(s,mut v,24.0)
         }
-        let font = ui.Font { size_pt: if small { 14.0 } else { 12.0 }, face: ui.FACE_SEMIBOLD, explicit_face: true }
-        v.text_box("title", heading(s), .Fill, .Fixed(21.0), v.style(ui.Style { font, color: .Some(hero.ink(t.foreground)) }))
-        if small { compact_action(mut v, "more", s.catalog.text("More"), .Ellipsis, t, 32.0, .Navigate(.More)) }
-        else {
-            if s.page == .Conversation { compact_action(mut v, "back", s.catalog.text("Close"), .X, t, 24.0, .Home) }
-            else { compact_action(mut v, "new", s.catalog.text("New thread"), .SquarePen, t, 24.0, .NewThread) }
-        }
+        v.text_box("title",heading(s),.Fill,.Fixed(21.0),v.style(ui.Style {font,color:.Some(hero.ink(t.foreground))}))
+        if small {compact_action(mut v,"more",s.catalog.text("More"),.Ellipsis,t,32.0,.Navigate(.More))}
+        else if s.page==.Conversation {
+            thread_done_control(s,mut v,t)
+            if s.tool_header_visible(width,ToolRailContext {}) {thread_header_tools_button(s,mut v,24.0)}
+            header_action(s,mut v,"back",s.catalog.text("Close pane"),.Builtin(.X),t,false,.Home)
+        } else {compact_action(mut v,"new",s.catalog.text("New thread"),.SquarePen,t,24.0,.NewThread)}
     }
 }
 
@@ -106,6 +104,26 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     let editing=s.explorer.session.active()
     if editing && (small || s.explorer.session.tabs.overlay==.Fullscreen) {
         editor_surface(s,mut v)
+        return
+    }
+    if small && s.notes.open {
+        notes_page(s,mut v)
+        notes_layers(s,mut v)
+        return
+    }
+    if small && s.devices.open {
+        devices_phone_page(s,mut v,width)
+        devices_layers(s,mut v)
+        if s.vision.preview_open && state.device_vision_current(s.vision.state).is_some() {agent_vision_preview(s,mut v)}
+        return
+    }
+    if small && s.side_chat_open() {
+        v.row("workspace",ui.Box {h:.Fill}) {mut v=>side_chat_compact_page(s,mut v,width)}
+        side_chat_picker_layer(s,mut v)
+        return
+    }
+    if small && s.thread_docks.panel=="thread-info" {
+        v.row("workspace",ui.Box {h:.Fill}) {mut v=>thread_tool_panel(s,mut v,width)}
         return
     }
     if small && s.ports.open {
@@ -135,7 +153,8 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             else if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) }
             else { panel_width(s, v.width(), sidebar) }
         let panels=s.terminal_hub_open()
-        let right_terminal=panels && !small && !browser && s.terminal_prefs.values.position=="right"
+        let tools=s.notes.open || s.devices.open || !s.thread_docks.panel.is_empty() || s.side_chat_open()
+        let right_terminal=panels && !small && !browser && !tools && s.terminal_prefs.values.position=="right"
         if right_terminal {
             panel=std.f32.min(std.f32.max(1.0,v.width()-sidebar),if panel>0.0 {panel} else {380.0})
         }
@@ -188,6 +207,10 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                 }
             }
             else if browser && panel>0.0 {browser_view(s,mut v,panel,false)}
+            else if panel>0.0 && s.notes.open {notes_panel_desktop(s,mut v,panel)}
+            else if panel>0.0 && s.devices.open {devices_content(s,mut v,panel,false)}
+            else if panel>0.0 && s.side_chat_open() {side_chat_panel_desktop(s,mut v,panel)}
+            else if panel>0.0 && !s.thread_docks.panel.is_empty() {thread_tool_panel(s,mut v,panel)}
             else if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
             else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
             else if s.ports.open && panel>0.0 {ports_content(s,mut v,panel)}
@@ -195,20 +218,50 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         }
         if panel==0.0 {
             if browser {browser_drawer(s,mut v)}
+            else if s.notes.open {notes_overlay(s,mut v)}
+            else if s.devices.open {devices_drawer(s,mut v)}
+            else if s.side_chat_open() {side_chat_overlay(s,mut v)}
+            else if !s.thread_docks.panel.is_empty() {thread_tool_panel_overlay(s,mut v)}
             else if usage {usage_rail_overlay(s,mut v)}
             else if s.workflow.open {workflow_view(s,mut v,width)}
             else if s.ports.open {ports_drawer(s,mut v)}
             else if s.git.visible {git_overlay(s,mut v)}
         }
+        if s.tool_rail_visible(v.width()-sidebar,ToolRailContext {small,editing}) {thread_tool_rail(s,mut v)}
         if s.usage_rail.chooser {usage_rail_host(s,mut v)}
-        if !small {rail_tooltip(s,mut v,t);alert_tooltip(s,mut v,t)}
+        if !small {rail_tooltip(s,mut v,t);side_caption(s,mut v,t);alert_tooltip(s,mut v,t);worktree_tip(s,mut v,t)}
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
         if !small && s.context_hover.visible {context_hover_card(s,mut v)}
     }
+    if s.side_chat_open() && s.side_chat.menu != .Closed {side_chat_picker_layer(s,mut v)}
+    if s.page==.Conversation && s.thread_docks.usage_hover_visible {usage_hover_popover(s,mut v)}
+    if s.thread_docks.tool_menu {thread_tool_menu(s,mut v)}
+    if s.thread_docks.tool_hover_visible {thread_tool_preview_card(s,mut v)}
+    if s.thread_docks.status_open {thread_status_popover(s,mut v)}
+    if !small && s.notes.open {notes_layers(s,mut v)}
+    if s.devices.open && (s.devices.tools_open || s.devices.workspace.confirm_power_off) {devices_layers(s,mut v)}
+    if s.vision.preview_open && state.device_vision_current(s.vision.state).is_some() {agent_vision_preview(s,mut v)}
     terminal_hub_toast(s,mut v)
     if s.project_context_visible() {project_context_menu(s,mut v)}
+    if s.context_menu_open() {context_menu(s,mut v)}
+    if s.thread_removal.asking {thread_removal_dialog(s,mut v)}
+    if s.group_removal.asking() {group_removal_dialog(s,mut v)}
+    if s.side.confirm_done {done_removal(s,mut v)}
+    if !s.command_feedback.is_empty() {
+        let notice=hero.Toast {key:"command",title:s.command_feedback.clone(),color:.Danger}
+        hero.toast_region(mut v,"thread-command",[notice],t) {_key=>.DismissThreadCommand}
+    }
+    if !s.side_chat.delete_error.is_empty() && !s.side_chat.actions.panels.pending_disposals.is_empty() && s.side_chat.delete_token == 0 {
+        v.col("side-chat-delete-retry", ui.Box {
+            h: .Fill, w: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 68.0 }
+            style: v.style(ui.Style { blocks_input: false })
+        }) { mut v =>
+            app_button(s, mut v, "retry", s.catalog.text("Retry"), t,
+                hero.Button { size: .Sm, variant: .Secondary }, .SideChat(.RetryDelete))
+        }
+    }
     if s.workspaces_ui.switcher_open {workspace_switcher_overlay(s,mut v)}
-    if small && !s.workflow.open && !s.git.visible && !s.terminal_open && s.mobile_pages.page==.None && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
+    if small && !s.workflow.open && !s.git.visible && !s.terminal_open && !s.side_chat_open() && !s.find_any_open() && !s.image_viewer.open && s.mobile_pages.page==.None && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)
         if !s.error_expanded && !s.requests.panel.visible() {
             let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }
@@ -226,12 +279,16 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             v.button_box("collapse", s.catalog.text("Collapse composer"), .Fill, .Fixed(blank), v.style(hit), Msg.CloseComposer)
         }
     }
-    if editing && editor_prompt_open(s) {editor_prompts(s,mut v,t)}
+    if s.feedback_open() { feedback_dialog(s, mut v) }
+    else if s.speech_setup_overlay_open() { speech_setup_modals(s, mut v) }
+    else if editing && editor_prompt_open(s) {editor_prompts(s,mut v,t)}
     else if s.page==.Conversation && s.requests.panel.plan.open {plan_review(s,mut v)}
-    else if s.media.menu || s.media.preview!=0 {attachment_menu(s,mut v)}
+    else if s.media.menu {attachment_menu(s,mut v)}
     else if s.releases.open { whats_new(s,mut v) }
     else if s.meter.detail { usage_dialog(s,mut v) }
     else if s.fork.stage != .Closed { fork_dialog(s,mut v) }
+    else if s.revert.open { revert_dialog(s,mut v) }
+    else if !s.prompts.sheet.is_empty() { prompt_sheet(s,mut v) }
     else if s.add_project {
         if s.navigation.expanded_overlay && s.project_form.page==.Menu {navigation_menu(s,mut v)}
         project_dialog(s, mut v)
@@ -242,6 +299,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.mobile_notes_picker { mobile_notes_picker_menu(s, mut v) }
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
     else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
+    else if s.checkout.menu {checkout_mode_menu(s,mut v)}
     else if s.ports.open && (s.ports.modal() || !s.ports.toast.is_empty()) {ports_layers(s,mut v)}
     else if !s.composer.selection_error.is_empty() {
         let toast=hero.Toast {key:"selection",title:s.composer.selection_error.clone(),color:.Danger}
@@ -250,5 +308,5 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     else if s.requests.panel.visible() && s.request_ui.tip.visible && s.can_answer(s.request_ui.generation) {
         request_tooltip(s,mut v,t)
     }
-    else {voice_feedback(s,mut v,t)}
+    else {mention_menu(s,mut v);voice_feedback(s,mut v,t)}
 }

@@ -1,5 +1,20 @@
-// Slots above 0x7ffffffd belong to retained surfaces, never user files.
+// Retained picture slots sit at the top of the range, never user files.
+// `source` matches the picture codes exported by the Wasm client.
 export const browserSlot = 0x7ffffffe;
+export const deviceSlot = 0x7ffffffd;
+export const visionSlot = 0x7ffffffc;
+export const visionPreviewSlot = 0x7ffffffb;
+export const firstPictureSlot = visionPreviewSlot;
+
+const jpeg = [["/9j/", "image/jpeg"]];
+const jpegOrPng = [...jpeg, ["iVBORw0KGgo", "image/png"]];
+const pictureSlots = [
+  { slot: browserSlot, source: 0, formats: jpeg },
+  { slot: deviceSlot, source: 1, formats: jpeg },
+  { slot: visionSlot, source: 2, formats: jpegOrPng },
+  // max-width and max-height never enlarge a picture; the dock's size-full does.
+  { slot: visionPreviewSlot, source: 2, formats: jpegOrPng, fit: "scale-down" },
+];
 
 export function placeSurfaceImage(image, item) {
   const [x, y, width, height] = item.rect;
@@ -19,10 +34,11 @@ export function placeSurfaceImage(image, item) {
   });
 }
 
-// Never navigate to a mirrored URL. Only a JPEG from the current host
-// may be painted. A fresh element across a lease change prevents a pending
+// Never navigate to a mirrored URL. Only an admitted image from the current
+// host may be painted. A fresh element across a lease change prevents a pending
 // old image from appearing while a different tab's first image decodes.
-export function mirroredSurface(port, root) {
+export function mirroredSurface(port, root, picture = pictureSlots[0]) {
+  const stamp = (lease) => port.pictureStamp(picture.source, lease);
   let image;
   let previousLease = 0n;
   let previousSerial = 0n;
@@ -38,26 +54,27 @@ export function mirroredSurface(port, root) {
     frame(frame) {
       if (closed) return;
       if (!frame) {
-        if (image && previousLease !== port.browserStamp(true)) clear();
+        if (image && previousLease !== stamp(true)) clear();
         return;
       }
       const item = frame.surfaces?.find(
-        (row) => row.slotId === browserSlot && row.visible && (!frame.modal || row.overlay),
+        (row) => row.slotId === picture.slot && row.visible && (!frame.modal || row.overlay),
       );
       if (!item || !(item.rect[2] > 0 && item.rect[3] > 0)) return clear();
-      const lease = port.browserStamp(true);
-      const serial = port.browserStamp(false);
+      const lease = stamp(true);
+      const serial = stamp(false);
       if (!lease || !serial) return clear();
       if (previousLease !== lease) clear();
       if (previousSerial !== serial) {
-        const source = port.browserFrame();
+        const source = port.pictureData(picture.source);
+        const mime = picture.formats.find(([magic]) => source.startsWith(magic))?.[1];
         if (
-          !source.startsWith("/9j/") ||
+          !mime ||
           source.length > 16777216 ||
           source.length % 4 ||
           !/^[a-zA-Z0-9+/]+={0,2}$/u.test(source) ||
-          lease !== port.browserStamp(true) ||
-          serial !== port.browserStamp(false)
+          lease !== stamp(true) ||
+          serial !== stamp(false)
         )
           return clear();
         if (!image) {
@@ -66,9 +83,10 @@ export function mirroredSurface(port, root) {
           image.alt = "";
           image.draggable = false;
           image.decoding = "async";
+          if (picture.fit) image.style.objectFit = picture.fit;
           root.append(image);
         }
-        image.src = "data:image/jpeg;base64," + source;
+        image.src = "data:" + mime + ";base64," + source;
         previousSerial = serial;
         previousLease = lease;
       }
@@ -77,6 +95,18 @@ export function mirroredSurface(port, root) {
     close() {
       closed = true;
       clear();
+    },
+  };
+}
+
+export function pictureSurfaces(port, root) {
+  const surfaces = pictureSlots.map((picture) => mirroredSurface(port, root, picture));
+  return {
+    frame(frame) {
+      for (const surface of surfaces) surface.frame(frame);
+    },
+    close() {
+      for (const surface of surfaces) surface.close();
     },
   };
 }

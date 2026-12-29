@@ -368,3 +368,12 @@ pub fn glass_width(scene:ui.Scene<Msg>) -> f32 {
     let id=ui.Id.root().child("surface").child("backdrop").child("material")
     if scene.rect_of(id) is .Some(rect) {rect.w} else {0.0}
 }
+
+/// Previews use the same video canvas and controls in both color schemes.
+fn preview_ground(s:Model)->hero.core.RgbaColor {
+    hero.core.rgba32(s.appearance_ui.css.paint.black)
+}
+
+fn preview_ink(s:Model,alpha:f32)->hero.core.RgbaColor {
+    hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.paint.white),alpha)
+}

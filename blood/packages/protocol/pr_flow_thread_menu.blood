@@ -1,0 +1,111 @@
+namespace protocol
+
+priv fn prf_tp_merge_label(method: PrMergeMethod) -> str {
+    match method {
+        .Merge => "Merge commit"
+        .Squash => "Squash and merge"
+        .Rebase => "Rebase and merge"
+    }
+}
+
+priv fn prf_tp_menu_item(id: str, label: str, action_kind: str, pending: bool, danger: bool) -> PrFlowThreadMenuItem {
+    PrFlowThreadMenuItem {
+        id: id.clone(), label: label.clone(), kind: "item", disabled: pending,
+        danger, action_kind: action_kind.clone()
+    }
+}
+
+pub fn pr_flow_thread_row_menu(link: PrFlowThreadLink, ctx: PrFlowThreadMenuContext) -> Vec<PrFlowThreadMenuItem> {
+    let items: Vec<PrFlowThreadMenuItem> = []
+    items.push(PrFlowThreadMenuItem {
+        id: "open", label: "Open review", kind: "item",
+        action_kind: "open"
+    })
+    let state_value = prf_tp_state_effective(link)
+    let flags = pr_flow_control_flags(PrFlowControlInput {
+        state: state_value, is_draft_flag: link.is_draft, is_in_merge_queue: link.is_in_merge_queue,
+        mergeable: link.mergeable.clone(), merge_state_status: link.merge_state_status.clone(),
+        review_decision: link.review_decision.clone()
+    })
+    let can_control = link.project_id == ctx.project_id &&
+        pr_flow_repositories_match(link.repository, ctx.current_repository)
+    let controls: Vec<PrFlowThreadMenuItem> = []
+    if can_control {
+        if flags.is_draft && ctx.has_on_mark_ready {
+            controls.push(prf_tp_menu_item("ready", "Ready for review", "mark-ready", ctx.pending, false))
+        }
+        if flags.is_behind && ctx.has_on_update_branch {
+            controls.push(prf_tp_menu_item("update-branch", "Update branch", "update-branch", ctx.pending, false))
+        }
+        if ctx.supports_merge_queue && flags.is_open && !flags.is_queued && ctx.has_on_enqueue {
+            let item = prf_tp_menu_item("enqueue", "Add to merge queue", "enqueue", ctx.pending || flags.is_enqueue_blocked, false)
+            if flags.is_conflicting { item.disabled_reason = "Merge conflicts must be resolved." }
+            controls.push(item)
+        } else if ctx.supports_merge_queue && flags.is_open && flags.is_queued && ctx.has_on_dequeue {
+            controls.push(prf_tp_menu_item("dequeue", "Remove from merge queue", "dequeue", ctx.pending, false))
+        }
+        let available_methods: Vec<PrMergeMethod> = if ctx.merge_methods_set { ctx.merge_methods.clone() } else {
+            [.Squash, .Merge, .Rebase]
+        }
+        let ordered_methods: Vec<PrMergeMethod> = []
+        let preferred_match: Option<PrMergeMethod> = match ctx.preferred_merge_method {
+            .Some(preferred) => if available_methods.contains(preferred) { .Some(preferred) } else { .None },
+            .None => .None
+        }
+        if preferred_match is .Some(preferred) {
+            ordered_methods.push(preferred)
+            for method in available_methods.clone() {
+                if method != preferred { ordered_methods.push(method) }
+            }
+        } else {
+            for method in available_methods.clone() { ordered_methods.push(method) }
+        }
+        if flags.is_open && !flags.is_queued && ctx.has_on_merge && !ordered_methods.is_empty() {
+            let children: Vec<PrFlowThreadMenuItem> = []
+            for method in ordered_methods {
+                let child = prf_tp_menu_item("merge:${PrMergeMethod.wire(method)}",
+                    prf_tp_merge_label(method).clone(), "merge", ctx.pending || flags.is_conflicting, false)
+                if flags.is_conflicting { child.disabled_reason = "Merge conflicts must be resolved." }
+                child.method = PrMergeMethod.wire(method).clone()
+                children.push(child)
+            }
+            controls.push(PrFlowThreadMenuItem {
+                id: "merge", label: "Merge", kind: "submenu",
+                action_kind: "merge", children
+            })
+        }
+        if flags.is_open && !flags.is_queued && ctx.has_on_convert_to_draft {
+            controls.push(prf_tp_menu_item("draft", "Convert to draft", "convert-to-draft", ctx.pending, false))
+        }
+        if (flags.is_open || flags.is_draft) && ctx.has_on_close {
+            controls.push(prf_tp_menu_item("close", "Close pull request", "close", ctx.pending, true))
+        }
+        if flags.is_closed && ctx.has_on_reopen {
+            controls.push(prf_tp_menu_item("reopen", "Reopen pull request", "reopen", ctx.pending, false))
+        }
+    }
+    if !controls.is_empty() {
+        items.push(PrFlowThreadMenuItem { id: "sep-controls", kind: "separator" })
+        for item in controls { items.push(item.clone()) }
+    }
+    if !link.url.is_empty() {
+        items.push(PrFlowThreadMenuItem { id: "sep-link", kind: "separator" })
+        items.push(PrFlowThreadMenuItem { id: "copy", label: "Copy URL", action_kind: "copy" })
+        items.push(PrFlowThreadMenuItem { id: "external", label: "Open on forge", action_kind: "external" })
+    }
+    if ctx.has_on_unlink {
+        items.push(PrFlowThreadMenuItem { id: "sep-unlink", kind: "separator" })
+        items.push(PrFlowThreadMenuItem {
+            id: "unlink", label: "Unlink from thread", action_kind: "unlink", danger: true
+        })
+    }
+    move items
+}
+
+pub fn pr_flow_thread_menu_has(items: Vec<PrFlowThreadMenuItem>, label: str) -> bool {
+    for item in items {
+        if item.label == label { return true }
+        for child in item.children { if child.label == label { return true } }
+    }
+    false
+}

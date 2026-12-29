@@ -1,0 +1,233 @@
+namespace protocol
+
+priv fn pal_foc_t_command(id: str) -> SlashCommand {
+    SlashCommand { id: id.clone(), label: id.clone() }
+}
+
+priv fn pal_foc_t_skill(invocation: str) -> SlashCommand {
+    SlashCommand {
+        id: "skill:review-code",
+        label: "review-code",
+        section: "skills",
+        skill_name: .Some("review-code"),
+        skill_path: .Some("/skills/review-code/SKILL.md"),
+        skill_invocation: .Some(invocation.clone()),
+        skill_provider: .Some("Shared"),
+        skill_scope: "global"
+    }
+}
+
+priv fn pal_foc_t_key(key: CommandPaletteKey) -> CommandPaletteKeyInput {
+    CommandPaletteKeyInput { key: key }
+}
+
+test "slash query opens only at the right trigger boundaries" {
+    assert command_palette_slash_query("/re", 3, true, true) == .Some("re")
+    assert command_palette_slash_query("/re", 3, false, true).is_none()
+    assert command_palette_slash_query("Please /rev", 11, true, true).is_none()
+    let inline = "Please $$rev after checking this"
+    assert command_palette_slash_query(inline, 11, true, true) == .Some("$$rev")
+    assert command_palette_slash_query("price$$rev", 9, true, true).is_none()
+    assert command_palette_slash_query("Please $$rev ", 12, true, true).is_none()
+    assert command_palette_slash_query("$$rev", 4, true, false).is_none()
+    assert command_palette_slash_query("", 0, true, true).is_none()
+}
+
+test "slash query suppresses suggestions while an at mention is active" {
+    let after_space = "@foo $$rev"
+    assert command_palette_slash_query(after_space, 9, true, true) == .Some("$$rev")
+    let attached = "@foo$$rev"
+    assert command_palette_slash_query(attached, 8, true, true).is_none()
+}
+
+test "slash query maps utf16 offsets past a non-bmp prefix" {
+    let text = "😀 $$rev"
+    assert command_palette_slash_query(text, 7, true, true) == .Some("$$rev")
+    assert command_palette_slash_query(text, 8, true, true).is_none()
+}
+
+test "keyboard effects wrap selection accept and dismiss" {
+    let commands: Vec<SlashCommand> = [
+        pal_foc_t_command("plan"),
+        pal_foc_t_command("review")
+    ]
+    assert command_palette_key_from_name("ArrowDown") == .ArrowDown
+    assert command_palette_key_from_name("ArrowUp") == .ArrowUp
+    assert command_palette_key_from_name("Enter") == .Enter
+    assert command_palette_key_from_name("Tab") == .Tab
+    assert command_palette_key_from_name(" ") == .Space
+    assert command_palette_key_from_name("Space") == .Space
+    assert command_palette_key_from_name("Escape") == .Escape
+    assert command_palette_key_from_name("Other") == .Other
+
+    assert command_palette_key_effect(pal_foc_t_key(.ArrowDown), .Some(""), 0,
+        commands) == .MoveActive { index: 1 }
+    assert command_palette_key_effect(pal_foc_t_key(.ArrowDown), .Some(""), 1,
+        commands) == .MoveActive { index: 0 }
+    assert command_palette_key_effect(pal_foc_t_key(.ArrowUp), .Some(""), 0,
+        commands) == .MoveActive { index: 1 }
+    assert command_palette_key_effect(pal_foc_t_key(.ArrowUp), .Some(""), 1,
+        commands) == .MoveActive { index: 0 }
+    assert command_palette_key_effect(pal_foc_t_key(.Enter), .Some(""), 1,
+        commands) == .Accept { index: 1 }
+    assert command_palette_key_effect(pal_foc_t_key(.Tab), .Some(""), 0,
+        commands) == .Accept { index: 0 }
+    let shift_enter = CommandPaletteKeyInput { key: .Enter, shift: true }
+    assert command_palette_key_effect(shift_enter, .Some(""), 0, commands) == .Ignore
+    let shift_tab = CommandPaletteKeyInput { key: .Tab, shift: true }
+    assert command_palette_key_effect(shift_tab, .Some(""), 0, commands) == .Ignore
+    assert command_palette_key_effect(pal_foc_t_key(.Escape), .Some("re"), 0,
+        commands) == .Dismiss
+    assert command_palette_key_effect(pal_foc_t_key(.Enter), .Some(""), 2,
+        commands) == .Ignore
+    let empty: Vec<SlashCommand> = []
+    assert command_palette_key_effect(pal_foc_t_key(.ArrowDown), .None, 0, empty) == .Ignore
+    assert command_palette_key_effect(pal_foc_t_key(.ArrowUp), .None, 0, empty) == .Ignore
+}
+
+test "space accepts an exact display or wire name only without modifiers" {
+    let commands: Vec<SlashCommand> = [pal_foc_t_skill("/review-code")]
+    assert command_palette_key_effect(pal_foc_t_key(.Space), .Some("$$review-code"), 0,
+        commands) == .Accept { index: 0 }
+    assert command_palette_key_effect(pal_foc_t_key(.Space), .Some("$$skill:review-code"), 0,
+        commands) == .Accept { index: 0 }
+    assert command_palette_key_effect(pal_foc_t_key(.Space), .Some("$$re"), 0,
+        commands) == .Ignore
+    let shift_space = CommandPaletteKeyInput { key: .Space, shift: true }
+    assert command_palette_key_effect(shift_space, .Some("$$review-code"), 0,
+        commands) == .Ignore
+    let ctrl_space = CommandPaletteKeyInput { key: .Space, ctrl: true }
+    assert command_palette_key_effect(ctrl_space, .Some("$$review-code"), 0,
+        commands) == .Ignore
+    let meta_space = CommandPaletteKeyInput { key: .Space, meta: true }
+    assert command_palette_key_effect(meta_space, .Some("$$review-code"), 0,
+        commands) == .Ignore
+    let alt_space = CommandPaletteKeyInput { key: .Space, alt: true }
+    assert command_palette_key_effect(alt_space, .Some("$$review-code"), 0,
+        commands) == .Ignore
+}
+
+test "exact match strips one dollar prefix and matches display or wire ids case-insensitively" {
+    let plain = pal_foc_t_command("review")
+    let skill = pal_foc_t_skill("$$review-code")
+    let commands: Vec<SlashCommand> = [plain, skill]
+    assert command_palette_exact_index(commands.clone(), .Some("$$simplify")) == .None
+    let skill_only: Vec<SlashCommand> = [pal_foc_t_skill("$$review-code")]
+    assert command_palette_exact_index(skill_only.clone(), .Some("REVIEW-CODE")) == .Some(0)
+    assert command_palette_exact_index(skill_only.clone(), .Some("$$skill:review-code")) == .Some(0)
+    assert command_palette_exact_index(skill_only, .Some("$$review-code")) == .Some(0)
+    assert command_palette_exact_index(commands.clone(), .Some("$$review")) == .Some(0)
+    assert command_palette_exact_index(commands, .None) == .None
+}
+
+test "query changes reset active index and clamping stays in range" {
+    assert command_palette_query_changed(.None, .Some("re"))
+    assert !command_palette_query_changed(.Some("re"), .Some("re"))
+    assert command_palette_query_changed(.Some("re"), .None)
+    assert !command_palette_query_changed(.None, .None)
+    assert command_palette_active_after_query(.Some("r"), .Some("re"), 3) == 0
+    assert command_palette_active_after_query(.Some("re"), .Some("re"), 2) == 2
+    assert command_palette_clamp_active(0, 0) == 0
+    assert command_palette_clamp_active(5, 3) == 2
+    assert command_palette_clamp_active(1, 3) == 1
+}
+
+test "insertion replaces the trigger range with the chip and trailing space" {
+    let text = "Please $$rev after checking this"
+    let skill = pal_foc_t_skill("$$review-code")
+    let .Some(effect) = command_palette_invoke_effect(text, 11, false, true, skill) else {
+        assert false
+        return
+    }
+    assert effect.text == "Please review-code  after checking this"
+    assert effect.caret_unit == 19
+    assert effect.start_unit == 7 && effect.end_unit == 11
+    assert effect.chip_text == "review-code"
+    assert effect.prompt_token == "$$review-code"
+    let .Some(segment) = effect.skill else { assert false; return }
+    assert segment.kind == "skill" && segment.name == "review-code"
+    assert segment.invocation == "$$review-code"
+    assert segment.skill_path == "/skills/review-code/SKILL.md"
+
+    let plain = pal_foc_t_command("review")
+    let .Some(plain_effect) = command_palette_invoke_effect("/re", 3, true, true, plain) else {
+        assert false
+        return
+    }
+    assert plain_effect.text == "/review "
+    assert plain_effect.caret_unit == 8
+    assert plain_effect.start_unit == 0 && plain_effect.end_unit == 3
+    assert plain_effect.chip_text == "/review" && plain_effect.prompt_token == "/review"
+    assert plain_effect.skill.is_none()
+
+    assert command_palette_invoke_effect("Please $$rev ", 12, true, true,
+        pal_foc_t_command("review")).is_none()
+    assert command_palette_invoke_effect("/re", 3, true, false,
+        pal_foc_t_command("review")).is_none()
+}
+
+test "incomplete provider skill chip shows its short name and unwraps the wire id" {
+    let skill = SlashCommand {
+        id: "skill:simplify",
+        label: "skill:simplify — Review changed code",
+        description: "Review changed code",
+        section: "skills",
+        skill_name: .Some("simplify")
+    }
+    let .Some(effect) = command_palette_invoke_effect("/sim", 4, true, true, skill) else {
+        assert false
+        return
+    }
+    assert effect.chip_text == "simplify"
+    assert effect.text == "simplify "
+    assert effect.prompt_token == "/skill:simplify"
+    assert effect.caret_unit == 9
+    assert effect.skill.is_none()
+}
+
+test "selecting an inline dollar skill inserts every provider invocation form" {
+    let invocations: Vec<str> = [
+        "$$review-code",
+        "/review-code",
+        "/skill review-code",
+        "Use the review-code skill."
+    ]
+    for i in 0..invocations.len() {
+        let invocation = invocations[i].clone()
+        let skill = pal_foc_t_skill(invocation)
+        let commands: Vec<SlashCommand> = [pal_foc_t_command("review-command"), skill]
+        let text = "Please $$rev after checking this"
+        let .Some(query) = command_palette_slash_query(text, 11, false, true) else {
+            assert false
+            continue
+        }
+        assert query == "$$rev"
+        let filtered = filter_slash_commands(commands, .Some(query.clone()))
+        assert filtered.len() == 1
+        let effect = command_palette_key_effect(pal_foc_t_key(.Enter), .Some(query),
+            0, filtered)
+        assert effect == .Accept { index: 0 }
+        let .Some(invocation_effect) = command_palette_invoke_effect(text, 11, false, true,
+            filtered[0].clone()) else { assert false; continue }
+        assert invocation_effect.text == "Please review-code  after checking this"
+        assert invocation_effect.caret_unit == 19
+        assert invocation_effect.chip_text == "review-code"
+        assert invocation_effect.prompt_token == invocation
+        let .Some(segment) = invocation_effect.skill else { assert false; continue }
+        assert segment.kind == "skill" && segment.name == "review-code"
+        assert segment.invocation == invocation
+    }
+
+    let skill = pal_foc_t_skill("$$review-code")
+    let commands: Vec<SlashCommand> = [pal_foc_t_command("review-command"), skill]
+    let text = "Please $$review-code after checking this"
+    let .Some(query) = command_palette_slash_query(text, 19, false, true) else {
+        assert false
+        return
+    }
+    assert query == "$$review-code"
+    let filtered = filter_slash_commands(commands, .Some(query.clone()))
+    assert filtered.len() == 1
+    assert command_palette_key_effect(pal_foc_t_key(.Space), .Some(query), 0,
+        filtered) == .Accept { index: 0 }
+}

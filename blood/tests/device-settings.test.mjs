@@ -5,20 +5,27 @@ import test from "node:test";
 import { deviceSettings } from "../packages/app_web/browser/device-settings.js";
 
 const key = "poracode-shared-settings";
+const revertKey = "poracode-chat-checkpoint-revert-skip-confirm";
 function fixture(t, state) {
   const values = [];
   const replies = [];
   const languages = [];
   const source = {
     raw: JSON.stringify(state),
+    answer: null,
     getItem(name) {
-      assert.equal(name, key);
       if (this.denied) throw new DOMException("unavailable", "SecurityError");
+      if (name === revertKey) return this.answer;
+      assert.equal(name, key);
       return this.raw;
     },
     setItem(name, text) {
-      assert.equal(name, key);
       if (this.full) throw new DOMException("full", "QuotaExceededError");
+      if (name === revertKey) {
+        this.answer = text;
+        return;
+      }
+      assert.equal(name, key);
       this.raw = text;
     },
   };
@@ -50,8 +57,8 @@ function fixture(t, state) {
     () => {},
     (language) => languages.push(language),
   );
-  function storage() {
-    page.dispatchEvent(Object.assign(new Event("storage"), { key }));
+  function storage(name = key) {
+    page.dispatchEvent(Object.assign(new Event("storage"), { key: name }));
   }
   return { settings, source, values, replies, languages, storage };
 }
@@ -67,7 +74,7 @@ const change = {
   base: JSON.stringify(stored.lastUsedProjectDirs),
   patch: { lastUsedProjectDirs: { native: "/new" } },
 };
-test("project directory writes preserve other settings without projecting host-only data", (t) => {
+await test("project directory writes preserve other settings without projecting host-only data", (t) => {
   const hidden = { privacy: { enabled: true }, futureDeviceField: 42 };
   const { settings, values, source, replies } = fixture(t, { ...stored, ...hidden });
   assert.deepEqual(values, [stored]);
@@ -79,14 +86,17 @@ test("project directory writes preserve other settings without projecting host-o
   assert.deepEqual(JSON.parse(source.raw), { ...stored, ...change.patch, ...hidden });
 });
 
-test("browser projections and commits cover every supported Blood device key", (t) => {
+await test("browser projections and commits cover every supported Blood device key", (t) => {
   const code = readFileSync(
     new URL("../packages/state/preferences.blood", import.meta.url),
     "utf8",
   );
   const block = /pub fn device_field\b([\s\S]*?)\n\}/u.exec(code)?.[1];
   assert.ok(block);
-  const fields = [...block.matchAll(/"([A-Za-z0-9_]+)"/gu)].map((match) => match[1]);
+  const known = [...block.matchAll(/"([A-Za-z0-9_]+)"/gu)].map((match) => match[1]);
+  assert.ok(known.includes("skipRevertConfirm"));
+  // Kept in its own storage item; the next test covers it.
+  const fields = known.filter((name) => name !== "skipRevertConfirm");
   assert.ok(fields.includes("workspaces") && fields.includes("lastUsedProjectDirs"));
   assert.equal(new Set(fields).size, fields.length);
   const entries = Object.fromEntries(fields.map((k, i) => [k, i]));
@@ -105,7 +115,39 @@ test("browser projections and commits cover every supported Blood device key", (
   }
 });
 
-test("unreadable documents, unrelated patches and storage failures never report invented defaults", (t) => {
+await test("the revert answer shares the renderer's own storage item", (t) => {
+  const { settings, source, values, replies, storage } = fixture(t, stored);
+  const save = (patch) =>
+    settings.commit({ revision: 9, key: "skipRevertConfirm", base: "", patch });
+  save({ skipRevertConfirm: "yes" });
+  save({ skipRevertConfirm: true, themeMode: "dark" });
+  assert.deepEqual(
+    replies.map((reply) => reply.ok),
+    [false, false],
+  );
+  assert.equal(source.answer, null);
+  source.full = true;
+  save({ skipRevertConfirm: true });
+  assert.equal(replies.at(-1).ok, false);
+  assert.deepEqual(JSON.parse(replies.at(-1).raw), stored);
+  source.full = false;
+  save({ skipRevertConfirm: true });
+  assert.equal(replies.at(-1).ok, true);
+  assert.deepEqual(JSON.parse(replies.at(-1).raw), { ...stored, skipRevertConfirm: true });
+  assert.equal(source.answer, "1");
+  // The shared document never carries it, and another setting keeps it.
+  assert.equal(source.raw, JSON.stringify(stored));
+  settings.commit(change);
+  assert.equal(JSON.parse(replies.at(-1).raw).skipRevertConfirm, true);
+  source.answer = null;
+  storage(revertKey);
+  assert.equal(Object.hasOwn(values.at(-1), "skipRevertConfirm"), false);
+  source.answer = "0";
+  storage(revertKey);
+  assert.equal(Object.hasOwn(values.at(-1), "skipRevertConfirm"), false);
+});
+
+await test("unreadable documents, unrelated patches and storage failures never report invented defaults", (t) => {
   const { settings, source, values, replies, languages, storage } = fixture(t, stored);
   settings.commit({ revision: 2, key: "privacy", base: "", patch: { privacy: true } });
   assert.deepEqual(replies.at(-1), { revision: 2, ok: false, raw: "" });
@@ -131,7 +173,7 @@ test("unreadable documents, unrelated patches and storage failures never report 
   assert.deepEqual(JSON.parse(source.raw), stored);
 });
 
-test("a stale write returns the winning projection and the storage listener releases on close", (t) => {
+await test("a stale write returns the winning projection and the storage listener releases on close", (t) => {
   const { settings, source, values, replies, storage } = fixture(t, stored);
   const winner = { ...stored, lastUsedProjectDirs: { native: "/other" }, themeMode: "dark" };
   source.raw = JSON.stringify(winner);

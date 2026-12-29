@@ -1,0 +1,36 @@
+namespace protocol
+
+/// Provider-agnostic usage descriptor capability rules. The descriptor belongs
+/// to the provider's base identity; profile-scoped ids resolve through their
+/// base descriptor and fail closed when the declaration or id does not match.
+pub fn usage_format_supports_api_key(provider_id: str, desc: LoginSessionUsageDescriptor) -> bool {
+    if provider_id.is_empty() || desc.id.is_empty() ||
+        choice_index_base_kind(provider_id) != desc.id { return false }
+    login_session_usage_supports_api_key(desc)
+}
+
+/// Browser login is declared by and offered on the base provider only.
+pub fn usage_format_supports_browser_login(provider_id: str, desc: LoginSessionUsageDescriptor) -> bool {
+    if provider_id.is_empty() || desc.id.is_empty() || !desc.browser_login { return false }
+    provider_id == desc.id && choice_index_base_kind(provider_id) == provider_id
+}
+
+/// Legacy browser balance affordances are likewise base-provider declarations.
+pub fn usage_format_supports_browser_balance(provider_id: str, desc: LoginSessionUsageDescriptor) -> bool {
+    if provider_id.is_empty() || desc.id.is_empty() || !desc.browser_balance { return false }
+    provider_id == desc.id && choice_index_base_kind(provider_id) == provider_id
+}
+
+/// Whether usage meters still require a browser session, inherited by profile ids.
+pub fn usage_format_needs_browser_session(provider_id: str, desc: LoginSessionUsageDescriptor) -> bool {
+    if provider_id.is_empty() || desc.id.is_empty() ||
+        choice_index_base_kind(provider_id) != desc.id { return false }
+    desc.needs_browser_session
+}
+
+/// Whether an optional browser session adds detail alongside other meters.
+pub fn usage_format_browser_session_adds_details(provider_id: str, desc: LoginSessionUsageDescriptor) -> bool {
+    if provider_id.is_empty() || desc.id.is_empty() ||
+        choice_index_base_kind(provider_id) != desc.id { return false }
+    desc.browser_session_for_details
+}

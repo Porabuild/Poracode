@@ -1,0 +1,330 @@
+namespace protocol
+
+/// Portable structural twin of the canonical experiment record. The host
+/// re-parses every record with its canonical schema before writing and fails
+/// closed on read, so this client parser applies the same semantic rules.
+pub const MAX_EXPERIMENT_CANDIDATES: u64 = 8
+pub const MAX_EXPERIMENT_PROMPT_LENGTH: u64 = 100000
+pub const MAX_EXPERIMENT_DIFF_LENGTH: u64 = 2000000
+pub const MAX_EXPERIMENT_RESPONSE_LENGTH: u64 = 200000
+pub const MAX_EXPERIMENT_STATE_BYTES: u64 = 16777216
+
+@derive(Copy, Eq)
+pub enum ExperimentStatus { Running, Decided }
+
+@derive(Copy, Eq)
+pub enum ExperimentCrownSource { Ai, User }
+
+@derive(Copy, Eq)
+pub enum ExperimentWorktreeState { Pending, Owned, Removed }
+
+@derive(Copy, Eq)
+pub enum ExperimentJudgeMode { Changes, Responses }
+
+pub struct ExperimentAssessment {
+    pub thread_id: str
+    pub rationale: str
+}
+
+pub struct ExperimentCandidate {
+    pub thread_id: str
+    pub agent_kind: str
+    pub agent_label: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: Option<bool> = .None
+    pub worktree_path: str = ""
+    pub worktree_branch: str
+    pub worktree_owner_token: str
+    pub worktree_state: ExperimentWorktreeState
+}
+
+pub struct ExperimentSegment {
+    pub kind: str
+    pub path: str = ""
+    pub mime_type: str = ""
+    pub raw: str
+}
+
+pub struct ExperimentAttachment {
+    pub path: str
+    pub mime_type: str = ""
+}
+
+pub struct ExperimentCrown {
+    pub source: ExperimentCrownSource
+    pub thread_id: str
+    pub created_at: str
+    pub rationale: str = ""
+    pub assessments: Vec<ExperimentAssessment> = []
+    pub comparison_mode: Option<ExperimentJudgeMode> = .None
+    pub model_label: str = ""
+    pub snapshot_hash: str = ""
+}
+
+pub struct Experiment {
+    pub id: str
+    pub project_id: str
+    pub title: str
+    pub prompt: str
+    pub segments: Vec<ExperimentSegment> = []
+    pub base_branch: str
+    pub base_commit: str
+    pub candidates: Vec<ExperimentCandidate>
+    pub winner_thread_id: str = ""
+    pub crown: Option<ExperimentCrown> = .None
+    pub status: ExperimentStatus
+    pub created_at: str
+    pub updated_at: str
+}
+
+pub struct ExperimentState {
+    pub revision: str
+    pub experiments: Vec<Experiment> = []
+}
+
+pub fn full_commit(value: str) -> bool {
+    if value.len() != 40 && value.len() != 64 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    }
+    true
+}
+
+priv fn exp_optional_text(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return "" }
+    let text = value.as_str()?
+    if text.is_empty() { fail .Invalid }
+    move text
+}
+
+priv fn exp_candidate(row: std.json.Cursor) -> ExperimentCandidate fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let state_text = required(row, "worktreeState")?
+    let state = match state_text {
+        "pending" => ExperimentWorktreeState.Pending
+        "owned" => ExperimentWorktreeState.Owned
+        "removed" => ExperimentWorktreeState.Removed
+        _ => fail .Invalid
+    }
+    let token = required(row, "worktreeOwnerToken")?
+    if token.len() > 128 { fail .Invalid }
+    let fast: Option<bool> = if row.opt_field("fast")? is .Some(value) { .Some(value.as_bool()?) } else { .None }
+    ExperimentCandidate {
+        thread_id: required(row, "threadId")?, agent_kind: required(row, "agentKind")?
+        agent_label: exp_optional_text(row, "agentLabel")?, model: exp_optional_text(row, "model")?
+        effort: exp_optional_text(row, "effort")?, fast, worktree_path: exp_optional_text(row, "worktreePath")?
+        worktree_branch: required(row, "worktreeBranch")?, worktree_owner_token: move token, worktree_state: state
+    }
+}
+
+priv fn exp_segment(row: std.json.Cursor) -> ExperimentSegment fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = required(row, "kind")?
+    if kind != "text" && kind != "file" && kind != "attachment" && kind != "diff_comment" &&
+        kind != "skill" && kind != "mcp" && kind != "thread" { fail .Invalid }
+    let path = if kind == "attachment" || kind == "file" || kind == "diff_comment" { row.str_or("path", "")? } else { "" }
+    if kind == "attachment" || kind == "file" || kind == "diff_comment" {
+        let _ = row.field("path")?
+    }
+    if kind == "attachment" && row.get_field("mimeType")? is .Some(value) { let _ = value.as_str()? }
+    let mime = if kind == "attachment" { row.str_or("mimeType", "")? } else { "" }
+    if kind == "text" { let _ = row.field("content")? }
+    let raw = std.text.from_utf8_slice(row.raw()?) ?? ""
+    ExperimentSegment { kind: move kind, path: move path, mime_type: move mime, raw: move raw }
+}
+
+priv fn exp_crown(row: std.json.Cursor) -> ExperimentCrown fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let source_text = required(row, "source")?
+    let thread_id = required(row, "threadId")?
+    let created_at = required(row, "createdAt")?
+    let snapshot_hash = exp_optional_text(row, "snapshotHash")?
+    if source_text == "user" {
+        if row.get_field("rationale")?.is_some() || row.get_field("modelLabel")?.is_some() { fail .Invalid }
+        return ExperimentCrown {
+            source: ExperimentCrownSource.User, thread_id: move thread_id, created_at: move created_at
+            snapshot_hash: move snapshot_hash
+        }
+    }
+    if source_text != "ai" { fail .Invalid }
+    let rationale = required(row, "rationale")?
+    if trim_js(rationale).is_empty() { fail .Invalid }
+    let mode: Option<ExperimentJudgeMode> = if row.opt_field("comparisonMode")? is .Some(value) {
+        match value.as_str()? {
+            "changes" => .Some(ExperimentJudgeMode.Changes)
+            "responses" => .Some(ExperimentJudgeMode.Responses)
+            _ => fail .Invalid
+        }
+    } else { .None }
+    let assessments: Vec<ExperimentAssessment> = []
+    if row.opt_field("assessments")? is .Some(list) {
+        if !(list.kind()? is .Array) { fail .Invalid }
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            if assessments.len() >= 64 { fail .Limit }
+            assessments.push(ExperimentAssessment {
+                thread_id: required(item, "threadId")?, rationale: required(item, "rationale")?
+            })
+        }
+        if assessments.len() < 2 { fail .Invalid }
+    }
+    ExperimentCrown {
+        source: ExperimentCrownSource.Ai, thread_id: move thread_id, created_at: move created_at
+        rationale: move rationale, assessments: move assessments, comparison_mode: mode
+        model_label: exp_optional_text(row, "modelLabel")?, snapshot_hash: move snapshot_hash
+    }
+}
+
+pub fn experiment_record(row: std.json.Cursor) -> Experiment fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let prompt = required(row, "prompt")?
+    if prompt.len() > MAX_EXPERIMENT_PROMPT_LENGTH || trim_js(prompt).is_empty() { fail .Invalid }
+    let base_commit = required(row, "baseCommit")?
+    if !full_commit(base_commit) { fail .Invalid }
+    let status_text = required(row, "status")?
+    let status = match status_text {
+        "running" => ExperimentStatus.Running
+        "decided" => ExperimentStatus.Decided
+        _ => fail .Invalid
+    }
+    let candidates: Vec<ExperimentCandidate> = []
+    if row.opt_field("candidates")? is .Some(list) {
+        if !(list.kind()? is .Array) { fail .Invalid }
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            if candidates.len() >= MAX_EXPERIMENT_CANDIDATES { fail .Invalid }
+            let entry = exp_candidate(item)?
+            if (candidates.any { existing => existing.thread_id == entry.thread_id }) { fail .Invalid }
+            candidates.push(move entry)
+        }
+    }
+    if candidates.len() < 2 { fail .Invalid }
+    let segments: Vec<ExperimentSegment> = []
+    if row.opt_field("segments")? is .Some(list) {
+        if !(list.kind()? is .Array) { fail .Invalid }
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            if segments.len() >= 128 { fail .Limit }
+            segments.push(exp_segment(item)?)
+        }
+    }
+    let winner = exp_optional_text(row, "winnerThreadId")?
+    if !winner.is_empty() && !(candidates.any { item => item.thread_id == winner }) { fail .Invalid }
+    let parsed_crown: Option<ExperimentCrown> = if row.opt_field("crown")? is .Some(value) {
+        let parsed = exp_crown(value)?
+        if !(candidates.any { item => item.thread_id == parsed.thread_id }) { fail .Invalid }
+        .Some(move parsed)
+    } else { .None }
+    if status == ExperimentStatus.Running && !winner.is_empty() { fail .Invalid }
+    if status == ExperimentStatus.Decided && winner.is_empty() { fail .Invalid }
+    if status == ExperimentStatus.Decided && parsed_crown is .Some(value) && value.thread_id != winner { fail .Invalid }
+    Experiment {
+        id: required(row, "id")?, project_id: required(row, "projectId")?, title: required(row, "title")?
+        prompt, segments, base_branch: required(row, "baseBranch")?, base_commit, candidates
+        winner_thread_id: move winner, crown: move parsed_crown, status
+        created_at: required(row, "createdAt")?, updated_at: required(row, "updatedAt")?
+    }
+}
+
+pub fn experiment_state(text: str) -> ExperimentState fails { std.json.Bad, Rejection } {
+    if text.len() > MAX_EXPERIMENT_STATE_BYTES { fail .Limit }
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let revision = required(root, "revision")?
+    let map = root.field("experiments")?
+    if !(map.kind()? is .Object) { fail .Invalid }
+    let records: Vec<Experiment> = []
+    let entries = map
+    while entries.next_field()? is .Some(entry) {
+        if records.len() >= 4096 { fail .Limit }
+        let key = entry.key_str()?
+        if key.is_empty() { fail .Invalid }
+        let record = experiment_record(entry.value)?
+        records.push(move record)
+    }
+    ExperimentState { revision: move revision, experiments: move records }
+}
+
+pub fn experiment_command_result(text: str) -> str fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if !root.field("ok")?.as_bool()? { fail .Invalid }
+    required(root, "revision")?
+}
+
+pub fn supports_experiments(environment: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(environment)
+    if root.opt_field("capabilities")? is .Some(capabilities) {
+        if capabilities.opt_field("experiments")? is .Some(experiments) {
+            let versions = experiments.field("versions")?.decode<Vec<u64>>()?
+            if versions.contains(1) { return true }
+        }
+    }
+    false
+}
+
+pub fn ExperimentState.find(s: ExperimentState, id: str) -> Option<view Experiment> from { s } {
+    for i in 0..s.experiments.len() {
+        if s.experiments[i].id == id { return .Some(s.experiments[i]) }
+    }
+    .None
+}
+
+pub fn ExperimentState.find_index(s: ExperimentState, id: str) -> Option<u64> {
+    for i in 0..s.experiments.len() {
+        if s.experiments[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Experiment.candidate_index(e: Experiment, thread_id: str) -> Option<u64> {
+    for i in 0..e.candidates.len() {
+        if e.candidates[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Experiment.crowned_thread(e: Experiment) -> str {
+    if e.crown is .Some(value) { return value.thread_id.clone() }
+    ""
+}
+
+pub fn Experiment.has_cleanup_pending(e: Experiment) -> bool {
+    if e.status != ExperimentStatus.Decided { return false }
+    for item in e.candidates {
+        if item.worktree_state != ExperimentWorktreeState.Removed { return true }
+    }
+    false
+}
+
+pub fn Experiment.attachments(e: Experiment) -> Vec<ExperimentAttachment> from { e } {
+    let result: Vec<ExperimentAttachment> = []
+    for item in e.segments {
+        if item.kind == "attachment" {
+            result.push(ExperimentAttachment { path: item.path.clone(), mime_type: item.mime_type.clone() })
+        }
+    }
+    move result
+}
+
+pub fn image_path(path: str, mime: str) -> bool {
+    if mime.starts_with("image/") { return true }
+    let lower = std.text.ascii_lower_str(path)
+    lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") ||
+        lower.ends_with(".gif") || lower.ends_with(".webp") || lower.ends_with(".bmp") ||
+        lower.ends_with(".svg") || lower.ends_with(".avif")
+}
+
+pub fn file_name(path: str) -> str {
+    let normalized = path.replace("\\", "/")
+    let last = 0u64
+    let i = 0u64
+    while i < normalized.len() {
+        if normalized.byte(i) == 47 { last = i + 1 }
+        i += 1
+    }
+    if last >= normalized.len() { return normalized.clone() }
+    normalized[last..normalized.len()].clone()
+}

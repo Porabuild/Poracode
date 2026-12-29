@@ -1,0 +1,58 @@
+/// Shared host catalog reorder request encoders. Every builder validates its
+/// client-side inputs and emits the exact v3 command body consumed by the
+/// installed contract; project and project-scope thread reorder reuse the
+/// existing catalog wire encoders instead of maintaining a second format.
+namespace protocol
+
+pub fn encode_thread_reorder(project_id: str, thread_ids: Vec<str>, target_thread_id: str, placement: str) -> str {
+    "{\"kind\":\"reorder\",\"placement\":${std.json.encode(placement)},\"projectId\":${std.json.encode(project_id)},\"targetThreadId\":${std.json.encode(target_thread_id)},\"threadIds\":${std.json.encode(thread_ids)}}"
+}
+
+pub fn encode_project_reorder(project_id: str, target_project_id: str, placement: str) -> str {
+    "{\"kind\":\"reorder\",\"placement\":${std.json.encode(placement)},\"projectId\":${std.json.encode(project_id)},\"targetProjectId\":${std.json.encode(target_project_id)}}"
+}
+
+
+/// Relative placement accepted by host catalog reorder commands.
+pub fn host_reorder_valid_placement(placement: str) -> bool {
+    placement == "before" || placement == "after"
+}
+
+/// Encodes a relative host project reorder (`project-command` kind `reorder`).
+pub fn host_reorder_project_body(
+    project_id: str, target_project_id: str, placement: str,
+) -> str fails { Rejection } {
+    if !host_reorder_valid_placement(placement) || project_id.is_empty() ||
+        target_project_id.is_empty() {
+        fail .Invalid
+    }
+    encode_project_reorder(project_id, target_project_id, placement)
+}
+
+/// Encodes a relative thread move inside one project (`thread-command` kind
+/// `reorder`). The host contract requires at least one named thread id.
+pub fn host_reorder_thread_body(
+    project_id: str, thread_ids: Vec<str>, target_thread_id: str, placement: str,
+) -> str fails { Rejection } {
+    if !host_reorder_valid_placement(placement) || project_id.is_empty() ||
+        target_thread_id.is_empty() || thread_ids.is_empty() {
+        fail .Invalid
+    }
+    for i in 0..thread_ids.len() {
+        if thread_ids[i].is_empty() { fail .Invalid }
+    }
+    encode_thread_reorder(project_id, thread_ids, target_thread_id, placement)
+}
+
+/// Encodes a relative flat catalog thread move across projects
+/// (`thread-command` kind `reorder-flat`). The flat variant carries no
+/// `threadIds`; the source thread rides in the request path.
+pub fn host_reorder_flat_thread_body(
+    project_id: str, target_thread_id: str, placement: str,
+) -> str fails { Rejection } {
+    if !host_reorder_valid_placement(placement) || project_id.is_empty() ||
+        target_thread_id.is_empty() {
+        fail .Invalid
+    }
+    "{\"kind\":\"reorder-flat\",\"placement\":${std.json.encode(placement)},\"projectId\":${std.json.encode(project_id)},\"targetThreadId\":${std.json.encode(target_thread_id)}}"
+}

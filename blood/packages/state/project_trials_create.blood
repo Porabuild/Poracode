@@ -1,0 +1,161 @@
+namespace state
+
+pub fn TrialLaunch.on_effect(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    e: TrialLaunchEffect, status: TrialLaunchEffectStatus, data: str) {
+    match e.kind {
+        .ListBranches => l.on_branches(mut c, mut experiments, status, data),
+        .PrepareSegments => l.on_segments(mut c, mut experiments, status, data),
+        .CreateWorktrees => l.on_worktrees(mut c, mut experiments, status, data),
+        .ListWorktrees => l.on_list_worktrees(mut c, mut experiments, status, data),
+        .GetWorktreeOwner => l.on_worktree_owner(mut c, mut experiments, status, data),
+        .PrepareWorktreeRemoval => l.on_prepare_removal(mut c, mut experiments, status, data),
+        .RemoveWorktrees => l.on_remove_worktrees(mut c, mut experiments, status, data),
+        .LaunchCandidate => l.on_launch(e.thread_id, status, data),
+        .GenerateTitle => l.on_title_generated(status, data),
+        .AcceptSubmission => {
+            if l.outcome == .Pending { l.finish(.Launched) }
+        }
+        .PrimeWorktreeStates | .RunSetup | .RefreshGit | .RequestAdmission => ()
+    }
+}
+
+pub fn TrialLaunch.on_branches(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    if status != .Ok {
+        l.error = data.clone()
+        l.notice = data.clone()
+        l.outcome = .Declined
+        l.phase = .Done
+        return
+    }
+    let parsed = protocol.trial_launch_parse_branches(data)
+    let .Some(branches) = parsed else {
+        l.refuse("Choose a local base branch for the experiment.")
+        return
+    }
+    let found = protocol.trial_launch_find_base_branch(branches, l.input.base_branch)
+    let .Some(base) = found else {
+        l.refuse("Choose a local base branch for the experiment.")
+        return
+    }
+    if !protocol.full_commit(base.commit) {
+        l.refuse("Choose a local base branch for the experiment.")
+        return
+    }
+    l.base_branch = base.name.clone()
+    l.base_commit = base.commit.clone()
+    if l.input.prepare_segments {
+        l.phase = .Segments
+        let draft = protocol.trim_js(l.input.segments_json)
+        let segment_body = if draft.is_empty() { "[]" } else { draft }
+        let payload = "{\"segments\":${segment_body}}"
+        let _ = l.emit(TrialLaunchEffect {
+            kind: .PrepareSegments, wait: true, payload, project_id: l.input.project_id.clone()
+            project_location: l.input.project_location.clone(), prompt: l.input.prompt.clone()
+            has_segments: true, segments_json: l.input.segments_json.clone()
+        })
+        return
+    }
+    l.begin_create(mut c, mut experiments, l.input.segments_json.clone())
+}
+
+pub fn TrialLaunch.on_segments(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    if status != .Ok {
+        l.refuse(if data.is_empty() { "The experiment attachments could not be prepared." } else { data })
+        return
+    }
+    l.input.has_segments = true
+    l.input.segments_json = data.clone()
+    l.begin_create(mut c, mut experiments, data)
+}
+
+pub fn TrialLaunch.begin_create(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments, segments_json: str) {
+    let built = protocol.trial_launch_plan(l.input, l.base_branch, l.base_commit, segments_json)
+    let .Some(plan) = built else {
+        l.refuse("The experiment could not be started.")
+        return
+    }
+    l.plan = .Some(plan.clone())
+    l.title = plan.title.clone()
+    l.rows = plan.rows.clone()
+    l.candidate_paths = []
+    for i in 0..plan.candidates.len() { l.candidate_paths.push("") }
+    experiments.install(plan.record)
+    experiments.local += 1
+    let path = "/api/experiments/${protocol.encode_param(l.experiment_id)}/command"
+    let body = protocol.experiment_create_body(plan.record_json, plan.threads_json)
+    let command_id = c.identity("experiment")
+    l.phase = .Create
+    let _ = l.send_command(mut c, mut experiments, .Create, command_id, path, body, .Some(plan.record.clone()), "")
+}
+
+pub fn TrialLaunch.send_command(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    tag: TrialLaunchCommandTag, command_id: str, path: str, body: str,
+    planned: Option<protocol.Experiment>, generated_title: str) -> bool {
+    if l.pending_command is .Some(_) { return false }
+    if c.epoch != l.epoch || c.host_id != l.host_id || !c.experiment_authority() {
+        l.command_terminal(mut c, mut experiments, tag, false, "The desktop's own server is not connected. The experiment change was not saved.")
+        return false
+    }
+    let issued: Option<u64> = try c.request_json("experiment-command", Command {
+        path: path.clone(), body: body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = issued else {
+        l.command_terminal(mut c, mut experiments, tag, false, "Experiments are unavailable on this host. The change was not saved.")
+        return false
+    }
+    l.pending_command = .Some(TrialLaunchCommandPending {
+        tag, token, command_id: command_id.clone(), body: body.clone(), path: path.clone()
+        starting_revision: experiments.revision.clone(), record: planned.clone()
+        generated_title: generated_title.clone(), retries: 0, uncertain: false, epoch: l.epoch, host_id: l.host_id.clone()
+    })
+    true
+}
+
+pub fn TrialLaunch.on_worktrees(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    status: TrialLaunchEffectStatus, data: str) {
+    let .Some(plan) = l.plan.clone() else { return }
+    l.prepared_indices = []
+    l.failed_indices = []
+    let failure = ""
+    if status == .Ok {
+        let parsed = protocol.trial_launch_parse_worktree_batch(data)
+        if parsed is .Some(batch) {
+            for i in 0..plan.candidates.len() {
+                let path = if i < batch.len() { batch[i].path.clone() } else { "" }
+                if !path.is_empty() {
+                    l.candidate_paths[i] = path.clone()
+                    l.prepared_indices.push(i)
+                    if l.row_index(plan.candidates[i].thread_id) is .Some(ri) {
+                        let row = l.rows[ri].clone()
+                        protocol.trial_launch_row_set_worktree(mut row, path, plan.candidates[i].worktree_branch, l.input.now)
+                        l.rows[ri] = row
+                    }
+                } else {
+                    l.failed_indices.push(i)
+                    let message = if i < batch.len() && !batch[i].error.is_empty() { batch[i].error.clone() } else { "Unable to create the candidate worktree." }
+                    failure = message
+                }
+            }
+        } else {
+            for i in 0..plan.candidates.len() { l.failed_indices.push(i) }
+            failure = "Unable to create the candidate worktree."
+        }
+    } else {
+        for i in 0..plan.candidates.len() { l.failed_indices.push(i) }
+        failure = if data.is_empty() { "Unable to create the candidate worktree." } else { data.clone() }
+    }
+    if !failure.is_empty() {
+        l.error = failure.clone()
+        l.notice = failure.clone()
+    }
+    if !l.failed_indices.is_empty() {
+        l.start_cleanup(.FailedPlans)
+    } else {
+        l.failed_cleanup_complete = true
+        l.after_failed_plans(mut c, mut experiments)
+    }
+}
+
+// ── Cleanup sub-machine ────────────────────────────────────────────────────

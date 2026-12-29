@@ -219,10 +219,16 @@ pub fn input_status_authority_poll_apply(
     if snapshot.snapshot_seq < r.latest_snapshot_seq {
         return false
     }
+    let last_seen: Option<u64> = if r.latest_snapshot_seq > 0u64 {
+        .Some(r.latest_snapshot_seq)
+    } else { .None }
     if snapshot.snapshot_seq > r.latest_snapshot_seq {
         r.latest_snapshot_seq = snapshot.snapshot_seq
     }
-    let _ = input_status_apply_snapshot(mut state, snapshot, now_iso)
+    let options = InputStatusSnapshotOptions {
+        from_server: true, last_seen_event_seq: last_seen
+    }
+    let _ = input_status_apply_snapshot_with_options(mut state, snapshot, now_iso, options)
     r.failed = false
     r.error = ""
     r.snapshot_revision += 1

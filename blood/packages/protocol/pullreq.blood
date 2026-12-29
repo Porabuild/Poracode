@@ -89,6 +89,8 @@ pub struct Capabilities {
     pub convert_to_draft: bool = false
     pub merge_queue: bool = false
     pub expected_head_merge: bool = false
+    pub auto_merge: bool = false
+    pub auto_fix: bool = false
     pub stacks: bool = false
     pub stack_actions: bool = false
     pub review_guides: bool = false
@@ -96,7 +98,9 @@ pub struct Capabilities {
     pub review_requests: bool = false
     pub commit_diffs: bool = false
     pub viewed_files: str = ""
+    pub comment_editing: Vec<str> = []
     pub reactions: Vec<str> = []
+    pub review_drafts: bool = false
 }
 
 pub struct Source {

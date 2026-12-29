@@ -1,0 +1,259 @@
+/// Durable client draft asset protocol.
+///
+/// A device-local draft asset is addressed by `poracode-draft-asset:<id>/<encoded name>`
+/// and stored as typed inline bytes at or below the single-request attachment
+/// limit, or as a Blob reference above it. This module owns the portable record
+/// shape, size and write-deadline rules, path identity, and browser window lease
+/// markers. It performs no database, storage or object-URL I/O.
+namespace protocol
+
+pub const DRAFT_ASSETS_CODE_TOO_LARGE: str = "attachment_too_large"
+pub const DRAFT_ASSETS_CODE_INVALID_PATH: str = "invalid_asset_path"
+pub const DRAFT_ASSETS_CODE_INVALID_RECORD: str = "invalid_asset_record"
+pub const DRAFT_ASSETS_CODE_SOURCE_FAILED: str = "asset_source_failed"
+pub const DRAFT_ASSETS_CODE_SAVE_FAILED: str = "asset_save_failed"
+pub const DRAFT_ASSETS_CODE_READ_FAILED: str = "asset_read_failed"
+pub const DRAFT_ASSETS_CODE_RETIRED: str = "asset_retired"
+
+pub const DRAFT_ASSETS_MIB_BYTES: u64 = 1048576
+pub const DRAFT_ASSETS_WRITE_BASE_DEADLINE_MS: u64 = 10000
+pub const DRAFT_ASSETS_WRITE_PER_MIB_MS: u64 = 4000
+
+pub const DRAFT_ASSETS_PREVIEW_GRACE_MS: u64 = 30000
+pub const DRAFT_ASSETS_MAX_PREVIEWS: u64 = 64
+
+pub const DRAFT_ASSETS_WINDOW_LEASE_PREFIX: str = "poracode-client-draft-window-v1:"
+pub const DRAFT_ASSETS_WINDOW_LOCK_PREFIX: str = "poracode.client-draft.window."
+pub const DRAFT_ASSETS_WINDOW_MARKER_VERSION: u64 = 1
+pub const DRAFT_ASSETS_WINDOW_ACTIVE_MARKER: str = "active"
+
+/// Typed failure returned by pure asset operations. A too-large failure keeps
+/// the exact `attachment_too_large` code and message so import never wraps it
+/// in a generic draft persistence notice.
+pub struct DraftAssetsFailure {
+    pub code: str = ""
+    pub message: str = ""
+}
+
+/// A loaded draft asset: metadata plus the bytes exposed to read/upload.
+/// `blob_type` is the actual Blob type after same-realm MIME retyping.
+pub struct DraftAssetsAsset {
+    pub format_version: u64 = DRAFT_DELIVERY_FORMAT_VERSION
+    pub path: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub blob_type: str = ""
+    pub size: u64 = 0
+    pub data: Vec<u8> = []
+    pub from_blob: bool = false
+    pub retyped_blob: bool = false
+}
+
+/// One structured-clone asset record as stored on the device. Exactly one
+/// payload field is written: inline `data` (a typed array view) at or below
+/// the single-request limit, or a Blob reference above it. `blob_data` carries
+/// the pure model's Blob bytes; the transport adapter holds the real Blob.
+pub struct DraftAssetsRecord {
+    pub format_version: u64 = DRAFT_DELIVERY_FORMAT_VERSION
+    pub path: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub has_data: bool = false
+    pub data: Vec<u8> = []
+    pub data_is_view: bool = true
+    pub has_blob: bool = false
+    pub blob_size: u64 = 0
+    pub blob_type: str = ""
+    pub blob_valid: bool = false
+    pub blob_same_realm: bool = true
+    pub blob_data: Vec<u8> = []
+}
+
+/// Deadline for a device write transaction carrying `bytes` of payload:
+/// the fixed 10 s base plus 4 s per started MiB of Blob payload.
+pub fn draft_assets_write_deadline_ms(bytes: u64) -> u64 {
+    let full = bytes / DRAFT_ASSETS_MIB_BYTES
+    let started = if bytes % DRAFT_ASSETS_MIB_BYTES == 0 { full } else { full + 1 }
+    DRAFT_ASSETS_WRITE_BASE_DEADLINE_MS.saturating_add(
+        started.saturating_mul(DRAFT_ASSETS_WRITE_PER_MIB_MS))
+}
+
+/// Whether a payload of `size` bytes stays in the inline byte record shape.
+pub fn draft_assets_inline_payload(size: u64, single_request_bytes: u64) -> bool {
+    size <= single_request_bytes
+}
+
+pub fn draft_assets_failure_too_large(name: str) -> DraftAssetsFailure {
+    let message = "\""
+    message.push(name)
+    message.push("\" is larger than 2 GB, the most you can attach.")
+    DraftAssetsFailure { code: DRAFT_ASSETS_CODE_TOO_LARGE, message: move message }
+}
+
+pub fn draft_assets_failure_invalid_path() -> DraftAssetsFailure {
+    DraftAssetsFailure {
+        code: DRAFT_ASSETS_CODE_INVALID_PATH,
+        message: "Invalid client asset path."
+    }
+}
+
+pub fn draft_assets_failure_invalid_record() -> DraftAssetsFailure {
+    DraftAssetsFailure {
+        code: DRAFT_ASSETS_CODE_INVALID_RECORD,
+        message: "The saved draft asset is invalid."
+    }
+}
+
+/// Whether an error carries the unwrapped attachment-too-large code.
+pub fn draft_assets_is_too_large(failure: DraftAssetsFailure) -> bool {
+    failure.code == DRAFT_ASSETS_CODE_TOO_LARGE
+}
+
+/// Validate a file against the attachment byte limit before staging anything.
+pub fn draft_assets_validate_size(name: str, size: u64, max_bytes: u64) -> Option<DraftAssetsFailure> {
+    if size > max_bytes { return .Some(draft_assets_failure_too_large(name)) }
+    .None
+}
+
+/// Percent-encode a draft asset name with the exact `encodeURIComponent`
+/// unreserved set, so reassembled asset paths match the browser identity.
+pub fn draft_assets_encode_component(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let buf = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        let safe = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+            (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' || byte == '.' ||
+            byte == '!' || byte == '~' || byte == '*' || byte == '\'' || byte == '(' ||
+            byte == ')'
+        if safe {
+            buf.push_byte(byte)
+        } else {
+            buf.push_byte('%')
+            buf.push_byte(hex.byte(byte.to_u64() / 16))
+            buf.push_byte(hex.byte(byte.to_u64() % 16))
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+/// Stable client asset path for one reserved asset id and original file name.
+pub fn draft_assets_stage_path(asset_id: str, name: str) -> str {
+    "${DRAFT_DELIVERY_ASSET_PREFIX}$asset_id/${draft_assets_encode_component(name)}"
+}
+
+/// Record shape for a payload stored inline as typed bytes.
+pub fn draft_assets_record_for_inline(path: str, name: str, mime_type: str,
+    data: Vec<u8>) -> DraftAssetsRecord {
+    DraftAssetsRecord {
+        format_version: DRAFT_DELIVERY_FORMAT_VERSION,
+        path: path.clone(),
+        name: name.clone(),
+        mime_type: draft_delivery_asset_mime(mime_type),
+        has_data: true,
+        data: data.clone(),
+        data_is_view: true
+    }
+}
+
+/// Record shape for a payload stored as a Blob reference. `blob_type` keeps
+/// the original Blob type (possibly empty) while `mime_type` is normalized.
+pub fn draft_assets_record_for_blob(path: str, name: str, blob_type: str,
+    data: Vec<u8>, size: u64) -> DraftAssetsRecord {
+    DraftAssetsRecord {
+        format_version: DRAFT_DELIVERY_FORMAT_VERSION,
+        path: path.clone(),
+        name: name.clone(),
+        mime_type: draft_delivery_asset_mime(blob_type),
+        has_data: false,
+        data: [],
+        data_is_view: true,
+        has_blob: true,
+        blob_size: size,
+        blob_type: blob_type.clone(),
+        blob_valid: true,
+        blob_same_realm: true,
+        blob_data: data.clone()
+    }
+}
+
+/// Restore a persisted asset record following browser read rules: a valid
+/// Blob wins over inline bytes; a same-realm Blob with an empty type is
+/// retyped from the record MIME while a foreign-realm Blob keeps its type; a
+/// record without a Blob requires typed-array inline bytes. Unknown record
+/// formats fail closed without conversion.
+pub fn draft_assets_restore_record(record: DraftAssetsRecord)
+    -> Result<DraftAssetsAsset, DraftAssetsFailure> {
+    if record.format_version != DRAFT_DELIVERY_FORMAT_VERSION {
+        return .Err(draft_assets_failure_invalid_record())
+    }
+    if record.has_blob && record.blob_valid {
+        let retyped = record.blob_same_realm && record.blob_type.is_empty()
+        let blob_type = if retyped { record.mime_type.clone() } else { record.blob_type.clone() }
+        return .Ok(DraftAssetsAsset {
+            format_version: record.format_version,
+            path: record.path.clone(),
+            name: record.name.clone(),
+            mime_type: record.mime_type.clone(),
+            blob_type: move blob_type,
+            size: record.blob_size,
+            data: record.blob_data.clone(),
+            from_blob: true,
+            retyped_blob: retyped
+        })
+    }
+    if record.has_data && record.data_is_view {
+        let data = record.data.clone()
+        let size = data.len()
+        return .Ok(DraftAssetsAsset {
+            format_version: record.format_version,
+            path: record.path.clone(),
+            name: record.name.clone(),
+            mime_type: record.mime_type.clone(),
+            blob_type: record.mime_type.clone(),
+            size: size,
+            data: move data,
+            from_blob: false,
+            retyped_blob: false
+        })
+    }
+    .Err(draft_assets_failure_invalid_record())
+}
+
+/// Local storage key of one window's lifetime marker.
+pub fn draft_assets_window_lease_key(window_id: str) -> str {
+    "${DRAFT_ASSETS_WINDOW_LEASE_PREFIX}$window_id"
+}
+
+/// Browser Web Locks name protecting one window marker.
+pub fn draft_assets_window_lock_name(window_id: str) -> str {
+    "${DRAFT_ASSETS_WINDOW_LOCK_PREFIX}$window_id"
+}
+
+/// Registered marker JSON in the exact browser-written field order.
+pub fn draft_assets_window_marker_json(window_id: str) -> str {
+    let out = "{\"formatVersion\":1,\"lockName\":"
+    out.push(std.json.encode(draft_assets_window_lock_name(window_id)))
+    out.push("}")
+    move out
+}
+
+/// Parse a stored marker and return its lock name only when it is a version-1
+/// marker whose lock name matches the marker key. Legacy, corrupt and future
+/// format markers return none and must be preserved untouched.
+pub fn draft_assets_window_marker_lock_name(lease_key: str, raw: str) -> Option<str> {
+    if !lease_key.starts_with(DRAFT_ASSETS_WINDOW_LEASE_PREFIX) { return .None }
+    if raw.is_empty() { return .None }
+    let cursor = std.json.Cursor.new(raw)
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let version_value = cursor.field("formatVersion") catch { std.json.Bad { .. } => return .None }
+    let version = version_value.as_u64() catch { std.json.Bad { .. } => return .None }
+    if version != DRAFT_ASSETS_WINDOW_MARKER_VERSION { return .None }
+    let lock_value = cursor.field("lockName") catch { std.json.Bad { .. } => return .None }
+    let lock_name = lock_value.as_str() catch { std.json.Bad { .. } => return .None }
+    let window_id = lease_key[DRAFT_ASSETS_WINDOW_LEASE_PREFIX.len()..].clone()
+    let expected = draft_assets_window_lock_name(window_id)
+    if lock_name != expected { return .None }
+    .Some(lock_name)
+}

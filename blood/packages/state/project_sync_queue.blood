@@ -186,7 +186,7 @@ priv fn ps_drop_entry_and_restore(
     ps_restore_edit_after_remove(mut s, mut c, edit_index)
 }
 
-fn ps_apply_update(
+priv fn ps_apply_update(
     mut s: ProjectSync, mut c: Connection, project_id: str, wire_patch: str,
     is_disabled: bool, disabled_value: bool, changes_view: bool,
     local_patch: str, coalesce: str,

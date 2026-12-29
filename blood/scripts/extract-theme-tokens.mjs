@@ -204,6 +204,9 @@ function extract({ display, theme, densities: steps, assets }) {
   color["backdrop-scrim"] = token("backdrop");
   color["sidebar-bg"] = color["sidebar-background"];
   color["drawer-scrim"] = paint(getComputedStyle(element("div", "bg-black/50")).backgroundColor);
+  color["lightbox-backdrop"] = paint(
+    getComputedStyle(element("div", "poracode-image-lightbox")).backgroundColor,
+  );
   for (const [name, fallback] of [
     ["m-glass-surface", "composer-surface"],
     ["m-glass-card-surface", "content-surface-fill"],
@@ -887,6 +890,7 @@ export async function collectRendererTokens() {
         for (const role of ["background", "surface", "overlay", "content-surface-fill"])
           assert.ok(data.color[role].endsWith("ff"), display + " unexpected alpha on " + role);
         assert.ok(!data.color["drawer-scrim"].endsWith("00"));
+        assert.ok(!data.color["lightbox-backdrop"].endsWith("00"));
         if (display === "MobilePwa") assert.equal(data.color["modal-backdrop"], data.color.overlay);
         rows.push({ display, theme, ...data });
       }

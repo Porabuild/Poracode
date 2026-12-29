@@ -19,6 +19,10 @@ pub struct RichPiece {
     pub link: str = ""
     pub image: bool = false
     pub tone: Highlight = .Normal
+    /// An inline reference drawn as one unbreakable chip.
+    pub chip: Option<protocol.PromptChip> = .None
+    pub target: str = ""
+    pub title: str = ""
 }
 
 pub struct RichLine {
@@ -264,6 +268,13 @@ pub fn Markdown.parse(text: str) -> Markdown {
 /// Rebuild a formatted view at most once per applied message revision.
 /// A later content replacement invalidates the whole previous layout.
 pub fn Item.typeset(mut item: Item, wrap: bool) {
+    if item.kind == "user_message" {
+        if item.typeset_at == .Some(item.revision) { return }
+        item.typeset_at = .Some(item.revision)
+        item.rich = prompt_document(item.blocks)
+        item.files = protocol.prompt_files(item.blocks)
+        return
+    }
     if item.kind != "assistant_message" && item.kind != "plan" && item.kind != "reasoning" { return }
     if item.typeset_at == .Some(item.revision) { return }
     item.typeset_at = .Some(item.revision)

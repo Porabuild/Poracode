@@ -225,6 +225,12 @@ fn dialog_input_theme(s:Model,t:hero.theme.Theme) -> hero.theme.Theme {
 
 /// Match the dialog's 16-point label line and six-point field gap,
 /// independent of the platform font's trimmed cap metrics.
+/// `View.on_key` listens on the node that holds focus. A field built from parts
+/// ends with its wrapper, so hand the keys added since `first` to the editable part.
+fn keys_belong(mut v:ui.View<Msg>,first:u64,owner:ui.Id) {
+    for at in first..v.decl.keys.len() {v.decl.keys[at].owner=owner;v.decl.keys[at].scope=owner}
+}
+
 fn dialog_field(mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,body:(mut ui.View<Msg>)->()) {
     v.col(key,ui.Box {gap:6.0}) {mut v=>
         v.row("caption",ui.Box {align:.Center,h:.Fixed(16.0)}) {mut v=>

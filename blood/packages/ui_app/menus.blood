@@ -1,5 +1,21 @@
 namespace ui_app
 
+/// The tap target that folds the phone composer ends where its dock begins.
+/// An attachment or an alert moves that edge. Reports whether it moved.
+pub fn Model.track_scrim(mut s: Model, scene: ui.Scene<Msg>) -> bool {
+    let top=0.0f32
+    if s.page==.Draft || (s.page==.Conversation && s.composer.expanded) {
+        let stage=ui.Id.root().child("surface").child("workspace").child("body").child("stage")
+        let card=if s.page==.Draft {stage.child("sheet")} else {stage.child("compose")}
+        if scene.rect_of(card) is .Some(rect) {top=std.f32.max(1.0,rect.y)}
+        // Taps on the row of chips above the composer reach the chips.
+        if top>0.0 && scene.rect_of(stage.child("chips")) is .Some(rect) {top=std.f32.max(1.0,std.f32.min(top,rect.y))}
+    }
+    if std.f32.abs(s.composer.scrim_height-top)<0.5 {return false}
+    s.composer.scrim_height=top
+    true
+}
+
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     if !s.quick_drawing {
         if !s.area_sizes.is_empty() {s.area_sizes.retain {size=>scene.slab.v.decl.find(size.owner).is_some()}}
@@ -13,6 +29,13 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
             else if scene.rect_of(s.rail_caption.owner) is .Some(rect) {s.rail_caption.anchor=rect}
             else {s.cancel_rail_hint()}
         }
+        s.track_context_menu(scene)
+        if s.page==.Draft || s.page==.Start {
+            let row=ui.Id.root().child("surface").child("workspace").child("body").child("stage").child("branch").child("where").child("action")
+            if scene.rect_of(row) is .Some(rect) {s.checkout.anchor=rect}
+        }
+        s.track_hold(scene)
+        s.track_side_list(scene)
         s.track_panel_menu(scene)
         s.track_add_project(scene)
         s.track_request(scene)
@@ -88,11 +111,17 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         else {s.workspaces_ui.switcher_open=false}
     }
     if !s.quick_drawing {
+        s.track_project_notes(scene)
+        let top=ui.Id.root().child("surface").child("workspace").child("body").child("top")
+        if scene.rect_of(top.child("tools").child("action")) is .Some(rect) {s.tool_menu_anchor=rect}
+        if scene.rect_of(top.child("status").child("action")) is .Some(rect) {s.status_anchor=rect}
         s.news_focus(scene)
         s.terminal_hub_track(scene)
+        s.login_terminal_track(scene)
     }
     s.keys.focus = scene.focused()
     s.keys.input = scene.field_route(s.keys.focus).is_some()
+    if s.mentions.listening() && scene.rect_of(s.prompt_id()) is .Some(rect) {s.composer.prompt_layout=rect}
     if s.composer.menu != .Closed { return }
     let body = ui.Id.root().child("surface").child("workspace").child("body")
     let root = body.child("stage").child("compose")

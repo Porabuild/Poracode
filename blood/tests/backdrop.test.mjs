@@ -38,7 +38,7 @@ for (const theme of ["light", "dark"])
           await chooseFolder(page);
           await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
           await registerFolder(page, repository, () => press(page, "Add Project"));
-          await press(page, "Git");
+          await press(page, "Review changes");
           await page.getByRole("button", { name: filename, exact: true }).first().waitFor();
           const colors = await page.evaluate(async () => {
             const below = document.getElementById("labels").getContext("2d");

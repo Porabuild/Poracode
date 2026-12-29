@@ -1,0 +1,471 @@
+namespace state
+
+priv const CME_THREAD: str = "thread"
+priv const CME_UUID_A: str = "11111111-1111-4111-8111-111111111111"
+priv const CME_UUID_B: str = "44444444-4444-4444-8444-444444444444"
+
+priv fn cme_connection() -> Connection {
+    let c = Connection.new()
+    c.host_id = "host-a"
+    c.label = "Fixture Host"
+    c.epoch = 1
+    c.nonce = "device-a"
+    c.endpoint = "https://example.test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.socket = 77
+    move c
+}
+
+priv fn cme_options(scope_id: str, connection_id: str) -> CallMediaStart {
+    CallMediaStart {
+        thread_id: CME_THREAD,
+        scope_id: scope_id.clone(),
+        connection_id: connection_id.clone(),
+        config: "{\"model\":\"example\"}",
+        data_channel: "audio-events",
+        microphone_device_id: "mic-device",
+        view_id: 3,
+        thread_exists: true,
+        prepare: false
+    }
+}
+
+priv struct CmeSeen {
+    total: u64 = 0
+    mic_ids: Vec<str> = []
+    release_handles: Vec<str> = []
+    enabled_values: Vec<bool> = []
+    peer_ids: Vec<str> = []
+    playback_ids: Vec<str> = []
+    playback_muted_values: Vec<bool> = []
+    offer_ids: Vec<str> = []
+    local_ids: Vec<str> = []
+    local_sdps: Vec<str> = []
+    gather_ids: Vec<str> = []
+    abort_count: u64 = 0
+    remote_ids: Vec<str> = []
+    remote_sdps: Vec<str> = []
+    play_ids: Vec<str> = []
+    play_playbacks: Vec<str> = []
+    play_streams: Vec<str> = []
+    close_count: u64 = 0
+    release_playbacks: Vec<str> = []
+}
+
+priv fn cme_drain(mut s: CallMediaState) -> CmeSeen {
+    let seen = CmeSeen {}
+    let items = s.take_intents()
+    for item in items {
+        seen.total += 1
+        match item {
+            .RequestMicrophone { request_id, .. } => { seen.mic_ids.push(request_id.clone()) }
+            .ReleaseMicrophone { handle, .. } => { seen.release_handles.push(handle.clone()) }
+            .SetMicrophoneEnabled { enabled, .. } => { seen.enabled_values.push(enabled) }
+            .PrepareThread { .. } => {}
+            .CreatePeer { peer_id, .. } => { seen.peer_ids.push(peer_id.clone()) }
+            .CreatePlayback { playback_id, muted, .. } => {
+                seen.playback_ids.push(playback_id.clone())
+                seen.playback_muted_values.push(muted)
+            }
+            .AddMediaTrack { .. } => {}
+            .CreateDataChannel { .. } => {}
+            .CreateOffer { request_id, .. } => { seen.offer_ids.push(request_id.clone()) }
+            .SetLocalDescription { request_id, sdp, .. } => {
+                seen.local_ids.push(request_id.clone())
+                seen.local_sdps.push(sdp.clone())
+            }
+            .GatherIce { request_id, .. } => { seen.gather_ids.push(request_id.clone()) }
+            .AbortIce { .. } => { seen.abort_count += 1 }
+            .SetRemoteDescription { request_id, sdp, .. } => {
+                seen.remote_ids.push(request_id.clone())
+                seen.remote_sdps.push(sdp.clone())
+            }
+            .PlayPlayback { request_id, playback_id, stream_id } => {
+                seen.play_ids.push(request_id.clone())
+                seen.play_playbacks.push(playback_id.clone())
+                seen.play_streams.push(stream_id.clone())
+            }
+            .SetPlaybackMuted { .. } => {}
+            .ClosePeer { .. } => { seen.close_count += 1 }
+            .ReleasePlayback { playback_id } => { seen.release_playbacks.push(playback_id.clone()) }
+        }
+    }
+    move seen
+}
+
+priv fn cme_take_named(mut c: Connection, name: str) -> Option<protocol.Request> {
+    let req_opt = c.take()
+    let .Some(req) = req_opt else { return .None }
+    let parsed: Option<str> = try protocol.call_name(req.body)
+    let .Some(actual) = parsed else { return .None }
+    if actual != name { return .None }
+    .Some(req)
+}
+
+priv fn cme_to_ice(mut s: CallMediaState, mut c: Connection, connection_id: str, handle: str, ice_complete: bool) -> CmeSeen {
+    assert call_media_start(mut s, mut c, cme_options("", connection_id))
+    let mic = cme_drain(mut s)
+    assert mic.mic_ids.len() == 1
+    assert call_media_media_reply(mut s, mut c, mic.mic_ids[0], true, handle, "")
+    let peer = cme_drain(mut s)
+    assert peer.peer_ids.len() == 1 && peer.offer_ids.len() == 1
+    assert call_media_offer_reply(mut s, mut c, peer.offer_ids[0], true, "offer-sdp", "")
+    let local = cme_drain(mut s)
+    assert local.local_ids.len() == 1
+    assert call_media_local_description_reply(mut s, mut c, local.local_ids[0], true, "local-sdp", ice_complete, "")
+    let tail = cme_drain(mut s)
+    if ice_complete {
+        assert tail.total == 0
+        assert peer.peer_ids.len() == 1
+        peer
+    } else {
+        assert tail.gather_ids.len() == 1
+        tail
+    }
+}
+
+priv fn cme_establish(mut s: CallMediaState, mut c: Connection) -> str {
+    let first = cme_to_ice(mut s, mut c, CME_UUID_A, "mic-a", false)
+    let .Some(gather_id) = first.gather_ids.try_remove(0) else { assert false; return "" }
+    assert call_media_ice_reply(mut s, mut c, gather_id, true, "")
+    let .Some(connect) = cme_take_named(mut c, protocol.CALL_MEDIA_CONNECT) else { assert false; return "" }
+    assert c.accept(connect, 200, "{\"result\":{\"answerSdp\":\"answer\"}}", "")
+    assert call_media_update(mut s, mut c)
+    let remote = cme_drain(mut s)
+    assert remote.remote_ids.len() == 1
+    assert call_media_remote_description_reply(mut s, mut c, remote.remote_ids[0], true, "")
+    let peer_log = cme_to_ice_peer(s)
+    peer_log
+}
+
+priv fn cme_to_ice_peer(s: CallMediaState) -> str {
+    let .Some(cur) = call_media_current(s) else { return "" }
+    cur.peer_id.clone()
+}
+
+test "ICE gathers through explicit completion and sends one complete offer" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let staged = cme_to_ice(mut s, mut c, CME_UUID_A, "mic-a", false)
+    assert staged.gather_ids.len() == 1
+    assert c.take().is_none()
+    assert call_media_ice_reply(mut s, mut c, staged.gather_ids[0], true, "")
+    let .Some(connect) = cme_take_named(mut c, protocol.CALL_MEDIA_CONNECT) else { assert false; return }
+    let payload = protocol.field_json(std.json.Cursor.new(connect.body), "payload")?
+    assert std.json.Cursor.new(payload).field("offerSdp")?.as_str()? == "local-sdp"
+    assert c.accept(connect, 200, "{\"result\":{\"answerSdp\":\"answer-sdp\"}}", "")
+    assert call_media_update(mut s, mut c)
+    let remote = cme_drain(mut s)
+    assert remote.remote_sdps == ["answer-sdp"]
+    assert call_media_remote_description_reply(mut s, mut c, remote.remote_ids[0], true, "")
+    assert s.phase == .Connecting && s.failure == .NoFailure && c.receipts_idle()
+}
+
+test "releasing pending ICE cancels gathering and ignores late completion" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let staged = cme_to_ice(mut s, mut c, CME_UUID_A, "mic-a", false)
+    call_media_stop(mut s, mut c)
+    assert s.phase == .Idle && s.failure == .NoFailure
+    let released = cme_drain(mut s)
+    assert released.abort_count == 1 && released.release_handles == ["mic-a"]
+    assert released.close_count == 1 && released.release_playbacks.len() == 1
+    assert c.take().is_none() && c.receipts_idle()
+    assert !call_media_ice_reply(mut s, mut c, staged.gather_ids[0], true, "")
+    let after = cme_drain(mut s)
+    assert after.total == 0 && s.phase == .Idle && s.failure == .NoFailure
+}
+
+test "ICE timeout ends the attempt with a connection timeout and releases media" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let _ = call_media_tick(mut s, mut c, 500)
+    let staged = cme_to_ice(mut s, mut c, CME_UUID_A, "mic-a", false)
+    let _ = call_media_tick(mut s, mut c, 8499)
+    assert s.phase == .Connecting && s.failure == .NoFailure
+    let _ = call_media_tick(mut s, mut c, 8500)
+    assert s.phase == .Idle && s.failure == .ConnectionTimeout && s.failure_serial == 1
+    assert s.failure_key() == "voice.connectionTimeout"
+    let released = cme_drain(mut s)
+    assert released.abort_count == 1 && released.release_handles == ["mic-a"]
+    assert released.close_count == 1 && c.take().is_none() && c.receipts_idle()
+    assert !call_media_ice_reply(mut s, mut c, staged.gather_ids[0], true, "")
+    let _ = call_media_tick(mut s, mut c, 9000)
+    assert s.failure_serial == 1 && s.phase == .Idle
+}
+
+test "connect timeout fences the pending receipt and disconnects once" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let _ = cme_to_ice(mut s, mut c, CME_UUID_A, "mic-a", true)
+    let .Some(connect) = cme_take_named(mut c, protocol.CALL_MEDIA_CONNECT) else { assert false; return }
+    let _ = call_media_tick(mut s, mut c, 39999)
+    assert s.phase == .Connecting && s.failure == .NoFailure
+    let _ = call_media_tick(mut s, mut c, 40000)
+    assert s.phase == .Idle && s.failure == .ConnectionTimeout && s.failure_serial == 1
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"] && released.close_count == 1
+    assert c.take().is_none()
+    assert c.accept(connect, 503, "{\"error\":{\"code\":\"host_busy\",\"message\":\"later\"}}", "")
+    assert c.receipts_idle() == false
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    let after = cme_drain(mut s)
+    assert after.total == 0 && after.remote_ids.is_empty()
+    assert s.failure == .ConnectionTimeout && s.failure_serial == 1
+    assert c.take().is_none() && c.receipts_idle() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "peer disconnect grace reconnects inside eight seconds and fails at the boundary" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let peer_id = cme_establish(mut s, mut c)
+    let _ = call_media_tick(mut s, mut c, 1000)
+    assert call_media_peer_state(mut s, mut c, peer_id, .Connected)
+    assert s.phase == .Connected
+    let _ = call_media_tick(mut s, mut c, 50000)
+    assert s.phase == .Connected && s.failure == .NoFailure
+    let _ = call_media_tick(mut s, mut c, 60000)
+    assert call_media_peer_state(mut s, mut c, peer_id, .Disconnected)
+    assert s.phase == .Connected
+    let _ = call_media_tick(mut s, mut c, 67999)
+    assert s.phase == .Connected && s.failure == .NoFailure
+    assert call_media_peer_state(mut s, mut c, peer_id, .Connected)
+    let _ = call_media_tick(mut s, mut c, 100000)
+    assert s.phase == .Connected && s.failure == .NoFailure
+    assert call_media_peer_state(mut s, mut c, peer_id, .Disconnected)
+    let _ = call_media_tick(mut s, mut c, 107999)
+    assert s.phase == .Connected && s.failure == .NoFailure
+    let _ = call_media_tick(mut s, mut c, 108000)
+    assert s.phase == .Idle && s.failure == .ConnectionFailed
+    assert s.failure_tag == "disconnected" && s.failure_serial == 1
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"] && released.close_count == 1
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    assert c.receipts_idle() && c.jobs.is_empty()
+}
+
+test "peer channel close stops silently and channel error fails with one disconnect" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let peer_id = cme_establish(mut s, mut c)
+    assert call_media_channel_event(mut s, mut c, "wrong-peer", .Error) == false
+    assert call_media_channel_event(mut s, mut c, peer_id, .Error)
+    assert s.phase == .Idle && s.failure == .ConnectionFailed && s.failure_tag == "channel-error"
+    assert s.failure_serial == 1
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"] && released.close_count == 1
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    assert c.receipts_idle()
+
+    let s2 = CallMediaState.new()
+    let c2 = cme_connection()
+    let peer2 = cme_establish(mut s2, mut c2)
+    assert call_media_channel_event(mut s2, mut c2, peer2, .Closed)
+    assert s2.phase == .Idle && s2.failure == .NoFailure && s2.failure_serial == 0
+    let closed = cme_drain(mut s2)
+    assert closed.release_handles == ["mic-a"] && closed.close_count == 1
+    let .Some(disc2) = cme_take_named(mut c2, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c2.accept(disc2, 200, "{}", "")
+    assert call_media_update(mut s2, mut c2)
+    assert c2.receipts_idle()
+}
+
+test "remote description and playback failures release media and disconnect exactly once" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let _ = cme_to_ice(mut s, mut c, CME_UUID_A, "mic-a", true)
+    let .Some(connect) = cme_take_named(mut c, protocol.CALL_MEDIA_CONNECT) else { assert false; return }
+    assert c.accept(connect, 200, "{\"result\":{\"answerSdp\":\"answer\"}}", "")
+    assert call_media_update(mut s, mut c)
+    let remote = cme_drain(mut s)
+    assert remote.remote_ids.len() == 1
+    assert call_media_remote_description_reply(mut s, mut c, remote.remote_ids[0], false, "apply-failed")
+    assert s.phase == .Idle && s.failure == .ConnectionFailed && s.failure_tag == "apply-failed"
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"] && released.close_count == 1
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    assert c.receipts_idle()
+
+    let s2 = CallMediaState.new()
+    let c2 = cme_connection()
+    let peer = cme_establish(mut s2, mut c2)
+    assert !call_media_peer_track(mut s2, mut c2, "wrong-peer", "stream-a")
+    assert !call_media_peer_track(mut s2, mut c2, peer, "")
+    assert call_media_peer_track(mut s2, mut c2, peer, "stream-a")
+    let play = cme_drain(mut s2)
+    assert play.play_ids.len() == 1 && play.play_streams == ["stream-a"] && play.play_playbacks.len() == 1
+    assert call_media_playback_reply(mut s2, mut c2, play.play_ids[0], true, "")
+    assert !call_media_playback_reply(mut s2, mut c2, play.play_ids[0], true, "")
+    assert call_media_peer_track(mut s2, mut c2, peer, "stream-b")
+    let play2 = cme_drain(mut s2)
+    assert play2.play_ids.len() == 1
+    assert call_media_playback_reply(mut s2, mut c2, play2.play_ids[0], false, "autoplay")
+    assert s2.phase == .Idle && s2.failure == .ConnectionFailed && s2.failure_tag == "autoplay"
+    let released2 = cme_drain(mut s2)
+    assert released2.release_handles == ["mic-a"] && released2.close_count == 1
+    let .Some(disc2) = cme_take_named(mut c2, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c2.accept(disc2, 200, "{}", "")
+    assert call_media_update(mut s2, mut c2)
+    assert !call_media_playback_reply(mut s2, mut c2, play2.play_ids[0], false, "stale")
+    assert s2.failure_serial == 1 && c2.receipts_idle()
+}
+
+test "microphone ended stops only the matching current handle" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let _ = cme_establish(mut s, mut c)
+    assert !call_media_media_ended(mut s, mut c, "other-mic")
+    assert cme_drain(mut s).total == 0 && s.phase == .Connecting
+    assert call_media_media_ended(mut s, mut c, "mic-a")
+    assert s.phase == .Idle && s.failure == .NoFailure && s.failure_serial == 0
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"] && released.close_count == 1
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    assert c.receipts_idle()
+    assert !call_media_media_ended(mut s, mut c, "mic-a")
+}
+
+test "late cancelled permission error is ignored and surfaces no failure" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    assert call_media_start(mut s, mut c, cme_options("draft", CME_UUID_A))
+    let mic = cme_drain(mut s)
+    assert mic.mic_ids.len() == 1
+    call_media_stop(mut s, mut c)
+    assert call_media_media_reply(mut s, mut c, mic.mic_ids[0], false, "", "AbortError")
+    let after = cme_drain(mut s)
+    assert after.total == 0 && s.phase == .Idle && s.failure == .NoFailure && s.failure_serial == 0
+    assert !call_media_media_reply(mut s, mut c, mic.mic_ids[0], false, "", "AbortError")
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "visibility ignores unchanged hidden drafts and stops once hidden or view-changed" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let _ = cme_establish(mut s, mut c)
+    assert !call_media_view_changed(mut s, mut c, 3, false, false)
+    assert s.phase == .Connecting && cme_drain(mut s).total == 0
+    assert !call_media_view_changed(mut s, mut c, 3, true, false)
+    assert s.phase == .Connecting
+    assert call_media_view_changed(mut s, mut c, 4, false, false)
+    assert s.phase == .Idle && s.failure == .NoFailure
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"]
+
+    let s2 = CallMediaState.new()
+    let c2 = cme_connection()
+    let _ = cme_establish(mut s2, mut c2)
+    assert call_media_view_changed(mut s2, mut c2, 3, false, true)
+    assert s2.phase == .Idle
+    assert cme_drain(mut s2).release_handles == ["mic-a"]
+}
+
+test "matching voice error, closed transcript and thread exit events are typed" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let _ = cme_establish(mut s, mut c)
+    let wrong_thread = CallMediaSupervisorEvent.Voice {
+        thread_id: "other-thread", connection_id: CME_UUID_A, kind: .Error, message: "ignored"
+    }
+    assert !call_media_supervisor_event(mut s, mut c, wrong_thread)
+    let wrong_conn = CallMediaSupervisorEvent.Voice {
+        thread_id: CME_THREAD, connection_id: "other-conn", kind: .Closed, message: ""
+    }
+    assert !call_media_supervisor_event(mut s, mut c, wrong_conn)
+    let transcript = CallMediaSupervisorEvent.Voice {
+        thread_id: CME_THREAD, connection_id: CME_UUID_A, kind: .Transcript, message: ""
+    }
+    assert !call_media_supervisor_event(mut s, mut c, transcript)
+    assert s.phase == .Connecting && cme_drain(mut s).total == 0
+    let expired = CallMediaSupervisorEvent.Voice {
+        thread_id: CME_THREAD, connection_id: CME_UUID_A, kind: .Error, message: "expired"
+    }
+    assert call_media_supervisor_event(mut s, mut c, expired)
+    assert s.phase == .Idle && s.failure == .Voice && s.failure_tag == "expired" && s.failure_serial == 1
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"]
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    assert c.receipts_idle()
+
+    let s2 = CallMediaState.new()
+    let c2 = cme_connection()
+    let _ = cme_establish(mut s2, mut c2)
+    let closed = CallMediaSupervisorEvent.Voice {
+        thread_id: CME_THREAD, connection_id: CME_UUID_A, kind: .Closed, message: ""
+    }
+    assert call_media_supervisor_event(mut s2, mut c2, closed)
+    assert s2.phase == .Idle && s2.failure == .NoFailure
+    assert cme_drain(mut s2).release_handles == ["mic-a"]
+    let .Some(disc2) = cme_take_named(mut c2, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c2.accept(disc2, 200, "{}", "")
+    assert call_media_update(mut s2, mut c2)
+    assert c2.receipts_idle()
+
+    let s3 = CallMediaState.new()
+    let c3 = cme_connection()
+    let _ = cme_establish(mut s3, mut c3)
+    let exited = CallMediaSupervisorEvent.ThreadExited { thread_id: CME_THREAD }
+    assert call_media_supervisor_event(mut s3, mut c3, exited)
+    assert s3.phase == .Idle && cme_drain(mut s3).release_handles == ["mic-a"]
+}
+
+
+test "peer closed state fails and stale peer ids are ignored" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    let peer_id = cme_establish(mut s, mut c)
+    assert !call_media_peer_state(mut s, mut c, "wrong-peer", .Failed)
+    let _ = call_media_peer_state(mut s, mut c, "wrong-peer", .Closed)
+    assert s.phase == .Connecting && s.failure == .NoFailure
+    assert call_media_peer_state(mut s, mut c, peer_id, .Closed)
+    assert s.phase == .Idle && s.failure == .ConnectionFailed && s.failure_tag == "peer-closed"
+    assert s.failure_serial == 1
+    let released = cme_drain(mut s)
+    assert released.release_handles == ["mic-a"] && released.close_count == 1
+    let .Some(disc) = cme_take_named(mut c, protocol.CALL_MEDIA_DISCONNECT) else { assert false; return }
+    assert c.accept(disc, 200, "{}", "")
+    assert call_media_update(mut s, mut c)
+    assert c.receipts_idle() && c.jobs.is_empty()
+}
+
+test "stale reply ids from a replaced attempt never advance the new owner" {
+    let s = CallMediaState.new()
+    let c = cme_connection()
+    assert call_media_start(mut s, mut c, cme_options("", CME_UUID_A))
+    let first_mic = cme_drain(mut s)
+    assert first_mic.mic_ids.len() == 1
+    assert call_media_media_reply(mut s, mut c, first_mic.mic_ids[0], true, "mic-a", "")
+    let first_peer = cme_drain(mut s)
+    assert first_peer.offer_ids.len() == 1 && first_peer.peer_ids.len() == 1
+    assert call_media_start(mut s, mut c, cme_options("", CME_UUID_B))
+    let replaced = cme_drain(mut s)
+    assert replaced.mic_ids.len() == 1 && replaced.release_handles == ["mic-a"]
+    assert replaced.mic_ids[0] != first_mic.mic_ids[0]
+    assert !call_media_offer_reply(mut s, mut c, first_peer.offer_ids[0], true, "stale-offer", "")
+    assert cme_drain(mut s).total == 0
+    assert call_media_media_reply(mut s, mut c, replaced.mic_ids[0], true, "mic-b", "")
+    let second_peer = cme_drain(mut s)
+    assert second_peer.offer_ids.len() == 1 && second_peer.offer_ids[0] != first_peer.offer_ids[0]
+    assert !call_media_offer_reply(mut s, mut c, first_peer.offer_ids[0], true, "stale-offer", "")
+    assert cme_drain(mut s).total == 0
+    assert call_media_offer_reply(mut s, mut c, second_peer.offer_ids[0], true, "offer-b", "")
+    let local = cme_drain(mut s)
+    assert local.local_ids.len() == 1 && local.local_sdps == ["offer-b"]
+    call_media_stop(mut s, mut c)
+    assert s.phase == .Idle && s.failure == .NoFailure
+    assert c.take().is_none() && c.receipts_idle() && c.jobs.is_empty()
+}

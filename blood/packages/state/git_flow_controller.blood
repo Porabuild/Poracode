@@ -1,0 +1,524 @@
+/// Domain-level Git review action controller. One `GitFlowReview` owns the
+/// keyed panel drafts/phase slots, cached host status, coalesced status
+/// reconciliation, optimistic staging/revert mutations, authoritative v3
+/// action calls, typed events and the pull-request creation handoff. Every
+/// host call is issued through `Connection.call` and consumed through
+/// `Connection.receipt`; a host/epoch change retracts pending calls and clears
+/// in-flight ownership so late replies can never land on a new session.
+namespace state
+
+/// Per-worktree facts the caller supplies for one review panel. `location` is
+/// the repository/project location; `worktree_location` is the effective
+/// checkout location for a linked worktree (or empty when identical). All
+/// checkout-bound host operations use `worktree_location` when present;
+/// merge-to-source keeps the repository location separately for its
+/// `projectLocation`. `agents` are host-selected descriptors for this
+/// project's owning desktop host.
+pub struct GitFlowActionContext {
+    pub key: str = ""
+    pub project_id: str = ""
+    pub location: str = ""
+    pub worktree_location: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub source_branch: str = ""
+    pub effective_branch: str = ""
+    pub effective_pr_key: str = ""
+    pub default_pr_target_branch: Option<str> = .None
+    pub has_remote: bool = false
+    pub has_tracking: bool = false
+    pub is_worktree_status: bool = false
+    pub is_wsl: bool = false
+    pub settings_json: str = "{}"
+    pub language: str = ""
+    pub agents: Vec<Agent> = []
+    pub task_defaults: std.OrderedMap<str, GitFlowTaskDefaults> = std.OrderedMap.new<str, GitFlowTaskDefaults>()
+}
+
+/// Typed handoff at the pull-request creation boundary. The controller
+/// prepares summary generation and the exact host payload fields but never
+/// invokes the remote PR mutation itself; the consumer creates the PR and
+/// calls `complete_pr_handoff` with the result.
+@derive(Eq)
+pub struct GitFlowPrHandoff {
+    pub id: u64 = 0
+    pub key: str = ""
+    pub project_id: str = ""
+    pub location: str = ""
+    pub branch: str = ""
+    pub base_branch: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub is_draft: bool = false
+    pub auto_generated: bool = false
+    pub agent_kind: str = ""
+    pub model: str = ""
+    /// "summary", "draft" or empty, describing how attribution was chosen.
+    pub attribution: str = ""
+    pub summary_base_branch: str = ""
+    pub action: str = ""
+    pub worktree_path: str = ""
+}
+
+/// Exact `ghCreatePr`-shaped payload for the consumer that executes the last
+/// boundary. The controller itself never calls that procedure.
+pub fn GitFlowPrHandoff.payload_json(h: GitFlowPrHandoff) -> str {
+    "{\"projectLocation\":${h.location},\"branch\":${std.json.encode(h.branch)},\"baseBranch\":${std.json.encode(h.base_branch)},\"title\":${std.json.encode(h.title)},\"body\":${std.json.encode(h.body)},\"isDraft\":${std.json.encode(h.is_draft)}}"
+}
+
+/// Local effect emitted by the controller for the consumer to present or act
+/// on. `kind` is one of: error, stash-result, refresh, pr-refresh,
+/// action-complete, pr-handoff, pr-created, pull-from-source-dialog.
+@derive(Eq)
+pub struct GitFlowEvent {
+    pub kind: str = ""
+    pub key: str = ""
+    pub action: str = ""
+    pub message: str = ""
+    pub msgid: str = ""
+    pub code: str = ""
+    pub command: str = ""
+    pub retry_command: str = ""
+    pub pr_key: str = ""
+    pub ok: bool = false
+    pub handoff_id: u64 = 0
+    pub pr_number: u64 = 0
+    pub delay_ms: u64 = 0
+    pub is_worktree: bool = false
+    pub location: str = ""
+    pub worktree_location: str = ""
+    pub worktree_path: str = ""
+    pub project_id: str = ""
+    pub branch: str = ""
+    pub base_branch: str = ""
+    pub source_branch: str = ""
+    pub auto_generated: bool = false
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub add_all: bool = false
+    pub push_after: bool = false
+}
+
+/// One tracked action chain per panel key. Only the job holding the phase slot
+/// may advance; all host steps use `token` receipts and are fenced by the
+/// host/epoch recorded at start.
+pub struct GitFlowActionJob {
+    pub kind: str = ""
+    pub stage: str = ""
+    pub key: str = ""
+    pub project_id: str = ""
+    pub location: str = ""
+    pub worktree_location: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub source_branch: str = ""
+    pub effective_branch: str = ""
+    pub effective_pr_key: str = ""
+    pub default_pr_target_branch: Option<str> = .None
+    pub has_remote: bool = false
+    pub has_tracking: bool = false
+    pub is_worktree_status: bool = false
+    pub is_wsl: bool = false
+    pub settings_json: str = "{}"
+    pub language: str = ""
+    pub agents: Vec<Agent> = []
+    pub task_defaults: std.OrderedMap<str, GitFlowTaskDefaults> = std.OrderedMap.new<str, GitFlowTaskDefaults>()
+    pub add_all: bool = false
+    pub push_after: bool = false
+    pub skip_delayed_refresh: bool = false
+    pub chained: bool = false
+    pub is_draft: bool = false
+    pub command: Option<protocol.GitFlowSyncCommand> = .None
+    pub preserve_local_changes: bool = false
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub phase: Option<protocol.GitFlowPhase> = .None
+    pub message: str = ""
+    pub auto_generated_message: bool = false
+    pub generated_agent_kind: str = ""
+    pub generated_model: str = ""
+    pub pull_stash_commit: Option<str> = .None
+    pub candidates: Vec<Agent> = []
+    pub candidate_index: u64 = 0
+    pub candidate_selection: Option<GitFlowSelection> = .None
+    pub provider_setting: str = "auto"
+    pub canonical_selection: Option<GitFlowSelection> = .None
+    pub legacy: GitFlowUtilityScalars = GitFlowUtilityScalars {}
+    pub pr_title: str = ""
+    pub pr_body: str = ""
+    pub pr_target: Option<str> = .None
+    pub pr_draft_title: str = ""
+    pub pr_draft_body: str = ""
+    pub summary_agent_kind: str = ""
+    pub summary_model: str = ""
+    pub auto_generated_summary: bool = false
+    pub handoff_id: u64 = 0
+    pub wait_handoff: bool = false
+    pub merge_result_merged: bool = false
+    pub merge_result_conflicting: bool = false
+    pub merge_result_error: str = ""
+    pub merge_result_stash_applied: bool = false
+}
+
+/// One untracked merge/abort/finish merge call. These actions keep their own
+/// in-flight flags and never claim the tracked action-phase slot.
+pub struct GitFlowCallJob {
+    pub kind: str = ""
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub key: str = ""
+    pub project_id: str = ""
+    pub location: str = ""
+    pub worktree_location: str = ""
+    pub worktree_path: str = ""
+    pub is_worktree: bool = false
+    pub worktree_branch: str = ""
+    pub source_branch: str = ""
+    pub remove_after: bool = false
+}
+
+/// Background host call (post-commit fetch or stash-pull retry) that is not
+/// part of a panel phase slot.
+pub struct GitFlowAuxJob {
+    pub kind: str = ""
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub key: str = ""
+    pub location: str = ""
+    pub worktree_path: str = ""
+    pub is_worktree: bool = false
+    pub command: str = ""
+}
+
+/// One `Connection.call` result: a nonzero token or an immediate refusal text.
+@derive(Eq)
+pub struct GitFlowIssued {
+    pub token: u64 = 0
+    pub error: str = ""
+}
+
+/// Complete controller for Git review actions across keyed worktrees.
+pub struct GitFlowReview {
+    priv owner:Option<CatalogAuthority> = .None
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub store: GitFlowActionStore = GitFlowActionStore {}
+    pub status: GitFlowStatusCache = GitFlowStatusCache {}
+    /// Coalescing state keyed by status storeKey.
+    pub reconcile: std.OrderedMap<str, GitFlowReconcileEntry> = std.OrderedMap.new<str, GitFlowReconcileEntry>()
+    pub reconcile_errors: u64 = 0
+    pub status_jobs: Vec<GitFlowStatusJob> = []
+    /// At most one tracked action chain per panel key.
+    pub actions: std.OrderedMap<str, GitFlowActionJob> = std.OrderedMap.new<str, GitFlowActionJob>()
+    pub merge_jobs: std.OrderedMap<str, GitFlowCallJob> = std.OrderedMap.new<str, GitFlowCallJob>()
+    pub abort_jobs: std.OrderedMap<str, GitFlowCallJob> = std.OrderedMap.new<str, GitFlowCallJob>()
+    pub finish_jobs: std.OrderedMap<str, GitFlowCallJob> = std.OrderedMap.new<str, GitFlowCallJob>()
+    pub aux_jobs: Vec<GitFlowAuxJob> = []
+    pub handoffs: Vec<GitFlowPrHandoff> = []
+    pub events: Vec<GitFlowEvent> = []
+    pub revision: u64 = 0
+    pub next_handoff: u64 = 1
+}
+
+pub fn git_flow_review_new() -> GitFlowReview {
+    GitFlowReview {}
+}
+
+/// Drain queued local effects; the controller's state remains authoritative.
+pub fn git_flow_take_events(mut r: GitFlowReview) -> Vec<GitFlowEvent> {
+    let events = std.mem.replace(mut r.events, Vec.new<GitFlowEvent>())
+    move events
+}
+
+pub fn GitFlowReview.handoff(r: GitFlowReview, id: u64) -> Option<GitFlowPrHandoff> {
+    for item in r.handoffs {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn GitFlowReview.panel(r: GitFlowReview, key: str) -> GitFlowPanelState {
+    git_flow_store_get(r.store, key)
+}
+
+pub fn GitFlowReview.patch_panel(mut r: GitFlowReview, key: str, patch: GitFlowPanelPatch) -> bool {
+    let changed = git_flow_store_patch(mut r.store, key, patch)
+    if changed { r.revision += 1 }
+    changed
+}
+
+/// Mirror the merge-message template effect outside the view. `None` means no
+/// status is available and is a no-op.
+pub fn GitFlowReview.sync_merge_message(mut r: GitFlowReview, key: str, merge_message: Option<str>) -> bool {
+    let changed = git_flow_store_sync_merge_message(mut r.store, key, merge_message)
+    if changed { r.revision += 1 }
+    changed
+}
+
+/// Drop the PR draft when the checkout moves to a different branch; the first
+/// observed branch records ownership without disturbing the draft.
+pub fn GitFlowReview.sync_branch(mut r: GitFlowReview, key: str, effective_branch: Option<str>) -> bool {
+    let changed = git_flow_store_sync_branch(mut r.store, key, effective_branch)
+    if changed { r.revision += 1 }
+    changed
+}
+
+priv fn gf_emit(mut r: GitFlowReview, event: GitFlowEvent) {
+    r.events.push(event.clone())
+    r.revision += 1
+}
+
+priv fn gf_emit_error(mut r: GitFlowReview, key: str, action: str, message: str) {
+    gf_emit(mut r, GitFlowEvent { kind: "error", key: key.clone(), action: action.clone(), message: message.clone(), ok: false })
+    r.revision += 1
+}
+
+priv fn gf_emit_refresh(
+    mut r: GitFlowReview,
+    key: str,
+    location: str,
+    worktree_path: str,
+    is_worktree: bool,
+    delay_ms: u64,
+) {
+    gf_emit(mut r, GitFlowEvent {
+        kind: "refresh", key: key.clone(), location: location.clone(), worktree_path: worktree_path.clone()
+        is_worktree, delay_ms, ok: true
+    })
+}
+
+priv fn gf_emit_action_complete(
+    mut r: GitFlowReview,
+    key: str,
+    action: str,
+    ok: bool,
+    command: str,
+) {
+    gf_emit(mut r, GitFlowEvent { kind: "action-complete", key: key.clone(), action: action.clone(), ok, command: command.clone() })
+}
+
+/// Issue a scoped procedure call. A refused permission or malformed payload
+/// becomes an immediate typed error; no host request is queued.
+priv fn gf_issue_call(mut c: Connection, operation: str, payload: str) -> GitFlowIssued {
+    if !c.can_call(operation) {
+        return GitFlowIssued { token: 0, error: "Permission denied" }
+    }
+    let ticket: Option<u64> = try c.call(operation, payload)
+    if ticket is .Some(token) { return GitFlowIssued { token } }
+    GitFlowIssued { token: 0, error: "Request rejected" }
+}
+
+priv fn gf_reply_message(reply: Receipt) -> str {
+    let explanation = reply.explanation()
+    if !explanation.is_empty() { return explanation.to_owned() }
+    if !reply.error.is_empty() { return reply.error.clone() }
+    "Host request failed"
+}
+
+@derive(Copy, Eq)
+priv struct GitFlowPulledStash {
+    pub reapplied: bool = false
+    pub conflicting: bool = false
+    pub preserved: bool = false
+}
+
+/// Apply one pull-stash outcome: always clear the pending stash commit, then
+/// emit the matching notice. Shared by commit, abort-merge and finish-merge.
+priv fn gf_apply_pull_stash_result(mut r: GitFlowReview, key: str, outcome: GitFlowPulledStash) {
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { pull_stash_commit: .Some(.None) })
+    r.revision += 1
+    if outcome.reapplied {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "stash-result", key: key.clone(), code: "reapplied"
+            msgid: "Your stashed local changes were re-applied."
+        })
+    } else if outcome.conflicting {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "stash-result", key: key.clone(), code: "conflicts"
+            msgid: "Re-applying local changes has conflicts"
+        })
+    } else if outcome.preserved {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "stash-result", key: key.clone(), code: "preserved"
+            msgid: "Pull did not complete. Your local changes remain in a Poracode stash."
+        })
+    }
+}
+
+priv fn gf_worktree_location(ctx: GitFlowActionContext) -> str {
+    if !ctx.worktree_location.is_empty() { return ctx.worktree_location.clone() }
+    ctx.location.clone()
+}
+
+priv fn gf_job_checkout_location(job: GitFlowActionJob) -> str {
+    if !job.worktree_location.is_empty() { return job.worktree_location.clone() }
+    job.location.clone()
+}
+
+priv fn gf_location_is_object(text: str) -> bool fails { std.json.Bad } {
+    std.json.Cursor.new(text).kind()? is .Object
+}
+
+priv fn gf_has_context(ctx: GitFlowActionContext) -> bool {
+    if ctx.key.is_empty() || ctx.location.is_empty() { return false }
+    let parsed: Option<bool> = try gf_location_is_object(ctx.location)
+    if !(parsed ?? false) { return false }
+    if !ctx.worktree_location.is_empty() {
+        let checkout: Option<bool> = try gf_location_is_object(ctx.worktree_location)
+        if !(checkout ?? false) { return false }
+    }
+    true
+}
+
+priv fn gf_action_job_from_context(ctx: GitFlowActionContext, kind: str, stage: str) -> GitFlowActionJob {
+    let job = GitFlowActionJob {
+        kind: kind.clone(), stage: stage.clone(), key: ctx.key.clone(), project_id: ctx.project_id.clone()
+        location: ctx.location.clone(), worktree_location: ctx.worktree_location.clone()
+        worktree_path: ctx.worktree_path.clone(), worktree_branch: ctx.worktree_branch.clone()
+        source_branch: ctx.source_branch.clone(), effective_branch: ctx.effective_branch.clone()
+        effective_pr_key: ctx.effective_pr_key.clone(), default_pr_target_branch: ctx.default_pr_target_branch.clone()
+        has_remote: ctx.has_remote, has_tracking: ctx.has_tracking, is_worktree_status: ctx.is_worktree_status
+        is_wsl: ctx.is_wsl, settings_json: ctx.settings_json.clone(), language: ctx.language.clone()
+        agents: ctx.agents.clone(), task_defaults: ctx.task_defaults.clone()
+    }
+    move job
+}
+
+priv fn gf_call_job_from_context(ctx: GitFlowActionContext, kind: str) -> GitFlowCallJob {
+    GitFlowCallJob {
+        kind: kind.clone(), key: ctx.key.clone(), project_id: ctx.project_id.clone()
+        location: ctx.location.clone(), worktree_location: ctx.worktree_location.clone()
+        worktree_path: ctx.worktree_path.clone(), worktree_branch: ctx.worktree_branch.clone()
+        source_branch: ctx.source_branch.clone(), is_worktree: ctx.is_worktree_status
+    }
+}
+
+priv fn gf_clear_handoff(mut r: GitFlowReview, id: u64) {
+    if id == 0 { return }
+    let kept: Vec<GitFlowPrHandoff> = []
+    for item in r.handoffs {
+        if item.id != id { kept.push(item.clone()) }
+    }
+    r.handoffs = move kept
+}
+
+priv fn gf_clear_action_ui(mut r: GitFlowReview, key: str, job: GitFlowActionJob) {
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch {
+        is_generating: .Some(false), is_generating_pr: .Some(false), is_committing: .Some(false)
+        is_syncing: .Some(false), is_pulling_from_source: .Some(false), is_creating_pr: .Some(false)
+    })
+    if job.phase is .Some(phase) {
+        let _ = git_flow_store_clear_action_phase(mut r.store, key, phase)
+    }
+    gf_clear_handoff(mut r, job.handoff_id)
+}
+
+/// Abandon every in-flight host call when host/epoch authority changes.
+/// Mutations are never retried automatically; buffers are released or
+/// retracted so a late reply cannot be consumed by another session.
+priv fn gf_drop_token(mut c:Connection,token:u64,owner:Option<CatalogAuthority>) {
+    if token!=0 && owner is .Some(issuer) && c.owns_receipt(token,issuer,false) {
+        let _=c.retract(token)
+    }
+}
+
+priv fn GitFlowReview.gf_abandon_pending(mut r: GitFlowReview, mut c: Connection, notify: bool) {
+    let action_keys = r.actions.keys()
+    for key in action_keys {
+        if r.actions.get_view(key) is .Some(view) {
+            let job = view.to_owned()
+            gf_drop_token(mut c, job.token, r.owner)
+            let _ = r.actions.remove(key.clone())
+            gf_clear_action_ui(mut r, key, job)
+            if notify { gf_emit_error(mut r, job.key, job.kind, "connection_changed") }
+            let command = if job.command is .Some(value) { value.id() } else { "" }
+            gf_emit_action_complete(mut r, job.key, job.kind, false, command)
+        }
+    }
+    let merge_keys = r.merge_jobs.keys()
+    for key in merge_keys {
+        if r.merge_jobs.get_view(key) is .Some(view) {
+            let job = view.to_owned()
+            gf_drop_token(mut c, job.token, r.owner)
+            let _ = r.merge_jobs.remove(key.clone())
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_merging: .Some(false) })
+            if notify { gf_emit_error(mut r, job.key, "merge", "connection_changed") }
+            gf_emit_action_complete(mut r, job.key.clone(), if job.remove_after { "merge-and-remove" } else { "merge" }, false, "")
+        }
+    }
+    let abort_keys = r.abort_jobs.keys()
+    for key in abort_keys {
+        if r.abort_jobs.get_view(key) is .Some(view) {
+            let job = view.to_owned()
+            gf_drop_token(mut c, job.token, r.owner)
+            let _ = r.abort_jobs.remove(key.clone())
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_aborting_merge: .Some(false) })
+            if notify { gf_emit_error(mut r, job.key, "abort-merge", "connection_changed") }
+            gf_emit_action_complete(mut r, job.key, "abort-merge", false, "")
+        }
+    }
+    let finish_keys = r.finish_jobs.keys()
+    for key in finish_keys {
+        if r.finish_jobs.get_view(key) is .Some(view) {
+            let job = view.to_owned()
+            gf_drop_token(mut c, job.token, r.owner)
+            let _ = r.finish_jobs.remove(key.clone())
+            let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_finishing_merge: .Some(false) })
+            if notify { gf_emit_error(mut r, job.key, "finish-merge", "connection_changed") }
+            gf_emit_action_complete(mut r, job.key, "finish-merge", false, "")
+        }
+    }
+    let aux_calls = std.mem.replace(mut r.aux_jobs, Vec.new<GitFlowAuxJob>())
+    for job in aux_calls {
+        gf_drop_token(mut c, job.token, r.owner)
+        if notify && job.kind == "stash-pull-retry" {
+            gf_emit_error(mut r, job.key, job.kind, "connection_changed")
+        }
+    }
+    r.gf_abandon_status(mut c, notify)
+    r.revision += 1
+}
+
+/// Bind the controller to the connection's host and epoch. A host change also
+/// drops cached status, panel drafts, handoffs and queued events so two paired
+/// hosts never share state; an epoch change keeps same-host state but fences
+/// every in-flight call.
+pub fn GitFlowReview.sync_authority(mut r:GitFlowReview,mut c:Connection) -> bool {
+    if r.owner is .Some(owner) {
+        let same=owner.host==c.host_id && owner.client==c.nonce && owner.endpoint==c.endpoint
+        if same && owner.epoch==c.epoch {return false}
+        r.gf_abandon_pending(mut c,same)
+        if !same {
+            git_flow_store_reset(mut r.store)
+            git_flow_status_cache_reset(mut r.status)
+            r.reconcile=std.OrderedMap.new<str,GitFlowReconcileEntry>()
+            r.handoffs=[]
+            r.events=[]
+        }
+        r.revision+=1
+    }
+    let changed=r.owner.is_some()
+    r.owner=.Some(CatalogAuthority.capture(c))
+    r.host_id=c.host_id.clone()
+    r.epoch=c.epoch
+    r.generation+=1
+    changed
+}
+
+/// Process completions and advance every state machine. Call once per app
+/// frame or after accepting host replies; all host writes are serialized by
+/// the Connection queue while panels stay isolated by key.
+pub fn GitFlowReview.update(mut r: GitFlowReview, mut c: Connection) -> bool {
+    let before = r.revision
+    r.sync_authority(mut c)
+    r.gf_pump_reconcile(mut c)
+    r.gf_pump_status_jobs(mut c)
+    r.gf_pump_aux_jobs(mut c)
+    r.gf_pump_actions(mut c)
+    r.gf_pump_calls(mut c)
+    r.revision != before
+}

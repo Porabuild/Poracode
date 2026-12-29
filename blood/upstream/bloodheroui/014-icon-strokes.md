@@ -20,7 +20,7 @@ At 24pt draw the Plus glyph at 1.5, 1.75, 2, 2.5, 3 and 4 units. Repeat at 12pt 
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — draw_lucide accepts the renderer stroke scale on native and Wasm.
+- [`packages/ui_app/icon_controls.blood`](../../packages/ui_app/icon_controls.blood) — draw_lucide accepts the renderer stroke scale on native and Wasm.
 
 <!-- /sites -->
 

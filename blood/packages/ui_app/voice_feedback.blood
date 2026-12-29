@@ -82,7 +82,7 @@ fn voice_feedback(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
                 hero.text(mut v,"elapsed",value,t,hero.Text {size:12.0,face:ui.FACE_MEDIUM,
                     color:if near {.Some(t.danger)} else {.None}})
             } else {
-                hero.spinner(mut v,"busy","",t,.Default,14.0)
+                pixel_loader(s, mut v, "busy", 14.0, t.muted)
                 let prompt=if s.voice.stage==.Starting {"Starting voice input"} else {"Transcribing voice"}
                 let value:view str=if !s.voice.preview.is_empty() {s.voice.preview} else {s.catalog.text(prompt)}
                 hero.text(mut v,"status",value,t,text)
@@ -115,6 +115,11 @@ priv fn voice_failure(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,anchor:ui.Re
         v.row("actions",ui.Box {gap:8.0,justify:.End}) {mut v=>
             if system {
                 dialog_button(s,mut v,"settings",s.catalog.text("Open Settings"),t,hero.Button {size:.Sm},.Voice(.OpenSettings))
+            } else if s.audio.transcriptionBackend=="hex" && !browser && s.voice.failure!="No microphone found." {
+                dialog_button(s,mut v,"setup",s.catalog.text("Hex setup"),t,hero.Button {variant:.Tertiary,size:.Sm},.SpeechSetup(.OpenFromMic))
+                if s.surface!=.ChatSidebar {
+                    dialog_button(s,mut v,"audio-settings",s.catalog.text("Audio settings"),t,hero.Button {variant:.Ghost,size:.Sm},.SpeechSetup(.OpenAudioSettings))
+                }
             }
             dialog_button(s,mut v,"cancel",s.catalog.text("Dismiss"),t,hero.Button {variant:.Ghost,size:.Sm},.Voice(.Discard))
         }

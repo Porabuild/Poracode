@@ -1,0 +1,360 @@
+/// Host-bound project notes lifecycle: scoped reads, debounced guarded saves,
+/// retries, conflicts, owner fencing and receipt cleanup over `Connection`.
+namespace state
+
+priv fn pn_owner(c: Connection) -> PnOwner {
+    PnOwner { host: c.host_id.clone(), endpoint: c.endpoint.clone(), nonce: c.nonce.clone(), epoch: c.epoch }
+}
+
+priv fn pn_owner_matches(owner: PnOwner, c: Connection) -> bool {
+    owner.host == c.host_id && owner.endpoint == c.endpoint &&
+        owner.nonce == c.nonce && owner.epoch == c.epoch
+}
+
+priv fn pn_no_bridge(c: Connection) -> bool {
+    c.host_id.is_empty() && c.endpoint.is_empty() && c.phase == .Disconnected && c.contract.is_none()
+}
+
+priv fn pn_notes_path(project_id: str) -> str {
+    "/api/projects/${protocol.encode_param(project_id)}/notes"
+}
+
+/// Release or retire a token only while `c` still names the connection that
+/// issued it. A new pairing can reuse the same numeric token.
+priv fn pn_detach(mut c: Connection, token: u64, owner: PnOwner) {
+    if token == 0 || owner.host != c.host_id || owner.nonce != c.nonce || owner.endpoint != c.endpoint {
+        return
+    }
+    if owner.epoch == c.epoch {
+        c.release_read(token)
+    } else {
+        c.retire_epoch(token, owner.epoch)
+    }
+}
+
+priv fn pn_transport_failure(r: Receipt) -> bool {
+    if r.ok() { return false }
+    if r.error == "cancelled" || r.error == "too-large" ||
+        r.error == "response_too_large" || r.error == "protocol" { return false }
+    r.code == 0 || r.code == 502 || r.code == 504
+}
+
+priv fn pn_conflict_receipt(r: Receipt) -> bool {
+    r.code == 409 && (r.error == protocol.PROJECT_NOTES_CONFLICT_CODE || r.error == "project-notes-conflict")
+}
+
+priv fn pn_malformed_read(r: Receipt) -> bool {
+    if r.ok() || r.code != 200 { return false }
+    r.error == "invalid-result" || r.error == "invalid-response" ||
+        r.error == "invalid-envelope" || r.error == "missing-contract"
+}
+
+priv fn pn_receipt_message(r: Receipt, fallback: str) -> str {
+    let detail = r.explanation().to_owned()
+    if detail.is_empty() { fallback.clone() } else { move detail }
+}
+
+priv fn pn_epoch_changed(mut s: ProjectNotesStore, mut c: Connection) {
+    let now = c.clock()
+    for i in 0..s.entries.len() {
+        if s.entries[i].load is .Some(load) && load.token != 0 {
+            let token = load.token
+            let owner = load.owner.clone()
+            pn_detach(mut c, token, owner)
+            let .Some(updated) = s.entries[i].load.clone() else { continue }
+            updated.token = 0
+            if updated.attempt == 0 { updated.attempt = 1 }
+            updated.retry_due = now.saturating_add(PROJECT_NOTES_RETRY_MS)
+            s.entries[i].load = .Some(move updated)
+        }
+        if s.entries[i].write is .Some(write) && write.token != 0 {
+            let token = write.token
+            let owner = write.owner.clone()
+            pn_detach(mut c, token, owner)
+            let .Some(updated) = s.entries[i].write.clone() else { continue }
+            updated.token = 0
+            if updated.attempt == 0 { updated.attempt = 1 }
+            updated.retry_due = now.saturating_add(PROJECT_NOTES_RETRY_MS)
+            s.entries[i].write = .Some(move updated)
+        }
+    }
+}
+
+priv fn pn_sync_owner(mut s: ProjectNotesStore, mut c: Connection) -> bool {
+    if c.host_id.is_empty() || c.endpoint.is_empty() { return false }
+    if !s.owner_set {
+        s.owner = pn_owner(c)
+        s.owner_set = true
+        return false
+    }
+    if s.owner.host != c.host_id || s.owner.endpoint != c.endpoint || s.owner.nonce != c.nonce {
+        // A replacement pairing owns a fresh cache. Never release old tokens
+        // or flush old drafts onto it; the previous transport retires them.
+        s.entries.clear()
+        s.notices.clear()
+        s.generation += 1
+        s.owner = pn_owner(c)
+        return true
+    }
+    if s.owner.epoch != c.epoch {
+        pn_epoch_changed(mut s, mut c)
+        s.owner.epoch = c.epoch
+        return true
+    }
+    false
+}
+
+priv fn pn_set_ready(
+    mut s: ProjectNotesStore,
+    index: u64,
+    doc: str,
+    todos: Vec<protocol.ProjectNotesTodo>,
+    revision: Option<str>,
+    legacy_writes: bool,
+) {
+    let project_id = s.entries[index].project_id.clone()
+    let version = s.entries[index].version + 1
+    s.entries[index] = ProjectNotesEntry {
+        project_id, status: .Ready, doc: doc.clone(), todos: todos.clone(), conflict: false,
+        version, confirmed: true, confirmed_version: version, revision: revision.clone(),
+        legacy_writes
+    }
+}
+
+priv fn pn_load_malformed(mut s: ProjectNotesStore, index: u64, message: str) -> bool {
+    let project_id = s.entries[index].project_id.clone()
+    let pending = s.entries[index].load.clone()
+    let .Some(load) = pending else { return false }
+    if !load.quiet { pn_notice(mut s, project_id, .Load, message) }
+    if load.previous is .Some(previous) {
+        pn_restore_snapshot(mut s, index, previous, true)
+        return false
+    }
+    if load.quiet {
+        let _ = s.entries.try_remove(index)
+        return true
+    }
+    s.entries[index] = ProjectNotesEntry {
+        project_id, status: .Ready, doc: protocol.PROJECT_NOTES_EMPTY_DOC.clone(), todos: [],
+        conflict: true, version: 1, confirmed: false
+    }
+    false
+}
+
+priv fn pn_load_failed(mut s: ProjectNotesStore, index: u64, message: str, malformed: bool) -> bool {
+    if malformed { return pn_load_malformed(mut s, index, message) }
+    let project_id = s.entries[index].project_id.clone()
+    let pending = s.entries[index].load.clone()
+    let .Some(load) = pending else { return false }
+    if !load.quiet { pn_notice(mut s, project_id, .Load, message) }
+    if load.previous is .Some(previous) {
+        pn_restore_snapshot(mut s, index, previous, false)
+        return false
+    }
+    if load.quiet {
+        let _ = s.entries.try_remove(index)
+        return true
+    }
+    pn_set_ready(mut s, index, protocol.PROJECT_NOTES_EMPTY_DOC, [], .None, false)
+    false
+}
+
+priv fn pn_send_load(mut s: ProjectNotesStore, mut c: Connection, index: u64) -> bool {
+    let project_id = s.entries[index].project_id.clone()
+    let token: Option<u64> = try c.request_json(
+        protocol.PROJECT_NOTES_READ_OPERATION, Command { path: pn_notes_path(project_id) }
+    )
+    let .Some(token) = token else {
+        return pn_load_failed(mut s, index, PROJECT_NOTES_LOAD_ERROR, false)
+    }
+    let .Some(updated) = s.entries[index].load.clone() else { return false }
+    updated.token = token
+    updated.owner = pn_owner(c)
+    updated.retry_due = 0
+    s.entries[index].load = .Some(move updated)
+    false
+}
+
+/// Refresh saved notes on open when clean, or discard a conflicted/dirty
+/// draft on explicit reload. Returns false when ignored.
+pub fn ProjectNotesStore.refresh(
+    mut s: ProjectNotesStore,
+    mut c: Connection,
+    project_id: str,
+    options: ProjectNotesRefreshOptions,
+) -> bool {
+    let _ = pn_sync_owner(mut s, mut c)
+    if project_id.is_empty() { return false }
+    let .Some(existing_index) = pn_find(s, project_id) else {
+        return pn_refresh_start(mut s, mut c, project_id, .None, options.quiet)
+    }
+    let existing = s.entries[existing_index].clone()
+    if existing.write.is_some() { return false }
+    if existing.status == .Loading { return false }
+    if !options.discard_draft && existing.status == .Ready {
+        let dirty = !existing.confirmed || existing.version != existing.confirmed_version
+        if dirty || existing.conflict { return false }
+    }
+    pn_refresh_start(mut s, mut c, project_id, .Some(existing), options.quiet)
+}
+
+priv fn pn_refresh_start(
+    mut s: ProjectNotesStore,
+    mut c: Connection,
+    project_id: str,
+    existing: Option<ProjectNotesEntry>,
+    quiet: bool,
+) -> bool {
+    let previous: Option<PnSnapshot> = .None
+    let doc = protocol.PROJECT_NOTES_EMPTY_DOC.clone()
+    let todos: Vec<protocol.ProjectNotesTodo> = []
+    let legacy = false
+    if existing is .Some(entry) {
+        previous = .Some(pn_snapshot(entry))
+        doc = entry.doc.clone()
+        todos = entry.todos.clone()
+        legacy = entry.legacy_writes
+    }
+    let index = pn_slot(mut s, project_id)
+    s.entries[index] = ProjectNotesEntry {
+        project_id: project_id.clone(), status: .Loading, doc: move doc, todos: move todos,
+        conflict: false, version: 1, confirmed: false, confirmed_version: 0, revision: .None,
+        legacy_writes: legacy, load: .Some(PnPendingLoad {
+            generation: s.generation, quiet, previous: move previous
+        })
+    }
+    if pn_no_bridge(c) {
+        pn_set_ready(mut s, index, protocol.PROJECT_NOTES_EMPTY_DOC, [], .None, false)
+        return true
+    }
+    let _ = pn_send_load(mut s, mut c, index)
+    true
+}
+
+priv fn pn_load_receipt(mut s: ProjectNotesStore, index: u64, reply: Receipt, now: u64) -> bool {
+    let pending = s.entries[index].load.clone()
+    let .Some(load) = pending else { return false }
+    if load.generation != s.generation { return false }
+    if reply.ok() {
+        let parsed: Option<protocol.ProjectNotesReadResult> = try protocol.project_notes_read_result(reply.data)
+        let .Some(result) = parsed else {
+            return pn_load_failed(mut s, index, PROJECT_NOTES_UNREADABLE_ERROR, true)
+        }
+        let legacy = !result.guarded_writes
+        if result.notes is .Some(notes) {
+            pn_set_ready(mut s, index, notes.doc, notes.todos, notes.revision, legacy)
+        } else {
+            pn_set_ready(mut s, index, protocol.PROJECT_NOTES_EMPTY_DOC, [], .None, legacy)
+        }
+        return false
+    }
+    if pn_malformed_read(reply) {
+        return pn_load_failed(mut s, index, PROJECT_NOTES_UNREADABLE_ERROR, true)
+    }
+    if pn_transport_failure(reply) && load.attempt == 0 {
+        let .Some(updated) = s.entries[index].load.clone() else { return false }
+        updated.token = 0
+        updated.attempt = 1
+        updated.retry_due = now.saturating_add(PROJECT_NOTES_RETRY_MS)
+        s.entries[index].load = .Some(move updated)
+        return false
+    }
+    let message = pn_receipt_message(reply, PROJECT_NOTES_LOAD_ERROR)
+    pn_load_failed(mut s, index, message, false)
+}
+
+pub fn ProjectNotesStore.update(mut s: ProjectNotesStore, mut c: Connection) {
+    let _ = pn_sync_owner(mut s, mut c)
+    if c.host_id.is_empty() || c.endpoint.is_empty() { return }
+    let now = c.clock()
+    let i = 0u64
+    while i < s.entries.len() {
+        if s.entries[i].load is .Some(load) {
+            let token = load.token
+            if token != 0 {
+                let owner = load.owner.clone()
+                if pn_owner_matches(owner, c) && c.receipt(token) is .Some(reply) {
+                    let removed = pn_load_receipt(mut s, i, reply, now)
+                    if removed { continue }
+                }
+            }
+        }
+        if s.entries[i].write is .Some(write) {
+            let token = write.token
+            if token != 0 {
+                let owner = write.owner.clone()
+                if pn_owner_matches(owner, c) && c.receipt(token) is .Some(reply) {
+                    pn_write_receipt(mut s, mut c, i, reply, now)
+                }
+            }
+        }
+        i += 1
+    }
+    let j = 0u64
+    while j < s.entries.len() {
+        if s.entries[j].load is .Some(load) && load.token == 0 && load.retry_due > 0 &&
+            now >= load.retry_due && load.generation == s.generation {
+            let removed = pn_send_load(mut s, mut c, j)
+            if removed { continue }
+        }
+        if s.entries[j].write is .Some(write) && write.token == 0 && write.retry_due > 0 &&
+            now >= write.retry_due && write.generation == s.generation {
+            pn_send_write_retry(mut s, mut c, j, now)
+        }
+        if s.entries[j].timer_due > 0 && now >= s.entries[j].timer_due {
+            s.entries[j].timer_due = 0
+            if s.entries[j].status == .Ready {
+                let project_id = s.entries[j].project_id.clone()
+                let _ = pn_persist_now(mut s, mut c, project_id, now)
+            }
+        }
+        j += 1
+    }
+}
+
+pub fn ProjectNotesStore.flush(mut s: ProjectNotesStore, mut c: Connection, project_id: str) {
+    let _ = pn_sync_owner(mut s, mut c)
+    let .Some(index) = pn_find(s, project_id) else { return }
+    s.entries[index].timer_due = 0
+    if s.entries[index].status == .Ready {
+        let now = c.clock()
+        let _ = pn_persist_now(mut s, mut c, project_id, now)
+    }
+}
+
+pub fn ProjectNotesStore.flush_all(mut s: ProjectNotesStore, mut c: Connection) {
+    let _ = pn_sync_owner(mut s, mut c)
+    let now = c.clock()
+    for i in 0..s.entries.len() {
+        s.entries[i].timer_due = 0
+        if s.entries[i].status == .Ready {
+            let project_id = s.entries[i].project_id.clone()
+            let _ = pn_persist_now(mut s, mut c, project_id, now)
+        }
+    }
+}
+
+/// Flush current-owner edits, fence in-flight replies and clear the cache.
+pub fn ProjectNotesStore.reset_session(mut s: ProjectNotesStore, mut c: Connection) {
+    let _ = pn_sync_owner(mut s, mut c)
+    s.flush_all(mut c)
+    for i in 0..s.entries.len() {
+        if s.entries[i].load is .Some(load) {
+            let token = load.token
+            let owner = load.owner.clone()
+            pn_detach(mut c, token, owner)
+        }
+        if s.entries[i].write is .Some(write) {
+            let token = write.token
+            let owner = write.owner.clone()
+            pn_detach(mut c, token, owner)
+        }
+    }
+    s.generation += 1
+    s.entries.clear()
+    s.notices.clear()
+}
+
+pub fn ProjectNotesStore.dispose(mut s: ProjectNotesStore, mut c: Connection) {
+    s.reset_session(mut c)
+}

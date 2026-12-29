@@ -68,6 +68,6 @@ fn quick_view(s:Model,mut v:ui.View<Msg>) {
         if s.media.menu || s.media.preview!=0 {attachment_menu(s,mut v)}
         else if s.git.dialog!=.Closed {git_dialog(s,mut v)}
         else if s.composer.menu!=.Closed {choose_menu(s,mut v)}
-        else {voice_feedback(s,mut v,t)}
+        else {mention_menu(s,mut v);voice_feedback(s,mut v,t)}
     }
 }

@@ -1,0 +1,298 @@
+/// Side chat async dispatch and reconcile loop (context snapshot completion,
+/// child launch/send/interrupt/delete receipts, transcript sync and unread).
+namespace ui_app
+
+priv struct SideChatFailedSend {
+    msg_id: str
+    prompt: str
+    sub_id: str
+    error: str
+}
+
+fn Model.side_chat_recover_failed_send(mut s: Model, fail: SideChatFailedSend) {
+    if !fail.msg_id.is_empty() {
+        let _ = s.side_chat.transcript.timeline.remove_item(fail.msg_id)
+    }
+    if !fail.sub_id.is_empty() {
+        let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, fail.sub_id, "failed")
+    }
+    s.side_chat.error = if fail.error.is_empty() { "Could not open this thread. Try again." } else { fail.error.clone() }
+    if s.side_chat.doc.value().trim_view().is_empty() && !fail.prompt.is_empty() {
+        s.side_chat.doc = hero.TextAreaState.new(fail.prompt.clone())
+        s.side_chat.generation += 1
+        if s.side_chat.actions.panels.entry.clone() is .Some(entry) {
+            state.side_chat_update_draft(mut s.side_chat.actions.panels, entry.id,
+                fail.prompt, .None, .None, entry.existing_thread_id)
+        }
+    }
+    s.side_chat.pending_msg_id = ""
+    s.side_chat.pending_prompt = ""
+    s.side_chat.pending_sub_id = ""
+}
+
+fn Model.side_chat_start_disposal(mut s: Model, tid: str) -> bool {
+    if tid.is_empty() { return false }
+    state.side_chat_queue_disposal(mut s.side_chat.actions.panels, tid)
+    let fallback = s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.").to_owned()
+    if s.connection.phase != .Live || !s.connection.permits("thread-command") {
+        state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid)
+        s.side_chat.delete_error = fallback.clone()
+        s.side_chat.delete_failed_thread = tid.clone()
+        s.side_chat.delete_retry_epoch = s.connection.epoch
+        s.command_feedback = move fallback
+        return false
+    }
+    let path = "/api/threads/${protocol.encode_param(tid)}/command"
+    let issued: Option<u64> = try s.connection.request_json("thread-command",
+        state.Command { path: move path, body: protocol.archive_delete_body() })
+    match issued {
+        .Some(token) => {
+            s.side_chat.delete_token = token
+            s.side_chat.delete_thread = tid.clone()
+            s.side_chat.delete_host = s.connection.host_id.clone()
+            s.side_chat.delete_epoch = s.connection.epoch
+            s.side_chat.delete_client = s.connection.nonce.clone()
+            s.side_chat.delete_error = ""
+            true
+        }
+        .None => {
+            state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid)
+            s.side_chat.delete_error = fallback.clone()
+            s.side_chat.delete_failed_thread = tid.clone()
+            s.side_chat.delete_retry_epoch = s.connection.epoch
+            s.command_feedback = move fallback
+            false
+        }
+    }
+}
+
+fn Model.side_chat_dispatch_after_context(mut s: Model, client_context: str) {
+    let mode = s.side_chat.pending_mode.clone()
+    let prompt = s.side_chat.pending_prompt.clone()
+    let segments = s.side_chat.pending_segments.clone()
+    let msg_id = s.side_chat.pending_msg_id.clone()
+    let sub_id = s.side_chat.pending_sub_id.clone()
+    s.side_chat.pending_mode = ""
+    let .Some(entry) = s.side_chat.actions.panels.entry.clone() else { return }
+    let config = s.side_chat_config_json(entry)
+    if mode == "launch" {
+        let project_loc = ""
+        for p in s.connection.workspace.projects {
+            if p.id == entry.source.project_id { project_loc = p.location.clone(); break }
+        }
+        if project_loc.is_empty() {
+            s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: "Could not open this thread. Try again." })
+            return
+        }
+        let thread_id = s.connection.identity("side-chat")
+        let agent = if s.side_chat.selection.provider.is_empty() { entry.source.provider.clone() } else { s.side_chat.selection.provider.clone() }
+        let launch_input = protocol.SideChatLaunchInput {
+            prompt: prompt.clone(), segments: segments.clone()
+            has_context: !client_context.is_empty(), client_context: client_context.clone()
+        }
+        let payload = protocol.side_chat_start_payload(protocol.SideChatLaunchOptions {
+            project_location_json: move project_loc, worktree_path: entry.source.worktree_path.clone()
+            thread_id, agent_kind: move agent, config_json: move config
+            user_message_item_id: move msg_id.clone(), has_segments: !segments.is_empty()
+        }, launch_input)
+        if !state.side_chat_launch_start(mut s.side_chat.launch, mut s.connection, payload) {
+            let err = s.side_chat.launch.error.clone()
+            if !s.side_chat.launch.uncertain {
+                s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: err })
+                state.side_chat_launch_reset(mut s.side_chat.launch)
+            } else {
+                s.side_chat.error = err
+                let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, sub_id, "uncertain")
+            }
+        }
+        return
+    }
+    let tid = entry.existing_thread_id.clone()
+    if tid.is_empty() { return }
+    let body = protocol.side_chat_send_payload(config, prompt, segments, true, client_context, msg_id)
+    let path = "/api/threads/${protocol.encode_param(tid)}/send"
+    let issued: Option<u64> = try s.connection.request_json("thread-send", state.Command { path: move path, body: move body })
+    match issued {
+        .Some(token) => {
+            s.side_chat.send_token = token
+            s.side_chat.send_host = s.connection.host_id.clone()
+            s.side_chat.send_epoch = s.connection.epoch
+            s.side_chat.send_client = s.connection.nonce.clone()
+        }
+        .None => {
+            s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: "Could not open this thread. Try again." })
+        }
+    }
+}
+
+pub fn Model.reconcile_side_chat(mut s: Model) {
+    if s.side_chat.actions.panels.entry.is_none() && s.side_chat.pending_mode.is_empty() &&
+        s.side_chat.launch.status == "idle" && s.side_chat.send_token == 0 &&
+        s.side_chat.interrupt_token == 0 && s.side_chat.delete_token == 0 &&
+        s.side_chat.actions.panels.pending_disposals.is_empty() &&
+        s.side_chat.actions.host == s.connection.host_id && s.side_chat.actions.epoch == s.connection.epoch {
+        return
+    }
+    let _ = state.side_chat_bind(mut s.side_chat.actions, s.connection)
+    if s.side_chat.turn.active && !s.side_chat.turn.completed {
+        if state.side_chat_turn_update(mut s.side_chat.turn, mut s.connection) && s.side_chat.turn.completed {
+            if !s.side_chat.turn.error.is_empty() || s.side_chat.turn.context.failed {
+                let err = if !s.side_chat.turn.error.is_empty() { s.side_chat.turn.error.clone() }
+                    else { "Could not read the thread context for side chat. Try again." }
+                let msg_id = s.side_chat.pending_msg_id.clone()
+                let prompt = s.side_chat.pending_prompt.clone()
+                let sub_id = s.side_chat.pending_sub_id.clone()
+                s.side_chat.pending_mode = ""
+                s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: err })
+            } else {
+                let ctx = s.side_chat.turn.result ?? ""
+                s.side_chat_dispatch_after_context(ctx)
+            }
+        }
+    }
+    if s.side_chat.launch.status == "requested" {
+        let status = state.side_chat_launch_update(mut s.side_chat.launch, mut s.connection)
+        if status == "succeeded" {
+            let tid = s.side_chat.launch.thread_id.clone()
+            let _ = state.side_chat_outbox_accept(mut s.side_chat.composer.outbox, s.side_chat.pending_sub_id)
+            s.side_chat.pending_msg_id = ""
+            s.side_chat.pending_prompt = ""
+            s.side_chat.pending_sub_id = ""
+            if s.side_chat.actions.panels.entry.clone() is .Some(entry) {
+                state.side_chat_update_draft(mut s.side_chat.actions.panels, entry.id, "", .None, .None, tid.clone())
+            }
+            s.side_chat.transcript.bind(mut s.connection, tid)
+            s.side_chat_refresh_caption()
+            state.side_chat_launch_reset(mut s.side_chat.launch)
+        } else if status == "uncertain" || (status == "failed" && s.side_chat.launch.uncertain) {
+            // Keep the optimistic user row painted and do not restore the
+            // prompt into the composer so the user cannot blindly send twice.
+            s.side_chat.error = if s.side_chat.launch.error.is_empty() {
+                "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."
+            } else { s.side_chat.launch.error.clone() }
+            let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, s.side_chat.pending_sub_id, "uncertain")
+            s.side_chat.pending_msg_id = ""
+            s.side_chat.pending_prompt = ""
+            s.side_chat.pending_sub_id = ""
+        } else if status == "failed" {
+            let err = s.side_chat.launch.error.clone()
+            let msg_id = s.side_chat.pending_msg_id.clone()
+            let prompt = s.side_chat.pending_prompt.clone()
+            let sub_id = s.side_chat.pending_sub_id.clone()
+            s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: err })
+            state.side_chat_launch_reset(mut s.side_chat.launch)
+        }
+    }
+    if s.side_chat.send_token != 0 {
+        let bound = s.side_chat.send_host == s.connection.host_id && s.side_chat.send_epoch == s.connection.epoch &&
+            s.side_chat.send_client == s.connection.nonce
+        if !bound {
+            s.side_chat.send_token = 0
+            s.side_chat.error = "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."
+            let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, s.side_chat.pending_sub_id, "uncertain")
+            s.side_chat.pending_msg_id = ""
+            s.side_chat.pending_prompt = ""
+            s.side_chat.pending_sub_id = ""
+        } else if s.connection.receipt(s.side_chat.send_token) is .Some(reply) {
+            s.side_chat.send_token = 0
+            let msg_id = s.side_chat.pending_msg_id.clone()
+            let prompt = s.side_chat.pending_prompt.clone()
+            let sub_id = s.side_chat.pending_sub_id.clone()
+            if reply.ok() {
+                let _ = state.side_chat_outbox_accept(mut s.side_chat.composer.outbox, sub_id)
+                s.side_chat.pending_msg_id = ""
+                s.side_chat.pending_prompt = ""
+                s.side_chat.pending_sub_id = ""
+                let _ = s.side_chat.transcript.load(mut s.connection)
+            } else if reply.possibly_applied() {
+                let detail = reply.explanation().to_owned()
+                s.side_chat.error = if !detail.is_empty() { move detail }
+                    else { "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again." }
+                let _ = state.side_chat_outbox_update(mut s.side_chat.composer.outbox, sub_id, "uncertain")
+                s.side_chat.pending_msg_id = ""
+                s.side_chat.pending_prompt = ""
+                s.side_chat.pending_sub_id = ""
+            } else {
+                let detail = reply.explanation().to_owned()
+                s.side_chat_recover_failed_send(SideChatFailedSend { msg_id, prompt, sub_id, error: detail })
+            }
+        }
+    }
+    if s.side_chat.interrupt_token != 0 {
+        let bound = s.side_chat.interrupt_host == s.connection.host_id &&
+            s.side_chat.interrupt_epoch == s.connection.epoch && s.side_chat.interrupt_client == s.connection.nonce
+        if !bound { s.side_chat.interrupt_token = 0 }
+        else if s.connection.receipt(s.side_chat.interrupt_token).is_some() { s.side_chat.interrupt_token = 0 }
+    }
+    if s.side_chat.delete_token != 0 {
+        let bound = s.side_chat.delete_host == s.connection.host_id &&
+            s.side_chat.delete_epoch == s.connection.epoch && s.side_chat.delete_client == s.connection.nonce
+        if !bound {
+            let tid = s.side_chat.delete_thread.clone()
+            s.side_chat.delete_token = 0
+            s.side_chat.delete_thread = ""
+            if !tid.is_empty() {
+                state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid.clone())
+                let msg = s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.").to_owned()
+                s.side_chat.delete_error = msg.clone()
+                s.side_chat.delete_failed_thread = tid
+                s.side_chat.delete_retry_epoch = s.connection.epoch
+                s.command_feedback = move msg
+            }
+        } else if s.connection.receipt(s.side_chat.delete_token) is .Some(reply) {
+            let tid = s.side_chat.delete_thread.clone()
+            s.side_chat.delete_token = 0
+            s.side_chat.delete_thread = ""
+            if reply.ok() || reply.code == 404 {
+                state.side_chat_disposal_complete(mut s.side_chat.actions.panels, tid)
+                if !s.side_chat.delete_error.is_empty() && s.command_feedback == s.side_chat.delete_error {
+                    s.command_feedback = ""
+                }
+                s.side_chat.delete_error = ""
+                s.side_chat.delete_failed_thread = ""
+                if state.side_chat_next_disposal(s.side_chat.actions.panels) is .Some(next) {
+                    let _ = s.side_chat_start_disposal(next)
+                }
+            } else {
+                state.side_chat_disposal_failed(mut s.side_chat.actions.panels, tid.clone())
+                let detail = reply.explanation().to_owned()
+                let msg = if !detail.is_empty() { move detail }
+                    else { s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.").to_owned() }
+                s.side_chat.delete_error = msg.clone()
+                s.side_chat.delete_failed_thread = tid
+                s.side_chat.delete_retry_epoch = s.connection.epoch
+                s.command_feedback = move msg
+            }
+        }
+    } else if !s.side_chat.actions.panels.pending_disposals.is_empty() &&
+        s.connection.phase == .Live && s.connection.permits("thread-command") &&
+        s.side_chat.delete_retry_epoch != s.connection.epoch {
+        if state.side_chat_next_disposal(s.side_chat.actions.panels) is .Some(tid) {
+            let _ = s.side_chat_start_disposal(tid)
+        }
+    }
+    if s.side_chat.actions.panels.entry.clone() is .Some(entry) {
+        if !entry.existing_thread_id.is_empty() && s.side_chat_open() {
+            let place = s.call_place()
+            let _ = s.side_chat.transcript.update(mut s.connection, s.catalog, place, s.code_wrap)
+        }
+        let running = s.side_chat_running()
+        let ended = ""
+        if !entry.existing_thread_id.is_empty() {
+            for row in s.connection.workspace.threads {
+                if row.id == entry.existing_thread_id { ended = row.last_ended.clone(); break }
+            }
+        }
+        if !s.side_chat_open() && ((s.side_chat.was_running && !running) || (!ended.is_empty() && ended != s.side_chat.last_ended)) {
+            s.side_chat.unread = true
+        }
+        if s.side_chat_open() { s.side_chat.unread = false }
+        s.side_chat.was_running = running
+        if !ended.is_empty() { s.side_chat.last_ended = move ended }
+        if s.side_chat.cached_model_rev != s.connection.model_revision || s.side_chat.cached_conn_rev != s.connection.revision {
+            s.side_chat.cached_model_rev = s.connection.model_revision
+            s.side_chat.cached_conn_rev = s.connection.revision
+            s.side_chat_refresh_caption()
+        }
+    }
+}

@@ -1,0 +1,393 @@
+/// Merge-to-source, merge abort and finish-merge actions. These actions keep
+/// independent in-flight flags rather than claiming the tracked action phase
+/// slot, and carry the pending pull stash commit into the host call when one
+/// exists.
+namespace state
+
+@derive(Eq)
+priv struct GitFlowMergeToSourceResult {
+    pub merged: bool = false
+    pub error: str = ""
+    pub conflicts: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+priv struct GitFlowAbortResult {
+    pub reapplied: bool = false
+    pub conflicting: bool = false
+    pub preserved: bool = false
+}
+
+@derive(Eq)
+priv struct GitFlowFinishResult {
+    pub success: bool = false
+    pub error: str = ""
+    pub conflicts: Vec<str> = []
+    pub reapplied: bool = false
+    pub conflicting: bool = false
+    pub preserved: bool = false
+}
+
+priv fn gf_merge_result_read(data: str) -> GitFlowMergeToSourceResult fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    let _merged = row.field("merged")?.as_bool()?
+    let _fast_forward = row.field("fastForward")?.as_bool()?
+    let _new_commit = row.field("newSourceCommit")?.as_str()?
+    GitFlowMergeToSourceResult {
+        merged: row.field("merged")?.as_bool()?
+        error: gf_read_opt_str(row, "error")?
+        conflicts: gf_read_str_array(row, "conflictFiles")?
+    }
+}
+
+priv fn gf_decode_merge_result(data: str) -> Option<GitFlowMergeToSourceResult> {
+    let parsed: Option<GitFlowMergeToSourceResult> = try gf_merge_result_read(data)
+    parsed
+}
+
+priv fn gf_abort_result_read(data: str) -> GitFlowAbortResult fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    GitFlowAbortResult {
+        reapplied: gf_read_opt_bool(row, "stashReapplied")?
+        conflicting: gf_read_opt_bool(row, "reapplyConflicting")?
+        preserved: gf_read_opt_bool(row, "stashPreserved")?
+    }
+}
+
+priv fn gf_decode_abort_result(data: str) -> Option<GitFlowAbortResult> {
+    let parsed: Option<GitFlowAbortResult> = try gf_abort_result_read(data)
+    parsed
+}
+
+priv fn gf_finish_result_read(data: str) -> GitFlowFinishResult fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    let success = row.field("success")?.as_bool()?
+    GitFlowFinishResult {
+        success, error: gf_read_opt_str(row, "error")?
+        conflicts: gf_read_str_array(row, "conflictFiles")?
+        reapplied: gf_read_opt_bool(row, "stashReapplied")?
+        conflicting: gf_read_opt_bool(row, "reapplyConflicting")?
+        preserved: gf_read_opt_bool(row, "stashPreserved")?
+    }
+}
+
+priv fn gf_decode_finish_result(data: str) -> Option<GitFlowFinishResult> {
+    let parsed: Option<GitFlowFinishResult> = try gf_finish_result_read(data)
+    parsed
+}
+
+priv fn GitFlowReview.gf_merge_dispatch(mut r: GitFlowReview, mut c: Connection, key: str) {
+    let .Some(view) = r.merge_jobs.get_view(key) else { return }
+    let job = view.to_owned()
+    let worktree_loc = if !job.worktree_location.is_empty() { job.worktree_location.clone() } else { job.location.clone() }
+    let payload = "{\"projectLocation\":${job.location},\"worktreeLocation\":$worktree_loc,\"worktreeBranch\":${std.json.encode(job.worktree_branch)},\"sourceBranch\":${std.json.encode(job.source_branch)}}"
+    let issued = gf_issue_call(mut c, "gitMergeToSource", payload)
+    if issued.token == 0 {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "merge", message: issued.error
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        let _ = r.merge_jobs.remove(key.clone())
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_merging: .Some(false) })
+        gf_emit_action_complete(mut r, key, if job.remove_after { "merge-and-remove" } else { "merge" }, false, "")
+        return
+    }
+    job.token = issued.token
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.merge_jobs.insert(key.clone(), move job)
+    r.revision += 1
+}
+
+/// Merge the current worktree branch into its source branch. `remove_after`
+/// asks the consumer to remove the worktree instead of refreshing.
+pub fn GitFlowReview.merge_to_source(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+    remove_after: bool,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    if ctx.source_branch.is_empty() || ctx.worktree_branch.is_empty() || ctx.worktree_path.is_empty() {
+        return false
+    }
+    let _ = r.sync_authority(mut c)
+    if r.merge_jobs.contains(ctx.key) { return false }
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_merging: .Some(true) })
+    let job = gf_call_job_from_context(ctx, "merge")
+    job.remove_after = remove_after
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.merge_jobs.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_merge_dispatch(mut c, ctx.key)
+    r.merge_jobs.contains(ctx.key)
+}
+
+pub fn GitFlowReview.merge_and_remove(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+) -> bool {
+    r.merge_to_source(mut c, ctx, true)
+}
+
+priv fn GitFlowReview.gf_abort_dispatch(mut r: GitFlowReview, mut c: Connection, key: str) {
+    let .Some(view) = r.abort_jobs.get_view(key) else { return }
+    let job = view.to_owned()
+    let worktree_loc = if !job.worktree_location.is_empty() { job.worktree_location.clone() } else { job.location.clone() }
+    let panel = r.panel(key)
+    let body = "{\"worktreeLocation\":$worktree_loc"
+    if panel.pull_stash_commit is .Some(stash) {
+        body.push(",\"reapplyStashCommit\":${std.json.encode(stash)}")
+    }
+    body.push("}")
+    let issued = gf_issue_call(mut c, "gitAbortMerge", body)
+    if issued.token == 0 {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "abort-merge", message: issued.error
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        let _ = r.abort_jobs.remove(key.clone())
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_aborting_merge: .Some(false) })
+        gf_emit_action_complete(mut r, key, "abort-merge", false, "")
+        return
+    }
+    job.token = issued.token
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.abort_jobs.insert(key.clone(), move job)
+    r.revision += 1
+}
+
+/// Abort an in-progress merge and reapply the pending pull stash if present.
+pub fn GitFlowReview.abort_merge(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    let panel = r.panel(ctx.key)
+    if panel.is_aborting_merge || r.abort_jobs.contains(ctx.key) { return false }
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_aborting_merge: .Some(true) })
+    let job = gf_call_job_from_context(ctx, "abort-merge")
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.abort_jobs.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_abort_dispatch(mut c, ctx.key)
+    r.abort_jobs.contains(ctx.key)
+}
+
+priv fn GitFlowReview.gf_finish_dispatch(mut r: GitFlowReview, mut c: Connection, key: str) {
+    let .Some(view) = r.finish_jobs.get_view(key) else { return }
+    let job = view.to_owned()
+    let worktree_loc = if !job.worktree_location.is_empty() { job.worktree_location.clone() } else { job.location.clone() }
+    let panel = r.panel(key)
+    let body = "{\"worktreeLocation\":$worktree_loc"
+    if panel.pull_stash_commit is .Some(stash) {
+        body.push(",\"reapplyStashCommit\":${std.json.encode(stash)}")
+    }
+    body.push("}")
+    let issued = gf_issue_call(mut c, "gitFinishMerge", body)
+    if issued.token == 0 {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "finish-merge", message: issued.error
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        let _ = r.finish_jobs.remove(key.clone())
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_finishing_merge: .Some(false) })
+        gf_emit_action_complete(mut r, key, "finish-merge", false, "")
+        return
+    }
+    job.token = issued.token
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.finish_jobs.insert(key.clone(), move job)
+    r.revision += 1
+}
+
+/// Complete an in-progress merge (commit the resolution) and reapply the
+/// pending pull stash on success.
+pub fn GitFlowReview.finish_merge(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    ctx: GitFlowActionContext,
+) -> bool {
+    if !gf_has_context(ctx) { return false }
+    let _ = r.sync_authority(mut c)
+    let panel = r.panel(ctx.key)
+    if panel.is_finishing_merge || r.finish_jobs.contains(ctx.key) { return false }
+    let _ = git_flow_store_patch(mut r.store, ctx.key, GitFlowPanelPatch { is_finishing_merge: .Some(true) })
+    let job = gf_call_job_from_context(ctx, "finish-merge")
+    job.host_id = r.host_id.clone()
+    job.epoch = r.epoch
+    r.finish_jobs.insert(ctx.key.clone(), job)
+    r.revision += 1
+    r.gf_finish_dispatch(mut c, ctx.key)
+    r.finish_jobs.contains(ctx.key)
+}
+
+priv fn GitFlowReview.gf_pump_merge(mut r: GitFlowReview, mut c: Connection, key: str) {
+    let .Some(view) = r.merge_jobs.get_view(key) else { return }
+    let job = view.to_owned()
+    if job.token == 0 { return }
+    if job.host_id != r.host_id || job.epoch != r.epoch ||
+        job.host_id != c.host_id || job.epoch != c.epoch { return }
+    let .Some(reply) = c.receipt(job.token) else { return }
+    let action = if job.remove_after { "merge-and-remove" } else { "merge" }
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: action.clone(), message: text
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        let _ = r.merge_jobs.remove(key.clone())
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_merging: .Some(false) })
+        gf_emit_action_complete(mut r, key, action, false, "")
+        return
+    }
+    let parsed = gf_decode_merge_result(reply.data)
+    if parsed is .None {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: action.clone(), message: "invalid-response"
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        let _ = r.merge_jobs.remove(key.clone())
+        let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_merging: .Some(false) })
+        gf_emit_action_complete(mut r, key, action, false, "")
+        return
+    }
+    let .Some(result) = parsed else { return }
+    let _ = r.merge_jobs.remove(key.clone())
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_merging: .Some(false) })
+    if !result.merged {
+        let base_message = if result.error.is_empty() { "Merge failed" } else { result.error.clone() }
+        let message = if result.conflicts.is_empty() {
+            base_message
+        } else {
+            "\nConflicts:\n${std.text.join(result.conflicts, "\n")}".clone()
+        }
+        let full = if result.conflicts.is_empty() { base_message } else { "$base_message$message" }
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: action.clone(), message: full
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        gf_emit_action_complete(mut r, key, action, false, "")
+        return
+    }
+    if !job.remove_after {
+        gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree, 0)
+    }
+    gf_emit_action_complete(mut r, key, action, true, "")
+}
+
+priv fn GitFlowReview.gf_pump_abort(mut r: GitFlowReview, mut c: Connection, key: str) {
+    let .Some(view) = r.abort_jobs.get_view(key) else { return }
+    let job = view.to_owned()
+    if job.token == 0 { return }
+    if job.host_id != r.host_id || job.epoch != r.epoch ||
+        job.host_id != c.host_id || job.epoch != c.epoch { return }
+    let .Some(reply) = c.receipt(job.token) else { return }
+    let _ = r.abort_jobs.remove(key.clone())
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_aborting_merge: .Some(false) })
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "abort-merge", message: text
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        gf_emit_action_complete(mut r, key, "abort-merge", false, "")
+        return
+    }
+    let parsed = gf_decode_abort_result(reply.data)
+    if parsed is .None {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "abort-merge", message: "invalid-response"
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        gf_emit_action_complete(mut r, key, "abort-merge", false, "")
+        return
+    }
+    let .Some(result) = parsed else { return }
+    gf_apply_pull_stash_result(mut r, key, GitFlowPulledStash {
+        reapplied: result.reapplied, conflicting: result.conflicting, preserved: result.preserved
+    })
+    gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree, 0)
+    gf_emit_action_complete(mut r, key, "abort-merge", true, "")
+}
+
+priv fn GitFlowReview.gf_pump_finish(mut r: GitFlowReview, mut c: Connection, key: str) {
+    let .Some(view) = r.finish_jobs.get_view(key) else { return }
+    let job = view.to_owned()
+    if job.token == 0 { return }
+    if job.host_id != r.host_id || job.epoch != r.epoch ||
+        job.host_id != c.host_id || job.epoch != c.epoch { return }
+    let .Some(reply) = c.receipt(job.token) else { return }
+    let _ = r.finish_jobs.remove(key.clone())
+    let _ = git_flow_store_patch(mut r.store, key, GitFlowPanelPatch { is_finishing_merge: .Some(false) })
+    if !reply.ok() {
+        let text = gf_reply_message(reply)
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "finish-merge", message: text
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        gf_emit_action_complete(mut r, key, "finish-merge", false, "")
+        return
+    }
+    let parsed = gf_decode_finish_result(reply.data)
+    if parsed is .None {
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "finish-merge", message: "invalid-response"
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        gf_emit_action_complete(mut r, key, "finish-merge", false, "")
+        return
+    }
+    let .Some(result) = parsed else { return }
+    if !result.success {
+        let message = if result.error.is_empty() { "Could not complete the merge" } else { result.error.clone() }
+        gf_emit(mut r, GitFlowEvent {
+            kind: "error", key: key.clone(), action: "finish-merge", message: message.clone()
+            location: job.location.clone(), worktree_location: job.worktree_location.clone()
+            project_id: job.project_id.clone(), worktree_path: job.worktree_path.clone()
+        })
+        gf_emit_action_complete(mut r, key, "finish-merge", false, "")
+        return
+    }
+    gf_apply_pull_stash_result(mut r, key, GitFlowPulledStash {
+        reapplied: result.reapplied, conflicting: result.conflicting, preserved: result.preserved
+    })
+    gf_emit_refresh(mut r, key, job.location, job.worktree_path, job.is_worktree, 0)
+    gf_emit_action_complete(mut r, key, "finish-merge", true, "")
+}
+
+/// Poll merge/abort/finish receipts and emit their completion effects.
+pub fn GitFlowReview.pump_calls(mut r: GitFlowReview, mut c: Connection) -> bool {
+    let before = r.revision
+    let _=r.sync_authority(mut c)
+    let merge_keys = r.merge_jobs.keys()
+    for key in merge_keys { r.gf_pump_merge(mut c, key) }
+    let abort_keys = r.abort_jobs.keys()
+    for key in abort_keys { r.gf_pump_abort(mut c, key) }
+    let finish_keys = r.finish_jobs.keys()
+    for key in finish_keys { r.gf_pump_finish(mut c, key) }
+    r.revision != before
+}
+
+/// Poll merge, abort and finish-merge receipts (internal update hook).
+pub fn GitFlowReview.gf_pump_calls(mut r: GitFlowReview, mut c: Connection) {
+    let _ = r.pump_calls(mut c)
+}

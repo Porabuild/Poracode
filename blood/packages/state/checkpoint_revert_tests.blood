@@ -1,0 +1,155 @@
+namespace state
+
+priv fn revert_message(id: str, kind: str, text: str) -> Item {
+    let field = if kind == "user_message" { "[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]" } else { "[{\"kind\":\"text\",\"text\":\"done\"}]" }
+    Item { id: id.clone(), kind: kind.clone(), status: "completed", payload: "{\"content\":$field}", text: text.clone()
+        blocks: if kind == "user_message" { [protocol.Block { kind: "text", text: text.clone(), raw: "{\"kind\":\"text\",\"text\":${std.json.encode(text)}}" }] } else { [] } }
+}
+
+priv fn revert_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.scopes = protocol.ALL_SCOPES
+    while c.take() is .Some(_) {}
+    c.workspace.threads[0].status = "idle"
+    for (id, kind, text) in [("p1", "user_message", "first"), ("a1", "assistant_message", "one"), ("p2", "user_message", "second"),
+        ("a2", "assistant_message", "two"), ("p3", "user_message", "third"), ("a3", "assistant_message", "three")] {
+        c.timeline.append(revert_message(id, kind, text))?
+    }
+    move c
+}
+
+/// The host's whole answer. The contract refuses a partial one.
+priv fn revert_reply(outcome: str) -> str {
+    "{\"outcome\":\"$outcome\",\"replayed\":false,\"numTurns\":1,\"providerPhase\":\"completed\",\"filesPhase\":\"completed\",\"truncatePhase\":\"completed\",\"removedCompletedTurnAnchors\":[]}"
+}
+
+/// Take the request for `operation` or the named procedure, answering others.
+priv fn revert_take(mut c: Connection, name: str) -> Option<protocol.Request> {
+    while c.take() is .Some(request) {
+        if request.operation == name || request.body.contains("\"$name\"") { return .Some(move request) }
+        let _ = c.accept(request, 200, "{\"result\":{}}", "")
+    }
+    .None
+}
+
+priv fn revert_sent(mut r: CheckpointRevert, mut c: Connection) -> str fails { std.json.Bad } {
+    let .Some(request) = revert_take(mut c, "thread-checkpoint-revert") else { return "" }
+    std.json.Cursor.new(request.body).str_or("operationKey", "")?
+}
+
+test "every row's cached answer matches the revert target" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    let rows = RevertRows.new()
+    rows.review(c)
+    for i in 0..c.timeline.items.len() { assert rows.allows(i) == c.revert_target(i).is_some() }
+    // Nothing precedes the first prompt; an answer is never a target of its own.
+    assert !rows.allows(0) && !rows.allows(1) && rows.allows(2) && rows.allows(4)
+    assert c.revert_target(2) == .Some(1u64) && c.revert_target(4) == .Some(3u64)
+    c.workspace.threads[0].status = "working"
+    rows.review(c)
+    assert !rows.allows(2) && c.revert_target(2).is_none()
+    c.workspace.threads[0].status = "idle"
+    rows.review(c)
+    assert rows.allows(2)
+}
+
+test "messages inherited from a fork cannot be reverted" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    c.workspace.threads[0].raw = "{\"id\":\"x\",\"forkedFrom\":{\"threadId\":\"src\",\"throughItemId\":\"a2\"}}"
+    let rows = RevertRows.new()
+    rows.review(c)
+    for i in 0..c.timeline.items.len() { assert !rows.allows(i) && c.revert_target(i).is_none() }
+    c.workspace.threads[0].raw = "{\"id\":\"x\",\"forkedFrom\":{\"threadId\":\"src\",\"throughItemId\":\"a1\"}}"
+    rows = RevertRows.new()
+    rows.review(c)
+    assert !rows.allows(2) && rows.allows(4)
+}
+
+test "a refused revert keeps its key, so trying again asks about the same operation" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    let r = CheckpointRevert.new()
+    assert r.begin(mut c, 4, true) && r.open && !r.busy()
+    r.confirm(mut c)
+    assert r.busy()
+    let .Some(first) = revert_take(mut c, "thread-checkpoint-revert") else { assert false; return }
+    let sent = std.json.Cursor.new(first.body)
+    assert sent.str_or("checkpointItemId", "")? == "a2" && first.path.ends_with("/checkpoint-revert")
+    let key = sent.str_or("operationKey", "")?
+    let _ = c.accept(first, 503, "{\"error\":\"busy\"}", "")
+    assert r.update(mut c).is_none() && r.error == .Failed && r.open && !r.busy()
+    r.confirm(mut c)
+    assert revert_sent(mut r, mut c)? == key
+}
+
+test "closing and reopening the question after a lost reply still reuses the key" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    let r = CheckpointRevert.new()
+    assert r.begin(mut c, 4, false)
+    let key = revert_sent(mut r, mut c)?
+    c.epoch += 1
+    assert r.update(mut c).is_none() && r.error == .Ambiguous && !r.busy()
+    r.dismiss()
+    c.epoch -= 1
+    assert r.begin(mut c, 4, true)
+    r.confirm(mut c)
+    assert !key.is_empty() && r.key == key
+}
+
+test "a completed revert returns the prompt and a new one gets a new key" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    let r = CheckpointRevert.new()
+    assert r.begin(mut c, 4, false)
+    let before = r.key.clone()
+    let .Some(request) = revert_take(mut c, "thread-checkpoint-revert") else { assert false; return }
+    let _ = c.accept(request, 200, revert_reply("completed_local_only"), "")
+    let .Some(draft) = r.update(mut c) else { assert false; return }
+    assert draft.content.len() == 1 && draft.content[0].text == "third" && draft.thread == c.timeline.thread
+    assert !r.open && !r.busy() && r.local_only && r.unsettled.is_empty()
+    assert r.begin(mut c, 4, false) && r.key != before && !r.local_only
+}
+
+test "an unknown rollback result is not reported as success" {
+    for (outcome, error) in [("ambiguous", RevertError.Ambiguous), ("failed", RevertError.Failed)] {
+        let c = provide { std.sys.Host } { revert_connection()? }
+        let r = CheckpointRevert.new()
+        assert r.begin(mut c, 4, true)
+        r.confirm(mut c)
+        let .Some(request) = revert_take(mut c, "thread-checkpoint-revert") else { assert false; return }
+        let _ = c.accept(request, 200, revert_reply(outcome), "")
+        assert r.update(mut c).is_none() && r.error == error && r.open && r.unsettled.is_empty()
+    }
+}
+
+test "the question lists repositories that get files back and names the ones left alone" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    let id = c.timeline.thread.clone()
+    let r = CheckpointRevert.new()
+    assert r.begin(mut c, 4, true) && !r.files_known
+    let .Some(listing) = revert_take(mut c, "listFileCheckpoints") else { assert false; return }
+    let point = "\"threadId\":\"$id\",\"ref\":\"r\",\"commit\":\"c\",\"capturedAt\":\"2026-01-01T00:00:00Z\""
+    let captures = "[{\"checkpointItemId\":\"a2\",\"repositoryIds\":[\"\",\"api\"],$point}]"
+    let changes = "[{\"path\":\"a.ts\",\"status\":\"modified\",\"repositoryId\":\"api\"},{\"path\":\"b.ts\",\"status\":\"added\",\"repositoryId\":\"api\"},{\"path\":\"a.ts\",\"status\":\"modified\",\"repositoryId\":\"api\"},{\"path\":\"root.ts\",\"status\":\"modified\"}]"
+    let turns = "[{\"checkpointItemId\":\"a3\",\"baseCheckpointItemId\":\"a2\",\"baseRef\":\"b\",\"changedFiles\":$changes,$point}]"
+    let _ = c.accept(listing, 200, "{\"result\":{\"checkpoints\":$captures,\"turns\":$turns}}", "")
+    let _ = r.update(mut c)
+    assert r.files_known && r.has_files
+    let total = 0u64
+    for change in r.changed { let _ = change; total += 1 }
+    assert total == 4
+}
+
+test "chats in the same folder are counted without the reverted or archived ones" {
+    let c = provide { std.sys.Host } { revert_connection()? }
+    let own = c.workspace.threads[0].clone()
+    c.workspace.threads.clear()
+    for (id, tree, archived) in [(own.id.clone(), "", false), ("b", "", false), ("c", "/w", false), ("d", "", true)] {
+        let row = own.clone()
+        row.id = id.clone()
+        row.worktree = tree.clone()
+        row.archived = archived
+        c.workspace.threads.push(move row)
+    }
+    let r = CheckpointRevert.new()
+    assert r.begin(mut c, 4, true) && r.sharing(c) == 1
+}

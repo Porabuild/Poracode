@@ -28,6 +28,17 @@ pub fn skill_scan_payload(location:str, wsl:str) -> str {
     move out
 }
 
+/// A composer asks for the skills one agent will actually load, in the
+/// presentation it is about to use.
+pub fn composer_skill_scan_payload(location:str, agent:str, presentation:str) -> str {
+    let fields = skill_target_fields(location, "")
+    let out = "{\"agentKind\":${std.json.encode(agent)}"
+    if presentation == "gui" || presentation == "terminal" { out.push(",\"presentationMode\":\"$presentation\"") }
+    out.push(fields)
+    out.push("}")
+    move out
+}
+
 pub fn skill_toggle_payload(path:str, enabled:bool, location:str, wsl:str) -> str {
     let fields = skill_target_fields(location, wsl)
     "{\"absolutePath\":${std.json.encode(path)},\"enabled\":$enabled$fields}"

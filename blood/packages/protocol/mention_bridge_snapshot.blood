@@ -1,0 +1,306 @@
+/// Bounded cross-host transcript and snapshot formatting plus conversation
+/// item projection. Display text follows the persisted transcript truth rules;
+/// snapshots cap both per-message and total materialized content.
+namespace protocol
+
+pub const MENTION_BRIDGE_TRANSCRIPT_MAX_CHARS: u64 = 200000
+pub const MENTION_BRIDGE_HANDOFF_MESSAGE_MAX_CHARS: u64 = 6000
+pub const MENTION_BRIDGE_HANDOFF_ACTIVITY_MAX_CHARS: u64 = 500
+
+pub const MENTION_BRIDGE_MSG_SAME_HOST: str = "The `read_thread` tool is unavailable for this launch, so the recorded conversation is attached in this file."
+pub const MENTION_BRIDGE_MSG_OTHER_HOST: str = "This thread lives on another Poracode environment, so its recorded conversation is attached in this file rather than readable through `read_thread`."
+pub const MENTION_BRIDGE_MSG_CACHED_NOTE: str = "Note: The thread's host was unreachable when this message was sent; this file contains the transcript cached on this device."
+pub const MENTION_BRIDGE_MSG_RUNTIME_GAP_NOTE: str = "Note: The source host recorded a runtime history gap on this thread; some earlier turns may be missing."
+pub const MENTION_BRIDGE_MSG_EMPTY_TRANSCRIPT: str = "No transcript has been recorded for this thread yet."
+pub const MENTION_BRIDGE_MSG_TERMINAL_OMITTED: str = "[earlier terminal output omitted]"
+
+/// One projected conversation item returned by the scoped cross-host read.
+pub struct MentionBridgeConversationProjection {
+    pub item_id: str = ""
+    pub role: str = ""
+    pub kind: str = ""
+    pub state: str = ""
+    pub has_text: bool = false
+    pub text: str = ""
+    pub truncated: bool = false
+}
+
+/// One range-bounded snapshot attachment ready for the host upload route.
+pub struct MentionBridgeSnapshotFile {
+    pub file_name: str = ""
+    pub markdown: str = ""
+}
+
+/// Complete input for one referenced-thread Markdown attachment.
+pub struct MentionBridgeSnapshotInput {
+    pub label: str = ""
+    pub mention_id: str = ""
+    pub environment: str = ""
+    pub provider: str = ""
+    pub branch: str = ""
+    pub same_host: bool = false
+    pub used_cached_copy: bool = false
+    pub runtime_gap_notice: bool = false
+    pub has_transcript: bool = false
+    pub transcript: str = ""
+    pub runtime_items: Vec<MentionBridgeRuntimeItem> = []
+    pub terminal_scrollback: str = ""
+}
+
+priv struct MbsAssistantPayload {
+    texts: Vec<str> = []
+    authoritative: bool = false
+}
+
+struct MbsTranscriptRow {
+    tier: str = "conversation"
+    text: str = ""
+    is_user_message: bool = false
+}
+
+// ---- shared payload helpers ----
+
+priv fn mbs_has_nonwhite(text: str) -> bool {
+    for cp in text.chars() {
+        if !js_space(cp) { return true }
+    }
+    false
+}
+
+priv fn mbs_field_str(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    if value.kind()? is .Str { return .Some(value.as_str()?) }
+    .None
+}
+
+priv fn mbs_streams_text(streams: str, key: str) -> str {
+    if streams.is_empty() { return "" }
+    let root = std.json.Cursor.new(streams)
+    let read: Option<str> = try mbs_streams_text_checked(root, key)
+    read ?? ""
+}
+
+priv fn mbs_streams_text_checked(root: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if !(root.kind()? is .Object) { return "" }
+    let .Some(value) = root.get_field(key)? else { return "" }
+    if value.kind()? is .Str { return value.as_str()? }
+    ""
+}
+
+fn mbs_streams_joined(streams: str) -> str {
+    if streams.is_empty() { return "" }
+    let root = std.json.Cursor.new(streams)
+    let joined: Option<str> = try mbs_streams_joined_checked(root)
+    joined ?? ""
+}
+
+priv fn mbs_streams_joined_checked(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(root.kind()? is .Object) { return "" }
+    let out = ""
+    let walk = root
+    while walk.next_field()? is .Some(entry) {
+        let _ = entry.key_str()?
+        if entry.value.kind()? is .Str { out.push(entry.value.as_str()?) }
+    }
+    move out
+}
+
+priv fn mbs_payload_assistant_data(payload: str) -> Option<MbsAssistantPayload> {
+    if payload.is_empty() { return .None }
+    let root = std.json.Cursor.new(payload)
+    let parsed: Option<Option<MbsAssistantPayload>> = try mbs_payload_assistant_checked(root)
+    match parsed {
+        .Some(value) => value,
+        .None => .None
+    }
+}
+
+priv fn mbs_payload_assistant_checked(root: std.json.Cursor) -> Option<MbsAssistantPayload> fails { std.json.Bad } {
+    if !(root.kind()? is .Object) { return .None }
+    let .Some(content) = root.get_field("content")? else { return .None }
+    if !(content.kind()? is .Array) { return .None }
+    let texts: Vec<str> = []
+    let walk = root.field("content")?
+    while walk.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { continue }
+        let .Some(kind_value) = block.get_field("kind")? else { continue }
+        if !(kind_value.kind()? is .Str) || kind_value.as_str()? != "text" { continue }
+        let .Some(text_value) = block.get_field("text")? else { continue }
+        if text_value.kind()? is .Str { texts.push(text_value.as_str()?) }
+    }
+    if texts.is_empty() { return .None }
+    let authoritative = false
+    if root.get_field("displayAuthoritative")? is .Some(flag) {
+        if flag.kind()? is .Bool && flag.as_bool()? { authoritative = true }
+    }
+    .Some(MbsAssistantPayload { texts: move texts, authoritative })
+}
+
+priv fn mbs_joined_payload_text(texts: Vec<str>, authoritative: bool) -> str {
+    let parts: Vec<str> = []
+    for text in texts {
+        if !text.is_empty() { parts.push(text.clone()) }
+    }
+    let joined = std.text.join(parts, "\n")
+    if authoritative && !mbs_has_nonwhite(joined) { return "" }
+    joined
+}
+
+fn mbs_assistant_display_checked(item: MentionBridgeRuntimeItem) -> str fails { std.json.Bad } {
+    let stream = mbs_streams_text_checked_text(item.streams, "assistant_text")?
+    let payload = mbs_payload_assistant_data(item.payload)
+    if item.state == "completed" && payload is .Some(data) && data.authoritative {
+        let texts = data.texts.clone()
+        return mbs_joined_payload_text(texts, true)
+    }
+    if !stream.is_empty() { return move stream }
+    if payload is .Some(data) {
+        let texts = data.texts.clone()
+        return mbs_joined_payload_text(texts, false)
+    }
+    ""
+}
+
+priv fn mbs_streams_text_checked_text(streams: str, key: str) -> str fails { std.json.Bad } {
+    if streams.is_empty() { return "" }
+    let root = std.json.Cursor.new(streams)
+    mbs_streams_text_checked(root, key)?
+}
+
+priv fn mbs_assistant_display(item: MentionBridgeRuntimeItem) -> str {
+    let text: Option<str> = try mbs_assistant_display_checked(item)
+    text ?? ""
+}
+
+priv fn mbs_payload_valid_checked(root: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(root.kind()? is .Object) { return false }
+    let .Some(content) = root.get_field("content")? else { return false }
+    if !(content.kind()? is .Array) { return false }
+    let walk = root.field("content")?
+    while walk.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { return false }
+        let .Some(kind_value) = block.get_field("kind")? else { return false }
+        if !(kind_value.kind()? is .Str) { return false }
+        let kind = kind_value.as_str()?
+        if kind == "text" {
+            let .Some(text) = block.get_field("text")? else { return false }
+            if !(text.kind()? is .Str) { return false }
+        } else if kind == "skill" {
+            if mbs_field_str(block, "name")? is .None || mbs_field_str(block, "invocation")? is .None { return false }
+            if block.get_field("pluginId")? is .Some(value) {
+                if !(value.kind()? is .Str) || value.as_str()?.is_empty() { return false }
+            }
+            if block.get_field("pluginName")? is .Some(value) {
+                if !(value.kind()? is .Str) || value.as_str()?.is_empty() { return false }
+            }
+        } else if kind == "mcp" {
+            if mbs_field_str(block, "name")? is .None { return false }
+        } else if kind == "thread" {
+            let .Some(thread_id) = block.get_field("threadId")? else { return false }
+            if !(thread_id.kind()? is .Str) || thread_id.as_str()?.is_empty() { return false }
+            if mbs_field_str(block, "title")? is .None { return false }
+        } else if kind == "diff_comment" {
+            if mbs_field_str(block, "path")? is .None { return false }
+            let .Some(line) = block.get_field("lineNumber")? else { return false }
+            if !(line.kind()? is .Number) { return false }
+            let number = line.as_u64()?
+            if number == 0 || number > MENTION_BRIDGE_SAFE_INTEGER_MAX { return false }
+            let .Some(side_value) = block.get_field("side")? else { return false }
+            if !(side_value.kind()? is .Str) { return false }
+            let side = side_value.as_str()?
+            if side != "old" && side != "new" { return false }
+            let .Some(staged) = block.get_field("staged")? else { return false }
+            if !(staged.kind()? is .Bool) { return false }
+            if mbs_field_str(block, "body")? is .None { return false }
+        } else if kind == "image" {
+            if mbs_field_str(block, "mimeType")? is .None || mbs_field_str(block, "dataUrl")? is .None { return false }
+            if block.get_field("path")? is .Some(value) {
+                if !(value.kind()? is .Str) { return false }
+            }
+            if block.get_field("name")? is .Some(value) {
+                if !(value.kind()? is .Str) { return false }
+            }
+            if block.get_field("source")? is .Some(value) {
+                if !(value.kind()? is .Str) { return false }
+                let source = value.as_str()?
+                if source != "attachment" && source != "mention" { return false }
+            }
+        } else if kind == "file" {
+            if mbs_field_str(block, "path")? is .None { return false }
+            if block.get_field("name")? is .Some(value) {
+                if !(value.kind()? is .Str) { return false }
+            }
+            if block.get_field("mimeType")? is .Some(value) {
+                if !(value.kind()? is .Str) { return false }
+            }
+            if block.get_field("source")? is .Some(value) {
+                if !(value.kind()? is .Str) { return false }
+                let source = value.as_str()?
+                if source != "attachment" && source != "mention" { return false }
+            }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+fn mbs_payload_valid(payload: str) -> bool {
+    if payload.is_empty() { return false }
+    let root = std.json.Cursor.new(payload)
+    let result: Option<bool> = try mbs_payload_valid_checked(root)
+    result ?? false
+}
+
+fn mbs_conversation_block_text(block: std.json.Cursor, has_assistant: bool) -> str fails { std.json.Bad } {
+    let .Some(kind_value) = block.get_field("kind")? else { return "" }
+    if !(kind_value.kind()? is .Str) { return "" }
+    let kind = kind_value.as_str()?
+    if kind == "text" {
+        if has_assistant { return "" }
+        let .Some(text) = block.get_field("text")? else { return "" }
+        if text.kind()? is .Str { return text.as_str()? }
+        return ""
+    }
+    if kind == "skill" {
+        let name = mbs_field_str(block, "invocation")? ?? ""
+        if mbs_field_str(block, "pluginName")? is .Some(plugin) {
+            if !plugin.is_empty() { return "@$plugin" }
+        }
+        return move name
+    }
+    if kind == "mcp" {
+        let name = mbs_field_str(block, "name")? ?? ""
+        return "@$name"
+    }
+    if kind == "thread" {
+        let id = mbs_field_str(block, "threadId")? ?? ""
+        let title = mbs_field_str(block, "title")? ?? ""
+        let label = if title.is_empty() { id } else { title }
+        return "@$label"
+    }
+    if kind == "diff_comment" {
+        let path = mbs_field_str(block, "path")? ?? ""
+        let side = mbs_field_str(block, "side")? ?? "new"
+        let marker = if side == "old" { "-" } else { "+" }
+        let number: u64 = if block.get_field("lineNumber")? is .Some(line) { line.as_u64()? } else { 0 }
+        let staged = false
+        if block.get_field("staged")? is .Some(flag) {
+            if flag.kind()? is .Bool { staged = flag.as_bool()? }
+        }
+        let stage = if staged { "staged" } else { "unstaged" }
+        let body = trim_js(mbs_field_str(block, "body")? ?? "")
+        return "Review comment on $path:$marker$number ($stage):\n$body"
+    }
+    if kind == "file" {
+        let path = mbs_field_str(block, "path")? ?? ""
+        return "@$path"
+    }
+    if kind == "image" {
+        let path = mbs_field_str(block, "path")?
+        if path is .Some(value) { return "[image: $value]" }
+        if mbs_field_str(block, "name")? is .Some(value) { return "[image: $value]" }
+        return "[image: attachment]"
+    }
+    ""
+}

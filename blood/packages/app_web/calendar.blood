@@ -7,9 +7,9 @@ pub fn message_times(handle: u64, mut out: [i64]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     if !s.model.connection.timeline.pending_time { return 0 }
-    let n = s.model.connection.timeline.turns.len()
+    let times = s.model.connection.timeline.turn_times()
+    let n = times.len()
     if out.len() >= n {
-        let times = s.model.connection.timeline.turn_times()
         for i in 0..n { out[i] = times[i] }
     }
     n.to_u32()
@@ -19,7 +19,7 @@ pub fn message_times(handle: u64, mut out: [i64]) -> u32 {
 pub fn localize(handle: u64, now: i64, current: i32, offsets: [i32]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    if !s.model.connection.timeline.pending_time || offsets.len() != s.model.connection.timeline.turns.len() ||
+    if !s.model.connection.timeline.pending_time || offsets.len() != s.model.connection.timeline.turns.len() * 2 ||
         now < 0 || now > 9223372036854 || current < -86400 || current > 86400 { return false }
     let instant = std.time.Timestamp { ns: now * 1000000 }
     let date = std.time.at_offset(instant, current.to_i64()).date

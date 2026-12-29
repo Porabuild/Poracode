@@ -150,6 +150,30 @@ pub fn sidebar_rows_thread_from_state(row: Thread) -> SidebarRowsThread {
     }
 }
 
+/// The same row without its host document. The list keeps one of these per
+/// conversation, so comparing a new snapshot reads no JSON and copies no document.
+pub fn sidebar_rows_thread_facts(row: Thread) -> SidebarRowsThread {
+    SidebarRowsThread {
+        id: row.id.clone(), project_id: row.project.clone(), workspace_id: row.workspace_id.clone()
+        title: row.title.clone(), provider: row.provider.clone(), presentation: row.presentation.clone()
+        status: row.status.clone(), attention: row.attention.clone()
+        archived: row.archived, done: row.done, starred: row.starred
+        group_id: row.group_id.clone(), group_name: row.group_name.clone()
+        worktree_path: row.worktree.clone(), worktree_branch: row.worktree_branch.clone()
+        created_at: row.created.clone(), updated_at: row.updated.clone(), remote_server: row.remote_server.clone()
+    }
+}
+
+/// Whether the facts still describe the row. Runs for every row, so it only compares.
+@budget(max_heap_allocs: 0)
+pub fn sidebar_rows_facts_match(a: SidebarRowsThread, row: Thread) -> bool {
+    a.id == row.id && a.status == row.status && a.updated_at == row.updated && a.title == row.title &&
+        a.done == row.done && a.starred == row.starred && a.archived == row.archived &&
+        a.attention == row.attention && a.project_id == row.project && a.workspace_id == row.workspace_id &&
+        a.group_id == row.group_id && a.group_name == row.group_name && a.worktree_path == row.worktree &&
+        a.worktree_branch == row.worktree_branch && a.presentation == row.presentation
+}
+
 /// Adapts a parsed host project row, reading optional fields from its retained JSON.
 pub fn sidebar_rows_project_from_state(row: Project) -> SidebarRowsProject {
     let source = std.json.Cursor.new(row.raw)

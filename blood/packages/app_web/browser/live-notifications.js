@@ -25,7 +25,10 @@ export function liveNotifications(port, redraw, browser = globalThis) {
   }
   function sound() {
     try {
-      audio ??= new browser.Audio(new URL("./notification.mp3", import.meta.url).href);
+      if (!audio) {
+        audio = new browser.Audio(new URL("./notification.mp3", import.meta.url).href);
+        audio.volume = 0.4;
+      }
       audio.currentTime = 0;
       void Promise.resolve(audio.play()).catch(() => {});
     } catch {

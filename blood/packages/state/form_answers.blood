@@ -1,0 +1,289 @@
+/// Portable projection for non-blocking message reply forms and recovered
+/// answers over the existing ChatWindowStore item snapshot. No second chat
+/// store is introduced; projection caches by thread identity and structural
+/// version, so content deltas and unrelated item updates reuse the result.
+namespace state
+
+@derive(Copy, Eq)
+pub enum MessageReplyFormState {
+    None
+    Pending
+    Answered
+}
+
+@derive(Eq)
+pub struct MessageReplyFormAnswerEntry {
+    pub item_id: str = ""
+    pub answer: protocol.MessageReplyAnswerPayload = protocol.MessageReplyAnswerPayload {}
+}
+
+@derive(Eq)
+pub struct MessageReplyFormStateEntry {
+    pub item_id: str = ""
+    pub state: MessageReplyFormState = .None
+}
+
+@derive(Eq)
+pub struct MessageReplyFormsView {
+    pub pending_ids: Vec<str> = []
+    pub answers: Vec<MessageReplyFormAnswerEntry> = []
+    pub reply_states: Vec<MessageReplyFormStateEntry> = []
+    pub cache_hit: bool = false
+}
+
+priv struct FormAnswersCacheEntry {
+    thread_id: str = ""
+    item_ids: Vec<str> = []
+    structural_version: u64 = 0
+    pending_ids: Vec<str> = []
+    answers: Vec<MessageReplyFormAnswerEntry> = []
+    reply_states: Vec<MessageReplyFormStateEntry> = []
+}
+
+priv struct FormAnswersProjection {
+    pending_ids: Vec<str> = []
+    answers: Vec<MessageReplyFormAnswerEntry> = []
+    reply_states: Vec<MessageReplyFormStateEntry> = []
+}
+
+/// Per-thread cache keyed by ordered item identities and structural version.
+pub struct MessageReplyFormsCache {
+    entries: Vec<FormAnswersCacheEntry> = []
+}
+
+pub fn MessageReplyFormsCache.new() -> MessageReplyFormsCache {
+    MessageReplyFormsCache {}
+}
+
+priv fn fa_state_value(states: Vec<MessageReplyFormStateEntry>, item_id: str) -> MessageReplyFormState {
+    for entry in states {
+        if entry.item_id == item_id { return entry.state }
+    }
+    .None
+}
+
+priv fn fa_set_reply_state(mut states: Vec<MessageReplyFormStateEntry>, item_id: str, value: MessageReplyFormState) {
+    for i in 0..states.len() {
+        if states[i].item_id == item_id {
+            states[i].state = value
+            return
+        }
+    }
+    states.push(MessageReplyFormStateEntry { item_id: item_id.clone(), state: value })
+}
+
+priv fn fa_set_answer(mut answers: Vec<MessageReplyFormAnswerEntry>, item_id: str, answer: protocol.MessageReplyAnswerPayload) {
+    for i in 0..answers.len() {
+        if answers[i].item_id == item_id {
+            answers[i].answer = answer.clone()
+            return
+        }
+    }
+    answers.push(MessageReplyFormAnswerEntry { item_id: item_id.clone(), answer: answer.clone() })
+}
+
+priv fn fa_source_form(thread: ChatWindowThreadRuntime, item_id: str) -> Option<protocol.MessageReplyForm> {
+    let .Some(item) = thread.items.get_cloned(item_id.clone()) else { return .None }
+    if item.item_type != "assistant_message" || !item.parent_item_id.is_empty() { return .None }
+    protocol.form_answers_read_reply_form(item.payload_json)
+}
+
+priv fn fa_project(store: ChatWindowStore, thread_id: str, ids: Vec<str>) -> FormAnswersProjection {
+    let pending_ids: Vec<str> = []
+    let answers: Vec<MessageReplyFormAnswerEntry> = []
+    let reply_states: Vec<MessageReplyFormStateEntry> = []
+    let .Some(thread) = store.threads.get_cloned(thread_id) else {
+        return FormAnswersProjection {}
+    }
+    for id in ids {
+        let .Some(item) = thread.items.get_cloned(id.clone()) else { continue }
+        if !item.parent_item_id.is_empty() { continue }
+        if item.item_type == "assistant_message" {
+            if protocol.form_answers_read_reply_form(item.payload_json) is .Some(form) {
+                pending_ids.push(item.id.clone())
+            }
+            continue
+        }
+        if item.item_type != "user_message" { continue }
+        let payload = item.payload_json.clone()
+        let delivery = protocol.form_answers_read_delivery(payload)
+        if delivery == "failed" { continue }
+        let question_answer = protocol.form_answers_read_question_answer(payload)
+        let all_text = for i in 0..item.content.len() {
+            if item.content[i].kind != "text" {
+                break false
+            }
+        } else { true }
+        let prompt = ""
+        if all_text {
+            for i in 0..item.content.len() {
+                prompt.push(item.content[i].text.clone())
+            }
+        }
+        let answer: Option<protocol.MessageReplyAnswerPayload> = question_answer.clone()
+        let source_ids: Vec<str> = pending_ids.clone()
+        let correlated = false
+        if question_answer is .Some(qa) {
+            if qa.source_item_id is .Some(source_id) {
+                let filtered: Vec<str> = []
+                for i in 0..pending_ids.len() {
+                    if pending_ids[i] == source_id { filtered.push(pending_ids[i].clone()) }
+                }
+                source_ids = move filtered
+            } else {
+                let index = pending_ids.len()
+                while index > 0 {
+                    index -= 1
+                    let candidate = pending_ids[index].clone()
+                    if fa_state_value(reply_states, candidate) == .Pending { continue }
+                    let .Some(form) = fa_source_form(thread, candidate) else { continue }
+                    if !protocol.form_answers_answer_matches_form(form, qa) { continue }
+                    let single: Vec<str> = []
+                    single.push(candidate.clone())
+                    source_ids = move single
+                    correlated = true
+                    break
+                }
+                if answer.is_some() && !correlated { source_ids.clear() }
+            }
+        } else {
+            let index = pending_ids.len()
+            while index > 0 {
+                index -= 1
+                let candidate = pending_ids[index].clone()
+                if fa_state_value(reply_states, candidate) == .Pending { continue }
+                let .Some(form) = fa_source_form(thread, candidate) else { continue }
+                if prompt.is_empty() { continue }
+                let parsed = protocol.form_answers_read_answer(form, prompt)
+                let .Some(found) = parsed else { continue }
+                answer = .Some(found)
+                let single: Vec<str> = []
+                single.push(candidate.clone())
+                source_ids = move single
+                correlated = true
+                break
+            }
+            if answer.is_some() && !correlated { source_ids.clear() }
+        }
+        if delivery == "pending" {
+            for source_id in source_ids {
+                fa_set_reply_state(mut reply_states, source_id, .Pending)
+            }
+        } else {
+            let remaining: Vec<str> = []
+            for i in 0..pending_ids.len() {
+                let pending = pending_ids[i].clone()
+                if !source_ids.contains(pending) { remaining.push(pending_ids[i].clone()) }
+            }
+            pending_ids = move remaining
+            for source_id in source_ids {
+                fa_set_reply_state(mut reply_states, source_id, .Answered)
+            }
+        }
+        if all_text && answer is .Some(found_answer) {
+            fa_set_answer(mut answers, item.id, found_answer)
+        }
+    }
+    FormAnswersProjection { pending_ids, answers, reply_states }
+}
+
+/// Project pending reply forms, durable/recovered answers and per-form reply
+/// states. Cache hits reuse the snapshot when item ids and structural version
+/// are unchanged; a structural change recomputes and replaces the entry.
+pub fn MessageReplyFormsCache.select(
+    mut cache: MessageReplyFormsCache,
+    store: ChatWindowStore,
+    thread_id: str,
+) -> MessageReplyFormsView {
+    let ids: Vec<str> = []
+    let version = 0u64
+    let thread_opt = store.threads.get_cloned(thread_id)
+    if thread_opt is .Some(thread) {
+        ids = thread.item_ids.clone()
+        version = thread.structural_version
+    }
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].thread_id == thread_id &&
+            cache.entries[i].structural_version == version &&
+            cache.entries[i].item_ids == ids {
+            return MessageReplyFormsView {
+                pending_ids: cache.entries[i].pending_ids.clone(),
+                answers: cache.entries[i].answers.clone(),
+                reply_states: cache.entries[i].reply_states.clone(),
+                cache_hit: true,
+            }
+        }
+    }
+    let projection = fa_project(store, thread_id, ids)
+    let view = MessageReplyFormsView {
+        pending_ids: projection.pending_ids.clone(),
+        answers: projection.answers.clone(),
+        reply_states: projection.reply_states.clone(),
+        cache_hit: false,
+    }
+    let replaced = for i in 0..cache.entries.len() {
+        if cache.entries[i].thread_id == thread_id {
+            cache.entries[i].item_ids = ids.clone()
+            cache.entries[i].structural_version = version
+            cache.entries[i].pending_ids = projection.pending_ids.clone()
+            cache.entries[i].answers = projection.answers.clone()
+            cache.entries[i].reply_states = projection.reply_states.clone()
+            break true
+        }
+    } else { false }
+    if !replaced {
+        if cache.entries.len() >= 500 { cache.entries.clear() }
+        cache.entries.push(FormAnswersCacheEntry {
+            thread_id: thread_id.clone(),
+            item_ids: ids,
+            structural_version: version,
+            pending_ids: projection.pending_ids,
+            answers: projection.answers,
+            reply_states: projection.reply_states,
+        })
+    }
+    move view
+}
+
+pub fn form_answers_select_pending_ids(view: MessageReplyFormsView) -> Vec<str> {
+    view.pending_ids.clone()
+}
+
+pub fn form_answers_select_answer(
+    view: MessageReplyFormsView,
+    item_id: str,
+) -> Option<protocol.MessageReplyAnswerPayload> {
+    for entry in view.answers {
+        if entry.item_id == item_id { return .Some(entry.answer.clone()) }
+    }
+    .None
+}
+
+pub fn form_answers_select_state(view: MessageReplyFormsView, item_id: str) -> MessageReplyFormState {
+    for entry in view.reply_states {
+        if entry.item_id == item_id { return entry.state }
+    }
+    .None
+}
+
+/// Reply docks stay available for an idle thread; archived threads and an
+/// inactive thread without resumable configuration disable the form.
+priv fn form_answers_thread_available(
+    archived: bool,
+    status: str,
+    can_resume_with_config: bool,
+) -> bool {
+    !archived && (status != "inactive" || can_resume_with_config)
+}
+
+/// Item adapter for the shared fallback-hiding check using the raw payload and
+/// the display text selected by the caller.
+pub fn form_answers_item_hidden_fallback(item: Item, display_text: str) -> bool {
+    let chat = transcript_images_chat_window_item(item)
+    protocol.form_answers_hidden_fallback(
+        chat.item_type,
+        chat.parent_item_id,
+        item.payload,
+        display_text,
+    )
+}

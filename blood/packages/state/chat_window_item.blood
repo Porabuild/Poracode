@@ -27,6 +27,7 @@ pub struct ChatWindowItem {
     pub state: str = "completed"
     pub parent_item_id: str = ""
     pub observed_live: bool = false
+    pub details_deferred: bool = false
     pub name: str = ""
     pub title: str = ""
     pub status: str = ""

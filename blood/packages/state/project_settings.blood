@@ -1,0 +1,554 @@
+/// Authoritative root project settings hydration. One entry per resident
+/// project resolves its host owner, reads `project-settings` through the
+/// shared Connection receipt lifecycle and fences responses by connection
+/// session, project owner and row lifetime. Responses merge only the private
+/// `mcpServers` field into the existing row, never project membership.
+namespace state
+
+pub const PROJECT_SETTINGS_OFFLINE_ERROR: str = "The desktop's own server is not connected. Your change was not saved."
+
+@derive(Copy, Eq)
+pub enum ProjectSettingsReadKind { Display, Authoritative }
+
+@derive(Copy, Eq)
+pub enum ProjectSettingsOwnerKind { Local, Managed, Paired }
+
+@derive(Eq)
+pub struct ProjectSettingsOwner {
+    pub kind: ProjectSettingsOwnerKind = .Local
+    pub remote_server: str = ""
+    pub host_project_id: str = ""
+}
+
+pub struct ProjectSettingsOutcome {
+    pub id: u64 = 0
+    pub project_id: str = ""
+    pub kind: ProjectSettingsReadKind = .Display
+    pub pending: bool = false
+    pub ok: bool = false
+    pub fenced: bool = false
+    pub superseded: bool = false
+    pub servers: Vec<protocol.McpServer> = []
+    pub error: str = ""
+}
+
+priv struct ProjectSettingsEntry {
+    id: u64 = 0
+    project_id: str = ""
+    owner: ProjectSettingsOwner = ProjectSettingsOwner {}
+    authority: TreeAuthority = TreeAuthority {}
+    loaded: bool = false
+    next_read_seq: u64 = 0
+    last_applied_read_seq: u64 = 0
+    display_read_seq: u64 = 0
+    last_field_raw: str = "null"
+}
+
+priv struct ProjectSettingsRead {
+    id: u64 = 0
+    entry_id: u64 = 0
+    project_id: str = ""
+    owner: ProjectSettingsOwner = ProjectSettingsOwner {}
+    authority: TreeAuthority = TreeAuthority {}
+    kind: ProjectSettingsReadKind = .Display
+    read_seq: u64 = 0
+    token: u64 = 0
+    settings_raw: str = "null"
+}
+
+@derive(Copy)
+priv struct ProjectSettingsReadOrder {
+    id: u64 = 0
+    read_seq: u64 = 0
+}
+
+pub struct ProjectSettings {
+    /// True when the selected host owns unprojected rows (managed host);
+    /// false keeps unprojected rows local-authoritative and never fetched.
+    pub managed_root: bool = true
+    priv session: TreeAuthority = TreeAuthority {}
+    priv bound: bool = false
+    priv next_entry: u64 = 1
+    priv next_read: u64 = 1
+    priv entries: Vec<ProjectSettingsEntry> = []
+    priv reads: Vec<ProjectSettingsRead> = []
+    priv outcomes: Vec<ProjectSettingsOutcome> = []
+}
+
+pub fn ProjectSettings.new() -> ProjectSettings { ProjectSettings {} }
+
+/// Drain outcomes for completed pending reads and for reads fenced by a row
+/// or connection lifetime change. Immediate calls return their outcome.
+pub fn ProjectSettings.take_outcomes(mut s: ProjectSettings) -> Vec<ProjectSettingsOutcome> {
+    std.mem.replace(mut s.outcomes, [])
+}
+
+pub fn ProjectSettings.pending_count(s: ProjectSettings) -> u64 { s.reads.len() }
+
+pub fn ProjectSettings.entry_count(s: ProjectSettings) -> u64 { s.entries.len() }
+
+priv fn pset_authority(c: Connection) -> TreeAuthority { tree_authority_capture(c) }
+
+priv fn pset_same_identity(a: TreeAuthority, b: TreeAuthority) -> bool {
+    a.host == b.host && a.client == b.client && a.endpoint == b.endpoint
+}
+
+priv fn pset_owner_matches(a: ProjectSettingsOwner, b: ProjectSettingsOwner) -> bool {
+    a.kind == b.kind && a.remote_server == b.remote_server && a.host_project_id == b.host_project_id
+}
+
+priv fn pset_owner_for(project: Project, managed_root: bool) -> ProjectSettingsOwner {
+    let row = project_sync_row(project)
+    if row.home { return ProjectSettingsOwner {} }
+    if project_sync_row_hosted(row) {
+        return ProjectSettingsOwner {
+            kind: .Paired, remote_server: row.remote_server.clone(),
+            host_project_id: row.remote_id.clone()
+        }
+    }
+    if managed_root && !row.id.is_empty() {
+        return ProjectSettingsOwner { kind: .Managed, host_project_id: row.id.clone() }
+    }
+    ProjectSettingsOwner {}
+}
+
+priv fn pset_project_index(c: Connection, project_id: str) -> Option<u64> {
+    c.workspace.projects.find_index { row => row.id == project_id }
+}
+
+priv fn pset_current_row(c: Connection, project_id: str) -> Option<Project> {
+    let found = pset_project_index(c, project_id)
+    let .Some(index) = found else { return .None }
+    .Some(c.workspace.projects[index].clone())
+}
+
+priv fn pset_entry_index(s: ProjectSettings, project_id: str) -> Option<u64> {
+    s.entries.find_index { entry => entry.project_id == project_id }
+}
+
+priv fn pset_entry_by_id(s: ProjectSettings, entry_id: u64) -> Option<u64> {
+    s.entries.find_index { entry => entry.id == entry_id }
+}
+
+priv fn pset_read_index(s: ProjectSettings, read_id: u64) -> Option<u64> {
+    s.reads.find_index { read => read.id == read_id }
+}
+
+priv fn pset_fenced(mut s: ProjectSettings, read: ProjectSettingsRead) {
+    if read.kind == .Display {
+        s.outcomes.push(ProjectSettingsOutcome {
+            id: read.id, project_id: read.project_id.clone(), kind: .Display,
+            pending: false, ok: true, fenced: true
+        })
+    } else {
+        s.outcomes.push(ProjectSettingsOutcome {
+            id: read.id, project_id: read.project_id.clone(), kind: .Authoritative,
+            pending: false, ok: false, fenced: true, error: PROJECT_OPTIONS_MCP_ERROR.clone()
+        })
+    }
+}
+
+priv fn pset_fail(mut s: ProjectSettings, read: ProjectSettingsRead, error: str) {
+    s.outcomes.push(ProjectSettingsOutcome {
+        id: read.id, project_id: read.project_id.clone(), kind: read.kind,
+        pending: false, ok: false, fenced: false, error: error.clone()
+    })
+}
+
+priv fn pset_cleanup_read(mut c: Connection, read: ProjectSettingsRead) {
+    if read.token == 0 { return }
+    let current = pset_authority(c)
+    if !pset_same_identity(read.authority, current) { return }
+    if read.authority.epoch == current.epoch {
+        let _ = c.retract(read.token)
+    } else {
+        c.retire_epoch(read.token, read.authority.epoch)
+    }
+}
+
+priv fn pset_retire_entry_at(mut s: ProjectSettings, mut c: Connection, index: u64) {
+    if index >= s.entries.len() { return }
+    let entry = s.entries[index].clone()
+    let _ = s.entries.try_remove(index)
+    let i = 0u64
+    while i < s.reads.len() {
+        if s.reads[i].entry_id != entry.id { i += 1; continue }
+        let read = s.reads[i].clone()
+        let _ = s.reads.try_remove(i)
+        pset_cleanup_read(mut c, read)
+        pset_fenced(mut s, read)
+    }
+}
+
+priv fn pset_retire_all(mut s: ProjectSettings, mut c: Connection) {
+    let reads = std.mem.replace(mut s.reads, [])
+    for read in reads {
+        pset_cleanup_read(mut c, read)
+        pset_fenced(mut s, read)
+    }
+    s.entries.clear()
+}
+
+priv fn pset_observe_session(mut s: ProjectSettings, mut c: Connection) {
+    let live = pset_authority(c)
+    if !s.bound {
+        s.session = move live
+        s.bound = true
+        return
+    }
+    if !tree_authority_matches(s.session, c) {
+        pset_retire_all(mut s, mut c)
+        s.session = move live
+    }
+}
+
+priv fn pset_observe_rows(mut s: ProjectSettings, mut c: Connection) {
+    let i = 0u64
+    while i < s.entries.len() {
+        let entry = s.entries[i].clone()
+        let row_opt = pset_current_row(c, entry.project_id)
+        let .Some(project) = row_opt else {
+            pset_retire_entry_at(mut s, mut c, i)
+            continue
+        }
+        let owner = pset_owner_for(project, s.managed_root)
+        if !pset_owner_matches(entry.owner, owner) {
+            pset_retire_entry_at(mut s, mut c, i)
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn pset_observe(mut s: ProjectSettings, mut c: Connection) {
+    pset_observe_session(mut s, mut c)
+    pset_observe_rows(mut s, mut c)
+}
+
+priv fn pset_entry_for(
+    mut s: ProjectSettings, mut c: Connection, project_id: str, owner: ProjectSettingsOwner,
+) -> u64 {
+    let found = pset_entry_index(s, project_id)
+    if found is .Some(index) {
+        if pset_owner_matches(s.entries[index].owner, owner) &&
+            tree_authority_matches(s.entries[index].authority, c) {
+            return index
+        }
+        pset_retire_entry_at(mut s, mut c, index)
+    }
+    let entry_id = s.next_entry
+    s.next_entry += 1
+    let authority = pset_authority(c)
+    s.entries.push(ProjectSettingsEntry {
+        id: entry_id, project_id: project_id.clone(), owner: owner.clone(), authority: move authority
+    })
+    s.entries.len() - 1
+}
+
+priv fn pset_issue_read(
+    mut s: ProjectSettings, mut c: Connection, project_id: str, entry_index: u64,
+    owner: ProjectSettingsOwner, kind: ProjectSettingsReadKind,
+) -> ProjectSettingsOutcome {
+    if c.phase != .Live || c.host_id.is_empty() {
+        let error = if owner.kind == .Managed {
+            PROJECT_SETTINGS_OFFLINE_ERROR.clone()
+        } else { PROJECT_OPTIONS_MCP_ERROR.clone() }
+        return ProjectSettingsOutcome { project_id: project_id.clone(), kind, error: move error }
+    }
+    if !c.permits("project-settings") {
+        return ProjectSettingsOutcome {
+            project_id: project_id.clone(), kind, error: PROJECT_OPTIONS_MCP_ERROR.clone()
+        }
+    }
+    let path = protocol.project_sync_project_settings_path(owner.host_project_id)
+    if path.is_empty() {
+        return ProjectSettingsOutcome {
+            project_id: project_id.clone(), kind, error: PROJECT_OPTIONS_MCP_ERROR.clone()
+        }
+    }
+    let token_opt: Option<u64> = try c.request_json("project-settings", Command { path: path.clone() })
+    let .Some(token) = token_opt else {
+        return ProjectSettingsOutcome {
+            project_id: project_id.clone(), kind, error: PROJECT_OPTIONS_MCP_ERROR.clone()
+        }
+    }
+    let settings_raw = if pset_current_row(c, project_id) is .Some(project) {
+        protocol.project_sync_field_raw(project.raw, "mcpServers")
+    } else { "null" }
+    let read_id = s.next_read
+    s.next_read += 1
+    let seq = s.entries[entry_index].next_read_seq + 1
+    s.entries[entry_index].next_read_seq = seq
+    let authority = pset_authority(c)
+    let entry_id = s.entries[entry_index].id
+    s.reads.push(ProjectSettingsRead {
+        id: read_id, entry_id, project_id: project_id.clone(), owner: owner.clone(),
+        authority: move authority, kind, read_seq: seq, token, settings_raw: move settings_raw
+    })
+    if kind == .Display { s.entries[entry_index].display_read_seq = seq }
+    ProjectSettingsOutcome {
+        id: read_id, project_id: project_id.clone(), kind, pending: true, ok: false
+    }
+}
+
+/// Display cache path: coalesces concurrent needs per project and trusts the
+/// loaded marker after a successful read. Failures keep the row unloaded.
+pub fn project_settings_ensure_loaded(
+    mut s: ProjectSettings, mut c: Connection, project_id: str,
+) -> ProjectSettingsOutcome {
+    pset_observe(mut s, mut c)
+    let row_opt = pset_current_row(c, project_id)
+    let .Some(project) = row_opt else {
+        return ProjectSettingsOutcome {
+            project_id: project_id.clone(), kind: .Display, error: PROJECT_OPTIONS_MCP_ERROR.clone()
+        }
+    }
+    let owner = pset_owner_for(project, s.managed_root)
+    if owner.kind == .Local {
+        return ProjectSettingsOutcome { project_id: project_id.clone(), kind: .Display, ok: true }
+    }
+    let entry_index = pset_entry_for(mut s, mut c, project_id, owner)
+    if s.entries[entry_index].loaded {
+        return ProjectSettingsOutcome { project_id: project_id.clone(), kind: .Display, ok: true }
+    }
+    let pending_seq = s.entries[entry_index].display_read_seq
+    if pending_seq != 0 {
+        let entry_id = s.entries[entry_index].id
+        let read_index = s.reads.find_index {
+            read => read.entry_id == entry_id && read.kind == .Display && read.read_seq == pending_seq
+        }
+        if read_index is .Some(index) {
+            let read = s.reads[index].clone()
+            return ProjectSettingsOutcome {
+                id: read.id, project_id: project_id.clone(), kind: .Display, pending: true
+            }
+        }
+    }
+    pset_issue_read(mut s, mut c, project_id, entry_index, owner, .Display)
+}
+
+/// Authoritative commit path: always re-reads the endpoint instead of
+/// serving the display cache, so an absolute write cannot clobber a change
+/// another client made after the first load.
+pub fn project_settings_load_authoritative(
+    mut s: ProjectSettings, mut c: Connection, project_id: str,
+) -> ProjectSettingsOutcome {
+    pset_observe(mut s, mut c)
+    let row_opt = pset_current_row(c, project_id)
+    let .Some(project) = row_opt else {
+        return ProjectSettingsOutcome {
+            project_id: project_id.clone(), kind: .Authoritative,
+            error: PROJECT_OPTIONS_MCP_ERROR.clone()
+        }
+    }
+    let owner = pset_owner_for(project, s.managed_root)
+    if owner.kind == .Local {
+        return ProjectSettingsOutcome {
+            project_id: project_id.clone(), kind: .Authoritative, ok: true,
+            servers: project_sync_row_mcp_list(project.raw)
+        }
+    }
+    let entry_index = pset_entry_for(mut s, mut c, project_id, owner)
+    pset_issue_read(mut s, mut c, project_id, entry_index, owner, .Authoritative)
+}
+
+priv fn pset_entry_for_read(
+    s: ProjectSettings, c: Connection, read: ProjectSettingsRead,
+) -> Option<u64> {
+    let found = pset_entry_by_id(s, read.entry_id)
+    let .Some(index) = found else { return .None }
+    if s.entries[index].project_id != read.project_id ||
+        !pset_owner_matches(s.entries[index].owner, read.owner) ||
+        !tree_authority_matches(s.entries[index].authority, c) ||
+        !tree_authority_matches(read.authority, c) {
+        return .None
+    }
+    let row_opt = pset_current_row(c, read.project_id)
+    let .Some(project) = row_opt else { return .None }
+    let owner = pset_owner_for(project, s.managed_root)
+    if !pset_owner_matches(owner, read.owner) { return .None }
+    .Some(index)
+}
+
+priv fn pset_write_servers(
+    mut c: Connection, project_id: str, servers: Vec<protocol.McpServer>,
+) -> Option<Project> {
+    let found = pset_project_index(c, project_id)
+    let .Some(index) = found else { return .None }
+    let current = c.workspace.projects[index].clone()
+    let patch = protocol.project_sync_mcp_servers_patch(servers)
+    let patched: Option<Project> = try project_sync_row_patched(current, patch)
+    let .Some(next_row) = patched else { return .None }
+    if next_row.raw != c.workspace.projects[index].raw {
+        c.workspace.projects[index] = next_row.clone()
+        c.revision += 1
+    }
+    .Some(move next_row)
+}
+
+priv fn pset_handle_reply(
+    mut s: ProjectSettings, mut c: Connection, read: ProjectSettingsRead, reply: Receipt,
+) {
+    let entry_opt = pset_entry_for_read(s, c, read)
+    let .Some(entry_index) = entry_opt else {
+        pset_fenced(mut s, read)
+        return
+    }
+    if !reply.ok() {
+        let message = if reply.explanation().is_empty() {
+            reply.error.clone()
+        } else { reply.explanation().to_owned() }
+        let error = message.clone()
+        if error.is_empty() { error = PROJECT_OPTIONS_MCP_ERROR.clone() }
+        pset_fail(mut s, read, error)
+        return
+    }
+    let parsed: Option<Vec<protocol.McpServer>> = try protocol.mcp_project_servers(reply.data)
+    let .Some(servers) = parsed else {
+        pset_fail(mut s, read, PROJECT_OPTIONS_MCP_ERROR.clone())
+        return
+    }
+    if read.read_seq < s.entries[entry_index].last_applied_read_seq {
+        let servers_now: Vec<protocol.McpServer> = if read.kind == .Authoritative {
+            let row_opt = pset_current_row(c, read.project_id)
+            if row_opt is .Some(project) { project_sync_row_mcp_list(project.raw) } else { [] }
+        } else { [] }
+        s.outcomes.push(ProjectSettingsOutcome {
+            id: read.id, project_id: read.project_id.clone(), kind: read.kind,
+            pending: false, ok: true, superseded: true, servers: move servers_now
+        })
+        return
+    }
+    let row_opt = pset_current_row(c, read.project_id)
+    let .Some(row) = row_opt else {
+        pset_fenced(mut s, read)
+        return
+    }
+    let current_field = protocol.project_sync_field_raw(row.raw, "mcpServers")
+    if current_field != read.settings_raw &&
+        current_field != s.entries[entry_index].last_field_raw {
+        if read.kind == .Display {
+            s.outcomes.push(ProjectSettingsOutcome {
+                id: read.id, project_id: read.project_id.clone(), kind: .Display,
+                pending: false, ok: true, fenced: true
+            })
+        } else {
+            s.outcomes.push(ProjectSettingsOutcome {
+                id: read.id, project_id: read.project_id.clone(), kind: .Authoritative,
+                pending: false, ok: false, fenced: true, error: PROJECT_OPTIONS_MCP_ERROR.clone()
+            })
+        }
+        return
+    }
+    let next_field = "null"
+    if !(servers.is_empty() && !protocol.project_sync_row_has(row.raw, "mcpServers")) {
+        let written = pset_write_servers(mut c, read.project_id, servers)
+        let .Some(project) = written else {
+            pset_fail(mut s, read, PROJECT_OPTIONS_MCP_ERROR.clone())
+            return
+        }
+        next_field = protocol.project_sync_field_raw(project.raw, "mcpServers")
+    }
+    s.entries[entry_index].loaded = true
+    s.entries[entry_index].last_applied_read_seq = read.read_seq
+    s.entries[entry_index].last_field_raw = next_field
+    let result_servers: Vec<protocol.McpServer> = []
+    if read.kind == .Authoritative { result_servers = move servers }
+    s.outcomes.push(ProjectSettingsOutcome {
+        id: read.id, project_id: read.project_id.clone(), kind: read.kind,
+        pending: false, ok: true, servers: move result_servers
+    })
+}
+
+/// Observe connection authority and row lifetime, consume completed receipts
+/// newest read first, and apply only current responses. Call once per reducer
+/// pass and after project membership changes.
+pub fn project_settings_update(mut s: ProjectSettings, mut c: Connection) {
+    pset_observe(mut s, mut c)
+    let order: Vec<ProjectSettingsReadOrder> = []
+    for read in s.reads {
+        order.push(ProjectSettingsReadOrder { id: read.id, read_seq: read.read_seq })
+    }
+    order.sort_by { a, b =>
+        let by_seq = b.read_seq.cmp(a.read_seq)
+        if by_seq == .Equal { b.id.cmp(a.id) } else { by_seq }
+    }
+    for item in order {
+        let found = pset_read_index(s, item.id)
+        let .Some(index) = found else { continue }
+        let read = s.reads[index].clone()
+        let receipt = c.receipt(read.token)
+        let .Some(reply) = receipt else { continue }
+        let _ = s.reads.try_remove(index)
+        let entry_opt = pset_entry_by_id(s, read.entry_id)
+        if entry_opt is .Some(entry_index) {
+            if s.entries[entry_index].display_read_seq == read.read_seq {
+                s.entries[entry_index].display_read_seq = 0
+            }
+        }
+        pset_handle_reply(mut s, mut c, read, reply)
+    }
+}
+
+/// True once the row's private settings are known or need no fetch at all.
+/// An undefined private projection is unknown, never configured-empty.
+pub fn project_settings_is_loaded(s: ProjectSettings, c: Connection, project: Project) -> bool {
+    let project_id = project.id.clone()
+    let owner = pset_owner_for(project, s.managed_root)
+    if owner.kind == .Local { return true }
+    if !s.bound || !tree_authority_matches(s.session, c) { return false }
+    let found = pset_entry_index(s, project_id)
+    let .Some(index) = found else { return false }
+    if !s.entries[index].loaded || !pset_owner_matches(s.entries[index].owner, owner) ||
+        !tree_authority_matches(s.entries[index].authority, c) {
+        return false
+    }
+    let row_opt = pset_current_row(c, project_id)
+    let .Some(row) = row_opt else { return false }
+    let current = pset_owner_for(row, s.managed_root)
+    pset_owner_matches(current, owner)
+}
+
+priv fn pset_catalog_merge(s: ProjectSettings, existing: Project, incoming: Project) -> Project {
+    let incoming_owner = pset_owner_for(incoming, s.managed_root)
+    let existing_owner = pset_owner_for(existing, s.managed_root)
+    if !pset_owner_matches(incoming_owner, existing_owner) { return incoming.clone() }
+    if !protocol.project_sync_row_has(existing.raw, "mcpServers") { return incoming.clone() }
+    let parsed = project_sync_row_mcp_servers(existing.raw)
+    let .Some(servers) = parsed else { return incoming.clone() }
+    let patch = protocol.project_sync_mcp_servers_patch(servers)
+    let merged: Option<Project> = try project_sync_row_patched(incoming, patch)
+    let .Some(project) = merged else { return incoming.clone() }
+    project
+}
+
+/// Prepare one incoming catalog row for installation without losing already
+/// loaded private settings. Membership and order stay with the catalog row;
+/// this never adds/removes rows and refuses to carry settings across an owner
+/// change or from a malformed resident field.
+pub fn project_settings_catalog_row(s: ProjectSettings, c: Connection, incoming: Project) -> Project {
+    let existing_opt = pset_current_row(c, incoming.id)
+    let .Some(existing) = existing_opt else { return incoming.clone() }
+    pset_catalog_merge(s, existing, incoming)
+}
+
+/// Prepare a full catalog page in incoming order. The result has exactly the
+/// incoming membership and order; only already loaded private settings are
+/// carried onto matching same-owner rows.
+pub fn project_settings_catalog_rows(
+    s: ProjectSettings, c: Connection, incoming: Vec<Project>,
+) -> Vec<Project> {
+    let by_id = std.OrderedMap.new<str, u64>()
+    for i in 0..c.workspace.projects.len() {
+        by_id.insert(c.workspace.projects[i].id.clone(), i)
+    }
+    let out: Vec<Project> = []
+    for row in incoming {
+        let replacement = if by_id.get_view(row.id) is .Some(index) {
+            let existing = c.workspace.projects[index.to_owned()].clone()
+            pset_catalog_merge(s, existing, row)
+        } else { row.clone() }
+        out.push(move replacement)
+    }
+    move out
+}

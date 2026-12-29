@@ -717,7 +717,7 @@ test "pinned actions are usable through the desktop rail, wide browser and the p
                 h.redraw()
                 let _=h.settle(120)
                 h.redraw()
-                root="surface/navigate/place/panel/links"
+                root="surface/navigate/place/panel/more/links"
             }
             let visit="$root/link/#1/visit/action"
             assert h.speak(visit).contains("GitHub Actions")

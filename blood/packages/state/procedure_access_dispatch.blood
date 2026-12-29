@@ -186,9 +186,9 @@ pub fn procedure_access_dispatch(mut state: ProcedureAccessState, mut c: Connect
                     route: decision.route, handler: decision.handler, terminal_entry: entry
                 }
             }
-            let command_id = pa_command_id(c.clone(), procedure_name.clone(),
-                decision.payload.clone(), options)
-            let issued: Option<u64> = try c.request_json(decision.route.clone(), Command {
+            let command_id = pa_command_id(c, procedure_name,
+                decision.payload, options)
+            let issued: Option<u64> = try c.request_json(decision.route, Command {
                 path: command.path.clone(), body: command.body.clone(), id: command_id
             })
             if issued is .Some(value) { token = value } else { mut_error = "request-failed" }
@@ -218,7 +218,7 @@ pub fn procedure_access_dispatch(mut state: ProcedureAccessState, mut c: Connect
         "context"
     } else { "" }
     let history_thread_id = if decision.path_kind == .History {
-        pa_payload_string(decision.payload.clone(), "threadId") ?? ""
+        pa_payload_string(decision.payload, "threadId") ?? ""
     } else { "" }
     let history_pages = if history_kind == "turns" { 1u64 } else { 0u64 }
     state.pending.push(ProcedureAccessPending {

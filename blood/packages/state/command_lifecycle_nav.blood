@@ -1,0 +1,182 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum CommandLifecycleDirection { Next, Previous }
+
+/// Inputs for the workspace-wide adjacent-thread order. Ordering comes from
+/// the shared sidebar row model: the active flat list has one cross-project
+/// sequence, while grouped layout walks project sections in project order.
+pub struct CommandLifecycleNavInput {
+    pub projects: Vec<Project> = []
+    pub threads: Vec<Thread> = []
+    pub workspaces: Vec<SidebarRowsWorkspace> = []
+    pub active_workspace: str = ""
+    pub hidden_thread_ids: Vec<str> = []
+    pub sort_mode: SidebarRowsSortMode = .Updated
+    pub layout: str = "flat"
+    pub flat_filter: Option<Vec<str>> = .None
+    pub runtime: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub home_scope_enabled: bool = false
+    pub compact: bool = false
+}
+
+priv fn cln_row_ids(rows: Vec<SidebarRowsRow>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in rows {
+        match row {
+            .Thread { thread, .. } => ids.push(thread.id.clone()),
+            _ => {}
+        }
+    }
+    move ids
+}
+
+priv fn cln_next_id(
+    ids: Vec<str>,
+    current_id: str,
+    direction: CommandLifecycleDirection,
+) -> Option<str> {
+    if ids.len() < 2 { return .None }
+    let found: Option<u64> = .None
+    for i in 0..ids.len() {
+        if ids[i] == current_id { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return .None }
+    let len = ids.len()
+    let next_index = if direction == .Next {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    }
+    let next = ids[next_index].clone()
+    if next == current_id { return .None }
+    .Some(next)
+}
+
+/// Next or previous thread within the current thread's project, in sidebar
+/// row order, wrapping at both ends. Archived, auxiliary and out-of-workspace
+/// Home rows are excluded exactly as in the sidebar.
+pub fn command_lifecycle_next_in_project(
+    threads: Vec<Thread>,
+    current_id: str,
+    direction: CommandLifecycleDirection,
+    workspaces: Vec<SidebarRowsWorkspace>,
+    active_workspace: str,
+    hidden_thread_ids: Vec<str>,
+    sort_mode: SidebarRowsSortMode,
+) -> Option<str> {
+    let .Some(index) = threads.find_index {row=>row.id==current_id} else { return .None }
+    let thread=threads[index]
+    let active = sidebar_rows_active_workspace(workspaces, active_workspace)
+    let known = sidebar_rows_known_workspaces(workspaces)
+    let project_threads: Vec<SidebarRowsThread> = []
+    for row in threads {
+        if row.id.is_empty() || hidden_thread_ids.contains(row.id.clone()) ||
+            row.project != thread.project || row.archived { continue }
+        let converted = sidebar_rows_thread_from_state(row)
+        if !sidebar_rows_thread_in_workspace(
+            converted.project_id, converted.workspace_id, workspaces, false,
+            .None, active, known,
+        ) { continue }
+        project_threads.push(converted)
+    }
+    if project_threads.len() < 2 { return .None }
+    let rows = sidebar_rows_build(SidebarRowsInput {
+        project_id: thread.project.clone(),
+        project_threads,
+        sort_mode,
+        collapsed_worktrees: std.OrderedMap.new<str, bool>(),
+        expand_all_groups: true,
+        visible_limit: SIDEBAR_ROWS_MAX_SAFE_INTEGER,
+    })
+    cln_next_id(cln_row_ids(rows), current_id, direction)
+}
+
+/// Ordered ids of every navigable thread in the active workspace, matching
+/// the selected layout/filter/project scope and expanding worktree groups.
+pub fn command_lifecycle_workspace_thread_order(input: CommandLifecycleNavInput) -> Vec<str> {
+    let active = sidebar_rows_active_workspace(input.workspaces, input.active_workspace)
+    let known = sidebar_rows_known_workspaces(input.workspaces)
+    let project_rows: Vec<SidebarRowsProject> = []
+    for project in input.projects.clone() {
+        project_rows.push(sidebar_rows_project_from_state(project))
+    }
+    let thread_rows: Vec<SidebarRowsThread> = []
+    for row in input.threads.clone() {
+        thread_rows.push(sidebar_rows_thread_from_state(row))
+    }
+    let flat_list = input.layout == "flat" || input.compact
+    let ui = sidebar_rows_ui_state()
+    ui.active_workspace = input.active_workspace.clone()
+    if flat_list { ui.flat_filter = input.flat_filter.clone() }
+    let project_model = sidebar_rows_project_model(SidebarRowsFlatInput {
+        projects: project_rows.clone(),
+        threads: thread_rows.clone(),
+        workspaces: input.workspaces.clone(),
+        home_scope_enabled: input.home_scope_enabled,
+        compact: input.compact,
+        runtime: input.runtime.clone(),
+        hidden_thread_ids: input.hidden_thread_ids.clone(),
+        sort_mode: input.sort_mode,
+    }, ui)
+    let ordered_projects: Vec<SidebarRowsProject> = []
+    let visible_projects = project_model.visible_projects.clone()
+    for project in visible_projects.clone() {
+        if sidebar_rows_is_home_project(project) { ordered_projects.push(project.clone()) }
+    }
+    for project in visible_projects {
+        if !sidebar_rows_is_home_project(project) { ordered_projects.push(project.clone()) }
+    }
+    let visible_ids: Vec<str> = []
+    for project in ordered_projects { visible_ids.push(project.id.clone()) }
+    let filter: Option<Vec<str>> = if flat_list { project_model.active_project_filter.clone() } else { .None }
+    let selected: Vec<SidebarRowsThread> = []
+    for row in thread_rows {
+        if row.archived || input.hidden_thread_ids.contains(row.id.clone()) { continue }
+        if !visible_ids.contains(row.project_id.clone()) { continue }
+        if filter is .Some(allowed) && !allowed.contains(row.project_id.clone()) { continue }
+        if !sidebar_rows_thread_in_workspace(
+            row.project_id, row.workspace_id, input.workspaces, input.compact,
+            .None, active, known,
+        ) { continue }
+        selected.push(row.clone())
+    }
+    let ids: Vec<str> = []
+    if flat_list {
+        let rows = sidebar_rows_build(SidebarRowsInput {
+            project_id: SIDEBAR_ROWS_FLAT_ID.clone(),
+            project_threads: selected,
+            sort_mode: input.sort_mode,
+            collapsed_worktrees: std.OrderedMap.new<str, bool>(),
+            expand_all_groups: true,
+            visible_limit: SIDEBAR_ROWS_MAX_SAFE_INTEGER,
+        })
+        for id in cln_row_ids(rows) { ids.push(id.clone()) }
+        return move ids
+    }
+    for project in ordered_projects {
+        let project_threads: Vec<SidebarRowsThread> = []
+        for row in selected.clone() {
+            if row.project_id == project.id { project_threads.push(row.clone()) }
+        }
+        if project_threads.is_empty() { continue }
+        let rows = sidebar_rows_build(SidebarRowsInput {
+            project_id: project.id.clone(),
+            project_threads,
+            sort_mode: input.sort_mode,
+            collapsed_worktrees: std.OrderedMap.new<str, bool>(),
+            expand_all_groups: true,
+            visible_limit: SIDEBAR_ROWS_MAX_SAFE_INTEGER,
+        })
+        for id in cln_row_ids(rows) { ids.push(id.clone()) }
+    }
+    move ids
+}
+
+pub fn command_lifecycle_next_in_workspace(
+    input: CommandLifecycleNavInput,
+    current_id: str,
+    direction: CommandLifecycleDirection,
+) -> Option<str> {
+    cln_next_id(command_lifecycle_workspace_thread_order(input), current_id, direction)
+}

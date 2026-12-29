@@ -132,19 +132,20 @@ test "compact home harness explains empty lists and shows Done rows from the fil
     let model = provide { std.sys.Host } { mht_model([project], [done])? }
     let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
+    h.model.track_controls(h.scene)
     assert h.speak("surface/workspace/body/threads/empty/title").contains("No active threads")
     assert h.speak("surface/workspace/body/threads/empty/detail").contains("Select Done in the filter to see finished threads.")
     assert h.click("surface/workspace/body/heading/filter/action")
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    let done_action = "surface/navigate/place/panel/status/done/action"
+    let done_action = "surface/context-menu/place/panel/items/done/action"
     assert h.find(done_action).is_some()
     assert h.click(done_action)
     h.redraw()
     h.input(.Key { key: .Escape, mods: ui.Mods {} })
     h.redraw()
-    assert h.model.navigation.menu == .Closed
+    assert !h.model.context_menu_open()
     assert h.model.mobile_home.show_done
     assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread d")
 }
@@ -159,14 +160,20 @@ test "compact home harness applies the project filter to active and done views" 
     let model = provide { std.sys.Host } { mht_model([first, second], [a, b, d])? }
     let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
+    h.model.track_controls(h.scene)
     assert h.click("surface/workspace/body/heading/filter/action")
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.find("surface/navigate/place/panel/projects/#1/option/action").is_some()
-    assert h.click("surface/navigate/place/panel/projects/#1/option/action")
+    let .Some(first_row) = h.model.context_menu.entries.find_index({ entry => entry.project == "local-1" }) else { assert false; return }
+    let kept = h.model.context_menu.entries[first_row].id.clone()
+    // Every project starts out chosen, so a press takes one away and the sheet stays.
+    assert h.click("surface/context-menu/place/panel/items/$kept/action")
     h.redraw()
-    assert h.model.navigation.menu == .Closed
+    assert h.model.context_menu_open() && h.model.mobile_ui.flat_filter == .Some(["local-2"])
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.model.refresh_mobile()
+    h.redraw()
     assert h.model.mobile_home.rows.len() == 1
     assert h.speak("surface/workspace/body/threads/thread/#0/open").contains("Thread b")
 
@@ -174,7 +181,7 @@ test "compact home harness applies the project filter to active and done views" 
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.click("surface/navigate/place/panel/status/done/action")
+    assert h.click("surface/context-menu/place/panel/items/done/action")
     h.redraw()
     h.input(.Key { key: .Escape, mods: ui.Mods {} })
     h.redraw()
@@ -297,12 +304,12 @@ test "compact More sheet opens the pinned Profile page once without a paired des
     let _ = h.settle(300)
     h.redraw()
     let panel = "surface/navigate/place/panel"
-    assert h.find("$panel/more-fixed/profile/action").is_none()
+    assert h.find("$panel/more/more-fixed/profile/action").is_none()
     let key = 0u64
     for entry in h.model.links.all {
         if entry.shown && entry.id == "settings:profile" { key = entry.key }
     }
-    let link = "$panel/links/link/#$key/visit/action"
+    let link = "$panel/more/links/link/#$key/visit/action"
     assert h.find(link).is_some() && h.speak(link).contains("Profile")
     assert h.click(link)
     h.redraw()
@@ -322,8 +329,8 @@ test "compact More sheet is a bottom sheet with Notes and Settings" {
     let .Some(box) = h.find(panel) else { assert false; return }
     assert box.y > 80.0 && box.h <= 701.0 && box.y + box.h <= 844.0
     assert h.speak("$panel/title/header/caption/text").contains("More")
-    assert h.find("$panel/more-fixed/notes/action").is_some()
-    assert h.find("$panel/more-tail/settings/action").is_some()
+    assert h.find("$panel/more/more-fixed/notes/action").is_some()
+    assert h.find("$panel/more/more-tail/settings/action").is_some()
 }
 
 test "compact More sheet opens the mobile Settings list without changing the sidebar preference" {
@@ -335,7 +342,7 @@ test "compact More sheet opens the mobile Settings list without changing the sid
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.click("surface/navigate/place/panel/more-tail/settings/action")
+    assert h.click("surface/navigate/place/panel/more/more-tail/settings/action")
     h.redraw()
     assert h.model.navigation.menu == .Closed
     assert h.model.page == .Settings && !h.model.directory.detail
@@ -355,21 +362,21 @@ test "compact More sheet keeps offline paired destinations enabled" {
     let _ = h.settle(300)
     h.redraw()
     let panel = "surface/navigate/place/panel"
-    let profile = "$panel/more-fixed/profile/action"
+    let profile = "$panel/more/more-fixed/profile/action"
     assert h.find(profile).is_some() && ((h.flags(profile) ?? 0u8) & ui.DISABLED) == 0u8
-    let usage = "$panel/more-fixed/usage/action"
+    let usage = "$panel/more/more-fixed/usage/action"
     assert h.find(usage).is_some() && ((h.flags(usage) ?? 0u8) & ui.DISABLED) == 0u8
-    let connections = "$panel/more-fixed/connections/action"
+    let connections = "$panel/more/more-fixed/connections/action"
     assert h.find(connections).is_some() && ((h.flags(connections) ?? 0u8) & ui.DISABLED) == 0u8
-    let projects = "$panel/more-fixed/projects/action"
+    let projects = "$panel/more/more-fixed/projects/action"
     assert h.find(projects).is_some() && ((h.flags(projects) ?? 0u8) & ui.DISABLED) == 0u8
-    let ports = "$panel/more-fixed/ports/action"
+    let ports = "$panel/more/more-fixed/ports/action"
     assert h.find(ports).is_some() && ((h.flags(ports) ?? 0u8) & ui.DISABLED) == 0u8
-    let notes = "$panel/more-fixed/notes/action"
+    let notes = "$panel/more/more-fixed/notes/action"
     assert h.find(notes).is_some() && ((h.flags(notes) ?? 0u8) & ui.DISABLED) == 0u8
-    let settings = "$panel/more-tail/settings/action"
+    let settings = "$panel/more/more-tail/settings/action"
     assert h.find(settings).is_some() && ((h.flags(settings) ?? 0u8) & ui.DISABLED) == 0u8
-    assert h.click("$panel/more-tail/settings/action")
+    assert h.click("$panel/more/more-tail/settings/action")
     h.redraw()
     assert h.model.navigation.menu == .Closed && h.model.page == .Settings
 }
@@ -382,7 +389,7 @@ test "compact More sheet opens restored PWA tools from the sheet" {
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.click("surface/navigate/place/panel/more-fixed/ports/action")
+    assert h.click("surface/navigate/place/panel/more/more-fixed/ports/action")
     h.redraw()
     assert h.model.navigation.menu == .Closed && h.model.ports.open
     assert h.find("surface/workspace/body/mobile-page").is_none()
@@ -400,13 +407,13 @@ test "compact More sheet keeps the shared order and opens Projects full-screen" 
     let _ = h.settle(300)
     h.redraw()
     let panel = "surface/navigate/place/panel"
-    let .Some(profile) = h.find("$panel/more-fixed/profile/action") else { assert false; return }
-    let .Some(usage) = h.find("$panel/more-fixed/usage/action") else { assert false; return }
-    let .Some(connections) = h.find("$panel/more-fixed/connections/action") else { assert false; return }
-    let .Some(projects) = h.find("$panel/more-fixed/projects/action") else { assert false; return }
-    let .Some(browser) = h.find("$panel/more-fixed/browser/action") else { assert false; return }
+    let .Some(profile) = h.find("$panel/more/more-fixed/profile/action") else { assert false; return }
+    let .Some(usage) = h.find("$panel/more/more-fixed/usage/action") else { assert false; return }
+    let .Some(connections) = h.find("$panel/more/more-fixed/connections/action") else { assert false; return }
+    let .Some(projects) = h.find("$panel/more/more-fixed/projects/action") else { assert false; return }
+    let .Some(browser) = h.find("$panel/more/more-fixed/browser/action") else { assert false; return }
     assert profile.y < usage.y && usage.y < connections.y && connections.y < projects.y && projects.y < browser.y
-    assert h.click("$panel/more-fixed/projects/action")
+    assert h.click("$panel/more/more-fixed/projects/action")
     h.redraw()
     assert h.model.navigation.menu == .Closed
     assert h.model.mobile_pages.page == .Projects
@@ -798,4 +805,33 @@ test "compact home steady redraw keeps rendering free of heap allocations" {
     let before = std.perf.heap_allocs()
     mht_redraw_home(mut h)
     assert std.perf.heap_allocs() == before
+}
+
+test "holding a phone row opens its menu and lifting the finger does not open the chat" {
+    let model = provide { std.sys.Host } { mht_model([mht_project("local-1", "Poracode", "")], [mht_thread("a", "local-1", "2026-08-01T10:00:00.000Z")])? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let .Some(row) = h.find("surface/workspace/body/threads/thread/#0/open") else { assert false; return }
+    let page = h.model.page
+    h.input(.Down { x: row.x + 40.0, y: row.y + 20.0 })
+    h.redraw()
+    h.model.track_controls(h.scene)
+    let due = h.model.hold_deadline()
+    assert due != 0 && h.model.deadline() <= due
+    h.model.tick_reads(due)
+    h.model.reconcile()
+    assert h.model.context_menu.target == .Thread { id: "a" }
+    h.input(.Up { x: row.x + 40.0, y: row.y + 20.0 })
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.page == page && h.model.context_menu_open() && h.model.hold_deadline() == 0
+
+    // A quick press still opens the chat.
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    let _ = h.settle(300)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.click("surface/workspace/body/threads/thread/#0/open")
+    assert h.model.page == .Conversation
 }

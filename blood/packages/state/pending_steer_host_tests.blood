@@ -131,6 +131,26 @@ test "pending steer set forwards without a provisional strip and preserves an au
     pending_steer_controller_update(mut ps, mut c)
     let .Some(after) = pending_steer_controller_effective(ps, c, "thread-1") else { assert false; return }
     assert after.id == "host-staged" && ps.error.is_empty() && c.receipts_idle()
+
+    // Resolution without a host thread-pending-steer event leaves effective empty immediately and after 6s.
+    let c2 = provide { std.sys.Host } { psh_connection()? }
+    c2.timeline = Timeline.new("thread-1", "")
+    let ps2 = pending_steer_controller_new()
+    assert pending_steer_controller_set(mut ps2, mut c2, "thread-1", "{\"model\":\"m\"}", "Steer me", .None)
+    assert pending_steer_controller_effective(ps2, c2, "thread-1") is .None
+    let .Some(req2) = c2.take() else { assert false; return }
+    assert req2.operation == "thread-steer-set"
+    let body2 = std.json.Cursor.new(req2.body)
+    assert body2.field("prompt")?.as_str()? == "Steer me"
+    assert body2.field("config")?.field("model")?.as_str()? == "m"
+    assert c2.accept(req2, 200, "{\"ok\":true}", "")
+    pending_steer_controller_update(mut ps2, mut c2)
+    assert pending_steer_controller_effective(ps2, c2, "thread-1") is .None
+    assert ps2.error.is_empty() && c2.receipts_idle()
+    c2.advance(6000)
+    pending_steer_controller_update(mut ps2, mut c2)
+    pending_steer_controller_sync(mut ps2, c2)
+    assert pending_steer_controller_effective(ps2, c2, "thread-1") is .None
 }
 
 test "pending steer set keeps a preexisting host steer intact when the request fails" {

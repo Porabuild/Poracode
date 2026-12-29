@@ -1,0 +1,33 @@
+namespace app_web
+
+@export("poracode_speech_setup_pending")
+pub fn speech_setup_pending(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let bits = 0u32
+    if !s.model.speech_setup_ui.external_url.is_empty() { bits = bits | 1u32 }
+    if s.model.speech_setup_needs_job_id() { bits = bits | 2u32 }
+    bits
+}
+
+@export("poracode_speech_setup_external_url")
+pub fn speech_setup_external_url(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 2048 { return 0u32 }
+    let value = s.model.take_speech_setup_external_url()
+    if value != ui_app.SPEECH_SETUP_DOCS_URL || value.len() > out.len() { return 0u32 }
+    for i in 0..value.len() { out[i] = value.byte(i) }
+    value.len().to_u32()
+}
+
+@export("poracode_speech_setup_job_id")
+pub fn speech_setup_job_id(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() != 36 { return false }
+    let id = std.text.from_utf8_slice(bytes) ?? ""
+    if !protocol.uuid(id) { return false }
+    s.model.speech_setup_set_next_job_id(id)
+    true
+}

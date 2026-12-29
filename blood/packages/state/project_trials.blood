@@ -1,0 +1,381 @@
+namespace state
+
+// Managed experiment launch lifecycle over the existing experiment ledgers.
+// The engine mirrors the renderer launch workflow without owning any UI:
+// preflight gates run before effects, one atomic experiment create command
+// is confirmed before any worktree is created, every prepared row update is
+// confirmed before providers start, and rollback runs its own verified bulk
+// cleanup before a partial or complete removal is committed. Experiment
+// commands travel over `Connection.request_json` with stable command ids,
+// exact-id retries for ambiguous outcomes, and epoch/host authority checks;
+// every other bridge operation is a typed effect the owning desktop executes
+// and reports back exactly once.
+
+/// Coarse lifecycle phase for presentation and tests.
+@derive(Copy, Eq)
+pub enum TrialLaunchPhase {
+    Idle, Branches, Segments, Create, CreateWorktrees, CleanupFailed, CleanupPrepared,
+    PreparedCommit, Launches, Acceptance, CleanupCommit, Removal, Done
+}
+
+@derive(Copy, Eq)
+pub enum TrialLaunchOutcome { Pending, Launched, Preserved, RolledBack, Declined, UncertainCreate }
+
+@derive(Copy, Eq)
+pub enum TrialLaunchEffectKind {
+    ListBranches, PrepareSegments, GenerateTitle, CreateWorktrees, ListWorktrees,
+    GetWorktreeOwner, PrepareWorktreeRemoval, RemoveWorktrees, PrimeWorktreeStates,
+    LaunchCandidate, RunSetup, RefreshGit, AcceptSubmission, RequestAdmission
+}
+
+@derive(Copy, Eq)
+pub enum TrialLaunchEffectStatus { Ok, Failed, Uncertain }
+
+/// Caller-supplied admission facts for the managed loopback authority. The
+/// consumer reads the real activation and host capability advertisement.
+@derive(Copy)
+pub struct TrialLaunchAuthority {
+    pub reachable: bool = true
+    pub supported: bool = true
+}
+
+/// One typed effect produced for the owning desktop or store. `payload` is
+/// the exact JSON bridge/request body for that effect; the named fields expose
+/// the same values to typed consumers. `wait` is true when the workflow needs
+/// the completion callback before it can continue.
+pub struct TrialLaunchEffect {
+    pub id: u64 = 0
+    pub kind: TrialLaunchEffectKind = .ListBranches
+    pub epoch: u64 = 0
+    pub host_id: str = ""
+    pub wait: bool = false
+    pub payload: str = ""
+    pub experiment_id: str = ""
+    pub project_id: str = ""
+    pub project_location: str = ""
+    pub thread_id: str = ""
+    pub branch: str = ""
+    pub owner_token: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub worktree_location: str = ""
+    pub setup_script: str = ""
+    pub cleanup_script: str = ""
+    pub prompt: str = ""
+    pub has_segments: bool = false
+    pub segments_json: str = ""
+    pub thread_json: str = ""
+    pub worktree_paths: Vec<str> = []
+    pub open_terminal_panel: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum TrialLaunchCommandTag { Create, Prepared, PartialCleanup, Remove, Title }
+
+priv struct TrialLaunchCommandPending {
+    pub tag: TrialLaunchCommandTag = .Create
+    pub token: u64 = 0
+    pub command_id: str = ""
+    pub body: str = ""
+    pub path: str = ""
+    pub starting_revision: str = ""
+    pub record: Option<protocol.Experiment> = .None
+    pub generated_title: str = ""
+    pub retries: u64 = 0
+    pub uncertain: bool = false
+    pub epoch: u64 = 0
+    pub host_id: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum TrialLaunchCleanupPurpose { None, FailedPlans, PreparedRollback }
+
+@derive(Copy, Eq)
+priv enum TrialLaunchCleanupStage { Idle, List, Owner, Prepare, Remove, Done }
+
+priv struct TrialLaunchCleanupItem {
+    pub candidate_index: u64 = 0
+    pub thread_id: str = ""
+    pub branch: str = ""
+    pub owner_token: str = ""
+    pub recorded_path: str = ""
+    pub thread_path: str = ""
+    pub path: str = ""
+    pub eligible: bool = false
+    pub prepared: bool = false
+    pub removed: bool = false
+}
+
+priv struct TrialLaunchCleanup {
+    pub active: bool = false
+    pub purpose: TrialLaunchCleanupPurpose = .None
+    pub stage: TrialLaunchCleanupStage = .Idle
+    pub items: Vec<TrialLaunchCleanupItem> = []
+    pub known_worktrees: Vec<protocol.TrialLaunchWorktree> = []
+    pub prepared_items: Vec<u64> = []
+    pub cursor: u64 = 0
+    pub prepare_cursor: u64 = 0
+}
+
+priv struct TrialLaunchLaunchSlot {
+    pub thread_id: str = ""
+    pub candidate_index: u64 = 0
+    pub settled: bool = false
+    pub succeeded: bool = false
+    pub uncertain: bool = false
+    pub setup_pending: bool = false
+    pub setup_emitted: bool = false
+}
+
+/// The complete managed launch state machine. Read the public fields for
+/// presentation; drive it with `start`, `take_effect`, `complete_effect`, and
+/// `update`.
+pub struct TrialLaunch {
+    pub outcome: TrialLaunchOutcome = .Pending
+    pub phase: TrialLaunchPhase = .Idle
+    pub experiment_id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub error: str = ""
+    pub notice: str = ""
+    pub view_kind: str = "home"
+    pub view_experiment_id: str = ""
+    pub view_project_id: str = ""
+    pub rows: Vec<protocol.TrialLaunchThreadRow> = []
+    pub effects: Vec<TrialLaunchEffect> = []
+    pub inflight: Vec<TrialLaunchEffect> = []
+    priv input: protocol.TrialLaunchInput = protocol.TrialLaunchInput {}
+    priv plan: Option<protocol.TrialLaunchPlan> = .None
+    priv host_id: str = ""
+    priv epoch: u64 = 0
+    priv next_effect_id: u64 = 1
+    priv base_branch: str = ""
+    priv base_commit: str = ""
+    priv candidate_paths: Vec<str> = []
+    priv prepared_indices: Vec<u64> = []
+    priv failed_indices: Vec<u64> = []
+    priv cleaned_ids: Vec<str> = []
+    priv failed_cleanup_complete: bool = false
+    priv cleanup_complete: bool = false
+    priv cleanup: TrialLaunchCleanup = TrialLaunchCleanup {}
+    priv launch_slots: Vec<TrialLaunchLaunchSlot> = []
+    priv launches_taken: u64 = 0
+    priv launches_total: u64 = 0
+    priv confirmed_launches: u64 = 0
+    priv pending_command: Option<TrialLaunchCommandPending> = .None
+    priv queued_prepared: bool = false
+    priv queued_partial: bool = false
+    priv queued_remove: bool = false
+    priv title_candidate: str = ""
+    priv title_ready: bool = false
+    priv title_applied: bool = false
+    priv refresh_emitted: bool = false
+}
+
+pub fn TrialLaunch.new() -> TrialLaunch { TrialLaunch {} }
+
+/// Result id returned to the caller: empty means the renderer workflow returns
+/// null (preflight refusal, create failure, or completed rollback).
+pub fn TrialLaunch.result_id(l: TrialLaunch) -> str {
+    if l.outcome == .Launched || l.outcome == .Preserved { l.experiment_id.clone() } else { "" }
+}
+
+/// True once the launch action has settled (late title generation may still
+/// be confirmed after this).
+pub fn TrialLaunch.finished(l: TrialLaunch) -> bool { l.outcome != .Pending }
+
+/// True while a v3 experiment command or awaited effect is still pending.
+pub fn TrialLaunch.busy(l: TrialLaunch) -> bool {
+    l.pending_command.is_some() || !l.inflight.is_empty() || !l.effects.is_empty()
+}
+
+pub fn TrialLaunch.refuse(mut l: TrialLaunch, message: str) {
+    l.outcome = .Declined
+    l.phase = .Done
+    l.error = message.clone()
+    l.notice = message.clone()
+}
+
+pub fn TrialLaunch.finish(mut l: TrialLaunch, outcome: TrialLaunchOutcome) {
+    l.outcome = outcome
+    l.phase = .Done
+}
+
+priv fn plt_input_identities_valid(input: protocol.TrialLaunchInput) -> bool {
+    if input.experiment_id.is_empty() || input.project_id.is_empty() || input.base_branch.is_empty() { return false }
+    if input.candidates.len() < 2 || input.candidates.len() > protocol.MAX_EXPERIMENT_CANDIDATES { return false }
+    for i in 0..input.candidates.len() {
+        let candidate = input.candidates[i].clone()
+        if candidate.thread_id.is_empty() || candidate.agent_kind.is_empty() { return false }
+        if !(candidate.presentation_mode == "gui" || candidate.presentation_mode == "terminal" || candidate.presentation_mode.is_empty()) { return false }
+        let config = protocol.trial_launch_config(candidate.config_json)
+        if config is .None { return false }
+        for j in 0..i {
+            if input.candidates[j].thread_id == candidate.thread_id { return false }
+        }
+    }
+    true
+}
+
+/// Begin a managed launch. Returns true when the preflight accepted the
+/// submission and the first effect was queued; false when it was refused
+/// synchronously (see `outcome`, `error` and `notice`).
+pub fn TrialLaunch.start(mut l: TrialLaunch, c: Connection, input: protocol.TrialLaunchInput,
+    authority: TrialLaunchAuthority) -> bool {
+    l = TrialLaunch {
+        input: input.clone(), experiment_id: input.experiment_id.clone(), project_id: input.project_id.clone()
+        host_id: c.host_id.clone(), epoch: c.epoch
+    }
+    if !input.project_exists {
+        l.outcome = .Declined
+        l.phase = .Done
+        return false
+    }
+    if input.project_mirrored {
+        l.refuse("Experiments run on the machine hosting the project. Open the project on its host to run an experiment.")
+        return false
+    }
+    let prompt = protocol.trim_js(input.prompt)
+    if prompt.is_empty() || input.candidates.len() < 2 || input.candidates.len() > protocol.MAX_EXPERIMENT_CANDIDATES {
+        l.refuse("Choose at least two candidates and enter a prompt.")
+        return false
+    }
+    if protocol.utf16_len(prompt) > protocol.MAX_EXPERIMENT_PROMPT_LENGTH {
+        l.refuse("The experiment prompt is too long.")
+        return false
+    }
+    if !plt_input_identities_valid(input) {
+        l.refuse("The experiment could not be started.")
+        return false
+    }
+    if !authority.reachable {
+        l.refuse("The desktop's own server is not connected. The experiment change was not saved.")
+        return false
+    }
+    if !authority.supported {
+        l.refuse("Experiments are unavailable on this host. The change was not saved.")
+        return false
+    }
+    if !c.experiment_authority() {
+        l.refuse("The desktop's own server is not connected. The experiment change was not saved.")
+        return false
+    }
+    l.phase = .Branches
+    let payload = protocol.trial_launch_branches_payload(l.input.project_location)
+    let _ = l.emit(TrialLaunchEffect {
+        kind: .ListBranches, wait: true, payload, project_id: l.input.project_id.clone()
+        project_location: l.input.project_location.clone()
+    })
+    true
+}
+
+/// Release any outstanding v3 receipt and abandon the workflow on teardown.
+pub fn TrialLaunch.release(mut l: TrialLaunch, mut c: Connection) {
+    if l.pending_command.is_some() {
+        let old = std.mem.replace(mut l.pending_command, .None)
+        if old is .Some(pending) {
+            if pending.token != 0 { c.release_read(pending.token) }
+        }
+    }
+    l.effects.clear()
+    l.inflight.clear()
+    l.queued_prepared = false
+    l.queued_partial = false
+    l.queued_remove = false
+    l.title_ready = false
+    if l.outcome == .Pending {
+        l.outcome = .Declined
+        l.phase = .Done
+        l.error = "The experiment launch was cancelled."
+        l.notice = l.error.clone()
+    }
+}
+
+pub fn TrialLaunch.emit(mut l: TrialLaunch, e: TrialLaunchEffect) -> u64 {
+    let id = l.next_effect_id
+    l.next_effect_id += 1
+    let effect = e.clone()
+    effect.id = id
+    effect.epoch = l.epoch
+    effect.host_id = l.host_id.clone()
+    l.effects.push(effect)
+    id
+}
+
+/// Take the next queued effect. Awaited effects move into the in-flight set
+/// and must be completed by id; fire-and-forget effects need no completion.
+pub fn TrialLaunch.take_effect(mut l: TrialLaunch) -> Option<TrialLaunchEffect> {
+    let .Some(e) = l.effects.try_remove(0) else { return .None }
+    if e.wait { l.inflight.push(e.clone()) }
+    if e.kind == .LaunchCandidate {
+        l.launches_taken += 1
+        if l.launches_taken >= l.launches_total { l.flush_setups() }
+    }
+    .Some(e)
+}
+
+/// Complete an awaited effect. Returns false for an unknown, duplicated or
+/// stale-epoch completion; stale completions never mutate the workflow.
+pub fn TrialLaunch.complete_effect(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments,
+    id: u64, status: TrialLaunchEffectStatus, data: str) -> bool {
+    let found: Option<u64> = .None
+    for i in 0..l.inflight.len() {
+        if l.inflight[i].id == id { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    let effect = l.inflight[index].clone()
+    let _ = l.inflight.try_remove(index)
+    if effect.epoch != c.epoch || effect.host_id != c.host_id || l.epoch != c.epoch || l.host_id != c.host_id {
+        return false
+    }
+    l.on_effect(mut c, mut experiments, effect, status, data)
+    let _ = l.advance(mut c, mut experiments)
+    true
+}
+
+/// Poll the in-flight experiment command and advance queued work. Call after
+/// the transport accepts a response for the command request.
+pub fn TrialLaunch.update(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) -> bool {
+    let changed = false
+    if l.host_id != c.host_id || l.epoch != c.epoch {
+        let creating = l.phase == .Create
+        if l.pending_command.is_some() {
+            let old = std.mem.replace(mut l.pending_command, .None)
+            if old is .Some(value) {
+                if value.token != 0 { c.release_read(value.token) }
+            }
+        }
+        l.effects.clear()
+        l.inflight.clear()
+        l.queued_prepared = false
+        l.queued_partial = false
+        l.queued_remove = false
+        l.title_ready = false
+        if l.outcome == .Pending {
+            l.error = "Connection changed during the experiment launch."
+            l.notice = l.error.clone()
+            if creating {
+                l.outcome = .UncertainCreate
+                l.phase = .Done
+            } else if experiments.find_index(l.experiment_id) is .Some(_) {
+                l.finish(.Preserved)
+            } else {
+                l.outcome = .Declined
+                l.phase = .Done
+            }
+            changed = true
+        }
+        return changed
+    }
+    let token = if l.pending_command is .Some(pending) { pending.token } else { 0u64 }
+    if token != 0 {
+        if c.receipt(token) is .Some(reply) {
+            l.complete_command_reply(mut c, mut experiments, reply)
+            changed = true
+        }
+    }
+    if l.advance(mut c, mut experiments) { changed = true }
+    changed
+}
+
+// ── Effect completion handlers ─────────────────────────────────────────────

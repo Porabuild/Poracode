@@ -12,7 +12,7 @@ pub fn procedure_access_history_goal_result(raw_data: str) -> str
             for i in 0..items.len() {
                 let item = items[i].clone()
                 if !item.is_object() { fail .Invalid }
-                let kind_field = procedure_access_value_field(item.clone(), "type")
+                let kind_field = procedure_access_value_field(item, "type")
                 let .Some(kind_value) = kind_field else { fail .Invalid }
                 let kind_opt = kind_value.as_str()
                 let .Some(kind) = kind_opt else { fail .Invalid }
@@ -45,11 +45,11 @@ pub fn procedure_access_history_turns(raw_data: str) -> Vec<CompletedTurn>
             for i in 0..items.len() {
                 let item = items[i].clone()
                 if !item.is_object() { fail .Invalid }
-                let started_field = procedure_access_value_field(item.clone(), "startedAt")
+                let started_field = procedure_access_value_field(item, "startedAt")
                 let .Some(started_value) = started_field else { fail .Invalid }
                 let started_opt = started_value.as_str()
                 let .Some(started_at) = started_opt else { fail .Invalid }
-                let ended_field = procedure_access_value_field(item.clone(), "endedAt")
+                let ended_field = procedure_access_value_field(item, "endedAt")
                 let .Some(ended_value) = ended_field else { fail .Invalid }
                 let ended_opt = ended_value.as_str()
                 let .Some(ended_at) = ended_opt else { fail .Invalid }

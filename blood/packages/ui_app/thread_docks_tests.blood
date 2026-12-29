@@ -1,0 +1,633 @@
+namespace ui_app
+
+priv fn tdt_raw_thread() -> str {
+    "{\"id\":\"t1\",\"projectId\":\"p1\",\"title\":\"Chat\",\"agentKind\":\"sample\",\"config\":{\"model\":\"test\"},\"status\":\"idle\",\"attention\":\"none\",\"worktreePath\":\"/repo/worktree\",\"worktreeBranch\":\"feature\",\"sessionRef\":{\"providerSessionId\":\"session-one\",\"discoveredAt\":\"2026-10-19\"},\"createdAt\":\"2026-10-19\",\"updatedAt\":\"2026-10-19\"}"
+}
+
+priv fn tdt_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    let project = state.Project {
+        id: "p1", name: "Repository", initial: "R", path: "/repo",
+        location: "{\"kind\":\"posix\",\"path\":\"/repo\"}", raw: "{}"
+    }
+    let thread = state.thread(std.json.Cursor.new(tdt_raw_thread()))?
+    let projects: Vec<state.Project> = [project]
+    let threads: Vec<state.Thread> = [thread]
+    m.connection.workspace.projects = projects
+    m.connection.workspace.threads = threads
+    m.selected_project = "p1"
+    m.connection.timeline = state.Timeline.new("t1", m.connection.nonce)
+    m.page = .Conversation
+    m.title = "Chat"
+    m.connection.focus_git("t1")
+    m.composer.switch("thread:t1")
+    m.update_hint()
+    m.update_thread_docks()
+    move m
+}
+
+test "thread info and context window cards expand independently and copy metadata" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    model.connection.timeline.context = "{\"usedTokens\":20000,\"maxTokens\":100000,\"breakdown\":[{\"id\":\"messages\",\"label\":\"Messages\",\"tokens\":15000},{\"id\":\"tools\",\"label\":\"Tools\",\"tokens\":5000}]}"
+    model.update_thread_docks()
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let panel = "surface/workspace/thread-tool-panel/content/body"
+    let info = "$panel/info"
+    let context = "$panel/context"
+    let info_header = "$info/header/toggle/action"
+    let context_header = "$context/header/toggle/action"
+    assert h.find(info).is_some() && h.find(context).is_some()
+    assert h.find("$info/body").is_none() && h.find("$context/body").is_none()
+    assert h.speak(info_header).contains("feature")
+    assert h.find("$context/header/toggle/content/summary/ring").is_some()
+    let info_flags = h.flags(info_header) ?? 0u8
+    assert info_flags & ui.EXPANDED == 0u8
+    assert h.click(info_header)
+    h.redraw()
+    assert h.find("$info/body").is_some()
+    assert h.speak("$info/body/row/#0/value").contains("Repository")
+    assert h.speak("$info/body/row/#1/value").contains("feature")
+    assert h.speak("$info/body/row/#2/value").contains("session-one")
+    assert h.speak("$info/body/row/#3/value").contains("/repo")
+    assert h.speak("$info/body/row/#4/value").contains("/repo/worktree")
+    assert h.find("$context/body").is_none()
+    assert (h.flags(info_header) ?? 0u8) & ui.EXPANDED != 0u8
+    assert h.click("$info/body/row/#1/copy/action")
+    assert h.model.selection.source == "feature"
+    assert h.model.selection.owner == "thread-info:Branch"
+    assert h.click(context_header)
+    h.redraw()
+    assert h.find("$context/body").is_some() && h.find("$info/body").is_some()
+    assert h.speak(context_header).contains("20K / 100K tokens")
+    assert h.find("$context/body/totals/used").is_some()
+    assert h.find("$context/body/breakdown/row/#0/tokens").is_some()
+    assert h.speak("$context/body/breakdown/row/#0/tokens").contains("15,000")
+    assert h.click("$context/header/collapse/action")
+    h.redraw()
+    assert h.find("$context/body").is_none() && h.find("$info/body").is_some()
+    assert h.click("$context/header/toggle/action")
+    h.redraw()
+    assert h.find("$context/body").is_some()
+    assert h.click("$info/header/collapse/action")
+    h.redraw()
+    assert h.find("$info/body").is_none() && h.find("$context/body").is_some()
+    // Compact used-only context renders without a limit and leaves thread info untouched.
+    h.model.connection.timeline.context = "{\"usedTokens\":123}"
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.speak(context_header).contains("123 tokens")
+    assert h.speak(info_header).contains("feature") && !h.speak(info_header).contains("tokens")
+    // Connection-scoped provider quotas fill the usage card before the full
+    // detailed read completes, without exposing account or cost details.
+    let quota = state.Usage.read("{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":38}]}]}")?
+    h.model.connection.usage = quota
+    h.model.update_thread_docks()
+    h.redraw()
+    let usage = "surface/workspace/thread-tool-panel/content/body/usage"
+    assert h.find(usage).is_some()
+    assert h.speak("$usage/header/toggle/action").contains("Weekly 38%")
+    // All three dock cards expand independently, and removing usage preserves info and context.
+    assert h.click(info_header)
+    assert h.click("$usage/header/toggle/action")
+    h.redraw()
+    assert h.find("$info/body").is_some() && h.find("$context/body").is_some() && h.find("$usage/body").is_some()
+    assert h.click("$context/header/collapse/action")
+    h.redraw()
+    assert h.find("$context/body").is_none() && h.find("$info/body").is_some() && h.find("$usage/body").is_some()
+    h.model.connection.usage = state.Usage {}
+    h.model.thread_docks.snapshots = []
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.find(usage).is_none() && h.find(info).is_some() && h.find(context).is_some()
+    h.model.open_project_notes()
+    h.redraw()
+    assert h.model.notes.open && h.model.thread_docks.panel.is_empty()
+    assert has_mounted_notes(h)
+    assert close_mounted_notes(mut h)
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty()
+}
+
+test "context and usage summary states reflect reported zeros, hidden estimates and configured limits" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    model.connection.timeline.context = "" 
+    model.update_thread_docks()
+    let empty = model.dock_context_summary(state.thread(std.json.Cursor.new(tdt_raw_thread()))?)
+    assert empty.detail == "Provider has not reported token usage." && empty.percent.is_none()
+    model.connection.timeline.context = "{\"usedTokens\":0}"
+    model.update_thread_docks()
+    let zero = model.dock_context_summary(state.thread(std.json.Cursor.new(tdt_raw_thread()))?)
+    assert zero.detail == "0 tokens" && !zero.has_limit
+    let caps = "{\"contextSizes\":[{\"id\":\"250k\",\"label\":\"250K\"}],\"modelContextSizes\":{\"test\":[\"250k\"]}}"
+    let agent = state.Agent { kind: "sample", name: "Sample", installed: true, auth: "authenticated", environment: "windows", presentation: "gui", capabilities: caps, raw: "{}" }
+    model.connection.providers.push(agent)
+    model.connection.timeline.context = "{\"usedTokens\":25000}"
+    model.update_thread_docks()
+    let configured = model.dock_context_summary(state.thread(std.json.Cursor.new(tdt_raw_thread()))?)
+    assert configured.detail == "25K / 250K tokens" && configured.percent == .Some(10u64)
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.open_thread_info_panel()
+    h.redraw()
+    let _ = h.settle(90)
+    let header = "surface/workspace/thread-tool-panel/content/body/context/header/toggle/action"
+    assert h.speak(header).contains("25K / 250K tokens")
+
+    // Usage dock: a hidden estimate alone contributes no section.
+    let hidden = "{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":true}}],\"fromCache\":false}"
+    let parsed = state.usage_response(hidden)?
+    h.model.thread_docks.snapshots = parsed.snapshots.clone()
+    h.model.prefs.accept_local("{}")
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.find("surface/workspace/thread-tool-panel/content/body/usage").is_none()
+    let with_tokens = "{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session (5h)\",\"usedPercent\":19},{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":6}],\"tokens\":{\"total\":1000},\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":true}}],\"fromCache\":false}"
+    let parsed2 = state.usage_response(with_tokens)?
+    h.model.thread_docks.snapshots = parsed2.snapshots.clone()
+    h.model.update_thread_docks()
+    h.redraw()
+    let usage = "surface/workspace/thread-tool-panel/content/body/usage"
+    assert h.find(usage).is_some()
+    assert h.speak("$usage/header/toggle/action").contains("Session (5h) 19%") && h.speak("$usage/header/toggle/action").contains("Weekly 6%")
+    assert h.find("$usage/header/toggle/content/summary/ring").is_some()
+    assert h.click("$usage/header/toggle/action")
+    h.redraw()
+    assert h.find("$usage/body/windows/window/#0/bar-wrap").is_some()
+    assert h.find("$usage/body/footer/tokens").is_some()
+    h.model.prefs.local = "{\"usageDisplay\":{\"showEstimatedCost\":true}}"
+    h.model.thread_docks.prefs_revision = 0u64
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.find("$usage/body/footer/cost").is_some()
+    h.model.thread_docks.prefs_revision = 0u64
+    h.model.prefs.local = "{\"usageDisplay\":{\"showEstimatedCost\":false}}"
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.find("$usage/body/footer/cost").is_none()
+    assert h.find("$usage/body/footer/tokens").is_some()
+}
+
+test "tool launcher opens the right-panel tools, routes notes and devices, and preserves git context" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let tools = "surface/workspace/body/top/tools/action"
+    assert h.find(tools).is_some()
+    assert h.find("surface/thread-tool-rail-host").is_none()
+    h.model.track_controls(h.scene)
+    assert h.click(tools)
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.model.thread_docks.tool_menu
+    assert h.find("surface/thread-tools/place/panel/item/#0/action").is_some()
+    assert h.speak("surface/thread-tools/place/panel/item/#5/action").contains("Thread info")
+    assert h.click("surface/thread-tools/place/panel/item/#3/action")
+    h.redraw()
+    assert h.model.notes.open && h.model.thread_docks.panel.is_empty() && !h.model.thread_docks.tool_menu
+    assert has_mounted_notes(h)
+    assert h.find(tools).is_none()
+    assert close_mounted_notes(mut h)
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty() && h.find(tools).is_some()
+
+    // Opening Notes again then activating Git returns to the git panel.
+    h.model.open_project_notes()
+    h.redraw()
+    h.model.tool_activate(.Git)
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty()
+    assert h.model.git.visible && !h.model.git.files
+    assert h.find(tools).is_none()
+    h.model.repository_action(.Hide)
+    h.redraw()
+    assert h.find(tools).is_some()
+
+    // Thread info opens as the right panel body and closes with the header.
+    h.model.tool_activate(.ThreadInfo)
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.thread_docks.panel == "thread-info"
+    assert h.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+    assert h.find("surface/workspace/body/top/tools/action").is_none()
+    h.model.tool_activate(.ThreadInfo)
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty()
+    h.model.tool_activate(.Devices)
+    h.redraw()
+    assert h.model.devices.open && h.model.thread_docks.panel.is_empty()
+    assert h.find("surface/workspace/devices").is_some() || h.find("surface/device-drawer/place/panel/devices").is_some()
+}
+
+test "right-panel tabs route existing entry points and stale menu hover timers stay cancelled" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let tools = "surface/workspace/body/top/tools/action"
+    h.model.track_controls(h.scene)
+    let .Some(box) = h.find(tools) else { assert false; return }
+    h.input(.Move { x: box.x + box.w * 0.5, y: box.y + box.h * 0.5 })
+    h.redraw()
+    assert h.click(tools)
+    h.redraw()
+    let _ = h.frame(160000000)
+    h.redraw()
+    assert h.model.thread_docks.tool_menu && !h.model.thread_docks.tool_menu_hover
+    let _ = h.click("surface/thread-tools/place/panel/item/#5/action")
+    h.redraw()
+    let _ = h.frame(200000000)
+    h.redraw()
+    assert h.model.thread_docks.panel == "thread-info" && !h.model.thread_docks.tool_menu
+    let .Some(panel_box) = h.find("surface/workspace/thread-tool-panel") else { assert false; return }
+    assert panel_box.w == 480.0
+    assert h.find("surface/workspace/thread-tool-panel/heading/title").is_some()
+    assert h.find("surface/workspace/thread-tool-panel/tabs/group/docks/action").is_some()
+    assert h.click("surface/workspace/thread-tool-panel/tabs/group/files/action")
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty() && h.model.git.visible && h.model.git.files
+    h.model.repository_action(.Hide)
+    h.model.open_thread_info_panel()
+    h.redraw()
+    assert h.click("surface/workspace/thread-tool-panel/tabs/group/notes/action")
+    h.redraw()
+    assert h.model.notes.open && h.model.thread_docks.panel.is_empty()
+    assert has_mounted_notes(h)
+    let _=h.settle(300)
+    assert h.click("surface/notes-overlay/place/panel/notes-panel/tabs/group/docks/action")
+    h.redraw()
+    assert h.model.thread_docks.panel == "thread-info"
+    assert h.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+    h.model.usage_rail.visible = true
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.click("surface/workspace/thread-tool-panel/tabs/group/usage/action")
+    h.redraw()
+    assert h.model.thread_docks.panel.is_empty() && h.model.usage_rail.open
+}
+
+test "wide desktop draws the draggable side rail and compact layouts keep the header menu" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let rail = "surface/thread-tool-rail-host/thread-tool-rail"
+    assert h.find(rail).is_some()
+    assert h.find("surface/workspace/body/top/tools/action").is_none()
+    assert h.find("$rail/tool/#0/action").is_some()
+    assert h.speak("$rail/tool/#0/action").contains("Git")
+    assert h.find("$rail/tool/#5/action").is_some()
+    let .Some(box) = h.find("$rail/tool/#0/action") else { assert false; return }
+    // Drag the rail downward past the edge inset; offset persists through prefs.
+    h.input(.Down { x: box.x + 14.0, y: box.y + 14.0 })
+    h.input(.Move { x: box.x + 14.0, y: box.y + 34.0 })
+    h.input(.Up { x: box.x + 14.0, y: box.y + 34.0 })
+    h.redraw()
+    assert h.model.thread_docks.rail_offset > 56i64
+    assert h.model.prefs.pending && h.model.prefs.key == "threadToolRailOffset"
+    // Clicking the rail tool still activates it after the drag gesture.
+    assert h.click("$rail/tool/#1/action")
+    h.redraw()
+    assert h.model.git.visible && h.model.git.files
+
+    // Narrow desktop keeps the same chrome but moves tools into the header menu.
+    h.input(.Resize { width: 1280.0, height: 800.0 })
+    h.model.repository_action(.Hide)
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.find("surface/thread-tool-rail-host").is_none()
+    assert h.find("surface/workspace/body/top/tools/action").is_some()
+
+    // Compact web gets the phone header launcher and full-width panel.
+    let compact_model = provide { std.sys.Host } { tdt_model(.Browser)? }
+    let c = hero.scene.Harness.open<Model, Msg>(move compact_model, 390.0, 844.0, true)
+    c.redraw()
+    let _ = c.settle(90)
+    let ctools = "surface/workspace/body/top/tools/action"
+    assert c.find(ctools).is_some()
+    assert c.find("surface/thread-tool-rail-host").is_none()
+    assert c.click(ctools)
+    c.redraw()
+    let _ = c.settle(120)
+    assert c.find("surface/thread-tools/place/panel/item/#5/action").is_some()
+    assert c.click("surface/thread-tools/place/panel/item/#5/action")
+    c.redraw()
+    assert c.model.thread_docks.panel == "thread-info"
+    let .Some(panel) = c.find("surface/workspace/thread-tool-panel") else { assert false; return }
+    assert panel.w == 390.0 && panel.h >= 700.0
+    assert c.find("surface/workspace/thread-tool-panel/content/body/info").is_some()
+}
+
+test "thread dock headers drag to reorder visible sections and persist order" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let info_header = "surface/workspace/thread-tool-panel/content/body/info/header/toggle/action"
+    let context_header = "surface/workspace/thread-tool-panel/content/body/context/header/toggle/action"
+    let .Some(top) = h.find(info_header) else { assert false; return }
+    let .Some(lower) = h.find(context_header) else { assert false; return }
+    assert top.y < lower.y
+    // Click still toggles collapse.
+    assert h.click(info_header)
+    h.redraw()
+    assert h.model.thread_docks.is_expanded("info")
+    // Drag context upward above the expanded info card.
+    let .Some(lower2) = h.find(context_header) else { assert false; return }
+    h.input(.Down { x: lower2.x + 60.0, y: lower2.y + 18.0 })
+    h.input(.Move { x: lower2.x + 60.0, y: lower2.y - 26.0 })
+    h.input(.Up { x: lower2.x + 60.0, y: lower2.y - 26.0 })
+    h.redraw()
+    assert h.model.thread_docks.order[8] == "context" && h.model.thread_docks.order[9] == "info"
+    assert h.model.thread_docks.is_expanded("info")
+    assert h.model.prefs.pending && h.model.prefs.key == "threadDocksOrder"
+    let payload = h.model.prefs.take()
+    assert payload.contains("threadDocksOrder")
+    let .Some(after) = h.find(context_header) else { assert false; return }
+    let .Some(info_after) = h.find(info_header) else { assert false; return }
+    assert after.y < info_after.y
+}
+
+test "conversation header status reflects idle, working, waiting and opens status details" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    let status = "surface/workspace/body/top/status/action"
+    assert h.find(status).is_some()
+    assert h.speak(status).contains("Idle") && h.speak(status).contains("Hover for status details")
+    h.model.track_controls(h.scene)
+    assert h.click(status)
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.model.thread_docks.status_open
+    assert h.find("surface/thread-status/place/panel/status").is_some()
+    assert h.speak("surface/thread-status/place/panel/detail").contains("Status: Idle")
+    assert h.click(status)
+    h.redraw()
+    assert !h.model.thread_docks.status_open
+    // Background activity turns idle/finished into Working.
+    h.model.connection.timeline.tasks = "[{\"id\":\"task\"}]"
+    h.model.connection.timeline.open_turn = ""
+    h.model.connection.timeline.turn_state = "completed"
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.speak(status).contains("Working")
+    // Provider hold after the foreground turn closes shows Waiting.
+    let rows: Vec<state.Thread> = h.model.connection.workspace.threads.clone()
+    rows[0].status = "working"
+    h.model.connection.workspace.threads = rows
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.speak(status).contains("Waiting for background tasks")
+}
+
+test "warm conversation redraw with header controls stays allocation free" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    h.redraw()
+    assert std.perf.heap_allocs() == before
+}
+
+test "collapsible dock headers share a fixed centered icon slot and a missing thread leaves no cards" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let body = "surface/workspace/thread-tool-panel/content/body"
+    let info_icon = h.find("$body/info/header/toggle/content/icon")
+    let context_icon = h.find("$body/context/header/toggle/content/icon")
+    assert info_icon is .Some(_) && context_icon is .Some(_)
+    let .Some(a) = info_icon else { assert false; return }
+    let .Some(b) = context_icon else { assert false; return }
+    assert a.w == 16.0 && a.h == 16.0 && b.w == 16.0 && b.h == 16.0
+    assert a.x == b.x && b.y > a.y
+    let info_title = h.find("$body/info/header/toggle/content/title")
+    let context_title = h.find("$body/context/header/toggle/content/title")
+    assert info_title is .Some(_) && context_title is .Some(_)
+    let .Some(ia) = info_title else { assert false; return }
+    let .Some(ca) = context_title else { assert false; return }
+    assert ia.x == ca.x
+
+    // A missing thread renders no dock cards.
+    let threads: Vec<state.Thread> = []
+    h.model.connection.workspace.threads = threads
+    h.model.update_thread_docks()
+    h.redraw()
+    assert h.find("$body/info").is_none() && h.find("$body/context").is_none() && h.find("$body/usage").is_none()
+    assert h.find("surface/workspace/thread-tool-panel/content/empty").is_some()
+}
+
+test "hovering the collapsed usage summary reveals the detailed card until expanded" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let with_windows = "{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"plan\":\"Pro\",\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session (5h)\",\"usedPercent\":19},{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":6}],\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}}],\"fromCache\":false}"
+    let parsed = state.usage_response(with_windows)?
+    model.thread_docks.snapshots = parsed.snapshots.clone()
+    let hover_agent = state.Agent { kind: "sample", name: "Sample", installed: true, auth: "authenticated", environment: "windows", presentation: "gui", capabilities: "{}", raw: "{}" }
+    model.connection.providers.push(hover_agent)
+    model.open_thread_info_panel()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let usage_header = "surface/workspace/thread-tool-panel/content/body/usage/header/toggle/action"
+    let .Some(box) = h.find(usage_header) else { assert false; return }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    h.input(.Move { x, y })
+    h.redraw()
+    assert h.model.thread_docks.usage_hover_active && !h.model.thread_docks.usage_hover_visible
+    let _ = h.frame(149000000)
+    assert !h.model.thread_docks.usage_hover_visible
+    let _ = h.frame(2000000)
+    h.redraw()
+    assert h.model.thread_docks.usage_hover_visible
+    let panel = "surface/usage-hover/place/panel"
+    assert h.find("$panel/account").is_some()
+    assert h.find("$panel/plan").is_some()
+    assert h.find("$panel/row/#0/name").is_some()
+    assert h.find("$panel/row/#0/value").is_some()
+    assert h.find("$panel/row/#1/name").is_some()
+    let .Some(hover_thread) = h.model.dock_thread() else { assert false; return }
+    let hover_view = h.model.dock_usage_view(hover_thread)
+    assert hover_view.label == "Sample" && hover_view.plan == "Pro"
+    assert hover_view.windows[0].label == "Session (5h)" && hover_view.windows[0].value_text == "19%"
+    assert hover_view.windows[1].label == "Weekly"
+    // Leaving the summary clears the card; re-hover then expand clears it too.
+    h.input(.Move { x: 20.0, y: 20.0 })
+    h.redraw()
+    assert !h.model.thread_docks.usage_hover_visible && !h.model.thread_docks.usage_hover_active
+    h.input(.Move { x, y })
+    h.redraw()
+    let _ = h.frame(160000000)
+    h.redraw()
+    assert h.model.thread_docks.usage_hover_visible
+    h.model.track_controls(h.scene)
+    assert h.click(usage_header)
+    h.redraw()
+    assert h.model.thread_docks.is_expanded("usage") && !h.model.thread_docks.usage_hover_visible
+}
+
+test "rail tool hover waits 150 ms, shows the preview card and drops late timers on authority change" {
+    let model = provide { std.sys.Host } { tdt_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let _ = h.settle(90)
+    let button = "surface/thread-tool-rail-host/thread-tool-rail/tool/#5/action"
+    let .Some(box) = h.find(button) else { assert false; return }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    h.input(.Move { x, y })
+    h.redraw()
+    assert h.model.thread_docks.tool_hover_active && h.model.thread_docks.tool_hover == "thread-info"
+    assert !h.model.thread_docks.tool_hover_visible
+    let _ = h.frame(149000000)
+    assert !h.model.thread_docks.tool_hover_visible
+    let _ = h.frame(2000000)
+    h.redraw()
+    assert h.model.thread_docks.tool_hover_visible
+    let card = "surface/thread-tool-preview/place/panel"
+    assert h.find("$card/title").is_some()
+    assert h.find("$card/context").is_some()
+    let .Some(preview_thread) = h.model.dock_thread() else { assert false; return }
+    let preview_context = h.model.dock_context_summary(preview_thread)
+    assert preview_context.detail == "Provider has not reported token usage."
+    assert preview_context.percent.is_none()
+    // Leaving clears the card.
+    h.input(.Move { x: 20.0, y: 20.0 })
+    h.redraw()
+    assert !h.model.thread_docks.tool_hover_visible && !h.model.thread_docks.tool_hover_active
+    // A late timer after an ownership change cannot reveal a stale preview.
+    h.input(.Move { x, y })
+    h.redraw()
+    h.model.connection.epoch += 1u64
+    h.model.update_thread_docks()
+    let _ = h.frame(160000000)
+    h.redraw()
+    assert !h.model.thread_docks.tool_hover_visible
+}
+
+priv fn has_mounted_notes(h:hero.scene.Harness<Model,Msg>)->bool {
+    h.find("surface/workspace/notes-panel/sheet").is_some() ||
+        h.find("surface/notes-overlay/place/panel/notes-panel/sheet").is_some()
+}
+
+priv fn close_mounted_notes(mut h:hero.scene.Harness<Model,Msg>)->bool {
+    let path=if h.find("surface/workspace/notes-panel").is_some() {"surface/workspace/notes-panel"}
+        else {"surface/notes-overlay/place/panel/notes-panel"}
+    let _=h.settle(300)
+    h.click("$path/tabs/end/close/action")
+}
+
+// Settle and check the initial git interest before observing mutations.
+// A later Home must retire this exact worktree. No unrelated send is allowed.
+priv fn tdt_watched(surface:Surface)->Model needs {std.sys.Fs}
+    fails {protocol.InvalidLink,protocol.Rejection,std.sys.IoError,std.Malformed,std.json.Bad} {
+    let model=tdt_model(surface)?
+    let .Some(watch)=model.connection.take() else {fail .Invalid}
+    assert watch.method=="SEND"
+    let interests=protocol.interests(std.json.Cursor.new(watch.body))?
+    assert interests.len()==1 && interests[0].kind=="target"
+    assert interests[0].project=="p1" && interests[0].path=="/repo/worktree" && interests[0].details==.Some(true)
+    assert model.connection.take().is_none()
+    move model
+}
+
+test "Mark Done waits for acknowledgement before unloading and restores the active thread on a rejected write" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {tdt_watched(surface)?}
+        let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        h.redraw()
+        let button="surface/workspace/body/top/done/action"
+        assert h.speak(button).contains("Mark Done")
+        assert h.click(button)
+        h.redraw()
+        assert h.model.connection.workspace.threads[0].done && h.model.page==.Home
+        let .Some(write)=h.model.connection.take() else {assert false;return}
+        assert write.operation=="thread-command" && write.path=="/api/threads/t1/command"
+        assert write.body==r#"{"kind":"set-done","done":true}"#
+        assert h.model.connection.take().is_none()
+        assert h.model.connection.accept(write,403,r#"{"code":"refused","message":"Refused"}"#,"")
+        h.model.reconcile_thread_commands()
+        h.redraw()
+        assert !h.model.connection.workspace.threads[0].done
+        assert h.model.page==.Conversation && h.model.title=="Chat" && !h.model.command_feedback.is_empty()
+        assert h.model.connection.take().is_none()
+        assert h.click(button)
+        let .Some(accepted)=h.model.connection.take() else {assert false;return}
+        assert accepted.operation=="thread-command" && accepted.serial!=write.serial
+        assert h.model.connection.take().is_none()
+        assert h.model.connection.accept(accepted,200,r#"{"ok":true}"#,"")
+        h.model.reconcile_thread_commands()
+        assert h.model.page==.Home && h.model.command_feedback.is_empty()
+        assert h.model.connection.workspace.threads[0].done
+        let .Some(close)=h.model.connection.take() else {assert false;return}
+        assert close.operation=="thread-close" && close.path=="/api/threads/t1/close"
+        h.model.reconcile_thread_commands()
+        assert h.model.connection.take().is_none()
+    }
+}
+
+test "a pending mark never steals an explicit return home on rejection or closes another thread on a late press" {
+    let model=provide {std.sys.Host} {tdt_watched(.Desktop)?}
+    let original=model.thread_docks.panel_generation
+    let epoch=model.connection.epoch
+    model.connection.timeline=state.Timeline.new("t2",model.connection.nonce)
+    model.update_thread_docks()
+    model.connection.timeline=state.Timeline.new("t1",model.connection.nonce)
+    model.update_thread_docks()
+    assert model.thread_docks.panel_generation!=original
+    model.toggle_done(epoch,original,false)
+    model.toggle_done(epoch+1,model.thread_docks.panel_generation,false)
+    model.toggle_done(epoch,model.thread_docks.panel_generation,true)
+    assert !model.connection.workspace.threads[0].done && model.connection.take().is_none()
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    assert h.click("surface/workspace/body/top/done/action")
+    h.redraw()
+    let .Some(first)=h.model.connection.take() else {assert false;return}
+    assert first.operation=="thread-command" && h.model.page==.Home
+    assert h.click("surface/workspace/sidebar/actions/brand/home")
+    assert h.model.command_origin.is_empty()
+    assert h.model.connection.accept(first,409,r#"{"code":"stale","message":"Stale"}"#,"")
+    h.model.reconcile_thread_commands()
+    assert !h.model.connection.workspace.threads[0].done && h.model.page==.Home
+    let .Some(clear)=h.model.connection.take() else {assert false;return}
+    assert clear.method=="SEND" && protocol.interests(std.json.Cursor.new(clear.body))?.is_empty()
+    assert h.model.connection.take().is_none()
+}
+
+test "the mounted header protects experiment candidates during load and after host confirmation" {
+    let model=provide {std.sys.Host} {tdt_watched(.Browser)?}
+    let .Some(host)=std.mem.replace(mut model.connection.descriptor,.None) else {assert false;return}
+    host.experiments=true
+    model.connection.descriptor=.Some(move host)
+    model.reconcile_candidates()
+    let .Some(req)=model.connection.take() else {assert false;return}
+    assert req.operation=="experiment-state"
+    let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.redraw()
+    let path="surface/workspace/body/top/done/action"
+    assert (h.flags(path)??0u8)&ui.DISABLED!=0
+    h.model.toggle_done(h.model.connection.epoch,h.model.thread_docks.panel_generation,false)
+    assert !h.model.connection.workspace.threads[0].done && h.model.connection.take().is_none()
+    let data=r#"{"revision":"r1","experiments":{"compare":{"id":"compare","projectId":"p1","title":"Compare","prompt":"Compare","baseBranch":"main","baseCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","candidates":[{"threadId":"t1","agentKind":"sample","worktreeBranch":"a","worktreeOwnerToken":"compare:a","worktreeState":"pending"},{"threadId":"t2","agentKind":"sample","worktreeBranch":"b","worktreeOwnerToken":"compare:b","worktreeState":"pending"}],"status":"running","createdAt":"2026-09-21","updatedAt":"2026-09-21"}}}"#
+    assert h.model.connection.accept(req,200,data,"")
+    h.model.reconcile_candidates()
+    h.redraw()
+    assert h.model.trials.find_thread("t1").is_some()
+    assert h.find(path).is_none()
+    h.model.toggle_done(h.model.connection.epoch,h.model.thread_docks.panel_generation,false)
+    assert h.model.page==.Conversation && h.model.connection.take().is_none()
+    h.model.connection.endpoint="https://replacement.test"
+    h.model.reconcile_candidates()
+    assert h.model.trials.records.is_empty() && !h.model.trials.ready(h.model.connection)
+    let .Some(next)=h.model.connection.take() else {assert false;return}
+    assert next.operation=="experiment-state" && next.serial!=req.serial
+}

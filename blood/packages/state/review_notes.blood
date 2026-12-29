@@ -9,7 +9,7 @@ pub struct ReviewChip {
 }
 
 pub fn Attachments.empty(a:Attachments)->bool {
-    a.notes.is_empty() && a.files.is_empty()
+    a.notes.is_empty() && a.files.is_empty() && a.kept.is_empty()
 }
 
 pub fn Attachments.review_notes(a:Attachments)->Vec<protocol.PromptSegment> {

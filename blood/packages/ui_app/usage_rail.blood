@@ -68,11 +68,13 @@ pub fn Model.usage_rail_action(mut s:Model,event:UsageRailAction) {
         }
         .All {generation}=>{
             if !s.usage_rail.matches(s.connection,generation) {return}
+            s.close_thread_tool_panel()
             s.usage_rail.open=true
             s.usage_rail.selected=""
         }
         .Select {generation,index}=>{
             if !s.usage_rail.matches(s.connection,generation) || index>=s.usage_rail.all.len() {return}
+            s.close_thread_tool_panel()
             s.usage_rail.open=true
             s.usage_rail.selected=s.usage_rail.all[index].id.clone()
         }

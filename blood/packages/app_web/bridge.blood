@@ -74,6 +74,18 @@ pub fn load_artwork(handle:u64, bytes:[u8]) -> bool {
     true
 }
 
+@export("poracode_provider_commands")
+pub fn load_provider_commands(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 262144 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let parsed: Option<state.CommandRegistrations> = try state.CommandRegistrations.parse(text)
+    let .Some(regs) = parsed else { return false }
+    s.model.set_command_registrations(move regs)
+    true
+}
+
 @export("poracode_file_marks")
 pub fn load_file_marks(handle:u64,bytes:[u8]) -> bool {
     let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
@@ -120,9 +132,10 @@ pub fn tick_reads(handle:u64,now_ms:u64) {
     let revision=s.model.pullreq.revision
     let news=s.model.news.revision
     let notices=s.model.notices.revision
+    let fb_active=s.model.feedback.config_pending || s.model.feedback.busy
     s.model.tick_reads(now_ms)
-    if notices!=s.model.notices.revision {invalidate_frame(mut s)}
-    if news!=s.model.news.revision || revision!=s.model.pullreq.revision {invalidate_frame(mut s)}
+    if notices!=s.model.notices.revision || s.model.unsent.store.wanted {invalidate_frame(mut s)}
+    if news!=s.model.news.revision || revision!=s.model.pullreq.revision || fb_active!=(s.model.feedback.config_pending || s.model.feedback.busy) {invalidate_frame(mut s)}
 }
 
 @export("poracode_next")

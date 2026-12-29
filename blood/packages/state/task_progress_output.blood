@@ -1,0 +1,315 @@
+namespace state
+
+// Per-row output read state: serialized polling, visibility/collapse gating,
+// retry-on-demand failure latch, canonical action identity fencing and late
+// reply quarantine. Outbound reads use the real generated
+// `invokeThreadSessionAction` procedure through Connection.call.
+
+pub struct TaskOutputView {
+    pub status: str = "idle"
+    pub refreshing: bool = false
+    pub output: str = ""
+    pub total_bytes: u64 = 0
+    pub truncated: bool = false
+    pub error_kind: str = ""
+    pub error: str = ""
+}
+
+pub struct TaskOutputRow {
+    pub slot: str = ""
+    pub thread: str = ""
+    pub task_id: str = ""
+    pub identity: str = ""
+    pub expanded: bool = false
+    pub visible: bool = true
+    pub retry_version: u64 = 0
+    pub failed_identity: str = ""
+    pub failed_retry_version: u64 = 0
+    pub state_status: str = "idle"
+    pub refreshing: bool = false
+    pub output: str = ""
+    pub total_bytes: u64 = 0
+    pub truncated: bool = false
+    pub error_kind: str = ""
+    pub error: str = ""
+    pub pending_token: u64 = 0
+    pub pending_owner: TreeAuthority = TreeAuthority {}
+    pub pending_task: protocol.Task = protocol.Task {}
+    pub latest_task: protocol.Task = protocol.Task {}
+    pub next_at_ms: Option<u64> = .None
+}
+
+priv struct TaskProgressReadStart {
+    started: bool = false
+    token: u64 = 0
+    owner: TreeAuthority = TreeAuthority {}
+}
+
+pub fn task_progress_output_identity(thread: str, task: protocol.Task) -> str {
+    let action_key = match task.output_action.clone() {
+        .Some(action) => protocol.task_action_key(action),
+        .None => ""
+    }
+    let started = protocol.task_progress_opt_number_text(task.started_at)
+    "[${std.json.encode(thread)},${std.json.encode(task.task_id)},$started,${std.json.encode(action_key)}]"
+}
+
+pub fn task_progress_output_view(s: TaskProgress, slot: str) -> TaskOutputView {
+    for row in s.output_rows {
+        if row.slot != slot { continue }
+        return TaskOutputView {
+            status: row.state_status.clone(), refreshing: row.refreshing,
+            output: row.output.clone(), total_bytes: row.total_bytes,
+            truncated: row.truncated, error_kind: row.error_kind.clone(),
+            error: row.error.clone()
+        }
+    }
+    TaskOutputView {}
+}
+
+priv fn task_progress_output_slot_index(s: TaskProgress, slot: str) -> Option<u64> {
+    for i in 0..s.output_rows.len() {
+        if s.output_rows[i].slot == slot { return .Some(i) }
+    }
+    .None
+}
+
+priv fn task_progress_output_still_live(s: TaskProgress, thread: str, task: protocol.Task) -> bool {
+    for row in s.active {
+        if row.thread != thread { continue }
+        for candidate in row.tasks {
+            if protocol.task_same_run(task, candidate) { return true }
+        }
+        return false
+    }
+    false
+}
+
+priv fn task_progress_output_issue(mut c: Connection, thread: str, task: protocol.Task) -> TaskProgressReadStart {
+    let .Some(action) = task.output_action.clone() else { return TaskProgressReadStart {} }
+    let owner = tree_authority_capture(c)
+    let payload = protocol.task_action_request(thread, action)
+    let token: Option<u64> = try c.call("invokeThreadSessionAction", payload)
+    let .Some(id) = token else {
+        return TaskProgressReadStart { owner: owner.clone() }
+    }
+    TaskProgressReadStart { started: true, token: id, owner }
+}
+
+priv fn task_progress_output_apply_start(mut c: Connection, move row: TaskOutputRow) -> TaskOutputRow {
+    let next = row
+    if next.latest_task.output_action is .None { return move next }
+    let started = task_progress_output_issue(mut c, next.thread, next.latest_task)
+    if started.started {
+        next.pending_token = started.token
+        next.pending_owner = move started.owner
+        next.pending_task = next.latest_task.clone()
+        next.refreshing = next.state_status == "ready"
+        next.state_status = if next.refreshing { "ready" } else { "loading" }
+        next.error_kind = ""
+        next.error = ""
+        next.next_at_ms = .None
+        return move next
+    }
+    next.failed_identity = next.identity.clone()
+    next.failed_retry_version = next.retry_version
+    next.state_status = "error"
+    next.refreshing = false
+    next.error_kind = "request-failed"
+    next.error = ""
+    next.next_at_ms = .None
+    move next
+}
+
+/// Synchronize one row's open/visibility state. Opening or a retry starts a
+/// read only when no read is pending and no timeout/failure latch blocks it;
+/// collapsing/hiding clears the timer but never starts a second transport read.
+priv fn task_progress_output_sync(mut p: TaskProgress, mut c: Connection, slot: str,
+    thread: str, task: protocol.Task, expanded: bool, visible: bool, now_ms: u64) {
+    let index = task_progress_output_slot_index(p, slot)
+    if index is .None {
+        if p.output_rows.len() >= TASK_PROGRESS_MAX_OUTPUT_ROWS { return }
+        p.output_rows.push(TaskOutputRow { slot: slot.clone() })
+    }
+    let .Some(idx) = task_progress_output_slot_index(p, slot) else { return }
+    let row = p.output_rows[idx].clone()
+    let identity = task_progress_output_identity(thread, task)
+    if row.identity != identity {
+        if row.pending_token != 0 {
+            task_progress_retire_call(mut c, row.pending_owner, row.pending_token)
+        }
+        row.slot = slot.clone()
+        row.thread = thread.clone()
+        row.task_id = task.task_id.clone()
+        row.identity = identity.clone()
+        row.expanded = expanded
+        row.visible = visible
+        row.retry_version = 0
+        row.failed_identity = ""
+        row.failed_retry_version = 0
+        row.state_status = "idle"
+        row.refreshing = false
+        row.output = ""
+        row.total_bytes = 0
+        row.truncated = false
+        row.error_kind = ""
+        row.error = ""
+        row.pending_token = 0
+        row.pending_owner = TreeAuthority {}
+        row.pending_task = protocol.Task {}
+        row.latest_task = task.clone()
+        row.next_at_ms = .None
+    } else {
+        row.thread = thread.clone()
+        row.task_id = task.task_id.clone()
+        row.latest_task = task.clone()
+        row.expanded = expanded
+        row.visible = visible
+    }
+    if !row.expanded || !row.visible {
+        row.next_at_ms = .None
+        p.output_rows[idx] = move row
+        return
+    }
+    if row.pending_token != 0 {
+        p.output_rows[idx] = move row
+        return
+    }
+    let blocked = row.failed_identity == row.identity &&
+        row.failed_retry_version == row.retry_version
+    if blocked {
+        p.output_rows[idx] = move row
+        return
+    }
+    let due = match row.next_at_ms {
+        .Some(at) => now_ms >= at,
+        .None => true
+    }
+    if !due {
+        p.output_rows[idx] = move row
+        return
+    }
+    p.output_rows[idx] = task_progress_output_apply_start(mut c, move row)
+}
+
+/// Poll pending receipts and due timers. Each reply is fenced by the owner
+/// authority and by the captured task identity; malformed replies latch an
+/// error until retry. A still-live result caches live output, while a result
+/// for a task that finished mid-read attaches to the matching finished row.
+pub fn task_progress_output_tick(mut p: TaskProgress, mut c: Connection, now_ms: u64) {
+    for i in 0..p.output_rows.len() {
+        let row = p.output_rows[i].clone()
+        if row.pending_token == 0 { continue }
+        if !tree_authority_matches(row.pending_owner, c) {
+            task_progress_retire_call(mut c, row.pending_owner, row.pending_token)
+            p.output_rows[i] = TaskOutputRow {
+                slot: row.slot.clone(), thread: row.thread.clone(), task_id: row.task_id.clone()
+                identity: row.identity.clone(), expanded: row.expanded, visible: row.visible
+                retry_version: row.retry_version, failed_identity: row.identity.clone()
+                failed_retry_version: row.retry_version, state_status: "idle"
+                latest_task: row.latest_task.clone()
+            }
+            continue
+        }
+        let reply = c.receipt(row.pending_token)
+        if reply is .Some(receipt) {
+            let next = row
+            next.pending_token = 0
+            next.pending_owner = TreeAuthority {}
+            if receipt.ok() {
+                let parsed: Option<protocol.TaskOutput> = try protocol.task_output(receipt.data)
+                if parsed is .Some(output) {
+                    next.state_status = "ready"
+                    next.refreshing = false
+                    next.output = output.output.clone()
+                    next.total_bytes = output.total_bytes
+                    next.truncated = output.truncated
+                    next.error_kind = ""
+                    next.error = ""
+                    next.failed_identity = ""
+                    next.failed_retry_version = 0
+                    next.next_at_ms = if next.expanded && next.visible {
+                        .Some(now_ms + TASK_PROGRESS_OUTPUT_POLL_INTERVAL_MS)
+                    } else { .None }
+                    let live = task_progress_output_still_live(p, next.thread, next.pending_task)
+                    let _ = task_progress_cache_output(mut p, next.thread, next.pending_task, output, live)
+                    p.output_rows[i] = move next
+                } else {
+                    next.state_status = "error"
+                    next.refreshing = false
+                    next.error_kind = "invalid-output"
+                    next.error = ""
+                    next.failed_identity = next.identity.clone()
+                    next.failed_retry_version = next.retry_version
+                    next.next_at_ms = .None
+                    p.output_rows[i] = move next
+                }
+            } else {
+                next.state_status = "error"
+                next.refreshing = false
+                next.error_kind = "request-failed"
+                next.error = receipt.explanation().to_owned()
+                next.failed_identity = next.identity.clone()
+                next.failed_retry_version = next.retry_version
+                next.next_at_ms = .None
+                p.output_rows[i] = move next
+            }
+            continue
+        }
+        if !(c.jobs.any { job => job.token == row.pending_token }) {
+            let next = row
+            next.pending_token = 0
+            next.pending_owner = TreeAuthority {}
+            next.state_status = "error"
+            next.refreshing = false
+            next.error_kind = "request-failed"
+            next.error = ""
+            next.failed_identity = next.identity.clone()
+            next.failed_retry_version = next.retry_version
+            next.next_at_ms = .None
+            p.output_rows[i] = move next
+        }
+    }
+    for i in 0..p.output_rows.len() {
+        let row = p.output_rows[i].clone()
+        if row.pending_token != 0 || !row.expanded || !row.visible { continue }
+        if row.latest_task.output_action is .None { continue }
+        if row.failed_identity == row.identity && row.failed_retry_version == row.retry_version {
+            continue
+        }
+        let due = match row.next_at_ms {
+            .Some(at) => now_ms >= at,
+            .None => true
+        }
+        if !due { continue }
+        p.output_rows[i] = task_progress_output_apply_start(mut c, move row)
+    }
+}
+
+priv fn task_progress_output_retry(mut p: TaskProgress, mut c: Connection, slot: str,
+    thread: str, task: protocol.Task, expanded: bool, visible: bool, now_ms: u64) {
+    let identity = task_progress_output_identity(thread, task)
+    for i in 0..p.output_rows.len() {
+        if p.output_rows[i].slot != slot || p.output_rows[i].identity != identity { continue }
+        let row = p.output_rows[i].clone()
+        row.retry_version += 1
+        row.failed_identity = ""
+        row.failed_retry_version = 0
+        row.error_kind = ""
+        row.error = ""
+        row.next_at_ms = .None
+        p.output_rows[i] = move row
+        break
+    }
+    task_progress_output_sync(mut p, mut c, slot, thread, task, expanded, visible, now_ms)
+}
+
+/// Row unmount: release an unresolved read and drop its presentation state.
+pub fn task_progress_output_forget(mut p: TaskProgress, mut c: Connection, slot: str) {
+    let .Some(index) = task_progress_output_slot_index(p, slot) else { return }
+    let row = p.output_rows[index].clone()
+    if row.pending_token != 0 {
+        task_progress_retire_call(mut c, row.pending_owner, row.pending_token)
+    }
+    let _ = p.output_rows.try_remove(index)
+}

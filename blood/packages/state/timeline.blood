@@ -19,9 +19,26 @@ pub struct Item {
     pub tool: Option<ToolView> = .None
     pub rich: Option<Markdown> = .None
     pub typeset_at: Option<u64> = .None
+    /// Revision whose pictures were looked for, and whether it has any.
+    pub pictures_at: Option<u64> = .None
+    pub pictured: bool = false
     pub authoritative: bool = false
+    pub details_deferred: bool = false
     pub revision: u64 = 0
     pub observed_live: bool = false
+    /// A long prompt shows all of its text instead of the first lines.
+    pub unfolded: bool = false
+    /// Files sent with a prompt, read once per revision.
+    pub files: Vec<protocol.PromptFile> = []
+    /// One quiet line of a thought, and the same line for a grouped row.
+    pub preview: str = ""
+    pub preview_dotted: str = ""
+    pub previewed_at: Option<u64> = .None
+    /// A marker, plan or answer card, and the revision it was read from.
+    pub note: Option<NoteRow> = .None
+    pub noted_at: Option<u64> = .None
+    /// Height this row, or the open group it starts, had when last drawn.
+    pub drawn_h: f32 = 0.0
 }
 
 pub struct Turn {
@@ -33,6 +50,10 @@ pub struct Turn {
 
 pub struct Timeline {
     pub thread: str = ""
+    /// Language and checkout the call rows were last titled for.
+    pub titled_for: str = ""
+    /// Language, checkout and provider names the notes were written for.
+    pub noted_for: str = ""
     pub revision: u64 = 0
     /// One change per batch that changes list membership or item structure.
     pub structural_version: u64 = 0
@@ -93,6 +114,39 @@ pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Reject
     t.revision += 1
 }
 
+/// Put earlier rows before the loaded ones, in page order. Rows already here
+/// keep their state. False when the page holds nothing new or does not fit.
+pub fn Timeline.prepend(mut t: Timeline, rows: Vec<Item>) -> bool {
+    let next: Vec<Item> = []
+    let seen = Set.new<str>()
+    for row in rows {
+        if t.positions.contains(row.id) || !seen.insert(row.id.clone()) { continue }
+        next.push(row.clone())
+    }
+    if next.is_empty() || next.len() + t.items.len() > 100000 { return false }
+    for i in 0..next.len() {
+        if tool_candidate(next[i].kind) { t.changed_items.push(next[i].id.clone()) }
+    }
+    let loaded = std.mem.replace(mut t.items, [])
+    for item in move loaded { next.push(move item) }
+    t.items = move next
+    for i in 0..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
+    for turn in t.turns {
+        let .Some(i) = t.index(turn.anchor) else { continue }
+        if !t.items[i].turn_end.is_empty() { continue }
+        t.items[i].turn_start = turn.start.clone()
+        t.items[i].turn_end = turn.end.clone()
+        t.pending_time = true
+        let time = elapsed_seconds(turn.start, turn.end)
+        if time > 0 { t.items[i].elapsed = elapsed(time) }
+    }
+    t.groups_dirty = true
+    t.reindex_answers()
+    t.structural_version += 1
+    t.revision += 1
+    true
+}
+
 fn drop_item(mut t: Timeline, position: u64) {
     t.groups_dirty = true
     let _ = t.positions.remove(t.items[position].id)
@@ -101,6 +155,12 @@ fn drop_item(mut t: Timeline, position: u64) {
     t.reindex_answers()
     t.structural_version += 1
     t.revision += 1
+}
+
+pub fn Timeline.remove_item(mut t: Timeline, id: str) -> bool {
+    let .Some(position) = t.index(id) else { return false }
+    drop_item(mut t, position)
+    true
 }
 
 pub fn Item.output(item: Item, role: str) -> view str from { item } {

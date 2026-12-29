@@ -36,3 +36,106 @@ test "profile shortcut writes are atomic, backfilled on read and corrupt bytes n
         assert std.sys.Fs.list(base)?.len() == 1
     }
 }
+
+test "desktop keybindings host suspends around recording, saves atomically and rolls back unavailable or failed writes" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "keybindings-host-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let base = area.path()
+        let path = area.join("keybindings.json")?
+
+        let model = ui_app.for_platform(.Desktop, true, "win32")
+        read_shortcuts(mut model, base)?
+        let hotkeys = QuickKeys {}
+        let host = KeybindingsHost {}
+        let events: Vec<str> = []
+        assert (apply_quick_keys(mut hotkeys, model.keys) { add, _id, key =>
+            events.push("$add:${key.chord}")
+            true
+        })
+        model.quick_hotkeys = hotkeys.active.len().to_u32()
+        assert model.quick_hotkeys == 1
+        events.clear()
+
+        // Idle frame performs no hotkey or disk work.
+        let idle = keybindings_pump(mut host, mut hotkeys, mut model) { _a, _i, _k => assert false; false }
+        assert !idle.changed && idle.write.is_none()
+
+        // Entering shortcuts settings and starting capture suspends global shortcuts.
+        model.shortcut_settings_enter()
+        let cmds = ui.Cmds.new<ui_app.Msg>()
+        let .Some(row) = protocol.key_catalog_find(model.shortcut_settings.all_rows, "quick-composer.toggle") else {
+            assert false
+            return
+        }
+        assert row.bindings.len() == 1
+        model.shortcut_settings_action(.StartReplace { row_id: row.id.clone(), binding_index: 0 }, mut cmds)
+        let suspended = keybindings_pump(mut host, mut hotkeys, mut model) { add, _id, key =>
+            events.push("$add:${key.chord}")
+            true
+        }
+        assert suspended.changed && suspended.write.is_none() && host.suspended && model.quick_hotkeys == 0
+        assert events.len() == 1 && events[0] == "false:ctrl+alt+space"
+        events.clear()
+
+        // Cancelling capture restores the previous global shortcut.
+        model.shortcut_settings_action(.Cancel, mut cmds)
+        let resumed = keybindings_pump(mut host, mut hotkeys, mut model) { add, _id, key =>
+            events.push("$add:${key.chord}")
+            true
+        }
+        assert resumed.changed && resumed.write.is_none() && !host.suspended && model.quick_hotkeys == 1
+        assert events.len() == 1 && events[0] == "true:ctrl+alt+space"
+        events.clear()
+
+        // Recording and committing an unavailable global shortcut rolls back without writing disk.
+        model.shortcut_settings_action(.StartReplace { row_id: row.id.clone(), binding_index: 0 }, mut cmds)
+        let _ = keybindings_pump(mut host, mut hotkeys, mut model) { _a, _i, _k => true }
+        model.shortcut_settings_action(.CaptureKey {
+            key: .Char(107)
+            mods: ui.Mods { cmd: true, shift: true }
+        }, mut cmds)
+        model.shortcut_settings_action(.Commit, mut cmds)
+        let rejected = keybindings_pump(mut host, mut hotkeys, mut model) { add, _id, key =>
+            events.push("$add:${key.chord}")
+            !add || key.chord != "ctrl+shift+k"
+        }
+        assert rejected.changed && rejected.write.is_none() && !host.suspended && model.quick_hotkeys == 1
+        assert hotkeys.active.len() == 1 && hotkeys.active[0].chord == "ctrl+alt+space"
+        assert model.shortcut_settings.error.contains("unavailable")
+        assert !std.sys.Fs.read_text(path)?.contains("ctrl+shift+k")
+        events.clear()
+
+        // Recording and committing an available shortcut registers it and persists to keybindings.json.
+        model.shortcut_settings_action(.StartReplace { row_id: row.id.clone(), binding_index: 0 }, mut cmds)
+        let _ = keybindings_pump(mut host, mut hotkeys, mut model) { _a, _i, _k => true }
+        model.shortcut_settings_action(.CaptureKey {
+            key: .Char(107)
+            mods: ui.Mods { cmd: true, shift: true }
+        }, mut cmds)
+        model.shortcut_settings_action(.Commit, mut cmds)
+        let saved = keybindings_pump(mut host, mut hotkeys, mut model) { add, _id, key =>
+            events.push("$add:${key.chord}")
+            true
+        }
+        let .Some(req) = saved.write else { assert false; return }
+        assert hotkeys.active.len() == 1 && hotkeys.active[0].chord == "ctrl+shift+k"
+        let reply = keybindings_save_worker(base, req)
+        assert reply.status == 200 && reply.data == path
+        assert (keybindings_apply_reply(host, mut hotkeys, mut model, reply) { _a, _i, _k => true })
+        assert model.shortcut_settings.error.is_empty() && model.key_store.path == path
+        assert std.sys.Fs.read_text(path)?.contains("ctrl+shift+k")
+
+        // A failed disk write rolls back both model bindings and OS global shortcuts.
+        model.shortcut_settings_action(.ResetAll, mut cmds)
+        let reset = keybindings_pump(mut host, mut hotkeys, mut model) { _a, _i, _k => true }
+        let .Some(fail_req) = reset.write else { assert false; return }
+        let fail_reply = keybindings_save_worker("", fail_req)
+        assert fail_reply.status == 507
+        assert (keybindings_apply_reply(host, mut hotkeys, mut model, fail_reply) { _a, _i, _k => true })
+        assert !model.shortcut_settings.error.is_empty()
+        assert hotkeys.active.len() == 1 && hotkeys.active[0].chord == "ctrl+shift+k"
+    }
+}

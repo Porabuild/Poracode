@@ -283,7 +283,7 @@ fn session_import_actions_complete_failure(
     session_import_actions_notice(mut a, .Danger, message, msgid, arg, 0, code)
 }
 
-fn session_import_actions_complete_success(
+priv fn session_import_actions_complete_success(
     mut a: SessionImportActions,
     bi: u64,
     host_thread_id: str,

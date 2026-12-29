@@ -1,0 +1,112 @@
+/// Where a new conversation works: the current checkout, a worktree that is
+/// made for it, or one that already exists.
+namespace state
+
+@derive(Copy, Eq)
+pub enum CheckoutMode { Branch, Worktree, WorktreeWithChanges }
+
+pub struct CheckoutChoice {
+    pub worktree: bool = false
+    /// Copy the uncommitted changes into the new worktree.
+    pub bring: bool = false
+    /// The base picked by the user. Empty follows the project's default.
+    pub base: str = ""
+    /// An existing worktree and its branch.
+    pub path: str = ""
+    pub branch: str = ""
+}
+
+/// Refs of the current checkout that decide where a new worktree starts.
+pub struct CheckoutRefs {
+    pub current: str = ""
+    pub tracking: str = ""
+    pub implicit: str = ""
+    pub dirty: bool = false
+    priv branches: Vec<GroupIndexBranch> = []
+}
+
+pub fn CheckoutRefs.new() -> CheckoutRefs { CheckoutRefs {} }
+
+priv fn checkout_pin(project: Project) -> str {
+    std.json.Cursor.new(if project.raw.is_empty() { "{}" } else { project.raw }).str_or("worktreeBaseBranch", "") ?? ""
+}
+
+pub fn checkout_refs(project: Project, snapshot: protocol.RepoSnapshot) -> CheckoutRefs {
+    let status = snapshot.status
+    let out = CheckoutRefs {
+        current: status.branch.clone(), tracking: status.tracking.clone()
+        dirty: !status.staged.is_empty() || !status.unstaged.is_empty()
+    }
+    for row in snapshot.branches {
+        let remote: Option<str> = if row.remote && !row.origin.is_empty() { .Some(row.origin.clone()) } else { .None }
+        out.branches.push(GroupIndexBranch { name: row.name.clone(), is_remote: row.remote, remote })
+    }
+    // A pin whose branch is gone is ignored; an unread list cannot tell.
+    let pin = checkout_pin(project)
+    out.implicit = if !pin.is_empty() && (out.branches.is_empty() || group_index_has_branch(out.branches, pin, pin)) {
+        out.origin_ref(pin)
+    } else if !snapshot.main.is_empty() { snapshot.main.clone() }
+    else { out.tracking.clone() }
+    move out
+}
+
+pub fn CheckoutRefs.local_name(s: CheckoutRefs, reference: str) -> str {
+    group_index_local_branch_name(reference, s.branches)
+}
+
+/// New worktrees start from the remote copy of a branch when there is one, so
+/// picking `main` stays on `origin/main` instead of the local checkout.
+pub fn CheckoutRefs.origin_ref(s: CheckoutRefs, name: str) -> str {
+    for row in s.branches {
+        if !name.is_empty() && group_index_qualified_remote_name(row) == name { return name.clone() }
+    }
+    if !s.tracking.is_empty() && s.local_name(s.tracking) == s.local_name(name) { return s.tracking.clone() }
+    group_index_resolve_worktree_origin_ref(name, s.branches)
+}
+
+priv fn CheckoutRefs.is_checkout(s: CheckoutRefs, reference: str) -> bool {
+    !s.current.is_empty() && (reference == s.current || (!s.tracking.is_empty() && reference == s.tracking))
+}
+
+/// The ref the next worktree starts from.
+pub fn CheckoutChoice.start(s: CheckoutChoice, refs: CheckoutRefs) -> str {
+    if !s.base.is_empty() { return s.base.clone() }
+    if refs.implicit.is_empty() { refs.current.clone() } else { refs.implicit.clone() }
+}
+
+/// Changes only fit the branch they were made on, so an explicit other base
+/// takes the choice away.
+pub fn CheckoutChoice.can_bring(s: CheckoutChoice, refs: CheckoutRefs) -> bool {
+    refs.dirty && s.path.is_empty() && (s.base.is_empty() || s.base == refs.implicit || refs.is_checkout(s.base))
+}
+
+pub fn CheckoutChoice.mode(s: CheckoutChoice, refs: CheckoutRefs) -> CheckoutMode {
+    if !s.worktree { return .Branch }
+    if s.bring && s.can_bring(refs) { .WorktreeWithChanges } else { .Worktree }
+}
+
+pub fn CheckoutChoice.set_mode(mut s: CheckoutChoice, refs: CheckoutRefs, mode: CheckoutMode) {
+    if mode == .Branch { s = CheckoutChoice {}; return }
+    s.worktree = true
+    // An existing worktree stays the target of the conversation.
+    if !s.path.is_empty() { return }
+    s.bring = mode == .WorktreeWithChanges
+    let implicit = if refs.implicit.is_empty() { refs.current.clone() } else { refs.implicit.clone() }
+    s.base = if s.bring { refs.current.clone() } else if implicit.is_empty() { "" } else { refs.origin_ref(implicit) }
+}
+
+/// Choose the branch a new worktree starts from.
+pub fn CheckoutChoice.set_base(mut s: CheckoutChoice, refs: CheckoutRefs, reference: str) {
+    let keep = s.mode(refs) == .WorktreeWithChanges && refs.is_checkout(reference)
+    s = CheckoutChoice { worktree: true, bring: keep, base: if keep { refs.local_name(reference) } else { refs.origin_ref(reference) } }
+}
+
+pub fn CheckoutChoice.use_existing(mut s: CheckoutChoice, path: str, branch: str) {
+    s = CheckoutChoice { worktree: true, path: path.clone(), branch: branch.clone(), base: branch.clone() }
+}
+
+/// What a project's last draft chose.
+pub fn checkout_saved(project: Project) -> bool {
+    if project.home || launch_project_is_home(project) || project.last_draft.is_empty() { return false }
+    std.json.Cursor.new(project.last_draft).bool_or("worktreeMode", false) ?? false
+}

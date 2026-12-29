@@ -105,11 +105,12 @@ def fixture(root):
         shutil.copyfile(src, ui / ("kit_" + src.name))
     # Add the fixture dispatch at the root. All actual component render and
     # input paths, metrics, GPU code, semantic tree and retained frame stay intact.
+    model = ui / "app_model.blood"
+    source = build.replace(model.read_text(), "pub struct Model {", "pub struct Model {\n    pub kit:KitState=KitState {}")
+    model.write_text(build.replace(source, "pub enum Msg {", "pub enum Msg {\n    Kit {action:KitAction}"))
     app = ui / "app.blood"
-    source = build.replace(app.read_text(), "pub struct Model {", "pub struct Model {\n    pub kit:KitState=KitState {}")
-    source = build.replace(source, "pub enum Msg {", "pub enum Msg {\n    Kit {action:KitAction}")
     marker = "        defer {if s.appearance_ui.faces!=0 {bind_families(mut v,s.appearance_ui.faces)}}"
-    source = build.replace(source, marker,
+    source = build.replace(app.read_text(), marker,
                            marker + "\n        if !s.kit.spec.scene.is_empty() {kit_draw(s,mut v);return}")
     source = build.replace(source, "            .Runtime(event)=>s.request_event(event,mut cmds)",
                            "            .Kit(action)=>s.kit_on(action,mut cmds)\n            .Runtime(event)=>s.request_event(event,mut cmds)")

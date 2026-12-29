@@ -255,7 +255,7 @@ priv fn mp_catalog(s: Model, mut v: ui.View<Msg>, width: f32) {
             if !progress.is_empty() {
                 v.col("progress", ui.Box { gap: 6.0 }) { mut v =>
                     v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        hero.spinner(mut v, "busy", "", t, .Accent, 14.0)
+                        pixel_loader(s, mut v, "busy", 14.0, t.accent)
                         hero.text(mut v, "text", progress, t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 16.0 })
                     }
                     if st.syncing && st.sync_total > 0u64 {

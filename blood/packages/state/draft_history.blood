@@ -27,7 +27,17 @@ priv fn retained_draft(pick:Selection,resolved:Selection) -> str fails {protocol
 /// Queue only explicit choices, never a fallback produced during hydration.
 /// Coalesce unsent edits for the same project behind an in-flight command.
 pub fn DraftHistory.remember(mut h:DraftHistory,c:Connection,id:str,pick:Selection) {
-    if id.is_empty() || pick.provider.is_empty() || pick.edits==0 || c.phase!=.Live {return}
+    if pick.edits!=0 {h.remember_draft(c,id,pick,.None)}
+}
+
+/// A launch also records whether it made a worktree, so the next draft of
+/// the project starts from the same choice.
+pub fn DraftHistory.remember_checkout(mut h:DraftHistory,c:Connection,id:str,pick:Selection,worktree:bool) {
+    h.remember_draft(c,id,pick,.Some(worktree))
+}
+
+priv fn DraftHistory.remember_draft(mut h:DraftHistory,c:Connection,id:str,pick:Selection,worktree:Option<bool>) {
+    if id.is_empty() || pick.provider.is_empty() || c.phase!=.Live {return}
     let .Some(index)=c.workspace.projects.find_index {row=>row.id==id} else {return}
     let .Some(slot)=c.resolve(pick) else {return}
     let .Some(resolved)=c.selection(slot) else {return}
@@ -36,11 +46,12 @@ pub fn DraftHistory.remember(mut h:DraftHistory,c:Connection,id:str,pick:Selecti
     h.bind(c)
     let home=sidebar_rows_is_home_id(id)
     let provider=protocol.model_choice_json_remove(config,"crew")
-    h.queue_device(ComposerPreference {kind:pick.provider.clone(),config:move provider,home})
+    if pick.edits!=0 {h.queue_device(ComposerPreference {kind:pick.provider.clone(),config:move provider,home})}
     if c.contract.is_none() || !c.permits("project-command") || !(c.descriptor is .Some(env) && env.catalog_mutations) {return}
     let project=protocol.model_choice_json_set(config,"agentKind",std.json.encode(pick.provider))
     let existing=c.workspace.projects[index].last_draft
-    if !home && !existing.is_empty() && (std.json.Cursor.new(existing).bool_or("worktreeMode",false)??false) {
+    let kept=!existing.is_empty() && (std.json.Cursor.new(existing).bool_or("worktreeMode",false)??false)
+    if !home && (worktree??kept) {
         project=protocol.model_choice_json_set(project,"worktreeMode","true")
     }
     let unchanged=!existing.is_empty() && protocol.model_choice_json_same(existing,project)

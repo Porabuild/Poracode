@@ -63,7 +63,7 @@ fn project_dialog(s:Model,mut v:ui.View<Msg>) {
             let label=s.catalog.text("Cloning {cloneTarget}").to_owned().replace("{cloneTarget}",workload)
             let note=s.catalog.text("Downloading into “{0}”. This can take a moment for large repositories.").to_owned().replace("{0}",form.name)
             v.col("working",ui.Box {h:.Fixed(std.f32.max(80.0,clone_h-136.0)),gap:4.0,align:.Center,justify:.Center}) {mut v=>
-                utility_loader(mut v,"busy",label,t,false)
+                utility_loader(s, mut v,"busy",label,t,false)
                 hero.text(mut v,"target",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,align:.Center})
                 hero.text(mut v,"note",note,t,hero.Text {muted:true,size:12.0,width:.Fill,align:.Center})
             }

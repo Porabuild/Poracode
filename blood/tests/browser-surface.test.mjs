@@ -1,6 +1,14 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { browserSlot, mirroredSurface } from "../packages/app_web/browser/surface-image.js";
+import {
+  browserSlot,
+  deviceSlot,
+  firstPictureSlot,
+  mirroredSurface,
+  pictureSurfaces,
+  visionPreviewSlot,
+  visionSlot,
+} from "../packages/app_web/browser/surface-image.js";
 
 function scene() {
   const images = [];
@@ -27,8 +35,12 @@ function scene() {
   const host = { serial: 3n, lease: 2n, data: "/9j/Qg==", reads: 0 };
   const display = mirroredSurface(
     {
-      browserStamp: (lease) => (lease ? host.lease : host.serial),
-      browserFrame: () => {
+      pictureStamp: (source, lease) => {
+        assert.equal(source, 0);
+        return lease ? host.lease : host.serial;
+      },
+      pictureData: (source) => {
+        assert.equal(source, 0);
         host.reads++;
         return host.data;
       },
@@ -47,7 +59,7 @@ function scene() {
   return { host, display, images, present };
 }
 
-test("browser frame uses the measured viewport and updates geometry without requesting duplicate data", () => {
+await test("browser frame uses the measured viewport and updates geometry without requesting duplicate data", () => {
   const { host, display, images, present } = scene();
   present();
   assert.equal(host.reads, 1);
@@ -78,7 +90,7 @@ test("browser frame uses the measured viewport and updates geometry without requ
   assert.equal(host.reads, 2);
 });
 
-test("hidden panels, replacement tabs and modal coverage remove pixels before a new image can load", () => {
+await test("hidden panels, replacement tabs and modal coverage remove pixels before a new image can load", () => {
   const { host, display, images, present } = scene();
   present();
   host.lease++;
@@ -108,7 +120,7 @@ test("hidden panels, replacement tabs and modal coverage remove pixels before a 
   assert.equal(images[5].src, undefined);
 });
 
-test("the mirror does not accept a URL, markup, non-JPEG data, partial encodings or a retired frame", () => {
+await test("the mirror does not accept a URL, markup, non-JPEG data, partial encodings or a retired frame", () => {
   const { host, images, present } = scene();
   for (const payload of [
     "",
@@ -142,4 +154,77 @@ test("the mirror does not accept a URL, markup, non-JPEG data, partial encodings
   host.lease = 5n;
   present();
   assert.equal(images.length, 0);
+});
+
+function sources() {
+  const images = [];
+  const root = {
+    ownerDocument: {
+      createElement: () => ({
+        style: {},
+        remove() {
+          this.removed = true;
+        },
+        removeAttribute() {
+          delete this.src;
+        },
+      }),
+    },
+    append: (node) => images.push(node),
+  };
+  const hosts = [
+    { lease: 1n, serial: 1n, data: "/9j/QQ==" },
+    { lease: 1n, serial: 1n, data: "/9j/Qg==" },
+    { lease: 1n, serial: 1n, data: "iVBORw0KGgo=" },
+  ];
+  const display = pictureSurfaces(
+    {
+      pictureStamp: (source, lease) => (lease ? hosts[source].lease : hosts[source].serial),
+      pictureData: (source) => hosts[source].data,
+    },
+    root,
+  );
+  const row = (slotId, overlay = false) => ({
+    slotId,
+    overlay,
+    rect: [0, 0, 40, 30],
+    clip: [0, 0, 40, 30],
+    radii: [0, 0, 0, 0],
+    visible: true,
+  });
+  const shown = () => images.filter((image) => !image.removed).map((image) => image.src);
+  return { hosts, images, display, row, shown };
+}
+
+await test("device and vision pictures paint only their own slot and admit PNG only for vision", () => {
+  const { hosts, display, row, shown } = sources();
+  display.frame({ surfaces: [row(deviceSlot), row(visionSlot)] });
+  assert.deepEqual(shown(), [
+    "data:image/jpeg;base64,/9j/Qg==",
+    "data:image/png;base64,iVBORw0KGgo=",
+  ]);
+  hosts[1].data = "iVBORw0KGgo=";
+  hosts[1].serial++;
+  display.frame({ surfaces: [row(deviceSlot), row(visionSlot)] });
+  assert.deepEqual(shown(), ["data:image/png;base64,iVBORw0KGgo="]);
+  hosts[2].lease = 0n;
+  display.frame(null);
+  assert.deepEqual(shown(), []);
+});
+
+await test("an open vision preview replaces the dock picture and never enlarges it", () => {
+  const { images, display, row, shown } = sources();
+  display.frame({ surfaces: [row(visionSlot)] });
+  assert.equal(images[0].style.objectFit, undefined);
+  display.frame({ modal: true, surfaces: [row(visionSlot), row(visionPreviewSlot, true)] });
+  assert.equal(images[0].removed, true);
+  assert.equal(images[1].style.objectFit, "scale-down");
+  assert.equal(shown().length, 1);
+  display.close();
+  assert.deepEqual(shown(), []);
+});
+
+await test("every picture slot stays outside the range handed to selected files", () => {
+  for (const slot of [browserSlot, deviceSlot, visionSlot, visionPreviewSlot])
+    assert.ok(slot >= firstPictureSlot);
 });

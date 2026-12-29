@@ -5,12 +5,14 @@ priv enum DeviceJob {
     ReadNews
     WriteNews {value:str,cache:bool}
     WorkspaceWindow {value:str}
+    SidebarMemory {value:str}
+    UnsentDrafts {value:str}
     Fonts {request:u64}
     ReadMarker { value:str }
     SavePanelSplit { percent:f64 }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64,quick:bool}
-    BrowserPicture {lease:u64,serial:u64,base64:str}
+    Picture {source:ui_app.PictureSource,lease:u64,serial:u64,base64:str}
     ToolAccess {job:state.ToolAccessJob}
     ReadServers {ticket:u64,path:str}
     WriteServers {ticket:u64,path:str,data:str}
@@ -24,6 +26,7 @@ priv enum DeviceJob {
     Memory {job:state.MemoryDeviceRequest}
     CrewRouting {job:state.CrewRoutingLocalRequest}
     Skills {job:ui_app.SkillDeviceJob}
+    SaveKeybindings {request:ui_app.ShortcutSaveRequest}
 }
 
 priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
@@ -31,10 +34,20 @@ priv fn local_value(path:str,limit:u64) -> str needs { std.sys.Fs } {
     bytes.to_str() ?? ""
 }
 
+priv const UNSENT_DRAFTS:str="composer-drafts.json"
+priv const SIDEBAR_MEMORY:str="sidebar.json"
+
+priv fn save_unsent(base:str,value:str) -> bool needs { std.sys.Fs } {
+    if base.is_empty() {return true}
+    value.len()<=state.DRAFT_STORE_LIMIT && (try std.sys.Fs.write_atomic(local_path(base,UNSENT_DRAFTS),value)).is_ok()
+}
+
 pub fn restore_releases(mut model:ui_app.Model,base:str) needs { std.sys.Fs,std.sys.Clock } {
     let now=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
     let saved=local_value(local_path(base,"active-workspace.json"),4194304)
     let _=model.workspaces.restore_window(saved)
+    let _=model.restore_side_memory(local_value(local_path(base,SIDEBAR_MEMORY),1048576))
+    model.unsent.store.load("desktop-$now",local_value(local_path(base,UNSENT_DRAFTS),state.DRAFT_STORE_LIMIT))
     let data=local_value(local_path(base,"news-line.json"),1048576)
     let feed=local_value(local_path(base,"news-cache.json"),1048576)
     model.news.load(data,feed,now,(now&4294967295).to_u32())
@@ -107,6 +120,9 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .Skills(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,skill_command(control,job))}
             }
+            .SaveKeybindings(req)=>{
+                if !jobs.is_closed() {let _=emit(window,out,keybindings_save_worker(base,req))}
+            }
             .CrewRouting(job)=>{
                 if !jobs.is_closed() {let _=emit(window,out,routing_worker(control,job))}
             }
@@ -119,10 +135,10 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))
             }
-            .BrowserPicture {lease,serial,base64}=>{
-                let picture=decode_browser_frame(base64)
+            .Picture {source,lease,serial,base64}=>{
+                let picture=decode_picture(source,base64)
                 let _=emit(window,out,Delivery {epoch:lease,serial,status:if picture.is_some() {200} else {422},
-                    browser_picture:true,picture:move picture})
+                    live:.Some(source),picture:move picture})
             }
             .ReadNews=>{
                 let raw=public_news()
@@ -134,6 +150,15 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
                     // leaves this window's choice in memory until a new
                     // selection, without retrying on every idle frame.
                     if (try std.sys.Fs.write_atomic(local_path(base,"active-workspace.json"),value)).is_err() {continue}
+                }
+            }
+            .SidebarMemory(value)=>{
+                // The arrangement stays in this window when the disk refuses.
+                if !base.is_empty() && (try std.sys.Fs.write_atomic(local_path(base,SIDEBAR_MEMORY),value)).is_err() {continue}
+            }
+            .UnsentDrafts(value)=>{
+                if !save_unsent(base,value) {
+                    let _=emit(window,out,Delivery {epoch:0,serial:0,status:507,unsent_drafts:true})
                 }
             }
             .WriteNews {value,cache}=>{

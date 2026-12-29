@@ -1,0 +1,415 @@
+namespace ui_app
+
+priv fn crp_editor_tabs(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, t: hero.theme.Theme) {
+    let items = [
+        hero.Item { key: "crew-only", label: s.catalog.text("Crew only").to_owned() },
+        hero.Item { key: "crew-first", label: s.catalog.text("Crew first").to_owned() }
+    ]
+    let active = if editor.draft.policy == "crew-first" { 1u64 } else { 0u64 }
+    hero.tabs(mut v, "policy", items, active, t, hero.Tabs { size: .Sm }) { nav =>
+        let value = if nav.index == 1u64 { "crew-first" } else { "crew-only" }
+        .CrewPage(.EditorPolicy { value: value.clone() })
+    }
+}
+
+priv fn crp_model_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, value: str, disabled: bool, move msg: Msg) {
+    let t = page_theme(s)
+    let face = ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+    let natural = v.measure_text(value, face)
+    let width = std.f32.min(std.f32.max(24.0, std.f32.ceil(natural) + 9.0), 360.0)
+    let clear = ui.Color.clear()
+    let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(16.0) }) { mut v =>
+        let style = ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { hero.ink(hover) }),
+            pressed_bg: .Some(if disabled { clear } else { hero.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0
+        }
+        v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, value)
+        v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text_box("text", value, .Fill, .Fixed(16.0), v.style(ui.Style {
+                font: face, color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+            }))
+        }
+    }
+}
+
+priv fn crp_effort_button(s: Model, mut v: ui.View<Msg>, key: str, name: str, value: str, disabled: bool, move msg: Msg) {
+    let t = page_theme(s)
+    let face = ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true }
+    let natural = v.measure_text(value, face)
+    let width = std.f32.ceil(natural) + 8.0
+    let clear = ui.Color.clear()
+    let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(14.0) }) { mut v =>
+        let style = ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { hero.ink(hover) }),
+            pressed_bg: .Some(if disabled { clear } else { hero.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0
+        }
+        v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
+        v.describe(if disabled { ui.DISABLED } else { 0u8 }, value)
+        v.row("label", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text_box("text", value, .Fill, .Fixed(14.0), v.style(ui.Style {
+                font: face, color: .Some(hero.ink(t.muted)), text_trim: .Cap
+            }))
+        }
+    }
+}
+
+priv fn crp_fast_toggle(s: Model, mut v: ui.View<Msg>, key: str, name: str, selected: bool, available: bool, move msg: Msg) {
+    let t = page_theme(s)
+    let disabled = !available
+    let tint = if selected && available { t.foreground } else { t.muted }
+    let hover = hero.core.mix_oklab(t.surface, t.foreground, 0.05)
+    let clear = ui.Color.clear()
+    v.stack(key, ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+        let style = ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(if disabled { clear } else { hero.ink(hover) }),
+            pressed_bg: .Some(if disabled { clear } else { hero.ink(hover) }), pad: ui.Insets.zero(), radius: 4.0,
+            opacity: if disabled { 0.5 } else { 1.0 }
+        }
+        v.button_box("action", name, .Fill, .Fill, v.style(style), msg)
+        let flags = ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) | (if disabled { ui.DISABLED } else { 0u8 })
+        v.describe(flags, "")
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "icon", .Zap, 12.0, tint, "")
+        }
+    }
+}
+
+priv fn crp_editor_member_controls(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, selection: protocol.CrewPolicySelection,
+    role: Option<protocol.CrewPolicyRole>, is_lead: bool) {
+    let t = page_theme(s)
+    let member_label = if is_lead { s.catalog.text("Lead").to_owned() } else if role is .Some(value) { value.label.clone() } else { "" }
+    let provider_opt = if is_lead {
+        state.crew_page_find_provider(state.crew_page_lead_providers(s.connection, .Some(editor.draft.lead.clone())), selection.agent_kind, if selection.runtime_variant is .Some(variant) { variant } else { "" })
+    } else {
+        let options = state.crew_page_helper_options(s.connection)
+        state.crew_page_find_provider(options.providers_for(selection), selection.agent_kind, if selection.runtime_variant is .Some(variant) { variant } else { "" })
+    }
+    let .Some(provider) = provider_opt else { return }
+    let display = state.crew_policy_member_matches_display(provider.capabilities, selection)
+    let efforts = display.efforts.clone()
+    let effort_value = if display.effort_value is .Some(value) { value } else if selection.effort is .Some(value) { value.clone() } else { "" }
+    let effort_label = if effort_value.is_empty() { "" } else { state.crew_policy_effort_label(effort_value, s.catalog) }
+    let fast_available = display.fast_available
+    let fast_selected = display.fast_selected
+    // Role pill
+    let pill_text = if is_lead {
+        s.catalog.text("Lead").to_owned()
+    } else {
+        let .Some(active_role) = role else { return }
+        if active_role.parallel is .Some(count) && count > 1 {
+            "${active_role.label} ×$count"
+        } else { active_role.label.clone() }
+    }
+    let role_id = if is_lead { "" } else if role is .Some(value) { value.id.clone() } else { "" }
+    crp_role_pill(mut v, "pill", pill_text, t, role_id, is_lead, true)
+    let fast_name = s.catalog.text("Fast for {memberLabel}").to_owned().replace("{memberLabel}", member_label)
+    if is_lead {
+        crp_fast_toggle(s, mut v, "fast", fast_name, fast_selected, fast_available, .CrewPage(.EditorLeadFastToggle { value: !fast_selected }))
+    } else {
+        crp_fast_toggle(s, mut v, "fast", fast_name, fast_selected, fast_available, .CrewPage(.EditorRoleFastToggle { role_id: role_id.clone(), value: !fast_selected }))
+    }
+    if is_lead {
+        v.spacer("trailing", .Hug, .Fixed(20.0))
+    } else {
+        let editing = editor.editing_role_id == role_id
+        let hover = crp_row_hover(t)
+        let clear = ui.Color.clear()
+        let tint = hero.core.mix_oklab(t.surface, t.muted, 0.7)
+        v.stack("details", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+            let style = ui.Style {
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(hover)), pressed_bg: .Some(hero.ink(hover)),
+                pad: ui.Insets.zero(), radius: 4.0
+            }
+            let label = s.catalog.text("Role details")
+            v.button_box("action", label, .Fill, .Fill, v.style(style), .CrewPage(.EditorRoleToggle { role_id: role_id.clone() }))
+            v.describe(if editing { ui.EXPANDED } else { 0u8 }, "")
+            v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                draw_icon(mut v, "icon", .SlidersHorizontal, 12.0, tint, "")
+            }
+        }
+    }
+    let _ = efforts
+    let _ = effort_label
+}
+
+priv fn crp_editor_member_row(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, selection: protocol.CrewPolicySelection,
+    role: Option<protocol.CrewPolicyRole>, is_lead: bool) {
+    let t = page_theme(s)
+    let member_label = if is_lead { s.catalog.text("Lead").to_owned() } else if role is .Some(value) { value.label.clone() } else { "" }
+    let model_label = state.crew_policy_model_label(s.connection.providers, selection)
+    let model_name = s.catalog.text("Model for {memberLabel}").to_owned().replace("{memberLabel}", member_label)
+    let provider_opt = if is_lead {
+        state.crew_page_find_provider(state.crew_page_lead_providers(s.connection, .Some(editor.draft.lead.clone())), selection.agent_kind, if selection.runtime_variant is .Some(variant) { variant } else { "" })
+    } else {
+        let options = state.crew_page_helper_options(s.connection)
+        state.crew_page_find_provider(options.providers_for(selection), selection.agent_kind, if selection.runtime_variant is .Some(variant) { variant } else { "" })
+    }
+    let mut_efforts = 0u64
+    let mut_reasoning = ""
+    let mut_context_more = false
+    if provider_opt is .Some(provider) {
+        let display = state.crew_policy_member_matches_display(provider.capabilities, selection)
+        mut_efforts = display.efforts.len()
+        let value = if display.effort_value is .Some(effort) { effort.clone() } else if selection.effort is .Some(effort) { effort.clone() } else { "" }
+        if !value.is_empty() { mut_reasoning = state.crew_policy_effort_label(value, s.catalog) }
+        let context_sizes = state.crew_policy_member_context_sizes(provider.capabilities, selection.model)
+        mut_context_more = context_sizes.len() > 1
+    }
+    let has_reasoning_control = mut_efforts > 1 || mut_context_more
+    let reasoning_text = mut_reasoning
+    let no_edits = if role is .Some(value) { value.no_edits } else { false }
+    v.row("member-row", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 0.0, top: 4.0, bottom: 4.0 }, min_h: 38.0 }) { mut v =>
+        agent_mark(s, mut v, "icon", selection.agent_kind.clone(), 14.0, t.muted)
+        v.col("text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            v.row("name-line", ui.Box { h: .Fixed(16.0), align: .Center, gap: 2.0, w: .Fill }) { mut v =>
+                if is_lead {
+                    crp_model_button(s, mut v, "model", model_name, model_label, false, .CrewPage(.EditorLeadModelOpen))
+                } else {
+                    let role_id = if role is .Some(value) { value.id.clone() } else { "" }
+                    crp_model_button(s, mut v, "model", model_name, model_label, false, .CrewPage(.EditorRoleModelOpen { role_id: role_id.clone() }))
+                }
+            }
+            v.row("meta-line", ui.Box { h: .Fixed(14.0), align: .Center, gap: 2.0, w: .Fill }) { mut v =>
+                if has_reasoning_control {
+                    let reasoning_name = s.catalog.text("Reasoning for {memberLabel}").to_owned().replace("{memberLabel}", member_label)
+                    if is_lead {
+                        crp_effort_button(s, mut v, "reasoning", reasoning_name, reasoning_text.clone(), false, .CrewPage(.EditorLeadEffortOpen))
+                    } else {
+                        let role_id = if role is .Some(value) { value.id.clone() } else { "" }
+                        crp_effort_button(s, mut v, "reasoning", reasoning_name, reasoning_text.clone(), false, .CrewPage(.EditorRoleEffortOpen { role_id: role_id.clone() }))
+                    }
+                } else if !reasoning_text.is_empty() {
+                    hero.text(mut v, "reasoning", reasoning_text.clone(), t, hero.Text { size: 11.0, line_height: 14.0, muted: true })
+                }
+                if no_edits { crp_pencil_off(mut v, "no-edits", 12.0, t.muted) }
+            }
+        }
+        v.row("controls", ui.Box { h: .Fixed(20.0), gap: 4.0, align: .Center, w: .Hug }) { mut v =>
+            crp_editor_member_controls(s, mut v, editor.clone(), selection.clone(), role.clone(), is_lead)
+        }
+    }
+}
+
+priv fn crp_fallback_row(s: Model, mut v: ui.View<Msg>, role: protocol.CrewPolicyRole, index: u64, fallback: protocol.CrewPolicySelection, width: f32) {
+    let t = page_theme(s)
+    let model_label = state.crew_policy_model_label(s.connection.providers, fallback)
+    v.row_at("fallback", index, ui.Box { h: .Fixed(28.0), gap: 4.0, align: .Center, w: .Fill }) { mut v =>
+        let btn_w = std.f32.max(80.0, width - 28.0 - 4.0)
+        action_with_leading(mut v, "model", s.catalog.text("Select model"), model_label, t, ActionStyle {
+            width: btn_w, height: 28.0, size: 12.0, active: true, inset: 8.0, trailing: .Some(.ChevronDown), gap: 6.0, trailing_size: 12.0
+        }, .CrewPage(.EditorFallbackOpen { role_id: role.id.clone(), index })) { mut v =>
+            agent_mark(s, mut v, "agent", fallback.agent_kind.clone(), 14.0, t.muted)
+        }
+        let label = s.catalog.text("Remove fallback")
+        crp_row_icon_button(s, mut v, "remove", label, .X, false, false, .CrewPage(.EditorFallbackRemove { role_id: role.id.clone(), index }))
+    }
+}
+
+priv fn crp_role_details(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, role: protocol.CrewPolicyRole, width: f32) {
+    let t = page_theme(s)
+    let role_id = role.id.clone()
+    let templates = state.crew_policy_ready_role_templates(s.catalog)
+    let mut_available_templates = 0u64
+    for template in templates {
+        let mut_used = false
+        for other in editor.draft.roles {
+            if other.id != role_id && other.id == template.id { mut_used = true }
+        }
+        if !mut_used { mut_available_templates += 1 }
+    }
+    let _ = mut_available_templates
+    let inner_w = std.f32.max(120.0, width - 24.0)
+    v.col("role-details", ui.Box { pad: ui.Insets { left: 24.0, right: 4.0, top: 6.0, bottom: 8.0 }, gap: 8.0, w: .Fill }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .End, w: .Fill }) { mut v =>
+            v.col("name-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+                hero.text(mut v, "label", s.catalog.text("Role name"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+                app_input(s,mut v, "role-name", s.catalog.text("Role name"), role.label.clone(), t, hero.Input { size: .Sm, secondary: true }) { move value =>
+                    .CrewPage(.EditorRoleLabel { role_id: role_id.clone(), value: move value })
+                }
+            }
+            let used_count = mut_available_templates
+            let template_name = s.catalog.text("Use a predefined role")
+            v.stack("predefined", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+                let clear = ui.Color.clear()
+                let style = ui.Style {
+                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(crp_row_hover(t))), pressed_bg: .Some(hero.ink(crp_row_hover(t))),
+                    pad: ui.Insets.zero(), radius: 6.0, opacity: if used_count == 0 { 0.5 } else { 1.0 }
+                }
+                v.button_box("action", template_name, .Fill, .Fill, v.style(style), .CrewPage(.EditorRoleTemplateMenu { role_id: role_id.clone() }))
+                v.describe(if used_count == 0 { ui.DISABLED } else { 0u8 }, "")
+                v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v, "icon", .LayoutGrid, 14.0, t.foreground, "")
+                }
+            }
+            v.col("at-once", ui.Box { gap: 4.0, w: .Hug }) { mut v =>
+                hero.text(mut v, "label", s.catalog.text("At once"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+                let parallel_value = if role.parallel is .Some(value) { "$value" } else { "1" }
+                action(mut v, "parallel", s.catalog.text("At once"), parallel_value, t, ActionStyle {
+                    width: 58.0, height: 28.0, size: 12.0, active: true, trailing: .Some(.ChevronDown), inset: 8.0, trailing_size: 12.0
+                }, .CrewPage(.EditorParallelOpen { role_id: role_id.clone() }))
+            }
+            if editor.draft.roles.len() > 1 {
+                let label = s.catalog.text("Remove role")
+                v.stack("remove", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+                    let clear = ui.Color.clear()
+                    let style = ui.Style {
+                        color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(hero.core.with_alpha(t.danger, 0.10))),
+                        pressed_bg: .Some(hero.ink(hero.core.with_alpha(t.danger, 0.10))), pad: ui.Insets.zero(), radius: 6.0
+                    }
+                    v.button_box("action", label, .Fill, .Fill, v.style(style), .CrewPage(.EditorRoleRemove { role_id: role_id.clone() }))
+                    v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        draw_icon(mut v, "icon", .Trash2, 14.0, t.danger, "")
+                    }
+                }
+            }
+        }
+        v.col("brief-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("When to use"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+            app_input(s,mut v, "role-brief", s.catalog.text("When to use"), if role.brief is .Some(value) { value.clone() } else { "" }, t,
+                hero.Input { size: .Sm, secondary: true }) { move value =>
+                .CrewPage(.EditorRoleBrief { role_id: role_id.clone(), value: move value })
+            }
+        }
+        v.row("read-only", ui.Box { h: .Fixed(24.0), justify: .SpaceBetween, align: .Center, w: .Fill, gap: 12.0 }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("Read-only"), t, hero.Text { size: 12.0, line_height: 16.0 })
+            let label = s.catalog.text("Read-only")
+            app_switch(s,mut v, "toggle", label, role.no_edits, t, hero.Choice { compact: true, size: .Sm },
+                .CrewPage(.EditorRoleNoEdits { role_id: role_id.clone(), value: !role.no_edits }))
+        }
+        v.col("fallbacks", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("If this agent is unavailable, try:"), t,
+                hero.Text { size: 11.0, line_height: 16.0, muted: true })
+            for i in 0..role.fallbacks.len() {
+                crp_fallback_row(s, mut v, role.clone(), i, role.fallbacks[i].clone(), inner_w)
+            }
+            if role.fallbacks.len() < protocol.CREW_POLICY_MAX_FALLBACKS {
+                let label = s.catalog.text("Add fallback")
+                app_button(s,mut v, "add-fallback", label, t, hero.Button {
+                    size: .Sm, variant: .Ghost, icon: .Some(.Plus)
+                }, .CrewPage(.EditorFallbackAdd { role_id: role_id.clone() }))
+            }
+        }
+    }
+}
+
+priv fn crp_editor_body(s: Model, mut v: ui.View<Msg>, editor: state.CrewPageEditor, compact_mode: bool) {
+    let t = page_theme(s)
+    let st = s.crew_page.state
+    let waiting = st.waiting_for_host(s.connection)
+    let valid = st.editor_valid()
+    let can_save = st.ready(s.connection)
+    let title = s.catalog.text("Edit crew")
+    let panel_w = if compact_mode { v.width() } else { 512.0 }
+        v.row("header", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0, w: .Fill }) { mut v =>
+            if !compact_mode {
+                hero.text(mut v, "heading", title, t, hero.Text { size: 16.0, face: ui.FACE_SEMIBOLD, line_height: 24.0, width: .Fill })
+            } else {
+                v.spacer("gap", .Fill, .Hug)
+            }
+            let info_label = s.catalog.text("How crews work")
+            v.stack("info", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+                let clear = ui.Color.clear()
+                let style = ui.Style {
+                    color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(crp_row_hover(t))), pressed_bg: .Some(hero.ink(crp_row_hover(t))),
+                    pad: ui.Insets.zero(), radius: 6.0
+                }
+                v.button_box("action", info_label, .Fill, .Fill, v.style(style), .CrewPage(.EditorInfoToggle))
+                v.describe(if editor.info_open { ui.EXPANDED } else { 0u8 }, "")
+                v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v, "icon", .Info, 14.0, t.muted, "")
+                }
+            }
+            v.spacer("gap-end", .Fill, .Hug)
+            crp_close_button(s, mut v, "close", t, waiting, .CrewPage(.EditorClose))
+        }
+        if editor.info_open {
+            v.col("info-panel", ui.Box {
+                w: .Fill, gap: 6.0, pad: ui.Insets.all(10.0)
+                style: v.style(ui.Style {
+                    bg: .Some(hero.ink(t.overlay)), radius: 8.0, border_w: 1.0,
+                    border: .Some(hero.ink(crp_hairline_strong(t)))
+                })
+            }) { mut v =>
+                hero.text(mut v, "p1", s.catalog.text("If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."), t,
+                    hero.Text { size: 12.0, line_height: 18.0, width: .Fill })
+                hero.text(mut v, "p2", s.catalog.text("The pencil-off icon marks a role told not to edit files: an instruction in its brief, not a permission."), t,
+                    hero.Text { size: 12.0, line_height: 18.0, width: .Fill })
+            }
+        }
+        if editor.save_failed {
+            hero.field_error(mut v, "save-error", s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again."), t)
+        }
+        v.col("name-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+            hero.text(mut v, "label", s.catalog.text("Name"), t, hero.Text { size: 11.0, line_height: 16.0, muted: true })
+            app_input(s,mut v, "name", s.catalog.text("Crew name"), editor.draft.name.clone(), t,
+                hero.Input { size: .Sm, secondary: true }) { move value =>
+                .CrewPage(.EditorName { value: move value })
+            }
+        }
+        crp_editor_tabs(s, mut v, editor, t)
+        let card = ui.Style {
+            bg: .Some(hero.ink(t.surface)), radius: 8.0, border_w: 1.0,
+            border: .Some(hero.ink(crp_hairline(t))), clip_children: true
+        }
+        let list_h: f32 = if compact_mode { std.f32.max(160.0, v.height() - 392.0) } else { std.f32.min(360.0, v.height() * 0.46) }
+        v.col("members", ui.Box {
+            w: .Fill, max_h: list_h, pad: ui.Insets.xy(6.0, 4.0), gap: 0.0, style: v.style(card)
+        }) { mut v =>
+            v.scroll("members-scroll", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                let card_w = std.f32.max(120.0, panel_w - 12.0)
+                v.col_at("member", 0u64, ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                    crp_editor_member_row(s, mut v, editor.clone(), editor.draft.lead.clone(), .None, true)
+                }
+                for i in 0..editor.draft.roles.len() {
+                    let role = editor.draft.roles[i].clone()
+                    v.col_at("member", i + 1, ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        crp_editor_member_row(s, mut v, editor.clone(), role.selection.clone(), .Some(role.clone()), false)
+                        if editor.editing_role_id == role.id {
+                            crp_role_details(s, mut v, editor.clone(), role.clone(), card_w)
+                        }
+                    }
+                }
+                let has_models = state.crew_page_helper_options(s.connection).providers.any { provider =>
+                    let models: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+                    let .Some(list) = models else { return false }
+                    !list.is_empty()
+                }
+                let add_disabled = editor.draft.roles.len() >= protocol.CREW_POLICY_MAX_ROLES || !has_models
+                v.row("add-role", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets { left: 4.0, right: 4.0 }, w: .Fill }) { mut v =>
+                    action(mut v, "trigger", s.catalog.text("Model for the new role"), s.catalog.text("Add role"), t, ActionStyle {
+                        height: 16.0, size: 12.0, inset: 4.0, muted: true, disabled: add_disabled, face: ui.FACE_REGULAR
+                    }, .CrewPage(.EditorAddRoleOpen))
+                }
+            }
+        }
+        v.row("footer", ui.Box { h: .Fixed(36.0), justify: .End, align: .Center, gap: 8.0, w: .Fill }) { mut v =>
+            dialog_button(s, mut v, "cancel", s.catalog.text("Cancel"), t,
+                hero.Button { variant: .Ghost, disabled: waiting }, .CrewPage(.EditorClose))
+            let save = s.catalog.text("Save")
+            dialog_button(s, mut v, "save", save, t,
+                hero.Button { variant: .Tertiary, pending: editor.saving, disabled: !can_save || !valid },
+                .CrewPage(.EditorSave))
+        }
+}
+
+priv fn crp_editor_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let st = s.crew_page.state
+    let .Some(editor) = st.editor.clone() else { return }
+    let compact_mode = compact(s.surface, v.width())
+    let title = if compact_mode { s.catalog.text("Edit crew").to_owned() } else { "" }
+    modal(s, mut v, "crew-page-editor", title, t, hero.Panel {
+        width: 560.0, padding: if compact_mode { 16.0 } else { 24.0 },
+        gap: if compact_mode { 12.0 } else { 14.0 }, close_button: false
+    }, .CrewPage(.EditorClose)) { mut v => crp_editor_body(s, mut v, editor, compact_mode) }
+}

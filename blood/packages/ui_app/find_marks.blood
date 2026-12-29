@@ -1,0 +1,57 @@
+/// Marks for Find inside formatted messages. The text keeps its own layout;
+/// marks are drawn behind the runs they belong to.
+namespace ui_app
+
+/// Where the current match starts in a document.
+@derive(Copy, Eq)
+pub struct FindSpot {
+    pub block: u64
+    pub line: u64
+    pub part: u64
+    pub start: u64
+}
+
+/// Locate the current match. Matches are counted in the message source, so
+/// formatting inside one can leave the last few without a drawn counterpart.
+fn Model.find_spot(s: Model, doc: state.Markdown, item_id: str) -> Option<FindSpot> {
+    let .Some(wanted) = s.find_chat_item_active_occurrence(item_id) else { return .None }
+    let cursor = s.find.chrome.chat.cursor
+    let seen = 0u64
+    let last: Option<FindSpot> = .None
+    for b in 0..doc.blocks.len() {
+        for l in 0..doc.blocks[b].lines.len() {
+            for p in 0..doc.blocks[b].lines[l].parts.len() {
+                let part = doc.blocks[b].lines[l].parts[p]
+                if part.chip.is_some() { continue }
+                for hit in protocol.find_occurrences(part.text, cursor.query, cursor.case_sensitive) {
+                    let spot = FindSpot { block: b, line: l, part: p, start: hit.start }
+                    if seen == wanted { return .Some(spot) }
+                    last = .Some(spot)
+                    seen += 1
+                }
+            }
+        }
+    }
+    last
+}
+
+/// Mark the matches that fall inside `text[from..to]`. A match cut by a line
+/// wrap is marked on both rows.
+fn find_marks(s: Model, mut v: ui.View<Msg>, text: str, from: u64, to: u64, face: ui.Font, height: f32,
+    block: u64, line: u64, part: u64, current: Option<FindSpot>) {
+    let cursor = s.find.chrome.chat.cursor
+    let hits = protocol.find_occurrences(text, cursor.query, cursor.case_sensitive)
+    for i in 0..hits.len() {
+        let start = std.num.max(hits[i].start, from)
+        let end = std.num.min(hits[i].end, to)
+        if start >= end { continue }
+        let left = advance(s, mut v, text[from..start], face)
+        let width = std.f32.max(1.0, advance(s, mut v, text[start..end], face))
+        let active = current == .Some(FindSpot { block, line, part, start: hits[i].start })
+        let fill = hero.core.with_alpha(s.theme.warning, if active { 0.65 } else { 0.28 })
+        v.row_at(if active { "find-current" } else { "find-match" }, i, ui.Box { h: .Fixed(height), pad: ui.Insets { left } }) { mut v =>
+            v.decorative()
+            v.rect("fill", ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(hero.ink(fill)), radius: 2.0 }) })
+        }
+    }
+}

@@ -1,0 +1,258 @@
+namespace state
+
+/// Replay close journals inside the serialized metadata transaction. Removal
+/// journals delete only an exact base; a stale-base removal is still retired
+/// without touching newer bytes. Conflicting record journals become recovery
+/// copies instead of overwriting durable or newer local content.
+pub fn draft_reconcile_recover_journals(mut window: DraftReconcileWindow,
+    storage: Vec<DraftReconcileStorageEntry>, journals: Vec<DraftReconcileJournal>) {
+    let restored: Vec<DraftReconcileJournal> = []
+    for entry in journals {
+        if !entry.name_valid { continue }
+        let raw = dr_storage_get(storage, .Record, entry.draft_kind, entry.owner_id)
+        let raw_present = raw.is_some()
+        let raw_value = raw.clone() ?? ""
+        if entry.removal {
+            let previous_ok = false
+            let previous_record = protocol.DraftReconcileRecord {}
+            if raw_present {
+                let parsed = protocol.draft_reconcile_record_parse(raw_value)
+                if parsed.kind != .Ok { continue }
+                previous_ok = true
+                previous_record = parsed.record
+            }
+            if dr_opt_equal(entry.base_present, entry.base, raw_present, raw_value) {
+                if previous_ok && previous_record.has_legacy_fingerprint &&
+                    !previous_record.legacy_fingerprint.is_empty() {
+                    window.effects.push(DraftReconcileEffect {
+                        kind: .StorageSet,
+                        role: .Migration,
+                        draft_kind: entry.draft_kind.clone(),
+                        owner_id: entry.owner_id.clone(),
+                        value: previous_record.legacy_fingerprint.clone()
+                    })
+                }
+                window.effects.push(DraftReconcileEffect {
+                    kind: .StorageRemove,
+                    role: .Record,
+                    draft_kind: entry.draft_kind.clone(),
+                    owner_id: entry.owner_id.clone()
+                })
+                dr_observed_set(mut window, entry.draft_kind, entry.owner_id, false, "")
+                if dr_find_pending(window, entry.draft_kind, entry.owner_id).is_none() {
+                    dr_cache_set(mut window, entry.draft_kind, entry.owner_id, true,
+                        DraftDeliveryCheckpoint {})
+                }
+            }
+            restored.push(entry.clone())
+            continue
+        }
+        if raw_present && entry.record_json == raw_value {
+            restored.push(entry.clone())
+            if dr_find_pending(window, entry.draft_kind, entry.owner_id).is_none() {
+                dr_cache_delete(mut window, entry.draft_kind, entry.owner_id)
+                dr_observed_delete(mut window, entry.draft_kind, entry.owner_id)
+            }
+            continue
+        }
+        if !entry.record_valid { continue }
+        if dr_opt_equal(entry.base_present, entry.base, raw_present, raw_value) &&
+            dr_find_pending(window, entry.draft_kind, entry.owner_id).is_none() {
+            let encoded = protocol.draft_reconcile_record_json(entry.record)
+            window.effects.push(DraftReconcileEffect {
+                kind: .StorageSet,
+                role: .Record,
+                draft_kind: entry.draft_kind.clone(),
+                owner_id: entry.owner_id.clone(),
+                value: encoded.clone()
+            })
+            dr_observed_set(mut window, entry.draft_kind, entry.owner_id, true, encoded)
+            let checkpoint = dr_checkpoint_from_record(entry.draft_kind, entry.owner_id,
+                entry.record)
+            dr_cache_set(mut window, entry.draft_kind, entry.owner_id, false, checkpoint)
+            restored.push(entry.clone())
+            continue
+        }
+        let checkpoint = dr_checkpoint_from_record(entry.draft_kind, entry.owner_id,
+            entry.record)
+        dr_push_backup(mut window, "journal:${entry.key}", entry.draft_kind, entry.owner_id,
+            checkpoint)
+        restored.push(entry.clone())
+    }
+    for entry in restored {
+        window.effects.push(DraftReconcileEffect {
+            kind: .RemoveJournal,
+            key: entry.key.clone(),
+            raw: entry.raw.clone()
+        })
+    }
+}
+
+/// Explicit user recovery: write the surviving local branch back, merging the
+/// durable winner on conflict under a fresh draft id and a higher revision.
+/// Returns the merged content so the adapter invokes the editor's apply
+/// callback exactly when `applied` is true.
+pub fn draft_reconcile_recover(mut window: DraftReconcileWindow, kind: str, owner_id: str,
+    storage: Vec<DraftReconcileStorageEntry>, journals: Vec<DraftReconcileJournal>)
+    -> DraftReconcileRecoverResult {
+    let local: Option<DraftDeliveryCheckpoint> = match dr_find_pending(window, kind, owner_id) {
+        .Some(index) => {
+            if window.pending[index].removal {
+                .None
+            } else {
+                .Some(window.pending[index].checkpoint.clone())
+            }
+        }
+        .None => match dr_find_cache(window, kind, owner_id) {
+            .Some(index) => {
+                if window.records[index].removal {
+                    .None
+                } else {
+                    .Some(window.records[index].checkpoint.clone())
+                }
+            }
+            .None => .None
+        }
+    }
+    if local.is_none() { return DraftReconcileRecoverResult {} }
+    let local_checkpoint = local.clone() ?? DraftDeliveryCheckpoint {}
+    let raw = dr_storage_get(storage, .Record, kind, owner_id)
+    let raw_present = raw.is_some()
+    let raw_value = raw.clone() ?? ""
+    let base = dr_observed_get(window, kind, owner_id)
+    let base_present = base.is_some()
+    let base_value = base.clone() ?? ""
+    let conflicting = !dr_opt_equal(raw_present, raw_value, base_present, base_value)
+    let winner = protocol.DraftReconcileRecord {}
+    let has_winner = false
+    if raw_present {
+        let parsed = protocol.draft_reconcile_record_parse(raw_value)
+        if parsed.kind != .Ok {
+            return DraftReconcileRecoverResult {
+                ok: false,
+                failure: dr_failure(DRAFT_RECONCILE_CODE_UNSUPPORTED_VERSION,
+                    DRAFT_RECONCILE_MSG_UNSUPPORTED_VERSION)
+            }
+        }
+        winner = parsed.record
+        has_winner = true
+    }
+    let draft_id = if conflicting {
+        dr_new_id(mut window, "recovery")
+    } else {
+        local_checkpoint.draft_id.clone()
+    }
+    let revision = if conflicting {
+        let winner_revision = if has_winner { winner.revision } else { 0 }
+        let highest = if local_checkpoint.revision > winner_revision {
+            local_checkpoint.revision
+        } else {
+            winner_revision
+        }
+        highest + 1
+    } else {
+        local_checkpoint.revision
+    }
+    let content = if conflicting {
+        if has_winner {
+            protocol.draft_reconcile_merge_content(local_checkpoint.content,
+                winner.content)
+        } else {
+            local_checkpoint.content.clone()
+        }
+    } else {
+        local_checkpoint.content.clone()
+    }
+    let record = protocol.DraftReconcileRecord {
+        format_version: protocol.DRAFT_RECONCILE_RECORD_FORMAT_VERSION,
+        draft_id: move draft_id,
+        revision: revision,
+        content: content.clone(),
+        has_selection: local_checkpoint.has_selection,
+        selection_json: local_checkpoint.selection_json.clone(),
+        has_legacy_fingerprint: local_checkpoint.has_legacy_fingerprint,
+        legacy_fingerprint: local_checkpoint.legacy_fingerprint.clone()
+    }
+    let checkpoint = dr_checkpoint_from_record(kind, owner_id, record)
+    let encoded = protocol.draft_reconcile_record_json(dr_record_from_checkpoint(
+        checkpoint))
+    window.effects.push(DraftReconcileEffect {
+        kind: .StorageSet,
+        role: .Record,
+        draft_kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        value: encoded.clone()
+    })
+    dr_observed_set(mut window, kind, owner_id, true, encoded)
+    dr_cache_set(mut window, kind, owner_id, false, checkpoint)
+    dr_pending_delete(mut window, kind, owner_id)
+    let local_json = protocol.draft_reconcile_record_json(
+        dr_record_from_checkpoint(local_checkpoint))
+    for entry in journals {
+        if !entry.name_valid || entry.draft_kind != kind || entry.owner_id != owner_id {
+            continue
+        }
+        let matches = entry.record_json == local_json ||
+            (raw_present && entry.record_json == raw_value)
+        if matches {
+            window.effects.push(DraftReconcileEffect {
+                kind: .RemoveJournal,
+                key: entry.key.clone(),
+                raw: entry.raw.clone()
+            })
+        }
+    }
+    if window.pending.is_empty() { dr_stop_timer(mut window) }
+    DraftReconcileRecoverResult {
+        ok: true,
+        applied: conflicting,
+        checkpoint: move checkpoint,
+        content: move content
+    }
+}
+
+/// Distinct device-local assets still referenced by this window's drafts,
+/// durable records and valid record journals. Pending removals cannot hide a
+/// still-durable attachment until their transaction commits.
+pub fn draft_reconcile_referenced_assets(mut window: DraftReconcileWindow,
+    storage: Vec<DraftReconcileStorageEntry>, journals: Vec<DraftReconcileJournal>)
+    -> Vec<str> {
+    let out: Vec<str> = []
+    let project = draft_reconcile_load(mut window, "project", storage, journals)
+    for loaded in project {
+        for path in protocol.draft_reconcile_content_asset_paths(loaded.content) {
+            if !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    let thread = draft_reconcile_load(mut window, "thread", storage, journals)
+    for loaded in thread {
+        for path in protocol.draft_reconcile_content_asset_paths(loaded.content) {
+            if !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    for entry in journals {
+        if entry.removal || !entry.record_valid { continue }
+        for path in protocol.draft_reconcile_content_asset_paths(entry.record.content) {
+            if !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    for entry in storage {
+        if entry.role != .Record { continue }
+        let parsed = protocol.draft_reconcile_record_parse(entry.value)
+        if parsed.kind != .Ok { continue }
+        for path in protocol.draft_reconcile_content_asset_paths(parsed.record.content) {
+            if !out.contains(path) { out.push(path.clone()) }
+        }
+    }
+    move out
+}
+
+/// Admit a conflict recovery copy through the existing draft delivery outbox,
+/// preserving its failed-record replacement and duplicate admission rules.
+pub fn draft_reconcile_apply_backup(mut delivery: DraftDelivery,
+    backup: DraftDeliveryRecord) -> bool {
+    match delivery.outbox.admit(backup) {
+        .Admitted => true,
+        _ => false
+    }
+}

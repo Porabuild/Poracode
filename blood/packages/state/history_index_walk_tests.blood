@@ -1,0 +1,408 @@
+namespace state
+
+priv fn hiw_conn() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 7
+    c.cursor = 42
+    c.endpoint = "https://host.example.test"
+    c.host_id = "host-1"
+    c.nonce = "hiw-client"
+    c.origin = "epoch-1"
+    c.socket = 1
+    c.scopes = protocol.ALL_SCOPES
+    c.grant = protocol.Tokens { access: "access", expires: "soon" }
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.timeline = Timeline.new("thread-fixture-001", c.nonce)
+    move c
+}
+
+priv fn hiw_item_json(id: str, item_type: str, parent: str) -> str {
+    let parent_field = if parent.is_empty() { "" } else {
+        ",\"parentItemId\":${std.json.encode(parent)}"
+    }
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(item_type)},\"state\":\"completed\",\"payload\":{},\"streams\":{}$parent_field}"
+}
+
+priv fn hiw_live_item(id: str, text: str) -> Item {
+    let item = Item { id: id.clone(), kind: "assistant_message", status: "completed", payload: "{}" }
+    if !text.is_empty() { item.streams.push(Stream.hydrate("assistant_text", text)) }
+    move item
+}
+
+priv fn hiw_payload_item_json(id: str, item_type: str, state: str, payload: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(item_type)},\"state\":${std.json.encode(state)},\"payload\":$payload,\"streams\":{}}"
+}
+
+priv fn hiw_page(items: Vec<str>, next: Option<u64>) -> str {
+    let out = "{\"items\":["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out.push("],\"nextCursor\":")
+    if next is .Some(value) { out.push("$value") } else { out.push("null") }
+    out.push(",\"reads\":\"bounded-v1\"}")
+    move out
+}
+
+priv fn hiw_error_body(code: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":\"Read refused\"}}"
+}
+
+priv fn hiw_ids(items: Vec<Item>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..items.len() { ids.push(items[i].id.clone()) }
+    move ids
+}
+
+priv fn hiw_first_item(items: Vec<Item>) -> Option<Item> {
+    if items.is_empty() { return .None }
+    .Some(items[0].clone())
+}
+
+priv fn hiw_last_item(items: Vec<Item>) -> Option<Item> {
+    if items.is_empty() { return .None }
+    .Some(items[items.len() - 1].clone())
+}
+
+test "walks to exhaustion across pages, filters, dedupes, and merges without touching the transcript" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-1"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    let live_items: Vec<Item> = []
+    live_items.push(hiw_live_item("loaded-tail", "loaded"))
+    assert hiw_ids(live_items) == ["loaded-tail"]
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-history-items" && first.method == "GET"
+    assert first.path == "/api/threads/thread-history-index-1/history/items?reads=bounded-v1&limit=500&beforePosition=100&targetTimelineEntryCount=100&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    let first_items: Vec<str> = []
+    first_items.push(hiw_item_json("older-1", "user_message", ""))
+    first_items.push(hiw_item_json("loaded-tail", "assistant_message", ""))
+    first_items.push(hiw_item_json("child-1", "assistant_message", "tool-1"))
+    first_items.push(hiw_item_json("goal-1", "goal", ""))
+    first_items.push(hiw_item_json("older-2", "assistant_message", ""))
+    assert c.accept(first, 200, hiw_page(first_items, .Some(50u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Pending
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "thread-history-items" && second.method == "GET"
+    assert second.path == "/api/threads/thread-history-index-1/history/items?reads=bounded-v1&limit=500&beforePosition=50&targetTimelineEntryCount=100&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    let second_items: Vec<str> = []
+    second_items.push(hiw_item_json("oldest-1", "user_message", ""))
+    second_items.push(hiw_item_json("oldest-2", "assistant_message", ""))
+    assert c.accept(second, 200, hiw_page(second_items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Complete
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete
+    assert hiw_ids(entry.items) == ["oldest-1", "oldest-2", "older-1", "older-2"]
+    assert c.take().is_none() && c.receipts_idle()
+    assert hiw_ids(live_items) == ["loaded-tail"]
+    let .Some(boundary) = history_index_boundary(state, thread) else { assert false; return }
+    assert boundary.cursor == .Some(100u64)
+    let merged = history_index_merged_view(mut state, thread, live_ids, live_items, .Some(entry))
+    assert merged.item_ids == ["oldest-1", "oldest-2", "older-1", "older-2", "loaded-tail"]
+    let keys = hiw_ids(merged.items_by_id)
+    keys.sort()
+    assert keys == ["loaded-tail", "older-1", "older-2", "oldest-1", "oldest-2"]
+}
+
+test "keeps partial items on a non-advancing nextCursor" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-2"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(first) = c.take() else { assert false; return }
+    let first_items: Vec<str> = []
+    first_items.push(hiw_item_json("older-1", "assistant_message", ""))
+    assert c.accept(first, 200, hiw_page(first_items, .Some(50u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Pending
+    let .Some(second) = c.take() else { assert false; return }
+    let second_items: Vec<str> = []
+    second_items.push(hiw_item_json("older-2", "assistant_message", ""))
+    assert c.accept(second, 200, hiw_page(second_items, .Some(50u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Failed
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Failed
+    assert hiw_ids(entry.items) == ["older-1"]
+    let .Some(boundary) = history_index_boundary(state, thread) else { assert false; return }
+    assert boundary.cursor == .Some(100u64)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "completes with no reads when the cursor is already null" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-3"
+    history_index_seed_cursor(mut state, thread, .None, false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Complete
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && entry.items.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "publishes an initial loading entry before the first page resolves" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-4"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(initial) = history_index_entry(state, thread) else { assert false; return }
+    assert initial.status == .Loading && initial.items.is_empty()
+    let .Some(request) = c.take() else { assert false; return }
+    let items: Vec<str> = []
+    items.push(hiw_item_json("older-1", "assistant_message", ""))
+    assert c.accept(request, 200, hiw_page(items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Complete
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && hiw_ids(entry.items) == ["older-1"]
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "throttles in-loop publishes over 40 small pages" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-5"
+    history_index_seed_cursor(mut state, thread, .Some(4000u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let seen: Vec<u64> = []
+    let .Some(initial) = history_index_entry(state, thread) else { assert false; return }
+    seen.push(initial.revision)
+    let reads = 0u64
+    for step in 0..40u64 {
+        let page_number = step + 1u64
+        let before = 4000u64 - step * 100u64
+        let .Some(request) = c.take() else { assert false; return }
+        assert request.operation == "thread-history-items"
+        assert request.path.contains("beforePosition=$before")
+        let items: Vec<str> = []
+        for index in 0..10u64 {
+            let id = "p${page_number}-$index"
+            let kind = if page_number % 2 == 0 { "user_message" } else { "assistant_message" }
+            items.push(hiw_item_json(id, kind, ""))
+        }
+        let next: Option<u64> = if page_number < 40u64 { .Some(before - 100u64) } else { .None }
+        assert c.accept(request, 200, hiw_page(items, next), "")
+        let result = history_index_load_step(mut state, mut c, thread)
+        if page_number < 40u64 { assert result == .Pending } else { assert result == .Complete }
+        let .Some(observed) = history_index_entry(state, thread) else { assert false; return }
+        if !seen.contains(observed.revision) { seen.push(observed.revision) }
+        reads += 1
+    }
+    assert reads == 40u64
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete && entry.items.len() == 400u64
+    let .Some(first) = hiw_first_item(entry.items) else { assert false; return }
+    let .Some(last) = hiw_last_item(entry.items) else { assert false; return }
+    assert first.id == "p40-0" && last.id == "p1-9"
+    assert seen.len() <= 10u64
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "stops when the generation changes mid-walk and the merged view ignores the stale entry" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-6"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    let live_items: Vec<Item> = []
+    live_items.push(hiw_live_item("loaded-tail", "loaded"))
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(stale_entry) = history_index_entry(state, thread) else { assert false; return }
+    let .Some(request) = c.take() else { assert false; return }
+    history_index_invalidate_read(mut state, thread)
+    let items: Vec<str> = []
+    items.push(hiw_item_json("older-1", "assistant_message", ""))
+    assert c.accept(request, 200, hiw_page(items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Cancelled
+    assert history_index_entry(state, thread) is .None
+    assert c.take().is_none() && c.receipts_idle()
+    let merged = history_index_merged_view(mut state, thread, live_ids, live_items,
+        .Some(stale_entry))
+    assert !merged.entry_applied
+    assert merged.item_ids == ["loaded-tail"]
+    assert merged.items_by_id.len() == 1u64 && merged.items_by_id[0].id == "loaded-tail"
+}
+
+test "is idempotent while loading and after complete without duplicate reads" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-7"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    history_index_ensure_loaded(mut state, mut c, thread, live_ids)
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.take().is_none()
+    let first_items: Vec<str> = []
+    first_items.push(hiw_item_json("older-1", "assistant_message", ""))
+    assert c.accept(first, 200, hiw_page(first_items, .Some(50u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Pending
+    let .Some(second) = c.take() else { assert false; return }
+    let second_items: Vec<str> = []
+    second_items.push(hiw_item_json("oldest-1", "assistant_message", ""))
+    assert c.accept(second, 200, hiw_page(second_items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Complete
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Complete
+    history_index_ensure_loaded(mut state, mut c, thread, live_ids)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history index walk: compacts page tool runs and drops transient errors" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-compact"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    assert history_index_load_start(mut state, mut c, thread, ["loaded-tail"]) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let items: Vec<str> = []
+    items.push(hiw_payload_item_json("older-1", "assistant_message", "completed", "{}"))
+    items.push(hiw_payload_item_json("tool-1", "tool_call", "completed",
+        "{\"name\":\"Read\",\"status\":\"success\"}"))
+    items.push(hiw_payload_item_json("cmd-1", "command_execution", "completed",
+        "{\"command\":\"ls\",\"exitCode\":0}"))
+    items.push(hiw_payload_item_json("err-1", "error", "completed", "{\"message\":\"boom\"}"))
+    items.push(hiw_payload_item_json("older-2", "assistant_message", "completed", "{}"))
+    assert c.accept(request, 200, hiw_page(items, .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Complete
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Complete &&
+        hiw_ids(entry.items) == ["older-1", "tool-call-summary:tool-1:cmd-1:2", "older-2"]
+    if hiw_first_item(entry.items) is .Some(first) {
+        assert first.id == "older-1"
+    } else { assert false }
+    assert entry.items[1].payload.contains("1 view, 1 command")
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history index walk: rejects malformed bounded pages without advancing the cursor" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-malformed"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    let live_ids: Vec<str> = ["loaded-tail"]
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, "{\"items\":[],\"nextCursor\":null}", "")
+    assert history_index_load_step(mut state, mut c, thread) == .Failed
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Failed && entry.items.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+    let .Some(boundary) = history_index_boundary(state, thread) else { assert false; return }
+    assert boundary.cursor == .Some(100u64)
+
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 200,
+        "{\"items\":[],\"nextCursor\":\"bad\",\"reads\":\"bounded-v1\"}", "")
+    assert history_index_load_step(mut state, mut c, thread) == .Failed
+    assert c.take().is_none() && c.receipts_idle()
+
+    assert history_index_load_start(mut state, mut c, thread, live_ids) == .Pending
+    let .Some(third) = c.take() else { assert false; return }
+    let items: Vec<str> = []
+    items.push(hiw_item_json("older-1", "assistant_message", ""))
+    assert c.accept(third, 200, hiw_page(items, .Some(200u64)), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Failed
+    let .Some(failed) = history_index_entry(state, thread) else { assert false; return }
+    assert failed.items.is_empty()
+}
+
+test "history index walk: refuses requests on missing scope or offline phase" {
+    let offline = provide { std.sys.Host } { hiw_conn()? }
+    let offline_state = HistoryIndexState {}
+    history_index_seed_cursor(mut offline_state, "thread-offline", .Some(100u64), false)
+    offline.phase = .Synchronizing
+    assert history_index_load_start(mut offline_state, mut offline, "thread-offline", []) == .Failed
+    assert offline.take().is_none() && offline.receipts_idle()
+    let .Some(offline_entry) = history_index_entry(offline_state, "thread-offline") else { assert false; return }
+    assert offline_entry.status == .Failed
+
+    let denied = provide { std.sys.Host } { hiw_conn()? }
+    let denied_state = HistoryIndexState {}
+    history_index_seed_cursor(mut denied_state, "thread-denied", .Some(100u64), false)
+    denied.scopes = 0u64
+    assert history_index_load_start(mut denied_state, mut denied, "thread-denied", []) == .Failed
+    assert denied.take().is_none() && denied.receipts_idle()
+    let .Some(denied_entry) = history_index_entry(denied_state, "thread-denied") else { assert false; return }
+    assert denied_entry.status == .Failed
+}
+
+test "history index walk: cancels on host, client, endpoint, origin, scope or phase change" {
+    let variants: Vec<str> = ["host", "client", "endpoint", "origin", "scope", "phase"]
+    for i in 0..variants.len() {
+        let variant = variants[i].clone()
+        let c = provide { std.sys.Host } { hiw_conn()? }
+        let state = HistoryIndexState {}
+        let thread = "thread-history-index-authority"
+        history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+        assert history_index_load_start(mut state, mut c, thread, ["loaded-tail"]) == .Pending
+        let .Some(request) = c.take() else { assert false; return }
+        if variant == "host" { c.host_id = "other-host" }
+        else if variant == "client" { c.nonce = "other-client" }
+        else if variant == "endpoint" { c.endpoint = "https://other.example.test" }
+        else if variant == "origin" { c.origin = "epoch-2" }
+        else if variant == "scope" { c.scopes = 0u64 }
+        else { c.phase = .Synchronizing }
+        let items: Vec<str> = []
+        items.push(hiw_item_json("stale-1", "assistant_message", ""))
+        assert c.accept(request, 200, hiw_page(items, .None), "")
+        assert history_index_load_step(mut state, mut c, thread) == .Cancelled
+        let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+        assert entry.status == .Loading && entry.items.is_empty()
+        assert c.take().is_none() && c.receipts_idle()
+    }
+}
+
+test "history index walk: rejects an old epoch read without attribution" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-epoch"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    assert history_index_load_start(mut state, mut c, thread, ["loaded-tail"]) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    let previous_epoch = c.epoch
+    c.epoch += 1
+    assert !(c.epoch == previous_epoch)
+    assert !c.accept(request, 200, hiw_page([hiw_item_json("stale", "assistant_message", "")], .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Cancelled
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Loading && entry.items.is_empty()
+    assert c.take().is_none()
+}
+
+test "history index walk: cancel and dispose release issued receipts without attribution" {
+    let c = provide { std.sys.Host } { hiw_conn()? }
+    let state = HistoryIndexState {}
+    let thread = "thread-history-index-cancel"
+    history_index_seed_cursor(mut state, thread, .Some(100u64), false)
+    assert history_index_load_start(mut state, mut c, thread, ["loaded-tail"]) == .Pending
+    assert history_index_cancel(mut state, mut c, thread)
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_index_load_step(mut state, mut c, thread) == .Idle
+
+    assert history_index_load_start(mut state, mut c, thread, ["loaded-tail"]) == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert history_index_cancel(mut state, mut c, thread)
+    assert c.accept(request, 200, hiw_page([hiw_item_json("stale", "assistant_message", "")], .None), "")
+    assert history_index_load_step(mut state, mut c, thread) == .Idle
+    let .Some(entry) = history_index_entry(state, thread) else { assert false; return }
+    assert entry.status == .Loading && entry.items.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+
+    assert history_index_load_start(mut state, mut c, thread, ["loaded-tail"]) == .Pending
+    history_index_dispose(mut state, mut c)
+    assert c.take().is_none() && c.receipts_idle()
+    assert history_index_load_step(mut state, mut c, thread) == .Idle
+}

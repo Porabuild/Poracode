@@ -1,0 +1,68 @@
+/// What this device remembers about the sidebar: whether it is folded, which
+/// projects are, the project filter, and how the list is ordered.
+namespace ui_app
+
+priv const SIDE_MEMORY_LIMIT: u64 = 1048576
+
+/// Read back what an earlier session saved. Anything unreadable is ignored, so
+/// a damaged file costs the arrangement and nothing else.
+pub fn Model.restore_side_memory(mut s: Model, raw: str) -> bool {
+    if raw.is_empty() || raw.len() > SIDE_MEMORY_LIMIT { return false }
+    let read: Option<bool> = try { .Some(s.read_side_memory(std.json.Cursor.new(raw))?) } catch { std.json.Bad { .. } => .None }
+    s.side_changed()
+    s.side.saved = s.side.stamp
+    s.side.written = s.side_memory()
+    read ?? false
+}
+
+priv fn Model.read_side_memory(mut s: Model, root: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if root.get_field("version")? is .Some(version) && version.as_u64()? != 1 { return false }
+    if root.get_field("collapsedProjects")? is .Some(projects) {
+        let found = std.OrderedMap.new<str, bool>()
+        let fields = projects
+        while fields.next_field()? is .Some(entry) {
+            if found.len() >= 10000 { break }
+            found.insert(entry.key_str()?, entry.value.as_bool()?)
+        }
+        s.side.collapsed_projects = move found
+    }
+    if root.get_field("flatListProjectFilter")? is .Some(filter) && filter.kind()? is .Array {
+        let ids: Vec<str> = []
+        let picked = filter
+        while picked.next_elem()? is .Some(entry) { if ids.len() < 10000 { ids.push(entry.as_str()?) } }
+        let _ = state.sidebar_rows_ui_set_filter(mut s.mobile_ui, .Some(ids))
+    }
+    s.workspaces_ui.footer_compact = root.bool_or("footerCollapsed", s.workspaces_ui.footer_compact)?
+    s.sidebar = !root.bool_or("isCollapsed", !s.sidebar)?
+    s.mobile_sort = state.sidebar_rows_sort_mode(root.str_or("threadSortMode", "updated")?)
+    s.side.grouped = root.str_or("threadListLayout", "flat")? == "grouped"
+    true
+}
+
+priv fn Model.side_memory(s: Model) -> str {
+    let projects = "{"
+    for key in s.side.collapsed_projects.keys() {
+        if projects.len() > 1 { projects.push(",") }
+        let value = s.side.collapsed_projects.get_cloned(key.clone()) ?? false
+        projects.push("${std.json.encode(key)}:$value")
+    }
+    projects.push("}")
+    let filter = if s.mobile_ui.flat_filter is .Some(ids) { std.json.encode(ids) } else { "null" }
+    let sort = match s.mobile_sort { .Updated => "updated", .Created => "created", .Manual => "manual" }
+    let layout = if s.side.grouped { "grouped" } else { "flat" }
+    let folded = !s.sidebar
+    let footer = s.workspaces_ui.footer_compact
+    "{\"version\":1,\"collapsedProjects\":$projects,\"flatListProjectFilter\":$filter,\"footerCollapsed\":$footer,\"isCollapsed\":$folded,\"threadSortMode\":\"$sort\",\"threadListLayout\":\"$layout\"}"
+}
+
+/// Checked every frame, so it only compares two numbers.
+pub fn Model.side_memory_changed(s: Model) -> bool { s.side.saved != s.side.stamp }
+
+/// The text to keep, or nothing when no lasting choice has changed.
+pub fn Model.side_memory_snapshot(mut s: Model) -> str {
+    s.side.saved = s.side.stamp
+    let text = s.side_memory()
+    if text == s.side.written { return "" }
+    s.side.written = text.clone()
+    text
+}

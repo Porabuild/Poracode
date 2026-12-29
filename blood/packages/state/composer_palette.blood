@@ -1,0 +1,344 @@
+/// The composer's slash-command menu: which commands the current thread or
+/// draft offers, what the typed query selects, and which inserted skills must
+/// travel as typed references. No UI types and no transport beyond one read.
+namespace state
+
+/// The composer that owns the menu. A new owner retires the query.
+pub struct PaletteOwner {
+    pub composer: str = ""
+    pub generation: u64 = 0
+    pub thread: str = ""
+    pub worktree: str = ""
+    pub location: str = ""
+    pub supports_side_chat: bool = false
+}
+
+priv struct PaletteScan {
+    key: str
+    scan: protocol.SkillScan
+}
+
+priv struct PaletteLink {
+    composer: str
+    segment: protocol.PromptSegment
+}
+
+priv struct PaletteChoice {
+    provider: str = ""
+    environment: str = ""
+    distro: str = ""
+    runtime: str = ""
+    presentation: str = ""
+    model: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn PaletteChoice.matches(p: PaletteChoice, choice: Selection) -> bool {
+    p.provider == choice.provider && p.environment == choice.environment && p.distro == choice.distro &&
+        p.runtime == choice.runtime && p.presentation == choice.presentation && p.model == choice.model
+}
+
+pub struct ComposerPalette {
+    pub query: Option<str> = .None
+    pub active: u64 = 0
+    pub rows: Vec<protocol.SlashCommand> = []
+    pub revision: u64 = 0
+    pub available: Vec<protocol.SlashCommand> = []
+    pub registrations: CommandRegistrations = CommandRegistrations.new()
+    pub registration: Option<protocol.CommandPaletteRegistration> = .None
+    pub presentation: str = ""
+    priv owner: PaletteOwner = PaletteOwner {}
+    priv text_revision: u64 = 0
+    priv caret: u64 = 0
+    priv anchor: u64 = 0
+    priv choice: PaletteChoice = PaletteChoice {}
+    priv model_revision: u64 = 0
+    priv host_revision: u64 = 0
+    priv thread_raw: str = ""
+    priv locale: str = ""
+    /// The current composer's skills are known, or their read failed.
+    priv settled: bool = false
+    priv scans: Vec<PaletteScan> = []
+    priv stale: bool = false
+    priv failed: str = ""
+    priv token: u64 = 0
+    priv token_key: str = ""
+    priv epoch: u64 = 0
+    priv host: str = ""
+    priv links: Vec<PaletteLink> = []
+    /// The mention menu lists plugins by their skills, so it needs the scan too.
+    pub wants_skills: bool = false
+    /// Changes whenever a scan arrives.
+    pub scanned: u64 = 0
+}
+
+pub fn ComposerPalette.new() -> ComposerPalette { ComposerPalette {} }
+
+@budget(max_heap_allocs: 0)
+pub fn ComposerPalette.open(p: ComposerPalette) -> bool { !p.rows.is_empty() }
+
+/// Hide the menu until the text or caret changes again.
+pub fn ComposerPalette.dismiss(mut p: ComposerPalette) {
+    if p.query.is_none() && p.rows.is_empty() { return }
+    p.query = .None
+    p.rows.clear()
+    p.active = 0
+    p.revision += 1
+}
+
+/// Skills were changed elsewhere. Keep showing the known list while the next
+/// visit to a composer reads it again.
+pub fn ComposerPalette.expire(mut p: ComposerPalette) {
+    p.stale = true
+    p.failed = ""
+}
+
+pub fn ComposerPalette.focus(mut p: ComposerPalette, revision: u64, index: u64) {
+    if revision == p.revision && index < p.rows.len() { p.active = index }
+}
+
+priv fn palette_scan(p: ComposerPalette, key: str) -> Option<u64> {
+    p.scans.find_index { row => row.key == key }
+}
+
+priv fn palette_scan_key(agent: Agent, presentation: str, location: str) -> str {
+    "${agent.identity()}\n$presentation\n$location"
+}
+
+/// Skills are read once the text could name one. Opening every thread would
+/// otherwise make the host scan its disk for a menu nobody opened.
+priv fn could_name_skill(text: str) -> bool {
+    text.contains("$$") || text.trim_view().starts_with("/")
+}
+
+/// One skill read at a time, only for the composer in front of the user.
+priv fn read_skills(mut p: ComposerPalette, mut c: Connection, key: RuntimeKey) {
+    if p.token == 0 && p.settled && !p.stale { return }
+    if p.token != 0 {
+        let .Some(reply) = c.receipt(p.token) else { return }
+        p.token = 0
+        let scan: Option<protocol.SkillScan> = if reply.ok() { try protocol.skill_scan(reply.data) } else { .None }
+        if scan is .Some(value) {
+            if palette_scan(p, p.token_key) is .Some(i) { let _ = p.scans.try_remove(i) }
+            if p.scans.len() >= 8 { let _ = p.scans.try_remove(0) }
+            p.scans.push(PaletteScan { key: p.token_key.clone(), scan: value })
+            p.model_revision = 0
+            p.scanned += 1
+        } else { p.failed = p.token_key.clone() }
+    }
+    let agent = c.providers[key.provider]
+    let presentation = agent.surfaces[key.surface].presentation
+    let wanted = palette_scan_key(agent, presentation, p.owner.location)
+    let known = palette_scan(p, wanted).is_some()
+    p.settled = known || p.failed == wanted
+    if (known && !p.stale) || p.failed == wanted || !c.can_call("scanSkills") { return }
+    let body = protocol.composer_skill_scan_payload(p.owner.location, agent.kind, presentation)
+    let issued: Option<u64> = try c.call("scanSkills", body)
+    if issued is .Some(token) {
+        p.token = token
+        p.token_key = move wanted
+        p.stale = false
+    } else { p.failed = move wanted }
+}
+
+/// The offered commands include every skill they are going to include.
+@budget(max_heap_allocs: 0)
+pub fn ComposerPalette.skills_ready(p: ComposerPalette, c: Connection) -> bool {
+    p.settled || !c.can_call("scanSkills")
+}
+
+/// The skills known for the followed composer and this agent.
+pub fn ComposerPalette.skills(p: ComposerPalette, c: Connection, choice: Selection) -> Option<protocol.SkillScan> {
+    let .Some(key) = c.control_key(choice) else { return .None }
+    let agent = c.providers[key.provider]
+    let .Some(i) = palette_scan(p, palette_scan_key(agent, agent.surfaces[key.surface].presentation, p.owner.location))
+        else { return .None }
+    .Some(p.scans[i].scan.clone())
+}
+
+/// Session commands belong to the live thread. An absent field and an empty
+/// list differ: the empty list replaces the provider's own catalogue.
+priv fn session_commands(raw: str) -> Option<Vec<protocol.SlashCommand>> {
+    let listed: Option<str> = try protocol.field_json(std.json.Cursor.new(raw), "slashCommands")
+    let .Some(value) = listed else { return .None }
+    if value.is_empty() || value == "null" { return .None }
+    protocol.slash_commands(value)
+}
+
+priv fn rebuild(mut p: ComposerPalette, c: Connection, key: RuntimeKey, model: str, catalog: Catalog) {
+    let agent = c.providers[key.provider].clone()
+    let surface = agent.surfaces[key.surface]
+    let presentation = surface.presentation.clone()
+    let raw = surface.raw.clone()
+    let scan: Option<protocol.SkillScan> = .None
+    if palette_scan(p, palette_scan_key(agent, presentation, p.owner.location)) is .Some(i) {
+        scan = .Some(p.scans[i].scan.clone())
+    }
+    p.registration = command_registration(p.registrations, agent.kind, command_palette_capability_runtime_label(raw),
+        command_palette_has_selectable_reasoning(raw, model), command_palette_usable_fast(raw, model), catalog)
+    // The active runtime's own capabilities, not the provider's first runtime.
+    agent.capabilities = move raw
+    p.available = if p.owner.thread.is_empty() {
+        command_palette_draft_available_commands(agent, presentation, false, scan, p.registration)
+    } else {
+        command_palette_thread_available_commands(agent, session_commands(p.thread_raw), presentation,
+            p.owner.supports_side_chat, scan, p.registration)
+    }
+    p.presentation = move presentation
+}
+
+/// Whether the menu already follows this composer, so callers rebuild the
+/// owner's strings only after a change.
+@budget(max_heap_allocs: 0)
+pub fn ComposerPalette.follows(p: ComposerPalette, c: Connection, composer: str, generation: u64, worktree: str,
+    supports_side_chat: bool = false) -> bool {
+    p.epoch == c.epoch && p.host == c.host_id && p.owner.composer == composer && p.owner.generation == generation &&
+        p.owner.worktree == worktree && p.owner.supports_side_chat == supports_side_chat
+}
+
+pub fn ComposerPalette.follow(mut p: ComposerPalette, c: Connection, move owner: PaletteOwner) {
+    if p.epoch != c.epoch || p.host != c.host_id {
+        // The previous session's requests ended with it. What was typed stays
+        // typed after a reconnect to the same host.
+        let links: Vec<PaletteLink> = if p.host == c.host_id { p.links.clone() } else { [] }
+        p = ComposerPalette { links: move links, registrations: p.registrations.clone(), epoch: c.epoch, host: c.host_id.clone(), revision: p.revision + 1, scanned: p.scanned + 1,
+            wants_skills: p.wants_skills }
+    }
+    p.dismiss()
+    p.owner = move owner
+    p.model_revision = 0
+    p.host_revision = 0
+    p.text_revision = 0
+    p.thread_raw = ""
+    p.failed = ""
+    p.settled = false
+}
+
+/// Track the followed composer. Work is proportional to a change: unchanged
+/// text, inventory and skills return after comparing a few scalars.
+pub fn ComposerPalette.update(mut p: ComposerPalette, mut c: Connection, choice: Selection,
+    catalog: Catalog, text: str, text_revision: u64, anchor: u64, caret: u64, editable: bool) {
+    if p.epoch != c.epoch || p.host != c.host_id { return }
+    let .Some(key) = c.control_key(choice) else {
+        p.dismiss()
+        p.available.clear()
+        p.registration = .None
+        p.model_revision = 0
+        return
+    }
+    if p.model_revision != c.model_revision || !p.choice.matches(choice) { p.settled = false }
+    if p.token != 0 || p.wants_skills || could_name_skill(text) { read_skills(mut p, mut c, key) }
+    let slot: Option<u64> = if p.owner.thread.is_empty() || p.host_revision == c.revision { .None }
+        else { c.workspace.threads.find_index { row => row.id == p.owner.thread } }
+    let reported = if slot is .Some(i) { c.workspace.threads[i].raw != p.thread_raw } else { false }
+    p.host_revision = c.revision
+    let changed = reported || p.model_revision != c.model_revision || !p.choice.matches(choice) || p.locale != catalog.locale
+    if changed {
+        if slot is .Some(i) { p.thread_raw = c.workspace.threads[i].raw.clone() }
+        p.model_revision = c.model_revision
+        p.locale = catalog.locale.clone()
+        p.choice = PaletteChoice {
+            provider: choice.provider.clone(), environment: choice.environment.clone(), distro: choice.distro.clone()
+            runtime: choice.runtime.clone(), presentation: choice.presentation.clone(), model: choice.model.clone()
+        }
+        rebuild(mut p, c, key, choice.model, catalog)
+    }
+    if !editable { p.dismiss(); return }
+    let moved = p.text_revision != text_revision || p.caret != caret || p.anchor != anchor
+    if !moved && !(changed && p.query.is_some()) { return }
+    p.text_revision = text_revision
+    p.caret = caret
+    p.anchor = anchor
+    let query = if caret > text.len() || anchor != caret { Option<str>.None }
+        else { protocol.command_palette_slash_query(text, protocol.utf16_len(text[0..caret]), true, true) }
+    if query.is_none() && p.query.is_none() { return }
+    p.active = protocol.command_palette_active_after_query(p.query, query, p.active)
+    p.rows = protocol.filter_slash_commands(p.available, query)
+    p.active = protocol.command_palette_clamp_active(p.active, p.rows.len())
+    p.query = move query
+    p.revision += 1
+}
+
+/// The text to write over the typed query, and the byte range it replaces.
+pub struct PaletteInsertion {
+    pub text: str
+    pub start: u64
+    pub end: u64
+}
+
+/// Insert the wire token itself. The editor is plain text, so what the user
+/// reads is exactly what a terminal agent or an older host receives.
+pub fn ComposerPalette.pick(mut p: ComposerPalette, revision: u64, index: u64, text: str) -> Option<PaletteInsertion> {
+    if revision != p.revision || index >= p.rows.len() || p.caret > text.len() { return .None }
+    let command = p.rows[index].clone()
+    let caret = p.caret
+    let effect = protocol.command_palette_invoke_effect(text, protocol.utf16_len(text[0..caret]), true, true, command)
+    let .Some(found) = effect else { return .None }
+    let .Some(start) = protocol.byte_offset(text, found.start_unit) else { return .None }
+    if found.skill is .Some(segment) { p.remember(segment) }
+    let token = found.prompt_token
+    let next = if caret < text.len() && text.byte(caret) == 32u8 { move token } else { "$token " }
+    p.dismiss()
+    .Some(PaletteInsertion { text: move next, start, end: caret })
+}
+
+/// Keep the typed form of an inserted reference with its own draft.
+pub fn ComposerPalette.remember(mut p: ComposerPalette, segment: protocol.PromptSegment) {
+    let owner = p.owner.composer.clone()
+    p.remember_in(owner, segment)
+}
+
+pub fn ComposerPalette.remember_in(mut p: ComposerPalette, owner: str, segment: protocol.PromptSegment) {
+    let token = protocol.inline_prompt_text(segment)
+    p.links.retain { row => row.composer != owner || protocol.inline_prompt_text(row.segment) != token }
+    if p.links.len() >= protocol.PROMPT_LINK_LIMIT { let _ = p.links.try_remove(0) }
+    p.links.push(PaletteLink { composer: owner.clone(), segment: segment.clone() })
+}
+
+pub struct PaletteOutgoing {
+    pub text: str
+    pub links: Vec<protocol.PromptSegment> = []
+}
+
+/// The text and references to send. A skill typed by hand at the start binds
+/// the same way as a picked one, unless the text is a local action.
+pub fn ComposerPalette.outgoing(p: ComposerPalette, text: str) -> PaletteOutgoing {
+    let result = PaletteOutgoing { text: text.clone() }
+    let skill = false
+    for row in p.links {
+        if row.composer != p.owner.composer || !text.contains(protocol.inline_prompt_text(row.segment)) { continue }
+        skill = skill || row.segment.kind == "skill"
+        result.links.push(row.segment.clone())
+    }
+    if skill { return move result }
+    let bound = protocol.command_palette_bind_leading_skill_unless_local_action([protocol.prompt_text(text)],
+        p.available, p.presentation, p.owner.supports_side_chat, p.registration)
+    let joined = ""
+    for part in bound {
+        joined.push(protocol.inline_prompt_text(part))
+        if part.kind == "skill" { skill = true; result.links.push(part.clone()) }
+    }
+    if skill { result.text = move joined }
+    move result
+}
+
+/// References typed in `text` of any composer, including one not on screen.
+pub fn ComposerPalette.typed_links(p: ComposerPalette, composer: str, text: str) -> Vec<protocol.PromptSegment> {
+    let out: Vec<protocol.PromptSegment> = []
+    for row in p.links {
+        if row.composer == composer && text.contains(protocol.inline_prompt_text(row.segment)) { out.push(row.segment.clone()) }
+    }
+    move out
+}
+
+/// A command this client carries out itself instead of sending.
+pub fn ComposerPalette.local_action(p: ComposerPalette, text: str) -> Option<protocol.CommandPaletteLocalAction> {
+    if !text.trim_view().starts_with("/") { return .None }
+    let sending = p.outgoing(text)
+    let segments = protocol.link_prompt_segments(sending.text, sending.links)
+    protocol.command_palette_local_action_unless_skill(segments, text, p.presentation, p.owner.supports_side_chat, p.registration)
+}
+
+pub fn ComposerPalette.sent(mut p: ComposerPalette, composer: str) {
+    p.links.retain { row => row.composer != composer }
+}

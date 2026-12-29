@@ -1,0 +1,342 @@
+/// Attachment materialization: distinct client draft assets are read, uploaded
+/// through the captured owner/bridge/clipboard route with concurrency 3, and
+/// image bytes are admitted into the matching cache. The first failed upload
+/// rejects the operation and starts no further uploads; late completions are
+/// ignored. Target authority is rechecked before upload and before admission.
+namespace state
+
+pub struct DraftDeliveryMaterializeInput {
+    pub target: DraftDeliveryTarget = DraftDeliveryTarget {}
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub attachment_thread_id: str = ""
+    pub guard: Option<DraftDeliveryTargetRef> = .None
+}
+
+pub struct DraftDeliveryMaterializeAsset {
+    pub path: str = ""
+    pub state: str = "queued"
+    pub token: u64 = 0
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub data: Vec<u8> = []
+    pub uploaded_path: str = ""
+}
+
+pub struct DraftDeliveryMaterializeOp {
+    pub op: u64 = 0
+    pub thread_id: str = ""
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub target: DraftDeliveryTargetRef = DraftDeliveryTargetRef {}
+    pub guard: Option<DraftDeliveryTargetRef> = .None
+    pub owner_key: str = ""
+    pub owner_kind: str = ""
+    pub connection_key: str = ""
+    pub bound_bridge_key: str = ""
+    pub transport: str = ""
+    pub assets: Vec<DraftDeliveryMaterializeAsset> = []
+    pub active: u64 = 0
+    pub done: bool = false
+    pub ok: bool = false
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+    pub output: Vec<protocol.PromptSegment> = []
+}
+
+pub struct DraftDeliveryMaterializeResult {
+    pub op: u64 = 0
+    pub ok: bool = false
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+    pub segments: Vec<protocol.PromptSegment> = []
+}
+
+priv fn dd_materialize_fail(mut d: DraftDelivery, index: u64, failure: DraftDeliveryFailure) {
+    d.materials[index].done = true
+    d.materials[index].ok = false
+    d.materials[index].failure = failure.clone()
+    d.materials[index].active = 0
+    for j in 0..d.materials[index].assets.len() {
+        d.materials[index].assets[j].data = []
+    }
+}
+
+priv fn dd_materialize_asset_index(op: DraftDeliveryMaterializeOp, state: str, token: u64) -> Option<u64> {
+    for i in 0..op.assets.len() {
+        if op.assets[i].state == state && op.assets[i].token == token {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn dd_materialize_assets_done(op: DraftDeliveryMaterializeOp) -> bool {
+    for asset in op.assets {
+        if asset.state != "done" { return false }
+    }
+    true
+}
+
+priv fn dd_materialize_still_current(d: DraftDelivery, op: DraftDeliveryMaterializeOp) -> bool {
+    if !d.world.guard_live { return false }
+    if op.guard is .Some(guard) {
+        if !draft_delivery_target_ref_current(d.world, guard, true) { return false }
+    }
+    if !op.owner_key.is_empty() {
+        return draft_delivery_owner_current(d.world, op.owner_key)
+    }
+    if !op.bound_bridge_key.is_empty() && d.world.bridge_key != op.bound_bridge_key {
+        return false
+    }
+    true
+}
+
+priv fn dd_materialize_schedule(mut d: DraftDelivery, index: u64) {
+    if d.materials[index].done { return }
+    loop {
+        if d.materials[index].active >= protocol.DRAFT_DELIVERY_UPLOAD_CONCURRENCY { break }
+        let queued: Option<u64> = .None
+        for j in 0..d.materials[index].assets.len() {
+            if d.materials[index].assets[j].state == "queued" {
+                queued = .Some(j)
+                break
+            }
+        }
+        let .Some(asset_index) = queued else { break }
+        let token = dd_next_token(mut d)
+        let path = d.materials[index].assets[asset_index].path.clone()
+        let op_id = d.materials[index].op
+        d.materials[index].assets[asset_index].state = "reading"
+        d.materials[index].assets[asset_index].token = token
+        d.materials[index].active += 1
+        d.intents.push(DraftDeliveryIntent {
+            token: token, op: op_id, kind: .ReadAsset, purpose: "materialize", path: path
+        })
+    }
+}
+
+pub fn draft_delivery_materialize_begin(mut d: DraftDelivery,
+    input: DraftDeliveryMaterializeInput) -> u64 {
+    d.next_op += 1
+    let op_id = d.next_op
+    let op = DraftDeliveryMaterializeOp {
+        op: op_id,
+        thread_id: input.attachment_thread_id.clone(),
+        segments: input.segments.clone(),
+        guard: input.guard.clone()
+    }
+    d.materials.push(op)
+    let index = d.materials.len() - 1
+    if !d.world.guard_live {
+        dd_materialize_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+        return op_id
+    }
+    if input.guard is .Some(guard) {
+        if !draft_delivery_target_ref_current(d.world, guard, true) {
+            dd_materialize_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+            return op_id
+        }
+    }
+    let target = input.target.clone()
+    let captured = draft_delivery_target_ref(d.world, target)
+    d.materials[index].target = captured.clone()
+    if !target.owner_key.is_empty() {
+        let owner_opt = d.world.owner(target.owner_key)
+        let .Some(owner) = owner_opt else {
+            dd_materialize_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+            return op_id
+        }
+        if !owner.current {
+            dd_materialize_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+            return op_id
+        }
+        d.materials[index].owner_key = owner.key.clone()
+        d.materials[index].owner_kind = owner.kind.clone()
+        d.materials[index].connection_key = owner.connection_key.clone()
+        d.materials[index].transport = "owner"
+    } else {
+        if !target.remote_server_id.is_empty() {
+            dd_materialize_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+            return op_id
+        }
+        let bridge = d.world.bridge_key.clone()
+        d.materials[index].bound_bridge_key = bridge.clone()
+        d.materials[index].transport = if bridge.is_empty() { "clipboard" } else { "bridge" }
+    }
+    let paths = protocol.draft_delivery_segment_asset_paths(input.segments)
+    if paths.is_empty() {
+        d.materials[index].done = true
+        d.materials[index].ok = true
+        d.materials[index].output = input.segments.clone()
+        return op_id
+    }
+    let slots: Vec<DraftDeliveryMaterializeAsset> = []
+    d.materials[index].assets = slots
+    for path in paths {
+        d.materials[index].assets.push(DraftDeliveryMaterializeAsset {
+            path: path.clone(), state: "queued"
+        })
+    }
+    dd_materialize_schedule(mut d, index)
+    op_id
+}
+
+priv fn dd_materialize_uploaded_asset(assets: Vec<DraftDeliveryMaterializeAsset>,
+    path: str) -> Option<DraftDeliveryMaterializeAsset> {
+    for asset in assets {
+        if asset.path == path && asset.state == "done" { return .Some(asset.clone()) }
+    }
+    .None
+}
+
+priv fn dd_materialize_asset_done(mut d: DraftDelivery, index: u64, asset_index: u64) {
+    d.materials[index].assets[asset_index].state = "done"
+    d.materials[index].assets[asset_index].data = []
+    if d.materials[index].active > 0 { d.materials[index].active -= 1 }
+    let op_copy = d.materials[index].clone()
+    if dd_materialize_assets_done(op_copy) {
+        let assets = d.materials[index].assets.clone()
+        let segments = d.materials[index].segments.clone()
+        let output: Vec<protocol.PromptSegment> = []
+        for segment in segments {
+            if segment.kind == "attachment" {
+                let uploaded = dd_materialize_uploaded_asset(assets, segment.path)
+                if uploaded is .Some(asset) {
+                    output.push(protocol.draft_delivery_uploaded_segment(
+                        segment, asset.uploaded_path, asset.mime_type))
+                    continue
+                }
+            }
+            output.push(segment.clone())
+        }
+        d.materials[index].output = output
+        d.materials[index].done = true
+        d.materials[index].ok = true
+        return
+    }
+    dd_materialize_schedule(mut d, index)
+}
+
+priv fn dd_materialize_complete_read(mut d: DraftDelivery, token: u64, ok: bool, name: str,
+    mime_type: str, data: Vec<u8>) -> bool {
+    for i in 0..d.materials.len() {
+        if d.materials[i].done { continue }
+        let found = dd_materialize_asset_index(d.materials[i].clone(), "reading", token)
+        let .Some(asset_index) = found else { continue }
+        if !ok {
+            dd_materialize_fail(mut d, i, draft_delivery_failure_persistence())
+            return true
+        }
+        let op_copy = d.materials[i].clone()
+        if !dd_materialize_still_current(d, op_copy) {
+            dd_materialize_fail(mut d, i, draft_delivery_failure_remote_server_not_found())
+            return true
+        }
+        let upload_token = dd_next_token(mut d)
+        let path = d.materials[i].assets[asset_index].path.clone()
+        let op_id = d.materials[i].op
+        let transport = d.materials[i].transport.clone()
+        let thread_id = d.materials[i].thread_id.clone()
+        let owner_key = d.materials[i].owner_key.clone()
+        let owner_kind = d.materials[i].owner_kind.clone()
+        let connection_key = d.materials[i].connection_key.clone()
+        let bridge_key = d.materials[i].bound_bridge_key.clone()
+        d.materials[i].assets[asset_index].name = name.clone()
+        d.materials[i].assets[asset_index].mime_type = mime_type.clone()
+        d.materials[i].assets[asset_index].data = data.clone()
+        d.materials[i].assets[asset_index].token = upload_token
+        d.materials[i].assets[asset_index].state = "uploading"
+        d.intents.push(DraftDeliveryIntent {
+            token: upload_token, op: op_id, kind: .UploadAsset, purpose: "materialize",
+            path: path, name: name.clone(), mime_type: mime_type.clone(), data: data.clone(),
+            thread_id: thread_id, transport: transport, owner_key: owner_key,
+            owner_kind: owner_kind, connection_key: connection_key, bridge_key: bridge_key,
+            extension: protocol.draft_delivery_upload_extension(name)
+        })
+        return true
+    }
+    false
+}
+
+priv fn dd_materialize_complete_upload(mut d: DraftDelivery, token: u64, ok: bool, path: str,
+    error_message: str) -> bool {
+    for i in 0..d.materials.len() {
+        if d.materials[i].done { continue }
+        let found = dd_materialize_asset_index(d.materials[i].clone(), "uploading", token)
+        let .Some(asset_index) = found else { continue }
+        if !ok {
+            let failure = DraftDeliveryFailure {
+                code: DRAFT_DELIVERY_CODE_UPLOAD_FAILED, message: error_message.clone()
+            }
+            dd_materialize_fail(mut d, i, failure)
+            return true
+        }
+        let op_copy = d.materials[i].clone()
+        if !dd_materialize_still_current(d, op_copy) {
+            dd_materialize_fail(mut d, i, draft_delivery_failure_remote_server_not_found())
+            return true
+        }
+        let name = d.materials[i].assets[asset_index].name.clone()
+        let mime_type = d.materials[i].assets[asset_index].mime_type.clone()
+        d.materials[i].assets[asset_index].uploaded_path = path.clone()
+        if protocol.draft_delivery_is_image_path(name, mime_type) {
+            let data = d.materials[i].assets[asset_index].data.clone()
+            d.materials[i].assets[asset_index].data = []
+            let content_type = protocol.draft_delivery_admission_content_type(
+                mime_type, mime_type, name)
+            let op_id = d.materials[i].op
+            if !op_copy.owner_key.is_empty() && op_copy.owner_kind == "paired" &&
+                !op_copy.connection_key.is_empty() {
+                let admit_token = dd_next_token(mut d)
+                d.materials[i].assets[asset_index].state = "admitting"
+                d.materials[i].assets[asset_index].token = admit_token
+                d.intents.push(DraftDeliveryIntent {
+                    token: admit_token, op: op_id, kind: .AdmitPairedImage,
+                    purpose: "materialize", path: path.clone(), name: name.clone(),
+                    mime_type: mime_type.clone(), data: data.clone(),
+                    cache_key: op_copy.connection_key.clone(), connection_key: op_copy.connection_key.clone(),
+                    owner_key: op_copy.owner_key.clone(), owner_kind: op_copy.owner_kind.clone(),
+                    content_type: content_type
+                })
+                return true
+            }
+            if op_copy.owner_key.is_empty() && !op_copy.bound_bridge_key.is_empty() {
+                let admit_token = dd_next_token(mut d)
+                d.materials[i].assets[asset_index].state = "admitting"
+                d.materials[i].assets[asset_index].token = admit_token
+                d.intents.push(DraftDeliveryIntent {
+                    token: admit_token, op: op_id, kind: .AdmitBridgeImage,
+                    purpose: "materialize", path: path.clone(), name: name.clone(),
+                    mime_type: mime_type.clone(), data: data.clone(),
+                    bridge_key: op_copy.bound_bridge_key.clone(), content_type: content_type
+                })
+                return true
+            }
+        }
+        dd_materialize_asset_done(mut d, i, asset_index)
+        return true
+    }
+    false
+}
+
+priv fn dd_materialize_complete_admission(mut d: DraftDelivery, token: u64, ok: bool) -> bool {
+    let _ = ok
+    for i in 0..d.materials.len() {
+        if d.materials[i].done { continue }
+        let found = dd_materialize_asset_index(d.materials[i].clone(), "admitting", token)
+        let .Some(asset_index) = found else { continue }
+        dd_materialize_asset_done(mut d, i, asset_index)
+        return true
+    }
+    false
+}
+
+pub fn draft_delivery_materialize_result(d: DraftDelivery, op: u64) -> Option<DraftDeliveryMaterializeResult> {
+    for i in 0..d.materials.len() {
+        if d.materials[i].op == op {
+            if !d.materials[i].done { return .None }
+            return .Some(DraftDeliveryMaterializeResult {
+                op: op, ok: d.materials[i].ok, failure: d.materials[i].failure.clone(),
+                segments: d.materials[i].output.clone()
+            })
+        }
+    }
+    .None
+}

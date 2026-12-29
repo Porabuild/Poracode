@@ -1,0 +1,227 @@
+/// Pure composer draft storage journal state.
+///
+/// Mirrors the renderer's v2 draft checkpoint cache: a debounced write queue,
+/// exact-base close-time journal adoption, per-entry quota relief retry, legacy
+/// v1 migration markers, stale-writer recovery copies, cross-window fencing and
+/// serialized async metadata writes. Storage operations are ordered effects;
+/// the adapter executes them against localStorage/IndexedDB and reports their
+/// results. No browser or native storage API is called here.
+namespace state
+
+@derive(Copy, Eq)
+pub enum DraftJournalEffectKind {
+    WriteValue
+    RemoveValue
+    RelievePressure
+    AcquireMetadataWrite
+    ReleaseMetadataWrite
+    BackupRecovery
+    ReportFailure
+    ScheduleFlush
+    CancelFlush
+    ProtectReferences
+    ReclaimAssets
+}
+
+pub struct DraftJournalEffect {
+    pub token: u64 = 0
+    pub kind: DraftJournalEffectKind = .WriteValue
+    pub key: str = ""
+    pub value: str = ""
+    pub has_expected: bool = false
+    pub expected: str = ""
+    pub min_bytes: u64 = 0
+    pub message: str = ""
+    pub notify: bool = false
+    pub delay_ms: u64 = 0
+    pub paths: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum DraftJournalWriteStatus {
+    Ok
+    QuotaExceeded
+    Failed
+}
+
+pub struct DraftJournalStored {
+    pub name: str = ""
+    pub has_record: bool = false
+    pub record: protocol.DraftJournalRecord = protocol.DraftJournalRecord {}
+}
+
+pub struct DraftJournalObserved {
+    pub name: str = ""
+    pub has_value: bool = false
+    pub value: str = ""
+}
+
+pub struct DraftJournalLegacy {
+    pub name: str = ""
+    pub raw: str = ""
+}
+
+pub struct DraftJournalMoved {
+    pub name: str = ""
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+}
+
+pub struct DraftJournalIdentity {
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+}
+
+priv struct DraftJournalEntryWork {
+    pub active: bool = false
+    pub name: str = ""
+    pub has_record: bool = false
+    pub record: protocol.DraftJournalRecord = protocol.DraftJournalRecord {}
+    pub record_json: str = ""
+    pub has_raw: bool = false
+    pub raw: str = ""
+    pub base_has: bool = false
+    pub base: str = ""
+    pub already_removed: bool = false
+    pub has_previous: bool = false
+    pub previous: protocol.DraftJournalRecord = protocol.DraftJournalRecord {}
+    pub previous_json: str = ""
+    pub pending_deleted: bool = false
+    pub stage: str = "begin"
+    pub journal_keys: Vec<str> = []
+    pub journal_expected: Vec<str> = []
+    pub journal_index: u64 = 0
+    pub has_fingerprint: bool = false
+    pub fingerprint: str = ""
+    pub reclaim_paths: Vec<str> = []
+    pub pressure_relieved: bool = false
+    pub failure_message: str = ""
+}
+
+priv struct DraftJournalJournalPlan {
+    pub name: str = ""
+    pub has_record: bool = false
+    pub record_json: str = ""
+    pub has_base: bool = false
+    pub base: str = ""
+    pub key: str = ""
+    pub value: str = ""
+}
+
+priv struct DraftJournalActive {
+    pub kind: str = ""
+    pub phase: str = ""
+    pub await_token: u64 = 0
+    pub await_kind: str = ""
+    pub report_on_failure: bool = false
+    pub has_failure: bool = false
+    pub failure_message: str = ""
+    pub backup_enabled: bool = false
+    pub only_name: str = ""
+    pub has_only_name: bool = false
+    pub pass_names: Vec<str> = []
+    pub pass_index: u64 = 0
+    pub work: DraftJournalEntryWork = DraftJournalEntryWork {}
+    pub barrier_held: bool = false
+    pub journal_plans: Vec<DraftJournalJournalPlan> = []
+    pub journal_index: u64 = 0
+    pub journal_pressure_relieved: bool = false
+    pub journal_name: str = ""
+    pub journal_has_record: bool = false
+    pub journal_record_json: str = ""
+    pub journal_key: str = ""
+    pub journal_value: str = ""
+    pub rj_entries: Vec<protocol.DraftJournalEntry> = []
+    pub rj_index: u64 = 0
+    pub rj_stage: str = "entry"
+    pub rj_restored_keys: Vec<str> = []
+    pub rj_restored_raws: Vec<str> = []
+    pub rj_cleanup_index: u64 = 0
+    pub rj_name: str = ""
+    pub rj_key: str = ""
+    pub rj_raw: str = ""
+    pub rj_record: protocol.DraftJournalRecord = protocol.DraftJournalRecord {}
+    pub rj_record_json: str = ""
+    pub recover_kind: str = ""
+    pub recover_owner: str = ""
+    pub recover_name: str = ""
+    pub recover_local: protocol.DraftJournalRecord = protocol.DraftJournalRecord {}
+    pub recover_local_json: str = ""
+    pub recover_has_raw: bool = false
+    pub recover_raw: str = ""
+    pub recover_conflicting: bool = false
+    pub recover_record: protocol.DraftJournalRecord = protocol.DraftJournalRecord {}
+    pub recover_record_json: str = ""
+    pub recover_journal_keys: Vec<str> = []
+    pub recover_journal_expected: Vec<str> = []
+    pub recover_journal_index: u64 = 0
+    pub ack_kind: str = ""
+    pub ack_owner: str = ""
+    pub ack_draft_id: str = ""
+    pub ack_revision: u64 = 0
+    pub ack_name: str = ""
+    pub ack_current_json: str = ""
+    pub ack_has_fingerprint: bool = false
+    pub ack_fingerprint: str = ""
+    pub ack_journal_keys: Vec<str> = []
+    pub ack_journal_expected: Vec<str> = []
+    pub ack_journal_index: u64 = 0
+}
+
+/// Pure durable draft storage state. All records, journals, observed bases and
+/// pending operations are deterministic values; no I/O happens here.
+pub struct DraftJournal {
+    pub writer_id: str = ""
+    pub async_metadata: bool = true
+    pub records: Vec<DraftJournalStored> = []
+    pub pending: Vec<DraftJournalStored> = []
+    pub observed: Vec<DraftJournalObserved> = []
+    pub legacy_observed: Vec<DraftJournalLegacy> = []
+    pub moved: Vec<DraftJournalMoved> = []
+    pub effects: Vec<DraftJournalEffect> = []
+    pub scheduled: bool = false
+    pub disposed: bool = false
+    pub reported: bool = false
+    pub next_token: u64 = 0
+    pub next_draft: u64 = 0
+    pub error_logs: u64 = 0
+    pub failure: Option<str> = .None
+    pub acknowledged: bool = false
+    pub recovered: Option<protocol.DraftDeliveryContent> = .None
+    pub queued_flush_required: bool = false
+    pub queued_flush_report: bool = false
+    pub queued_scope_has: bool = false
+    pub queued_scope_kind: str = ""
+    pub queued_scope_owner: str = ""
+    pub queued_ack_has: bool = false
+    pub queued_ack_checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+    priv active: DraftJournalActive = DraftJournalActive {}
+}
+
+/// Create one window/store instance. `writer_id` must be unique per live window
+/// (for example `crypto.randomUUID()`); `async_metadata` mirrors whether an
+/// IndexedDB-style serialized metadata writer is present.
+pub fn draft_journal_new(writer_id: str, async_metadata: bool) -> DraftJournal {
+    DraftJournal { writer_id: writer_id.clone(), async_metadata: async_metadata }
+}
+
+/// Drain ordered effects for the adapter. Interactive effects await their
+/// matching `draft_journal_complete_*` call; fire-and-forget effects
+/// (schedule/cancel/protect/reclaim/backup/report/release) need no completion.
+pub fn draft_journal_take_effects(mut journal: DraftJournal) -> Vec<DraftJournalEffect> {
+    std.mem.replace(mut journal.effects, [])
+}
+
+pub fn draft_journal_pending_count(journal: DraftJournal) -> u64 {
+    journal.pending.len()
+}
+
+pub fn draft_journal_failure(journal: DraftJournal) -> Option<str> {
+    journal.failure.clone()
+}
+
+pub fn draft_journal_take_recovered(mut journal: DraftJournal) -> Option<protocol.DraftDeliveryContent> {
+    let out = journal.recovered.clone()
+    journal.recovered = .None
+    out
+}

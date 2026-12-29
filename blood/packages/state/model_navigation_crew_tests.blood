@@ -1,0 +1,284 @@
+namespace state
+
+priv fn mnc_provider() -> ModelChoiceProvider {
+    ModelChoiceProvider {
+        kind: "fixture", label: "Fixture",
+        capabilities: "{\"models\":[{\"id\":\"model-1\",\"label\":\"Model 1\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]}"
+    }
+}
+
+priv fn mnc_model_items(search: str) -> Vec<ChoiceIndexItem> {
+    model_navigation_rows_from_providers(
+        [mnc_provider()], [], [],
+        ChoiceIndexMenuInput { search: search.clone() },
+        Catalog.source()
+    )
+}
+
+priv fn mnc_entry(
+    crew_id: str,
+    name: str,
+    lead_label: str,
+    lead_kind: str,
+    helpers: Vec<str>,
+    details: str,
+) -> CrewPolicyPickerEntry {
+    CrewPolicyPickerEntry {
+        crew_id: crew_id.clone(), name: name.clone(),
+        lead_label: lead_label.clone(), lead_kind: lead_kind.clone(),
+        helper_kinds: helpers.clone(), details: details.clone()
+    }
+}
+
+priv fn mnc_crew(
+    id: str,
+    name: str,
+    favorite: Option<bool>,
+    last_used_at: Option<u64>,
+) -> protocol.CrewPolicySaved {
+    protocol.CrewPolicySaved {
+        id: id.clone(), name: name.clone(),
+        lead: protocol.CrewPolicySelection { agent_kind: "fixture", model: "model-1" },
+        roles: [protocol.CrewPolicyRole {
+            id: "builder", label: "Builder",
+            selection: protocol.CrewPolicySelection { agent_kind: "fixture", model: "model-1" }
+        }],
+        policy: "crew-only", favorite, last_used_at
+    }
+}
+
+priv fn mnc_selectable_count(items: Vec<ChoiceIndexItem>) -> u64 {
+    let count = 0u64
+    for item in items {
+        if model_navigation_is_selectable(item) { count += 1 }
+    }
+    count
+}
+
+priv fn mnc_find_crew(items: Vec<ChoiceIndexItem>, crew_id: str) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.kind is .Crew && item.crew_id == crew_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn mnc_has_header(items: Vec<ChoiceIndexItem>, kind: ChoiceIndexItemKind) -> bool {
+    for item in items {
+        if item.kind == kind { return true }
+    }
+    false
+}
+
+priv fn mnc_has_text(items: Vec<ChoiceIndexItem>, text: str) -> bool {
+    for item in items {
+        if item.label == text || item.name == text { return true }
+    }
+    false
+}
+
+test "limits an existing crew picker to crew presets" {
+    let section = ModelNavigationCrewSection {
+        only_crews: true,
+        entries: [mnc_entry(
+            "crew-review", "Review board", "Lead Model", "fixture", [],
+            "Review board"
+        )],
+        current_crew_id: "",
+        can_create: false,
+        shortcut_crews: [],
+        search: ""
+    }
+    let rows = model_navigation_with_crew_section(
+        mnc_model_items(""), section, Catalog.source()
+    )
+    assert mnc_selectable_count(rows) == 1
+    let crew_row = mnc_find_crew(rows, "crew-review")
+    let .Some(row) = crew_row else { assert false; return }
+    assert row.name == "Review board"
+    assert !mnc_has_text(rows, "New crew")
+}
+
+test "places saved crews in Poracode and sends a crew choice" {
+    let model_items = mnc_model_items("")
+    let section = ModelNavigationCrewSection {
+        only_crews: false,
+        entries: [mnc_entry(
+            "crew-review", "Review board", "Lead Model", "fixture", ["other"],
+            "Lead: Lead Model\nBuilder: Other Model"
+        )],
+        current_crew_id: "crew-review",
+        can_create: true,
+        shortcut_crews: [],
+        search: ""
+    }
+    let rows = model_navigation_with_crew_section(
+        model_items, section, Catalog.source()
+    )
+    assert mnc_has_header(rows, .HeaderCrews)
+    let crew_row = mnc_find_crew(rows, "crew-review")
+    let .Some(row) = crew_row else { assert false; return }
+    assert row.name == "Review board" && row.lead_label == "Lead Model"
+    assert row.is_current && row.id == "crew:crew-review"
+    let new_row_opt: Option<ChoiceIndexItem> = .None
+    for item in rows.clone() {
+        if item.kind is .NewCrew { new_row_opt = .Some(item.clone()) }
+    }
+    let .Some(new_row) = new_row_opt else { assert false; return }
+    assert new_row.id == "crew:new" && new_row.label == "New crew"
+    assert new_row.meta == "Lead + 1 helper"
+    let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+        agent_kind: "fixture", model: "model-1", provider_key: "fixture",
+        crew_id: "crew-review", crew_current: true
+    })
+    let selected_rows = 0u64
+    for item in rows.clone() {
+        if model_navigation_is_selectable(item) &&
+            selected.contains(item.id.clone()) { selected_rows += 1 }
+    }
+    assert selected_rows == 1 && selected.contains("crew:crew-review")
+    let state = ModelNavigationState {}
+    let selection = model_navigation_click(mut state, rows, row.id)
+    assert selection.kind is .Crew && selection.crew_id == "crew-review"
+    assert selection.model.is_empty() && !selection.new_crew && selection.close_menu
+}
+
+test "filters Crew names and hides New crew while searching" {
+    let model_items = mnc_model_items("night")
+    let section = ModelNavigationCrewSection {
+        only_crews: false,
+        entries: [
+            mnc_entry(
+                "crew-review", "Review board", "Lead Model", "fixture", [],
+                "Review board"
+            ),
+            mnc_entry(
+                "crew-night", "Night shift", "Lead Model", "fixture", [],
+                "Night shift"
+            )
+        ],
+        current_crew_id: "",
+        can_create: false,
+        shortcut_crews: [],
+        search: "night"
+    }
+    let rows = model_navigation_with_crew_section(
+        model_items, section, Catalog.source()
+    )
+    assert mnc_find_crew(rows, "crew-night").is_some()
+    assert mnc_find_crew(rows, "crew-review").is_none()
+    assert !mnc_has_text(rows, "Review board")
+    assert !mnc_has_text(rows, "New crew")
+}
+
+test "selects the current Crew with Enter" {
+    let model_items = mnc_model_items("")
+    let section = ModelNavigationCrewSection {
+        only_crews: false,
+        entries: [
+            mnc_entry(
+                "crew-review", "Review board", "Lead Model", "fixture", [],
+                "Review board"
+            ),
+            mnc_entry(
+                "crew-night", "Night shift", "Lead Model", "fixture", [],
+                "Night shift"
+            )
+        ],
+        current_crew_id: "crew-review",
+        can_create: false,
+        shortcut_crews: [],
+        search: ""
+    }
+    let rows = model_navigation_with_crew_section(
+        model_items, section, Catalog.source()
+    )
+    let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+        agent_kind: "fixture", model: "model-1", provider_key: "fixture",
+        crew_id: "crew-review", crew_current: true
+    })
+    let state = ModelNavigationState {}
+    assert model_navigation_sync(mut state, rows, selected, "") is .Some("crew:crew-review")
+    let selection = model_navigation_select_active(state, rows)
+    assert selection.kind is .Crew && selection.crew_id == "crew-review"
+    assert selection.close_menu
+}
+
+test "hides New crew when the lead cannot create one" {
+    let model_items = mnc_model_items("")
+    let section = ModelNavigationCrewSection {
+        only_crews: false,
+        entries: [],
+        current_crew_id: "",
+        can_create: false,
+        shortcut_crews: [],
+        search: ""
+    }
+    let rows = model_navigation_with_crew_section(
+        model_items, section, Catalog.source()
+    )
+    assert !mnc_has_header(rows, .HeaderCrews)
+    assert !mnc_has_text(rows, "New crew")
+}
+
+test "crew shortcuts follow favorite and recent membership without model selection" {
+    let crew = mnc_crew("crew-shortcut", "Ship crew", .None, .Some(123))
+    let entry = mnc_entry(
+        "crew-shortcut", "Ship crew", "Lead Model", "fixture", [], "Lead"
+    )
+    let recent_section = ModelNavigationCrewSection {
+        only_crews: false,
+        entries: [entry.clone()],
+        current_crew_id: "crew-shortcut",
+        can_create: false,
+        shortcut_crews: [crew],
+        search: ""
+    }
+    let recent_rows = model_navigation_with_crew_section(
+        mnc_model_items(""), recent_section, Catalog.source()
+    )
+    assert mnc_has_header(recent_rows, .HeaderPlain)
+    assert mnc_has_header(recent_rows, .HeaderCrews)
+    let mut_has_recent_header = false
+    let mut_has_recent_row = false
+    for item in recent_rows.clone() {
+        if item.kind is .HeaderPlain && item.label == "Recent" { mut_has_recent_header = true }
+        if item.id == "recent:crew:crew-shortcut" { mut_has_recent_row = true }
+    }
+    assert mut_has_recent_header && mut_has_recent_row
+    let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+        agent_kind: "fixture", model: "model-1", provider_key: "fixture",
+        crew_id: "crew-shortcut", crew_current: true
+    })
+    let state = ModelNavigationState {}
+    let active = model_navigation_sync(mut state, recent_rows, selected, "")
+    assert active is .Some("recent:crew:crew-shortcut")
+
+    let favorite_crew = mnc_crew("crew-shortcut", "Ship crew", .Some(true), .None)
+    let favorite_section = ModelNavigationCrewSection {
+        only_crews: false,
+        entries: [entry],
+        current_crew_id: "crew-shortcut",
+        can_create: false,
+        shortcut_crews: [favorite_crew],
+        search: ""
+    }
+    let favorite_rows = model_navigation_with_crew_section(
+        mnc_model_items(""), favorite_section, Catalog.source()
+    )
+    let mut_has_recent = false
+    let mut_has_favorite = false
+    let mut_ship_count = 0u64
+    for item in favorite_rows.clone() {
+        if item.kind is .HeaderPlain && item.label == "Recent" { mut_has_recent = true }
+        if item.kind is .HeaderPlain && item.label == "Favorites" { mut_has_favorite = true }
+        if item.name == "Ship crew" && model_navigation_is_selectable(item) {
+            mut_ship_count += 1
+        }
+    }
+    assert !mut_has_recent && mut_has_favorite && mut_ship_count == 2
+    let reopened = ModelNavigationState {}
+    let reopened_active = model_navigation_sync(mut reopened, favorite_rows, selected, "")
+    assert reopened_active is .Some("fav:crew:crew-shortcut")
+    let picked = model_navigation_select_active(reopened, favorite_rows)
+    assert picked.kind is .Crew && picked.crew_id == "crew-shortcut"
+}

@@ -1,0 +1,194 @@
+namespace state
+
+priv fn cl_host_command_reason(c: Connection, s: CommandLifecycle, row: Thread) -> str {
+    let remote_server = handoff_outcome_thread_remote_server_id(row)
+    let remote_id = handoff_outcome_thread_remote_id(row)
+    if s.attached.is_some() {
+        if !s.current(c) {return "host-mismatch"}
+        if !remote_server.is_empty() || !remote_id.is_empty() {return "host-mismatch"}
+    } else {
+        if remote_server.is_empty() && remote_id.is_empty() {return "local-owner"}
+        if s.host_key.is_empty() || remote_server!=s.host_key {return "host-mismatch"}
+    }
+    if !CatalogAuthority.matches(CatalogAuthority.capture(c), c) { return "host-unavailable" }
+    if c.phase != .Live { return "not-live" }
+    if !c.permits("thread-command") { return "permission-denied" }
+    if c.contract.is_none() { return "contract-missing" }
+    if c.awaiting_baseline() { return "stale" }
+    ""
+}
+
+priv fn cl_request_thread_command(
+    mut c: Connection,
+    host_thread_id: str,
+    body: str,
+) -> Option<u64> {
+    if host_thread_id.is_empty() || body.is_empty() { return .None }
+    let path = protocol.catalog_walk_thread_command_path(host_thread_id)
+    if path.is_empty() { return .None }
+    let .Ok(token) = try c.request_json("thread-command", Command {
+        path: path.clone(),
+        body: body.clone(),
+    }) else { return .None }
+    .Some(token)
+}
+
+priv fn cl_authority_matches(owner: Option<CatalogAuthority>, c: Connection) -> bool {
+    match owner {
+        .Some(value) => CatalogAuthority.matches(value, c),
+        .None => false
+    }
+}
+
+priv fn cl_same_connection_family(owner: Option<CatalogAuthority>, c: Connection) -> bool {
+    match owner {
+        .Some(value) => !value.host.is_empty() && !value.client.is_empty() &&
+            !value.endpoint.is_empty() && value.host == c.host_id &&
+            value.client == c.nonce && value.endpoint == c.endpoint,
+        .None => false
+    }
+}
+
+priv fn cl_release_stale_token(mut c:Connection,job:CommandLifecycleJob) {
+    if job.owner is .Some(owner) && c.issued_to(job.token,owner) {
+        let _=c.retract(job.token)
+    }
+}
+
+priv fn cl_receipt_message(receipt: Receipt) -> str {
+    let text = receipt.explanation().to_owned()
+    if !text.is_empty() { return text }
+    if !receipt.error.is_empty() { return receipt.error.clone() }
+    if receipt.code != 0 { return "host-rejected" }
+    "command-failed"
+}
+
+priv fn cl_remove_job(mut s: CommandLifecycle, job_id: u64) {
+    for i in 0..s.jobs.len() {
+        if s.jobs[i].id == job_id {
+            let _ = s.jobs.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn cl_push_retry(mut s: CommandLifecycle, job: CommandLifecycleJob) {
+    if job.kind == "delete-worktree-group" || job.kind.is_empty() { return }
+    if s.retries.len() >= 32 {
+        let _ = s.retries.try_remove(0)
+    }
+    s.retries.push(CommandLifecycleRetry {
+        kind: job.kind.clone(),
+        thread_id: job.thread_id.clone(),
+        project_id: job.project_id.clone(),
+        worktree_path: job.worktree_path.clone(),
+        worktree_branch: job.worktree_branch.clone(),
+        worktree_is_new: job.worktree_is_new,
+        preserve_provisioning: job.preserve_provisioning,
+    })
+}
+
+priv fn cl_fail_job(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    job: CommandLifecycleJob,
+    message: str,
+) {
+    cl_restore_fields(mut c, mut s, job.thread_id, job.fields, job.revision)
+    if job.kind == "acknowledge" && job.old_status != job.painted_status {
+        let row_opt = cl_lookup(c, job.thread_id)
+        if row_opt is .Some(row) {
+            if row.status == job.painted_status {
+                cl_patch_row(mut c, job.thread_id, "status", .Some(std.json.encode(job.old_status)))
+            }
+        }
+    }
+    if job.restore_view && s.view == job.painted_view {
+        s.view = job.old_view.clone()
+        s.pane_layout = job.old_pane_layout.clone()
+    }
+    cl_error_effect(mut s, job.thread_id, message)
+    cl_push_retry(mut s, job)
+    s.revision += 1
+}
+
+priv fn cl_cleanup_worktree_ui(mut s: CommandLifecycle, worktree_path: str) {
+    if worktree_path.is_empty() { return }
+    if s.attached.is_some() {
+        cl_push_effect(mut s,CommandLifecycleEffect {kind:"retire-worktree",worktree:worktree_path.clone()})
+        return
+    }
+    let removed = command_lifecycle_terminal_remove_worktree(mut s.terminal, worktree_path)
+    for id in removed {
+        cl_push_effect(mut s, CommandLifecycleEffect {
+            kind: "close-thread",
+            thread: id.clone(),
+        })
+    }
+    if s.terminal.source == "project" && s.terminal.active_worktree == worktree_path {
+        command_lifecycle_terminal_close_panel(mut s.terminal)
+    }
+}
+
+priv fn cl_unload_stored_internal(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    close_pane: bool,
+    keep_panels: bool,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    if row.status == "inactive" { return false }
+    cl_push_effect(mut s, CommandLifecycleEffect {
+        kind: "close-thread",
+        thread: thread_id.clone(),
+    })
+    let remote_server = handoff_outcome_thread_remote_server_id(row)
+    if !remote_server.is_empty() {
+        cl_push_effect(mut s, CommandLifecycleEffect {
+            kind: "refresh-host",
+            host: remote_server.clone(),
+        })
+    }
+    cl_patch_row(mut c, thread_id, "status", .Some(std.json.encode("inactive")))
+    cl_patch_row(mut c, thread_id, "attention", .Some(std.json.encode("none")))
+    if close_pane {
+        let visible = match s.view.clone() {
+            .Thread { panes, .. } => panes.contains(thread_id.clone()),
+            _ => false
+        }
+        if visible { cl_view_remove_thread(mut s, thread_id) }
+    }
+    let _ = keep_panels;
+    s.revision += 1
+    true
+}
+
+priv fn cl_cleanup_done_thread(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+) -> bool {
+    let .Some(row) = cl_lookup(c, thread_id) else { return false }
+    if !row.done { return false }
+    if s.own_windows.contains(thread_id.clone()) {
+        cl_push_effect(mut s, CommandLifecycleEffect {
+            kind: "close-thread-window",
+            thread: thread_id.clone(),
+            return_to_main: false,
+        })
+    }
+    let _ = cl_unload_stored_internal(mut c, mut s, thread_id, false, true)
+    let worktree = row.worktree.clone()
+    if !worktree.is_empty() {
+        let last = for other in c.workspace.threads.clone() {
+            if other.id == thread_id || other.worktree != worktree { continue }
+            if !(other.done || other.archived) { break false }
+        } else { true }
+        if last {
+            cl_cleanup_worktree_ui(mut s, worktree)
+        }
+    }
+    s.revision += 1
+    true
+}

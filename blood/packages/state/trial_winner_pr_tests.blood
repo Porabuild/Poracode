@@ -1,0 +1,204 @@
+namespace state
+
+test "PR summary transports actual candidate controls without thread binding" {
+    let configs: Vec<str> = [
+        r#"{"model":"uncatalogued","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"gui"},"model":"member","inertValues":{"fast":false}}}"#,
+        r#"{"model":"uncatalogued","effort":"","fast":false,"thinking":false,"contextSize":"","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"gui"},"model":"member","inertValues":{"fast":false}}}"#,
+        r#"{"model":"uncatalogued","effort":"high","fast":true,"thinking":true,"contextSize":"large","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"sample","presentationMode":"gui"},"model":"member","inertValues":{"fast":false}}}"#
+    ]
+    for i in 0..configs.len() {
+        let selection = provide { std.sys.Host } {
+            twt_pr_summary_selection(.Some(configs[i].clone()), true, "legacy-model", "high", .Some(true))?
+        }
+        let .Some(selection_json) = selection else { assert false; return }
+        assert !selection_json.contains("selectionBinding") && !selection_json.contains("inertValues")
+        let row = std.json.Cursor.new(selection_json)
+        assert row.field("model")?.as_str()? == "uncatalogued"
+        if i == 0 {
+            assert row.get_field("effort")?.is_none() && row.get_field("fast")?.is_none()
+            assert row.get_field("thinking")?.is_none() && row.get_field("contextSize")?.is_none()
+        } else if i == 1 {
+            assert row.field("effort")?.as_str()? == ""
+            assert row.field("fast")?.as_bool()? == false
+            assert row.field("thinking")?.as_bool()? == false
+            assert row.field("contextSize")?.as_str()? == ""
+        } else {
+            assert row.field("effort")?.as_str()? == "high"
+            assert row.field("fast")?.as_bool()? == true
+            assert row.field("thinking")?.as_bool()? == true
+            assert row.field("contextSize")?.as_str()? == "large"
+        }
+    }
+}
+
+test "PR summary uses unstamped candidate metadata when the thread is absent" {
+    let selection = provide { std.sys.Host } {
+        twt_pr_summary_selection(.None, false, "legacy-model", "high", .Some(false))?
+    }
+    let .Some(selection_json) = selection else { assert false; return }
+    assert !selection_json.contains("thinking") && !selection_json.contains("contextSize")
+    assert !selection_json.contains("selectionBinding") && !selection_json.contains("inertValues")
+    let row = std.json.Cursor.new(selection_json)
+    assert row.field("model")?.as_str()? == "legacy-model"
+    assert row.field("effort")?.as_str()? == "high"
+    assert row.field("fast")?.as_bool()? == false
+}
+
+test "removes the experiment and ungroups its candidates after opening a pull request" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.None))?
+    let w = TrialWinner.new()
+    assert trial_winner_pr_start(mut w, mut c, x, "experiment-1", "thread-1", "")
+    assert twt_pr_to_create_request(mut w, mut c, mut x, mut j, "Candidate pull request", "Candidate summary")?
+    let .Some(create_req) = c.take() else { assert false; return }
+    assert protocol.call_name(create_req.body)? == "ghCreatePr"
+    let create_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(create_req.body), "payload")?)
+    assert create_payload.field("branch")?.as_str()? == "poracode/one"
+    assert create_payload.field("baseBranch")?.as_str()? == "main"
+    assert create_payload.field("title")?.as_str()? == "Candidate pull request"
+    assert create_payload.field("body")?.as_str()? == "Candidate summary"
+    assert create_payload.field("isDraft")?.as_bool()? == false
+    assert c.accept(create_req, 200, twt_pr_json(328, "Candidate pull request"), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.pr_number == 328
+    let .Some(command_req) = c.take() else { assert false; return }
+    assert command_req.operation == "experiment-command" && command_req.method == "POST"
+    assert command_req.path == "/api/experiments/experiment-1/command"
+    let command = std.json.Cursor.new(command_req.body)
+    assert command.field("kind")?.as_str()? == "remove"
+    assert command.field("revision")?.as_str()? == "rev-1"
+    assert command.field("candidateDisposition")?.as_str()? == "release"
+    assert c.accept(command_req, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.succeeded && w.completed && !w.active && w.phase == .Done
+    assert w.removed_experiment_id == "experiment-1"
+    assert w.released_thread_ids.len() == 2
+    assert w.released_thread_ids[0] == "thread-1" && w.released_thread_ids[1] == "thread-2"
+    assert x.find_index("experiment-1").is_none()
+    assert c.workspace.threads.len() == 2
+    assert c.workspace.threads[0].worktree == "/repo/one"
+    assert c.workspace.threads[1].worktree == "/repo/two"
+    let .Some(automation) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert automation.kind == .PrAutomation && automation.pr_number == 328
+    assert automation.branch == "poracode/one" && automation.worktree_path == "/repo/one"
+    let .Some(refresh) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert refresh.kind == .RefreshGit
+    assert trial_winner_take_intent(mut w, mut c) is .None
+    assert c.take().is_none()
+}
+
+test "keeps the experiment and group membership when the host refuses the release" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.None))?
+    let w = TrialWinner.new()
+    assert trial_winner_pr_start(mut w, mut c, x, "experiment-1", "thread-1", "")
+    assert twt_pr_to_create_request(mut w, mut c, mut x, mut j, "Candidate pull request", "Candidate summary")?
+    let .Some(create_req) = c.take() else { assert false; return }
+    assert protocol.call_name(create_req.body)? == "ghCreatePr"
+    assert c.accept(create_req, 200, twt_pr_json(328, "Candidate pull request"), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(command_req) = c.take() else { assert false; return }
+    assert command_req.operation == "experiment-command"
+    assert c.accept(command_req, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert !w.succeeded && w.completed && !w.active && w.phase == .Failed
+    assert w.error_kind == .Refused
+    assert w.released_thread_ids.is_empty() && w.removed_experiment_id.is_empty()
+    assert x.find_index("experiment-1") is .Some(_)
+    let .Some(record) = x.record("experiment-1") else { assert false; return }
+    assert record.status == .Running && record.candidates.len() == 2
+    assert trial_winner_take_intent(mut w, mut c) is .Some(automation) && automation.kind == .PrAutomation
+    assert trial_winner_take_intent(mut w, mut c) is .None
+    assert c.take().is_none()
+}
+
+test "winner publication rejects an AI winner when any candidate changed after judging" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let exp = twt_experiment(.Some(twt_crown_ai("thread-1", "first|second")))
+    let x = twt_seed(mut c, exp)?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    assert twt_resolve_worktree(mut w, mut c, mut x, mut j)?
+    assert w.phase == .PreSnapshot && j.snapshot.active
+    let .Some(snapshot_req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert snapshot_req.kind == .CaptureSnapshot && snapshot_req.operation == "captureExperimentSnapshot"
+    let snapshot_body = std.json.Cursor.new(snapshot_req.body)
+    assert snapshot_body.field("name")?.as_str()? == "captureExperimentSnapshot"
+    assert snapshot_body.field("payload")?.field("experimentId")?.as_str()? == "experiment-1"
+    assert snapshot_body.field("payload")?.field("candidates")?.index(0)?.field("branch")?.as_str()? == "poracode/one"
+    assert snapshot_body.field("payload")?.field("candidates")?.index(1)?.field("branch")?.as_str()? == "poracode/two"
+    assert judge_review_complete_desktop(mut j, mut c, mut x, snapshot_req.id, true,
+        twt_snapshot_data("first|second changed"), 1752364800000i64)
+    assert j.snapshot.status == .Changed
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.completed && !w.succeeded && !w.active && w.phase == .Failed
+    assert w.error_kind == .SnapshotChanged
+    assert w.error == "The candidates changed after judging. Compare them again."
+    assert c.take().is_none()
+    assert x.revision == "rev-1"
+    assert x.records[0].status == .Running
+}
+
+test "rejects an AI merge when candidates change after the winner commit" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let exp = twt_experiment(.Some(twt_crown_ai("thread-1", "first|second")))
+    let x = twt_seed(mut c, exp)?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    assert twt_resolve_worktree(mut w, mut c, mut x, mut j)?
+    let .Some(snapshot_req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert judge_review_complete_desktop(mut j, mut c, mut x, snapshot_req.id, true,
+        twt_snapshot_data("first|second"), 1752364800000i64)
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(status_req.body)? == "getGitStatus"
+    assert c.accept(status_req, 200, twt_git_status_json("poracode/one", true), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(commit_req) = c.take() else { assert false; return }
+    assert protocol.call_name(commit_req.body)? == "gitCommit"
+    assert c.accept(commit_req, 200, twt_commit_json(), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(snapshot_intent) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert snapshot_intent.kind == .Snapshot
+    assert trial_winner_complete_snapshot(mut w, mut c, mut x, snapshot_intent.id, true,
+        twt_snapshot_data("first|second changed"))
+    assert w.completed && !w.succeeded && w.phase == .Failed
+    assert w.error_kind == .SnapshotChanged
+    assert c.take().is_none()
+    assert x.records[0].status == .Running
+}
+
+test "rejects merging when worktree metadata points at a different source branch" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    assert twt_resolve_worktree(mut w, mut c, mut x, mut j)?
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(status_req.body)? == "getGitStatus"
+    assert c.accept(status_req, 200, twt_git_status_json("poracode/one", false), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(snapshot_intent) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert snapshot_intent.kind == .Snapshot
+    assert trial_winner_complete_snapshot(mut w, mut c, mut x, snapshot_intent.id, true,
+        twt_snapshot_data("user-hash"))
+    let .Some(source_req) = c.take() else { assert false; return }
+    assert protocol.call_name(source_req.body)? == "gitGetWorktreeSourceBranch"
+    assert c.accept(source_req, 200, twt_source_json(.Some("release")), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.completed && !w.succeeded && !w.active && w.phase == .Failed
+    assert w.error_kind == .SourceMismatch
+    assert w.error == "Unable to determine the experiment's source branch."
+    assert c.take().is_none()
+    assert x.records[0].status == .Running
+}

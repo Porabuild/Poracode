@@ -1,0 +1,451 @@
+/// History notice policy adapter and declared-only gap recovery controller.
+/// Durable notice state stays in the existing `BoundedHistoryStore` notice
+/// table; this module adds gap descriptors, pending acknowledgement command ids
+/// and receipt-fenced gap read/acknowledge actions without a second notice store.
+namespace state
+
+pub struct HistoryNoticeEntry {
+    pub notice: Option<protocol.RuntimeNotice> = .None
+    pub gap: Option<protocol.HistoryGapDescriptor> = .None
+    pub needs_review: bool = false
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+}
+
+pub struct HistoryNoticeGapRecord {
+    pub view_thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+    pub gap: Option<protocol.HistoryGapDescriptor> = .None
+}
+
+pub struct HistoryNoticeCommandRecord {
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    pub origin: str = ""
+    pub episode_token: str = ""
+    pub command_id: str = ""
+}
+
+pub struct HistoryNoticeState {
+    pub revision: u64 = 0
+    pub gaps: Vec<HistoryNoticeGapRecord> = []
+    pub commands: Vec<HistoryNoticeCommandRecord> = []
+}
+
+pub fn history_notice_state_new() -> HistoryNoticeState { HistoryNoticeState {} }
+
+pub fn history_notice_authority_equal(left: CatalogAuthority, left_origin: str,
+    right: CatalogAuthority, right_origin: str) -> bool {
+    prompt_index_owner_equal(left, right) && left_origin == right_origin
+}
+
+priv fn history_notice_gap_index(s: HistoryNoticeState, view_thread_id: str) -> Option<u64> {
+    for i in 0..s.gaps.len() {
+        if s.gaps[i].view_thread_id == view_thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn history_notice_command_index(s: HistoryNoticeState, view_thread_id: str,
+    host_thread_id: str, owner: CatalogAuthority, origin: str,
+    episode_token: str) -> Option<u64> {
+    for i in 0..s.commands.len() {
+        let row = s.commands[i].clone()
+        if row.view_thread_id == view_thread_id && row.host_thread_id == host_thread_id &&
+            row.episode_token == episode_token &&
+            history_notice_authority_equal(row.owner, row.origin, owner, origin) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn history_notice_value_equal(left: Option<protocol.RuntimeNotice>,
+    right: Option<protocol.RuntimeNotice>) -> bool {
+    if left is .None && right is .None { return true }
+    if left is .Some(a) && right is .Some(b) {
+        return bounded_reads_notice_equal(a, b)
+    }
+    false
+}
+
+priv fn history_notice_gap_value_equal(left: Option<protocol.HistoryGapDescriptor>,
+    right: Option<protocol.HistoryGapDescriptor>) -> bool {
+    if left is .None && right is .None { return true }
+    if left is .Some(a) && right is .Some(b) {
+        return a.token == b.token && a.source == b.source && a.reason == b.reason &&
+            a.refused_events == b.refused_events && a.refused_bytes == b.refused_bytes &&
+            a.created_at == b.created_at
+    }
+    false
+}
+
+priv fn history_notice_entry_equal(left: Option<HistoryNoticeEntry>,
+    right: Option<HistoryNoticeEntry>) -> bool {
+    if left is .None && right is .None { return true }
+    if left is .Some(a) && right is .Some(b) {
+        return history_notice_authority_equal(a.owner, a.origin, b.owner, b.origin) &&
+            a.needs_review == b.needs_review &&
+            history_notice_value_equal(a.notice, b.notice) &&
+            history_notice_gap_value_equal(a.gap, b.gap)
+    }
+    false
+}
+
+/// Read the combined durable notice entry: notice and review state come from
+/// the existing notice table, and the gap descriptor is visible only while its
+/// recorded authority still matches that entry.
+pub fn history_notice_read_entry(store: BoundedHistoryStore, state: HistoryNoticeState,
+    view_thread_id: str) -> Option<HistoryNoticeEntry> {
+    let .Some(current) = bounded_reads_read_notice(store, view_thread_id) else {
+        return .None
+    }
+    let gap: Option<protocol.HistoryGapDescriptor> = if history_notice_gap_index(state, view_thread_id) is .Some(index) {
+            let record = state.gaps[index].clone()
+            if history_notice_authority_equal(record.owner, record.origin, current.owner, current.origin) {
+                record.gap.clone()
+            } else { .None }
+        } else { .None }
+    .Some(HistoryNoticeEntry {
+        notice: current.notice.clone(), gap, needs_review: current.needs_review,
+        owner: current.owner.clone(), origin: current.origin.clone()
+    })
+}
+
+/// Delegate one authoritative notice read to the existing store policy and
+/// report whether the combined entry changed (the portable subscription signal).
+/// Absence of the field is the omitted ordinary-read form: a durable notice is
+/// retained while an unconfirmed warning or zero-loss restart notice clears.
+pub fn history_notice_record_read(mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, view_thread_id: str, owner: CatalogAuthority,
+    origin: str, notice: Option<protocol.RuntimeNotice>) -> bool {
+    let before = history_notice_read_entry(store, state, view_thread_id)
+    bounded_reads_notice_read(mut store, view_thread_id, owner, origin, notice)
+    let after = history_notice_read_entry(store, state, view_thread_id)
+    let changed = !history_notice_entry_equal(before, after)
+    if changed { state.revision += 1 }
+    changed
+}
+
+/// Record an ordinary transcript read carrying an explicit `runtimeNotice:null`.
+/// Unlike an omitted field, explicit null clears both the durable notice and the
+/// displayed gap while fencing any confidence from another authority. The
+/// declared gap-read route keeps its own required-nullable decode.
+pub fn history_notice_record_read_null(mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, view_thread_id: str, owner: CatalogAuthority,
+    origin: str) -> bool {
+    let before = history_notice_read_entry(store, state, view_thread_id)
+    bounded_reads_clear_notice(mut store, view_thread_id)
+    bounded_reads_notice_read(mut store, view_thread_id, owner, origin, .None)
+    if history_notice_gap_index(state, view_thread_id) is .Some(index) {
+        let _ = state.gaps.try_remove(index)
+    }
+    let after = history_notice_read_entry(store, state, view_thread_id)
+    let changed = !history_notice_entry_equal(before, after)
+    if changed { state.revision += 1 }
+    changed
+}
+
+/// Delegate an unconfirmed recovery refusal marker to the existing store.
+pub fn history_notice_note_recovery_needed(mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, view_thread_id: str, owner: CatalogAuthority,
+    origin: str) -> bool {
+    let before = history_notice_read_entry(store, state, view_thread_id)
+    bounded_reads_notice_recovery_needed(mut store, view_thread_id, owner, origin)
+    let after = history_notice_read_entry(store, state, view_thread_id)
+    let changed = !history_notice_entry_equal(before, after)
+    if changed { state.revision += 1 }
+    changed
+}
+
+/// Record the declared gap descriptor (or its absence) and clear the review
+/// flag while preserving a durable notice authored by the same authority.
+/// Reuses `bounded_reads_notice_read` for authority replacement and review
+/// clearing, restoring any durable notice that the absent-field rule would clear.
+pub fn history_notice_record_gap_read(mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, view_thread_id: str, owner: CatalogAuthority,
+    origin: str, gap: Option<protocol.HistoryGapDescriptor>) -> bool {
+    let before = history_notice_read_entry(store, state, view_thread_id)
+    let previous = bounded_reads_read_notice(store, view_thread_id)
+    let preserve: Option<protocol.RuntimeNotice> = if previous is .Some(entry) &&
+        history_notice_authority_equal(entry.owner, entry.origin, owner, origin) {
+        entry.notice.clone()
+    } else { .None }
+    bounded_reads_notice_read(mut store, view_thread_id, owner, origin, .None)
+    if preserve is .Some(notice) {
+        bounded_reads_notice_read(mut store, view_thread_id, owner, origin, .Some(notice))
+    }
+    if history_notice_gap_index(state, view_thread_id) is .Some(index) {
+        state.gaps[index].owner = owner.clone()
+        state.gaps[index].origin = origin.clone()
+        state.gaps[index].gap = gap.clone()
+    } else {
+        state.gaps.push(HistoryNoticeGapRecord {
+            view_thread_id: view_thread_id.clone(), owner: owner.clone(), origin: origin.clone(), gap:gap.clone()
+        })
+    }
+    let after = history_notice_read_entry(store, state, view_thread_id)
+    let changed = !history_notice_entry_equal(before, after)
+    if changed { state.revision += 1 }
+    changed
+}
+
+/// Authoritative thread removal or reset: clear the notice entry and the
+/// matching gap/pending command bookkeeping.
+pub fn history_notice_forget_view(mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, view_thread_id: str) -> bool {
+    let before = history_notice_read_entry(store, state, view_thread_id)
+    bounded_reads_clear_notice(mut store, view_thread_id)
+    if history_notice_gap_index(state, view_thread_id) is .Some(index) {
+        let _ = state.gaps.try_remove(index)
+    }
+    let kept: Vec<HistoryNoticeCommandRecord> = []
+    for i in 0..state.commands.len() {
+        if state.commands[i].view_thread_id != view_thread_id {
+            kept.push(state.commands[i].clone())
+        }
+    }
+    state.commands = move kept
+    let after = history_notice_read_entry(store, state, view_thread_id)
+    let changed = !history_notice_entry_equal(before, after)
+    if changed { state.revision += 1 }
+    changed
+}
+
+/// Authoritative server/host removal: drop every notice, gap and pending
+/// command authored by that connection authority, leaving other connections'
+/// entries intact.
+pub fn history_notice_forget_authority(mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, owner: CatalogAuthority, origin: str) -> bool {
+    let changed = false
+    let notices: Vec<BoundedHistoryNotice> = []
+    for i in 0..store.notices.len() {
+        let row = store.notices[i].clone()
+        if !history_notice_authority_equal(row.owner, row.origin, owner, origin) {
+            notices.push(row)
+        }
+    }
+    if notices.len() != store.notices.len() {
+        store.notices = move notices
+        changed = true
+    }
+    let gaps: Vec<HistoryNoticeGapRecord> = []
+    for i in 0..state.gaps.len() {
+        let row = state.gaps[i].clone()
+        if !history_notice_authority_equal(row.owner, row.origin, owner, origin) {
+            gaps.push(row)
+        }
+    }
+    if gaps.len() != state.gaps.len() {
+        state.gaps = move gaps
+        changed = true
+    }
+    let commands: Vec<HistoryNoticeCommandRecord> = []
+    for i in 0..state.commands.len() {
+        let row = state.commands[i].clone()
+        if !history_notice_authority_equal(row.owner, row.origin, owner, origin) {
+            commands.push(row)
+        }
+    }
+    if commands.len() != state.commands.len() {
+        state.commands = move commands
+        changed = true
+    }
+    if changed { state.revision += 1 }
+    changed
+}
+
+priv fn history_notice_store_command(mut state: HistoryNoticeState, view_thread_id: str,
+    host_thread_id: str, owner: CatalogAuthority, origin: str, episode_token: str,
+    command_id: str) {
+    if history_notice_command_index(state, view_thread_id, host_thread_id, owner, origin,
+        episode_token) is .Some(index) {
+        state.commands[index].command_id = command_id.clone()
+        state.commands[index].owner = owner.clone()
+        state.commands[index].origin = origin.clone()
+        return
+    }
+    state.commands.push(HistoryNoticeCommandRecord {
+        view_thread_id: view_thread_id.clone(), host_thread_id: host_thread_id.clone(),
+        owner: owner.clone(), origin: origin.clone(),
+        episode_token:episode_token.clone(), command_id:command_id.clone()
+    })
+}
+
+priv fn history_notice_lookup_command(s: HistoryNoticeState, view_thread_id: str,
+    host_thread_id: str, owner: CatalogAuthority, origin: str,
+    episode_token: str) -> Option<str> {
+    let .Some(index) = history_notice_command_index(s, view_thread_id, host_thread_id,
+        owner, origin, episode_token) else {
+        return .None
+    }
+    .Some(s.commands[index].command_id.clone())
+}
+
+priv fn history_notice_remove_command(mut state: HistoryNoticeState, view_thread_id: str,
+    host_thread_id: str, owner: CatalogAuthority, origin: str, episode_token: str) {
+    if history_notice_command_index(state, view_thread_id, host_thread_id, owner, origin,
+        episode_token) is .Some(index) {
+        let _ = state.commands.try_remove(index)
+    }
+}
+
+priv fn history_notice_owner_valid(c: Connection) -> bool {
+    !c.host_id.is_empty() && !c.nonce.is_empty() && !c.endpoint.is_empty()
+}
+
+priv fn history_notice_capability(c: Connection) -> bool {
+    bounded_reads_notices_capable(c)
+}
+
+priv fn history_notice_removed_epoch(store: BoundedHistoryStore, view_thread_id: str) -> u64 {
+    let .Some(view) = bounded_reads_view(store, view_thread_id) else { return 0u64 }
+    view.removed_epoch
+}
+
+priv fn history_notice_cancel_receipt(mut c: Connection, owner: CatalogAuthority, token: u64) {
+    if token == 0 { return }
+    if c.issued_to(token, owner) {
+        let _ = c.retract(token)
+    } else {
+        c.retire_epoch(token, owner.epoch)
+    }
+}
+
+priv fn history_notice_owned(c: Connection, owner: CatalogAuthority, origin: str,
+    store: BoundedHistoryStore, view_thread_id: str, removed_epoch: u64) -> bool {
+    CatalogAuthority.matches(owner, c) && origin == c.origin && c.phase == .Live &&
+        history_notice_capability(c) &&
+        history_notice_removed_epoch(store, view_thread_id) == removed_epoch
+}
+
+priv fn history_notice_issue_gap(mut c: Connection, host_thread_id: str) -> Option<u64> {
+    let path_opt: Option<str> = try protocol.history_gap_path(host_thread_id)
+    let .Some(path) = path_opt else { return .None }
+    let token_opt: Option<u64> = try c.request_json("thread-runtime-gap", Command { path: move path })
+    token_opt
+}
+
+priv fn history_notice_issue_ack(mut c: Connection, host_thread_id: str,
+    episode_token: str, command_id: str) -> Option<u64> {
+    let path_opt: Option<str> = try protocol.history_gap_ack_path(host_thread_id)
+    let .Some(path) = path_opt else { return .None }
+    let body_opt: Option<str> = try protocol.history_gap_ack_body(host_thread_id, episode_token)
+    let .Some(body) = body_opt else { return .None }
+    let token_opt: Option<u64> = try c.request_json("thread-runtime-gap-acknowledge",
+        Command { path: move path, body: move body, id: command_id.clone() })
+    token_opt
+}
+
+@derive(Copy, Eq)
+pub enum HistoryNoticeGapStatus { Idle, Pending, Ok, Unsupported, Failed }
+
+pub struct HistoryNoticeGapRead {
+    pub view_thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub status: HistoryNoticeGapStatus = .Idle
+    priv token: u64 = 0
+    priv owner: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    priv origin: str = ""
+    priv removed_epoch: u64 = 0
+}
+
+pub fn history_notice_gap_read_new() -> HistoryNoticeGapRead { HistoryNoticeGapRead {} }
+
+/// Issue the declared-only current-gap read. A host without the negotiated
+/// capability is never asked; every read uses the connection's own scoped
+/// receipt and captures its authority for late-reply fencing.
+pub fn history_notice_request_gap(mut r: HistoryNoticeGapRead, mut store: BoundedHistoryStore,
+    mut c: Connection, view_thread_id: str, host_thread_id: str) -> HistoryNoticeGapStatus {
+    if r.token != 0 {
+        history_notice_cancel_receipt(mut c, r.owner, r.token)
+        r.token = 0
+    }
+    r.view_thread_id = view_thread_id.clone()
+    r.host_thread_id = host_thread_id.clone()
+    r.status = .Idle
+    r.owner = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    r.origin = ""
+    r.removed_epoch = 0
+    if view_thread_id.is_empty() || host_thread_id.is_empty() ||
+        !history_notice_owner_valid(c) || c.phase != .Live {
+        r.status = .Failed
+        return .Failed
+    }
+    if !history_notice_capability(c) {
+        r.status = .Unsupported
+        return .Unsupported
+    }
+    if !c.permits("thread-runtime-gap") || c.contract.is_none() {
+        r.status = .Failed
+        return .Failed
+    }
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    let removed_epoch = history_notice_removed_epoch(store, view_thread_id)
+    let issued = history_notice_issue_gap(mut c, host_thread_id)
+    let .Some(token) = issued else {
+        r.status = .Failed
+        return .Failed
+    }
+    r.owner = owner
+    r.origin = origin
+    r.removed_epoch = removed_epoch
+    r.token = token
+    r.status = .Pending
+    .Pending
+}
+
+/// Consume one completed gap read. Ownership, phase, capability and confirmed
+/// removal are rechecked before any descriptor or notice is recorded; failures
+/// record nothing and never fabricate a notice.
+pub fn history_notice_poll_gap(mut r: HistoryNoticeGapRead, mut store: BoundedHistoryStore,
+    mut state: HistoryNoticeState, mut c: Connection) -> HistoryNoticeGapStatus {
+    if r.status != .Pending { return r.status }
+    if !history_notice_owned(c, r.owner, r.origin, store, r.view_thread_id, r.removed_epoch) {
+        history_notice_cancel_receipt(mut c, r.owner, r.token)
+        r.token = 0
+        r.status = .Failed
+        return .Failed
+    }
+    let token = r.token
+    let reply_opt:Option<Receipt> = if c.issued_to(token, r.owner) { c.receipt(token) } else { .None }
+    let .Some(reply) = reply_opt else {
+        if c.issued_to(token, r.owner) { return .Pending }
+        history_notice_cancel_receipt(mut c, r.owner, token)
+        r.token = 0
+        r.status = .Failed
+        return .Failed
+    }
+    r.token = 0
+    if !reply.ok() {
+        r.status = .Failed
+        return .Failed
+    }
+    let parsed: Option<protocol.HistoryGapReadResult> = try protocol.history_gap_read_result(reply.data)
+    let .Some(result) = parsed else {
+        r.status = .Failed
+        return .Failed
+    }
+    let _ = history_notice_record_gap_read(mut store, mut state, r.view_thread_id,
+        r.owner, r.origin, result.gap)
+    match result.notice.clone() {
+        .Some(notice) => {
+            let _ = history_notice_record_read(mut store, mut state, r.view_thread_id,
+                r.owner, r.origin, .Some(notice))
+        }
+        .None => {}
+    }
+    r.status = .Ok
+    .Ok
+}
+
+pub fn history_notice_cancel_gap(mut r: HistoryNoticeGapRead, mut c: Connection) {
+    if r.token != 0 {
+        history_notice_cancel_receipt(mut c, r.owner, r.token)
+        r.token = 0
+    }
+    if r.status == .Pending { r.status = .Failed }
+}

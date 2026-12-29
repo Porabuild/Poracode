@@ -1048,3 +1048,318 @@ test "drops a superseded project inventory page before its rows paint" {
     assert !w.complete_request(project_inv.id, 200, cwt_page_projects(["p-ghost"], "", "p-ghost"))
     assert w.runtime_project_ids("key") == ["p1"] && w.errors.is_empty()
 }
+
+// ---- resync, hidden membership and order recovery ----
+
+test "keeps live thread rows on a stale snapshot and accepts fresh truth at the applied sequence" {
+    let w = cwt_walk(false)
+    assert w.install_shell_page("key", cwt_shell(10, ["t-0"], ["p-1"], "", "", true), 0, .None)
+    w.note_thread_live("key", cwt_thread_value("t-0", "working", "2026-02-01T00:00:00.000Z"), 12, true)
+    assert w.install_shell_page("key", cwt_shell(8, ["t-0"], ["p-1"], "", "", true), 0, .None)
+    let ci = cwt_ci(w)
+    assert w.connections[ci].runtime_threads[0].status == "working"
+    assert w.connections[ci].app_threads[0].status == "working"
+    assert w.connections[ci].last_preserve_ids.contains("t-0")
+    assert w.install_shell_page("key", cwt_shell(12, ["t-0"], ["p-1"], "", "", true), 0, .None)
+    assert w.connections[ci].runtime_threads[0].status == "idle"
+    assert w.connections[ci].app_threads[0].status == "idle"
+}
+
+test "resync clears applied-episode guards so lower post-restart truth replaces live rows" {
+    let w = CatalogWalk.new()
+    w.configure_consumer("paired", ["key", "other"], false)
+    w.set_live("key", 1, "key")
+    w.set_live("other", 1, "other")
+    assert w.install_shell_page("key", cwt_shell(10, ["t-0"], [], "", "", true), 0, .None)
+    assert w.install_shell_page("other", cwt_shell(10, ["t-o"], [], "", "", true), 0, .None)
+    w.note_thread_live("key", cwt_thread_value("t-0", "working", "2026-02-01T00:00:00.000Z"), 20, true)
+    w.note_thread_live("other", cwt_thread_value("t-o", "working", "2026-02-01T00:00:00.000Z"), 20, true)
+    // A mere reconnect keeps live rows and applied guards until fresh truth is accepted.
+    w.begin_attempt("key")
+    let ci = cwt_ci(w)
+    assert w.connections[ci].applied_thread_seq.get_cloned("t-0") is .Some(20)
+    assert w.connections[ci].runtime_threads[0].status == "working"
+    assert w.connections[ci].app_threads[0].status == "working"
+    assert w.install_shell_page("key", cwt_shell(15, ["t-0"], [], "", "", true), 0, .None)
+    assert w.connections[ci].runtime_threads[0].status == "working"
+    assert w.connections[ci].app_threads[0].status == "working"
+    assert w.install_shell_page("key", cwt_shell(20, ["t-0"], [], "", "", true), 0, .None)
+    assert w.connections[ci].runtime_threads[0].status == "idle"
+    assert w.connections[ci].app_threads[0].status == "idle"
+    // A sequence-gap resync clears only that connection's applied guards; live
+    // rows stay painted until the fresh post-restart snapshot is accepted.
+    w.note_thread_live("key", cwt_thread_value("t-0", "working", "2026-02-01T00:00:00.000Z"), 20, true)
+    w.reset_resync("key")
+    assert w.connections[ci].applied_thread_seq.len() == 0
+    assert w.connections[ci].runtime_threads[0].status == "working"
+    assert w.connections[ci].app_threads[0].status == "working"
+    let other_ci = w.connection_index("other") ?? 0
+    assert w.connections[other_ci].applied_thread_seq.get_cloned("t-o") is .Some(20)
+    assert w.connections[other_ci].runtime_threads[0].status == "working"
+    assert w.install_shell_page("key", cwt_shell(3, ["t-0"], [], "", "", true), 0, .None)
+    assert w.connections[ci].runtime_threads[0].status == "idle"
+    assert w.connections[ci].app_threads[0].status == "idle"
+}
+
+test "hidden pending project rows join paged membership without appearing in the app mirror" {
+    let w = cwt_walk(false)
+    let hidden = catalog_walk_test_project("p-hidden")
+    w.set_hidden_project_rows("key", [hidden])
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-keep"], "", "", true), 0, .None)
+    assert w.app_project_ids("key") == ["p-keep"]
+    assert w.runtime_project_ids("key").contains("p-hidden")
+    w.tick(0)
+    let .Some(thread_inv) = w.take_request() else { assert false; return }
+    let .Some(project_inv) = w.take_request() else { assert false; return }
+    assert thread_inv.kind == .Threads && thread_inv.purpose == .Inventory
+    assert project_inv.kind == .Projects && project_inv.purpose == .Inventory
+    assert w.complete_request(thread_inv.id, 200, cwt_page_threads([], "", ""))
+    let next = cwt_inventory_cursor(false, "p-keep", "p-keep")
+    assert w.complete_request(project_inv.id, 200, cwt_page_projects(["p-keep"], next, "p-keep"))
+    let .Some(project_page2) = w.take_request() else { assert false; return }
+    assert project_page2.kind == .Projects && project_page2.purpose == .Inventory
+    assert project_page2.cursor == next
+    assert w.complete_request(project_page2.id, 200, cwt_page_projects([], "", ""))
+    let .Some(membership) = w.take_request() else { assert false; return }
+    assert membership.operation == "catalog-membership" && membership.kind == .Projects
+    assert membership.body == "{\"projectIds\":[\"p-hidden\"]}"
+    assert w.complete_request(membership.id, 200, "{\"existingThreadIds\":[],\"existingProjectIds\":[]}")
+    assert w.app_project_ids("key") == ["p-keep"] && w.runtime_project_ids("key") == ["p-keep"]
+    assert w.removals.len() == 1 && w.removals[0].kind == .Projects && w.removals[0].ids == ["p-hidden"]
+    assert w.hidden_project_rows("key").is_empty()
+    assert !w.connections[cwt_ci(w)].hidden_project_ids.contains("p-hidden")
+}
+
+test "a hidden project row served on a later page stays hidden and is not confirmed absent" {
+    let w = cwt_walk(false)
+    w.set_hidden_project_rows("key", [catalog_walk_test_project("p-hidden")])
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-keep"], "", "", true), 0, .None)
+    w.tick(0)
+    let .Some(thread_inv) = w.take_request() else { assert false; return }
+    let .Some(project_inv) = w.take_request() else { assert false; return }
+    assert w.complete_request(thread_inv.id, 200, cwt_page_threads([], "", ""))
+    let next = cwt_inventory_cursor(false, "p-keep", "p-keep")
+    assert w.complete_request(project_inv.id, 200, cwt_page_projects(["p-keep"], next, "p-keep"))
+    let .Some(project_page2) = w.take_request() else { assert false; return }
+    assert w.complete_request(project_page2.id, 200, cwt_page_projects(["p-hidden"], "", ""))
+    assert w.app_project_ids("key") == ["p-keep"]
+    let runtime_ids = w.runtime_project_ids("key")
+    assert runtime_ids.contains("p-hidden") && runtime_ids.contains("p-keep")
+    assert w.hidden_project_rows("key").len() == 1
+    assert w.hidden_project_rows("key")[0].id == "p-hidden"
+    assert w.connections[cwt_ci(w)].hidden_project_ids.contains("p-hidden")
+    assert w.removals.is_empty()
+    assert w.take_request().is_none()
+}
+
+priv fn cwt_ps_project_raw(id: str, remote_id: str, remote_server: str, patch: str) -> str {
+    let remote_fields = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}" }
+    let remote_location = if remote_server.is_empty() { "" } else { ",\"remoteServerId\":${std.json.encode(remote_server)}" }
+    let base = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(id)}${remote_fields},\"location\":{\"kind\":\"posix\",\"path\":\"/repo\"${remote_location}},\"createdAt\":\"2026-08-02T00:00:00.000Z\"}"
+    protocol.project_sync_apply_local_patch(base, if patch.is_empty() { "{}" } else { patch })
+}
+
+priv fn cwt_ps_project(id: str, remote_id: str, remote_server: str, patch: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project_sync_row_from_raw(cwt_ps_project_raw(id, remote_id, remote_server, patch))?
+}
+
+priv fn cwt_ps_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let source = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/shell-snapshot.json")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.epoch = 7
+    c.grant.access = "token"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace = snapshot(source)?
+    c.workspace.projects = projects.clone()
+    c.workspace.threads = []
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn cwt_ps_thread(id: str, project_id: str) -> Thread {
+    Thread {
+        id: id.clone(), project: project_id.clone(), title: "Thread", provider: "sample", presentation: "gui"
+        status: "idle", attention: "none", updated: "2026-08-02T00:00:00.000Z", raw: "{\"id\":${std.json.encode(id)}}"
+    }
+}
+
+test "confirmed hidden project membership finalizes the pending removal and clears drafts" {
+    let source = provide { std.sys.Host } { cwt_ps_project("remote-project-view", "remote-project", "desktop-1", "")? }
+    let c = provide { std.sys.Host } { cwt_ps_connection([source.clone()])? }
+    c.workspace.threads.push(cwt_ps_thread("thread-1", "remote-project-view"))
+    c.workspace.index_threads()
+    let s = ProjectSync.paired("desktop-1")
+    let hidden_view = s.delete_project(mut c, "remote-project-view", ProjectSyncView { kind: "draft", project_id: "remote-project-view" })
+    assert hidden_view.kind == "home" && c.workspace.projects.is_empty()
+    let .Some(remove_request) = c.take() else { assert false; return }
+    let w = CatalogWalk.new()
+    w.configure_consumer("paired", ["key"], true)
+    w.set_live("key", 1, "desktop-1")
+    w.set_hidden_project_rows("key", s.pending_removal_rows())
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-keep"], "", "", true), 0, .None)
+    assert w.app_project_ids("key") == ["p-keep"]
+    assert w.runtime_project_ids("key").contains("remote-project-view")
+    w.tick(0)
+    let .Some(thread_inv) = w.take_request() else { assert false; return }
+    let .Some(project_inv) = w.take_request() else { assert false; return }
+    assert w.complete_request(thread_inv.id, 200, cwt_page_threads([], "", ""))
+    assert w.complete_request(project_inv.id, 200, cwt_page_projects(["p-keep"], "", "p-keep"))
+    let .Some(membership) = w.take_request() else { assert false; return }
+    assert membership.operation == "catalog-membership" && membership.kind == .Projects
+    assert membership.body == "{\"projectIds\":[\"remote-project-view\"]}"
+    assert w.complete_request(membership.id, 200, "{\"existingThreadIds\":[],\"existingProjectIds\":[]}")
+    assert w.removals.len() == 1 && w.removals[0].kind == .Projects
+    let removal = w.removals[0].clone()
+    assert removal.ids == ["remote-project-view"]
+    assert w.app_project_ids("key") == ["p-keep"] && !w.runtime_project_ids("key").contains("remote-project-view")
+    let finalized = catalog_walk_finalize_project_removals(mut s, mut c, mut hidden_view, removal.ids)
+    assert finalized.kind == "home"
+    let effects = s.take_effects()
+    assert effects.any { effect => effect.kind == .ForgetProjectDraft && effect.project_id == "remote-project-view" }
+    assert effects.any { effect => effect.kind == .ForgetThreadDraft && effect.thread_id == "thread-1" }
+    assert c.workspace.projects.is_empty() && c.workspace.threads.is_empty()
+    assert s.pending_removal_rows().is_empty()
+    // The lost remove-command reply arrives after authoritative absence: it
+    // surfaces an error but cannot restore the finalized row or draft.
+    let lost = "{\"error\":{\"code\":\"offline\",\"message\":\"lost reply\"}}"
+    assert c.accept(remove_request, 503, lost, "")
+    let final_view = s.reconcile(mut c, [], mut finalized)
+    assert final_view.kind == "home"
+    assert c.workspace.projects.is_empty() && c.workspace.threads.is_empty()
+    let final_effects = s.take_effects()
+    assert final_effects.any { effect => effect.kind == .ToastDanger && effect.message == "lost reply" }
+    assert !final_effects.any { effect => effect.kind == .ForgetProjectDraft }
+}
+
+test "a failed thread order intent recovers the full authoritative order beyond page 1" {
+    let w = cwt_walk(true)
+    assert w.install_shell_page("key", cwt_shell(1, ["t-a", "t-b"], [], cwt_paint_cursor(2, "t-b"), "", true), 0, .None)
+    let .Some(initial) = w.take_request() else { assert false; return }
+    assert initial.purpose == .Paint && initial.kind == .Threads
+    assert w.complete_request(initial.id, 200, cwt_page_threads(["t-c", "t-d"], "", ""))
+    assert w.applied_orders.len() == 1 && w.applied_orders[0].ids == ["t-a", "t-b", "t-c", "t-d"]
+    let doomed = cwt_thread_value("t-doomed", "idle", "2026-01-01T00:00:00.000Z")
+    w.note_thread_live("key", doomed, 0, true)
+    let intent = w.begin_order_intent("key", .Threads)
+    w.finish_order_intent(mut intent, false)
+    let .Some(page1) = w.take_request() else { assert false; return }
+    assert page1.purpose == .Paint && page1.kind == .Threads && page1.cursor.is_empty()
+    assert w.complete_request(page1.id, 200, cwt_page_threads(["t-d", "t-c"], cwt_paint_cursor(2, "t-c"), ""))
+    let .Some(page2) = w.take_request() else { assert false; return }
+    assert page2.purpose == .Paint && page2.kind == .Threads && page2.cursor == cwt_paint_cursor(2, "t-c")
+    assert w.complete_request(page2.id, 200, cwt_page_threads(["t-a", "t-b"], "", ""))
+    assert w.applied_orders.len() == 2
+    assert w.applied_orders[1].ids == ["t-d", "t-c", "t-a", "t-b"]
+    assert w.app_thread_ids("key") == ["t-d", "t-c", "t-a", "t-b", "t-doomed"]
+    assert w.runtime_thread_ids("key") == ["t-d", "t-c", "t-a", "t-b", "t-doomed"]
+    assert !w.order_recovery_active("key", .Threads)
+    assert w.take_request().is_none()
+}
+
+test "a rejected project order intent rereads only projects and converges its order" {
+    let w = cwt_walk(true)
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-a", "p-b"], "", cwt_project_cursor(2, "p-b"), true), 0, .None)
+    let .Some(initial) = w.take_request() else { assert false; return }
+    assert initial.purpose == .Paint && initial.kind == .Projects
+    assert w.complete_request(initial.id, 200, cwt_page_projects(["p-c"], "", ""))
+    assert w.applied_orders.len() == 1 && w.applied_orders[0].kind == .Projects
+    assert w.applied_orders[0].ids == ["p-a", "p-b", "p-c"]
+    let intent = w.begin_order_intent("key", .Projects)
+    w.finish_order_intent(mut intent, false)
+    let .Some(recovery) = w.take_request() else { assert false; return }
+    assert recovery.purpose == .Paint && recovery.kind == .Projects && recovery.cursor.is_empty()
+    assert w.complete_request(recovery.id, 200, cwt_page_projects(["p-c", "p-a", "p-b"], "", ""))
+    assert w.applied_orders.len() == 2
+    assert w.applied_orders[1].kind == .Projects && w.applied_orders[1].ids == ["p-c", "p-a", "p-b"]
+    assert w.app_project_ids("key") == ["p-c", "p-a", "p-b"]
+    assert !w.order_recovery_active("key", .Projects)
+    assert w.take_request().is_none()
+}
+
+test "a failed project order recovery requests one bounded ordinary refresh" {
+    let w = cwt_walk(true)
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-a", "p-b"], "", "", true), 0, .None)
+    assert w.applied_orders.len() == 1 && w.applied_orders[0].ids == ["p-a", "p-b"]
+    let intent = w.begin_order_intent("key", .Projects)
+    w.finish_order_intent(mut intent, false)
+    let .Some(recovery) = w.take_request() else { assert false; return }
+    assert recovery.purpose == .Paint && recovery.kind == .Projects && recovery.cursor.is_empty()
+    assert w.fail_request(recovery.id, "recovery failed")
+    let .Some(fallback) = w.take_request() else { assert false; return }
+    assert fallback.id != recovery.id && fallback.purpose == .Paint && fallback.kind == .Projects
+    assert fallback.cursor.is_empty()
+    assert w.complete_request(fallback.id, 200, cwt_page_projects(["p-b", "p-a"], "", ""))
+    assert w.applied_orders.len() == 2 && w.applied_orders[1].ids == ["p-b", "p-a"]
+    assert !w.order_recovery_active("key", .Projects)
+    assert w.take_request().is_none()
+}
+
+test "a failed order recovery fallback stops after one coalesced refresh" {
+    let w = cwt_walk(true)
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-a", "p-b"], "", "", true), 0, .None)
+    let intent = w.begin_order_intent("key", .Projects)
+    w.finish_order_intent(mut intent, false)
+    let .Some(recovery) = w.take_request() else { assert false; return }
+    assert w.fail_request(recovery.id, "recovery failed")
+    let .Some(fallback) = w.take_request() else { assert false; return }
+    assert w.fail_request(fallback.id, "fallback failed")
+    assert w.take_request().is_none()
+    assert !w.order_recovery_active("key", .Projects)
+    // A superseded generation abandons recovery without a fallback read.
+    let next = w.begin_order_intent("key", .Projects)
+    w.finish_order_intent(mut next, false)
+    let .Some(held) = w.take_request() else { assert false; return }
+    let _ = w.bump_order_generation("key", .Projects)
+    assert w.fail_request(held.id, "superseded")
+    assert w.take_request().is_none()
+    assert !w.order_recovery_active("key", .Projects)
+}
+
+test "order recovery stays on its owning connection and skips non-manual consumers" {
+    let w = CatalogWalk.new()
+    w.configure_consumer("paired", ["key", "sibling"], true)
+    w.set_live("key", 1, "key")
+    w.set_live("sibling", 1, "sibling")
+    assert w.install_shell_page("key", cwt_shell(1, [], ["p-a"], "", "", true), 0, .None)
+    assert w.install_shell_page("sibling", cwt_shell(1, [], ["p-s"], "", "", true), 0, .None)
+    let intent = w.begin_order_intent("key", .Projects)
+    w.finish_order_intent(mut intent, false)
+    let .Some(request) = w.take_request() else { assert false; return }
+    assert request.connection == "key" && request.kind == .Projects
+    assert w.take_request().is_none()
+    let plain = cwt_walk(false)
+    assert plain.install_shell_page("key", cwt_shell(1, [], ["p-a"], "", "", true), 0, .None)
+    let plain_intent = plain.begin_order_intent("key", .Projects)
+    plain.finish_order_intent(mut plain_intent, false)
+    assert plain.take_request().is_none()
+    assert !plain.order_recovery_active("key", .Projects)
+}
+
+test "a late order recovery cannot overwrite a newer local intent and a successful settle rereads convergence" {
+    let w = cwt_walk(true)
+    assert w.install_shell_page("key", cwt_shell(1, ["t-a", "t-b", "t-c"], [], "", "", true), 0, .None)
+    assert w.app_thread_ids("key") == ["t-a", "t-b", "t-c"]
+    let failed = w.begin_order_intent("key", .Threads)
+    w.finish_order_intent(mut failed, false)
+    let .Some(held) = w.take_request() else { assert false; return }
+    assert held.purpose == .Paint && held.kind == .Threads && held.cursor.is_empty()
+    let ci = cwt_ci(w)
+    let current = w.connections[ci].app_threads.clone()
+    w.connections[ci].app_threads = catalog_walk_order_threads(current, ["t-c", "t-b", "t-a"])
+    assert w.app_thread_ids("key") == ["t-c", "t-b", "t-a"]
+    let newer = w.begin_order_intent("key", .Threads)
+    assert w.complete_request(held.id, 200, cwt_page_threads(["t-a", "t-b", "t-c"], "", ""))
+    assert w.app_thread_ids("key") == ["t-c", "t-b", "t-a"]
+    assert !w.order_recovery_active("key", .Threads)
+    w.finish_order_intent(mut newer, true)
+    let .Some(converge) = w.take_request() else { assert false; return }
+    assert converge.purpose == .Paint && converge.kind == .Threads && converge.cursor.is_empty()
+    assert w.complete_request(converge.id, 200, cwt_page_threads(["t-b", "t-c", "t-a"], "", ""))
+    assert w.app_thread_ids("key") == ["t-b", "t-c", "t-a"]
+    assert w.take_request().is_none()
+}

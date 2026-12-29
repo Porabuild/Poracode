@@ -1,0 +1,89 @@
+namespace state
+
+/// One model display label split at the first separator, matching the menu
+/// trigger and row naming convention.
+pub struct ModelNavigationLabel {
+    pub name: str = ""
+    pub hint: Option<str> = .None
+}
+
+pub fn model_navigation_split_label(label: str) -> ModelNavigationLabel {
+    let separator = " · "
+    let width = separator.len()
+    let sep = label.find(separator) ?? label.len()
+    if sep >= label.len() {
+        return ModelNavigationLabel { name: label.clone(), hint: .None }
+    }
+    let start = sep + width
+    let hint: Option<str> = .None
+    if start < label.len() { hint = .Some(label[start..label.len()].clone()) }
+    ModelNavigationLabel { name: label[0..sep].clone(), hint }
+}
+
+/// Distinct sub-provider label for a trigger; suppressed when it repeats any
+/// visible model label (trimmed, case-insensitive).
+pub fn model_navigation_trigger_sub_label(
+    caps_json: str,
+    model_id: str,
+    visible_labels: Vec<str>,
+) -> Option<str> {
+    let .Some(sub) = protocol.choice_index_model_sub_provider(caps_json, model_id) else {
+        return .None
+    }
+    let trimmed = protocol.trim_js(sub.label)
+    if trimmed.is_empty() { return .None }
+    let normalized = std.text.lower(trimmed)
+    for visible in visible_labels {
+        if std.text.lower(protocol.trim_js(visible)) == normalized { return .None }
+    }
+    .Some(sub.label.clone())
+}
+
+/// Resolved trigger display for the current draft model: normalized model id,
+/// advertised (or family) label, split name/hint, distinct sub-provider label
+/// and projected family representative when the model belongs to a family.
+pub struct ModelNavigationCurrentModel {
+    pub model: str = ""
+    pub label: str = ""
+    pub name: str = ""
+    pub hint: Option<str> = .None
+    pub sub_provider_label: Option<str> = .None
+    pub family_representative: Option<str> = .None
+}
+
+pub fn model_navigation_current_display(
+    agent_kind: str,
+    model_id: str,
+    caps_json: str,
+    spec: protocol.ModelChoiceProviderSpec,
+) -> ModelNavigationCurrentModel {
+    let normalized_raw = protocol.model_choice_normalize_provider_config(
+        "{\"model\":${std.json.encode(model_id)}}",
+        agent_kind, caps_json, spec
+    )
+    let normalized = protocol.model_choice_config_parse(normalized_raw)
+    let model = normalized.model.clone()
+    let family = protocol.crew_policy_family_for_model(caps_json, model)
+    let label = ""
+    let representative: Option<str> = .None
+    if family is .Some(found) {
+        label = found.label.clone()
+        representative = .Some(found.model.clone())
+    } else {
+        label = protocol.crew_policy_capability_model_label(caps_json, model) catch { std.json.Bad { .. } => model.clone() }
+    }
+    let parts = model_navigation_split_label(label)
+    let sub: Option<str> = .None
+    if family is .None {
+        let visible: Vec<str> = [parts.name.clone()]
+        sub = model_navigation_trigger_sub_label(caps_json, model, visible)
+    }
+    ModelNavigationCurrentModel {
+        model: model.clone(),
+        label: label.clone(),
+        name: parts.name.clone(),
+        hint: parts.hint.clone(),
+        sub_provider_label: sub,
+        family_representative: representative
+    }
+}

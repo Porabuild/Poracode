@@ -1,0 +1,162 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum IconSize { Xs, Sm, Md }
+
+@derive(Copy, Eq)
+pub enum IconTone { Subtle, Muted, Inherit }
+
+/// An isolated icon has a smaller footprint than a text action. Raw
+/// inline controls retain their small hit area inside a bounded field.
+@derive(Copy, Eq)
+pub struct IconOptions {
+    pub size:IconSize=.Sm
+    pub tone:IconTone=.Subtle
+    pub hover_wash:bool=true
+    pub compact:bool=false
+}
+
+@derive(Copy)
+pub struct IconMaterial {
+    pub side:f32
+    pub radius:f32
+    pub ink:hero.core.RgbaColor
+    pub hover:Option<hero.core.RgbaColor>
+    pub pressed:Option<hero.core.RgbaColor>
+}
+
+fn icon_material(s:Model,t:hero.theme.Theme,options:IconOptions,raw:bool) -> IconMaterial {
+    let source=s.appearance_ui.css.paint
+    let m=s.appearance_ui.css.metrics
+    let side=if raw {
+        match options.size {.Xs=>m.raw_icon_xs,.Sm=>m.raw_icon_sm,.Md=>m.raw_icon_md}
+    } else if options.compact {m.icon_touch}
+    else {match options.size {.Xs=>m.tool_icon_xs,.Sm=>m.tool_icon_sm,.Md=>m.tool_icon_md}}
+    let ink=match options.tone {
+        .Subtle=>hero.core.with_alpha(t.muted,hero.core.rgba32(source.icon_button_subtle).a)
+        .Muted=>t.muted
+        .Inherit=>t.foreground
+    }
+    IconMaterial {
+        side,radius:m.button_radius,ink
+        hover:if options.hover_wash {.Some(hero.core.rgba32(source.row_hover))} else {.None}
+        pressed:if options.hover_wash {.Some(hero.core.rgba32(source.ghost_button_bg_pressed))} else {.None}
+    }
+}
+
+/// A button inside a field inherits its compact footprint from the host.
+fn raw_icon_material(s:Model,t:hero.theme.Theme,options:IconOptions=IconOptions {tone:.Muted}) -> IconMaterial {
+    icon_material(s,t,options,true)
+}
+
+/// Use the built-in renderer whenever its geometry and stroke match the
+/// installed renderer. The same color and label policy applies to both.
+// UPSTREAM(bloodheroui/icon-strokes): draw_lucide accepts the renderer stroke scale on native and Wasm.
+pub fn draw_lucide(mut v:ui.View<Msg>,key:str,mark:Lucide,side:f32,tint:hero.core.RgbaColor,
+    label:str="",stroke_width:f32=2.0,degrees:f32=0.0) {
+    let size=if side.is_finite() {std.f32.clamp(side,1.0,2048.0)} else {16.0}
+    let color=if tint.a>0.0 && tint.a<1.0 {
+        grouped_ink(tint,control_ground(mut v,hero.core.with_alpha(tint,0.0)))
+    } else {tint}
+    if stroke_width==2.0 && mark is .Builtin(icon) {
+        if degrees==0.0 {hero.hero_icon(mut v,key,icon,size,color,label)}
+        else {hero.hero_icon_rotated(mut v,key,icon,size,color,degrees,label)}
+        return
+    }
+    let area=ui.Size {w:size,h:size}
+    if label.is_empty() {
+        v.canvas_static(key,area) {mut ctx=>paint_lucide(mut ctx,mark,size,color,stroke_width,degrees)}
+    } else {
+        v.stack(key,ui.Box {w:.Fixed(size),h:.Fixed(size)}) {mut v=>
+            v.canvas_static("vector",area) {mut ctx=>paint_lucide(mut ctx,mark,size,color,stroke_width,degrees)}
+        }
+        v.describe(ui.READ_ONLY,label)
+    }
+}
+
+/// Exact coverage for compact status badges. Cache the whole raster
+/// region under the drawing identity, tint, ground, scale and size.
+/// The geometric icon remains the fallback for unusual sizes or SVG errors.
+fn status_glyph(s:Model,mut v:ui.View<Msg>,key:str,mark:Lucide,side:f32,tint:hero.core.RgbaColor,
+    ground:hero.core.RgbaColor) {
+    let source=match mark {
+        .Builtin(icon)=>icon.svg()
+        .Extra(glyph)=>badge_svg(glyph)
+    }
+    let pixels=std.f32.round(side*s.pixel_scale)
+    if source.is_empty() || !pixels.is_finite() || pixels<1.0 || pixels>96.0 {
+        draw_lucide(mut v,key,mark,side,tint)
+        return
+    }
+    let grid=pixels.to_u64()
+    let background=control_ground(mut v,ground)
+    let stamp=ui.stamp_mix(ui.Stamp.stamp(source),ui.stamp_mix(grid,ui.Stamp.stamp(side)))
+    stamp=ui.stamp_mix(stamp,ui.stamp_mix(tint.packed().to_u64(),background.packed().to_u64()))
+    let .Some(group)=v.begin_memo(key,stamp) else {return}
+    v.stack(key,ui.Box {w:.Fixed(side),h:.Fixed(side)}) {mut v=>
+        if v.is_probe {return}
+        let tile:Option<svg.Surface> = try svg.render(source,grid,grid)
+        let .Some(image)=tile else {
+            draw_lucide(mut v,"fallback",mark,side,tint)
+            return
+        }
+        let unit=side/pixels
+        for y in 0..grid {
+            let at=y*grid*4
+            let x=0u64
+            while x<grid {
+                let coverage=image.pixels[at+4*x+3]
+                if coverage==0u8 {x+=1;continue}
+                let end=x+1
+                while end<grid && image.pixels[at+4*end+3]==coverage {end+=1}
+                let fill=hero.core.with_alpha(tint,tint.a*coverage.to_f32()/255.0)
+                let _=v.paint_rect(ui.PaintRect {
+                    at:ui.Rect.new(x.to_f32()*unit,y.to_f32()*unit,(end-x).to_f32()*unit,unit)
+                    fill:hero.ink(grouped_ink(fill,background))
+                })
+                x=end
+            }
+        }
+    }
+    v.end_memo(move group)
+}
+
+/// Preserve HeroUI names at call sites while honoring renderer geometry updates.
+pub fn draw_icon(mut v:ui.View<Msg>,key:str,icon:hero.theme.IconName,side:f32,tint:hero.core.RgbaColor,
+    label:str="",stroke_width:f32=2.0,degrees:f32=0.0) {
+    let mark:Lucide=if glyph_update(icon) is .Some(updated) {.Extra(updated)} else {.Builtin(icon)}
+    draw_lucide(mut v,key,mark,side,tint,label,stroke_width,degrees)
+}
+
+/// The 0.2.0 button emits an intrinsic 16pt or 18pt canvas. A changed
+/// layout box alone leaves every vector in the old coordinate space.
+// UPSTREAM(bloodheroui/composite-labels): fit_button_glyph scales the button's own stroke geometry to its measured CSS icon size.
+@budget(max_heap_allocs:0)
+priv fn fit_button_glyph(mut v:ui.View<Msg>,id:ui.Id,side:f32,stroke:f32,disabled_ink:Option<hero.core.RgbaColor>) {
+    if !side.is_finite() || side<=0.0 || v.decl.canvases.is_empty() {return}
+    let rec=v.decl.canvases[v.decl.canvases.len()-1]
+    let i=rec.node.to_u64()
+    if i>=v.decl.len() || v.decl.id[i]!=id || rec.to.to_u64()>v.decl.strokes.len() {return}
+    let .Fixed(original)=v.decl.w[i] else {return}
+    // UPSTREAM(bloodheroui/disabled-paint): Apply the resolved disabled foreground to the same monochrome icon as its label.
+    if disabled_ink is .Some(color) {
+        let opacity=ui.clamp01(color.a)
+        let ink=std.simd.f16x4.from_array([(color.r*opacity).to_f16(),(color.g*opacity).to_f16(),
+            (color.b*opacity).to_f16(),opacity.to_f16()])
+        for j in rec.from.to_u64()..rec.to.to_u64() {v.decl.strokes[j].ink=ink}
+    }
+    if (original==side && stroke==2.0) || original<=0.0 || !stroke.is_finite() || stroke<=0.0 {return}
+    let scale=side/original
+    v.decl.w[i]=.Fixed(side)
+    v.decl.h[i]=.Fixed(side)
+    for j in rec.from.to_u64()..rec.to.to_u64() {
+        let st=v.decl.strokes[j]
+        let a=std.simd.f32x4.to_array(st.ctrl)
+        let b=std.simd.f32x4.to_array(st.end_w)
+        // The last two arc control lanes store angles in radians.
+        let k=if std.simd.u32x4.to_array(st.meta)[3]==ui.engine.STROKE_ARC {1.0} else {scale}
+        st.ctrl=std.simd.f32x4.from_array([a[0]*scale,a[1]*scale,a[2]*k,a[3]*k])
+        st.end_w=std.simd.f32x4.from_array([b[0]*scale,b[1]*scale,b[2]*scale*(stroke/2.0),b[3]*scale])
+        v.decl.strokes[j]=st
+    }
+}

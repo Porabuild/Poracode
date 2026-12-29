@@ -1,0 +1,164 @@
+namespace state
+
+pub fn winner_view(catalog: Catalog, s: Connection, experiment: protocol.Experiment, thread_id: str,
+    rationale: str, assessments: Vec<protocol.ExperimentAssessment>) -> ExperimentWinnerView {
+    let references: Vec<str> = []
+    for i in 0..experiment.candidates.len() {
+        let (label, details) = candidate_display(catalog, s, experiment.candidates[i])
+        let name = if details.is_empty() { label } else { "${label} · ${details}" }
+        references.push("${name} (${solution_label(catalog, i + 1)})")
+    }
+    let views: Vec<ExperimentWinnerAssessment> = []
+    for i in 0..experiment.candidates.len() {
+        let candidate = experiment.candidates[i]
+        for j in 0..assessments.len() {
+            if assessments[j].thread_id != candidate.thread_id { continue }
+            let (label, details) = candidate_display(catalog, s, candidate)
+            views.push(ExperimentWinnerAssessment {
+                thread_id: candidate.thread_id.clone(), label, details
+                solution_label: solution_label(catalog, i + 1)
+                rationale: replace_solution_references(assessments[j].rationale, references)
+            })
+            break
+        }
+    }
+    let ordinal = 0u64
+    let label = ""
+    let details = ""
+    for i in 0..experiment.candidates.len() {
+        if experiment.candidates[i].thread_id == thread_id {
+            ordinal = i + 1
+            let display = candidate_display(catalog, s, experiment.candidates[i])
+            label = display.0
+            details = display.1
+            break
+        }
+    }
+    ExperimentWinnerView {
+        label, details, solution_label: solution_label(catalog, ordinal)
+        rationale: replace_solution_references(rationale, references), assessments: move views
+    }
+}
+
+// ── Judge rationale solution reference substitution ────────────────────────
+
+priv fn exp_word(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+priv fn exp_ci_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() {
+        let a = text.byte(at + i)
+        let b = word.byte(i)
+        let lower_a = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let lower_b = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if lower_a != lower_b { return false }
+    }
+    true
+}
+
+priv fn exp_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn exp_parse_ordinal(text: str, at: u64) -> Option<(u64, u64)> {
+    if at >= text.len() || !exp_digit(text.byte(at)) { return .None }
+    let end = at
+    let value = 0u64
+    while end < text.len() && exp_digit(text.byte(end)) {
+        value = value * 10 + (text.byte(end) - 48).to_u64()
+        end += 1
+    }
+    .Some((value, end))
+}
+
+priv fn exp_spaces(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() {
+        let c = text.byte(end)
+        if c == 32 || c == 9 || c == 10 || c == 13 { end += 1 } else { break }
+    }
+    end
+}
+
+pub fn replace_solution_references(rationale: str, references: Vec<str>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < rationale.len() {
+        let boundary = i == 0 || !exp_word(rationale.byte(i - 1))
+        let handled = false
+        if boundary && exp_ci_at(rationale, i, "solution") && i + 8 < rationale.len() &&
+            !exp_word(rationale.byte(i + 8)) {
+            let after = exp_spaces(rationale, i + 8)
+            if after > i + 8 && exp_parse_ordinal(rationale, after) is .Some(parsed) {
+                let (ordinal, end) = parsed
+                let tail_ok = end >= rationale.len() || !exp_word(rationale.byte(end))
+                if tail_ok && ordinal >= 1 && ordinal <= references.len() {
+                    out.push(references[ordinal - 1].clone())
+                    i = end
+                    handled = true
+                }
+            }
+        }
+        if handled { continue }
+        if boundary && exp_ci_at(rationale, i, "solutions") && i + 9 < rationale.len() &&
+            !exp_word(rationale.byte(i + 9)) {
+            let after = exp_spaces(rationale, i + 9)
+            if after > i + 9 && exp_parse_ordinal(rationale, after) is .Some(first) {
+                let first_end = first.1
+                let cursor = first_end
+                let list_end = first_end
+                let ordinals: Vec<u64> = [first.0]
+                let scanning = true
+                while scanning {
+                    let probe = exp_spaces(rationale, cursor)
+                    let comma = false
+                    if probe < rationale.len() && rationale.byte(probe) == 44 {
+                        comma = true
+                        probe = exp_spaces(rationale, probe + 1)
+                    }
+                    if exp_ci_at(rationale, probe, "and") && probe + 3 < rationale.len() &&
+                        (rationale.byte(probe + 3) == 32 || rationale.byte(probe + 3) == 9) {
+                        probe = exp_spaces(rationale, probe + 3)
+                    } else if !comma {
+                        break
+                    }
+                    if exp_parse_ordinal(rationale, probe) is .Some(parsed) {
+                        let end_ok = parsed.1 >= rationale.len() || !exp_word(rationale.byte(parsed.1))
+                        if !end_ok { break }
+                        ordinals.push(parsed.0)
+                        cursor = parsed.1
+                        list_end = parsed.1
+                    } else { break }
+                }
+                if cursor > first_end {
+                    let valid = true
+                    for value in ordinals {
+                        if value < 1 || value > references.len() { valid = false }
+                    }
+                    if valid {
+                        let raw_list = rationale[after..list_end].clone()
+                        let replaced = ""
+                        let j = 0u64
+                        while j < raw_list.len() {
+                            if exp_digit(raw_list.byte(j)) && exp_parse_ordinal(raw_list, j) is .Some(parsed) {
+                                let value = parsed.0
+                                replaced.push(references[value - 1].clone())
+                                j = parsed.1
+                            } else {
+                                replaced.push(raw_list[j..j + 1])
+                                j += 1
+                            }
+                        }
+                        out.push(replaced)
+                        i = list_end
+                        continue
+                    }
+                }
+            }
+        }
+        let size = std.text.next_grapheme(rationale, i)
+        out.push(rationale[i..size])
+        i = size
+    }
+    move out
+}

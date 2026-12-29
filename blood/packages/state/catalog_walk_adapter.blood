@@ -59,6 +59,7 @@ pub fn CatalogWalkAdapter.release_connection(mut a: CatalogWalkAdapter, mut c: C
     let pending = std.mem.replace(mut a.jobs, [])
     for job in pending {
         if job.connection == key {
+            let _ = a.walk.cancel_request(job.engine_id)
             c.release_read(job.token)
         } else { keep.push(job.clone()) }
     }
@@ -154,6 +155,15 @@ pub fn CatalogWalkAdapter.poll(mut a: CatalogWalkAdapter, mut c: Connection) {
 pub fn CatalogWalkAdapter.request_shell(mut a: CatalogWalkAdapter, key: str) -> Option<u64> {
     if key!=a.key {return .None}
     a.walk.request_shell(key)
+}
+
+/// Sequence-gap resync through the live authority: restart attempts, clear
+/// applied-episode guards, release superseded receipts and poll new requests.
+pub fn CatalogWalkAdapter.reset_resync(mut a: CatalogWalkAdapter, mut c: Connection, key: str) {
+    if !a.owner.matches(c) || key!=a.key {return}
+    a.walk.reset_resync(key)
+    a.release_connection(mut c, key)
+    a.poll(mut c)
 }
 
 pub fn CatalogWalkAdapter.note_membership_event(mut a: CatalogWalkAdapter, mut c: Connection, key: str, event_type: str) {

@@ -1,0 +1,592 @@
+namespace state
+
+priv fn tp_task(id: str, kind: str, description: str) -> protocol.Task {
+    protocol.Task { task_id: id.clone(), kind: kind.clone(), description: description.clone() }
+}
+
+priv fn tp_task_started(id: str, kind: str, description: str, started: f64) -> protocol.Task {
+    let task = tp_task(id, kind, description)
+    task.started_at = .Some(started)
+    move task
+}
+
+priv fn tp_entry(task: protocol.Task, ended_by: str) -> TaskProgressEndedEntry {
+    TaskProgressEndedEntry { task: task.clone(), ended_by: ended_by.clone() }
+}
+
+priv fn tp_json_task(id: str, kind: str, description: str, started: Option<f64>, extra: str = "") -> str {
+    let started_text = match started {
+        .Some(value) => ",\"startedAt\":${protocol.task_progress_number_text(value)}",
+        .None => ""
+    }
+    "{\"taskId\":${std.json.encode(id)},\"kind\":${std.json.encode(kind)},\"description\":${std.json.encode(description)}$started_text$extra}"
+}
+
+priv fn tp_changed(thread: str, payload: str) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent {
+        kind: "background_tasks.changed", thread: thread.clone(), payload: payload.clone()
+    }
+}
+
+priv fn tp_exited(thread: str) -> protocol.RuntimeEvent {
+    protocol.RuntimeEvent { kind: "session.exited", thread: thread.clone() }
+}
+
+priv fn tp_cut_batch(thread: str, tasks: str) -> str {
+    "[{\"type\":\"background_tasks.changed\",\"threadId\":${std.json.encode(thread)},\"tasks\":$tasks}]"
+}
+
+priv fn progress_fixture_connection() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint = "https://example.test"
+    c.nonce = "client-1"
+    c.epoch = 7
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 1_000_000
+    move c
+}
+
+test "identifies whether two live background tasks belong to the same run" {
+    let base = tp_task_started("build", "command", "Task build", 1000.0)
+    base.stop_action = .Some(protocol.TaskAction {
+        id: "stop.v1",
+        payload: [
+            protocol.TaskActionField { key: "token", value: "t1" },
+            protocol.TaskActionField { key: "taskId", value: "build" }
+        ]
+    })
+    base.output_action = .Some(protocol.TaskAction {
+        id: "out.v1",
+        payload: [protocol.TaskActionField { key: "token", value: "o1" }]
+    })
+    let same = base.clone()
+    same.stop_action = .Some(protocol.TaskAction {
+        id: "stop.v1",
+        payload: [
+            protocol.TaskActionField { key: "taskId", value: "build" },
+            protocol.TaskActionField { key: "token", value: "t1" }
+        ]
+    })
+    same.output_action = .Some(protocol.TaskAction {
+        id: "out.v1",
+        payload: [protocol.TaskActionField { key: "token", value: "o2" }]
+    })
+    assert protocol.task_same_run(base, same)
+
+    let other_id = base.clone()
+    other_id.task_id = "other"
+    assert !protocol.task_same_run(base, other_id)
+    let other_start = base.clone()
+    other_start.started_at = .Some(2000.0)
+    assert !protocol.task_same_run(base, other_start)
+    let other_stop = base.clone()
+    other_stop.stop_action = .Some(protocol.TaskAction {
+        id: "stop.v1",
+        payload: [protocol.TaskActionField { key: "token", value: "t2" }]
+    })
+    assert !protocol.task_same_run(base, other_stop)
+
+    let bare = tp_task("build", "command", "Task build")
+    let updated = base.clone()
+    updated.description = "Updated"
+    assert protocol.task_same_run(bare, updated)
+}
+
+test "collects finished tasks across batched background_tasks.changed and session.exited events" {
+    let t1 = tp_task_started("t1", "command", "Task t1", 100.0)
+    let p = TaskProgress {}
+    task_progress_apply_snapshot(mut p, "thread-1", [t1.clone()], 0)
+    let turn = protocol.RuntimeEvent {
+        kind: "turn.started", thread: "thread-1", turn: "turn-1"
+    }
+    let accepted: Option<()> = try task_progress_apply_event(mut p, turn, 50)
+    assert accepted.is_some() && task_progress_has_active(p, "thread-1")
+    assert task_progress_finished_for_thread(p, "thread-1").is_empty()
+
+    let events = [
+        tp_changed("thread-1", "[${tp_json_task("t2", "command", "Task t2", .Some(200.0))}]"),
+        tp_changed("thread-1", "[${tp_json_task("t3", "command", "Task t3", .Some(300.0))}]"),
+        tp_exited("thread-1")
+    ]
+    let ok: Option<()> = try task_progress_apply_envelope(mut p, events, 500)
+    assert ok.is_some() && !task_progress_has_active(p, "thread-1")
+    let finished = task_progress_finished_for_thread(p, "thread-1")
+    assert finished.len() == 3
+    assert finished[0].task_id == "t3" && finished[0].status == "stopped" && finished[0].finished_at == 500.0
+    assert finished[1].task_id == "t2" && finished[1].status == "completed"
+    assert finished[2].task_id == "t1" && finished[2].status == "completed"
+
+    let t2 = tp_task_started("t2", "command", "Task t2", 200.0)
+    let removed = task_progress_collect_removed([t1.clone(), t2.clone()], [t2.clone()])
+    assert removed.len() == 1 && removed[0].task.task_id == "t1" &&
+        removed[0].ended_by == "completed"
+}
+
+test "records finished tasks newest-first, distinguishes stopped runs, and handles repeated taskIds" {
+    let p = TaskProgress {}
+    let first = tp_task_started("dev", "command", "Task dev",100.0)
+    first.command = .Some("npm run dev")
+    let second = tp_task_started("dev", "command", "Task dev",100.0)
+    second.command = .Some("npm run dev")
+    let exited = tp_task_started("watch", "command", "Task watch", 200.0)
+
+    task_progress_mark_stop_requested(mut p, "thread-1", first)
+    task_progress_record_finished(mut p, "thread-1", [tp_entry(first, "completed")], 500.0)
+    task_progress_record_finished(mut p, "thread-1", [tp_entry(second, "completed")], 600.0)
+    task_progress_record_finished(mut p, "thread-1", [tp_entry(exited, "exited")], 700.0)
+    let list = task_progress_finished_for_thread(p, "thread-1")
+    assert list.len() == 3
+    assert list[0].task_id == "watch" && list[0].status == "stopped" && list[0].finished_at == 700.0
+    assert list[1].task_id == "dev" && list[1].status == "completed" && list[1].finished_at == 600.0
+    assert list[2].task_id == "dev" && list[2].status == "stopped" && list[2].finished_at == 500.0
+    assert list[0].id != list[1].id && list[0].id != list[2].id && list[1].id != list[2].id
+    assert list[1].id == "dev:100#2" && list[2].id == "dev:100"
+    assert !task_progress_consume_stop_requested(mut p, "thread-1", first)
+
+    task_progress_mark_stop_requested(mut p, "thread-1", exited)
+    task_progress_clear_stop_requested(mut p, "thread-1", exited)
+    assert !task_progress_consume_stop_requested(mut p, "thread-1", exited)
+}
+
+test "enforces per-thread, thread-count, and surrogate-safe string caps" {
+    let p = TaskProgress {}
+    let big = tp_task("big", "command", "${std.text.repeat("a", 511)}😀")
+    big.command = .Some(std.text.repeat("x", 1500))
+    big.progress = .Some("${std.text.repeat("p", 511)}😀")
+    task_progress_record_finished(mut p, "thread-cap", [tp_entry(big, "completed")], 100.0)
+    let saved_list = task_progress_finished_for_thread(p, "thread-cap")
+    assert saved_list.len() == 1
+    let saved = saved_list[0].clone()
+    assert saved.description.len() == 511
+    let .Some(saved_command) = saved.command.clone() else { assert false; return }
+    assert saved_command.len() == 1024
+    let .Some(saved_progress) = saved.progress.clone() else { assert false; return }
+    assert saved_progress.len() == 511
+
+    for i in 0..30u64 {
+        let task = tp_task_started("t-${i}", "command", "Task ${i}", i.to_f64())
+        task_progress_record_finished(mut p, "thread-many", [tp_entry(task, "completed")],
+            1000.0 + i.to_f64())
+    }
+    let thread_many = task_progress_finished_for_thread(p, "thread-many")
+    assert thread_many.len() == protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD
+    assert thread_many[0].task_id == "t-${protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD + 4}"
+    assert thread_many[thread_many.len() - 1].task_id == "t-5"
+
+    for i in 0..64u64 {
+        let task = tp_task("job", "command", "Job")
+        task_progress_record_finished(mut p, "lru-${i}", [tp_entry(task, "completed")],
+            2000.0 + i.to_f64())
+    }
+    assert p.finished.len() == protocol.TASK_PROGRESS_MAX_FINISHED_THREADS
+    assert p.finished.find_index { row => row.thread == "thread-cap" }.is_none()
+    assert p.finished.find_index { row => row.thread == "thread-many" }.is_none()
+    assert p.finished.find_index { row => row.thread == "lru-63" }.is_some()
+}
+
+test "manages ephemeral output cache LRU and per-row/thread/dismissal cleanup" {
+    let p = TaskProgress {}
+    let task_a = tp_task_started("a", "command", "Task a", 100.0)
+    let task_b = tp_task_started("b", "command", "Task b", 200.0)
+    let out_a = protocol.TaskOutput { output: "out-a", total_bytes: 5, truncated: false }
+    let out_b = protocol.TaskOutput { output: "out-b", total_bytes: 5, truncated: false }
+    let _ = task_progress_cache_output(mut p, "thread-1", task_a, out_a, true)
+    let _ = task_progress_cache_output(mut p, "thread-1", task_b, out_b, true)
+    let .Some(read_a) = task_progress_get_live_output(p, "thread-1", task_a) else {
+        assert false; return
+    }
+    assert read_a.output == "out-a" && read_a.total_bytes == 5 && !read_a.truncated
+
+    for i in 0..24u64 {
+        let task = tp_task_started("o-${i}", "command", "Other ${i}", i.to_f64())
+        let _ = task_progress_cache_output(mut p, "thread-other", task, out_b, true)
+    }
+    assert task_progress_get_live_output(p, "thread-1", task_b).is_none()
+
+    let _ = task_progress_cache_output(mut p, "thread-1", task_a, out_a, true)
+    task_progress_record_finished(mut p, "thread-1", [tp_entry(task_a, "completed")], 500.0)
+    let finished_list = task_progress_finished_for_thread(p, "thread-1")
+    assert finished_list.len() == 1
+    let finished_a = finished_list[0].clone()
+
+    task_progress_dismiss(mut p, "thread-1", [task_b.clone()], [finished_a.clone()])
+    assert task_progress_dismissed_tasks_key(p, "thread-1").is_some()
+    assert task_progress_dismissed_finished_key(p, "thread-1").is_some()
+    task_progress_show(mut p, "thread-1")
+    assert task_progress_dismissed_tasks_key(p, "thread-1").is_none()
+    assert task_progress_dismissed_finished_key(p, "thread-1").is_none()
+
+    task_progress_remove_finished(mut p, "thread-1", finished_a.id)
+    assert p.finished.find_index { row => row.thread == "thread-1" }.is_none()
+    assert task_progress_get_finished_output(p, "thread-1", finished_a.id).is_none()
+
+    let repeat1 = tp_task("build", "command", "Task build")
+    let repeat2 = tp_task("build", "command", "Task build")
+    let repeat_out1 = protocol.TaskOutput { output: "run 1 error\n", total_bytes: 12, truncated: false }
+    let repeat_out2 = protocol.TaskOutput { output: "run 2 ok\n", total_bytes: 9, truncated: false }
+    let _ = task_progress_cache_output(mut p, "thread-seq", repeat1, repeat_out1, true)
+    task_progress_record_finished(mut p, "thread-seq", [tp_entry(repeat1, "completed")], 600.0)
+    task_progress_record_finished(mut p, "thread-seq", [tp_entry(repeat2, "completed")], 700.0)
+    let seq_list = task_progress_finished_for_thread(p, "thread-seq")
+    assert seq_list.len() == 2
+    assert task_progress_get_finished_output(p, "thread-seq", seq_list[0].id).is_none()
+    let .Some(seq_output) = task_progress_get_finished_output(p, "thread-seq", seq_list[1].id) else {
+        assert false; return
+    }
+    assert seq_output.output == "run 1 error\n" && seq_output.total_bytes == 12
+
+    let repeat3 = tp_task("build", "command", "Task build")
+    let _ = task_progress_cache_output(mut p, "thread-seq", repeat3, repeat_out2, true)
+    task_progress_remove_finished(mut p, "thread-seq", seq_list[0].id)
+    let .Some(live_repeat) = task_progress_get_live_output(p, "thread-seq", repeat3) else {
+        assert false; return
+    }
+    assert live_repeat.output == "run 2 ok\n" && live_repeat.total_bytes == 9
+
+    let late_cached = tp_task("late", "command", "Task late")
+    let _ = task_progress_cache_output(mut p, "thread-seq", late_cached, repeat_out1, true)
+    let late_finished = tp_task_started("late", "command", "Task late", 1000.0)
+    task_progress_record_finished(mut p, "thread-seq", [tp_entry(late_finished, "completed")], 800.0)
+    let late_list = task_progress_finished_for_thread(p, "thread-seq")
+    assert late_list[0].id == "late:1000"
+    let .Some(late_output) = task_progress_get_finished_output(p, "thread-seq", late_list[0].id) else {
+        assert false; return
+    }
+    assert late_output.output == "run 1 error\n" && late_output.total_bytes == 12
+
+    let _ = task_progress_cache_output(mut p, "thread-2", task_a, out_a, true)
+    task_progress_mark_stop_requested(mut p, "thread-2", task_a)
+    task_progress_record_finished(mut p, "thread-2", [tp_entry(task_b, "completed")], 900.0)
+    let thread_two_finished = task_progress_finished_for_thread(p, "thread-2")
+    task_progress_dismiss(mut p, "thread-2", [task_a.clone()], thread_two_finished)
+    task_progress_clear_thread(mut p, "thread-2")
+    assert p.finished.find_index { row => row.thread == "thread-2" }.is_none()
+    assert task_progress_dismissed_tasks_key(p, "thread-2").is_none()
+    assert task_progress_dismissed_finished_key(p, "thread-2").is_none()
+    assert task_progress_get_live_output(p, "thread-2", task_a).is_none()
+    assert !task_progress_consume_stop_requested(mut p, "thread-2", task_a)
+
+    task_progress_record_finished(mut p, "remote-a:t1", [tp_entry(task_a, "completed")], 910.0)
+    task_progress_record_finished(mut p, "local-t1", [tp_entry(task_a, "completed")], 920.0)
+    task_progress_clear_threads_with_prefix(mut p, "remote-a:")
+    assert p.finished.find_index { row => row.thread == "remote-a:t1" }.is_none()
+    assert p.finished.find_index { row => row.thread == "local-t1" }.is_some()
+}
+
+test "replaces the live background task list, records finished tasks, and drops the key when it drains" {
+    let b1 = protocol.Task {
+        task_id: "b1", kind: "command", description: "pnpm test"
+        started_at: .Some(1000.0)
+    }
+    let b2 = protocol.Task {
+        task_id: "b2", kind: "other", description: "watch build"
+        started_at: .Some(2000.0)
+    }
+    let p = TaskProgress {}
+    let first: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("t1", "[${tp_json_task("b1", "command", "pnpm test", .Some(1000.0))}]"), 5000)
+    assert first.is_some()
+    let live = task_progress_active_tasks(p, "t1")
+    assert live.len() == 1 && protocol.task_equal(live[0], b1)
+    assert task_progress_finished_for_thread(p, "t1").is_empty()
+
+    let replaced: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("t1", "[${tp_json_task("b2", "other", "watch build", .Some(2000.0))}]"), 5000)
+    assert replaced.is_some()
+    let live2 = task_progress_active_tasks(p, "t1")
+    assert live2.len() == 1 && protocol.task_equal(live2[0], b2)
+    let finished = task_progress_finished_for_thread(p, "t1")
+    assert finished.len() == 1 && finished[0].task_id == "b1" && finished[0].status == "completed"
+
+    let before = task_progress_active_tasks(p, "t1")
+    let again: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("t1", "[${tp_json_task("b2", "other", "watch build", .Some(2000.0))}]"), 5000)
+    assert again.is_some()
+    assert task_progress_active_equal(task_progress_active_tasks(p, "t1"), before)
+    assert task_progress_finished_for_thread(p, "t1").len() == 1
+    // Identical levels are inert; metadata-only change is a real replace.
+    let changed_meta: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("t1", "[{\"taskId\":\"b2\",\"kind\":\"other\",\"description\":\"watch build\",\"startedAt\":2000,\"progress\":\"polling\"}]"), 5000)
+    assert changed_meta.is_some()
+    let live3 = task_progress_active_tasks(p, "t1")
+    assert live3.len() == 1 && live3[0].progress is .Some(prog) && prog == "polling"
+    assert task_progress_finished_for_thread(p, "t1").len() == 1
+
+    task_progress_mark_stop_requested(mut p, "t1", b2)
+    let drained: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("t1", "[]"), 6000)
+    assert drained.is_some()
+    assert !task_progress_has_active(p, "t1")
+    assert task_progress_active_tasks(p, "t1").is_empty()
+    let list = task_progress_finished_for_thread(p, "t1")
+    assert list.len() == 2
+    assert list[0].task_id == "b2" && list[0].status == "stopped"
+    assert list[1].task_id == "b1" && list[1].status == "completed"
+
+    task_progress_drop_live_thread(mut p, "t1")
+    assert task_progress_finished_for_thread(p, "t1").len() == 2
+    let replaced_active = tp_task_started("b3", "command", "third", 3.0)
+    task_progress_apply_snapshot(mut p, "t1", [replaced_active], 7000)
+    task_progress_drop_live_thread(mut p, "t1")
+    assert !task_progress_has_active(p, "t1")
+    assert task_progress_finished_for_thread(p, "t1").len() == 2
+}
+
+test "records background tasks as stopped when the session exits" {
+    let p = TaskProgress {}
+    let started: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("t1", "[${tp_json_task("b1", "command", "serve", .Some(1000.0))}]"), 5000)
+    assert started.is_some() && task_progress_has_active(p, "t1")
+    let exited: Option<()> = try task_progress_apply_event(mut p, tp_exited("t1"), 6000)
+    assert exited.is_some()
+    assert !task_progress_has_active(p, "t1")
+    let finished = task_progress_finished_for_thread(p, "t1")
+    assert finished.len() == 1 && finished[0].task_id == "b1" && finished[0].status == "stopped"
+    assert finished[0].finished_at == 6000.0
+}
+
+test "groups multi-batch background task transitions per thread in applyRuntimeEventBatches" {
+    let p = TaskProgress {}
+    let a_payload1 = "[${tp_json_task("a1", "command", "first", .Some(100.0))}]"
+    let a_payload2 = "[${tp_json_task("a2", "command", "second", .Some(200.0))}]"
+    let b_payload = "[${tp_json_task("b1", "other", "other-thread", .Some(300.0))}]"
+    let batches = [
+        TaskProgressBatch {
+            thread: "t-a",
+            events: [tp_changed("t-a", a_payload1), tp_changed("t-a", a_payload2)]
+        },
+        TaskProgressBatch {
+            thread: "t-b",
+            events: [tp_changed("t-b", b_payload)]
+        },
+        TaskProgressBatch { thread: "t-a", events: [tp_exited("t-a")] }
+    ]
+    let ok: Option<()> = try task_progress_apply_batches(mut p, batches, 9000)
+    assert ok.is_some()
+    assert !task_progress_has_active(p, "t-a")
+    let b_live = task_progress_active_tasks(p, "t-b")
+    assert b_live.len() == 1 && b_live[0].task_id == "b1" && b_live[0].kind == "other"
+    let a_finished = task_progress_finished_for_thread(p, "t-a")
+    assert a_finished.len() == 2
+    assert a_finished[0].task_id == "a2" && a_finished[0].status == "stopped"
+    assert a_finished[1].task_id == "a1" && a_finished[1].status == "completed"
+    assert task_progress_finished_for_thread(p, "t-b").is_empty()
+}
+
+test "rejects malformed task payloads atomically without mutating live or finished state" {
+    let p = TaskProgress {}
+    let seed = tp_task_started("b1", "command", "seed", 100.0)
+    task_progress_apply_snapshot(mut p, "thread-1", [seed], 0)
+    let valid = tp_changed("thread-1", "[${tp_json_task("b2", "command", "next", .Some(200.0))}]")
+    let broken = tp_changed("thread-1", "[{\"taskId\":\"bad\",\"kind\":\"bogus\",\"description\":\"bad\"}]")
+    let malformed: Option<()> = try task_progress_apply_envelope(mut p, [valid, broken], 500)
+    assert malformed.is_none()
+    let live = task_progress_active_tasks(p, "thread-1")
+    assert live.len() == 1 && live[0].task_id == "b1"
+    assert task_progress_finished_for_thread(p, "thread-1").is_empty()
+    let batch = [TaskProgressBatch {
+        thread: "thread-1",
+        events: [tp_changed("thread-2", "[]")]
+    }]
+    let stale: Option<()> = try task_progress_apply_batches(mut p, batch, 500)
+    assert stale.is_none() && task_progress_has_active(p, "thread-1")
+    let bad_json: Option<()> = try task_progress_apply_event(mut p,
+        tp_changed("thread-1", "not-json"), 500)
+    assert bad_json.is_none() && task_progress_active_tasks(p, "thread-1")[0].task_id == "b1"
+}
+
+test "applies authoritative snapshots, drains legacy empty levels, and exits each task once" {
+    let p = TaskProgress {}
+    let stale = tp_task_started("stale", "other", "stale", 10.0)
+    task_progress_apply_snapshot(mut p, "thread-1", [stale], 0)
+    let replaced: Option<()> = try task_progress_apply_snapshot_payload(mut p, "thread-1",
+        "[${tp_json_task("task-1", "command", "pnpm test", .Some(20.0))}]", 50)
+    assert replaced.is_some()
+    let live = task_progress_active_tasks(p, "thread-1")
+    assert live.len() == 1 && live[0].task_id == "task-1"
+    let drained: Option<()> = try task_progress_apply_snapshot_payload(mut p, "thread-1", "[]", 60)
+    assert drained.is_some() && !task_progress_has_active(p, "thread-1")
+    let after_snapshot = task_progress_finished_for_thread(p, "thread-1")
+    assert after_snapshot.len() == 2
+    assert after_snapshot[0].task_id == "task-1" && after_snapshot[1].task_id == "stale"
+
+    let b1 = tp_task_started("b1", "other", "provider switch", 70.0)
+    task_progress_apply_snapshot(mut p, "thread-1", [b1], 70)
+    task_progress_exit_thread(mut p, "thread-1", 80.0)
+    task_progress_exit_thread(mut p, "thread-1", 90.0)
+    let list = task_progress_finished_for_thread(p, "thread-1")
+    assert list.len() == 3 && list[0].task_id == "b1" && list[0].status == "stopped" &&
+        list[0].finished_at == 80.0
+    let malformed: Option<()> = try task_progress_apply_snapshot_payload(mut p, "thread-1", "{}", 100)
+    assert malformed.is_none()
+}
+
+test "releases owner-bound live state and in-flight receipts while keeping finished history" {
+    let p = TaskProgress {}
+    let c = progress_fixture_connection()
+    let old = tp_task("old", "command", "Old")
+    task_progress_record_finished(mut p, "thread-0", [tp_entry(old, "completed")], 50.0)
+    let task = tp_task_started("server", "command", "Server", 1000.0)
+    task.stop_action = .Some(protocol.TaskAction {
+        id: "stop.v1",
+        payload: [protocol.TaskActionField { key: "taskId", value: "server" }]
+    })
+    task.output_action = .Some(protocol.TaskAction {
+        id: "out.v1",
+        payload: [protocol.TaskActionField { key: "taskId", value: "server" }]
+    })
+    task_progress_apply_snapshot(mut p, "thread-1", [task.clone()], 0)
+    let out = protocol.TaskOutput { output: "ready", total_bytes: 5, truncated: false }
+    let _ = task_progress_cache_output(mut p, "thread-1", task, out, true)
+    assert task_progress_request_stop(mut p, mut c, "thread-1", task)
+    let .Some(stop_request) = c.take() else { assert false; return }
+    task_progress_output_sync(mut p, mut c, "row-1", "thread-1", task, true, true, 0)
+    assert c.take().is_none()
+    task_progress_release_owner(mut p, mut c)
+    assert !task_progress_has_active(p, "thread-1")
+    assert p.stop_marks.is_empty() && p.stop_attempts.is_empty() && p.output_rows.is_empty()
+    assert p.live_outputs.is_empty()
+    assert task_progress_finished_for_thread(p, "thread-0").len() == 1
+    let _ = c.accept(stop_request, 200, "{\"result\":{}}", "")
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "refuses a stale task snapshot and accepts one at the applied event sequence" {
+    let p = TaskProgress {}
+    let live = tp_task("live", "command", "drained level")
+    task_progress_apply_snapshot(mut p, "thread-1", [live], 0)
+    assert !task_progress_snapshot_is_stale(10, 10)
+    assert task_progress_snapshot_is_stale(9, 10)
+
+    let stale = tp_task("stale", "command", "in-flight level")
+    let applied = task_progress_apply_snapshot_cut(mut p, "thread-1", [stale.clone()], 100,
+        5, 10)
+    assert !applied
+    let kept = task_progress_active_tasks(p, "thread-1")
+    assert kept.len() == 1 && kept[0].task_id == "live"
+    assert task_progress_finished_for_thread(p, "thread-1").is_empty()
+
+    task_progress_apply_snapshot(mut p, "thread-1", [stale.clone()], 100, 5, 10)
+    assert task_progress_active_tasks(p, "thread-1")[0].task_id == "live"
+    assert task_progress_finished_for_thread(p, "thread-1").is_empty()
+
+    let stale_payload = "[${tp_json_task("stale", "command", "in-flight level", .None)}]"
+    let ignored: Option<()> = try task_progress_apply_snapshot_payload(mut p, "thread-1",
+        stale_payload, 100, 5, 10)
+    assert ignored.is_some()
+    assert task_progress_active_tasks(p, "thread-1")[0].task_id == "live"
+    assert task_progress_finished_for_thread(p, "thread-1").is_empty()
+
+    let drained: Option<()> = try task_progress_apply_snapshot_payload(mut p, "thread-1", "[]", 200,
+        10, 10)
+    assert drained.is_some() && !task_progress_has_active(p, "thread-1")
+    let finished = task_progress_finished_for_thread(p, "thread-1")
+    assert finished.len() == 1 && finished[0].task_id == "live" &&
+        finished[0].status == "completed"
+}
+
+test "connection task snapshots follow live cuts and reset them after host release or trim" {
+    let c = progress_fixture_connection()
+    c.timeline = Timeline.new("thread-a", c.nonce)
+    let live = "[${tp_json_task("live", "command", "drained level", .None)}]"
+    c.runtime_batch("thread-a", 10, tp_cut_batch("thread-a", live))?
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "live"
+    let stale = tp_task("stale", "command", "in-flight level")
+    assert !c.apply_task_snapshot("thread-a", [stale.clone()], 100, 5)
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "live"
+    assert task_progress_finished_for_thread(c.progress, "thread-a").is_empty()
+    assert c.apply_task_snapshot("thread-a", [], 200, 10)
+    assert !task_progress_has_active(c.progress, "thread-a")
+    let finished = task_progress_finished_for_thread(c.progress, "thread-a")
+    assert finished.len() == 1 && finished[0].task_id == "live"
+
+    let parked_live = "[${tp_json_task("parked", "command", "parked live", .None)}]"
+    c.runtime_batch("thread-b", 20, tp_cut_batch("thread-b", parked_live))?
+    assert task_progress_active_tasks(c.progress, "thread-b")[0].task_id == "parked"
+    let parked_stale = tp_task("parked-stale", "command", "parked stale")
+    assert !c.apply_task_snapshot("thread-b", [parked_stale], 300, 5)
+    assert task_progress_active_tasks(c.progress, "thread-b")[0].task_id == "parked"
+    assert c.apply_task_snapshot_payload("thread-b", "[]", 310, 20)?
+    assert !task_progress_has_active(c.progress, "thread-b")
+    let parked_done = task_progress_finished_for_thread(c.progress, "thread-b")
+    assert parked_done.len() == 1 && parked_done[0].task_id == "parked"
+
+    let trimmed_live = "[${tp_json_task("trimmed", "command", "trimmed live", .None)}]"
+    c.runtime_batch("thread-c", 30, tp_cut_batch("thread-c", trimmed_live))?
+    assert task_progress_active_tasks(c.progress, "thread-c")[0].task_id == "trimmed"
+    c.clear_task_threads_with_prefix("thread-c")
+    assert task_progress_active_tasks(c.progress, "thread-c").is_empty()
+    assert task_progress_finished_for_thread(c.progress, "thread-c").is_empty()
+    assert task_progress_finished_for_thread(c.progress, "thread-b").len() == 1
+    let recreated = tp_task("recreated", "command", "recreated")
+    assert c.apply_task_snapshot("thread-c", [recreated], 400, 1)
+    assert task_progress_active_tasks(c.progress, "thread-c")[0].task_id == "recreated"
+
+    let before_release = task_progress_finished_for_thread(c.progress, "thread-a")
+    assert before_release.len() == 1
+    c.release_task_owner()
+    assert !task_progress_has_active(c.progress, "thread-a")
+    assert !task_progress_has_active(c.progress, "thread-c")
+    assert task_progress_finished_for_thread(c.progress, "thread-a").len() == 1
+    let after_release = tp_task("after-release", "command", "fresh authority")
+    assert c.apply_task_snapshot("thread-a", [after_release], 500, 1)
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "after-release"
+    let parked_after = tp_task("parked-after", "command", "fresh parked")
+    assert c.apply_task_snapshot("thread-c", [parked_after], 510, 2)
+    assert task_progress_active_tasks(c.progress, "thread-c")[0].task_id == "parked-after"
+}
+
+test "ignores duplicate task events at or below the applied sequence cut" {
+    let c = progress_fixture_connection()
+    c.timeline = Timeline.new("thread-a", c.nonce)
+    let live = "[${tp_json_task("live", "command", "live level", .None)}]"
+    c.runtime_batch("thread-a", 10, tp_cut_batch("thread-a", live))?
+    let stale = "[${tp_json_task("stale", "command", "duplicate level", .None)}]"
+    c.runtime_batch("thread-a", 10, tp_cut_batch("thread-a", stale))?
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "live"
+    assert task_progress_finished_for_thread(c.progress, "thread-a").is_empty()
+
+    let parked = "[${tp_json_task("parked", "command", "parked live", .None)}]"
+    c.runtime_batch("thread-b", 20, tp_cut_batch("thread-b", parked))?
+    c.runtime_batch("thread-b", 20, tp_cut_batch("thread-b", "[]"))?
+    c.runtime_batch("thread-b", 19, tp_cut_batch("thread-b", "[]"))?
+    assert task_progress_active_tasks(c.progress, "thread-b")[0].task_id == "parked"
+    assert task_progress_finished_for_thread(c.progress, "thread-b").is_empty()
+    c.runtime_batch("thread-b", 21, tp_cut_batch("thread-b", "[]"))?
+    assert !task_progress_has_active(c.progress, "thread-b")
+    let finished = task_progress_finished_for_thread(c.progress, "thread-b")
+    assert finished.len() == 1 && finished[0].task_id == "parked"
+}
+
+test "resets the selected cut when its thread is cleared" {
+    let c = progress_fixture_connection()
+    c.timeline = Timeline.new("thread-a", c.nonce)
+    let first = tp_task("first", "command", "first")
+    assert c.apply_task_snapshot("thread-a", [first], 100, 50)
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "first"
+    let stale = tp_task("stale", "command", "stale")
+    assert !c.apply_task_snapshot("thread-a", [stale], 100, 49)
+    c.clear_task_thread("thread-a")
+    assert !task_progress_has_active(c.progress, "thread-a")
+    let fresh = tp_task("fresh", "command", "fresh")
+    assert c.apply_task_snapshot("thread-a", [fresh], 200, 1)
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "fresh"
+}
+
+test "reset_task_progress clears task history, hydration and sequence cuts" {
+    let c = progress_fixture_connection()
+    c.timeline = Timeline.new("thread-a", c.nonce)
+    let token = task_progress_hydration_begin(mut c.progress)
+    let first = tp_task("first", "command", "first")
+    assert c.apply_task_snapshot("thread-a", [first], 100, 50)
+    assert task_progress_active_tasks(c.progress, "thread-a").len() == 1
+    c.reset_task_progress()
+    assert c.progress.active.is_empty() && c.progress.finished.is_empty()
+    assert !c.progress.hydrating && c.progress.active_hydration_token == token + 1
+    let fresh = tp_task("fresh", "command", "fresh")
+    assert c.apply_task_snapshot("thread-a", [fresh], 200, 1)
+    assert task_progress_active_tasks(c.progress, "thread-a")[0].task_id == "fresh"
+}

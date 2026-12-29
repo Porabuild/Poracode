@@ -64,24 +64,9 @@ pub fn tool_label_category(name: str) -> Activity {
     .Tool
 }
 
+/// The same reading of a command decides its title and its place in a group.
 pub fn command_category(payload: std.json.Cursor) -> Activity {
-    let viewed = false
-    if (payload.opt_field("actions") ?? .None) is .Some(list) {
-        let actions = list
-        while (actions.next_elem() ?? .None) is .Some(row) {
-            match tool_string(row,"kind") {
-                "search" => return .Search
-                "list" | "read" => viewed = true
-                _ => ()
-            }
-        }
-    }
-    if viewed { return .View }
-    let command = trim_js(tool_string(payload,"command"))
-    let end = command.find(" ") ?? command.len()
-    match command[0..end] {
-        "rg" | "grep" | "find" | "ag" | "fd" => .Search
-        "head" | "cat" | "tail" | "ls" | "tree" => .View
-        _ => .Command
-    }
+    let line = shell_summary_read_command_invocation(payload)
+    if line.is_empty() && (payload.opt_field("actions") ?? .None).is_none() { return .Command }
+    shell_summary_payload_activity(payload, line)
 }

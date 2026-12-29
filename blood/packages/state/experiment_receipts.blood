@@ -1,0 +1,148 @@
+namespace state
+
+pub fn Experiments.rollback(mut x: Experiments, pending: ExperimentPending) {
+    if pending.optimistic_seq == 0 || pending.optimistic_seq != x.optimistic { return }
+    if pending.baseline is .Some(baseline) {
+        if baseline.id == pending.intent.experiment_id {
+            let restored = baseline.clone()
+            x.install(restored)
+        }
+    }
+}
+
+pub fn Experiments.on_command_reply(mut x: Experiments, mut s: Connection, move pending: ExperimentPending, reply: Receipt) {
+    if reply.ok() {
+        let parsed: Option<str> = try protocol.experiment_command_result(reply.data)
+        if parsed is .None {
+            x.rollback(pending)
+            x.notice_code = "The experiment state could not be verified."
+            return
+        }
+        let revision = parsed ?? ""
+        let current_changed = x.revision != pending.starting_revision && x.revision != revision
+        if current_changed {
+            // A newer authoritative snapshot arrived while the command was in
+            // flight. Never replay the older projection over it: re-read and
+            // let the host state win.
+            if pending.intent.kind == .Create {
+                if pending.intent.experiment_id != x.pending_create {
+                    x.pending_create = pending.intent.experiment_id.clone()
+                }
+            } else if pending.intent.kind == .Remove && x.notice_code.is_empty() {
+                x.notice_code = "The experiment changed on the host while it was being saved. Reload and try again."
+            }
+            x.optimistic += 1
+            x.refresh(mut s)
+            return
+        }
+        x.revision = revision
+        match pending.intent.kind {
+            .Create | .Crown | .Rename | .Cleanup => {
+                if pending.record is .Some(record) {
+                    let confirmed = record.clone()
+                    x.install(confirmed)
+                }
+                if pending.intent.kind == .Create { x.pending_create = "" }
+                x.local += 1
+                x.revision_seq += 1
+                x.notice_code = ""
+            }
+            .Remove => {
+                x.remove_confirmed(pending.intent.experiment_id.clone())
+                x.local += 1
+                x.revision_seq += 1
+                x.notice_code = ""
+            }
+        }
+        x.optimistic += 1
+        return
+    }
+    let code = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+    if reply.code == 409 && code == "experiment_revision_conflict" {
+        if pending.rebases >= 2 {
+            x.rollback(pending)
+            x.notice_code = "The experiment changed on the host while it was being saved. Reload and try again."
+            return
+        }
+        let intent = pending.intent.clone()
+        intent.rebases = pending.rebases + 1
+        x.queued = .Some(move intent)
+        x.optimistic += 1
+        x.refresh(mut s)
+        return
+    }
+    if exp_is_uncertain(reply.code, code) {
+        if pending.uncertain_retries < 2 {
+            let retry = pending.clone()
+            let .Ok(token) = try s.request_json("experiment-command", Command {
+                path: exp_path(retry.intent.experiment_id), body: retry.body.clone(), id: retry.command_id.clone()
+            }) else {
+                x.rollback(retry)
+                x.notice_code = "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again."
+                return
+            }
+            x.pending = .Some(ExperimentPending {
+                token, command_id: retry.command_id.clone(), body: retry.body.clone(), intent: retry.intent.clone()
+                record: retry.record.clone(), baseline: retry.baseline.clone()
+                starting_revision: retry.starting_revision.clone(), optimistic_seq: retry.optimistic_seq
+                uncertain_retries: retry.uncertain_retries + 1, rebases: retry.rebases, uncertain_seen: true
+            })
+            return
+        }
+        // Still ambiguous after the bounded exact-id retry: do not roll back a
+        // possibly committed change and keep a pending create visible.
+        if pending.uncertain_seen {
+            x.notice_code = "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again."
+            if pending.intent.kind == .Create && pending.record is .Some(record) {
+                x.pending_create = record.id.clone()
+            }
+        } else {
+            x.rollback(pending)
+            x.notice_code = "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again."
+        }
+        return
+    }
+    // Definite refusal: roll back display-only optimistic paint and keep the
+    // authoritative projection intact.
+    x.rollback(pending)
+    if pending.intent.kind == .Create { x.pending_create = "" }
+    match code {
+        "experiment_not_found" => x.notice_code = "The experiment no longer exists on the host.",
+        "experiments_too_large" => x.notice_code = "The experiment state is too large to load or change safely.",
+        "experiments_unavailable" => x.notice_code = "Experiments are unavailable on this host. The change was not saved.",
+        "experiment_revision_conflict" => x.notice_code = "The experiment changed on the host while it was being saved. Reload and try again.",
+        "experiments_desktop_local" => x.notice_code = "Experiments are unavailable on this host. The change was not saved.",
+        "candidate_retirement_unconfirmed" => x.notice_code = "A candidate runtime could not be confirmed retired; nothing was deleted.",
+        _ => x.notice_code = "The desktop's own server refused the change."
+    }
+}
+
+priv fn exp_is_uncertain(code: u64, error: str) -> bool {
+    if code == 409 && error == "command_outcome_uncertain" { return true }
+    if code == 503 && error == "host_busy" { return false }
+    if code == 501 && error == "experiments_unavailable" { return false }
+    if code >= 500 { return true }
+    if code == 0 { return true }
+    false
+}
+
+pub fn Experiments.drain(mut x: Experiments, mut s: Connection) {
+    if x.pending.is_some() || x.loading || x.read_token != 0 { return }
+    let .Some(intent) = std.mem.replace(mut x.queued, .None) else { return }
+    if !s.experiment_authority() {
+        if s.phase != .Live || s.descriptor is .None { x.status = .Offline }
+        else { x.status = .Unsupported }
+        x.notice_code = "Experiments are unavailable on this host. The change was not saved."
+        return
+    }
+    if x.status != .Ready || x.revision.is_empty() {
+        if intent.kind == .Create {
+            let _ = x.dispatch(mut s, move intent)
+        } else {
+            x.queued = .Some(move intent)
+            if !x.loading && x.read_token == 0 { x.refresh(mut s) }
+        }
+        return
+    }
+    let _ = x.dispatch(mut s, move intent)
+}

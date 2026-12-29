@@ -1,0 +1,39 @@
+namespace ui_app
+
+/// Use the same folding, keyboard navigation and retained tab identity
+/// for all thread utilities. A tool must be usable to appear in the strip.
+fn thread_panel_tabs(s:Model,mut v:ui.View<Msg>,active:state.PaneFocusTab,width:f32) {
+    let t=right_panel_theme(s)
+    let strip=state.PanelStrip.new(active)
+    let thread=s.page==.Conversation && !s.connection.timeline.thread.is_empty()
+    let project=s.project_index().is_some()
+    if s.side_chat_has_entry() {strip.include(.SideChat)}
+    if thread {strip.include(.Docks)}
+    if project && !s.dock_worktree_pending() {strip.include(.Files);strip.include(.Git)}
+    if s.usage_rail.visible {strip.include(.Usage)}
+    if s.browser.available(s.connection) {strip.include(.Browser)}
+    if project {strip.include(.Notes)}
+    if thread {strip.include(.Devices)}
+    if s.ports_available() {strip.include(.Ports)}
+    let height=if s.surface==.Desktop {44.0f32} else {40.0f32}
+    v.row("tabs",ui.Box {h:.Fixed(height),align:.Center,gap:6.0}) {mut v=>
+        panel_navigation(s,mut v,t,strip,state.PanelMeasure {row:width,left:8.0,right:8.0},false) {change=>
+            match change {
+                .Select(.SideChat)=>Msg.SideChat(.SwitchTab)
+                .Select(.Files)=>Msg.ToolRail(.Panel {tool:.Files})
+                .Select(.Git)=>Msg.ToolRail(.Panel {tool:.Git})
+                .Select(.Docks) | .Back=>Msg.ToolRail(.Panel {tool:.ThreadInfo})
+                .Select(.Notes)=>Msg.ToolRail(.Panel {tool:.Notes})
+                .Select(.Devices)=>Msg.ToolRail(.Panel {tool:.Devices})
+                .Select(.Usage)=>Msg.Docks(.OpenUsage)
+                .Select(.Ports)=>Msg.Ports(.Show(false))
+                .Select(.Browser)=>Msg.Browser(.Toggle(s.browser.target()))
+                .Close=>if active==.SideChat {Msg.SideChat(.Hide)}
+                    else if active==.Notes {Msg.Notes(.Close)}
+                    else if active==.Devices {Msg.Devices(.Close)}
+                    else {Msg.Docks(.ClosePanel)}
+                _=>Msg.LockedDialog
+            }
+        }
+    }
+}

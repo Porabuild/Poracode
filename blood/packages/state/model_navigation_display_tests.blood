@@ -1,0 +1,113 @@
+namespace state
+
+priv fn mndt_caps(models_json: str, extra: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]$extra}"
+}
+
+priv fn mndt_display(model_id: str, caps: str) -> ModelNavigationCurrentModel {
+    model_navigation_current_display(
+        "fixture", model_id, caps, protocol.ModelChoiceProviderSpec { kind: "fixture" }
+    )
+}
+
+test "shows the selected model sub-provider in the trigger" {
+    let caps = mndt_caps(
+        "[{\"id\":\"group-one/big-pickle\",\"label\":\"Big Pickle\"}]",
+        ",\"subProviders\":[{\"id\":\"group-one\",\"label\":\"Group One\"}]"
+    )
+    let display = mndt_display("group-one/big-pickle", caps)
+    assert display.name == "Big Pickle" && display.label == "Big Pickle"
+    assert display.sub_provider_label == .Some("Group One")
+    assert display.hint.is_none()
+}
+
+test "omits a selected model group that repeats the model label" {
+    let caps = mndt_caps(
+        "[{\"id\":\"model-1\",\"label\":\"Model 1\"}]",
+        ",\"subProviders\":[{\"id\":\"family\",\"label\":\" model 1 \"}],\"modelSubProvider\":{\"model-1\":\"family\"}"
+    )
+    let display = mndt_display("model-1", caps)
+    assert display.name == "Model 1"
+    assert display.sub_provider_label.is_none()
+    let visible: Vec<str> = ["Model 1"]
+    assert model_navigation_trigger_sub_label(caps, "model-1", visible).is_none()
+}
+
+test "shows only the base model name in the trigger" {
+    let caps = mndt_caps(
+        "[{\"id\":\"pair-5.5[context=272k,reasoning=medium,fast=false]\",\"label\":\"Pair 5.5 · 272K · Medium\"}]",
+        ""
+    )
+    let display = mndt_display("pair-5.5[context=272k,reasoning=medium,fast=false]", caps)
+    assert display.name == "Pair 5.5"
+    assert display.hint == .Some("272K · Medium")
+    assert display.name != "Pair 5.5 · 272K · Medium"
+    assert display.sub_provider_label.is_none()
+}
+
+test "does not render Effort or Fast on bracketed model rows" {
+    let caps = mndt_caps(
+        "[{\"id\":\"pair-5.5[context=272k,reasoning=medium,fast=false]\",\"label\":\"Pair 5.5 · 272K · Medium\"},{\"id\":\"pair-2.5[fast=true]\",\"label\":\"Pair 2.5 · Fast\"}]",
+        ""
+    )
+    let slow = mndt_display("pair-5.5[context=272k,reasoning=medium,fast=false]", caps)
+    assert slow.name == "Pair 5.5" && slow.hint == .Some("272K · Medium")
+    let slow_hints: Vec<str> = [slow.hint ?? ""]
+    assert protocol.choice_index_join_model_row_hints(slow_hints) == .Some("272K")
+    let fast = mndt_display("pair-2.5[fast=true]", caps)
+    assert fast.name == "Pair 2.5" && fast.hint == .Some("Fast")
+    let fast_hints: Vec<str> = [fast.hint ?? ""]
+    assert protocol.choice_index_join_model_row_hints(fast_hints).is_none()
+}
+
+test "normalizes old variant current models without injecting extra rows" {
+    let caps = mndt_caps(
+        "[{\"id\":\"auto\",\"label\":\"Auto\"},{\"id\":\"base\",\"label\":\"Base\"},{\"id\":\"base-max\",\"label\":\"Base Max\"},{\"id\":\"pair-5.5\",\"label\":\"Pair 5.5\"}]",
+        ""
+    )
+    let spec = protocol.ModelChoiceProviderSpec {
+        kind: "fixture",
+        normalize: protocol.ModelChoiceNormalizeSpec {
+            aliases: [protocol.CrewPolicyModelAlias {
+                model: "old-max-xhigh", canonical: "base-max", fast: .None
+            }]
+        }
+    }
+    let display = model_navigation_current_display(
+        "fixture", "old-max-xhigh", caps, spec
+    )
+    assert display.model == "base-max" && display.name == "Base Max"
+    assert display.label == "Base Max"
+    let provider = ModelChoiceProvider {
+        kind: "fixture", label: "Fixture", capabilities: caps.clone()
+    }
+    let rows = model_navigation_rows_from_providers(
+        [provider], [spec], [],
+        ChoiceIndexMenuInput {
+            current_agent_kind: "fixture",
+            current_provider_key: "fixture",
+            current_model: display.model.clone()
+        },
+        Catalog.source()
+    )
+    let model_rows: Vec<ChoiceIndexItem> = []
+    for row in rows.clone() {
+        if row.kind is .Model { model_rows.push(row.clone()) }
+    }
+    assert model_rows.len() == 4
+    let has_base_max = false
+    for row in rows {
+        if row.label == "Base Max" { has_base_max = true }
+        assert !std.text.lower(row.label).contains("xhigh")
+        assert !row.label.contains("Old Max")
+        assert !row.label.contains("Extra High")
+    }
+    assert has_base_max
+}
+
+test "current display fails closed on malformed capability data" {
+    let display = mndt_display("raw-model", "not-json")
+    assert display.model == "raw-model" && display.name == "raw-model"
+    assert display.hint.is_none() && display.sub_provider_label.is_none()
+    assert display.family_representative.is_none()
+}

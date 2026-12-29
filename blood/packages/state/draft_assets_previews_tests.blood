@@ -1,0 +1,457 @@
+namespace state
+
+priv fn da_prev_test_path(id: str, name: str) -> str {
+    protocol.draft_assets_stage_path(id, name)
+}
+
+priv fn da_prev_test_asset(path: str, name: str, data: Vec<u8>) -> protocol.DraftAssetsAsset {
+    protocol.DraftAssetsAsset {
+        path: path.clone(),
+        name: name.clone(),
+        mime_type: "image/png",
+        blob_type: "image/png",
+        size: data.len(),
+        data: data.clone()
+    }
+}
+
+priv fn da_prev_test_bytes(values: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in values { out.push(value) }
+    move out
+}
+
+priv fn da_prev_test_count(effects: Vec<DraftAssetsPreviewEffect>,
+    kind: DraftAssetsPreviewEffectKind) -> u64 {
+    let count = 0
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn da_prev_test_token(effects: Vec<DraftAssetsPreviewEffect>,
+    kind: DraftAssetsPreviewEffectKind, path: str) -> u64 {
+    for effect in effects {
+        if effect.kind == kind && effect.path == path { return effect.token }
+    }
+    0
+}
+
+priv fn da_prev_test_effect(effects: Vec<DraftAssetsPreviewEffect>,
+    kind: DraftAssetsPreviewEffectKind) -> Option<DraftAssetsPreviewEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn da_prev_test_timer(effects: Vec<DraftAssetsPreviewEffect>) -> u64 {
+    for effect in effects {
+        if effect.kind == .ScheduleReleaseTimer { return effect.timer_token }
+    }
+    0
+}
+
+priv fn da_prev_test_revoke_url_count(effects: Vec<DraftAssetsPreviewEffect>, url: str) -> u64 {
+    let count = 0
+    for effect in effects {
+        if effect.kind == .RevokeObjectUrl && effect.url == url { count += 1 }
+    }
+    count
+}
+
+test "draft asset previews warm once and resolve synchronously on initial hook mount" {
+    let previews = draft_assets_previews_new()
+    let path = da_prev_test_path("asset-1", "Image 1.png")
+    let asset = da_prev_test_asset(path, "Image 1.png", da_prev_test_bytes([1, 2, 3]))
+    let request_paths: Vec<str> = []
+    request_paths.push(path.clone())
+    request_paths.push(path.clone())
+    assert draft_assets_previews_warm(mut previews, request_paths) == 1
+    let effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(effects, .ReadAsset) == 1
+    let read_token = da_prev_test_token(effects, .ReadAsset, path)
+    assert read_token != 0
+    assert draft_assets_previews_resolve(previews, path).is_empty()
+    assert draft_assets_previews_complete_read(mut previews, read_token, true, asset)
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(create_effects, .CreateObjectUrl) == 1
+    let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+    assert create_token != 0
+    assert draft_assets_previews_complete_create(mut previews, create_token, true,
+        "blob:draft-preview-1")
+    assert draft_assets_previews_resolve(previews, path) == "blob:draft-preview-1"
+    let after_create = draft_assets_previews_take_effects(mut previews)
+    let first_timer = da_prev_test_timer(after_create)
+    assert first_timer != 0
+    let hook = DraftAssetsPreviewHook {}
+    let snapshot = draft_assets_previews_hook_mount(mut previews, mut hook, true, path, 7)
+    assert snapshot == "blob:draft-preview-1"
+    assert draft_assets_previews_hook_url(previews, hook) == "blob:draft-preview-1"
+    let mount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(mount_effects, .ReadAsset) == 0
+    assert da_prev_test_count(mount_effects, .CreateObjectUrl) == 0
+    assert da_prev_test_count(after_create, .CreateObjectUrl) == 0
+    assert da_prev_test_token(mount_effects, .ReadAsset, path) == 0
+    let cancel = da_prev_test_effect(mount_effects, .ClearReleaseTimer)
+    assert cancel is .Some(effect) && effect.timer_token == first_timer
+    draft_assets_previews_hook_unmount(mut previews, mut hook)
+    let _ = draft_assets_previews_take_effects(mut previews)
+}
+
+test "draft asset previews load an unwarmed persisted asset asynchronously and notify subscribers" {
+    let previews = draft_assets_previews_new()
+    let path = da_prev_test_path("asset-1", "shot.png")
+    let asset = da_prev_test_asset(path, "shot.png", da_prev_test_bytes([4, 5]))
+    assert draft_assets_previews_resolve(previews, path).is_empty()
+    let hook = DraftAssetsPreviewHook {}
+    let snapshot = draft_assets_previews_hook_mount(mut previews, mut hook, true, path, 11)
+    assert snapshot.is_empty() && draft_assets_previews_hook_url(previews, hook).is_empty()
+    let mount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(mount_effects, .ReadAsset) == 1
+    assert da_prev_test_count(mount_effects, .CreateObjectUrl) == 0
+    let read_token = da_prev_test_token(mount_effects, .ReadAsset, path)
+    assert read_token != 0
+    assert draft_assets_previews_complete_read(mut previews, read_token, true, asset)
+    assert draft_assets_previews_resolve(previews, path).is_empty()
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(create_effects, .CreateObjectUrl) == 1
+    let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+    assert create_token != 0
+    assert draft_assets_previews_complete_create(mut previews, create_token, true,
+        "blob:draft-preview-1")
+    assert draft_assets_previews_resolve(previews, path) == "blob:draft-preview-1"
+    assert draft_assets_previews_hook_url(previews, hook) == "blob:draft-preview-1"
+    let notify_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(notify_effects, .NotifyListener) == 1
+    let notify = da_prev_test_effect(notify_effects, .NotifyListener)
+    assert notify is .Some(n) && n.listener == 11 && n.path == path &&
+        n.url == "blob:draft-preview-1"
+    assert da_prev_test_count(notify_effects, .CreateObjectUrl) == 0
+    draft_assets_previews_hook_unmount(mut previews, mut hook)
+    let _ = draft_assets_previews_take_effects(mut previews)
+}
+
+test "draft asset previews retain the preview across unmount/remount within the grace period and revoke after expiry" {
+    let previews = draft_assets_previews_new()
+    let path = da_prev_test_path("asset-1", "grace.png")
+    let asset = da_prev_test_asset(path, "grace.png", da_prev_test_bytes([7, 8]))
+    let warm_paths: Vec<str> = []
+    warm_paths.push(path.clone())
+    assert draft_assets_previews_warm(mut previews, warm_paths) == 1
+    let warm_effects = draft_assets_previews_take_effects(mut previews)
+    let read_token = da_prev_test_token(warm_effects, .ReadAsset, path)
+    assert draft_assets_previews_complete_read(mut previews, read_token, true, asset)
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+    assert draft_assets_previews_complete_create(mut previews, create_token, true,
+        "blob:draft-preview-1")
+    let _ = draft_assets_previews_take_effects(mut previews)
+    let first = DraftAssetsPreviewHook {}
+    assert draft_assets_previews_hook_mount(mut previews, mut first, true, path, 21) ==
+        "blob:draft-preview-1"
+    let mount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(mount_effects, .ReadAsset) == 0
+    assert da_prev_test_count(mount_effects, .ClearReleaseTimer) == 1
+    draft_assets_previews_hook_unmount(mut previews, mut first)
+    let unmount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(unmount_effects, .RevokeObjectUrl) == 0
+    let first_timer = da_prev_test_timer(unmount_effects)
+    assert first_timer != 0
+    let timer_effect = da_prev_test_effect(unmount_effects, .ScheduleReleaseTimer)
+    assert timer_effect is .Some(timer) &&
+        timer.delay_ms == protocol.DRAFT_ASSETS_PREVIEW_GRACE_MS
+    // CLIENT_DRAFT_PREVIEW_GRACE_MS - 1: not expired yet, no revoke.
+    assert draft_assets_previews_resolve(previews, path) == "blob:draft-preview-1"
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+    let second = DraftAssetsPreviewHook {}
+    assert draft_assets_previews_hook_mount(mut previews, mut second, true, path, 22) ==
+        "blob:draft-preview-1"
+    let remount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(remount_effects, .ClearReleaseTimer) == 1
+    let cleared = da_prev_test_effect(remount_effects, .ClearReleaseTimer)
+    assert cleared is .Some(effect) && effect.timer_token == first_timer
+    assert da_prev_test_count(remount_effects, .RevokeObjectUrl) == 0
+    // Staying mounted past the original deadline keeps the preview alive.
+    assert !draft_assets_previews_timer_elapsed(mut previews, first_timer)
+    assert da_prev_test_count(draft_assets_previews_take_effects(mut previews), .RevokeObjectUrl) == 0
+    assert draft_assets_previews_hook_url(previews, second) == "blob:draft-preview-1"
+    draft_assets_previews_hook_unmount(mut previews, mut second)
+    let second_unmount = draft_assets_previews_take_effects(mut previews)
+    let second_timer = da_prev_test_timer(second_unmount)
+    assert second_timer != 0 && second_timer != first_timer
+    assert draft_assets_previews_resolve(previews, path) == "blob:draft-preview-1"
+    assert draft_assets_previews_timer_elapsed(mut previews, second_timer)
+    let expiry_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(expiry_effects, .RevokeObjectUrl) == 1
+    assert da_prev_test_revoke_url_count(expiry_effects, "blob:draft-preview-1") == 1
+    assert draft_assets_previews_resolve(previews, path).is_empty()
+    assert !draft_assets_previews_timer_elapsed(mut previews, second_timer)
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+}
+
+test "draft asset previews revoke immediately on explicit revoke or asset reclamation" {
+    let previews = draft_assets_previews_new()
+    let first_path = da_prev_test_path("asset-1", "a.png")
+    let second_path = da_prev_test_path("asset-2", "b.png")
+    let first_asset = da_prev_test_asset(first_path, "a.png", da_prev_test_bytes([1]))
+    let second_asset = da_prev_test_asset(second_path, "b.png", da_prev_test_bytes([2]))
+    let warm_paths: Vec<str> = []
+    warm_paths.push(first_path.clone())
+    warm_paths.push(second_path.clone())
+    assert draft_assets_previews_warm(mut previews, warm_paths) == 2
+    let read_effects = draft_assets_previews_take_effects(mut previews)
+    let first_read = da_prev_test_token(read_effects, .ReadAsset, first_path)
+    let second_read = da_prev_test_token(read_effects, .ReadAsset, second_path)
+    assert first_read != 0 && second_read != 0
+    assert draft_assets_previews_complete_read(mut previews, first_read, true, first_asset)
+    assert draft_assets_previews_complete_read(mut previews, second_read, true, second_asset)
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    let first_create = da_prev_test_token(create_effects, .CreateObjectUrl, first_path)
+    let second_create = da_prev_test_token(create_effects, .CreateObjectUrl, second_path)
+    assert first_create != 0 && second_create != 0
+    assert draft_assets_previews_complete_create(mut previews, first_create, true,
+        "blob:draft-preview-1")
+    assert draft_assets_previews_complete_create(mut previews, second_create, true,
+        "blob:draft-preview-2")
+    let _ = draft_assets_previews_take_effects(mut previews)
+    let hook = DraftAssetsPreviewHook {}
+    assert draft_assets_previews_hook_mount(mut previews, mut hook, true, first_path, 31) ==
+        "blob:draft-preview-1"
+    let _ = draft_assets_previews_take_effects(mut previews)
+    draft_assets_previews_hook_unmount(mut previews, mut hook)
+    let _ = draft_assets_previews_take_effects(mut previews)
+    draft_assets_previews_revoke(mut previews, first_path)
+    let first_revoke = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_revoke_url_count(first_revoke, "blob:draft-preview-1") == 1
+    assert da_prev_test_count(first_revoke, .ClearReleaseTimer) == 1
+    assert draft_assets_previews_resolve(previews, first_path).is_empty()
+    assert draft_assets_previews_resolve(previews, second_path) == "blob:draft-preview-2"
+    assert da_prev_test_count(first_revoke, .RevokeObjectUrl) == 1
+    let removed: Vec<str> = []
+    removed.push(second_path.clone())
+    draft_assets_previews_reclaim(mut previews, removed)
+    let reclaim_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_revoke_url_count(reclaim_effects, "blob:draft-preview-2") == 1
+    assert da_prev_test_count(reclaim_effects, .RevokeObjectUrl) == 1
+    assert draft_assets_previews_resolve(previews, second_path).is_empty()
+}
+
+test "draft asset previews evict oldest unreferenced entries when exceeding MAX_CLIENT_DRAFT_PREVIEWS" {
+    let previews = draft_assets_previews_new()
+    let max = protocol.DRAFT_ASSETS_MAX_PREVIEWS
+    let paths: Vec<str> = []
+    for index in 0..=max {
+        paths.push(da_prev_test_path("asset-${index}", "img-${index}.png"))
+    }
+    assert draft_assets_previews_warm(mut previews, paths) == max + 1
+    let read_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(read_effects, .ReadAsset) == max + 1
+    for index in 0..=max {
+        let path = paths[index].clone()
+        let token = da_prev_test_token(read_effects, .ReadAsset, path)
+        assert token != 0
+        let asset = da_prev_test_asset(path, "img-${index}.png",
+            da_prev_test_bytes([0]))
+        assert draft_assets_previews_complete_read(mut previews, token, true, asset)
+    }
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(create_effects, .CreateObjectUrl) == max + 1
+    for index in 0..=max {
+        let path = paths[index].clone()
+        let token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+        assert token != 0
+        assert draft_assets_previews_complete_create(mut previews, token, true,
+            "blob:draft-preview-${index + 1}")
+    }
+    let after_create = draft_assets_previews_take_effects(mut previews)
+    assert draft_assets_previews_resolve(previews, paths[0]).is_empty()
+    assert da_prev_test_revoke_url_count(after_create, "blob:draft-preview-1") == 1
+    assert da_prev_test_count(after_create, .RevokeObjectUrl) == 1
+    assert draft_assets_previews_resolve(previews, paths[max]) ==
+        "blob:draft-preview-${max + 1}"
+    assert previews.entries.len() == max
+}
+
+test "draft asset previews degrade safely to an empty string when URL.createObjectURL is unavailable" {
+    let previews = draft_assets_previews_new()
+    draft_assets_previews_set_create_url_available(mut previews, false)
+    let path = da_prev_test_path("asset-1", "no-url.png")
+    let warm_paths: Vec<str> = []
+    warm_paths.push(path.clone())
+    assert draft_assets_previews_warm(mut previews, warm_paths) == 1
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+    assert draft_assets_previews_resolve(previews, path).is_empty()
+    let hook = DraftAssetsPreviewHook {}
+    assert draft_assets_previews_hook_mount(mut previews, mut hook, true, path, 41).is_empty()
+    let mount_effects = draft_assets_previews_take_effects(mut previews)
+    assert mount_effects.is_empty()
+    assert draft_assets_previews_hook_url(previews, hook).is_empty()
+    draft_assets_previews_hook_unmount(mut previews, mut hook)
+    let _ = draft_assets_previews_take_effects(mut previews)
+    // Availability can vanish between the read request and its completion.
+    let dropping = draft_assets_previews_new()
+    let request = draft_assets_previews_request(mut dropping, path)
+    assert request.accepted && request.queued_read && request.pending_token != 0
+    let read_effects = draft_assets_previews_take_effects(mut dropping)
+    let read_token = da_prev_test_token(read_effects, .ReadAsset, path)
+    draft_assets_previews_set_create_url_available(mut dropping, false)
+    let asset = da_prev_test_asset(path, "no-url.png", da_prev_test_bytes([9]))
+    assert draft_assets_previews_complete_read(mut dropping, read_token, true, asset)
+    assert draft_assets_previews_take_effects(mut dropping).is_empty()
+    assert draft_assets_previews_resolve(dropping, path).is_empty()
+    assert dropping.entries.is_empty()
+}
+
+test "draft asset previews do not evict a newly warmed preview when all MAX_CLIENT_DRAFT_PREVIEWS slots are active" {
+    let previews = draft_assets_previews_new()
+    let max = protocol.DRAFT_ASSETS_MAX_PREVIEWS
+    let hooks: Vec<DraftAssetsPreviewHook> = []
+    for index in 0..max {
+        let path = da_prev_test_path("active-${index}", "active-${index}.png")
+        let hook = DraftAssetsPreviewHook {}
+        let snapshot = draft_assets_previews_hook_mount(mut previews, mut hook, true, path,
+            index + 1)
+        assert snapshot.is_empty()
+        let mount_effects = draft_assets_previews_take_effects(mut previews)
+        let read_token = da_prev_test_token(mount_effects, .ReadAsset, path)
+        assert read_token != 0
+        let asset = da_prev_test_asset(path, "active-${index}.png", da_prev_test_bytes([0]))
+        assert draft_assets_previews_complete_read(mut previews, read_token, true, asset)
+        let create_effects = draft_assets_previews_take_effects(mut previews)
+        let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+        assert create_token != 0
+        assert draft_assets_previews_complete_create(mut previews, create_token, true,
+            "blob:draft-preview-${index + 1}")
+        let notify_effects = draft_assets_previews_take_effects(mut previews)
+        assert da_prev_test_count(notify_effects, .NotifyListener) == 1
+        assert draft_assets_previews_hook_url(previews, hook) ==
+            "blob:draft-preview-${index + 1}"
+        hooks.push(move hook)
+    }
+    let extra_path = da_prev_test_path("extra", "extra.png")
+    let warm_paths: Vec<str> = []
+    warm_paths.push(extra_path.clone())
+    assert draft_assets_previews_warm(mut previews, warm_paths) == 1
+    let warm_effects = draft_assets_previews_take_effects(mut previews)
+    let read_token = da_prev_test_token(warm_effects, .ReadAsset, extra_path)
+    let extra_asset = da_prev_test_asset(extra_path, "extra.png", da_prev_test_bytes([99]))
+    assert draft_assets_previews_complete_read(mut previews, read_token, true, extra_asset)
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, extra_path)
+    assert draft_assets_previews_complete_create(mut previews, create_token, true,
+        "blob:draft-preview-${max + 1}")
+    let after_create = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(after_create, .RevokeObjectUrl) == 0
+    assert draft_assets_previews_resolve(previews, extra_path) ==
+        "blob:draft-preview-${max + 1}"
+    assert draft_assets_previews_resolve(previews,
+        da_prev_test_path("active-0", "active-0.png")) == "blob:draft-preview-1"
+    assert previews.entries.len() == max + 1
+    for item in move hooks {
+        let hook = item
+        draft_assets_previews_hook_unmount(mut previews, mut hook)
+    }
+}
+
+test "draft asset previews do not churn subscriptions or grace timers when rerendering with the same path" {
+    let previews = draft_assets_previews_new()
+    let path = da_prev_test_path("asset-1", "stable.png")
+    let asset = da_prev_test_asset(path, "stable.png", da_prev_test_bytes([1, 2]))
+    let warm_paths: Vec<str> = []
+    warm_paths.push(path.clone())
+    assert draft_assets_previews_warm(mut previews, warm_paths) == 1
+    let read_effects = draft_assets_previews_take_effects(mut previews)
+    let read_token = da_prev_test_token(read_effects, .ReadAsset, path)
+    assert draft_assets_previews_complete_read(mut previews, read_token, true, asset)
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+    assert draft_assets_previews_complete_create(mut previews, create_token, true,
+        "blob:draft-preview-1")
+    let _ = draft_assets_previews_take_effects(mut previews)
+    let hook = DraftAssetsPreviewHook {}
+    assert draft_assets_previews_hook_mount(mut previews, mut hook, true, path, 51) ==
+        "blob:draft-preview-1"
+    let mount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(mount_effects, .ClearReleaseTimer) == 1
+    assert da_prev_test_count(mount_effects, .ScheduleReleaseTimer) == 0
+    assert da_prev_test_count(mount_effects, .ReadAsset) == 0
+    assert da_prev_test_count(mount_effects, .CreateObjectUrl) == 0
+    let first_update = draft_assets_previews_hook_update(mut previews, mut hook, true, path, 51)
+    assert first_update == "blob:draft-preview-1"
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+    let second_update = draft_assets_previews_hook_update(mut previews, mut hook, true, path, 51)
+    assert second_update == "blob:draft-preview-1"
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+    assert draft_assets_previews_resolve(previews, path) == "blob:draft-preview-1"
+    draft_assets_previews_hook_unmount(mut previews, mut hook)
+    let unmount_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(unmount_effects, .ScheduleReleaseTimer) == 1
+    assert da_prev_test_count(unmount_effects, .RevokeObjectUrl) == 0
+}
+
+test "draft asset previews ignore late reads and revoke late created URLs after revoke or replacement" {
+    let previews = draft_assets_previews_new()
+    let path = da_prev_test_path("asset-1", "late.png")
+    let asset = da_prev_test_asset(path, "late.png", da_prev_test_bytes([1]))
+    let request = draft_assets_previews_request(mut previews, path)
+    assert request.accepted && request.queued_read
+    let read_effects = draft_assets_previews_take_effects(mut previews)
+    let read_token = da_prev_test_token(read_effects, .ReadAsset, path)
+    draft_assets_previews_revoke(mut previews, path)
+    assert !draft_assets_previews_complete_read(mut previews, read_token, true, asset)
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+    let second = draft_assets_previews_request(mut previews, path)
+    assert second.accepted && second.queued_read
+    let second_read_effects = draft_assets_previews_take_effects(mut previews)
+    let second_read = da_prev_test_token(second_read_effects, .ReadAsset, path)
+    assert draft_assets_previews_complete_read(mut previews, second_read, true, asset)
+    let create_effects = draft_assets_previews_take_effects(mut previews)
+    let create_token = da_prev_test_token(create_effects, .CreateObjectUrl, path)
+    assert create_token != 0 && create_token != second_read
+    draft_assets_previews_revoke(mut previews, path)
+    let _ = draft_assets_previews_take_effects(mut previews)
+    assert !draft_assets_previews_complete_create(mut previews, create_token, true,
+        "blob:late")
+    let late_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_revoke_url_count(late_effects, "blob:late") == 1
+    assert draft_assets_previews_resolve(previews, path).is_empty()
+    // Explicit revoke keeps a mounted entry addressable and notifies it.
+    let mounted_path = da_prev_test_path("asset-2", "mounted.png")
+    let mounted_asset = da_prev_test_asset(mounted_path, "mounted.png", da_prev_test_bytes([2]))
+    let warm_paths: Vec<str> = []
+    warm_paths.push(mounted_path.clone())
+    assert draft_assets_previews_warm(mut previews, warm_paths) == 1
+    let warm_effects = draft_assets_previews_take_effects(mut previews)
+    let mounted_read = da_prev_test_token(warm_effects, .ReadAsset, mounted_path)
+    assert draft_assets_previews_complete_read(mut previews, mounted_read, true, mounted_asset)
+    let mounted_creates = draft_assets_previews_take_effects(mut previews)
+    let mounted_create = da_prev_test_token(mounted_creates, .CreateObjectUrl, mounted_path)
+    assert draft_assets_previews_complete_create(mut previews, mounted_create, true,
+        "blob:draft-preview-9")
+    let _ = draft_assets_previews_take_effects(mut previews)
+    let hook = DraftAssetsPreviewHook {}
+    assert draft_assets_previews_hook_mount(mut previews, mut hook, true, mounted_path, 61) ==
+        "blob:draft-preview-9"
+    let _ = draft_assets_previews_take_effects(mut previews)
+    draft_assets_previews_revoke(mut previews, mounted_path)
+    let mounted_revoke = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(mounted_revoke, .NotifyListener) == 1
+    assert da_prev_test_revoke_url_count(mounted_revoke, "blob:draft-preview-9") == 1
+    assert draft_assets_previews_hook_url(previews, hook).is_empty()
+    assert draft_assets_previews_resolve(previews, mounted_path).is_empty()
+    let reloaded = draft_assets_previews_hook_update(mut previews, mut hook, true, mounted_path, 61)
+    assert reloaded.is_empty()
+    let reload_effects = draft_assets_previews_take_effects(mut previews)
+    assert da_prev_test_count(reload_effects, .ReadAsset) == 1
+    // Non-asset paths subscribe/request as no-ops and keep the empty snapshot.
+    let non_asset = "https://example.invalid/image.png"
+    let subscription = draft_assets_previews_subscribe(mut previews, non_asset, 62)
+    assert !subscription.active && subscription.token == 0
+    let ignored = draft_assets_previews_request(mut previews, non_asset)
+    assert !ignored.accepted && ignored.url.is_empty()
+    assert draft_assets_previews_take_effects(mut previews).is_empty()
+    draft_assets_previews_hook_unmount(mut previews, mut hook)
+    let _ = draft_assets_previews_take_effects(mut previews)
+}

@@ -1,0 +1,576 @@
+/// Portable wire types for the negotiated device-workspace v1 surface.
+/// Request builders mirror the generated remote v3 route schemas and never
+/// invent a scope or target outside the selected host session.
+namespace protocol
+
+pub const DEVICE_WORKSPACE_VERSION: u64 = 1
+
+pub const DEVICE_CONTROLS_VERSION: u64 = 1
+
+pub const DEVICE_FRAME_MAX_BYTES: u64 = 256 * 1024
+
+pub const DEVICE_LEASE_TTL_MS: u64 = 60_000
+
+pub const DEVICE_INVENTORY_DEVICES_MAX: u64 = 128
+
+pub const DEVICE_INVENTORY_PLATFORMS_MAX: u64 = 2
+
+pub const DEVICE_CONTROLS_ACTIONS_MAX: u64 = 16
+
+pub const DEVICE_NAME_MAX: u64 = 256
+
+pub const DEVICE_INSPECTION_TEXT_MAX: u64 = 128_000
+
+pub const DEVICE_FRAME_BASE64_MAX: u64 = 349_528
+
+pub const DEVICE_TEXT_MAX: u64 = 2000
+
+pub const DEVICE_INPUT_DURATION_MIN: u64 = 100
+
+pub const DEVICE_INPUT_DURATION_MAX: u64 = 2000
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceAccess { View, Control }
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceListAction { OpenView, OpenControl, Start }
+
+/// One action advertised by the connected device's pinned helper boot.
+pub struct DeviceControlCapabilities {
+    pub version: u64
+    pub boot_id: str
+    pub actions: Vec<str>
+}
+
+/// A host-declared simulator or emulator row.
+pub struct DeviceTarget {
+    pub id: str
+    pub platform: str
+    pub name: str
+    pub state: str
+    pub input: bool
+    pub accessibility: bool
+    pub controls: Option<DeviceControlCapabilities> = .None
+    pub foldable: Option<bool> = .None
+}
+
+/// One platform diagnostic row in the inventory.
+pub struct DevicePlatform {
+    pub platform: str
+    pub status: str
+    pub diagnostic: Option<str> = .None
+    pub foldable_runtime_available: Option<bool> = .None
+    pub foldable_device_exists: Option<bool> = .None
+}
+
+/// Complete device inventory for the selected host generation.
+pub struct DeviceInventory {
+    pub version: u64
+    pub generation: str
+    pub platforms: Vec<DevicePlatform>
+    pub devices: Vec<DeviceTarget>
+}
+
+/// Attach request body bound to the inventory generation.
+pub struct DeviceAttach {
+    pub version: u64
+    pub generation: str
+    pub device_id: str
+    pub access: str
+    pub agent_access: str
+}
+
+/// One leased device session owned by the attached thread and host.
+pub struct DeviceSession {
+    pub version: u64
+    pub generation: str
+    pub id: str
+    pub thread_id: str
+    pub device: DeviceTarget
+    pub access: str
+    pub agent_access: str
+    pub expires_at: f64
+}
+
+/// Adopted agent-opened lease result.
+pub struct DeviceAdoptedSession {
+    pub session: Option<DeviceSession> = .None
+}
+
+/// Bounded snapshot screenshot payload.
+pub struct DeviceFrame {
+    pub version: u64
+    pub id: str
+    pub captured_at: f64
+    pub mime_type: str
+    pub base64: str
+    pub width: u64
+    pub height: u64
+}
+
+/// Bounded accessibility tree payload.
+pub struct DeviceInspection {
+    pub version: u64
+    pub format: str
+    pub text: str
+}
+
+/// Human-only settings control admitted by an advertised boot capability.
+pub enum DeviceControl {
+    Read
+    Appearance { value: str }
+    TextSize { value: str }
+    Orientation { value: str }
+    ReduceMotion { enabled: bool }
+    Network { enabled: bool }
+    Location { latitude: f64, longitude: f64 }
+    Permission { application_id: str, permission: str, decision: str }
+    OpenUrl { url: str }
+    LaunchApp { application_id: str }
+    PowerOff
+    Fold { angle: u64 }
+}
+
+/// Last known device control state reported by the host.
+pub struct DeviceControlState {
+    pub version: u64
+    pub appearance: Option<str> = .None
+    pub font_scale: Option<f64> = .None
+    pub reduce_motion: Option<bool> = .None
+    pub network_enabled: Option<bool> = .None
+    pub hinge_angle: Option<u64> = .None
+    pub active_display: Option<str> = .None
+}
+
+/// Input or lifecycle action accepted by the device action route.
+pub enum DeviceHumanAction {
+    Tap { frame_id: str, x: f64, y: f64 }
+    Swipe {
+        frame_id: str,
+        x: f64,
+        y: f64,
+        end_x: f64,
+        end_y: f64,
+        duration_ms: u64,
+    }
+    Text { text: str }
+    Key { key: str }
+    Start
+    Fold { angle: u64 }
+    Control { version: u64, control: DeviceControl }
+}
+
+/// Delivered action result with the host's refreshed control snapshot.
+pub struct DeviceActionResult {
+    pub version: u64
+    pub delivered: bool
+    pub controls: Option<DeviceControlState> = .None
+}
+
+/// Result of merging a quiet pose read into the previous control state.
+pub struct DevicesSurfacePoseUpdate {
+    pub state: DeviceControlState
+    pub display_switched: bool
+}
+
+/// A requested control action admitted by the target's advertised capabilities.
+@derive(Copy)
+pub struct DevicesSurfaceControlAdmission {
+    pub admitted: bool
+    pub requires_confirmation: bool
+    pub needs_refresh: bool
+}
+
+priv fn ds_platform(value: str) -> bool { value == "ios" || value == "android" }
+
+priv fn ds_access(value: str) -> bool { value == "view" || value == "control" }
+
+priv fn ds_agent_access(value: str) -> bool {
+    value == "none" || value == "view" || value == "control"
+}
+
+priv fn ds_target_state(value: str) -> bool {
+    value == "running" || value == "stopped" || value == "starting"
+}
+
+priv fn ds_platform_status(value: str) -> bool {
+    value == "ready" || value == "unsupported_host" || value == "missing_sdk" ||
+        value == "missing_xcode" || value == "missing_idb" || value == "unavailable"
+}
+
+priv fn ds_control_type(value: str) -> bool {
+    match value {
+        "read" | "appearance" | "textSize" | "orientation" | "reduceMotion" | "network" |
+        "location" | "permission" | "openUrl" | "launchApp" | "powerOff" | "fold" => true
+        _ => false
+    }
+}
+
+priv fn ds_permission(value: str) -> bool {
+    match value {
+        "camera" | "microphone" | "photos" | "contacts" | "calendar" | "location" |
+        "notifications" | "motion" => true
+        _ => false
+    }
+}
+
+priv fn ds_application_id(value: str) -> bool {
+    if value.len() < 3 || value.len() > 255 { return false }
+    let segments = value.split(".")
+    if segments.len() < 2 { return false }
+    for segment in segments {
+        if segment.is_empty() { return false }
+        let first = segment.byte(0)
+        if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+        for i in 1..segment.len() {
+            let c = segment.byte(i)
+            if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn ds_open_url(value: str) -> bool {
+    if value.len() < 1 || value.len() > 4096 { return false }
+    let sep = value.find("://") catch { NotFound { .. } => return false }
+    if sep == 0 { return false }
+    let first = value.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    for i in 1..sep {
+        let c = value.byte(i)
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 43 || c == 45 || c == 46) { return false }
+    }
+    let scheme = std.text.ascii_lower_str(value[0..sep].clone())
+    if scheme == "javascript" || scheme == "data" || scheme == "file" || scheme == "content" ||
+        scheme == "intent" || scheme == "about" { return false }
+    if sep + 3 >= value.len() { return false }
+    for i in sep + 3..value.len() {
+        let c = value.byte(i)
+        if c <= 32 || c == 127 { return false }
+    }
+    true
+}
+
+priv fn ds_action_name(value: str) -> bool {
+    ds_control_type(value)
+}
+
+/// Validate a human settings control against the advertised actions. The
+/// power-off action is always explicitly confirmed by the caller first.
+pub fn devices_surface_admit_control(target: DeviceTarget, control: DeviceControl) -> DevicesSurfaceControlAdmission {
+    let .Some(caps) = target.controls else {
+        return DevicesSurfaceControlAdmission { admitted: false, requires_confirmation: false, needs_refresh: false }
+    }
+    let kind = match control {
+        .Read => "read"
+        .Appearance { .. } => "appearance"
+        .TextSize { .. } => "textSize"
+        .Orientation { .. } => "orientation"
+        .ReduceMotion { .. } => "reduceMotion"
+        .Network { .. } => "network"
+        .Location { .. } => "location"
+        .Permission { .. } => "permission"
+        .OpenUrl { .. } => "openUrl"
+        .LaunchApp { .. } => "launchApp"
+        .PowerOff => "powerOff"
+        .Fold { .. } => "fold"
+    }
+    let admitted = caps.version == DEVICE_CONTROLS_VERSION && caps.actions.contains(kind)
+    if !admitted {
+        return DevicesSurfaceControlAdmission { admitted: false, requires_confirmation: false, needs_refresh: false }
+    }
+    let needs_refresh = kind != "powerOff" && kind != "read" && caps.actions.contains("read")
+    DevicesSurfaceControlAdmission {
+        admitted: true,
+        requires_confirmation: kind == "powerOff",
+        needs_refresh,
+    }
+}
+
+/// Encode one settings control as its strict wire object.
+pub fn devices_surface_control_json(control: DeviceControl) -> Option<str> {
+    match control {
+        .Read => .Some("{\"type\":\"read\"}")
+        .Appearance { value } => {
+            if value != "light" && value != "dark" { return .None }
+            .Some("{\"type\":\"appearance\",\"value\":${std.json.encode(value)}}")
+        }
+        .TextSize { value } => {
+            if value != "small" && value != "standard" && value != "large" && value != "extraLarge" {
+                return .None
+            }
+            .Some("{\"type\":\"textSize\",\"value\":${std.json.encode(value)}}")
+        }
+        .Orientation { value } => {
+            if value != "portrait" && value != "landscapeLeft" && value != "upsideDown" &&
+                value != "landscapeRight" { return .None }
+            .Some("{\"type\":\"orientation\",\"value\":${std.json.encode(value)}}")
+        }
+        .ReduceMotion { enabled } => {
+            let wire = if enabled { "true" } else { "false" }
+            .Some("{\"type\":\"reduceMotion\",\"enabled\":$wire}")
+        }
+        .Network { enabled } => {
+            let wire = if enabled { "true" } else { "false" }
+            .Some("{\"type\":\"network\",\"enabled\":$wire}")
+        }
+        .Location { latitude, longitude } => {
+            if !std.f64.is_finite(latitude) || latitude < -90.0 || latitude > 90.0 ||
+                !std.f64.is_finite(longitude) || longitude < -180.0 || longitude > 180.0 {
+                return .None
+            }
+            let lat = mirror_inputs_number(latitude)
+            let lon = mirror_inputs_number(longitude)
+            .Some("{\"type\":\"location\",\"latitude\":$lat,\"longitude\":$lon}")
+        }
+        .Permission { application_id, permission, decision } => {
+            if !ds_application_id(application_id) || !ds_permission(permission) ||
+                (decision != "grant" && decision != "revoke") { return .None }
+            .Some("{\"type\":\"permission\",\"applicationId\":${std.json.encode(application_id)},\"permission\":${std.json.encode(permission)},\"decision\":${std.json.encode(decision)}}")
+        }
+        .OpenUrl { url } => {
+            if !ds_open_url(url) { return .None }
+            .Some("{\"type\":\"openUrl\",\"url\":${std.json.encode(url)}}")
+        }
+        .LaunchApp { application_id } => {
+            if !ds_application_id(application_id) { return .None }
+            .Some("{\"type\":\"launchApp\",\"applicationId\":${std.json.encode(application_id)}}")
+        }
+        .PowerOff => .Some("{\"type\":\"powerOff\"}")
+        .Fold { angle } => {
+            if angle > 180 { return .None }
+            .Some("{\"type\":\"fold\",\"angle\":$angle}")
+        }
+    }
+}
+
+/// Encode one action body accepted by the device action route.
+pub fn devices_surface_action_json(action: DeviceHumanAction) -> Option<str> {
+    match action {
+        .Tap { frame_id, x, y } => {
+            if !uuid(frame_id) || !ds_unit(x) || !ds_unit(y) { return .None }
+            let xs = mirror_inputs_number(x)
+            let ys = mirror_inputs_number(y)
+            .Some("{\"kind\":\"tap\",\"frameId\":${std.json.encode(frame_id)},\"x\":$xs,\"y\":$ys}")
+        }
+        .Swipe { frame_id, x, y, end_x, end_y, duration_ms } => {
+            if !uuid(frame_id) || !ds_unit(x) || !ds_unit(y) || !ds_unit(end_x) || !ds_unit(end_y) ||
+                duration_ms < DEVICE_INPUT_DURATION_MIN || duration_ms > DEVICE_INPUT_DURATION_MAX {
+                return .None
+            }
+            let xs = mirror_inputs_number(x)
+            let ys = mirror_inputs_number(y)
+            let ex = mirror_inputs_number(end_x)
+            let ey = mirror_inputs_number(end_y)
+            .Some("{\"kind\":\"swipe\",\"frameId\":${std.json.encode(frame_id)},\"x\":$xs,\"y\":$ys,\"endX\":$ex,\"endY\":$ey,\"durationMs\":$duration_ms}")
+        }
+        .Text { text } => {
+            if text.is_empty() || text.len() > DEVICE_TEXT_MAX { return .None }
+            .Some("{\"kind\":\"text\",\"text\":${std.json.encode(text)}}")
+        }
+        .Key { key } => {
+            if key != "home" && key != "back" && key != "enter" && key != "backspace" {
+                return .None
+            }
+            .Some("{\"kind\":\"key\",\"key\":${std.json.encode(key)}}")
+        }
+        .Start => .Some("{\"kind\":\"start\"}")
+        .Fold { angle } => {
+            if angle > 180 { return .None }
+            .Some("{\"kind\":\"fold\",\"angle\":$angle}")
+        }
+        .Control { version, control } => {
+            if version != DEVICE_CONTROLS_VERSION { return .None }
+            let encoded = devices_surface_control_json(control)?
+            .Some("{\"kind\":\"control\",\"version\":$DEVICE_CONTROLS_VERSION,\"control\":$encoded}")
+        }
+    }
+}
+
+priv fn ds_unit(value: f64) -> bool {
+    std.f64.is_finite(value) && value >= 0.0 && value <= 1.0
+}
+
+/// Keep the last known hinge angle when a quiet read omits it. A read that
+/// cannot reach the hinge helper must not blank the pose label.
+pub fn devices_surface_merge_pose(
+    previous: Option<DeviceControlState>,
+    incoming: DeviceControlState,
+) -> DevicesSurfacePoseUpdate {
+    let previous_display: Option<str> = if previous is .Some(last) { last.active_display.clone() } else { .None }
+    let next_display = incoming.active_display.clone()
+    let display_switched = match previous_display {
+        .Some(before) => match next_display {
+            .Some(after) => before != after
+            .None => false
+        }
+        .None => false
+    }
+    let kept_angle: Option<u64> = match incoming.hinge_angle {
+        .Some(value) => .Some(value)
+        .None => match previous {
+            .Some(last) => last.hinge_angle
+            .None => .None
+        }
+    }
+    let state = DeviceControlState {
+        version: incoming.version,
+        appearance: incoming.appearance.clone(),
+        font_scale: incoming.font_scale,
+        reduce_motion: incoming.reduce_motion,
+        network_enabled: incoming.network_enabled,
+        hinge_angle: kept_angle,
+        active_display: incoming.active_display.clone(),
+    }
+    DevicesSurfacePoseUpdate { state, display_switched }
+}
+
+/// Effective hinge angle while dragging, folding, or at rest.
+pub fn devices_surface_effective_angle(
+    dragging: Option<u64>,
+    folding: Option<u64>,
+    hinge: Option<u64>,
+) -> Option<u64> {
+    if dragging is .Some(value) { return .Some(value) }
+    if folding is .Some(value) { return .Some(value) }
+    hinge
+}
+
+/// Exact pose msgid for a hinge angle; intermediate angles remain numeric.
+pub fn devices_surface_pose_name(angle: u64) -> str {
+    if angle == 0 { "Closed" }
+    else if angle == 90 { "Half open" }
+    else if angle == 180 { "Open" }
+    else { "$angle°" }
+}
+
+/// Exact display msgid for a known active display.
+pub fn devices_surface_display_name(display: Option<str>) -> str {
+    match display {
+        .Some(value) => if value == "inner" { "Inner display" } else if value == "outer" { "Outer display" } else { "" }
+        .None => ""
+    }
+}
+
+/// Compose the localized pose label shown in fold controls.
+pub fn devices_surface_fold_pose(angle: Option<u64>, display: Option<str>) -> str {
+    let pose = if angle is .Some(value) { devices_surface_pose_name(value) } else { "" }
+    let shown = devices_surface_display_name(display)
+    if pose.is_empty() { return shown }
+    if shown.is_empty() { return pose }
+    "$pose · $shown"
+}
+
+/// The first frame id from a snapshot stays valid only for the exact frame.
+pub fn devices_surface_frame_input_valid(frame: Option<DeviceFrame>, frame_id: str) -> bool {
+    if frame_id.is_empty() { return false }
+    match frame {
+        .Some(value) => value.id == frame_id
+        .None => false
+    }
+}
+
+/// Two-axis orbit rotation held by the view-only 3D preview.
+@derive(Copy)
+pub struct DevicesSurfaceOrbit {
+    pub x: f64
+    pub y: f64
+}
+
+/// Parse a numeric orbit adjustment step clamped to the preview stage box.
+pub fn devices_surface_orbit_adjust(x: f64, y: f64, key: str) -> DevicesSurfaceOrbit {
+    if key == "Home" { return DevicesSurfaceOrbit { x: -8.0, y: 14.0 } }
+    let next_x = if key == "ArrowUp" { x - 5.0 } else if key == "ArrowDown" { x + 5.0 } else { x }
+    let next_y = if key == "ArrowLeft" { y - 5.0 } else if key == "ArrowRight" { y + 5.0 } else { y }
+    DevicesSurfaceOrbit { x: std.f64.clamp(next_x, -30.0, 30.0), y: std.f64.clamp(next_y, -40.0, 40.0) }
+}
+
+/// Whether a descriptor advertises the negotiated device-workspace v1 surface.
+pub fn devices_surface_supports_workspace(capabilities_json: str) -> bool {
+    if capabilities_json.is_empty() || capabilities_json.len() > 1024 * 1024 { return false }
+    return devices_surface_workspace_capable(capabilities_json) catch { std.json.Bad { .. } => false }
+}
+
+priv fn devices_surface_workspace_capable(capabilities_json: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(capabilities_json)
+    if !(root.kind()? is .Object) { return false }
+    let .Some(workspace) = root.get_field("deviceWorkspace")? else { return false }
+    if !(workspace.kind()? is .Object) { return false }
+    devices_surface_version_listed(workspace, DEVICE_WORKSPACE_VERSION)?
+}
+
+/// Whether the descriptor advertises both workspace v1 and h264 live preview.
+pub fn devices_surface_supports_live_preview(capabilities_json: str) -> bool {
+    if !devices_surface_supports_workspace(capabilities_json) { return false }
+    return devices_surface_live_preview_capable(capabilities_json) catch { std.json.Bad { .. } => false }
+}
+
+priv fn devices_surface_live_preview_capable(capabilities_json: str) -> bool fails { std.json.Bad } {
+    let root = std.json.Cursor.new(capabilities_json)
+    let .Some(workspace) = root.get_field("deviceWorkspace")? else { return false }
+    let .Some(capability) = workspace.get_field("livePreview")? else { return false }
+    if !(capability.kind()? is .Object) { return false }
+    if !devices_surface_version_listed(capability, DEVICE_WORKSPACE_VERSION)? { return false }
+    let .Some(modes) = capability.get_field("modes")? else { return false }
+    if !(modes.kind()? is .Array) { return false }
+    while modes.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Str) { continue }
+        if entry.as_str()? == "h264" { return true }
+    }
+    false
+}
+
+priv fn devices_surface_version_listed(row: std.json.Cursor, version: u64) -> bool fails { std.json.Bad } {
+    let .Some(list) = row.get_field("versions")? else { return false }
+    if !(list.kind()? is .Array) { return false }
+    while list.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Number) { continue }
+        let number = entry.as_u64() catch { std.json.Bad { .. } => continue }
+        if number == version { return true }
+    }
+    false
+}
+
+/// Route path for attaching one device on the captured host thread.
+pub fn devices_surface_attach_path(host_thread: str) -> Option<str> {
+    if host_thread.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices")
+}
+
+/// Route path for detaching one leased session.
+pub fn devices_surface_detach_path(host_thread: str, session_id: str) -> Option<str> {
+    if host_thread.is_empty() || session_id.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices/${encode_param(session_id)}/detach")
+}
+
+/// Route path for retrieving a bounded snapshot frame.
+pub fn devices_surface_frame_path(host_thread: str, session_id: str) -> Option<str> {
+    if host_thread.is_empty() || session_id.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices/${encode_param(session_id)}/frame")
+}
+
+/// Route path for retrieving the bounded accessibility tree.
+pub fn devices_surface_inspect_path(host_thread: str, session_id: str) -> Option<str> {
+    if host_thread.is_empty() || session_id.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices/${encode_param(session_id)}/accessibility")
+}
+
+/// Route path for one device action or settings control.
+pub fn devices_surface_action_path(host_thread: str, session_id: str) -> Option<str> {
+    if host_thread.is_empty() || session_id.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices/${encode_param(session_id)}/actions")
+}
+
+/// Route path for adopting an agent-opened lease on one thread.
+pub fn devices_surface_adopt_path(host_thread: str) -> Option<str> {
+    if host_thread.is_empty() { return .None }
+    .Some("/api/threads/${encode_param(host_thread)}/devices/adopt")
+}
+
+/// Initial orbit rotation of the flat preview stage.
+pub fn devices_surface_orbit_default() -> DevicesSurfaceOrbit {
+    DevicesSurfaceOrbit { x: -8.0, y: 14.0 }
+}

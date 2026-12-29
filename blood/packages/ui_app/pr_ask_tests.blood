@@ -1,0 +1,270 @@
+/// End-to-end Harness tests for "Ask about this pull request" across Electron,
+/// desktop PWA, narrow desktop drawer and compact (<768px) layouts.
+namespace ui_app
+
+priv const PR_ASK_AGENT_JSON: str = r#"{"kind":"agent-a","installed":true,"authState":"authenticated","label":"Agent A","capabilities":{"presentationMode":"gui","modes":["agent"],"models":[{"id":"fast-1","label":"Fast 1"}]}}"#
+
+priv fn pr_ask_test_harness(surface: Surface, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, true)?
+    model.connection.scopes = protocol.ALL_SCOPES
+    model.connection.providers = [state.agent(std.json.Cursor.new(PR_ASK_AGENT_JSON))?]
+    model.connection.refresh_picker()?
+    model.page = .Home
+    model.open_pullreq()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    let entries = ui_pr_vlist([
+        ui_pr_summary(1, "Fix the pixel renderer", "fix/pixels", "2026-07-13T11:00:00.000Z", "")
+    ])
+    ui_pr_accept_list(mut h, entries)
+    let key = protocol.entry_key(h.model.pullreq.entries[0])
+    assert h.model.select_pullreq(key)
+    ui_pr_finish_detail(mut h, 1, "Fix the pixel renderer", "Renders pixels correctly.", "fix/pixels", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    h.model.reconcile()
+    h.redraw()
+    move h
+}
+
+priv fn pr_ask_take_op(mut m: Model, op: str, proc_name: str = "") -> Option<protocol.Request> {
+    let guard = 0u64
+    while guard < 16 {
+        guard += 1
+        let .Some(req) = m.connection.take() else { return .None }
+        let called_opt: Option<str> = try protocol.call_name(req.body)
+        let called = called_opt ?? ""
+        if req.operation == op && (proc_name.is_empty() || called == proc_name) {
+            return .Some(move req)
+        }
+        if req.method == "SEND" { continue }
+        let _ = m.connection.accept(req, 200, "{\"ok\":true}", "")
+        m.reconcile()
+    }
+    .None
+}
+
+priv fn pr_ask_history_reply(thread_id: str) -> str {
+    let thread = "{\"id\":${std.json.encode(thread_id)},\"projectId\":\"project-fixture-001\",\"title\":\"PR #1: Fix the pixel renderer\",\"agentKind\":\"agent-a\",\"config\":{\"model\":\"fast-1\",\"mode\":\"agent\"},\"status\":\"idle\",\"attention\":\"none\",\"archived\":false,\"canResumeWithConfig\":true,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-08-12T10:01:00.000Z\",\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+    let items = r#"[{"id":"pa-u1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"Explain this diff"}]},"streams":{}},{"id":"pa-a1","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"The PR updates **src/a.ts**."}]},"streams":{}}]"#
+    let turns = r#"[{"startedAt":"2026-08-12T10:01:00.000Z","endedAt":"2026-08-12T10:01:05.000Z","anchorItemId":"pa-a1"}]"#
+    "{\"snapshotSeq\":60,\"thread\":$thread,\"runtimeItems\":$items,\"runtimeNextCursor\":null,\"completedTurns\":$turns,\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+}
+
+test "PR Ask opens from desktop floating button, launches thread, renders transcript, follows up, stops and opens as thread" {
+    let h = provide { std.sys.Host } { pr_ask_test_harness(.Desktop, 1280.0, 800.0)? }
+    let fab = "surface/pullreq/desktop/detail/pr-ask-fab/trigger/action"
+    assert h.find(fab).is_some()
+    assert h.click(fab)
+    h.redraw()
+
+    assert h.model.pr_ask_open()
+    let panel = "surface/pullreq/desktop/pr-ask-panel"
+    assert h.speak("$panel/header/title").contains("Ask about PR #1")
+    assert h.find("$panel/body/intro").is_some()
+    assert h.scene.focused() == pr_ask_prompt_id(h.model, 0)
+
+    h.input(.Commit { text: "Explain this diff" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+
+    let .Some(start_req) = pr_ask_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    assert start_req.body.contains("Explain this diff") && start_req.body.contains("Fix the pixel renderer")
+    let tid = std.json.Cursor.new(start_req.body).field("payload")?.field("threadId")?.as_str()?
+    assert h.model.is_auxiliary_thread(tid)
+    assert h.model.connection.accept(start_req, 200, "{\"result\":{\"threadId\":${std.json.encode(tid)}}}", "")
+    h.model.reconcile()
+
+    let .Some(hist_req) = pr_ask_take_op(mut h.model, "thread-history") else { assert false; return }
+    assert hist_req.path.contains(tid)
+    assert h.model.connection.accept(hist_req, 200, pr_ask_history_reply(tid), "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert h.find("$panel/body/transcript/items/item/#0").is_some()
+    assert h.find("$panel/body/transcript/items/item/#1").is_some()
+
+    h.model.connection.workspace.threads.push(state.Thread {
+        id: tid.clone(), project: "project-fixture-001", title: "PR #1: Fix the pixel renderer"
+        provider: "agent-a", presentation: "gui", status: "idle", attention: "none"
+        updated: "2026-12-29T17:00:00Z", raw: "", config: r#"{"model":"fast-1","mode":"agent"}"#
+    })
+    h.model.connection.revision += 1
+    h.model.reconcile()
+
+    h.input(.Focus(pr_ask_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "Check edge cases" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    let .Some(send_req) = pr_ask_take_op(mut h.model, "thread-send") else { assert false; return }
+    assert send_req.path.contains(tid) && send_req.body.contains("Check edge cases")
+    assert h.model.connection.accept(send_req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    if pr_ask_take_op(mut h.model, "thread-history") is .Some(refresh_req) {
+        assert h.model.connection.accept(refresh_req, 200, pr_ask_history_reply(tid), "")
+        h.model.reconcile()
+    }
+
+    let last = h.model.connection.workspace.threads.len() - 1
+    h.model.connection.workspace.threads[last].status = "working"
+    h.model.connection.revision += 1
+    h.model.reconcile()
+    h.redraw()
+    assert h.click("$panel/body/compose/card/tools/stop/action")
+    let .Some(stop_req) = pr_ask_take_op(mut h.model, "thread-interrupt") else { assert false; return }
+    assert stop_req.path.contains(tid)
+    assert h.model.connection.accept(stop_req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+
+    h.model.connection.workspace.threads[last].status = "idle"
+    h.model.connection.revision += 1
+    h.model.reconcile()
+    h.redraw()
+    assert h.click("$panel/header/open-thread/action")
+    h.redraw()
+    assert !h.model.pullreq.open
+    assert h.model.page == .Conversation && h.model.connection.timeline.thread == tid
+    assert !h.model.is_auxiliary_thread(tid)
+    let .Some(main_hist) = pr_ask_take_op(mut h.model, "thread-history") else { assert false; return }
+    assert main_hist.path.contains(tid)
+}
+
+test "PR Ask launch failure shows Retry and review thread ask opens chat with comment context" {
+    let h = provide { std.sys.Host } { pr_ask_test_harness(.Desktop, 1280.0, 800.0)? }
+    assert h.click("surface/pullreq/desktop/detail/pr-ask-fab/trigger/action")
+    h.redraw()
+    h.input(.Focus(pr_ask_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "Check safety" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    let .Some(first_req) = pr_ask_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    let first_tid = std.json.Cursor.new(first_req.body).field("payload")?.field("threadId")?.as_str()?
+    assert h.model.connection.accept(first_req, 500, "{\"error\":\"boom\"}", "")
+    h.model.reconcile()
+    h.redraw()
+
+    let retry = "surface/pullreq/desktop/pr-ask-panel/body/error-state/retry/action"
+    assert h.find(retry).is_some()
+    assert h.click(retry)
+    h.redraw()
+    let .Some(retry_req) = pr_ask_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    let retry_tid = std.json.Cursor.new(retry_req.body).field("payload")?.field("threadId")?.as_str()?
+    assert retry_tid == first_tid
+
+    let h2 = provide { std.sys.Host } { pr_ask_test_harness(.Desktop, 1280.0, 800.0)? }
+    assert h2.click("surface/pullreq/desktop/detail/detail-pane/content/conversation/thread/#0/head/ask/action")
+    h2.redraw()
+    assert h2.model.pr_ask_open()
+    let .Some(ctx_req) = pr_ask_take_op(mut h2.model, "procedure-call", "startThread") else { assert false; return }
+    assert ctx_req.body.contains("Inline note")
+}
+
+test "PR Ask works across Electron, desktop PWA, narrow desktop drawer and compact (<768px) layouts" {
+    let cases = [
+        (Surface.Desktop, 1280.0f32, 800.0f32),
+        (Surface.Browser, 1024.0f32, 768.0f32),
+        (Surface.Browser, 840.0f32, 768.0f32),
+        (Surface.Browser, 390.0f32, 844.0f32),
+    ]
+    for entry in cases {
+        let (surface, width, height) = entry
+        let h = provide { std.sys.Host } { pr_ask_test_harness(surface, width, height)? }
+        let small = surface == .Browser && width < 768.0
+        let trigger = if small {
+            "surface/pullreq/compact/compact-bar/ask/action"
+        } else {
+            "surface/pullreq/desktop/detail/pr-ask-fab/trigger/action"
+        }
+        assert h.click(trigger)
+        h.redraw()
+        let _ = h.settle(300)
+        h.redraw()
+        assert h.model.pr_ask_open()
+        let surface_path = if small {
+            "surface/pullreq/compact/pr-ask-page"
+        } else if width < 980.0 {
+            "surface/pr-ask-drawer/place/panel/pr-ask-panel"
+        } else {
+            "surface/pullreq/desktop/pr-ask-panel"
+        }
+        let .Some(box) = h.find(surface_path) else { assert false; return }
+        assert box.x >= 0.0 && box.x + box.w <= width + 1.0 && box.h > 0.0
+        let close_path = if small {
+            "surface/pullreq/compact/pr-ask-page/compact-header/back/action"
+        } else {
+            "$surface_path/header/close/action"
+        }
+        assert h.click(close_path)
+        h.redraw()
+        assert !h.model.pr_ask_open()
+    }
+}
+
+test "PR Ask transcript controls isolate from main chat and rejected follow-up removes optimistic row" {
+    let h = provide { std.sys.Host } { pr_ask_test_harness(.Desktop, 1280.0, 800.0)? }
+    let main_raw = r#"{"snapshotSeq":10,"thread":{"id":"thread-fixture-001","projectId":"project-fixture-001","title":"Fixture thread","agentKind":"agent-a","config":{"model":"fast-1","mode":"agent"},"status":"idle","attention":"none","archived":false,"canResumeWithConfig":true,"done":false,"starred":false,"presentationMode":"gui","createdAt":"2026-08-12T10:01:00.000Z","updatedAt":"2026-08-12T10:02:00.000Z"},"runtimeItems":[{"id":"pm-u1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"Main prompt"}]},"streams":{}},{"id":"pm-t1","type":"command_execution","state":"completed","payload":{"command":"echo main","exitCode":0},"streams":{"command_output":"main out"}},{"id":"pm-a1","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"Main answer"}]},"streams":{}}],"runtimeNextCursor":null,"completedTurns":[{"startedAt":"2026-08-12T10:01:00.000Z","endedAt":"2026-08-12T10:01:05.000Z","anchorItemId":"pm-a1"}],"completedTurnsNextCursor":null,"contextUsage":null,"updatedAt":"2026-08-12T10:02:00.000Z"}"#
+    let main_tl = state.history(main_raw, "seed")?
+    main_tl.project_tools(h.model.connection.tools)
+    h.model.connection.timeline = move main_tl
+
+    assert h.click("surface/pullreq/desktop/detail/pr-ask-fab/trigger/action")
+    h.redraw()
+    h.input(.Commit { text: "Explain this diff" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    let .Some(start_req) = pr_ask_take_op(mut h.model, "procedure-call", "startThread") else { assert false; return }
+    let tid = std.json.Cursor.new(start_req.body).field("payload")?.field("threadId")?.as_str()?
+    assert h.model.connection.accept(start_req, 200, "{\"result\":{\"threadId\":${std.json.encode(tid)}}}", "")
+    h.model.reconcile()
+
+    let .Some(hist_req) = pr_ask_take_op(mut h.model, "thread-history") else { assert false; return }
+    let hist_thread = "{\"id\":${std.json.encode(tid)},\"projectId\":\"project-fixture-001\",\"title\":\"PR #1: Fix the pixel renderer\",\"agentKind\":\"agent-a\",\"config\":{\"model\":\"fast-1\",\"mode\":\"agent\"},\"status\":\"idle\",\"attention\":\"none\",\"archived\":false,\"canResumeWithConfig\":true,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-08-12T10:01:00.000Z\",\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+    let hist_items = r#"[{"id":"pa-u1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"Explain this diff"}]},"streams":{}},{"id":"pa-t1","type":"command_execution","state":"completed","payload":{"command":"echo pr","exitCode":0},"streams":{"command_output":"pr out"}},{"id":"pa-a1","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"PR specific answer"}]},"streams":{}}]"#
+    let hist_turns = r#"[{"startedAt":"2026-08-12T10:01:00.000Z","endedAt":"2026-08-12T10:01:05.000Z","anchorItemId":"pa-a1"}]"#
+    let hist_body = "{\"snapshotSeq\":60,\"thread\":$hist_thread,\"runtimeItems\":$hist_items,\"runtimeNextCursor\":null,\"completedTurns\":$hist_turns,\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"updatedAt\":\"2026-08-12T10:02:00.000Z\"}"
+    assert h.model.connection.accept(hist_req, 200, hist_body, "")
+    h.model.reconcile()
+    h.redraw()
+
+    let panel = "surface/pullreq/desktop/pr-ask-panel"
+    assert h.click("$panel/body/transcript/items/item/#1/tool/header/hug/show")
+    h.redraw()
+    assert h.model.pr_ask.transcript.timeline.items[1].tool is .Some(pt) && pt.expanded
+    assert h.model.connection.timeline.items[1].tool is .Some(mt) && !mt.expanded
+
+    assert h.click("$panel/body/transcript/items/item/#2/time/actions/copy/action")
+    h.redraw()
+    assert h.model.selection.owner == "pa-a1" && h.model.selection.source == "PR specific answer"
+
+    let pa_rev = h.model.pr_ask.transcript.timeline.revision
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.prompt_action(.Revert { index: FEED_PR_ASK, revision: pa_rev }, mut cmds)
+    assert !h.model.revert.open
+
+    h.model.connection.workspace.threads.push(state.Thread {
+        id: tid.clone(), project: "project-fixture-001", title: "PR #1: Fix the pixel renderer"
+        provider: "agent-a", presentation: "gui", status: "idle", attention: "none"
+        updated: "2026-12-29T17:00:00Z", raw: "", config: r#"{"model":"fast-1","mode":"agent"}"#
+    })
+    h.model.connection.revision += 1
+    h.model.reconcile()
+
+    let before_count = h.model.pr_ask.transcript.timeline.items.len()
+    h.input(.Focus(pr_ask_prompt_id(h.model, 0)))
+    h.input(.Commit { text: "Rejected follow-up" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.pr_ask.transcript.timeline.items.len() == before_count + 1
+
+    let .Some(send_req) = pr_ask_take_op(mut h.model, "thread-send") else { assert false; return }
+    assert h.model.connection.accept(send_req, 400, "{\"error\":\"rejected\"}", "")
+    h.model.reconcile()
+    h.redraw()
+
+    assert h.model.pr_ask.transcript.timeline.items.len() == before_count
+    assert h.model.pr_ask.doc.value() == "Rejected follow-up"
+}

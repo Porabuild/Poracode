@@ -1,0 +1,1071 @@
+namespace state
+
+priv fn drt_content(text: str) -> protocol.DraftDeliveryContent {
+    protocol.DraftDeliveryContent { segments: [protocol.prompt_text(text)] }
+}
+
+priv fn drt_same_content(a: protocol.DraftDeliveryContent,
+    b: protocol.DraftDeliveryContent) -> bool {
+    protocol.draft_delivery_content_json(a) == protocol.draft_delivery_content_json(b)
+}
+
+priv fn drt_record_from_checkpoint(checkpoint: DraftDeliveryCheckpoint)
+    -> protocol.DraftReconcileRecord {
+    protocol.DraftReconcileRecord {
+        format_version: checkpoint.format_version,
+        draft_id: checkpoint.draft_id.clone(),
+        revision: checkpoint.revision,
+        content: checkpoint.content.clone(),
+        has_selection: checkpoint.has_selection,
+        selection_json: checkpoint.selection_json.clone(),
+        has_legacy_fingerprint: checkpoint.has_legacy_fingerprint,
+        legacy_fingerprint: checkpoint.legacy_fingerprint.clone()
+    }
+}
+
+priv struct DrtStorage {
+    pub entries: Vec<DraftReconcileStorageEntry> = []
+}
+
+priv fn DrtStorage.get(storage: DrtStorage, role: DraftReconcileStorageRole, kind: str,
+    owner_id: str) -> Option<str> {
+    for entry in storage.entries {
+        if entry.role == role && entry.draft_kind == kind && entry.owner_id == owner_id {
+            return .Some(entry.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn DrtStorage.set(mut storage: DrtStorage, role: DraftReconcileStorageRole, kind: str,
+    owner_id: str, value: str) {
+    for index in 0..storage.entries.len() {
+        if storage.entries[index].role == role && storage.entries[index].draft_kind == kind &&
+            storage.entries[index].owner_id == owner_id {
+            storage.entries[index].value = value.clone()
+            return
+        }
+    }
+    storage.entries.push(DraftReconcileStorageEntry {
+        role: role,
+        draft_kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        value: value.clone()
+    })
+}
+
+priv fn DrtStorage.remove(mut storage: DrtStorage, role: DraftReconcileStorageRole, kind: str,
+    owner_id: str) -> bool {
+    for index in 0..storage.entries.len() {
+        if storage.entries[index].role == role && storage.entries[index].draft_kind == kind &&
+            storage.entries[index].owner_id == owner_id {
+            let _ = storage.entries.try_remove(index)
+            return true
+        }
+    }
+    false
+}
+
+priv fn DrtStorage.snapshot(storage: DrtStorage) -> Vec<DraftReconcileStorageEntry> {
+    storage.entries.clone()
+}
+
+priv fn drt_journal_key(writer_id: str, kind: str, owner_id: str) -> str {
+    "journal:${writer_id}:${kind}:${owner_id}"
+}
+
+priv fn drt_journal_raw(writer_id: str, kind: str, owner_id: str, base_present: bool,
+    base: str, removal: bool, record_json: str) -> str {
+    let key = drt_journal_key(writer_id, kind, owner_id)
+    "raw:${key}:${base_present}:${base}:${removal}:${record_json}"
+}
+
+priv fn drt_make_journal(writer_id: str, kind: str, owner_id: str, base: Option<str>,
+    removal: bool, record: protocol.DraftReconcileRecord) -> DraftReconcileJournal {
+    let base_present = base.is_some()
+    let base_value = base.clone() ?? ""
+    let record_json = if removal {
+        "null"
+    } else {
+        protocol.draft_reconcile_record_json(record)
+    }
+    let key = drt_journal_key(writer_id, kind, owner_id)
+    let raw = drt_journal_raw(writer_id, kind, owner_id, base_present, base_value,
+        removal, record_json)
+    DraftReconcileJournal {
+        key: move key,
+        raw: move raw,
+        draft_kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        name_valid: true,
+        base_present: base_present,
+        base: move base_value,
+        removal: removal,
+        record_valid: !removal,
+        record: record.clone(),
+        record_json: move record_json
+    }
+}
+
+priv fn drt_apply(mut storage: DrtStorage, mut journals: Vec<DraftReconcileJournal>,
+    mut delivery: DraftDelivery, effects: Vec<DraftReconcileEffect>) {
+    for effect in effects {
+        if effect.kind == .StorageSet {
+            storage.set(effect.role, effect.draft_kind, effect.owner_id,
+                effect.value)
+        } else if effect.kind == .StorageRemove {
+            let _ = storage.remove(effect.role, effect.draft_kind, effect.owner_id)
+        } else if effect.kind == .WriteJournal {
+            let record_json = if effect.removal {
+                "null"
+            } else {
+                protocol.draft_reconcile_record_json(effect.record)
+            }
+            let key = drt_journal_key(effect.writer_id, effect.draft_kind,
+                effect.owner_id)
+            let raw = drt_journal_raw(effect.writer_id, effect.draft_kind,
+                effect.owner_id, effect.base_present, effect.base, effect.removal,
+                record_json)
+            let entry = DraftReconcileJournal {
+                key: move key,
+                raw: move raw,
+                draft_kind: effect.draft_kind.clone(),
+                owner_id: effect.owner_id.clone(),
+                name_valid: true,
+                base_present: effect.base_present,
+                base: effect.base.clone(),
+                removal: effect.removal,
+                record_valid: !effect.removal,
+                record: effect.record.clone(),
+                record_json: move record_json
+            }
+            let found: Option<u64> = .None
+            for index in 0..journals.len() {
+                if journals[index].key == entry.key { found = .Some(index); break }
+            }
+            match found {
+                .Some(index) => journals[index] = entry,
+                .None => journals.push(entry)
+            }
+        } else if effect.kind == .RemoveJournal {
+            let found: Option<u64> = .None
+            for index in 0..journals.len() {
+                if journals[index].key == effect.key && journals[index].raw == effect.raw {
+                    found = .Some(index)
+                    break
+                }
+            }
+            match found {
+                .Some(index) => { let _ = journals.try_remove(index) }
+                .None => ()
+            }
+        } else if effect.kind == .BackupRecovery {
+            let _ = draft_reconcile_apply_backup(mut delivery, effect.backup)
+        }
+    }
+}
+
+priv fn drt_find_content(loaded: Vec<DraftReconcileLoaded>, owner_id: str)
+    -> Option<protocol.DraftDeliveryContent> {
+    for entry in loaded {
+        if entry.owner_id == owner_id { return .Some(entry.content.clone()) }
+    }
+    .None
+}
+
+priv fn drt_load(mut window: DraftReconcileWindow, mut storage: DrtStorage,
+    mut journals: Vec<DraftReconcileJournal>, mut delivery: DraftDelivery, kind: str)
+    -> Vec<DraftReconcileLoaded> {
+    let loaded = draft_reconcile_load(mut window, kind, storage.snapshot(), journals)
+    let effects = draft_reconcile_take_effects(mut window)
+    drt_apply(mut storage, mut journals, mut delivery, effects)
+    move loaded
+}
+
+priv fn drt_checkpoint(mut window: DraftReconcileWindow, mut storage: DrtStorage,
+    mut journals: Vec<DraftReconcileJournal>, mut delivery: DraftDelivery, kind: str,
+    owner_id: str, content: protocol.DraftDeliveryContent) -> DraftReconcileCheckpointResult {
+    let result = draft_reconcile_checkpoint(mut window, kind, owner_id, content,
+        storage.snapshot(), journals)
+    let effects = draft_reconcile_take_effects(mut window)
+    drt_apply(mut storage, mut journals, mut delivery, effects)
+    if result.ok {
+        let flush = draft_reconcile_flush_scope(mut window, kind, owner_id, storage.snapshot(),
+            journals)
+        let flush_effects = draft_reconcile_take_effects(mut window)
+        drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+        if !flush.ok {
+            return DraftReconcileCheckpointResult {
+                ok: false,
+                checkpoint: result.checkpoint.clone(),
+                failure: flush.failure.clone()
+            }
+        }
+    }
+    result
+}
+
+priv fn drt_acknowledge(mut window: DraftReconcileWindow, mut storage: DrtStorage,
+    mut journals: Vec<DraftReconcileJournal>, mut delivery: DraftDelivery,
+    checkpoint: DraftDeliveryCheckpoint) -> DraftReconcileAcknowledgeResult {
+    let flush = draft_reconcile_flush_scope(mut window, checkpoint.kind, checkpoint.owner_id,
+        storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut window)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    if !flush.ok {
+        return DraftReconcileAcknowledgeResult { failure: flush.failure.clone() }
+    }
+    let result = draft_reconcile_acknowledge(mut window, checkpoint, storage.snapshot(),
+        journals)
+    let effects = draft_reconcile_take_effects(mut window)
+    drt_apply(mut storage, mut journals, mut delivery, effects)
+    result
+}
+
+priv fn drt_count_kind(effects: Vec<DraftReconcileEffect>,
+    kind: DraftReconcileEffectKind) -> u64 {
+    let count = 0
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn drt_schedule_generation(effects: Vec<DraftReconcileEffect>) -> u64 {
+    for effect in effects {
+        if effect.kind == .ScheduleFlush { return effect.generation }
+    }
+    0
+}
+
+test "starts a new draft after another window acknowledges the cached draft" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let quick = draft_reconcile_window_new("quick")
+    let result = drt_checkpoint(mut quick, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("submitted"))
+    assert result.ok
+    let checkpoint = result.checkpoint.clone()
+    assert drt_same_content(checkpoint.content, drt_content("submitted"))
+    let raw = storage.get(.Record, "project", "p")
+    assert raw.is_some()
+    let old_value = raw.clone() ?? ""
+    let main = draft_reconcile_window_new("main")
+    let loaded = drt_load(mut main, mut storage, mut journals, mut delivery, "project")
+    let content = drt_find_content(loaded, "p")
+    assert content is .Some(value) && drt_same_content(value, drt_content("submitted"))
+    let acknowledged = drt_acknowledge(mut quick, mut storage, mut journals, mut delivery,
+        checkpoint)
+    assert acknowledged.acknowledged && acknowledged.retire_requested
+    assert storage.get(.Record, "project", "p").is_none()
+    assert draft_reconcile_storage_removed(mut main, "project", "p", old_value)
+    let next = drt_checkpoint(mut main, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("next draft"))
+    assert next.ok && next.checkpoint.draft_id != checkpoint.draft_id
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("next draft"))
+}
+
+test "retires an exact submitted journal even when it has an earlier base" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let result = drt_checkpoint(mut store, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("submitted"))
+    assert result.ok
+    let checkpoint = result.checkpoint.clone()
+    let record = drt_record_from_checkpoint(checkpoint)
+    journals.push(drt_make_journal("old-window", "project", "p", .None, false, record))
+    let other_record = protocol.DraftReconcileRecord {
+        draft_id: "different-draft",
+        revision: 1,
+        content: drt_content("other work")
+    }
+    journals.push(drt_make_journal("other-window", "project", "p", .None, false,
+        other_record))
+    let acknowledged = drt_acknowledge(mut store, mut storage, mut journals, mut delivery,
+        checkpoint)
+    assert acknowledged.acknowledged
+    assert storage.get(.Record, "project", "p").is_none()
+    assert journals.len() == 1
+    assert journals[0].record.draft_id == "different-draft"
+}
+
+test "keeps the write fence when a local edit is already pending during retirement" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let quick = draft_reconcile_window_new("quick")
+    let result = drt_checkpoint(mut quick, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("submitted"))
+    assert result.ok
+    let main = draft_reconcile_window_new("main")
+    let loaded = drt_load(mut main, mut storage, mut journals, mut delivery, "project")
+    assert drt_find_content(loaded, "p").is_some()
+    draft_reconcile_save(mut main, "project", "p", drt_content("unsaved edit"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut main)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    assert draft_reconcile_pending_count(main) == 1
+    let acknowledged = drt_acknowledge(mut quick, mut storage, mut journals, mut delivery,
+        result.checkpoint)
+    assert acknowledged.acknowledged
+    assert storage.get(.Record, "project", "p").is_none()
+    let flush = draft_reconcile_flush_required(mut main, storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut main)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert !flush.ok && flush.failure.message.contains("another window")
+    assert storage.get(.Record, "project", "p").is_none()
+    assert draft_reconcile_pending_count(main) == 1
+}
+
+test "accepts an already-retired removal without overwriting a new draft" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let quick = draft_reconcile_window_new("quick")
+    let result = drt_checkpoint(mut quick, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("submitted"))
+    assert result.ok
+    let main = draft_reconcile_window_new("main")
+    let loaded = drt_load(mut main, mut storage, mut journals, mut delivery, "project")
+    assert drt_find_content(loaded, "p").is_some()
+    draft_reconcile_remove(mut main, "project", "p", false, storage.snapshot(), journals)
+    let remove_effects = draft_reconcile_take_effects(mut main)
+    drt_apply(mut storage, mut journals, mut delivery, remove_effects)
+    let acknowledged = drt_acknowledge(mut quick, mut storage, mut journals, mut delivery,
+        result.checkpoint)
+    assert acknowledged.acknowledged
+    assert storage.get(.Record, "project", "p").is_none()
+    let flush = draft_reconcile_flush_required(mut main, storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut main)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert flush.ok && storage.get(.Record, "project", "p").is_none()
+    let another = draft_reconcile_window_new("another")
+    let created = drt_checkpoint(mut another, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("new draft"))
+    assert created.ok
+    assert storage.get(.Record, "project", "p").is_some()
+    draft_reconcile_remove(mut main, "project", "p", false, storage.snapshot(), journals)
+    let remove_effects2 = draft_reconcile_take_effects(mut main)
+    drt_apply(mut storage, mut journals, mut delivery, remove_effects2)
+    let flush2 = draft_reconcile_flush_required(mut main, storage.snapshot(), journals)
+    let flush_effects2 = draft_reconcile_take_effects(mut main)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects2)
+    assert !flush2.ok && flush2.failure.message.contains("another window")
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("new draft"))
+}
+
+test "migrates a released v1 checkpoint without deleting later edits from an older tab" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let legacy_content = drt_content("old tab")
+    let legacy = protocol.draft_delivery_content_json(legacy_content)
+    storage.set(.Legacy, "project", "p", legacy)
+    let first = draft_reconcile_window_new("first")
+    let loaded = drt_load(mut first, mut storage, mut journals, mut delivery, "project")
+    let first_content = drt_find_content(loaded, "p")
+    assert first_content is .Some(value) && drt_same_content(value, legacy_content)
+    let result = drt_checkpoint(mut first, mut storage, mut journals, mut delivery,
+        "project", "p", legacy_content)
+    assert result.ok && result.checkpoint.revision == 0 && result.checkpoint.has_legacy_fingerprint
+    let acknowledged = drt_acknowledge(mut first, mut storage, mut journals, mut delivery,
+        result.checkpoint)
+    assert acknowledged.acknowledged
+    assert storage.get(.Legacy, "project", "p") is .Some(value) && value == legacy
+    let marker = storage.get(.Migration, "project", "p")
+    assert marker is .Some(value) &&
+        value == protocol.draft_reconcile_legacy_fingerprint(legacy)
+    assert storage.get(.Record, "project", "p").is_none()
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    assert drt_find_content(fresh_loaded, "p").is_none()
+    let edited_content = drt_content("older tab edited again")
+    let edited = protocol.draft_delivery_content_json(edited_content)
+    storage.set(.Legacy, "project", "p", edited)
+    let fresh2 = draft_reconcile_window_new("fresh2")
+    let fresh2_loaded = drt_load(mut fresh2, mut storage, mut journals, mut delivery, "project")
+    let fresh2_content = drt_find_content(fresh2_loaded, "p")
+    assert fresh2_content is .Some(value) && drt_same_content(value, edited_content)
+}
+
+test "does not let a delayed legacy migration overwrite a newer window's checkpoint" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let legacy = protocol.draft_delivery_content_json(drt_content("legacy"))
+    storage.set(.Legacy, "project", "p", legacy)
+    let delayed = draft_reconcile_window_new("delayed")
+    let delayed_loaded = drt_load(mut delayed, mut storage, mut journals, mut delivery, "project")
+    assert drt_find_content(delayed_loaded, "p").is_some()
+    let current = draft_reconcile_window_new("current")
+    draft_reconcile_save(mut current, "project", "p", drt_content("newer"), storage.snapshot(),
+        journals)
+    let save_effects = draft_reconcile_take_effects(mut current)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    let flush = draft_reconcile_flush_required(mut current, storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut current)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert flush.ok
+    let delayed_flush = draft_reconcile_flush_required(mut delayed, storage.snapshot(),
+        journals)
+    let delayed_effects = draft_reconcile_take_effects(mut delayed)
+    assert drt_count_kind(delayed_effects, .BackupRecovery) == 0
+    drt_apply(mut storage, mut journals, mut delivery, delayed_effects)
+    assert !delayed_flush.ok && delayed_flush.failure.message.contains("another window")
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("newer"))
+    assert storage.get(.Legacy, "project", "p") is .Some(value) && value == legacy
+    assert draft_delivery_list_submissions(delivery).is_empty()
+}
+
+test "preserves conflicting user edits in a recovery copy instead of overwriting another window" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let seed = draft_reconcile_window_new("seed")
+    let seed_result = drt_checkpoint(mut seed, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("base"))
+    assert seed_result.ok
+    let first = draft_reconcile_window_new("first")
+    let second = draft_reconcile_window_new("second")
+    assert drt_find_content(drt_load(mut first, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    assert drt_find_content(drt_load(mut second, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    draft_reconcile_save(mut first, "project", "p", drt_content("first edit"),
+        storage.snapshot(), journals)
+    let first_save = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_save)
+    let first_flush = draft_reconcile_flush_required(mut first, storage.snapshot(), journals)
+    let first_flush_effects = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_flush_effects)
+    assert first_flush.ok
+    draft_reconcile_save(mut second, "project", "p", drt_content("second edit"),
+        storage.snapshot(), journals)
+    let second_save = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, second_save)
+    let second_flush = draft_reconcile_flush_required(mut second, storage.snapshot(),
+        journals)
+    let second_effects = draft_reconcile_take_effects(mut second)
+    assert drt_count_kind(second_effects, .BackupRecovery) == 1
+    drt_apply(mut storage, mut journals, mut delivery, second_effects)
+    assert !second_flush.ok && second_flush.failure.message.contains("another window")
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("first edit"))
+    let submissions = draft_delivery_list_submissions(delivery)
+    assert submissions.len() == 1
+    assert submissions[0].state == "failed" &&
+        submissions[0].target == protocol.DRAFT_RECONCILE_LOCAL_CHECKPOINT_TARGET
+    assert drt_same_content(draft_delivery_recovery_content(submissions[0].clone()),
+        drt_content("second edit"))
+}
+
+test "checkpoints an unrelated draft while preserving a conflicting edit" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let seed = draft_reconcile_window_new("seed")
+    assert drt_checkpoint(mut seed, mut storage, mut journals, mut delivery, "project", "p",
+        drt_content("base")).ok
+    let first = draft_reconcile_window_new("first")
+    let second = draft_reconcile_window_new("second")
+    assert drt_find_content(drt_load(mut first, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    assert drt_find_content(drt_load(mut second, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    draft_reconcile_save(mut first, "project", "p", drt_content("winner"), storage.snapshot(),
+        journals)
+    let first_save = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_save)
+    assert draft_reconcile_flush_required(mut first, storage.snapshot(), journals).ok
+    let first_flush_effects = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_flush_effects)
+    draft_reconcile_save(mut second, "project", "p", drt_content("conflicting edit"),
+        storage.snapshot(), journals)
+    let second_save = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, second_save)
+    let independent = drt_checkpoint(mut second, mut storage, mut journals, mut delivery,
+        "project", "q", drt_content("independent draft"))
+    assert independent.ok &&
+        drt_same_content(independent.checkpoint.content, drt_content("independent draft"))
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let p_content = drt_find_content(fresh_loaded, "p")
+    let q_content = drt_find_content(fresh_loaded, "q")
+    assert p_content is .Some(value) && drt_same_content(value, drt_content("winner"))
+    assert q_content is .Some(value) && drt_same_content(value, drt_content("independent draft"))
+    let second_flush = draft_reconcile_flush_required(mut second, storage.snapshot(),
+        journals)
+    let second_effects = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, second_effects)
+    assert !second_flush.ok && second_flush.failure.message.contains("another window")
+    let submissions = draft_delivery_list_submissions(delivery)
+    assert submissions.len() == 1
+    assert drt_same_content(draft_delivery_recovery_content(submissions[0].clone()),
+        drt_content("conflicting edit"))
+}
+
+test "retires an accepted draft while preserving an unrelated conflicting edit" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let seed = draft_reconcile_window_new("seed")
+    assert drt_checkpoint(mut seed, mut storage, mut journals, mut delivery, "project", "p",
+        drt_content("base")).ok
+    let first = draft_reconcile_window_new("first")
+    let second = draft_reconcile_window_new("second")
+    assert drt_find_content(drt_load(mut first, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    assert drt_find_content(drt_load(mut second, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    let accepted = drt_checkpoint(mut second, mut storage, mut journals, mut delivery,
+        "project", "q", drt_content("accepted"))
+    assert accepted.ok
+    draft_reconcile_save(mut first, "project", "p", drt_content("winner"), storage.snapshot(),
+        journals)
+    let first_save = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_save)
+    assert draft_reconcile_flush_required(mut first, storage.snapshot(), journals).ok
+    let first_flush_effects = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_flush_effects)
+    draft_reconcile_save(mut second, "project", "p", drt_content("conflicting edit"),
+        storage.snapshot(), journals)
+    let second_save = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, second_save)
+    let acknowledged = drt_acknowledge(mut second, mut storage, mut journals, mut delivery,
+        accepted.checkpoint)
+    assert acknowledged.acknowledged && acknowledged.retire_requested
+    let fresh_q_window = draft_reconcile_window_new("fresh")
+    let fresh_q = drt_load(mut fresh_q_window, mut storage, mut journals, mut delivery,
+        "project")
+    assert drt_find_content(fresh_q, "q").is_none()
+    let second_flush = draft_reconcile_flush_required(mut second, storage.snapshot(),
+        journals)
+    let second_effects = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, second_effects)
+    assert !second_flush.ok && second_flush.failure.message.contains("another window")
+    let second_loaded = drt_load(mut second, mut storage, mut journals, mut delivery, "project")
+    let second_p = drt_find_content(second_loaded, "p")
+    assert second_p is .Some(value) && drt_same_content(value, drt_content("conflicting edit"))
+}
+
+test "autosaves later edits after an explicit checkpoint drains the last pending scope" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let result = draft_reconcile_checkpoint(mut store, "project", "p",
+        drt_content("checkpointed"), storage.snapshot(), journals)
+    assert result.ok
+    let start_effects = draft_reconcile_take_effects(mut store)
+    let first_generation = drt_schedule_generation(start_effects)
+    assert first_generation != 0
+    drt_apply(mut storage, mut journals, mut delivery, start_effects)
+    let flush = draft_reconcile_flush_scope(mut store, "project", "p", storage.snapshot(),
+        journals)
+    assert flush.ok
+    let flush_effects = draft_reconcile_take_effects(mut store)
+    assert drt_count_kind(flush_effects, .CancelFlush) == 1
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert !draft_reconcile_timer_active(store)
+    assert !draft_reconcile_timer_fire(mut store, first_generation)
+    let stale_effects = draft_reconcile_take_effects(mut store)
+    assert stale_effects.is_empty()
+    draft_reconcile_save(mut store, "project", "p", drt_content("later edit"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut store)
+    let second_generation = drt_schedule_generation(save_effects)
+    assert second_generation != 0 && second_generation != first_generation
+    for effect in save_effects.clone() {
+        if effect.kind == .ScheduleFlush {
+            assert effect.delay_ms == 250
+        }
+        assert effect.kind != .StorageSet
+    }
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    let before_due = storage.get(.Record, "project", "p")
+    let before_content = before_due is .Some(raw) &&
+        protocol.draft_reconcile_record_parse(raw).record.content.segments[0].content == "checkpointed"
+    assert before_content
+    assert !draft_reconcile_timer_fire(mut store, first_generation)
+    assert draft_reconcile_timer_fire(mut store, second_generation)
+    let due_journal_effects = draft_reconcile_take_effects(mut store)
+    assert drt_count_kind(due_journal_effects, .WriteJournal) == 1
+    drt_apply(mut storage, mut journals, mut delivery, due_journal_effects)
+    assert journals.len() == 1
+    let due = draft_reconcile_flush_required(mut store, storage.snapshot(), journals)
+    let due_effects = draft_reconcile_take_effects(mut store)
+    assert due.ok && due.wrote == 1
+    drt_apply(mut storage, mut journals, mut delivery, due_effects)
+    assert journals.is_empty()
+    let after_due = storage.get(.Record, "project", "p")
+    let after_ok = after_due is .Some(raw) &&
+        protocol.draft_reconcile_record_parse(raw).record.content.segments[0].content == "later edit"
+    assert after_ok
+    assert !draft_reconcile_timer_active(store)
+}
+
+test "lets explicit recovery merge a stale writer with the durable winner" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let seed = draft_reconcile_window_new("seed")
+    let seed_result = drt_checkpoint(mut seed, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("base"))
+    assert seed_result.ok
+    let original_draft_id = seed_result.checkpoint.draft_id.clone()
+    let first = draft_reconcile_window_new("first")
+    let second = draft_reconcile_window_new("second")
+    assert drt_find_content(drt_load(mut first, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    assert drt_find_content(drt_load(mut second, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    draft_reconcile_save(mut first, "project", "p", drt_content("winner"), storage.snapshot(),
+        journals)
+    let first_save = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_save)
+    assert draft_reconcile_flush_required(mut first, storage.snapshot(), journals).ok
+    let first_flush_effects = draft_reconcile_take_effects(mut first)
+    drt_apply(mut storage, mut journals, mut delivery, first_flush_effects)
+    draft_reconcile_save(mut second, "project", "p", drt_content("loser"), storage.snapshot(),
+        journals)
+    let second_save = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, second_save)
+    let failed = draft_reconcile_flush_required(mut second, storage.snapshot(), journals)
+    let failed_effects = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, failed_effects)
+    assert !failed.ok && failed.failure.message.contains("another window")
+    let recovered = draft_reconcile_recover(mut second, "project", "p", storage.snapshot(),
+        journals)
+    let recover_effects = draft_reconcile_take_effects(mut second)
+    assert recovered.ok && recovered.applied
+    assert recovered.content.segments.len() == 3
+    assert recovered.content.segments[0].content == "loser"
+    assert recovered.content.segments[2].content == "winner"
+    assert recovered.content.segments[1].kind == "text" &&
+        recovered.content.segments[1].content == "\n\n"
+    assert recovered.checkpoint.revision == 3 &&
+        recovered.checkpoint.draft_id != original_draft_id
+    drt_apply(mut storage, mut journals, mut delivery, recover_effects)
+    let restored_window = draft_reconcile_window_new("restored")
+    let restored_loaded = drt_load(mut restored_window, mut storage, mut journals, mut delivery,
+        "project")
+    let restored = drt_find_content(restored_loaded, "p")
+    assert restored is .Some(value) && drt_same_content(value, recovered.content)
+    draft_reconcile_save(mut second, "project", "p", drt_content("new edit after recovery"),
+        storage.snapshot(), journals)
+    let after_save = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, after_save)
+    let after_flush = draft_reconcile_flush_required(mut second, storage.snapshot(),
+        journals)
+    let after_effects = draft_reconcile_take_effects(mut second)
+    drt_apply(mut storage, mut journals, mut delivery, after_effects)
+    assert after_flush.ok
+    let final_window = draft_reconcile_window_new("final")
+    let final_loaded = drt_load(mut final_window, mut storage, mut journals, mut delivery,
+        "project")
+    let final_content = drt_find_content(final_loaded, "p")
+    assert final_content is .Some(value) &&
+        drt_same_content(value, drt_content("new edit after recovery"))
+}
+
+test "applies a late exact-base removal journal without resurrecting a legacy draft" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let legacy = protocol.draft_delivery_content_json(drt_content("legacy"))
+    storage.set(.Legacy, "project", "p", legacy)
+    let store = draft_reconcile_window_new("store")
+    assert drt_find_content(drt_load(mut store, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    let flush = draft_reconcile_flush_required(mut store, storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert flush.ok
+    let base = storage.get(.Record, "project", "p")
+    assert base.is_some()
+    let base_value = base.clone() ?? ""
+    let already = draft_reconcile_window_new("already")
+    assert drt_find_content(drt_load(mut already, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    journals.push(drt_make_journal("closed-window", "project", "p", .Some(base_value.clone()),
+        true, protocol.DraftReconcileRecord {}))
+    draft_reconcile_recover_journals(mut already, storage.snapshot(), journals)
+    let recover_effects = draft_reconcile_take_effects(mut already)
+    drt_apply(mut storage, mut journals, mut delivery, recover_effects)
+    assert storage.get(.Record, "project", "p").is_none()
+    assert storage.get(.Legacy, "project", "p") is .Some(value) && value == legacy
+    let marker = storage.get(.Migration, "project", "p")
+    assert marker is .Some(value) &&
+        value == protocol.draft_reconcile_legacy_fingerprint(legacy)
+    assert journals.is_empty()
+    let already_loaded = drt_load(mut already, mut storage, mut journals, mut delivery, "project")
+    assert drt_find_content(already_loaded, "p").is_none()
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    assert drt_find_content(fresh_loaded, "p").is_none()
+}
+
+test "keeps newer durable bytes when a removal journal carries a stale base" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let seed = draft_reconcile_window_new("seed")
+    assert drt_checkpoint(mut seed, mut storage, mut journals, mut delivery, "project", "p",
+        drt_content("old draft")).ok
+    let base = storage.get(.Record, "project", "p")
+    assert base.is_some()
+    let base_value = base.clone() ?? ""
+    let other = draft_reconcile_window_new("other")
+    assert drt_find_content(drt_load(mut other, mut storage, mut journals, mut delivery,
+        "project"), "p").is_some()
+    let checkpoint = drt_checkpoint(mut other, mut storage, mut journals, mut delivery,
+        "project", "p", drt_content("new typing"))
+    assert checkpoint.ok
+    let newer = storage.get(.Record, "project", "p")
+    assert newer.is_some() && newer != .Some(base_value.clone())
+    let newer_value = newer.clone() ?? ""
+    journals.push(drt_make_journal("closed-window", "project", "p", .Some(base_value),
+        true, protocol.DraftReconcileRecord {}))
+    draft_reconcile_recover_journals(mut other, storage.snapshot(), journals)
+    let recover_effects = draft_reconcile_take_effects(mut other)
+    assert drt_count_kind(recover_effects, .StorageRemove) == 0
+    drt_apply(mut storage, mut journals, mut delivery, recover_effects)
+    assert journals.is_empty()
+    assert storage.get(.Record, "project", "p") is .Some(value) && value == newer_value
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("new typing"))
+}
+
+test "captures the submitted revision before async persistence and preserves subsequent typing" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let captured = draft_reconcile_checkpoint(mut store, "project", "p",
+        drt_content("submitted"), storage.snapshot(), journals)
+    let capture_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, capture_effects)
+    assert captured.ok && drt_same_content(captured.checkpoint.content, drt_content("submitted"))
+    assert captured.checkpoint.revision == 1
+    assert storage.get(.Record, "project", "p").is_none()
+    draft_reconcile_save(mut store, "project", "p", drt_content("new typing"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    let flush = draft_reconcile_flush_scope(mut store, "project", "p", storage.snapshot(),
+        journals)
+    let flush_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert flush.ok
+    assert drt_same_content(captured.checkpoint.content, drt_content("submitted"))
+    let acknowledged = drt_acknowledge(mut store, mut storage, mut journals, mut delivery,
+        captured.checkpoint)
+    assert !acknowledged.acknowledged && !acknowledged.retire_requested
+    assert storage.get(.Record, "project", "p").is_some()
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("new typing"))
+}
+
+test "recovers a close-time journal before the asynchronous metadata writer can run" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    draft_reconcile_save(mut store, "project", "p", drt_content("close now"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    draft_reconcile_pagehide(mut store)
+    let close_effects = draft_reconcile_take_effects(mut store)
+    assert drt_count_kind(close_effects, .WriteJournal) == 1
+    for effect in close_effects.clone() {
+        if effect.kind == .WriteJournal {
+            assert !effect.removal && !effect.base_present
+            assert effect.record.content.segments[0].content == "close now"
+        }
+    }
+    drt_apply(mut storage, mut journals, mut delivery, close_effects)
+    assert storage.get(.Record, "project", "p").is_none()
+    assert journals.len() == 1
+    let restored = draft_reconcile_window_new("restored")
+    let restored_loaded = drt_load(mut restored, mut storage, mut journals, mut delivery,
+        "project")
+    let restored_content = drt_find_content(restored_loaded, "p")
+    assert restored_content is .Some(value) && drt_same_content(value, drt_content("close now"))
+    let old_flush = draft_reconcile_flush_required(mut store, storage.snapshot(), journals)
+    let old_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, old_effects)
+    assert old_flush.ok
+    assert storage.get(.Record, "project", "p").is_some()
+    assert journals.is_empty()
+    let restored_flush = draft_reconcile_flush_required(mut restored, storage.snapshot(),
+        journals)
+    let restored_effects = draft_reconcile_take_effects(mut restored)
+    drt_apply(mut storage, mut journals, mut delivery, restored_effects)
+    assert !restored_flush.ok
+    draft_reconcile_recover_journals(mut restored, storage.snapshot(), journals)
+    let recover_effects = draft_reconcile_take_effects(mut restored)
+    drt_apply(mut storage, mut journals, mut delivery, recover_effects)
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let fresh_content = drt_find_content(fresh_loaded, "p")
+    assert fresh_content is .Some(value) && drt_same_content(value, drt_content("close now"))
+}
+
+test "preserves the actual draft selection across reload and protects future checkpoints" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let selection = "{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"mode\":\"plan\"}"
+    assert draft_reconcile_save_selection(mut store, "project", "p", selection,
+        storage.snapshot(), journals)
+    let selection_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, selection_effects)
+    let flush = draft_reconcile_flush_required(mut store, storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert flush.ok
+    let fresh = draft_reconcile_window_new("fresh")
+    let loaded_selection = draft_reconcile_selection(mut fresh, "project", "p",
+        storage.snapshot(), journals)
+    let selection_effects2 = draft_reconcile_take_effects(mut fresh)
+    drt_apply(mut storage, mut journals, mut delivery, selection_effects2)
+    assert loaded_selection is .Some(value) && value == selection
+    assert selection.contains("\"mode\":\"plan\"")
+    let future = "{\"formatVersion\":99,\"text\":\"future draft\"}"
+    storage.set(.Record, "project", "p", future)
+    let old_client = draft_reconcile_window_new("old-client")
+    draft_reconcile_save(mut old_client, "project", "p", drt_content("new edit"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut old_client)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    let future_flush = draft_reconcile_flush_required(mut old_client, storage.snapshot(),
+        journals)
+    let future_effects = draft_reconcile_take_effects(mut old_client)
+    assert !future_flush.ok && future_flush.failure.message.contains("Unsupported")
+    assert storage.get(.Record, "project", "p") is .Some(value) && value == future
+    drt_apply(mut storage, mut journals, mut delivery, future_effects)
+    assert storage.get(.Record, "project", "p") is .Some(value) && value == future
+    let rejected = draft_reconcile_window_new("rejected")
+    let rejected_loaded = drt_load(mut rejected, mut storage, mut journals, mut delivery,
+        "project")
+    assert drt_find_content(rejected_loaded, "p").is_none()
+}
+
+test "draft reconcile bulk load and write preserve all twenty drafts" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let count = 20u64
+    for index in 0..count {
+        let owner = "${index}"
+        let record = protocol.DraftReconcileRecord {
+            draft_id: "draft-${index}",
+            revision: 1,
+            content: drt_content("before")
+        }
+        storage.set(.Record, "project", owner, protocol.draft_reconcile_record_json(record))
+    }
+    let store = draft_reconcile_window_new("store")
+    let loaded = drt_load(mut store, mut storage, mut journals, mut delivery, "project")
+    assert loaded.len() == count
+    for index in 0..count {
+        let owner = "${index}"
+        draft_reconcile_save(mut store, "project", owner, drt_content("after"),
+            storage.snapshot(), journals)
+    }
+    let save_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    assert draft_reconcile_pending_count(store) == count
+    let flush = draft_reconcile_flush_required(mut store, storage.snapshot(), journals)
+    let flush_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, flush_effects)
+    assert flush.ok && flush.wrote == count && draft_reconcile_pending_count(store) == 0
+    let fresh = draft_reconcile_window_new("fresh")
+    let fresh_loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    assert fresh_loaded.len() == count
+    for entry in fresh_loaded {
+        assert entry.content.segments[0].content == "after"
+    }
+}
+
+test "retains both attachment-bar and attachment-segment asset references" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let segment = "poracode-draft-asset:segment/a.png"
+    let bar = "poracode-draft-asset:bar/b.png"
+    let content = protocol.DraftDeliveryContent {
+        segments: [
+            protocol.PromptSegment { kind: "attachment", path: segment.clone() }
+        ],
+        attachments: [
+            protocol.DraftDeliveryAttachment {
+                id: "bar",
+                path: bar.clone(),
+                name: "b.png",
+                is_image: true,
+                mime_type: "image/png",
+                has_mime: true
+            }
+        ]
+    }
+    draft_reconcile_save(mut store, "project", "p", content, storage.snapshot(),
+        journals)
+    let save_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    let references = draft_reconcile_referenced_assets(mut store, storage.snapshot(),
+        journals)
+    let reference_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, reference_effects)
+    assert references.len() == 2
+    assert references.contains(segment.clone()) && references.contains(bar.clone())
+}
+
+test "keeps malformed close journals untouched and accepts exact-base record journals" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let base_result = drt_checkpoint(mut store, mut storage, mut journals, mut delivery, "project", "p", drt_content("base"))
+    assert base_result.ok
+    let raw = storage.get(.Record, "project", "p")
+    assert raw.is_some()
+    let raw_value = raw.clone() ?? ""
+    let malformed = DraftReconcileJournal {
+        key: "journal:bad:project:p",
+        raw: "raw:malformed",
+        draft_kind: "project",
+        owner_id: "p",
+        name_valid: true,
+        base_present: false,
+        removal: false,
+        record_valid: false,
+        record: protocol.DraftReconcileRecord {},
+        record_json: "{\"bad\":true}"
+    }
+    journals.push(malformed)
+    let invalid_name = DraftReconcileJournal {
+        key: "journal:bad-name",
+        raw: "raw:bad-name",
+        name_valid: false,
+        record_json: "null"
+    }
+    journals.push(invalid_name)
+    let replacement_record = protocol.DraftReconcileRecord {
+        draft_id: "draft-journal",
+        revision: 2,
+        content: drt_content("journal edit")
+    }
+    journals.push(drt_make_journal("closed", "project", "p", .Some(raw_value.clone()), false,
+        replacement_record))
+    draft_reconcile_recover_journals(mut store, storage.snapshot(), journals)
+    let recover_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, recover_effects)
+    assert journals.len() == 2
+    let stored = storage.get(.Record, "project", "p")
+    assert stored is .Some(value) && value == protocol.draft_reconcile_record_json(replacement_record)
+    assert storage.get(.Legacy, "project", "p").is_none()
+    let fresh = draft_reconcile_window_new("fresh")
+    let loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let content = drt_find_content(loaded, "p")
+    assert content is .Some(value) && drt_same_content(value, drt_content("journal edit"))
+}
+
+test "rejects malformed selection and preserves saved selection across edits and removal" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    assert !draft_reconcile_save_selection(mut store, "project", "p", "{}",
+        storage.snapshot(), journals)
+    assert draft_reconcile_take_effects(mut store).is_empty()
+    let selection = "{\"agentKind\":\"fixture\",\"model\":\"model-1\",\"mode\":\"plan\"}"
+    assert draft_reconcile_save_selection(mut store, "project", "p", selection,
+        storage.snapshot(), journals)
+    let first = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, first)
+    assert draft_reconcile_flush_required(mut store, storage.snapshot(), journals).ok
+    let first_flush = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, first_flush)
+    draft_reconcile_save(mut store, "project", "p", drt_content("content edit"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    assert draft_reconcile_flush_required(mut store, storage.snapshot(), journals).ok
+    let save_flush = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, save_flush)
+    let fresh = draft_reconcile_window_new("fresh")
+    let kept_selection = draft_reconcile_selection(mut fresh, "project", "p",
+        storage.snapshot(), journals)
+    assert kept_selection is .Some(value) && value == selection
+    let fresh_effects = draft_reconcile_take_effects(mut fresh)
+    drt_apply(mut storage, mut journals, mut delivery, fresh_effects)
+    let loaded = drt_load(mut fresh, mut storage, mut journals, mut delivery, "project")
+    let content = drt_find_content(loaded, "p")
+    assert content is .Some(value) && drt_same_content(value, drt_content("content edit"))
+    draft_reconcile_remove(mut store, "project", "p", false, storage.snapshot(), journals)
+    let remove_effects = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, remove_effects)
+    assert draft_reconcile_flush_required(mut store, storage.snapshot(), journals).ok
+    let remove_flush = draft_reconcile_take_effects(mut store)
+    drt_apply(mut storage, mut journals, mut delivery, remove_flush)
+    let after_remove = storage.get(.Record, "project", "p")
+    let .Some(raw)=after_remove else {assert false;return}
+    let parsed_after = protocol.draft_reconcile_record_parse(after_remove.clone() ?? "")
+    assert parsed_after.kind == .Ok && parsed_after.record.has_selection &&
+        parsed_after.record.selection_json == selection
+    assert parsed_after.record.content.segments.is_empty() &&
+        parsed_after.record.content.attachments.is_empty()
+}
+
+test "backups conflicting record journals and leaves future durable bytes untouched" {
+    let storage = DrtStorage {}
+    let journals: Vec<DraftReconcileJournal> = []
+    let delivery = draft_delivery_new()
+    let store = draft_reconcile_window_new("store")
+    let base = drt_checkpoint(mut store, mut storage, mut journals, mut delivery, "project", "p", drt_content("durable"))
+    assert base.ok
+    let other = draft_reconcile_window_new("other")
+    draft_reconcile_save(mut other, "project", "p", drt_content("local survivor"),
+        storage.snapshot(), journals)
+    let save_effects = draft_reconcile_take_effects(mut other)
+    drt_apply(mut storage, mut journals, mut delivery, save_effects)
+    let journal_record = protocol.DraftReconcileRecord {
+        draft_id: "draft-journal",
+        revision: 5,
+        content: drt_content("journal branch")
+    }
+    journals.push(drt_make_journal("closed", "project", "p", .Some("stale-base"),
+        false, journal_record))
+    draft_reconcile_recover_journals(mut other, storage.snapshot(), journals)
+    let effects = draft_reconcile_take_effects(mut other)
+    assert drt_count_kind(effects, .BackupRecovery) == 1
+    drt_apply(mut storage, mut journals, mut delivery, effects)
+    assert journals.is_empty()
+    let submissions = draft_delivery_list_submissions(delivery)
+    assert submissions.len() == 1 && submissions[0].state == "failed"
+    assert drt_same_content(draft_delivery_recovery_content(submissions[0].clone()),
+        drt_content("journal branch"))
+    assert submissions[0].id == "journal:${drt_journal_key("closed", "project", "p")}"
+}

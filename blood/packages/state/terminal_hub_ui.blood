@@ -57,6 +57,9 @@ pub struct TerminalHub {
     pub restore_shell: str = ""
     pub last_host: str = ""
     pub last_epoch: u64 = 0
+    pub last_thread_scope: str = ""
+    priv known_projects: Vec<str> = []
+    priv reset_terminals: Vec<str> = []
     priv nonce:str=""
     priv endpoint:str=""
     priv owner_serial:u64=0
@@ -229,15 +232,30 @@ pub fn TerminalHub.push_toast(mut h: TerminalHub, message: str) {
     h.toast_serial += 1
 }
 
+pub fn TerminalHub.note_reset(mut h: TerminalHub, terminal_id: str) {
+    if terminal_id.is_empty() || h.reset_terminals.contains(terminal_id) { return }
+    h.reset_terminals.push(terminal_id.clone())
+}
+
+pub fn TerminalHub.has_reset(h: TerminalHub, terminal_id: str) -> bool {
+    h.reset_terminals.contains(terminal_id)
+}
+
 /// Reset per-host transcription when the selected host or epoch changes.
 pub fn TerminalHub.reset_host(mut h: TerminalHub) {
-    h.tabs = terminal_tabs_controller_new()
+    terminal_tabs_dev_reset(mut h.tabs.dev, mut h.tabs.launches)
+    h.tabs.global = terminal_tabs_global_new()
+    h.tabs.launches = terminal_tabs_launches_new()
+    h.tabs.actions = terminal_tabs_actions_new()
     h.panel = PaneFocusPanelState.new()
     h.agents.clear()
     h.statuses.clear()
     h.accessory = TerminalTabsAccessoryModel {}
     h.pending_starts.clear()
     h.start_errors.clear()
+    h.known_projects.clear()
+    h.reset_terminals.clear()
+    h.last_thread_scope = ""
     h.menu_tab = ""
     h.home_location=""
     h.restore_shell=""

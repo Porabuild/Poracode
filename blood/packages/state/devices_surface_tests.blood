@@ -1,0 +1,1581 @@
+namespace state
+
+priv const DS_GEN: str = "5468f955-91e6-4629-9b19-998164332157"
+priv const DS_GEN2: str = "f9555468-91e6-4629-9b19-998164332157"
+priv const DS_SESSION1: str = "11111111-1111-4111-8111-111111111111"
+priv const DS_SESSION2: str = "22222222-2222-4222-8222-222222222222"
+priv const DS_PREVIEW1: str = "33333333-3333-4333-8333-333333333333"
+priv const DS_PREVIEW2: str = "44444444-4444-4444-8444-444444444444"
+priv const DS_FRAME: str = "55555555-5555-4555-8555-555555555555"
+priv const DS_LEASE1: str = "66666666-6666-4666-8666-666666666666"
+priv const DS_LEASE2: str = "77777777-7777-4777-8777-777777777777"
+priv const DS_AGENT_LEASE: str = "88888888-8888-4888-8888-888888888888"
+priv const DS_TICKET: str = "dwp1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+priv const DS_LIVE_CAPS: str = "{\"deviceWorkspace\":{\"versions\":[1],\"livePreview\":{\"versions\":[1],\"modes\":[\"h264\"]}}}"
+priv const DS_PLAIN_CAPS: str = "{\"deviceWorkspace\":{\"versions\":[1]}}"
+
+priv fn ds_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let c = Connection.new()
+    let schema = std.sys.Fs.read_text("contracts/v3.schema")?
+    assert c.install_contract(schema)
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-a"
+    c.endpoint = "https://host.example"
+    c.grant.access = "token-a"
+    c.scopes = protocol.ALL_SCOPES
+    c.nonce = "client"
+    move c
+}
+
+priv fn ds_preview_struct(
+    id: str,
+    session_id: str,
+    generation: str,
+    platform: str,
+    access: str,
+) -> protocol.DevicePreview {
+    let client = if platform == "android" { "emulator-5554" } else { "ios-duo-fixture" }
+    protocol.DevicePreview {
+        version: 1, id: id.clone(), generation: generation.clone(), session_id: session_id.clone(),
+        platform: platform.clone(), client_device_id: client.clone(), access: access.clone(),
+        mode: "h264", expires_at: 1_000_000.0,
+    }
+}
+
+priv fn ds_preview_json(
+    id: str,
+    session_id: str,
+    generation: str,
+    platform: str,
+    access: str,
+) -> str {
+    let client = if platform == "android" { "emulator-5554" } else { "ios-duo-fixture" }
+    "{\"version\":1,\"id\":\"$id\",\"generation\":\"$generation\",\"sessionId\":\"$session_id\",\"platform\":\"$platform\",\"clientDeviceId\":\"$client\",\"access\":\"$access\",\"mode\":\"h264\",\"expiresAt\":1000000}"
+}
+
+priv fn ds_session_struct(
+    id: str,
+    generation: str,
+    access: str,
+    agent_access: str,
+    platform: str,
+) -> protocol.DeviceSession {
+    let target_id = if platform == "android" { "android:fixture" } else { "ios:duo" }
+    let name = if platform == "android" { "Fixture" } else { "Fixture Duo" }
+    protocol.DeviceSession {
+        version: 1, generation: generation.clone(), id: id.clone(), thread_id: "host-thread",
+        device: protocol.DeviceTarget {
+            id: target_id.clone(), platform: platform.clone(), name: name.clone(),
+            state: "running", input: true, accessibility: true,
+        },
+        access: access.clone(), agent_access: agent_access.clone(), expires_at: 1_000_000.0,
+    }
+}
+
+priv fn ds_avcc_packet(total: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(total, 0u8)
+    let frame = total - 4
+    out[0] = ((frame >> 24) & 255).to_u8()
+    out[1] = ((frame >> 16) & 255).to_u8()
+    out[2] = ((frame >> 8) & 255).to_u8()
+    out[3] = (frame & 255).to_u8()
+    if total >= 5 { out[4] = 1 }
+    out
+}
+
+test "preview renders without a lease or stale error and never opens capture" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let p = DevicesSurfacePreview.new()
+    let _ = devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .None, true, DS_LIVE_CAPS, 0,
+    );
+    assert devices_surface_preview_state(p).is_none()
+    assert devices_surface_preview_error(p).is_none()
+    assert c.take().is_none() && c.jobs.is_empty()
+    let _ = devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .None, false, DS_LIVE_CAPS, 10,
+    );
+    assert c.take().is_none() && p.denied.len() == 0
+}
+
+test "preview keeps one lease across responsive rerenders and closes its exact ID once" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let session = ds_session_struct(DS_SESSION1, DS_GEN, "view", "view", "android")
+    let p = DevicesSurfacePreview.new()
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), true, DS_LIVE_CAPS, 0,
+    )
+    let .Some(open) = c.take() else { assert false; return }
+    assert open.operation == "device-preview-open" && open.method == "POST"
+    assert open.path == "/api/threads/host-thread/devices/$DS_SESSION1/preview/v1"
+    assert open.body == "{\"version\":1,\"generation\":\"$DS_GEN\"}"
+    assert c.accept(open, 200, ds_preview_json(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 0)
+    let .Some(live) = devices_surface_preview_state(p) else { assert false; return }
+    assert live.preview.id == DS_PREVIEW1 && live.base_url.ends_with("/vendor/serve-emu")
+    assert !devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), true, DS_LIVE_CAPS, 10,
+    )
+    assert devices_surface_preview_state(p) is .Some(again) && again.preview.id == DS_PREVIEW1
+    assert c.take().is_none()
+    assert devices_surface_preview_dispose(mut p, mut c)
+    let .Some(close) = c.take() else { assert false; return }
+    assert close.operation == "device-preview-close"
+    assert close.path == "/api/threads/host-thread/devices/$DS_SESSION1/preview/v1/close"
+    assert close.body == "{\"version\":1,\"previewId\":\"$DS_PREVIEW1\"}"
+    assert devices_surface_preview_state(p).is_none()
+    assert !devices_surface_preview_dispose(mut p, mut c)
+    assert c.accept(close, 200, "{\"ok\":true}", "")
+    assert devices_surface_preview_poll(mut p, mut c, 20)
+    assert c.take().is_none()
+}
+
+test "preview joins a held old setup and close before retry and never installs over the replacement lease" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let old = ds_session_struct(DS_SESSION1, DS_GEN, "view", "view", "android")
+    let next = ds_session_struct(DS_SESSION2, DS_GEN2, "view", "view", "android")
+    let p = DevicesSurfacePreview.new()
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(old.clone()), true, DS_LIVE_CAPS, 0,
+    )
+    let .Some(old_open) = c.take() else { assert false; return }
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(next.clone()), true, DS_LIVE_CAPS, 100,
+    )
+    assert c.take().is_none()
+    assert c.accept(old_open, 200, ds_preview_json(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 200)
+    assert devices_surface_preview_state(p).is_none()
+    let .Some(old_close) = c.take() else { assert false; return }
+    assert old_close.operation == "device-preview-close" && old_close.body.contains(DS_PREVIEW1)
+    assert !devices_surface_preview_poll(mut p, mut c, 250)
+    assert c.take().is_none()
+    assert c.accept(old_close, 200, "{\"ok\":true}", "")
+    assert devices_surface_preview_poll(mut p, mut c, 300)
+    let .Some(next_open) = c.take() else { assert false; return }
+    assert next_open.operation == "device-preview-open"
+    assert next_open.path == "/api/threads/host-thread/devices/$DS_SESSION2/preview/v1"
+    assert next_open.body == "{\"version\":1,\"generation\":\"$DS_GEN2\"}"
+    assert c.accept(next_open, 200, ds_preview_json(DS_PREVIEW2, DS_SESSION2, DS_GEN2, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 400)
+    let .Some(live) = devices_surface_preview_state(p) else { assert false; return }
+    assert live.preview.id == DS_PREVIEW2 && devices_surface_preview_error(p).is_none()
+    assert p.denied.len() == 0
+    assert devices_surface_preview_dispose(mut p, mut c)
+    let .Some(close) = c.take() else { assert false; return }
+    assert close.body.contains(DS_PREVIEW2)
+}
+
+test "preview keeps a cancelled prior request failure out of the replacement error and consent state" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let old = ds_session_struct(DS_SESSION1, DS_GEN, "view", "none", "android")
+    let next = ds_session_struct(DS_SESSION2, DS_GEN2, "view", "none", "android")
+    let p = DevicesSurfacePreview.new()
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(old.clone()), true, DS_LIVE_CAPS, 0,
+    )
+    let .Some(old_open) = c.take() else { assert false; return }
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(next.clone()), true, DS_LIVE_CAPS, 100,
+    )
+    assert c.accept(
+        old_open, 410,
+        "{\"error\":{\"code\":\"device_session_expired\",\"message\":\"Old access expired.\"}}", "",
+    )
+    assert devices_surface_preview_poll(mut p, mut c, 200)
+    let .Some(next_open) = c.take() else { assert false; return }
+    assert next_open.operation == "device-preview-open" && next_open.body == "{\"version\":1,\"generation\":\"$DS_GEN2\"}"
+    assert c.accept(next_open, 200, ds_preview_json(DS_PREVIEW2, DS_SESSION2, DS_GEN2, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 300)
+    assert devices_surface_preview_state(p) is .Some(live) && live.preview.id == DS_PREVIEW2
+    assert devices_surface_preview_error(p).is_none() && p.denied.len() == 0
+    assert next.access == "view" && next.agent_access == "none"
+}
+
+test "preview joins a snapshot mode close before reopening and preserves the same consent" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let session = ds_session_struct(DS_SESSION1, DS_GEN, "view", "none", "android")
+    let p = DevicesSurfacePreview.new()
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), true, DS_LIVE_CAPS, 0,
+    )
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 200, ds_preview_json(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 0)
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), false, DS_LIVE_CAPS, 50,
+    )
+    let .Some(close1) = c.take() else { assert false; return }
+    assert close1.operation == "device-preview-close" && close1.body.contains(DS_PREVIEW1)
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), true, DS_LIVE_CAPS, 60,
+    )
+    assert c.take().is_none()
+    assert devices_surface_preview_state(p).is_none()
+    assert c.accept(close1, 200, "{\"ok\":true}", "")
+    assert devices_surface_preview_poll(mut p, mut c, 70)
+    let .Some(open2) = c.take() else { assert false; return }
+    assert open2.operation == "device-preview-open" && !open2.body.contains("access")
+    assert c.accept(open2, 200, ds_preview_json(DS_PREVIEW2, DS_SESSION1, DS_GEN, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 80)
+    assert devices_surface_preview_state(p) is .Some(live) && live.preview.id == DS_PREVIEW2
+    assert session.access == "view" && session.agent_access == "none"
+}
+
+test "preview refuses a changed access grant and allows explicit retry without elevating consent" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let session = ds_session_struct(DS_SESSION1, DS_GEN, "view", "none", "android")
+    let p = DevicesSurfacePreview.new()
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), true, DS_LIVE_CAPS, 0,
+    )
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 200, ds_preview_json(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "control"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 10)
+    assert devices_surface_preview_state(p).is_none()
+    assert p.denied.len() == 1
+    assert p.denied[0].status == 410 && p.denied[0].code == "device_preview_expired"
+    assert p.denied[0].session_id == DS_SESSION1
+    assert devices_surface_preview_error(p) == .Some(DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE)
+    let .Some(close_bad) = c.take() else { assert false; return }
+    assert close_bad.operation == "device-preview-close" && close_bad.body.contains(DS_PREVIEW1)
+    assert devices_surface_preview_retry(mut p)
+    assert p.attempt == 1
+    assert devices_surface_preview_sync(
+        mut p, mut c, "local-thread", "host-thread", .Some(session.clone()), true, DS_LIVE_CAPS, 20,
+    )
+    assert devices_surface_preview_error(p).is_none()
+    assert c.take().is_none()
+    assert c.accept(close_bad, 200, "{\"ok\":true}", "")
+    assert devices_surface_preview_poll(mut p, mut c, 30)
+    let .Some(open2) = c.take() else { assert false; return }
+    assert open2.operation == "device-preview-open" && open2.path.contains(DS_SESSION1)
+    assert c.accept(open2, 200, ds_preview_json(DS_PREVIEW2, DS_SESSION1, DS_GEN, "android", "view"), "")
+    assert devices_surface_preview_poll(mut p, mut c, 40)
+    assert devices_surface_preview_state(p) is .Some(live) && live.preview.id == DS_PREVIEW2
+    assert devices_surface_preview_error(p).is_none() && p.denied.len() == 1
+    assert session.access == "view" && session.agent_access == "none"
+}
+
+test "video response returns credit only after a reader consumes an unchanged packet" {
+    let v = devices_surface_video_begin("ws://fixture.invalid/preview", 0)
+    let started = devices_surface_video_factory_resolved(mut v, true, 0)
+    assert started && v.response_ready && v.opened && !v.open_rejected
+    assert v.cache_control == "no-store" && v.content_type == "application/octet-stream"
+    assert v.status == 200 && v.sent.len() == 1
+    let credit0 = std.json.Cursor.new(v.sent[0])
+    assert credit0.field("bytes")?.as_u64()? == protocol.DEVICE_PREVIEW_MAX_BUFFER_BYTES
+    assert credit0.field("packets")?.as_u64()? == protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS
+    let packet = ds_avcc_packet(5)
+    assert devices_surface_video_message(mut v, .Binary { bytes: packet.clone() })
+    assert v.sent.len() == 1
+    let read = devices_surface_video_read(mut v)
+    let .Chunk { bytes } = read else { assert false; return }
+    assert bytes == packet
+    assert v.sent.len() == 2
+    let credit1 = std.json.Cursor.new(v.sent[1])
+    assert credit1.field("bytes")?.as_u64()? == 5 && credit1.field("packets")?.as_u64()? == 1
+    assert devices_surface_video_cancel(mut v)
+    assert v.close_requests == 1
+    assert devices_surface_video_read(mut v) is .Done
+}
+
+test "video response bounds stalled byte and packet retention and refuses input text on video channels" {
+    for kind in ["bytes", "packets", "text", "oversized"] {
+        let v = devices_surface_video_begin("ws://fixture.invalid/preview", 0)
+        assert devices_surface_video_factory_resolved(mut v, true, 0)
+        if kind == "bytes" {
+            for i in 0..3 {
+                let packet = ds_avcc_packet(protocol.DEVICE_PREVIEW_MAX_PACKET_BYTES)
+                let accepted = devices_surface_video_message(mut v, .Binary { bytes: packet })
+                assert accepted == (i < 2)
+            }
+        } else if kind == "packets" {
+            for i in 0..=protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS {
+                let packet = ds_avcc_packet(5)
+                let accepted = devices_surface_video_message(mut v, .Binary { bytes: packet })
+                assert accepted == (i < protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS)
+            }
+        } else if kind == "text" {
+            assert !devices_surface_video_message(mut v, .Text { text: "{\"type\":\"key\",\"key\":\"home\"}" })
+        } else {
+            let big = Vec.filled<u8>(protocol.DEVICE_PREVIEW_MAX_PACKET_BYTES + 1, 0u8)
+            assert !devices_surface_video_message(mut v, .Binary { bytes: big })
+        }
+        assert v.close_requests == 1
+        assert devices_surface_video_read(mut v) is .Failed { code: "device_preview_unavailable", aborted: false }
+        assert v.sent.len() == 1
+    }
+}
+
+test "video response handles arbitrary chunk boundaries malformed envelopes socket failure and cancellation" {
+    let v = devices_surface_video_begin("ws://fixture.invalid/preview", 0)
+    assert devices_surface_video_factory_resolved(mut v, true, 0)
+    let packet = ds_avcc_packet(12)
+    let a = packet.slice(0, 2)
+    let b = packet.slice(2, 5)
+    let c = packet.slice(5, 12)
+    assert devices_surface_video_message(mut v, .Binary { bytes: a.clone() })
+    assert devices_surface_video_message(mut v, .Binary { bytes: b.clone() })
+    assert devices_surface_video_message(mut v, .Binary { bytes: c.clone() })
+    let r1 = devices_surface_video_read(mut v)
+    let .Chunk { bytes: first } = r1 else { assert false; return }
+    assert first == a
+    let r2 = devices_surface_video_read(mut v)
+    let .Chunk { bytes: second } = r2 else { assert false; return }
+    assert second == b
+    let r3 = devices_surface_video_read(mut v)
+    let .Chunk { bytes: third } = r3 else { assert false; return }
+    assert third == c
+    assert devices_surface_video_read(mut v) is .Pending
+    assert devices_surface_video_abort(mut v)
+    assert v.close_requests == 1
+    assert devices_surface_video_take_waiting(mut v) is .Failed { code: "AbortError", aborted: true }
+    for kind in ["envelope", "socket"] {
+        let other = devices_surface_video_begin("ws://fixture.invalid/preview", 0)
+        assert devices_surface_video_factory_resolved(mut other, true, 0)
+        assert devices_surface_video_read(mut other) is .Pending
+        if kind == "envelope" {
+            let bad: Vec<u8> = [255, 255, 255, 255]
+            assert !devices_surface_video_message(mut other, .Binary { bytes: bad })
+            assert other.close_requests == 1
+        } else {
+            assert devices_surface_video_socket_error(mut other)
+            assert other.close_requests == 1
+        }
+        assert devices_surface_video_take_waiting(mut other) is .Failed { code: "device_preview_unavailable", aborted: false }
+    }
+}
+
+test "input socket drops view input requires the current geometry epoch and returns bounded media credit" {
+    let s = devices_surface_input_socket_begin("ws://fixture.invalid/preview", false)
+    assert devices_surface_input_socket_factory_resolved(mut s, true, 0)
+    assert s.granted && s.sent.len() == 1
+    let initial = std.json.Cursor.new(s.sent[0])
+    assert initial.field("type")?.as_str()? == "device-preview-credit"
+    assert initial.field("bytes")?.as_u64()? == protocol.DEVICE_PREVIEW_MAX_BUFFER_BYTES
+    assert initial.field("packets")?.as_u64()? == protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS
+    assert !devices_surface_input_socket_send(mut s, .Text { text: "{\"type\":\"key\",\"key\":\"home\"}" })
+    assert !devices_surface_input_socket_send(mut s, .Text { text: "{\"type\":\"reset-video\",\"ack\":false}" })
+    assert s.sent.len() == 1
+    assert s.pending_reset
+    let geometry = "{\"type\":\"device-preview-geometry\",\"version\":1,\"epoch\":\"$DS_PREVIEW1\"}"
+    let geom = devices_surface_input_socket_message(mut s, .Text { text: geometry })
+    assert !geom.forward && geom.geometry && !geom.closed && !geom.error
+    assert s.sent.len() == 2
+    let reset_frame = std.json.Cursor.new(s.sent[1])
+    assert reset_frame.field("version")?.as_u64()? == 1
+    assert reset_frame.field("epoch")?.as_str()? == DS_PREVIEW1
+    assert reset_frame.field("binary")?.as_bool()? == false
+    assert reset_frame.field("data")?.as_str()?.contains("reset-video")
+    assert !devices_surface_input_socket_send(mut s, .Text { text: "{\"type\":\"text\",\"text\":\"blocked\"}" })
+    assert s.sent.len() == 2
+    let bytes: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let media = devices_surface_input_socket_message(mut s, .Binary { bytes })
+    assert media.forward && !media.closed && !media.error
+    assert s.retained_bytes == 8 && s.retained_packets == 1
+    assert s.sent.len() == 2
+    assert devices_surface_input_socket_flush_credit(mut s)
+    assert s.retained_bytes == 0 && s.retained_packets == 0 && s.sent.len() == 3
+    let credit = std.json.Cursor.new(s.sent[2])
+    assert credit.field("bytes")?.as_u64()? == 8 && credit.field("packets")?.as_u64()? == 1
+    assert devices_surface_input_socket_abort(mut s)
+    assert s.close_requests == 1
+    let late = devices_surface_input_socket_message(mut s, .Binary { bytes: [1] })
+    assert !late.forward && late.closed && s.close_requests == 1
+}
+
+test "input socket never replays a prior connection input and refuses oversized socket packets" {
+    let s = devices_surface_input_socket_begin("ws://fixture.invalid/preview", true)
+    assert devices_surface_input_socket_factory_resolved(mut s, true, 0)
+    assert !devices_surface_input_socket_send(mut s, .Text { text: "{\"type\":\"key\",\"key\":\"home\"}" })
+    assert s.sent.len() == 1
+    let geometry = "{\"type\":\"device-preview-geometry\",\"version\":1,\"epoch\":\"$DS_PREVIEW1\"}"
+    let geom = devices_surface_input_socket_message(mut s, .Text { text: geometry })
+    assert geom.geometry && !geom.forward && s.sent.len() == 1
+    assert devices_surface_input_socket_send(mut s, .Text { text: "{\"type\":\"key\",\"key\":\"home\"}" })
+    assert s.sent.len() == 2
+    let frame = std.json.Cursor.new(s.sent[1])
+    assert frame.field("epoch")?.as_str()? == DS_PREVIEW1
+    assert frame.field("binary")?.as_bool()? == false
+    assert frame.field("data")?.as_str()?.contains("key")
+    let huge = Vec.filled<u8>(protocol.DEVICE_PREVIEW_MAX_PACKET_BYTES + 1, 1u8)
+    let refused = devices_surface_input_socket_message(mut s, .Binary { bytes: huge })
+    assert !refused.forward && refused.closed && refused.error && s.close_requests == 1
+    let bad = devices_surface_input_socket_begin("ws://fixture.invalid/preview", true)
+    assert devices_surface_input_socket_factory_resolved(mut bad, true, 0)
+    assert !devices_surface_input_socket_send(mut bad, .Text { text: "not json" })
+    assert bad.close_requests == 1
+}
+
+test "preview socket closes late factory results after cancellation and bounds a stalled handshake" {
+    let v = devices_surface_video_begin("ws://fixture.invalid/preview", 0)
+    assert devices_surface_video_abort(mut v)
+    assert v.open_rejected && v.open_error_aborted && v.open_error_code == "AbortError"
+    assert v.close_requests == 0
+    assert !devices_surface_video_factory_resolved(mut v, true, 0)
+    assert v.close_requests == 1 && v.sent.len() == 0
+    let stalled = devices_surface_video_begin("ws://fixture.invalid/preview", 1000)
+    assert devices_surface_video_factory_resolved(mut stalled, false, 1000)
+    assert stalled.timer_active && !stalled.response_ready
+    assert !devices_surface_video_tick(mut stalled, 30999)
+    assert devices_surface_video_tick(mut stalled, 31001)
+    assert stalled.close_requests == 1
+    assert stalled.open_rejected && stalled.open_error_code == "device_preview_unavailable"
+    let input = devices_surface_input_socket_begin("ws://fixture.invalid/input", true)
+    assert devices_surface_input_socket_factory_resolved(mut input, false, 1000)
+    assert devices_surface_input_socket_tick(mut input, 31001)
+    assert input.closed && input.close_requests == 1
+}
+
+test "transport resolves current host credentials for each allowed request and never forwards sdk headers" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let preview = ds_preview_struct(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view")
+    let base = protocol.devices_surface_preview_base_url(c.endpoint, "host-thread", preview) ?? ""
+    let authority = devices_surface_authority(c, "host-thread")
+    let .Some(t) = devices_surface_transport_new(authority, preview, base) else { assert false; return }
+    let sdk = "sdk-not-authority"
+    let first = devices_surface_transport_fetch(
+        mut t, mut c, "host-thread", "$base/api?device=emulator-5554", "GET",
+    )
+    assert first.outcome == .Metadata && first.token != 0
+    let .Some(req1) = c.take() else { assert false; return }
+    assert req1.operation == "device-preview-android-api" && req1.method == "GET"
+    assert req1.path == "/api/threads/host-thread/devices/$DS_SESSION1/preview/v1/vendor/serve-emu/api?previewId=$DS_PREVIEW1&device=emulator-5554"
+    assert req1.bearer == "token-a"
+    assert !req1.path.contains(sdk) && !req1.body.contains(sdk) && !req1.command.contains(sdk)
+    assert !req1.body.contains("Bearer")
+    assert c.accept(req1, 200, "{\"size\":{\"width\":1080,\"height\":2400},\"stream\":{\"transport\":\"websocket\"}}", "")
+    c.grant.access = "token-b"
+    let second = devices_surface_transport_fetch(mut t, mut c, "host-thread", "$base/api/devices", "GET")
+    assert second.outcome == .Metadata && second.token != 0
+    let .Some(req2) = c.take() else { assert false; return }
+    assert req2.operation == "device-preview-android-devices" && req2.path.ends_with("/api/devices?previewId=$DS_PREVIEW1&device=emulator-5554")
+    assert req2.bearer == "token-b" && req2.bearer != req1.bearer
+    assert !req2.path.contains(sdk) && !req2.body.contains(sdk)
+    assert c.accept(req2, 200, "{\"devices\":[{\"serial\":\"emulator-5554\"}],\"defaultSerial\":\"emulator-5554\"}", "")
+    let .Some(r1) = c.receipt(first.token) else { assert false; return }
+    let .Some(r2) = c.receipt(second.token) else { assert false; return }
+    assert r1.ok() && r2.ok()
+}
+
+test "transport rejects endpoint target query path and method escapes without network dispatch" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let preview = ds_preview_struct(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view")
+    let base = protocol.devices_surface_preview_base_url(c.endpoint, "host-thread", preview) ?? ""
+    let authority = devices_surface_authority(c, "host-thread")
+    let untrusted_base = base.replace("host.example", "untrusted@host.example")
+    let .Some(t) = devices_surface_transport_new(authority, preview, base) else { assert false; return }
+    for raw in [
+        "http://127.0.0.1:5555/api",
+        "$base/../../api",
+        "$base/api?device=foreign",
+        "$base/api?device=emulator-5554&device=emulator-5554",
+        "$base/api?token=foreign",
+        "$base/api#fragment",
+        "$base/api?device=emulator-5554#fragment",
+        "$untrusted_base/api",
+        "$base/logs",
+        "$base/exec",
+        "$base/config",
+        "$base/api/settings",
+        "$base/api/devices/boot",
+    ] {
+        let result = devices_surface_transport_fetch(mut t, mut c, "host-thread", raw, "GET")
+        assert result.outcome == .InvalidResource || result.outcome == .NotFound
+        assert result.token == 0
+    }
+    assert devices_surface_transport_fetch(mut t, mut c, "host-thread", "$base/exec", "POST").outcome == .Forbidden
+    assert devices_surface_transport_fetch(mut t, mut c, "host-thread", "$base/api", "post").outcome == .Forbidden
+    assert c.take().is_none() && c.jobs.is_empty()
+}
+
+test "transport uses only paired selected android input and media and gates the socket again by view consent" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let preview = ds_preview_struct(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view")
+    let base = protocol.devices_surface_preview_base_url(c.endpoint, "host-thread", preview) ?? ""
+    let authority = devices_surface_authority(c, "host-thread")
+    let .Some(t) = devices_surface_transport_new(authority, preview, base) else { assert false; return }
+    let media = devices_surface_transport_fetch(mut t, mut c, "host-thread", "$base/api?device=emulator-5554", "GET")
+    assert media.outcome == .Metadata
+    let .Some(media_req) = c.take() else { assert false; return }
+    assert media_req.operation == "device-preview-android-api"
+    assert c.accept(media_req, 200, "{\"size\":{\"width\":1080,\"height\":2400},\"stream\":{\"transport\":\"websocket\"}}", "")
+    let ws_origin = base.replace("https:", "wss:")
+    let raw = "$ws_origin/ws?device=emulator-5554&frame-meta=1"
+    let ws = devices_surface_transport_websocket(mut t, mut c, "host-thread", raw)
+    assert ws.outcome == .InputTicket && ws.channel == "android" && ws.token != 0
+    let .Some(ticket_req) = c.take() else { assert false; return }
+    assert ticket_req.operation == "device-preview-websocket-ticket"
+    assert ticket_req.path == "/api/threads/host-thread/devices/$DS_SESSION1/preview/v1/websocket-ticket"
+    assert ticket_req.body == "{\"version\":1,\"previewId\":\"$DS_PREVIEW1\",\"channel\":\"android\"}"
+    assert c.accept(ticket_req, 200, "{\"version\":1,\"ticket\":\"$DS_TICKET\",\"expiresAt\":5000}", "")
+    let consumed = devices_surface_transport_consume_ticket(
+        mut c, ws.token, preview, ws.channel, base, 1000,
+    )
+    assert consumed.state == .Ready && consumed.channel == "android" && !consumed.control
+    assert consumed.url == "$ws_origin/ws?ticket=$DS_TICKET&device=emulator-5554"
+    assert consumed.url != raw
+    let view_socket = devices_surface_input_socket_begin(consumed.url, consumed.control)
+    assert !view_socket.control
+}
+
+test "transport gives ios view only the dedicated video channel and permits typed input only with control" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let view = ds_preview_struct(DS_PREVIEW1, DS_SESSION1, DS_GEN, "ios", "view")
+    let view_base = protocol.devices_surface_preview_base_url(c.endpoint, "host-thread", view) ?? ""
+    let view_authority = devices_surface_authority(c, "host-thread")
+    let .Some(view_t) = devices_surface_transport_new(view_authority, view, view_base) else { assert false; return }
+    let helper = "$view_base/helper/ios-duo-fixture"
+    let video = devices_surface_transport_fetch(mut view_t, mut c, "host-thread", "$helper/stream.avcc?device=ios-duo-fixture", "GET")
+    assert video.outcome == .VideoTicket && video.channel == "ios-video" && video.token != 0
+    let .Some(video_req) = c.take() else { assert false; return }
+    assert video_req.operation == "device-preview-websocket-ticket"
+    assert video_req.body == "{\"version\":1,\"previewId\":\"$DS_PREVIEW1\",\"channel\":\"ios-video\"}"
+    assert c.accept(video_req, 200, "{\"version\":1,\"ticket\":\"$DS_TICKET\",\"expiresAt\":5000}", "")
+    let video_socket = devices_surface_transport_consume_ticket(
+        mut c, video.token, view, "ios-video", view_base, 1000,
+    )
+    assert video_socket.state == .Ready && video_socket.url.ends_with("/helper/video-ws?ticket=$DS_TICKET&device=ios-duo-fixture")
+    let ws_base = view_base.replace("https:", "wss:")
+    let denied = devices_surface_transport_websocket(mut view_t, mut c, "host-thread", "$ws_base/helper/ws")
+    assert denied.outcome == .ControlDenied && denied.token == 0
+    assert c.take().is_none()
+    let control = ds_preview_struct(DS_PREVIEW2, DS_SESSION1, DS_GEN, "ios", "control")
+    let control_base = protocol.devices_surface_preview_base_url(c.endpoint, "host-thread", control) ?? ""
+    let control_authority = devices_surface_authority(c, "host-thread")
+    let .Some(control_t) = devices_surface_transport_new(control_authority, control, control_base) else { assert false; return }
+    let control_ws_base = control_base.replace("https:", "wss:")
+    let control_ws = "$control_ws_base/helper/ws"
+    let input = devices_surface_transport_websocket(mut control_t, mut c, "host-thread", control_ws)
+    assert input.outcome == .InputTicket && input.channel == "ios" && input.token != 0
+    let .Some(input_req) = c.take() else { assert false; return }
+    assert input_req.body == "{\"version\":1,\"previewId\":\"$DS_PREVIEW2\",\"channel\":\"ios\"}"
+    assert c.accept(input_req, 200, "{\"version\":1,\"ticket\":\"$DS_TICKET\",\"expiresAt\":5000}", "")
+    let input_socket = devices_surface_transport_consume_ticket(
+        mut c, input.token, control, "ios", control_base, 1000,
+    )
+    assert input_socket.state == .Ready && input_socket.control
+    assert input_socket.url.ends_with("/helper/ws?ticket=$DS_TICKET&device=ios-duo-fixture")
+}
+
+test "transport refuses a changed thread or host and cancellation before opening any transport" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let preview = ds_preview_struct(DS_PREVIEW1, DS_SESSION1, DS_GEN, "android", "view")
+    let base = protocol.devices_surface_preview_base_url(c.endpoint, "host-thread", preview) ?? ""
+    let authority = devices_surface_authority(c, "host-thread")
+    let ws_origin = base.replace("https:", "wss:")
+    let ws_candidate = "$ws_origin/ws"
+    let .Some(t) = devices_surface_transport_new(authority, preview, base) else { assert false; return }
+    assert devices_surface_transport_fetch(mut t, mut c, "replacement-thread", "$base/api", "GET").outcome == .HostChanged
+    c.endpoint = "https://different.example"
+    assert devices_surface_transport_fetch(mut t, mut c, "host-thread", "$base/api", "GET").outcome == .HostChanged
+    c.endpoint = "https://host.example"
+    c.host_id = "host-b"
+    assert devices_surface_transport_websocket(mut t, mut c, "host-thread", ws_candidate).outcome == .HostChanged
+    c.host_id = "host-a"
+    let fresh_authority = devices_surface_authority(c, "host-thread")
+    let .Some(cancelled) = devices_surface_transport_new(fresh_authority, preview, base) else { assert false; return }
+    devices_surface_transport_cancel(mut cancelled)
+    assert devices_surface_transport_fetch(mut cancelled, mut c, "host-thread", "$base/api", "GET").outcome == .Cancelled
+    assert devices_surface_transport_websocket(mut cancelled, mut c, "host-thread", ws_candidate).outcome == .Cancelled
+    assert c.take().is_none() && c.jobs.is_empty()
+}
+
+priv fn ds_target_json(
+    id: str,
+    platform: str,
+    name: str,
+    state: str,
+    foldable: bool,
+    controls: str,
+) -> str {
+    let fold = if foldable { ",\"foldable\":true" } else { "" }
+    let controls_field = if controls.is_empty() { "" } else { ",\"controls\":$controls" }
+    "{\"id\":${std.json.encode(id)},\"platform\":${std.json.encode(platform)},\"name\":${std.json.encode(name)},\"state\":${std.json.encode(state)},\"input\":true,\"accessibility\":true$fold$controls_field}"
+}
+
+priv fn ds_inventory_with(devices: str, platforms: str) -> str {
+    "{\"version\":1,\"generation\":\"$DS_GEN\",\"platforms\":$platforms,\"devices\":$devices}"
+}
+
+priv fn ds_android_inventory(state: str) -> str {
+    let target = ds_target_json("android:fixture", "android", "Fixture", state, false, "")
+    ds_inventory_with("[$target]", "[{\"platform\":\"ios\",\"status\":\"unsupported_host\"}]")
+}
+
+priv fn ds_duo_controls() -> str {
+    "{\"version\":1,\"bootId\":\"$DS_GEN\",\"actions\":[\"read\",\"fold\"]}"
+}
+
+priv fn ds_duo_inventory(controls: str, runtime: bool, exists: bool) -> str {
+    let target = ds_target_json("ios:duo", "ios", "Fixture Duo", "running", true, controls)
+    let rt = if runtime { "true" } else { "false" }
+    let ex = if exists { "true" } else { "false" }
+    ds_inventory_with("[$target]", "[{\"platform\":\"ios\",\"status\":\"ready\",\"foldableRuntimeAvailable\":$rt,\"foldableDeviceExists\":$ex}]")
+}
+
+priv fn ds_session_response(lease: str, access: str, agent: str, controls: str) -> str {
+    let target = ds_target_json("android:fixture", "android", "Fixture", "running", false, controls)
+    "{\"version\":1,\"generation\":\"$DS_GEN\",\"id\":\"$lease\",\"threadId\":\"host-thread\",\"device\":$target,\"access\":\"$access\",\"agentAccess\":\"$agent\",\"expiresAt\":1000000}"
+}
+
+priv fn ds_duo_session_response(lease: str, access: str, agent: str, controls: str) -> str {
+    let target = ds_target_json("ios:duo", "ios", "Fixture Duo", "running", true, controls)
+    "{\"version\":1,\"generation\":\"$DS_GEN\",\"id\":\"$lease\",\"threadId\":\"host-thread\",\"device\":$target,\"access\":\"$access\",\"agentAccess\":\"$agent\",\"expiresAt\":1000000}"
+}
+
+priv fn ds_frame_json() -> str {
+    "{\"version\":1,\"id\":\"$DS_FRAME\",\"capturedAt\":1,\"mimeType\":\"image/jpeg\",\"base64\":\"AA==\",\"width\":20,\"height\":40}"
+}
+
+priv fn ds_control_result(controls: str) -> str {
+    if controls.is_empty() {
+        "{\"version\":1,\"delivered\":true}"
+    } else {
+        "{\"version\":1,\"delivered\":true,\"controls\":$controls}"
+    }
+}
+
+priv fn ds_preview_result(preview_id: str, session_id: str, platform: str, access: str) -> str {
+    ds_preview_json(preview_id, session_id, DS_GEN, platform, access)
+}
+
+priv fn ds_mount_workspace(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    caps: str,
+    inventory_json: str,
+    pre: Option<protocol.DeviceSession>,
+    now_ms: u64,
+) -> bool {
+    if !devices_surface_workspace_mount(mut w, mut c, caps, pre, now_ms) { return false }
+    if !protocol.devices_surface_supports_workspace(caps) { return w.inventory.is_none() }
+    let .Some(first) = c.take() else { return false }
+    if first.operation == "device-adopt-session" {
+        if !c.accept(first, 200, "{\"session\":null}", "") { return false }
+        let .Some(second) = c.take() else { return false }
+        if second.operation != "device-inventory" { return false }
+        if !c.accept(second, 200, inventory_json, "") { return false }
+    } else if first.operation == "device-inventory" {
+        if !c.accept(first, 200, inventory_json, "") { return false }
+    } else {
+        return false
+    }
+    let _ = devices_surface_workspace_poll(mut w, mut c, now_ms);
+    w.inventory.is_some()
+}
+
+test "workspace moves the same controller to a separate window and returns it without losing input" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert attach.operation == "device-attach"
+    assert attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"control\"}"
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert w.session is .Some(session) && session.id == DS_LEASE1 && session.access == "control"
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert frame_req.operation == "device-frame"
+    assert c.accept(frame_req, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert w.frame is .Some(frame) && frame.id == DS_FRAME
+    assert devices_surface_workspace_set_text(mut w, "keep this input")
+    assert devices_surface_workspace_window_opened(mut w, true)
+    assert w.detached && w.window_generation == 1
+    assert w.text == "keep this input" && w.session is .Some(kept) && kept.id == DS_LEASE1
+    assert c.take().is_none()
+    assert devices_surface_workspace_dock(mut w)
+    assert !w.detached
+    assert devices_surface_workspace_take_window_close(mut w) == 1
+    assert devices_surface_workspace_take_window_close(mut w) == 0
+    assert w.window_close_requests == 1
+    assert devices_surface_workspace_window_opened(mut w, true)
+    assert devices_surface_workspace_window_closed(mut w)
+    assert !w.detached && w.window_close_requests == 1
+    assert w.text == "keep this input" && w.session is .Some(again) && again.id == DS_LEASE1
+    assert c.take().is_none()
+}
+
+test "workspace returns the preview to the panel when its window closes and keeps it when blocked" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "view", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "view", "view", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert c.accept(frame_req, 200, ds_frame_json(), "")
+    assert !devices_surface_workspace_window_opened(mut w, false)
+    assert w.error == .Some(DEVICES_SURFACE_MSG_WINDOW_BLOCKED)
+    assert !w.detached && w.session is .Some(kept) && kept.id == DS_LEASE1
+    assert c.take().is_none()
+    assert devices_surface_workspace_window_opened(mut w, true)
+    assert w.error.is_none() && w.detached
+    assert devices_surface_workspace_window_closed(mut w)
+    assert !w.detached && w.session is .Some(again) && again.id == DS_LEASE1
+    assert c.take().is_none()
+}
+
+test "workspace makes the rotated preview view-only and restores input in flat view" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert c.accept(frame_req, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert devices_surface_workspace_can_input(w)
+    devices_surface_workspace_toggle_depth(mut w)
+    assert w.depth && !devices_surface_workspace_can_input(w)
+    let moved = devices_surface_workspace_orbit_key(mut w, "ArrowRight")
+    assert moved.y == 19.0 && w.orbit_y == 19.0
+    devices_surface_workspace_toggle_depth(mut w)
+    assert !w.depth && devices_surface_workspace_can_input(w)
+    assert c.take().is_none()
+}
+
+test "workspace admits only advertised settings retains explicit shutdown confirmation and sends typed controls" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let controls = "{\"version\":1,\"bootId\":\"$DS_GEN\",\"actions\":[\"read\",\"appearance\",\"network\",\"reduceMotion\",\"openUrl\",\"launchApp\",\"permission\",\"location\",\"powerOff\"]}"
+    let target = ds_target_json("android:fixture", "android", "Fixture", "running", false, controls)
+    let inventory = ds_inventory_with("[$target]", "[]")
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, inventory, .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", controls), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert c.accept(frame_req, 200, ds_frame_json(), "")
+    assert !devices_surface_workspace_apply_control(mut w, mut c, .Orientation { value: "landscapeLeft" })
+    assert c.take().is_none()
+    assert devices_surface_workspace_apply_control(mut w, mut c, .Network { enabled: false })
+    let .Some(net_req) = c.take() else { assert false; return }
+    assert net_req.operation == "device-action"
+    assert net_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"network\",\"enabled\":false}}"
+    let state_one = "{\"version\":1,\"appearance\":\"dark\",\"networkEnabled\":true,\"reduceMotion\":true}"
+    assert c.accept(net_req, 200, ds_control_result(state_one), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert read_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    assert c.accept(read_req, 200, ds_control_result(state_one), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert !w.busy && w.control_state is .Some(state) && state.network_enabled == .Some(true)
+    assert !devices_surface_workspace_apply_control(mut w, mut c, .PowerOff)
+    assert devices_surface_workspace_request_power_off(mut w, mut c)
+    assert w.confirm_power_off
+    assert c.take().is_none()
+    devices_surface_workspace_dismiss_power_off(mut w)
+    assert !w.confirm_power_off
+    assert devices_surface_workspace_request_power_off(mut w, mut c)
+    assert devices_surface_workspace_confirm_power_off(mut w, mut c)
+    let .Some(power_req) = c.take() else { assert false; return }
+    assert power_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"powerOff\"}}"
+    assert c.accept(power_req, 200, ds_control_result("{\"version\":1}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 30)
+    let .Some(detach_req) = c.take() else { assert false; return }
+    assert detach_req.operation == "device-detach"
+    assert detach_req.path == "/api/threads/host-thread/devices/$DS_LEASE1/detach"
+    assert c.accept(detach_req, 200, "{\"ok\":true}", "")
+    let .Some(refresh_req) = c.take() else { assert false; return }
+    assert refresh_req.operation == "device-inventory"
+    assert c.accept(refresh_req, 200, inventory, "")
+    assert devices_surface_workspace_poll(mut w, mut c, 40)
+    assert !w.busy && w.session.is_none()
+}
+
+test "workspace opens view only on press and control from row actions without agent consent" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "view", 0)
+    let .Some(view_attach) = c.take() else { assert false; return }
+    assert view_attach.operation == "device-attach"
+    assert view_attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"view\",\"agentAccess\":\"view\"}"
+    assert !view_attach.body.contains("agentConsent")
+    assert c.accept(view_attach, 200, ds_session_response(DS_LEASE1, "view", "view", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert w.session is .Some(view) && view.access == "view" && !devices_surface_workspace_can_input(w)
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert c.accept(frame_req, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_detach(mut w, mut c)
+    let .Some(detach_req) = c.take() else { assert false; return }
+    assert detach_req.operation == "device-detach" && detach_req.path.ends_with("/$DS_LEASE1/detach")
+    assert c.accept(detach_req, 200, "{\"ok\":true}", "")
+    assert devices_surface_workspace_row_action(mut w, mut c, "android:fixture", .OpenControl, 10)
+    let .Some(ctrl_attach) = c.take() else { assert false; return }
+    assert ctrl_attach.operation == "device-attach"
+    assert ctrl_attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"control\"}"
+    assert c.accept(ctrl_attach, 200, ds_session_response(DS_LEASE2, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert w.session is .Some(ctrl) && ctrl.access == "control" && devices_surface_workspace_can_input(w)
+}
+
+test "workspace reports an older host without endless loading and refreshes failed start diagnostics" {
+    let old = provide { std.sys.Host } { ds_connection()? }
+    let old_workspace = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert devices_surface_workspace_mount(mut old_workspace, mut old, "{}", .None, 0)
+    assert old_workspace.error == .Some(DEVICES_SURFACE_MSG_OLD_HOST)
+    assert !devices_surface_workspace_loading(old_workspace)
+    assert old_workspace.inventory.is_none() && !old_workspace.busy
+    assert old.take().is_none()
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let failed_target = ds_target_json("android:fixture", "android", "Fixture", "stopped", false, "")
+    let failed_inventory = ds_inventory_with("[$failed_target]", "[{\"platform\":\"android\",\"status\":\"ready\",\"diagnostic\":\"Fixture: emulator exited during startup (1).\"}]")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, failed_inventory, .None, 0)
+    let .Some(failed) = w.inventory else { assert false; return }
+    assert failed.platforms[0].diagnostic == .Some("Fixture: emulator exited during startup (1).")
+    assert devices_surface_workspace_refresh(mut w, mut c)
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert refresh.operation == "device-inventory"
+    let clean_inventory = ds_inventory_with("[$failed_target]", "[{\"platform\":\"android\",\"status\":\"ready\"}]")
+    assert c.accept(refresh, 200, clean_inventory, "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    let .Some(clean) = w.inventory else { assert false; return }
+    assert clean.platforms[0].diagnostic.is_none() && !w.busy
+}
+
+test "workspace starts a stopped device through a temporary control lease before opening it" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("stopped"), .None, 0)
+    assert devices_surface_workspace_row_action(mut w, mut c, "android:fixture", .Start, 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert attach.operation == "device-attach"
+    assert attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"none\"}"
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "none", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(start_req) = c.take() else { assert false; return }
+    assert start_req.operation == "device-action" && start_req.body == "{\"kind\":\"start\"}"
+    assert w.session.is_none()
+    assert c.accept(start_req, 200, ds_control_result(""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    let .Some(detach_req) = c.take() else { assert false; return }
+    assert detach_req.operation == "device-detach" && detach_req.path.ends_with("/$DS_LEASE1/detach")
+    assert c.accept(detach_req, 200, "{\"ok\":true}", "")
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert refresh.operation == "device-inventory"
+    assert c.accept(refresh, 200, ds_android_inventory("stopped"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert !w.busy && w.session.is_none() && c.take().is_none()
+}
+
+test "workspace opens a stopped device once the running poll observes it and supports row start" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("stopped"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "view", 0)
+    let .Some(temp_attach) = c.take() else { assert false; return }
+    assert temp_attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"control\",\"agentAccess\":\"none\"}"
+    assert c.accept(temp_attach, 200, ds_session_response(DS_LEASE1, "control", "none", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(start_req) = c.take() else { assert false; return }
+    assert start_req.operation == "device-action" && start_req.body == "{\"kind\":\"start\"}"
+    assert c.accept(start_req, 200, ds_control_result(""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    let .Some(detach_req) = c.take() else { assert false; return }
+    assert detach_req.operation == "device-detach" && detach_req.path.ends_with("/$DS_LEASE1/detach")
+    assert c.accept(detach_req, 200, "{\"ok\":true}", "")
+    let .Some(refresh) = c.take() else { assert false; return }
+    assert refresh.operation == "device-inventory"
+    assert c.accept(refresh, 200, ds_android_inventory("running"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    let .Some(view_attach) = c.take() else { assert false; return }
+    assert view_attach.operation == "device-attach"
+    assert view_attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"android:fixture\",\"access\":\"view\",\"agentAccess\":\"view\"}"
+    assert c.accept(view_attach, 200, ds_session_response(DS_LEASE2, "view", "view", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 30)
+    assert w.session is .Some(session) && session.id == DS_LEASE2 && session.access == "view"
+    assert !devices_surface_workspace_can_input(w)
+    let .Some(frame_req) = c.take() else { assert false; return }
+    assert frame_req.operation == "device-frame"
+}
+
+test "workspace pauses hidden capture and input while preserving the lease across visibility changes" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame1) = c.take() else { assert false; return }
+    assert frame1.operation == "device-frame"
+    assert devices_surface_workspace_set_text(mut w, "hidden input")
+    assert devices_surface_workspace_can_input(w)
+    assert devices_surface_workspace_set_visible(mut w, false)
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert w.captures_cancelled == 1 && w.session is .Some(kept) && kept.id == DS_LEASE1
+    assert !devices_surface_workspace_can_input(w)
+    assert !devices_surface_workspace_send_action(mut w, mut c, .Key { key: "home" })
+    assert !devices_surface_workspace_submit_text(mut w, mut c)
+    assert !devices_surface_workspace_apply_control(mut w, mut c, .Read)
+    devices_surface_workspace_set_text(mut w, "hidden input")
+    assert c.accept(frame1, 200, ds_frame_json(), "")
+    assert c.take().is_none()
+    assert !devices_surface_workspace_poll(mut w, mut c, 800)
+    assert w.captures_cancelled == 1 && w.frame.is_none() && c.take().is_none()
+    assert devices_surface_workspace_set_visible(mut w, true)
+    assert devices_surface_workspace_poll(mut w, mut c, 1000)
+    let .Some(frame2) = c.take() else { assert false; return }
+    assert frame2.operation == "device-frame"
+    assert c.accept(frame2, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 1010)
+    assert w.frame is .Some(frame) && frame.id == DS_FRAME
+    assert devices_surface_workspace_can_input(w)
+    assert w.session is .Some(again) && again.id == DS_LEASE1
+}
+
+test "workspace retires the captured creating host on unmount and late attach without replacement ownership" {
+    let c1 = provide { std.sys.Host } { ds_connection()? }
+    let w1 = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w1, mut c1, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w1, mut c1, "android:fixture", "control", 0)
+    let .Some(attach1) = c1.take() else { assert false; return }
+    assert c1.accept(attach1, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w1, mut c1, 0)
+    let .Some(frame1) = c1.take() else { assert false; return }
+    assert c1.accept(frame1, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w1, mut c1, 0)
+    assert devices_surface_workspace_dispose(mut w1, mut c1)
+    let .Some(detach1) = c1.take() else { assert false; return }
+    assert detach1.operation == "device-detach"
+    assert detach1.path == "/api/threads/host-thread/devices/$DS_LEASE1/detach"
+    assert c1.accept(detach1, 200, "{\"ok\":true}", "")
+    let _ = devices_surface_workspace_poll(mut w1, mut c1, 10);
+    assert !w1.mounted && w1.session.is_none() && w1.deferred_releases.is_empty()
+    let w2 = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w2, mut c1, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w2, mut c1, "android:fixture", "control", 0)
+    let .Some(attach2) = c1.take() else { assert false; return }
+    assert c1.accept(attach2, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w2, mut c1, 0)
+    let .Some(frame2) = c1.take() else { assert false; return }
+    assert c1.accept(frame2, 200, ds_frame_json(), "")
+    let replacement = provide { std.sys.Host } { ds_connection()? }
+    replacement.host_id = "host-b"
+    replacement.endpoint = "https://replacement.example"
+    assert devices_surface_workspace_dispose(mut w2, mut replacement)
+    assert replacement.take().is_none()
+    assert w2.deferred_releases.len() == 1
+    assert w2.deferred_releases[0].authority.host == "host-a"
+    assert w2.deferred_releases[0].authority.endpoint == "https://host.example"
+    assert w2.deferred_releases[0].authority.host_thread == "host-thread"
+    assert w2.deferred_releases[0].session_id == DS_LEASE1
+    let c3 = provide { std.sys.Host } { ds_connection()? }
+    let w3 = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w3, mut c3, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w3, mut c3, "android:fixture", "view", 0)
+    let .Some(late_attach) = c3.take() else { assert false; return }
+    assert late_attach.operation == "device-attach"
+    assert devices_surface_workspace_dispose(mut w3, mut c3)
+    assert w3.session.is_none()
+    assert c3.accept(late_attach, 200, ds_session_response(DS_LEASE2, "view", "view", ""), "")
+    assert devices_surface_workspace_poll(mut w3, mut c3, 10)
+    assert w3.session.is_none()
+    let .Some(late_detach) = c3.take() else { assert false; return }
+    assert late_detach.operation == "device-detach"
+    assert late_detach.path == "/api/threads/host-thread/devices/$DS_LEASE2/detach"
+    assert c3.accept(late_detach, 200, "{\"ok\":true}", "")
+    assert devices_surface_workspace_poll(mut w3, mut c3, 20)
+    assert w3.deferred_releases.is_empty() && w3.session.is_none()
+}
+
+test "workspace closes hidden live media before reopening with the same lease" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert w.live_available
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert open1.operation == "device-preview-open"
+    assert open1.path == "/api/threads/host-thread/devices/$DS_LEASE1/preview/v1"
+    assert open1.body == "{\"version\":1,\"generation\":\"$DS_GEN\"}"
+    assert c.accept(open1, 200, ds_preview_result(DS_PREVIEW1, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert devices_surface_workspace_live_state(w) is .Some(live) && live.preview.id == DS_PREVIEW1
+    devices_surface_workspace_set_live_status(mut w, "connecting")
+    assert devices_surface_workspace_stream_status(w) == "connecting"
+    assert devices_surface_workspace_set_visible(mut w, false)
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    let .Some(close1) = c.take() else { assert false; return }
+    assert close1.operation == "device-preview-close"
+    assert close1.body == "{\"version\":1,\"previewId\":\"$DS_PREVIEW1\"}"
+    assert devices_surface_workspace_live_state(w).is_none()
+    assert c.take().is_none()
+    assert c.accept(close1, 200, "{\"ok\":true}", "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert c.take().is_none() && w.frame.is_none()
+    assert devices_surface_workspace_set_visible(mut w, true)
+    assert devices_surface_workspace_poll(mut w, mut c, 30)
+    let .Some(open2) = c.take() else { assert false; return }
+    assert open2.operation == "device-preview-open" && open2.path.contains(DS_LEASE1)
+    assert c.accept(open2, 200, ds_preview_result(DS_PREVIEW2, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 40)
+    assert devices_surface_workspace_live_state(w) is .Some(again) && again.preview.id == DS_PREVIEW2
+    assert w.session is .Some(session) && session.id == DS_LEASE1
+    assert c.take().is_none()
+}
+
+test "workspace retires failed live media resumes snapshots and permits an explicit retry" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 200, ds_preview_result(DS_PREVIEW1, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    devices_surface_workspace_set_live_status(mut w, "error")
+    assert devices_surface_workspace_poll(mut w, mut c, 100)
+    let .Some(close1) = c.take() else { assert false; return }
+    assert close1.operation == "device-preview-close" && close1.body.contains(DS_PREVIEW1)
+    assert devices_surface_workspace_live_error(w) == .Some(DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE)
+    assert c.accept(close1, 200, "{\"ok\":true}", "")
+    let .Some(frame1) = c.take() else { assert false; return }
+    assert frame1.operation == "device-frame"
+    assert c.accept(frame1, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 110)
+    assert w.frame is .Some(frame) && frame.id == DS_FRAME
+    assert devices_surface_workspace_stream_status(w) == "snapshots"
+    devices_surface_workspace_set_live_status(mut w, "streaming")
+    assert devices_surface_workspace_retry_live(mut w, mut c, 200)
+    let .Some(open2) = c.take() else { assert false; return }
+    assert open2.operation == "device-preview-open" && open2.path.contains(DS_LEASE1)
+    assert c.accept(open2, 200, ds_preview_result(DS_PREVIEW2, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 210)
+    assert devices_surface_workspace_live_error(w).is_none()
+    assert devices_surface_workspace_live_state(w) is .Some(live) && live.preview.id == DS_PREVIEW2
+    assert devices_surface_workspace_stream_status(w) == "live"
+    assert w.session is .Some(session) && session.id == DS_LEASE1
+}
+
+test "workspace keeps explicitly selected snapshots after live startup fails" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 501, "{\"error\":{\"code\":\"device_preview_unavailable\",\"message\":\"Unavailable\"}}", "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert devices_surface_workspace_live_error(w) == .Some(DEVICES_SURFACE_MSG_LIVE_HOST_UNAVAILABLE)
+    let .Some(frame1) = c.take() else { assert false; return }
+    assert frame1.operation == "device-frame"
+    assert c.accept(frame1, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert w.frame is .Some(frame) && frame.id == DS_FRAME
+    assert c.take().is_none()
+    assert devices_surface_workspace_use_snapshots(mut w, mut c, 30)
+    assert w.snapshot_mode && devices_surface_workspace_live_error(w).is_none()
+    assert devices_surface_workspace_stream_status(w) == "snapshots"
+    assert w.session is .Some(session) && session.id == DS_LEASE1
+    assert c.take().is_none()
+}
+
+test "workspace retires a stalled reconnect instead of holding the preview indefinitely" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 200, ds_preview_result(DS_PREVIEW1, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    devices_surface_workspace_set_live_status(mut w, "reconnecting")
+    assert devices_surface_workspace_poll(mut w, mut c, 1000)
+    assert c.take().is_none()
+    assert devices_surface_workspace_poll(mut w, mut c, 21000)
+    let .Some(close1) = c.take() else { assert false; return }
+    assert close1.operation == "device-preview-close" && close1.body.contains(DS_PREVIEW1)
+    assert devices_surface_workspace_live_error(w) == .Some(DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE)
+    assert c.accept(close1, 200, "{\"ok\":true}", "")
+    let .Some(frame1) = c.take() else { assert false; return }
+    assert frame1.operation == "device-frame"
+    assert c.accept(frame1, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 21100)
+    assert w.frame is .Some(frame) && frame.id == DS_FRAME
+    assert c.take().is_none()
+    assert w.session is .Some(session) && session.id == DS_LEASE1
+}
+
+test "workspace ignores stale inspection results and reports an expired current lease" {
+    for outcome in ["success", "expired"] {
+        let c = provide { std.sys.Host } { ds_connection()? }
+        let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+        assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+        assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+        let .Some(attach1) = c.take() else { assert false; return }
+        assert c.accept(attach1, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+        assert devices_surface_workspace_poll(mut w, mut c, 0)
+        let .Some(frame0) = c.take() else { assert false; return }
+        assert frame0.operation == "device-frame"
+        assert c.accept(frame0, 200, ds_frame_json(), "")
+        assert devices_surface_workspace_poll(mut w, mut c, 0)
+        assert devices_surface_workspace_inspect(mut w, mut c)
+        let .Some(old_inspect) = c.take() else { assert false; return }
+        assert old_inspect.operation == "device-inspect"
+        assert old_inspect.path == "/api/threads/host-thread/devices/$DS_LEASE1/accessibility"
+        assert devices_surface_workspace_detach(mut w, mut c)
+        assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 10)
+        if outcome == "success" {
+            assert c.accept(old_inspect, 200, "{\"version\":1,\"format\":\"android-uiautomator-xml\",\"text\":\"old hierarchy\"}", "")
+        } else {
+            assert c.accept(old_inspect, 410, "{\"error\":{\"code\":\"device_session_expired\",\"message\":\"Old device access expired.\"}}", "")
+        }
+        let .Some(detach_req) = c.take() else { assert false; return }
+        assert detach_req.operation == "device-detach" && detach_req.path.ends_with("/$DS_LEASE1/detach")
+        assert c.accept(detach_req, 200, "{\"ok\":true}", "")
+        let .Some(attach2) = c.take() else { assert false; return }
+        assert attach2.operation == "device-attach"
+        assert c.accept(attach2, 200, ds_session_response(DS_LEASE2, "control", "control", ""), "")
+        assert devices_surface_workspace_poll(mut w, mut c, 20)
+        assert w.error.is_none() && w.inspection.is_none()
+        assert w.session is .Some(session) && session.id == DS_LEASE2
+        assert devices_surface_workspace_can_input(w)
+        let .Some(frame1) = c.take() else { assert false; return }
+        assert frame1.operation == "device-frame"
+        assert c.accept(frame1, 200, ds_frame_json(), "")
+        assert devices_surface_workspace_poll(mut w, mut c, 30)
+        assert devices_surface_workspace_inspect(mut w, mut c)
+        assert w.busy && !devices_surface_workspace_can_input(w)
+        let .Some(new_inspect) = c.take() else { assert false; return }
+        assert new_inspect.operation == "device-inspect" && new_inspect.path.contains(DS_LEASE2)
+        assert c.accept(new_inspect, 200, "{\"version\":1,\"format\":\"android-uiautomator-xml\",\"text\":\"replacement hierarchy\"}", "")
+        assert devices_surface_workspace_poll(mut w, mut c, 40)
+        assert w.inspection is .Some(tree) && tree.text == "replacement hierarchy"
+        assert !w.busy && devices_surface_workspace_can_input(w)
+    }
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame) = c.take() else { assert false; return }
+    assert c.accept(frame, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert devices_surface_workspace_inspect(mut w, mut c)
+    let .Some(inspect) = c.take() else { assert false; return }
+    assert c.accept(inspect, 410, "{\"error\":{\"code\":\"device_session_expired\",\"message\":\"Device access expired.\"}}", "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert w.error == .Some("Device access expired.") && w.error_status == 410
+    assert w.session.is_none() && w.frame.is_none() && w.inventory.is_some()
+    assert !devices_surface_workspace_can_input(w)
+    let .Some(adopt_req) = c.take() else { assert false; return }
+    assert adopt_req.operation == "device-adopt-session"
+    assert c.accept(adopt_req, 200, "{\"session\":null}", "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert c.take().is_none()
+}
+
+test "workspace blocks duplicate pending text submissions and preserves replacement text after old completion" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach1) = c.take() else { assert false; return }
+    assert c.accept(attach1, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame0) = c.take() else { assert false; return }
+    assert c.accept(frame0, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert devices_surface_workspace_set_text(mut w, "device text")
+    assert devices_surface_workspace_submit_text(mut w, mut c)
+    assert w.busy
+    let .Some(text_req) = c.take() else { assert false; return }
+    assert text_req.operation == "device-action"
+    assert text_req.body == "{\"kind\":\"text\",\"text\":\"device text\"}"
+    assert !devices_surface_workspace_submit_text(mut w, mut c)
+    assert devices_surface_workspace_set_text(mut w, "replacement while pending")
+    assert c.accept(text_req, 200, ds_control_result(""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert !w.busy && w.text == "replacement while pending"
+    assert devices_surface_workspace_set_text(mut w, "old text")
+    assert devices_surface_workspace_submit_text(mut w, mut c)
+    let .Some(old_text) = c.take() else { assert false; return }
+    assert old_text.body == "{\"kind\":\"text\",\"text\":\"old text\"}"
+    assert devices_surface_workspace_detach(mut w, mut c)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 20)
+    assert c.accept(old_text, 200, ds_control_result(""), "")
+    let .Some(detach_req) = c.take() else { assert false; return }
+    assert c.accept(detach_req, 200, "{\"ok\":true}", "")
+    let .Some(attach2) = c.take() else { assert false; return }
+    assert attach2.operation == "device-attach"
+    assert c.accept(attach2, 200, ds_session_response(DS_LEASE2, "control", "control", ""), "")
+    assert devices_surface_workspace_set_text(mut w, "replacement text")
+    assert devices_surface_workspace_poll(mut w, mut c, 30)
+    assert w.text == "replacement text"
+    assert w.session is .Some(session) && session.id == DS_LEASE2
+}
+
+test "workspace renders split control state gates live recents and keeps read-only surfaces available" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 200, ds_preview_result(DS_PREVIEW1, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    devices_surface_workspace_set_live_status(mut w, "connecting")
+    assert devices_surface_workspace_stream_status(w) == "connecting"
+    assert devices_surface_workspace_can_input(w)
+    assert !devices_surface_workspace_can_live_recents(w)
+    assert !devices_surface_workspace_fold_advertised(w) && !devices_surface_workspace_fold_unavailable(w)
+    assert devices_surface_workspace_send_action(mut w, mut c, .Key { key: "enter" })
+    let .Some(enter_req) = c.take() else { assert false; return }
+    assert enter_req.body == "{\"kind\":\"key\",\"key\":\"enter\"}"
+    assert c.accept(enter_req, 200, ds_control_result(""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert devices_surface_workspace_send_action(mut w, mut c, .Key { key: "backspace" })
+    let .Some(back_req) = c.take() else { assert false; return }
+    assert back_req.body == "{\"kind\":\"key\",\"key\":\"backspace\"}"
+    assert c.accept(back_req, 200, ds_control_result(""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert w.show_text_input
+    devices_surface_workspace_toggle_text_input(mut w)
+    assert !w.show_text_input
+    devices_surface_workspace_toggle_text_input(mut w)
+    assert w.show_text_input
+    assert !w.framed
+    devices_surface_workspace_toggle_framed(mut w)
+    assert w.framed
+    devices_surface_workspace_toggle_framed(mut w)
+    assert !w.framed
+    devices_surface_workspace_set_live_status(mut w, "streaming")
+    devices_surface_workspace_set_live_press(mut w, true)
+    assert devices_surface_workspace_stream_status(w) == "live"
+    assert devices_surface_workspace_can_live_recents(w)
+    devices_surface_workspace_set_live_press(mut w, false)
+    assert !devices_surface_workspace_can_live_recents(w)
+    devices_surface_workspace_set_live_press(mut w, true)
+    assert !w.busy
+    let c2 = provide { std.sys.Host } { ds_connection()? }
+    let view = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut view, mut c2, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut view, mut c2, "android:fixture", "view", 0)
+    let .Some(view_attach) = c2.take() else { assert false; return }
+    assert c2.accept(view_attach, 200, ds_session_response(DS_LEASE1, "view", "view", ""), "")
+    assert devices_surface_workspace_poll(mut view, mut c2, 0)
+    let .Some(open_view) = c2.take() else { assert false; return }
+    assert open_view.operation == "device-preview-open"
+    assert c2.accept(open_view, 200, ds_preview_result(DS_PREVIEW1, DS_LEASE1, "android", "view"), "")
+    assert devices_surface_workspace_poll(mut view, mut c2, 0)
+    devices_surface_workspace_set_live_status(mut view, "streaming")
+    devices_surface_workspace_set_live_press(mut view, true)
+    assert devices_surface_workspace_stream_status(view) == "live"
+    assert !devices_surface_workspace_can_input(view) && !devices_surface_workspace_can_fold(view)
+    assert !devices_surface_workspace_can_live_recents(view)
+    assert devices_surface_workspace_can_capture(view) && devices_surface_workspace_can_inspect(view)
+    assert devices_surface_workspace_capture(mut view, mut c2)
+    let .Some(frame_req) = c2.take() else { assert false; return }
+    assert frame_req.operation == "device-frame"
+    assert c2.accept(frame_req, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut view, mut c2, 10)
+    assert view.frame is .Some(frame) && frame.id == DS_FRAME && !view.busy
+    assert devices_surface_workspace_inspect(mut view, mut c2)
+    let .Some(inspect_req) = c2.take() else { assert false; return }
+    assert inspect_req.operation == "device-inspect"
+    assert c2.accept(inspect_req, 200, "{\"version\":1,\"format\":\"android-uiautomator-xml\",\"text\":\"<hierarchy/>\"}", "")
+    assert devices_surface_workspace_poll(mut view, mut c2, 20)
+    assert view.inspection is .Some(tree) && tree.text == "<hierarchy/>"
+    devices_surface_workspace_copy_inspection(mut view)
+    assert view.copied_inspection
+    devices_surface_workspace_close_inspection(mut view)
+    assert view.inspection.is_none() && !view.copied_inspection
+    assert devices_surface_workspace_set_text(mut view, "blocked")
+    assert !devices_surface_workspace_submit_text(mut view, mut c2)
+    assert !devices_surface_workspace_send_action(mut view, mut c2, .Key { key: "home" })
+    assert !devices_surface_workspace_apply_control(mut view, mut c2, .Read)
+    assert c2.take().is_none()
+}
+
+test "workspace folds from controls labels the pose and refreshes shared fold state while preserving focus state" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let controls = ds_duo_controls()
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, ds_duo_inventory(controls, true, true), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "ios:duo", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert attach.body == "{\"version\":1,\"generation\":\"$DS_GEN\",\"deviceId\":\"ios:duo\",\"access\":\"control\",\"agentAccess\":\"control\"}"
+    assert c.accept(attach, 200, ds_duo_session_response(DS_LEASE1, "control", "control", controls), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(frame0) = c.take() else { assert false; return }
+    assert frame0.operation == "device-frame"
+    assert c.accept(frame0, 200, ds_frame_json(), "")
+    let .Some(pose0) = c.take() else { assert false; return }
+    assert pose0.operation == "device-action" && pose0.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    assert c.accept(pose0, 200, ds_control_result("{\"version\":1,\"hingeAngle\":0,\"activeDisplay\":\"outer\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert devices_surface_workspace_fold_advertised(w)
+    assert devices_surface_workspace_can_fold(w)
+    assert devices_surface_workspace_fold_pose(w) == "Closed · Outer display"
+    assert w.frame is .Some(initial_frame) && initial_frame.id == DS_FRAME
+    assert devices_surface_workspace_apply_control(mut w, mut c, .Fold { angle: 180 })
+    assert w.busy && devices_surface_workspace_fold_pose(w) == "Open · Outer display"
+    let .Some(fold_req) = c.take() else { assert false; return }
+    assert fold_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"fold\",\"angle\":180}}"
+    assert c.accept(fold_req, 200, ds_control_result("{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"inner\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert read_req.body == "{\"kind\":\"control\",\"version\":1,\"control\":{\"type\":\"read\"}}"
+    assert w.busy
+    assert c.accept(read_req, 200, ds_control_result("{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"inner\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert !w.busy && devices_surface_workspace_fold_pose(w) == "Open · Inner display"
+    assert w.frame.is_none()
+    devices_surface_workspace_set_drag_angle(mut w, .Some(65))
+    assert devices_surface_workspace_fold_pose(w) == "65° · Inner display"
+    devices_surface_workspace_set_drag_angle(mut w, .None)
+    assert devices_surface_workspace_fold_pose(w) == "Open · Inner display"
+    assert devices_surface_workspace_poll(mut w, mut c, 5000)
+    let .Some(frame1) = c.take() else { assert false; return }
+    assert frame1.operation == "device-frame"
+    assert c.accept(frame1, 200, ds_frame_json(), "")
+    let .Some(pose1) = c.take() else { assert false; return }
+    assert pose1.operation == "device-action"
+    assert c.accept(pose1, 200, ds_control_result("{\"version\":1,\"activeDisplay\":\"outer\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 5000)
+    assert devices_surface_workspace_fold_pose(w) == "Open · Outer display"
+    assert w.control_state is .Some(state) && state.hinge_angle == .Some(180)
+    assert w.frame.is_none()
+    devices_surface_workspace_set_paused(mut w, true)
+    let _ = devices_surface_workspace_poll(mut w, mut c, 6000);
+    assert c.take().is_none()
+    let _ = devices_surface_workspace_poll(mut w, mut c, 20000);
+    assert c.take().is_none()
+    devices_surface_workspace_set_paused(mut w, false)
+    assert devices_surface_workspace_poll(mut w, mut c, 20000)
+    let .Some(frame2) = c.take() else { assert false; return }
+    assert frame2.operation == "device-frame"
+    assert c.accept(frame2, 200, ds_frame_json(), "")
+    let .Some(pose2) = c.take() else { assert false; return }
+    assert pose2.operation == "device-action"
+    assert c.accept(pose2, 200, ds_control_result("{\"version\":1,\"hingeAngle\":90,\"activeDisplay\":\"inner\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20001)
+    assert devices_surface_workspace_fold_pose(w) == "Half open · Inner display"
+    assert w.session is .Some(session) && session.id == DS_LEASE1
+}
+
+test "workspace disables fold controls in view-only sessions and explains missing host fold controls" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let view = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let controls = ds_duo_controls()
+    assert ds_mount_workspace(mut view, mut c, DS_PLAIN_CAPS, ds_duo_inventory(controls, true, true), .None, 0)
+    assert devices_surface_workspace_open_device(mut view, mut c, "ios:duo", "view", 0)
+    let .Some(view_attach) = c.take() else { assert false; return }
+    assert c.accept(view_attach, 200, ds_duo_session_response(DS_LEASE1, "view", "view", controls), "")
+    assert devices_surface_workspace_poll(mut view, mut c, 0)
+    let .Some(view_frame) = c.take() else { assert false; return }
+    assert view_frame.operation == "device-frame"
+    assert c.accept(view_frame, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut view, mut c, 0)
+    assert c.take().is_none()
+    assert devices_surface_workspace_fold_advertised(view)
+    assert !devices_surface_workspace_can_fold(view) && !devices_surface_workspace_can_input(view)
+    assert view.control_state.is_none()
+    assert devices_surface_workspace_fold_pose(view) == ""
+    let c2 = provide { std.sys.Host } { ds_connection()? }
+    let unavailable = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut unavailable, mut c2, DS_PLAIN_CAPS, ds_duo_inventory("", true, true), .None, 0)
+    assert devices_surface_workspace_open_device(mut unavailable, mut c2, "ios:duo", "control", 0)
+    let .Some(no_fold_attach) = c2.take() else { assert false; return }
+    assert c2.accept(no_fold_attach, 200, ds_duo_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut unavailable, mut c2, 0)
+    let .Some(no_fold_frame) = c2.take() else { assert false; return }
+    assert no_fold_frame.operation == "device-frame"
+    assert c2.accept(no_fold_frame, 200, ds_frame_json(), "")
+    assert c2.take().is_none()
+    assert !devices_surface_workspace_fold_advertised(unavailable)
+    assert devices_surface_workspace_fold_unavailable(unavailable)
+    let c3 = provide { std.sys.Host } { ds_connection()? }
+    let active = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut active, mut c3, DS_PLAIN_CAPS, ds_duo_inventory(controls, true, true), .None, 0)
+    assert devices_surface_workspace_open_device(mut active, mut c3, "ios:duo", "control", 0)
+    let .Some(active_attach) = c3.take() else { assert false; return }
+    assert c3.accept(active_attach, 200, ds_duo_session_response(DS_LEASE1, "control", "control", controls), "")
+    assert devices_surface_workspace_poll(mut active, mut c3, 0)
+    let .Some(active_frame) = c3.take() else { assert false; return }
+    assert c3.accept(active_frame, 200, ds_frame_json(), "")
+    let .Some(active_pose) = c3.take() else { assert false; return }
+    assert c3.accept(active_pose, 200, ds_control_result("{\"version\":1,\"activeDisplay\":\"outer\"}"), "")
+    assert devices_surface_workspace_poll(mut active, mut c3, 0)
+    assert devices_surface_workspace_fold_pose(active) == "Outer display"
+}
+
+test "workspace creates a duo from runtime availability and adopts agent or preopened sessions" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let empty_duo = ds_inventory_with("[]", "[{\"platform\":\"ios\",\"status\":\"ready\",\"foldableRuntimeAvailable\":true,\"foldableDeviceExists\":false}]")
+    assert ds_mount_workspace(mut w, mut c, DS_PLAIN_CAPS, empty_duo, .None, 0)
+    assert devices_surface_workspace_can_create_duo(w)
+    assert devices_surface_workspace_create_duo(mut w, mut c)
+    assert w.busy
+    let .Some(create_req) = c.take() else { assert false; return }
+    assert create_req.operation == "device-create-duo" && create_req.path == "/api/devices/duo"
+    assert create_req.method == "POST" && create_req.body == ""
+    let controls = ds_duo_controls()
+    assert c.accept(create_req, 200, ds_duo_inventory(controls, true, true), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert !w.busy && !devices_surface_workspace_can_create_duo(w)
+    let .Some(found) = w.inventory else { assert false; return }
+    assert found.devices.len() == 1 && found.devices[0].id == "ios:duo"
+    let c2 = provide { std.sys.Host } { ds_connection()? }
+    let diagnostic = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let no_runtime = ds_inventory_with("[]", "[{\"platform\":\"ios\",\"status\":\"ready\",\"diagnostic\":\"iPhone Duo needs Xcode 27.1 or newer with its own iOS runtime.\",\"foldableRuntimeAvailable\":false,\"foldableDeviceExists\":false}]")
+    assert ds_mount_workspace(mut diagnostic, mut c2, DS_PLAIN_CAPS, no_runtime, .None, 0)
+    assert !devices_surface_workspace_can_create_duo(diagnostic)
+    assert !devices_surface_workspace_create_duo(mut diagnostic, mut c2)
+    let .Some(list) = diagnostic.inventory else { assert false; return }
+    assert list.platforms[0].diagnostic == .Some("iPhone Duo needs Xcode 27.1 or newer with its own iOS runtime.")
+    assert list.platforms[0].foldable_runtime_available == .Some(false)
+    assert c2.take().is_none()
+    let c3 = provide { std.sys.Host } { ds_connection()? }
+    let adopted = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert devices_surface_workspace_mount(mut adopted, mut c3, DS_PLAIN_CAPS, .None, 0)
+    let .Some(adopt_req) = c3.take() else { assert false; return }
+    assert adopt_req.operation == "device-adopt-session" && adopt_req.path == "/api/threads/host-thread/devices/adopt"
+    let agent_session = ds_session_response(DS_AGENT_LEASE, "control", "control", "")
+    assert c3.accept(adopt_req, 200, "{\"session\":$agent_session}", "")
+    let .Some(inv_req) = c3.take() else { assert false; return }
+    assert inv_req.operation == "device-inventory"
+    assert c3.accept(inv_req, 200, ds_android_inventory("running"), "")
+    assert devices_surface_workspace_poll(mut adopted, mut c3, 0)
+    assert adopted.session is .Some(session) && session.id == DS_AGENT_LEASE
+    assert adopted.session is .Some(check) && check.access == "control" && check.agent_access == "control"
+    let .Some(adopt_frame) = c3.take() else { assert false; return }
+    assert adopt_frame.operation == "device-frame"
+    assert c3.accept(adopt_frame, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut adopted, mut c3, 0)
+    assert devices_surface_workspace_detach(mut adopted, mut c3)
+    let .Some(agent_detach) = c3.take() else { assert false; return }
+    assert agent_detach.operation == "device-detach" && agent_detach.path.ends_with("/$DS_AGENT_LEASE/detach")
+    assert c3.accept(agent_detach, 200, "{\"ok\":true}", "")
+    assert adopted.session.is_none()
+    let c4 = provide { std.sys.Host } { ds_connection()? }
+    let pre = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let pre_json = ds_duo_session_response(DS_LEASE1, "control", "control", controls)
+    let pre_session_opt = protocol.devices_surface_session(pre_json) catch { std.json.Bad { .. } => .None }
+    let .Some(pre_session) = pre_session_opt else { assert false; return }
+    assert ds_mount_workspace(mut pre, mut c4, DS_PLAIN_CAPS, ds_duo_inventory(controls, true, true), .Some(pre_session), 0)
+    assert pre.session is .Some(loaded) && loaded.id == DS_LEASE1
+    assert devices_surface_workspace_fold_advertised(pre)
+    let .Some(pre_first) = c4.take() else { assert false; return }
+    assert pre_first.operation == "device-frame"
+    let c5 = provide { std.sys.Host } { ds_connection()? }
+    let raced = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert devices_surface_workspace_mount(mut raced, mut c5, DS_PLAIN_CAPS, .None, 0)
+    let .Some(race_adopt) = c5.take() else { assert false; return }
+    raced.session = .Some(ds_session_struct(DS_LEASE1, DS_GEN, "control", "control", "android"))
+    raced.session_authority = devices_surface_authority(c5, "host-thread")
+    let raced_adopted = ds_session_response(DS_AGENT_LEASE, "control", "control", "")
+    assert c5.accept(race_adopt, 200, "{\"session\":$raced_adopted}", "")
+    let .Some(race_inv) = c5.take() else { assert false; return }
+    assert c5.accept(race_inv, 200, ds_android_inventory("running"), "")
+    assert devices_surface_workspace_poll(mut raced, mut c5, 0)
+    assert raced.session is .Some(kept) && kept.id == DS_LEASE1
+    let .Some(race_detach) = c5.take() else { assert false; return }
+    assert race_detach.operation == "device-detach" && race_detach.path.ends_with("/$DS_AGENT_LEASE/detach")
+}
+
+test "workspace escape guard respects exact target layers and detached docking" {
+    assert devices_surface_escape_action(true, false, true, true, true, false, true, false) == .Close
+    assert devices_surface_escape_action(true, false, true, true, true, true, true, false) == .Dock
+    assert devices_surface_escape_action(true, false, true, true, true, false, false, true) == .Close
+    assert devices_surface_escape_action(true, false, true, true, true, true, false, true) == .Dock
+    assert devices_surface_escape_action(true, true, true, true, true, false, true, false) == .Ignore
+    assert devices_surface_escape_action(false, false, true, true, true, false, true, false) == .Ignore
+    assert devices_surface_escape_action(true, false, false, true, true, false, true, false) == .Ignore
+    assert devices_surface_escape_action(true, false, true, false, true, false, true, false) == .Ignore
+    assert devices_surface_escape_action(true, false, true, true, false, false, true, false) == .Ignore
+    assert devices_surface_escape_action(true, false, true, true, true, false, false, false) == .Ignore
+    assert devices_surface_escape_action(true, false, true, true, false, true, true, false) == .Dock
+}
+
+test "workspace shows a generic live startup error and retries the preview after snapshots" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_android_inventory("running"), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "android:fixture", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_session_response(DS_LEASE1, "control", "control", ""), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert c.accept(open1, 500, "{\"error\":{\"code\":\"transport_failed\",\"message\":\"WebRTC transport failed.\"}}", "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert devices_surface_workspace_live_error(w) == .Some(DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE)
+    let .Some(frame1) = c.take() else { assert false; return }
+    assert frame1.operation == "device-frame"
+    assert c.accept(frame1, 200, ds_frame_json(), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    assert w.frame is .Some(frame) && frame.id == DS_FRAME
+    assert devices_surface_workspace_retry_live(mut w, mut c, 30)
+    let .Some(open2) = c.take() else { assert false; return }
+    assert open2.operation == "device-preview-open"
+    assert c.accept(open2, 200, ds_preview_result(DS_PREVIEW2, DS_LEASE1, "android", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 40)
+    assert devices_surface_workspace_live_error(w).is_none()
+    assert devices_surface_workspace_live_state(w) is .Some(live) && live.preview.id == DS_PREVIEW2
+}
+
+test "workspace keeps live preview across folds and updates external fold pose without teardown" {
+    let c = provide { std.sys.Host } { ds_connection()? }
+    let w = DevicesSurfaceWorkspace.new("local-thread", "host-thread")
+    let controls = ds_duo_controls()
+    assert ds_mount_workspace(mut w, mut c, DS_LIVE_CAPS, ds_duo_inventory(controls, true, true), .None, 0)
+    assert devices_surface_workspace_open_device(mut w, mut c, "ios:duo", "control", 0)
+    let .Some(attach) = c.take() else { assert false; return }
+    assert c.accept(attach, 200, ds_duo_session_response(DS_LEASE1, "control", "control", controls), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    let .Some(open1) = c.take() else { assert false; return }
+    assert open1.operation == "device-preview-open"
+    assert c.accept(open1, 200, ds_preview_result(DS_PREVIEW1, DS_LEASE1, "ios", "control"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 0)
+    assert devices_surface_workspace_live_state(w) is .Some(live) && live.preview.id == DS_PREVIEW1
+    let .Some(pose0) = c.take() else { assert false; return }
+    assert pose0.operation == "device-action"
+    assert c.accept(pose0, 200, ds_control_result("{\"version\":1,\"hingeAngle\":0,\"activeDisplay\":\"outer\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 10)
+    assert devices_surface_workspace_fold_pose(w) == "Closed · Outer display"
+    assert devices_surface_workspace_apply_control(mut w, mut c, .Fold { angle: 180 })
+    let .Some(fold_req) = c.take() else { assert false; return }
+    assert c.accept(fold_req, 200, ds_control_result("{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"inner\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 20)
+    let .Some(read_req) = c.take() else { assert false; return }
+    assert c.accept(read_req, 200, ds_control_result("{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"inner\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 30)
+    assert devices_surface_workspace_fold_pose(w) == "Open · Inner display"
+    assert devices_surface_workspace_live_state(w) is .Some(same) && same.preview.id == DS_PREVIEW1
+    assert c.take().is_none()
+    assert devices_surface_workspace_poll(mut w, mut c, 5010)
+    let .Some(pose1) = c.take() else { assert false; return }
+    assert pose1.operation == "device-action"
+    assert c.accept(pose1, 200, ds_control_result("{\"version\":1,\"hingeAngle\":180,\"activeDisplay\":\"outer\"}"), "")
+    assert devices_surface_workspace_poll(mut w, mut c, 5010)
+    assert devices_surface_workspace_fold_pose(w) == "Open · Outer display"
+    assert devices_surface_workspace_live_state(w) is .Some(still) && still.preview.id == DS_PREVIEW1
+    assert c.take().is_none()
+}

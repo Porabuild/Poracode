@@ -1,0 +1,432 @@
+/// Launch, retry, projection and uncertainty lifecycle for the active draft and
+/// an existing thread launch. Pending operation identity is retained before
+/// transport, every request is a real `Connection` receipt fenced to its host
+/// and epoch, and UI work is emitted as typed effects for the shell.
+namespace state
+
+pub struct LaunchReplay {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub project_location: str = ""
+    pub has_project_location: bool = false
+    pub agent_kind: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub prompt: str = ""
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub has_segments: bool = false
+    pub presentation: str = ""
+    pub user_message_id: str = ""
+    pub automatic_prompt: bool = false
+    pub client_context: str = ""
+    pub title: str = ""
+    pub workspace_id: str = ""
+    pub parent_thread_id: str = ""
+    pub pr_number: Option<u64> = .None
+}
+
+pub struct LaunchPending {
+    pub thread: str = ""
+    pub is_new_worktree: bool = false
+    pub command_id: str = ""
+    pub metadata_created: bool = false
+    pub metadata_creation_uncertain: bool = false
+    pub has_replay: bool = false
+    pub replay: LaunchReplay = LaunchReplay {}
+}
+
+pub struct LaunchIntents {
+    pub items: Vec<LaunchPending> = []
+    pub next_command: u64 = 1
+}
+
+pub fn LaunchIntents.peek(s: LaunchIntents, thread_id: str) -> Option<LaunchPending> {
+    for item in s.items {
+        if item.thread == thread_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+pub fn LaunchIntents.index(s: LaunchIntents, thread_id: str) -> Option<u64> {
+    for index in 0..s.items.len() {
+        if s.items[index].thread == thread_id { return .Some(index) }
+    }
+    .None
+}
+
+pub fn LaunchIntents.drop(mut s: LaunchIntents, thread_id: str) {
+    let keep: Vec<LaunchPending> = []
+    for item in s.items {
+        if item.thread != thread_id { keep.push(item.clone()) }
+    }
+    s.items = move keep
+}
+
+pub fn LaunchIntents.note(mut s: LaunchIntents, thread_id: str, is_new_worktree: bool, command_id: str) {
+    let id = if command_id.is_empty() {
+        let value = "launch-command-${s.next_command}"
+        s.next_command += 1
+        value
+    } else {
+        command_id.clone()
+    }
+    let pending = LaunchPending {
+        thread: thread_id.clone(), is_new_worktree: is_new_worktree, command_id: id
+    }
+    match s.index(thread_id) {
+        .Some(index) => { s.items[index] = move pending }
+        .None => { s.items.push(move pending) }
+    }
+}
+
+pub fn LaunchIntents.retain(mut s: LaunchIntents, pending: LaunchPending) {
+    let copy=pending.clone()
+    match s.index(pending.thread) {
+        .Some(index) => { s.items[index] = move copy }
+        .None => { s.items.push(move copy) }
+    }
+}
+
+pub fn LaunchIntents.rearm(mut s: LaunchIntents, thread_id: str, metadata_created: bool) {
+    let .Some(index) = s.index(thread_id) else { return }
+    let current = s.items[index].clone()
+    let id = "launch-command-${s.next_command}"
+    s.next_command += 1
+    let created = metadata_created || current.metadata_created
+    let uncertain = !created && current.metadata_creation_uncertain
+    s.items[index] = LaunchPending {
+        thread: current.thread.clone(), is_new_worktree: current.is_new_worktree,
+        command_id: move id, metadata_created: created,
+        metadata_creation_uncertain: uncertain
+    }
+}
+
+pub fn LaunchIntents.mark_created(mut s: LaunchIntents, thread_id: str) {
+    let .Some(index) = s.index(thread_id) else { return }
+    s.items[index].metadata_created = true
+    s.items[index].metadata_creation_uncertain = false
+}
+
+pub fn LaunchIntents.mark_creation_uncertain(mut s: LaunchIntents, thread_id: str) {
+    let .Some(index) = s.index(thread_id) else { return }
+    s.items[index].metadata_creation_uncertain = true
+}
+
+pub fn LaunchIntents.retained_uncertain_ids(s: LaunchIntents) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in s.items {
+        if item.has_replay { out.push(item.thread.clone()) }
+    }
+    move out
+}
+
+pub struct LaunchOptimisticEvent {
+    pub thread: str = ""
+    pub kind: str = ""
+    pub item_id: str = ""
+    pub item_type: str = ""
+    pub payload_json: str = ""
+    pub json: str = ""
+    pub message: str = ""
+}
+
+pub struct LaunchRuntimeUpdate {
+    pub thread: str = ""
+    pub status: str = ""
+    pub attention: str = ""
+    pub error_message: str = ""
+    pub can_resume_with_config: Option<bool> = .None
+    pub session_ref: str = ""
+}
+
+pub struct LaunchThreadCreate {
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub workspace_id: Option<str> = .None
+    pub agent_kind: str = ""
+    pub config: str = "{}"
+    pub prompt: str = ""
+    pub title: str = ""
+    pub presentation: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub worktree_provisioning: bool = false
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub replace_pane_id: str = ""
+}
+
+pub struct LaunchWorktreeRequest {
+    pub project: Project
+    pub thread_id: str = ""
+    pub project_id: str = ""
+    pub branch: str = ""
+    pub start_point: str = ""
+    pub has_start_point: bool = false
+    pub create_branch: bool = true
+    pub transfer_uncommitted: bool = false
+    pub keep_changes_in_source: bool = false
+}
+
+pub struct LaunchWorktreeRemoval {
+    pub project: Project
+    pub thread_id: str = ""
+    pub path: str = ""
+    pub branch: str = ""
+}
+
+pub struct LaunchThreadWorktreeUpdate {
+    pub thread_id: str = ""
+    pub path: str = ""
+    pub branch: str = ""
+    pub preserve_provisioning: bool = true
+}
+
+pub struct LaunchTitleRequest {
+    pub thread_id: str = ""
+    pub location: str = ""
+    pub agent_statuses_json: str = "[]"
+    pub prompt: str = ""
+    pub fallback_title: str = ""
+}
+
+pub struct LaunchSetupScript {
+    pub project: Project
+    pub path: str = ""
+    pub script: str = ""
+}
+
+pub struct LaunchPrimeWorktree {
+    pub project: Project
+    pub path: str = ""
+}
+
+pub struct LaunchGitRefresh {
+    pub project: Project
+    pub project_id: str = ""
+    pub location: str = ""
+    pub reason: str = "manual"
+    pub scope: str = "full"
+    pub delay_ms: u64 = 0
+    pub identity_only: bool = false
+}
+
+pub struct LaunchSnapshotRequest {
+    pub project: Project
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub attachment_thread_id: str = ""
+    pub force_snapshot: bool = true
+}
+
+pub struct LaunchNotice {
+    pub kind: str = ""
+    pub code: str = ""
+    pub message: str = ""
+}
+
+pub struct LaunchProjectDraft {
+    pub project_id: str = ""
+    pub config: str = ""
+}
+
+pub struct LaunchRecentModel {
+    pub agent_kind: str = ""
+    pub model: str = ""
+    pub presentation: str = ""
+    pub effort: str = ""
+    pub has_effort: bool = false
+    pub fast: bool = false
+    pub has_fast: bool = false
+    pub crew_id: str = ""
+    pub has_crew: bool = false
+}
+
+pub struct LaunchEffects {
+    pub events: Vec<LaunchOptimisticEvent> = []
+    pub runtime_updates: Vec<LaunchRuntimeUpdate> = []
+    pub thread_creates: Vec<LaunchThreadCreate> = []
+    pub worktree_requests: Vec<LaunchWorktreeRequest> = []
+    pub worktree_removals: Vec<LaunchWorktreeRemoval> = []
+    pub thread_worktree_updates: Vec<LaunchThreadWorktreeUpdate> = []
+    pub titles: Vec<LaunchTitleRequest> = []
+    pub setup_scripts: Vec<LaunchSetupScript> = []
+    pub prime_worktrees: Vec<LaunchPrimeWorktree> = []
+    pub git_refreshes: Vec<LaunchGitRefresh> = []
+    pub snapshot_requests: Vec<LaunchSnapshotRequest> = []
+    pub notices: Vec<LaunchNotice> = []
+    pub provisioning_finished: Vec<str> = []
+    pub started_threads: Vec<str> = []
+    /// Always empty: draft launches issue inline through the receipt-backed
+    /// episode instead of waiting for a mounted view to consume a queue.
+    pub queued_launches: Vec<str> = []
+    pub project_drafts: Vec<LaunchProjectDraft> = []
+    pub recent_models: Vec<LaunchRecentModel> = []
+    pub local_snapshot_requests: Vec<u64> = []
+    pub catalog_refresh_requests: u64 = 0
+}
+
+pub struct LaunchDeferredRefresh {
+    pub project_id: str = ""
+    pub delay_ms: u64 = 250
+    pub identity_only: bool = false
+    pub reason: str = "manual"
+    pub scope: str = "full"
+}
+
+pub struct LaunchInitialInput {
+    pub thread: Thread
+    pub host: LaunchHost = LaunchHost {},
+    pub host_thread_id: str = ""
+    pub project_location: str = "{}"
+    pub project: Option<Project> = .None
+    pub agent_kind: str = ""
+    pub agent_instance_id: str = ""
+    pub config: str = "{}"
+    pub prompt: str = ""
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub presentation: str = ""
+    pub user_message_item_id: str = ""
+    pub model_switch_item_id: str = ""
+    pub previous_turn_model: str = ""
+    pub question_answer: str = ""
+    pub provider_switch: str = ""
+    pub mention_handoff: bool = false
+    pub automatic_prompt: bool = false
+    pub client_context: str = ""
+    pub initial_cols: u64 = 120
+    pub initial_rows: u64 = 30
+    pub mcp_servers: str = "[]"
+    pub disabled_built_in_mcp_servers: str = "[]"
+    pub disabled_built_in_mcp_tools: str = "{}"
+    pub host_current: bool = true
+    pub include_mcp_snapshot: bool = false
+}
+
+pub struct LaunchEpisode {
+    pub active: bool = false,
+    pub status: str = "idle",
+    pub host: LaunchHost = LaunchHost {},
+    pub host_owned: bool = false,
+    pub host_current: bool = true,
+    pub host_thread_id: str = "",
+    pub view_id: str = "",
+    pub input: Option<LaunchInitialInput> = .None,
+    pub thread: Option<Thread> = .None,
+    pub project: Option<Project> = .None,
+    pub resumable_session_ref: str = "",
+    pub provider_switch: str = "",
+    pub presentation: str = "terminal",
+    pub automatic_reopen: bool = false,
+    pub optimistic_item_id: str = "",
+    pub optimistic_painted: bool = false,
+    pub request_token: u64 = 0,
+    pub request_owner: HandoffOutcomeOwner = HandoffOutcomeOwner {},
+    pub request_command_id: str = "",
+    pub request_body: str = "",
+    pub request_route: str = "",
+    pub error_status: u64 = 0,
+    pub error_code: str = "",
+    pub error_message: str = "",
+    pub uncertain: bool = false,
+    pub may_have_committed: bool = false,
+    pub notified: bool = false,
+    pub failure_marked: bool = false,
+    pub reconciled_count: u64 = 0,
+    pub reconcile: HandoffOutcomeReconcile = HandoffOutcomeReconcile {},
+    pub reconcile_effects: Option<HandoffOutcomeReconcileEffects> = .None,
+    pub retry_waiting: bool = false,
+    pub retry_captured_pending: Option<LaunchPending> = .None,
+    pub retry_source_segments: Vec<protocol.PromptSegment> = [],
+    pub retry_was_replay: bool = false,
+    pub snapshot_requested: bool = false,
+    pub started_effect_emitted: bool = false,
+    pub started_ms: u64 = 0,
+}
+
+pub struct LaunchDraftInput {
+    pub project: Project,
+    pub host: LaunchHost = LaunchHost {},
+    pub thread_id: str = "",
+    pub agent_kind: str = "",
+    pub config: str = "{}",
+    pub prompt: str = "",
+    pub segments: Vec<protocol.PromptSegment> = [],
+    pub title_commands: Vec<protocol.LaunchTitleCommand> = [],
+    pub presentation: str = "gui",
+    pub existing_worktree_path: str = "",
+    pub worktree_branch: str = "",
+    pub worktree_base_branch: str = "",
+    pub worktree_is_new_branch: bool = false,
+    pub worktree_transfer_uncommitted: bool = false,
+    pub client_context: str = "",
+    pub active_workspace_id: str = "",
+    pub replace_pane_id: str = "",
+    pub mcp_servers: str = "[]",
+    pub disabled_built_in_mcp_servers: str = "[]",
+    pub disabled_built_in_mcp_tools: str = "{}",
+    pub host_current: bool = true,
+    pub group_id: str = "",
+    pub group_name: str = "",
+    pub parent_thread_id: str = "",
+    pub pr_number: Option<u64> = .None,
+}
+
+pub struct LaunchDraft {
+    pub active: bool = false,
+    pub phase: str = "idle",
+    pub input: Option<LaunchDraftInput> = .None,
+    pub project: Option<Project> = .None,
+    pub host: LaunchHost = LaunchHost {},
+    pub thread: LaunchThreadRow = LaunchThreadRow {},
+    pub thread_value: Option<Thread> = .None,
+    pub is_home: bool = false,
+    pub creates_worktree: bool = false,
+    pub worktree_path: str = "",
+    pub worktree_branch: str = "",
+    pub is_new_worktree: bool = false,
+    pub user_message_item_id: str = "",
+    pub optimistic_painted: bool = false,
+    pub host_create_token: u64 = 0,
+    pub host_create_owner: HandoffOutcomeOwner = HandoffOutcomeOwner {},
+    pub host_create_command_id: str = "",
+    pub set_worktree_token: u64 = 0,
+    pub set_worktree_owner: HandoffOutcomeOwner = HandoffOutcomeOwner {},
+    pub set_worktree_command_id: str = "",
+    pub pending_thread: Option<Thread> = .None,
+    pub title_emitted: bool = false,
+    pub error: str = "",
+    pub error_code: str = "",
+    pub error_status: u64 = 0,
+    pub uncertain: bool = false,
+    pub result: str = "",
+    pub host_current: bool = true,
+    pub launch_started: bool = false,
+    pub inline_launch: bool = false,
+}
+
+pub struct LaunchIntent {
+    pub intents: LaunchIntents = LaunchIntents {},
+    pub draft: LaunchDraft = LaunchDraft {},
+    pub episode: LaunchEpisode = LaunchEpisode {},
+    pub effects: LaunchEffects = LaunchEffects {},
+    pub deferred_refreshes: Vec<LaunchDeferredRefresh> = [],
+    pub next_item: u64 = 1,
+    pub next_command: u64 = 1,
+    pub retry_count: u64 = 0,
+    /// Makes item and command ids unique across client sessions. The host
+    /// answers a repeated command id with its first receipt.
+    pub scope: str = "",
+}
+
+pub fn launch_intent_new(scope: str = "") -> LaunchIntent { LaunchIntent { scope: scope.clone() } }
+
+pub fn launch_intent_take_effects(mut s: LaunchIntent) -> LaunchEffects {
+    std.mem.replace(mut s.effects, LaunchEffects {})
+}
+
+pub fn launch_intent_set_current(mut s: LaunchIntent, current: bool) {
+    s.episode.host_current = current
+    s.draft.host_current = current
+    s.episode.host.current = current
+    s.draft.host.current = current
+}

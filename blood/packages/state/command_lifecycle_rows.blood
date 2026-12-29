@@ -1,0 +1,232 @@
+namespace state
+
+priv fn cl_lookup(c: Connection, thread_id: str) -> Option<Thread> {
+    for row in c.workspace.threads {
+        if row.id == thread_id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+priv fn cl_row_index(c: Connection, thread_id: str) -> Option<u64> {
+    for i in 0..c.workspace.threads.len() {
+        if c.workspace.threads[i].id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn cl_parse_thread(raw: str) -> Option<Thread> {
+    let parsed: Option<Thread> = try thread(std.json.Cursor.new(raw))
+    parsed
+}
+
+priv fn cl_raw_string(raw: str, key: str, fallback: str) -> str {
+    let row = std.json.Cursor.new(raw)
+    let .Some(child) = row.get_field(key) catch { std.json.Bad { .. } => .None } else {
+        return fallback.clone()
+    }
+    match child.kind() catch { std.json.Bad { .. } => return fallback.clone() } {
+        .Str => child.as_str() catch { std.json.Bad { .. } => return fallback.clone() },
+        _ => fallback.clone()
+    }
+}
+
+priv fn cl_patch_row(mut c: Connection, thread_id: str, key: str, value: Option<str>) {
+    let .Some(index) = cl_row_index(c, thread_id) else { return }
+    let raw = protocol.agent_inventory_patch_object(
+        c.workspace.threads[index].raw.clone(), key, value,
+    )
+    let parsed = cl_parse_thread(raw)
+    if parsed is .Some(row) {
+        c.workspace.threads[index] = row
+        c.workspace.index_threads()
+        c.revision += 1
+    }
+}
+
+priv fn cl_remove_row(mut c: Connection, thread_id: str) -> bool {
+    let .Some(index) = cl_row_index(c, thread_id) else { return false }
+    let _ = c.workspace.threads.try_remove(index)
+    c.workspace.index_threads()
+    c.revision += 1
+    true
+}
+
+priv fn cl_is_remote(s:CommandLifecycle,row: Thread) -> bool {
+    s.attached.is_some() || !handoff_outcome_thread_remote_server_id(row).is_empty() ||
+        !handoff_outcome_thread_remote_id(row).is_empty()
+}
+
+priv fn cl_json_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+priv fn cl_push_effect(mut s: CommandLifecycle, effect: CommandLifecycleEffect) {
+    s.effects.push(effect.clone())
+}
+
+priv fn cl_error_effect(mut s: CommandLifecycle, thread_id: str, message: str) {
+    s.effects.push(CommandLifecycleEffect {
+        kind: "error",
+        thread: thread_id.clone(),
+        message: message.clone(),
+    })
+}
+
+priv fn cl_view_remove_thread(mut s: CommandLifecycle, thread_id: str) {
+    let current = s.view.clone()
+    match current {
+        .Thread { panes, focused } => {
+            let remaining: Vec<str> = []
+            for pane in panes {
+                if pane != thread_id { remaining.push(pane.clone()) }
+            }
+            if remaining.is_empty() {
+                s.view = .Home
+                s.pane_layout = .None
+                return
+            }
+            let next_focus = if !focused.is_empty() && remaining.contains(focused.clone()) {
+                focused.clone()
+            } else {
+                remaining[0].clone()
+            }
+            s.view = .Thread { panes: remaining, focused: next_focus }
+        }
+        _ => {}
+    }
+}
+
+priv fn cl_find_edit(s: CommandLifecycle, thread_id: str) -> Option<u64> {
+    for i in 0..s.edits.len() {
+        if s.edits[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn cl_register_fields(
+    mut s: CommandLifecycle,
+    thread_id: str,
+    base_raw: str,
+    fields: Vec<str>,
+) -> u64 {
+    let revision = s.next_revision
+    s.next_revision += 1
+    let existing = cl_find_edit(s, thread_id)
+    let edit_index: u64 = 0
+    if existing is .Some(index) {
+        edit_index = index
+    } else {
+        edit_index = s.edits.len()
+        s.edits.push(CommandLifecycleEdit {
+            thread_id: thread_id.clone(),
+            base_raw: base_raw.clone(),
+            fields: std.OrderedMap.new<str, u64>(),
+        })
+    }
+    for field in fields {
+        s.edits[edit_index].fields.insert(field.clone(), revision)
+    }
+    revision
+}
+
+priv fn cl_restore_fields(
+    mut c: Connection,
+    mut s: CommandLifecycle,
+    thread_id: str,
+    fields: Vec<str>,
+    revision: u64,
+) {
+    let .Some(edit_index) = cl_find_edit(s, thread_id) else { return }
+    let base_raw = s.edits[edit_index].base_raw.clone()
+    let .Some(row_index) = cl_row_index(c, thread_id) else { return }
+    for field in fields {
+        let owned = false
+        match s.edits[edit_index].fields.get_cloned(field.clone()) {
+            .Some(rev) => { if rev == revision { owned = true } }
+            .None => {}
+        }
+        if !owned { continue }
+        let _ = s.edits[edit_index].fields.remove(field.clone())
+        let base_present = protocol.agent_inventory_object_has_field(base_raw, field)
+        let base_value: Option<str> = if base_present {
+            .Some(protocol.agent_inventory_object_field_raw(base_raw, field))
+        } else {
+            .None
+        }
+        let raw = protocol.agent_inventory_patch_object(
+            c.workspace.threads[row_index].raw.clone(), field, base_value,
+        )
+        let parsed = cl_parse_thread(raw)
+        if parsed is .Some(row) { c.workspace.threads[row_index] = row }
+    }
+    if s.edits[edit_index].fields.len() == 0 {
+        let _ = s.edits.try_remove(edit_index)
+    }
+    c.workspace.index_threads()
+    c.revision += 1
+}
+
+priv fn cl_commit_fields(
+    mut s: CommandLifecycle,
+    thread_id: str,
+    fields: Vec<str>,
+    revision: u64,
+) {
+    let .Some(edit_index) = cl_find_edit(s, thread_id) else { return }
+    for field in fields {
+        match s.edits[edit_index].fields.get_cloned(field.clone()) {
+            .Some(rev) => { if rev == revision { let _ = s.edits[edit_index].fields.remove(field.clone()) } }
+            .None => {}
+        }
+    }
+    if s.edits[edit_index].fields.len() == 0 {
+        let _ = s.edits.try_remove(edit_index)
+    }
+}
+
+priv fn cl_drop_edit(mut s: CommandLifecycle, thread_id: str) {
+    let .Some(edit_index) = cl_find_edit(s, thread_id) else { return }
+    let _ = s.edits.try_remove(edit_index)
+}
+
+priv fn cl_apply_archive_row(mut c: Connection, thread_id: str, now: str) {
+    cl_patch_row(mut c, thread_id, "archived", .Some("true"))
+    cl_patch_row(mut c, thread_id, "archivedAt", .Some(std.json.encode(now)))
+    cl_patch_row(mut c, thread_id, "updatedAt", .Some(std.json.encode(now)))
+}
+
+priv fn cl_apply_mark_done_row(
+    mut c: Connection,
+    thread_id: str,
+    now: str,
+    was_starred: bool,
+) {
+    cl_patch_row(mut c, thread_id, "done", .Some("true"))
+    cl_patch_row(mut c, thread_id, "doneAt", .Some(std.json.encode(now)))
+    if was_starred {
+        cl_patch_row(mut c, thread_id, "starred", .Some("false"))
+    }
+}
+
+priv fn cl_apply_unmark_done_row(mut c: Connection, thread_id: str) {
+    cl_patch_row(mut c, thread_id, "done", .Some("false"))
+    cl_patch_row(mut c, thread_id, "doneAt", .None)
+}
+
+priv struct ClWorktreePatch {
+    thread_id: str
+    worktree_path: str
+    worktree_branch: str
+    now: str
+}
+
+priv fn cl_apply_worktree_row(
+    mut c: Connection,
+    patch: ClWorktreePatch,
+) {
+    cl_patch_row(mut c, patch.thread_id, "worktreePath", .Some(std.json.encode(patch.worktree_path)))
+    if !patch.worktree_branch.is_empty() {
+        cl_patch_row(mut c, patch.thread_id, "worktreeBranch", .Some(std.json.encode(patch.worktree_branch)))
+    }
+    cl_patch_row(mut c, patch.thread_id, "updatedAt", .Some(std.json.encode(patch.now)))
+}

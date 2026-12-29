@@ -1,0 +1,88 @@
+namespace protocol
+
+priv const CM_WIRE_A: str = "11111111-1111-4111-8111-111111111111"
+
+test "connect payload carries exact procedure fields and rejects invalid shapes" {
+    let config = "{\"model\":\"example\",\"approvalPolicy\":\"read-only\"}"
+    let payload_opt = call_media_connect_payload("thread-1", CM_WIRE_A, "v=0\r\ns=offer-Ω", config)
+    let .Some(payload) = payload_opt else { assert false; return }
+    let row = std.json.Cursor.new(payload)
+    assert row.field("threadId")?.as_str()? == "thread-1"
+    assert row.field("connectionId")?.as_str()? == CM_WIRE_A
+    assert row.field("offerSdp")?.as_str()? == "v=0\r\ns=offer-Ω"
+    assert field_json(row, "config")? == config
+    assert !payload.contains("secret") && !payload.contains("deviceId")
+
+    for bad_id in [
+        "", "not-a-uuid", "11111111-1111-4111-8111-11111111111",
+        "11111111-1111-4111-8111-1111111111111", "11111111-1111-4111-c111-111111111111",
+        "11111111-1111-9111-8111-111111111111"
+    ] {
+        assert call_media_connect_payload("thread-1", bad_id, "offer", config).is_none()
+    }
+    assert call_media_connect_payload("", CM_WIRE_A, "offer", config).is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "", config).is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "").is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "   ").is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "[]").is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "null").is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "123").is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "\"text\"").is_none()
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, "offer", "{").is_none()
+    let empty = cm_wire_config_object("{}")
+    assert empty is .Some(_)
+    let spaced = cm_wire_config_object(" {\"model\":\"example\"} ")
+    assert spaced is .Some(_)
+}
+
+test "connect payload enforces the exact 64000 byte offer SDP boundary" {
+    let config = "{\"model\":\"example\"}"
+    let exact = ""
+    for _ in 0..64000 { exact.push("a") }
+    assert exact.len() == 64000
+    let accepted = call_media_connect_payload("thread-1", CM_WIRE_A, exact, config)
+    assert accepted is .Some(_)
+    let .Some(wire) = accepted else { return }
+    let parsed = std.json.Cursor.new(wire).field("offerSdp")?.as_str()?
+    assert parsed == exact
+    let over = ""
+    for _ in 0..64001 { over.push("a") }
+    assert call_media_connect_payload("thread-1", CM_WIRE_A, over, config).is_none()
+    let tiny = call_media_connect_payload("thread-1", CM_WIRE_A, "v", config)
+    assert tiny is .Some(_)
+}
+
+test "disconnect payload is identity-only and rejects invalid UUIDs" {
+    let payload_opt = call_media_disconnect_payload("thread-1", CM_WIRE_A)
+    let .Some(payload) = payload_opt else { assert false; return }
+    let row = std.json.Cursor.new(payload)
+    assert row.field("threadId")?.as_str()? == "thread-1"
+    assert row.field("connectionId")?.as_str()? == CM_WIRE_A
+    assert field_json(row, "threadId")? == "\"thread-1\""
+    assert call_media_disconnect_payload("", CM_WIRE_A).is_none()
+    assert call_media_disconnect_payload("thread-1", "").is_none()
+    assert call_media_disconnect_payload("thread-1", "bad").is_none()
+}
+
+test "connect answer parsing requires one non-empty string SDP" {
+    let answer_opt = call_media_answer("{\"answerSdp\":\"v=0 answer\"}")
+    let .Some(answer) = answer_opt else { assert false; return }
+    assert answer == "v=0 answer"
+    let spaced_opt = call_media_answer("{\"answerSdp\":\"  \\r\\n Ω \"}")
+    let .Some(spaced) = spaced_opt else { assert false; return }
+    assert spaced == "  \r\n Ω "
+    for invalid in [
+        "", "{}", "[]", "null", "{\"answerSdp\":\"\"}",
+        "{\"answerSdp\":null}", "{\"answerSdp\":42}", "{\"answerSdp\":{}}",
+        "{\"answerSdp\":[\"x\"]}", "{\"answerSdp\":\"x\""
+    ] {
+        assert call_media_answer(invalid).is_none()
+    }
+    assert call_media_answer("{\"other\":\"x\"}").is_none()
+}
+
+priv fn cm_wire_config_object(config: str) -> Option<str> {
+    let clean = call_media_config_object(config)
+    if clean.is_empty() { return .None }
+    .Some(clean)
+}

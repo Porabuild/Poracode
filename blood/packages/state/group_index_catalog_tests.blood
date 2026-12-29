@@ -1,0 +1,368 @@
+namespace state
+
+priv fn gic_project(id: str, name: str, remote_server: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let location = if remote_server.is_empty() {
+        "{\"kind\":\"windows\",\"path\":${std.json.encode("C:\\$id")}}"
+    } else {
+        "{\"kind\":\"posix\",\"path\":${std.json.encode("/$id")},\"remoteServerId\":${std.json.encode(remote_server)}}"
+    }
+    let extra = if remote_server.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(id)}"
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-07-13T10:00:00.000Z\"$extra}"
+    project(std.json.Cursor.new(raw))?
+}
+
+priv fn gic_local(id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    gic_project(id, name, "")?
+}
+
+priv fn gic_remote(id: str, name: str, remote_server: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    gic_project(id, name, remote_server)?
+}
+
+priv fn gic_wsl(id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let location = "{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":${std.json.encode("/home/me/$id")},\"uncPath\":${std.json.encode("\\\\wsl$\\Ubuntu\\home\\me\\$id")}}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location,\"createdAt\":\"2026-07-13T10:00:00.000Z\"}"
+    project(std.json.Cursor.new(raw))?
+}
+
+priv fn gic_repo_from_url(url: str) -> str {
+    let parts = url.split("/")
+    if parts.is_empty() { return "" }
+    parts[parts.len() - 1].clone()
+}
+
+priv fn gic_status(url: str, owner: str, repo: str) -> str {
+    "{\"remoteInfo\":{\"url\":${std.json.encode(url)},\"platform\":\"github\",\"owner\":${std.json.encode(owner)},\"repo\":${std.json.encode(repo)}}}"
+}
+
+priv fn gic_origin(url: str) -> str {
+    gic_status(url, "me", gic_repo_from_url(url))
+}
+
+priv fn gic_conn(projects: [Project]) -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.nonce = "client-1"
+    c.endpoint = "https://host.test"
+    c.epoch = 1
+    c.revision = 1
+    c.workspace.projects = std.slice.to_vec(projects)
+    move c
+}
+
+priv fn gic_set_status(mut c: Connection, project_id: str, raw: str) {
+    let reference = protocol.ProjectRef { host: c.host_id.clone(), project: project_id.clone() }
+    c.workspace.git.projects.rows.insert(reference.key("project", ""), raw.clone())
+}
+
+priv fn gic_replace_projects(mut c: Connection, projects: [Project]) {
+    c.workspace.projects = std.slice.to_vec(projects)
+}
+
+priv fn gic_list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    move out
+}
+
+priv fn gic_none() -> GroupIndexOverrides { GroupIndexOverrides {} }
+
+priv fn gic_overrides(pairs: Vec<(str, str)>) -> GroupIndexOverrides {
+    let overrides = GroupIndexOverrides {}
+    for pair in pairs { overrides.manual_groups.insert(pair.0.clone(), pair.1.clone()) }
+    move overrides
+}
+
+priv fn gic_members(plan: GroupIndexPlanResult, id: str) -> Vec<str> {
+    let group_index = plan.index.group_by_project.get_cloned(id.clone())
+    if group_index is .Some(index) {
+        let ids: Vec<str> = []
+        for member in plan.index.groups[index].members { ids.push(member.meta.id.clone()) }
+        return move ids
+    }
+    []
+}
+
+priv fn gic_synced(plan: GroupIndexPlanResult, id: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let group_index = plan.index.group_by_project.get_cloned(id.clone())
+    if group_index is .Some(index) {
+        let group = plan.index.groups[index].clone()
+        let members = group_index_synced_members(group, id)
+        for member in members { result.push(member.meta.id.clone()) }
+    }
+    move result
+}
+
+test "project group catalog: returns the same index until an input changes" {
+    let a = gic_local("a", "app")?
+    let m = gic_remote("m", "renamed", "mac")?
+    let c = gic_conn([a.clone(), m.clone()])
+    let cache = GroupIndexCache {}
+    let first = group_index_live_plan(mut cache, c, gic_none())
+    assert first.live && first.changed
+    let revision = first.revision
+    assert gic_members(first, "a") == gic_list(["a"])
+    let second = group_index_live_plan(mut cache, c, gic_none())
+    assert second.live && !second.changed && second.revision == revision
+    gic_replace_projects(mut c, [m.clone(), a.clone()])
+    let third = group_index_live_plan(mut cache, c, gic_none())
+    assert third.live && third.changed && third.revision == revision + 1
+}
+
+test "project group catalog: keeps steady revisions across unrelated events and repeated offline calls" {
+    let a = gic_local("a", "app")?
+    let m = gic_remote("m", "app", "mac")?
+    let c = gic_conn([a.clone(), m.clone()])
+    let cold_cache = GroupIndexCache {}
+    c.phase = .Disconnected
+    let cold_one = group_index_live_plan(mut cold_cache, c, gic_none())
+    let cold_two = group_index_live_plan(mut cold_cache, c, gic_none())
+    assert !cold_one.live && !cold_one.changed && cold_one.revision == 0
+    assert !cold_two.live && !cold_two.changed && cold_two.revision == 0
+    assert cold_two.index.groups.is_empty() && cold_cache.revision == 0
+    c.phase = .Live
+    let cache = GroupIndexCache {}
+    let first = group_index_live_plan(mut cache, c, gic_none())
+    assert first.live && first.changed
+    let revision = first.revision
+    c.revision += 7
+    c.cursor += 11
+    c.workspace.updated = "unrelated-event"
+    c.wall_ms += 5000
+    let steady = group_index_live_plan(mut cache, c, gic_none())
+    assert steady.live && !steady.changed && steady.revision == revision
+    assert gic_members(steady, "a") == gic_list(["a", "m"])
+    gic_replace_projects(mut c, [a.clone(), m.clone()])
+    c.revision += 1
+    let copied = group_index_live_plan(mut cache, c, gic_none())
+    assert copied.live && !copied.changed && copied.revision == revision
+    c.phase = .Disconnected
+    let offline = group_index_live_plan(mut cache, c, gic_none())
+    assert !offline.live && !offline.changed && offline.index.groups.is_empty()
+    let cleared_revision = offline.revision
+    for _ in 0..3u64 {
+        let repeated = group_index_live_plan(mut cache, c, gic_none())
+        assert !repeated.live && !repeated.changed && repeated.index.groups.is_empty()
+        assert repeated.revision == cleared_revision
+    }
+    c.phase = .Live
+    let resumed = group_index_live_plan(mut cache, c, gic_none())
+    assert resumed.live && resumed.changed && resumed.revision == cleared_revision + 1
+    assert gic_members(resumed, "a") == gic_list(["a", "m"])
+}
+
+test "project group catalog: regroups once origins load, and on manual overrides" {
+    let a = gic_local("a", "app")?
+    let m = gic_remote("m", "renamed", "mac")?
+    let c = gic_conn([a.clone(), m.clone()])
+    let cache = GroupIndexCache {}
+    let initial = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(initial, "a") == gic_list(["a"])
+    gic_set_status(mut c, "a", gic_origin("https://github.com/me/app"))
+    gic_set_status(mut c, "m", gic_origin("https://github.com/me/app"))
+    let loaded = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(loaded, "a") == gic_list(["a", "m"])
+    let overrides = gic_overrides([("m", "solo:m")])
+    let separated = group_index_live_plan(mut cache, c, overrides)
+    assert gic_members(separated, "a") == gic_list(["a"])
+    assert gic_members(separated, "m") == gic_list(["m"])
+}
+
+test "project group catalog: groups an unresolved SSH alias by name without sharing settings until the host confirms it" {
+    let a = gic_local("a", "Pora.code")?
+    let m = gic_remote("m", "Pora.code", "mac")?
+    let c = gic_conn([a.clone(), m.clone()])
+    let confirmed = "https://github.com/Porabuild/Poracode.git"
+    let alias = "git@github.com-SDSLeon:Porabuild/Poracode.git"
+    gic_set_status(mut c, "a", gic_origin(confirmed))
+    gic_set_status(mut c, "m", gic_origin(alias))
+    let cache = GroupIndexCache {}
+    let before = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(before, "a") == gic_list(["a", "m"])
+    assert gic_synced(before, "a") == gic_list(["a"])
+    assert gic_synced(before, "m") == gic_list(["m"])
+    gic_set_status(mut c, "m", gic_origin(confirmed))
+    let confirmed_plan = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(confirmed_plan, "a") == gic_list(["a", "m"])
+    assert gic_synced(confirmed_plan, "a") == gic_list(["a", "m"])
+    gic_set_status(mut c, "m", gic_origin("https://git.company.example/Porabuild/Poracode.git"))
+    let split = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(split, "a") == gic_list(["a"])
+}
+
+test "project group catalog: keeps a manual separation after an SSH alias becomes unknown" {
+    let a = gic_local("a", "Pora.code")?
+    let m = gic_remote("m", "Pora.code", "mac")?
+    let c = gic_conn([a.clone(), m.clone()])
+    let confirmed = "https://github.com/Porabuild/Poracode.git"
+    gic_set_status(mut c, "a", gic_origin(confirmed))
+    gic_set_status(mut c, "m", gic_origin(confirmed))
+    let cache = GroupIndexCache {}
+    let together = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(together, "a") == gic_list(["a", "m"])
+    let separated = group_index_separate_from_group(gic_none(), "m")
+    let split = group_index_live_plan(mut cache, c, separated)
+    assert gic_members(split, "a") == gic_list(["a"]) && gic_members(split, "m") == gic_list(["m"])
+    gic_set_status(mut c, "m", gic_origin("git@github.com-SDSLeon:Porabuild/Poracode.git"))
+    let after_alias = group_index_live_plan(mut cache, c, separated)
+    assert gic_members(after_alias, "a") == gic_list(["a"])
+    assert gic_members(after_alias, "m") == gic_list(["m"])
+}
+
+test "project group catalog: groups renamed environments by origin and splits names with different origins" {
+    let local_project = gic_local("renamed-local", "Local Name")?
+    let wsl_project = gic_wsl("renamed-wsl", "WSL Name")?
+    let mac_project = gic_remote("renamed-mac", "Mac Name", "mac")?
+    let same_local = gic_local("same-local", "Same")?
+    let same_mac = gic_remote("same-mac", "Same", "mac")?
+    let c = gic_conn([
+        local_project.clone(), wsl_project.clone(), mac_project.clone(),
+        same_local.clone(), same_mac.clone()
+    ])
+    gic_set_status(mut c, "renamed-local", gic_origin("https://github.com/acme/shared.git"))
+    gic_set_status(mut c, "renamed-wsl", gic_origin("https://github.com/acme/shared.git"))
+    gic_set_status(mut c, "renamed-mac", gic_origin("https://github.com/acme/shared.git"))
+    gic_set_status(mut c, "same-local", gic_origin("https://github.com/acme/one.git"))
+    gic_set_status(mut c, "same-mac", gic_origin("https://git.company.example/acme/one.git"))
+    let cache = GroupIndexCache {}
+    let plan = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(plan, "renamed-local") == gic_list(["renamed-local", "renamed-wsl", "renamed-mac"])
+    assert gic_synced(plan, "renamed-local").len() == 3
+    assert gic_members(plan, "same-local") == gic_list(["same-local"])
+    assert gic_members(plan, "same-mac") == gic_list(["same-mac"])
+}
+
+test "project group catalog: never syncs one alias text across hosts before each authority is confirmed" {
+    let mac = gic_remote("alias-mac", "Shared Repo", "mac")?
+    let studio = gic_remote("alias-studio", "Shared Repo", "studio")?
+    let c = gic_conn([mac.clone(), studio.clone()])
+    let alias = "git@github.com-work:acme/shared.git"
+    gic_set_status(mut c, "alias-mac", gic_origin(alias))
+    gic_set_status(mut c, "alias-studio", gic_origin(alias))
+    let cache = GroupIndexCache {}
+    let unconfirmed = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(unconfirmed, "alias-mac") == gic_list(["alias-mac", "alias-studio"])
+    assert gic_synced(unconfirmed, "alias-mac") == gic_list(["alias-mac"])
+    assert gic_synced(unconfirmed, "alias-studio") == gic_list(["alias-studio"])
+    gic_set_status(mut c, "alias-mac", gic_origin("https://github.com/acme/shared.git"))
+    gic_set_status(mut c, "alias-studio", gic_origin("https://git.company.example/acme/shared.git"))
+    let split = group_index_live_plan(mut cache, c, gic_none())
+    assert gic_members(split, "alias-mac") == gic_list(["alias-mac"])
+    assert gic_members(split, "alias-studio") == gic_list(["alias-studio"])
+}
+
+priv fn gic_check_variant_group(plan: GroupIndexPlanResult, rows: Vec<Project>) {
+    let first_id = rows[0].id.clone()
+    let group_opt = plan.index.group_by_project.get_cloned(first_id.clone())
+    let .Some(group_index) = group_opt else { assert false; return }
+    let group = plan.index.groups[group_index].clone()
+    let expected_members: Vec<str> = []
+    for row in rows { expected_members.push(row.id.clone()) }
+    assert group.id == first_id && group.anchor.meta.id == first_id
+    assert gic_members(plan, first_id) == expected_members
+    let env_keys: Vec<str> = []
+    for member in group.members { env_keys.push(group_index_entry_environment_key(member)) }
+    assert env_keys == gic_list(["local", "local/wsl:Ubuntu", "remote:mac", "remote:studio"])
+    for row in rows {
+        assert plan.index.group_by_project.get_cloned(row.id.clone()) == .Some(group_index)
+    }
+    assert gic_synced(plan, rows[0].id.clone()) == gic_list([rows[0].id.clone(), rows[1].id.clone()])
+    assert gic_synced(plan, rows[2].id.clone()) == gic_list([rows[2].id.clone()])
+    assert gic_synced(plan, rows[3].id.clone()) == gic_list([rows[3].id.clone()])
+}
+
+priv fn gic_variant_case(slug: str, name: str, owner: str, repo: str) fails { std.json.Bad, protocol.Rejection } {
+    let primary: Vec<Project> = [
+        gic_local("win-$slug", name)?
+        gic_wsl("wsl-$slug", name)?
+        gic_remote("mac-$slug", name, "mac")?
+        gic_remote("studio-$slug", name, "studio")?
+    ]
+    let companion_slug = "$slug-companion"
+    let companion: Vec<Project> = [
+        gic_local("win-$companion_slug", "Gamma Tools")?
+        gic_wsl("wsl-$companion_slug", "Gamma Tools")?
+        gic_remote("mac-$companion_slug", "Gamma Tools", "mac")?
+        gic_remote("studio-$companion_slug", "Gamma Tools", "studio")?
+    ]
+    let all: Vec<Project> = []
+    for row in primary { all.push(row.clone()) }
+    for row in companion { all.push(row.clone()) }
+    let c = gic_conn(all)
+    let confirmed = "https://github.com/$owner/$repo.git"
+    gic_set_status(mut c, "win-$slug", gic_status(confirmed, owner, repo))
+    gic_set_status(mut c, "wsl-$slug", gic_status(confirmed, owner, repo))
+    gic_set_status(mut c, "mac-$slug", gic_status("git@gh-personal:$owner/$repo.git", owner, repo))
+    gic_set_status(mut c, "studio-$slug", gic_status("git@gitlab-work:$owner/$repo.git", owner, repo))
+    let companion_confirmed = "https://github.com/acme/gamma-tools.git"
+    gic_set_status(mut c, "win-$companion_slug", gic_status(companion_confirmed, "acme", "gamma-tools"))
+    gic_set_status(mut c, "wsl-$companion_slug", gic_status(companion_confirmed, "acme", "gamma-tools"))
+    gic_set_status(mut c, "mac-$companion_slug", gic_status("git@gh-personal:acme/gamma-tools.git", "acme", "gamma-tools"))
+    gic_set_status(mut c, "studio-$companion_slug", gic_status("git@gitlab-work:acme/gamma-tools.git", "acme", "gamma-tools"))
+    let cache = GroupIndexCache {}
+    let plan = group_index_live_plan(mut cache, c, gic_none())
+    assert plan.index.groups.len() == 2
+    gic_check_variant_group(plan, primary)
+    gic_check_variant_group(plan, companion)
+}
+
+test "project group catalog: groups every environment of HeroGPUI and a second repository without merging them" {
+    gic_variant_case("herogpui", "HeroGPUI", "Porabuild", "HeroGPUI")?
+}
+
+test "project group catalog: groups every environment of Pora.code and a second repository without merging them" {
+    gic_variant_case("poracode", "Pora.code", "Porabuild", "Poracode")?
+}
+
+test "project group catalog: groups every environment of Pora.build and a second repository without merging them" {
+    gic_variant_case("porabuild", "Pora.build", "Porabuild", "website")?
+}
+
+test "project group catalog: groups every environment of Pora.take and a second repository without merging them" {
+    gic_variant_case("poratake", "Pora.take", "Porabuild", "Pora.take")?
+}
+
+test "project group catalog: groups every environment of Research Notes and a second repository without merging them" {
+    gic_variant_case("research-notes", "Research Notes", "acme", "research-notes")?
+}
+
+test "project group catalog: groups every environment of Étude Cœur and a second repository without merging them" {
+    gic_variant_case("etude", "Étude Cœur", "acme", "etude-coeur")?
+}
+
+test "project group catalog: clears stale state offline and recomputes after reconnect epoch" {
+    let a = gic_local("a", "app")?
+    let m = gic_remote("m", "app", "mac")?
+    let c = gic_conn([a.clone(), m.clone()])
+    let cache = GroupIndexCache {}
+    let first = group_index_live_plan(mut cache, c, gic_none())
+    assert first.live && first.index.groups.len() == 1
+    let epoch = first.authority.epoch
+    assert group_index_authority_current(first.authority, c)
+    c.epoch += 1
+    assert !group_index_authority_current(first.authority, c)
+    let reconnected = group_index_live_plan(mut cache, c, gic_none())
+    assert reconnected.live && reconnected.changed && reconnected.authority.epoch == epoch + 1
+    assert reconnected.authority.host == "host-1" && reconnected.index.groups.len() == 1
+    c.phase = .Disconnected
+    let offline = group_index_live_plan(mut cache, c, gic_none())
+    assert !offline.live && offline.index.groups.is_empty() && !offline.changed
+    c.phase = .Live
+    c.epoch += 1
+    let resumed = group_index_live_plan(mut cache, c, gic_none())
+    assert resumed.live && resumed.changed && resumed.index.groups.len() == 1
+}
+
+test "project group catalog: accepts only confirmed HTTP origins with owner and repo" {
+    assert group_index_repo_key_from_status("").is_empty()
+    assert group_index_repo_key_from_status("{").is_empty()
+    assert group_index_repo_key_from_status(gic_status("git@github.com-work:acme/shared.git", "me", "shared.git")).is_empty()
+    assert group_index_repo_key_from_status(gic_status("ssh://git@github.com/acme/shared.git", "me", "shared.git")).is_empty()
+    assert group_index_repo_key_from_status(gic_status("https://github.com/acme/shared.git", "  ", "shared.git")).is_empty()
+    assert group_index_repo_key_from_status(gic_status("https://github.com/acme/shared.git", "me", "shared.git")) ==
+        "https://github.com/acme/shared"
+}

@@ -9,14 +9,24 @@ fn awaiting_answer(thread:Thread) -> bool {
         thread.attention=="needs_approval" || thread.attention=="needs_reply"
 }
 
+/// Snapshot the open-request generation at the start of one history read.
+/// Requests already open at that watermark may be settled by a non-awaiting
+/// snapshot; requests opened while the read was in flight stay live.
+pub fn Connection.capture_history_open_requests(mut c:Connection) -> u64 {
+    c.history_opened=c.opened_requests
+    c.history_prompt_changed=false
+    c.history_opened
+}
+
 /// A snapshot can recover an unresolved prompt on reload. Live messages or
 /// a resolution receipt that overtook the read always win. On duplicate ids
 /// update the value in place without moving its original position.
-fn Connection.restore_requests(mut c:Connection,t:Timeline) fails {protocol.Rejection} {
+pub fn Connection.restore_requests_from(mut c:Connection,t:Timeline,opened_at:u64)
+    fails {protocol.Rejection} {
     let i=c.control(t.thread)?
     if c.controls[i].request_seq>t.cut {return}
     if !t.awaiting {
-        let started=c.history_opened
+        let started=opened_at
         c.requests.retain {p=>p.thread!=t.thread || p.opened>started}
         return
     }
@@ -35,6 +45,11 @@ fn Connection.restore_requests(mut c:Connection,t:Timeline) fails {protocol.Reje
         }
     }
     for event in found {c.observe(event,t.cut)?}
+}
+
+fn Connection.restore_requests(mut c:Connection,t:Timeline) fails {protocol.Rejection} {
+    let opened=c.history_opened
+    c.restore_requests_from(t,opened)?
 }
 
 fn Connection.note_prompt_change(mut c:Connection,thread:str,seq:u64) fails {protocol.Rejection} {

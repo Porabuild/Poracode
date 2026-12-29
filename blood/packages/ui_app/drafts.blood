@@ -40,6 +40,8 @@ pub struct Composer {
     pub menu: Menu = .Closed
     pub filter: str = ""
     pub projects:state.ProjectChoices=state.ProjectChoices.new()
+    /// The prompt field as last laid out, for menus placed at the caret.
+    pub prompt_layout: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub project_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     pub microphone_layout:MicrophoneLayout=.Fixed
     pub microphone_anchor: ui.Rect = ui.Rect.new(0.0,0.0,0.0,0.0)
@@ -125,6 +127,8 @@ pub fn Model.conversation(mut s: Model, index: u64) {
     if (try s.connection.select_thread(id)).is_err() { return }
     s.connection.focus_git(id)
     s.error_expanded = false
+    s.alert_hint.auth_expanded = false
+    s.alerts.cancel_auth(mut s.connection)
     s.alerts.clear()
     s.cancel_alert_hint()
     s.terminal_open = false
@@ -163,7 +167,7 @@ pub fn Model.can_edit(s: Model) -> bool {
             !s.media.menu && s.media.preview==0 && s.git.dialog==.Closed && s.composer.menu==.Closed
     }
     s.composer.denial.is_none() && (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
-        !s.explorer.session.active() && !s.ports.overlay() && !s.requests.panel.plan.open && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+        !s.explorer.session.active() && !s.ports.overlay() && !s.requests.panel.plan.open && !s.media.transfer.busy() && !s.media.menu && s.media.preview==0 && !s.releases.open && !s.automations.open && !s.pullreq.open && !s.project_options.open && !s.gh_actions.open && !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && !s.revert.open && !s.revert.busy() && s.prompts.sheet.is_empty() && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.page!=.Draft && s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
@@ -171,7 +175,7 @@ pub fn Model.can_submit(s: Model) -> bool {
     if (s.quick_drawing && s.quick.uncertain) || !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
         (s.composer.current.doc.value().trim_view().is_empty() && s.composer.current.files.empty() && !s.voice_owner()) { return false }
     if s.page == .Conversation {
-        return s.connection.permits("thread-send") && !s.connection.timeline.loading &&
+        return !s.alerts.auth.auth_required && s.connection.permits("thread-send") && !s.connection.timeline.loading &&
             !s.requests.resolving(s.connection.timeline.thread) && (!s.denial_target() || s.can_answer(s.requests.generation))
     }
     s.connection.permits("thread-command") && s.project_index().is_some() &&
@@ -206,10 +210,15 @@ pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str
     s.deliver_ready(files,thread)
 }
 
-fn Model.deliver_ready(mut s:Model,files:Vec<protocol.AttachedFile>,thread:str) {
+fn Model.deliver_ready(mut s:Model,uploaded:Vec<protocol.AttachedFile>,thread:str) {
+    let files=s.composer.current.files.kept.clone()
+    for file in uploaded {files.push(file.clone())}
     let start = s.page != .Conversation
     let notes=s.composer.current.files.review_notes()
-    let text = s.composer.current.doc.value().to_owned()
+    let typed=s.composer.current.doc.value().to_owned()
+    let outgoing=s.palette.outgoing(typed)
+    let text=outgoing.text.clone()
+    for link in outgoing.links {notes.push(link.clone())}
     if !start && s.follow_up_pending_path() {
         let _ = s.submit_follow_up(files, notes, text);
         return
@@ -224,14 +233,21 @@ fn Model.deliver_ready(mut s:Model,files:Vec<protocol.AttachedFile>,thread:str) 
         launch.attachments=files.clone()
         launch.notes=notes.clone()
         launch.thread_id=thread.clone()
+        launch.mentions=s.mentions.launch_tools(s.composer.current.key)
         agent=launch.provider.clone()
         names=s.servers.launch(s.connection,s.selected_project,launch.saved)
+        if !s.quick_drawing && s.checkout_choice().worktree && s.git.repo.snapshot.status.repo {
+            // The conversation takes over from here, whichever page is open.
+            s.composer.current.invalid = !s.start_in_checkout(launch)
+            return
+        }
         if s.quick_drawing {s.quick.submit(mut s.connection,launch)} else {s.connection.start_thread(launch)}
     } else { s.connection.send_files(text, s.composer.current.selection,files,notes) }
     s.composer.current.invalid = !sent
     if sent {
         if start && !s.quick_drawing {
             s.composer.history.remember_mode(s.connection,s.composer.current.selection)
+            s.composer.history.remember_checkout(s.connection,s.selected_project,s.composer.current.selection,false)
             s.sync_draft_history()
         }
         s.composer.pending = .Some(Submission {
@@ -253,6 +269,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
         if s.composer.drafts.remove(sent.owner) is .Some(old) {
             let saved = move old
             if !s.connection.send_failed && saved.doc.revision() == sent.revision && saved.files.revision==sent.file_revision {
+                s.unsent_delivered(sent.owner)
                 s.media.forget(mut saved.files)
                 saved.doc = hero.TextAreaState.new("")
             }
@@ -264,6 +281,9 @@ priv fn complete(mut s: Model, move sent: Submission) {
     s.composer.current.invalid = s.connection.send_failed
     if s.connection.send_failed || s.composer.current.doc.revision() != sent.revision ||
         s.composer.current.files.revision!=sent.file_revision { return }
+    s.unsent_delivered(sent.owner)
+    s.palette.sent(sent.owner)
+    s.mentions.sent(sent.owner)
     s.media.forget(mut s.composer.current.files)
     s.composer.current.doc = hero.TextAreaState.new("")
     s.composer.generation += 1
@@ -282,14 +302,43 @@ pub fn Model.reconcile(mut s: Model) {
     s.reconcile_pending_queue()
     s.terminal_hub_refresh()
     s.sync_browser()
+    s.reconcile_thread_commands()
+    s.reconcile_candidates()
+    s.reconcile_context_menu()
+    s.reconcile_hold()
+    s.reconcile_thread_removal()
+    s.reconcile_group_removal()
+    s.reconcile_projects()
+    if s.row_sync.update(mut s.connection) && !s.row_sync.failure.is_empty() {
+        s.command_feedback=std.mem.replace(mut s.row_sync.failure,"")
+    }
+    let _ = s.older.step(mut s.connection)
     if s.composer.host != s.connection.host_id {
+        s.leave_drafts()
         s.media.clear(mut s.connection)
         s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}
         s.navigation = Navigation {}
         s.selection = TranscriptSelection { serial: s.selection.serial + 1 }
         s.git = GitPanel {}
+        s.panel_scope = .None
+        s.forget_side_rows()
+        s.row_sync = state.RowSync.new()
+        s.recent = state.RecentThreads.new()
+        s.group_removal = GroupRemoval {}
         s.explorer = Explorer {}
+        s.notes.open=false
+        s.notes.mobile=false
+        s.notes.project_id=""
+        s.notes.live_root=ui.Id.none()
+        s.notes.todo_menu=.None
+        s.notes.todo_press=.None
+        s.notes.project_picker=false
+        s.close_devices()
+        s.vision=vision_ui_new()
+        s.side_chat=SideChatUi {}
+        s.pr_ask_close_all()
         s.fork = state.Fork {}
+        s.reset_prompts()
         s.meter = Meter {}
         s.close_profile()
         s.terminal_prefs_leave()
@@ -310,6 +359,10 @@ pub fn Model.reconcile(mut s: Model) {
         s.appearance_values()
     }
     s.sync_requests()
+    s.update_palette()
+    s.watch_drafts()
+    s.resume_recall()
+    s.restore_reverted()
     s.transfer_tick()
     s.servers.update(mut s.connection)
     if s.connection.phase == .Live {
@@ -329,6 +382,8 @@ pub fn Model.reconcile(mut s: Model) {
     s.reconcile_gh_actions()
     let _=s.prefs.drop_stale(mut s.connection)
     s.sync_draft_history()
+    if s.page == .Conversation { s.recent.view(s.connection.timeline.thread) }
+    s.sync_side_list()
     s.git_prefs_reconcile()
     s.project_options.reconcile(mut s.connection)
     s.sync_project_areas()
@@ -372,9 +427,11 @@ pub fn Model.reconcile(mut s: Model) {
         // A retained projection can outlive the socket. Expanded diagnostics
         // and hover text must not outlive the owner that supplied them.
         if s.connection.phase!=.Pairing || s.connection.socket==0 {
+            s.alerts.cancel_auth(mut s.connection)
             s.alerts.clear()
             s.cancel_alert_hint()
             s.error_expanded=false
+            s.alert_hint.auth_expanded=false
         }
         s.update_usage_rail()
         return
@@ -383,6 +440,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_usage_rail()
     s.update_meter()
     s.refresh_files()
+    s.update_revert()
     if s.fork.update(mut s.connection) is .Some(target) && s.page == .Conversation { s.conversation(target) }
     if s.composer.pending.is_some() && !s.connection.sending {
         let .Some(sent) = std.mem.replace(mut s.composer.pending, .None) else { return }
@@ -403,13 +461,18 @@ pub fn Model.reconcile(mut s: Model) {
         }
     }
     if s.page == .Conversation || s.page == .Draft || s.page == .Start || s.git.visible { s.refresh_repository() }
+    s.update_checkout()
     if s.page!=.Conversation {
+        s.alerts.cancel_auth(mut s.connection)
         s.alerts.clear()
         s.cancel_alert_hint()
+        s.alert_hint.auth_expanded=false
     }
     if s.page == .Conversation {
+        let _ = s.alerts.update_auth(mut s.connection,s.catalog)
         s.alerts.refresh(s.connection,s.catalog)
         if s.alerts.rows.is_empty() {s.error_expanded=false}
+        if !s.alerts.show_auth() {s.alert_hint.auth_expanded=false}
         if s.alert_hint.target is .Some(item) && item.version!=s.alerts.version {s.cancel_alert_hint()}
         s.update_hint()
         if s.connection.timeline.thread.is_empty() {
@@ -417,6 +480,11 @@ pub fn Model.reconcile(mut s: Model) {
             s.title = "Home"
             return
         }
+        let place = s.call_place()
+        s.connection.timeline.title_calls(s.catalog, place)
+        s.connection.timeline.write_notes(s.catalog, s.connection.note_names(), place, s.code_wrap)
+        s.refresh_inline_images()
+        s.find_sync_chat()
         for item in mut s.connection.timeline.items {
             item.typeset(s.code_wrap)
             if !item.elapsed.is_empty() && item.worked_label.is_empty() {
@@ -434,6 +502,12 @@ pub fn Model.reconcile(mut s: Model) {
             break
         }
     }
+    s.update_thread_docks()
+    s.update_project_notes()
+    s.reconcile_devices()
+    s.reconcile_vision()
+    s.reconcile_side_chat()
+    s.sync_pictures()
     s.sync_mobile()
     s.mobile_history_after_route()
 }

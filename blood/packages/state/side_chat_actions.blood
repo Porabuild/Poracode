@@ -79,22 +79,46 @@ pub fn side_chat_available(s: SideChatActions, source_id: str, presentation_mode
 }
 
 priv fn side_chat_source_from_row(row: Thread) -> protocol.SideChatSource {
+    let cfg = if row.config.is_empty() { "{}" } else { row.config.clone() }
     let raw = ""
     if !row.raw.is_empty() {
-        let matches: Option<bool> = try side_chat_raw_id_matches(row.raw, row.id)
-        if matches ?? false { raw = row.raw.clone() }
+        let merged: Option<str> = try side_chat_merge_source_raw(row.raw, row, cfg)
+        if merged is .Some(text) { raw = move text }
     }
     protocol.SideChatSource {
         id: row.id.clone(), title: row.title.clone(), provider: row.provider.clone()
-        presentation: row.presentation.clone(), config: if row.config.is_empty() { "{}" } else { row.config.clone() }
-        project_id: row.project.clone(), worktree_path: row.worktree.clone(), raw: move raw
+        presentation: row.presentation.clone(), config: move cfg
+        project_id: row.project.clone(), workspace_id: row.workspace_id.clone()
+        worktree_path: row.worktree.clone(), worktree_branch: row.worktree_branch.clone()
+        remote_server_id: row.remote_server.clone(), raw: move raw
     }
 }
 
-priv fn side_chat_raw_id_matches(raw: str, id: str) -> bool fails { std.json.Bad } {
-    let row = std.json.Cursor.new(raw)
-    if !(row.kind()? is .Object) { return false }
-    row.str_or("id", "")? == id
+priv fn side_chat_merge_source_raw(raw: str, row: Thread, cfg: str) -> str fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(raw)
+    if !(cursor.kind()? is .Object) { return "" }
+    if cursor.str_or("id", "")? != row.id { return "" }
+    let out = "{\"id\":${std.json.encode(row.id)}"
+    if !row.title.is_empty() { out.push(",\"title\":${std.json.encode(row.title)}") }
+    if !row.provider.is_empty() { out.push(",\"agentKind\":${std.json.encode(row.provider)}") }
+    if !row.presentation.is_empty() { out.push(",\"presentationMode\":${std.json.encode(row.presentation)}") }
+    out.push(",\"config\":$cfg")
+    if !row.project.is_empty() { out.push(",\"projectId\":${std.json.encode(row.project)}") }
+    if !row.workspace_id.is_empty() { out.push(",\"workspaceId\":${std.json.encode(row.workspace_id)}") }
+    if !row.worktree.is_empty() { out.push(",\"worktreePath\":${std.json.encode(row.worktree)}") }
+    if !row.worktree_branch.is_empty() { out.push(",\"worktreeBranch\":${std.json.encode(row.worktree_branch)}") }
+    if !row.remote_server.is_empty() { out.push(",\"remoteServerId\":${std.json.encode(row.remote_server)}") }
+    let walk = std.json.Cursor.new(raw)
+    while walk.next_field()? is .Some(pair) {
+        let key = pair.key_str()?
+        if key == "id" || key == "title" || key == "agentKind" || key == "presentationMode" ||
+            key == "config" || key == "projectId" || key == "workspaceId" ||
+            key == "worktreePath" || key == "worktreeBranch" || key == "remoteServerId" { continue }
+        let value = std.text.from_utf8_slice(pair.value.raw()?) ?? ""
+        if !value.is_empty() { out.push(",${std.json.encode(key)}:$value") }
+    }
+    out.push("}")
+    move out
 }
 
 priv fn side_chat_workspace_thread(c: Connection, source_id: str) -> Option<Thread> {

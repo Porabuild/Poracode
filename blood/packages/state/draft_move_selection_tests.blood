@@ -1,0 +1,164 @@
+namespace state
+
+priv fn dmst_project(id: str) -> Project {
+    let location = "{\"kind\":\"posix\",\"path\":\"/repo\"}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":\"Project\",\"location\":$location,\"createdAt\":\"2026-11-01T00:00:00.000Z\"}"
+    Project { id: id.clone(), name: "Project", path: "/repo", location: location.clone(), raw: move raw }
+}
+
+priv fn dmst_connection(project_ids: Vec<str>) -> Connection {
+    let c = Connection.new()
+    for id in project_ids { c.workspace.projects.push(dmst_project(id)) }
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn dmst_bare_provider() -> str {
+    r#"{"model":"member","effort":"","contextSize":"","fast":false,"thinking":false}"#
+}
+
+priv fn dmst_bound_provider() -> str {
+    r#"{"model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","fast":false,"thinking":false}}}"#
+}
+
+priv fn dmst_reduced_provider() -> str {
+    r#"{"model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","thinking":false}}}"#
+}
+
+test "draft selection writes binding-only additions reductions and removals to provider cache" {
+    let provider = "fixture:profile"
+    let bare = dmst_bare_provider()
+    let bound = dmst_bound_provider()
+    let reduced = dmst_reduced_provider()
+    let settings = r#"{"providerConfigs":{},"uiDensity":"compact","locale":"en"}"#
+    let states: Vec<str> = [bare.clone(), bound.clone(), reduced.clone(), bound.clone(), bare.clone()]
+    let writes = 0u64
+    for next in states {
+        let result = draft_move_set_provider_config(settings, provider, next)
+        assert result.changed && result.agent_kind == provider
+        let stored: Option<str> = try protocol.provider_preset(result.settings, provider)
+        let .Some(raw) = stored else { assert false; return }
+        assert raw == next
+        let root = std.json.Cursor.new(result.settings)
+        assert root.field("uiDensity")?.as_str()? == "compact"
+        assert root.field("locale")?.as_str()? == "en"
+        settings = result.settings.clone()
+        writes += 1
+    }
+    assert writes == 5
+    let bound_again = draft_move_set_provider_config(settings, provider, bound)
+    assert bound_again.changed
+    settings = bound_again.settings.clone()
+    let previous = settings.clone()
+    let unchanged = draft_move_set_provider_config(settings, provider, bound)
+    assert !unchanged.changed && unchanged.settings == previous
+    assert protocol.model_choice_json_get(unchanged.settings, "uiDensity") == .Some("\"compact\"")
+}
+
+test "draft selection commits binding-only project changes without replacing equivalent configs" {
+    let c = dmst_connection(["draft-selection"])
+    let store = DraftDeliveryDraftStore {}
+    let bare_project = r#"{"agentKind":"fixture:profile","model":"member","effort":"","contextSize":"","fast":false,"thinking":false}"#
+    let bound_project = r#"{"agentKind":"fixture:profile","model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","fast":false,"thinking":false}}}"#
+    let reduced_project = r#"{"agentKind":"fixture:profile","model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","thinking":false}}}"#
+    let states: Vec<str> = [
+        bare_project.clone(), bound_project.clone(), reduced_project,
+        bound_project.clone(), bare_project.clone()
+    ]
+    let writes = 0u64
+    let expected_revision = 1u64
+    for next in states {
+        let written = store.save_project_selection(c, "draft-selection", next)
+        assert written.changed && written.revision == expected_revision
+        assert written.draft_id == "draft-1"
+        assert written.selection_json == next
+        let current = store.current("project", "draft-selection")
+        let .Some(record) = current else { assert false; return }
+        assert record.selection_json == next && record.draft_id == "draft-1"
+        assert record.revision == expected_revision && record.has_selection
+        assert record.content.segments.is_empty() && record.content.attachments.is_empty()
+        writes += 1
+        expected_revision += 1
+    }
+    assert writes == 5 && store.records.len() == 1 && store.next_draft_seq == 1
+    let live = bound_project.clone()
+    let first = store.save_project_selection(c, "draft-selection", live)
+    assert first.changed && first.revision == 6
+    let previous = store.current("project", "draft-selection")
+    let .Some(before) = previous else { assert false; return }
+    let records = store.records.len()
+    let again = store.save_project_selection(c, "draft-selection", live)
+    assert !again.changed && again.revision == before.revision && again.draft_id == before.draft_id
+    assert store.records.len() == records
+    let after = store.current("project", "draft-selection")
+    let .Some(kept) = after else { assert false; return }
+    assert kept.selection_json == before.selection_json && kept.revision == before.revision
+    let reordered = "{\"model\":\"member\",\"agentKind\":\"fixture:profile\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture:profile\",\"presentationMode\":\"terminal\"},\"model\":\"member\",\"inertValues\":{\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false}}}"
+    let equivalent = store.save_project_selection(c, "draft-selection", reordered)
+    assert !equivalent.changed
+    let rebuilt = store.current("project", "draft-selection")
+    let .Some(unchanged) = rebuilt else { assert false; return }
+    assert unchanged.selection_json == before.selection_json && unchanged.revision == before.revision
+}
+
+test "draft selection persists provider and project changes that affect only the crew" {
+    let provider = "fixture:profile"
+    let first_crew = r#"{"version":1,"crewId":"ship","name":"Ship crew","policy":"crew-only","roles":[{"id":"builder","label":"Builder","selection":{"agentKind":"sample","model":"helper"}}]}"#
+    let changed_crew = first_crew.replace("crew-only", "crew-first")
+    let provider_with_crew = "{\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"crew\":$first_crew}"
+    let provider_changed = "{\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"crew\":$changed_crew}"
+    let initial = r#"{"providerConfigs":{},"locale":"en"}"#
+    let first = draft_move_set_provider_config(initial, provider, provider_with_crew)
+    assert first.changed
+    let second = draft_move_set_provider_config(first.settings, provider, provider_changed)
+    assert second.changed
+    let stored: Option<str> = try protocol.provider_preset(second.settings, provider)
+    let .Some(raw) = stored else { assert false; return }
+    assert raw == provider_changed
+    assert protocol.draft_move_provider_config_equal(raw, provider_changed)
+    let c = dmst_connection(["draft-crew"])
+    let store = DraftDeliveryDraftStore {}
+    let project_with_crew = "{\"agentKind\":\"fixture:profile\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"crew\":$first_crew}"
+    let project_changed = "{\"agentKind\":\"fixture:profile\",\"model\":\"member\",\"effort\":\"\",\"contextSize\":\"\",\"fast\":false,\"thinking\":false,\"crew\":$changed_crew}"
+    let created = store.save_project_selection(c, "draft-crew", project_with_crew)
+    assert created.changed && created.revision == 1 && created.draft_id == "draft-1"
+    let updated = store.save_project_selection(c, "draft-crew", project_changed)
+    assert updated.changed && updated.revision == 2 && updated.draft_id == "draft-1"
+    let current = store.current("project", "draft-crew")
+    let .Some(record) = current else { assert false; return }
+    assert record.selection_json == project_changed
+    assert record.has_selection && record.revision == 2
+    assert protocol.draft_move_project_config_equal(record.selection_json, project_changed)
+}
+
+test "draft selection rejects malformed values and preserves content identity" {
+    let c = dmst_connection(["draft-content"])
+    let store = DraftDeliveryDraftStore {}
+    let content = protocol.DraftDeliveryContent { segments: [protocol.prompt_text("Inspect this")], attachments: [] }
+    let saved = store.save("project", "draft-content", content)
+    let bound_project = r#"{"agentKind":"fixture:profile","model":"member","effort":"","contextSize":"","fast":false,"thinking":false,"selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"fixture:profile","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","contextSize":"","fast":false,"thinking":false}}}"#
+    let written = store.save_project_selection(c, "draft-content", bound_project)
+    assert written.changed && written.revision == saved.revision + 1
+    assert written.draft_id == saved.draft_id
+    let current = store.current("project", "draft-content")
+    let .Some(record) = current else { assert false; return }
+    assert record.draft_id == saved.draft_id && record.selection_json == bound_project
+    assert record.content.segments.len() == 1 && record.content.segments[0].content == "Inspect this"
+    let unchanged = store.save_project_selection(c, "draft-content", bound_project)
+    assert !unchanged.changed && unchanged.revision == record.revision
+    let missing = store.save_project_selection(c, "missing", bound_project)
+    assert !missing.changed && missing.reason == "missing-project"
+    for bad in ["", "{", "[]", "{\"model\":\"member\"}", "{\"agentKind\":\"fixture\",\"model\":1}"] {
+        let refused = store.save_project_selection(c, "draft-content", bad)
+        assert !refused.changed && refused.reason == "invalid-config"
+    }
+    let settings = r#"{"providerConfigs":{},"locale":"en"}"#
+    for bad in ["", "{", "[]", "{}", "{\"model\":\"   \"}"] {
+        let refused_provider = draft_move_set_provider_config(settings, "fixture:profile", bad)
+        assert !refused_provider.changed && refused_provider.settings == settings
+    }
+    let unsafe_kind = draft_move_set_provider_config(settings, "__proto__", "{\"model\":\"member\"}")
+    assert !unsafe_kind.changed && unsafe_kind.settings == settings
+    let bad_provider = draft_move_set_provider_config(r#"{"providerConfigs":[]}"#, "fixture:profile", "{\"model\":\"member\"}")
+    assert !bad_provider.changed
+}

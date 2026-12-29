@@ -1,0 +1,111 @@
+namespace ui_app
+
+/// The experiment service owns candidate retirement. A normal thread
+/// action cannot bypass that service while the cohort is still loading.
+fn Model.reconcile_candidates(mut s:Model) {
+    if !s.connection.experiment_authority() {
+        if !s.trials.host.is_empty() {s.trials.bind(mut s.connection)}
+        return
+    }
+    s.trials.update(mut s.connection)
+    if s.trials.status==.Idle && !s.trials.loading {s.trials.open(mut s.connection)}
+}
+
+fn Model.ordinary_thread(s:Model,thread:str)->bool {
+    !s.connection.experiment_authority() ||
+        (s.trials.ready(s.connection) && s.trials.find_thread(thread).is_none())
+}
+
+/// A pending transition retains the same thread id for rollback. Explicit
+/// navigation retires the intended return without cancelling the host write.
+fn Model.toggle_done(mut s:Model,epoch:u64,selection:u64,done:bool) {
+    let source=s.thread_docks
+    if s.connection.phase!=.Live || epoch!=s.connection.epoch || s.page!=.Conversation ||
+        selection!=source.panel_generation || source.epoch!=epoch || source.host!=s.connection.host_id ||
+        source.endpoint!=s.connection.endpoint || source.client!=s.connection.nonce ||
+        source.thread!=s.connection.timeline.thread || s.quick_drawing || !s.thread_commands.jobs.is_empty() ||
+        !s.ordinary_thread(source.thread) || !s.connection.permits("thread-command") || s.connection.awaiting_baseline() {return}
+    let thread=source.thread.clone()
+    let .Some(index)=s.connection.workspace.threads.find_index {row=>row.id==thread} else {return}
+    if s.connection.workspace.threads[index].done!=done {return}
+    if !s.thread_commands.current(s.connection) {s.thread_commands=state.command_lifecycle_attached(s.connection)}
+    s.thread_commands.view=.Thread {focused:thread.clone(),panes:[thread.clone()]}
+    s.command_feedback=""
+    let now=protocol.iso_from_ms(s.connection.wall_ms)
+    if state.command_lifecycle_toggle_mark_done(mut s.connection,mut s.thread_commands,thread,now) && !done {
+        s.command_origin=thread.clone()
+        s.close_conversation_tools()
+        s.close_navigation()
+        s.terminal_open=false
+        s.page=.Home
+        s.title="Home"
+        s.connection.focus_git("")
+        s.overview.ready=false
+        s.overview.sync(s.connection,s.workspaces,s.prefs,s.catalog)
+    }
+    s.reconcile_thread_commands()
+}
+
+pub fn Model.reconcile_thread_commands(mut s:Model) {
+    if s.thread_commands.jobs.is_empty() && s.thread_commands.effects.is_empty() {return}
+    let _=state.command_lifecycle_reconcile(mut s.connection,mut s.thread_commands)
+    if !s.thread_commands.current(s.connection) {
+        s.thread_commands=state.command_lifecycle_attached(s.connection)
+        s.command_origin=""
+        s.command_feedback=""
+        return
+    }
+    let effects=state.command_lifecycle_take_effects(mut s.thread_commands)
+    for effect in effects {
+        if effect.kind=="error" {
+            s.command_feedback=s.catalog.text("Device operation failed.").to_owned()
+            if s.page==.Home && s.command_origin==effect.thread && s.connection.timeline.thread==effect.thread &&
+                s.thread_commands.view is .Thread {..} {
+                if s.connection.workspace.threads.find_index({row=>row.id==effect.thread}) is .Some(i) {
+                    s.page=.Conversation
+                    s.title=s.connection.workspace.threads[i].title.clone()
+                    s.connection.focus_git(effect.thread)
+                }
+            }
+        } else if effect.kind=="close-thread" && s.connection.phase==.Live {
+            let path="/api/threads/${protocol.encode_param(effect.thread)}/close"
+            if (try s.connection.enqueue("thread-close",state.Command {path:move path})).is_err() {
+                let seq=s.connection.cursor
+                if (try s.connection.refresh_threads(seq)).is_err() {
+                    s.command_feedback=s.catalog.text("Device operation failed.").to_owned()
+                }
+            }
+        } else if effect.kind=="work-at-risk" {
+            if s.thread_row(effect.thread) is .Some(i) {
+                let row=s.connection.workspace.threads[i].clone()
+                s.request_thread_removal(row,ui.Rect.zero(),ui.Id.none(),true)
+            }
+        } else if effect.kind=="retire-worktree" {
+            let ids=state.terminal_tabs_dev_remove_tabs_for_worktree(mut s.terminal_hub.tabs.dev,
+                mut s.terminal_hub.tabs.launches,effect.worktree)
+            if s.terminal_hub.tabs.dev.source==.Project && s.terminal_hub.tabs.dev.active_worktree_path is .Some(dir) &&
+                dir==effect.worktree {state.terminal_tabs_dev_close_panel(mut s.terminal_hub.tabs.dev)}
+            for id in ids {
+                if (try s.connection.terminal_close(id)).is_err() {
+                    s.command_feedback=s.catalog.text("Device operation failed.").to_owned()
+                }
+            }
+        }
+    }
+    if s.thread_commands.jobs.is_empty() {s.command_origin=""}
+}
+
+fn thread_done_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let c=s.connection
+    for row in c.workspace.threads {
+        if row.id!=c.timeline.thread {continue}
+        if s.trials.ready(c) && s.trials.find_thread(row.id).is_some() {return}
+        let blocked=c.phase!=.Live || c.awaiting_baseline() || !c.permits("thread-command") ||
+            !s.thread_commands.jobs.is_empty() || !s.ordinary_thread(row.id)
+        let label=s.catalog.text(if row.done {"Unmark Done"} else {"Mark Done"})
+        let colors=if row.done {hero.theme.Theme {muted:t.success,..t}} else {t}
+        header_action(s,mut v,"done",label,.Extra(.CircleCheck),colors,blocked,
+            .ToggleDone {epoch:c.epoch,selection:s.thread_docks.panel_generation,done:row.done})
+        break
+    }
+}

@@ -74,6 +74,10 @@ pub fn Model.mobile_history_activate(mut s: Model, compact_layout: bool) {
     if s.surface!=.Browser {return}
     s.mobile_compact=compact_layout
     s.workspace_phone=compact_layout
+    if s.notes.open {
+        s.notes.mobile=compact_layout
+        if compact_layout {s.mobile_pages.page=.Notes}
+    }
     if !compact_layout {
         s.mobile_history.saw_non_compact=true
         s.mobile_history.programmatic_pending=false
@@ -119,6 +123,7 @@ fn Model.mobile_apply_nav(mut s: Model, nav: state.MobileNavState) {
                 s.git.dialog = .Closed
                 s.connection.watch_editor("", "")
             }
+            if leaving==.Notes {s.close_project_notes()}
             if leaving == .Browser {s.browser.close(mut s.connection)}
             if leaving == .Terminal { s.terminal_open = false }
         }
@@ -168,6 +173,7 @@ fn Model.mobile_open_page(mut s: Model, page: state.MobileUtilityPage) {
         }
         .Notes => {
             s.close_navigation()
+            s.open_project_notes_mobile()
             s.mobile_pages.page = .Notes
             s.mobile_notes_picker = false
         }
@@ -257,6 +263,7 @@ pub fn Model.mobile_back(mut s: Model) {
         let _ = state.mobile_pages_close_project_settings(mut s.mobile_pages)
         return
     }
+    if page == .Notes && s.notes.open {s.close_project_notes();return}
     if page == .Browser {s.browser.close(mut s.connection)}
     if page == .Terminal {
         s.terminal_open = false
@@ -512,7 +519,7 @@ priv fn mobile_terminal_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
         if !shown {
             v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.describe_live_polite()
-                hero.spinner(mut v, "spinner", s.catalog.text("Loading"), t, .Default, 16.0)
+                pixel_loader(s, mut v, "spinner", 16.0, t.muted, s.catalog.text("Loading"))
             }
         }
     }
@@ -557,7 +564,7 @@ priv fn mobile_subagent_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme)
                 }
             } else if status == .WaitingHydration || status == .Loading {
                 v.describe_live_polite()
-                hero.spinner(mut v, "spinner", s.catalog.text("Loading"), t, .Default, 16.0)
+                pixel_loader(s, mut v, "spinner", 16.0, t.muted, s.catalog.text("Loading"))
             } else {
                 if s.mobile_pages.subagent.context is .Some(context) {
                     v.describe(0u8, context.parent_item_id.clone())

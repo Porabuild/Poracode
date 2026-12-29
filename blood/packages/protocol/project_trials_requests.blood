@@ -1,0 +1,152 @@
+namespace protocol
+
+/// Build the bridge payload that lists local branches.
+pub fn trial_launch_branches_payload(location_json: str) -> str {
+    "{\"projectLocation\":${location_json},\"includeRemote\":false}"
+}
+
+/// Build the bridge payload that creates every candidate worktree in one
+/// frozen-commit batch.
+pub fn trial_launch_create_worktrees_payload(location_json: str, source_branch: str, base_commit: str,
+    candidates: Vec<TrialLaunchPlanCandidate>, worktree_root: str, omit_repo_dir: bool,
+    copy_ignored_patterns: Vec<str>) -> str {
+    let out = "{\"projectLocation\":${location_json},\"sourceBranch\":${std.json.encode(source_branch)},\"baseCommit\":${std.json.encode(base_commit)},\"candidates\":["
+    for i in 0..candidates.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"threadId\":${std.json.encode(candidates[i].thread_id)},\"branch\":${std.json.encode(candidates[i].worktree_branch)},\"ownerToken\":${std.json.encode(candidates[i].owner_token)}}")
+    }
+    out.push("]")
+    if !worktree_root.is_empty() {
+        out.push(",\"worktreeRoot\":${std.json.encode(worktree_root)}")
+    }
+    if omit_repo_dir { out.push(",\"worktreeOmitRepoDir\":true") }
+    if !copy_ignored_patterns.is_empty() {
+        out.push(",\"copyIgnoredPatterns\":[")
+        for i in 0..copy_ignored_patterns.len() {
+            if i > 0 { out.push(",") }
+            out.push(std.json.encode(copy_ignored_patterns[i]))
+        }
+        out.push("]")
+    }
+    out.push("}")
+    move out
+}
+
+/// Build the bridge payload that lists registered worktrees.
+pub fn trial_launch_list_worktrees_payload(location_json: str) -> str {
+    "{\"projectLocation\":${location_json}}"
+}
+
+/// Build the bridge payload that reads one branch's worktree owner token.
+pub fn trial_launch_owner_payload(location_json: str, branch: str) -> str {
+    "{\"projectLocation\":${location_json},\"branch\":${std.json.encode(branch)}}"
+}
+
+/// Build the bridge payload that prepares one worktree directory for removal.
+pub fn trial_launch_prepare_removal_payload(location_json: str, worktree_path: str) -> str {
+    "{\"projectLocation\":${location_json},\"worktreePath\":${std.json.encode(worktree_path)}}"
+}
+
+/// Build the bridge payload that removes candidate worktrees and branches in
+/// one host call.
+pub fn trial_launch_remove_worktrees_payload(location_json: str,
+    candidates: Vec<TrialLaunchRemovalCandidate>) -> str {
+    let out = "{\"projectLocation\":${location_json},\"candidates\":["
+    for i in 0..candidates.len() {
+        if i > 0 { out.push(",") }
+        let item = candidates[i]
+        out.push("{\"threadId\":${std.json.encode(item.thread_id)},\"branch\":${std.json.encode(item.branch)},\"ownerToken\":${std.json.encode(item.owner_token)}")
+        if !item.worktree_path.is_empty() {
+            out.push(",\"worktreePath\":${std.json.encode(item.worktree_path)}")
+        }
+        out.push("}")
+    }
+    out.push("]}")
+    move out
+}
+
+/// Build the ordinary thread launch input for one prepared candidate.
+pub fn trial_launch_launch_payload(thread_json: str, location_json: str, prompt: str,
+    has_segments: bool, segments_json: str) -> str {
+    let out = "{\"thread\":${thread_json},\"projectLocation\":${location_json},\"prompt\":${std.json.encode(prompt)}"
+    if has_segments { out.push(",\"segments\":${trim_js(segments_json)}") }
+    out.push(",\"initialSize\":{\"cols\":${TRIAL_LAUNCH_TERMINAL_COLS},\"rows\":${TRIAL_LAUNCH_TERMINAL_ROWS}}}")
+    move out
+}
+
+/// Build the watch/status prime payload for newly prepared worktree paths.
+pub fn trial_launch_prime_payload(project_id: str, location_json: str, paths: Vec<str>) -> str {
+    let out = "{\"projectId\":${std.json.encode(project_id)},\"projectLocation\":${location_json},\"worktreePaths\":["
+    for i in 0..paths.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(paths[i]))
+    }
+    out.push("]}")
+    move out
+}
+
+/// Inputs for the setup script effect payload.
+pub struct TrialLaunchSetupTarget {
+    pub project_id: str = ""
+    pub project_location: str = ""
+    pub worktree_path: str = ""
+    pub setup_script: str = ""
+}
+
+/// Build the setup script effect payload.
+pub fn trial_launch_setup_payload(target: TrialLaunchSetupTarget) -> str {
+    "{\"projectId\":${std.json.encode(target.project_id)},\"projectLocation\":${target.project_location},\"worktreePath\":${std.json.encode(target.worktree_path)},\"setupScript\":${std.json.encode(target.setup_script)},\"openTerminalPanel\":false}"
+}
+
+/// Build the git refresh effect payload.
+pub fn trial_launch_refresh_payload(project_id: str, location_json: str) -> str {
+    "{\"projectId\":${std.json.encode(project_id)},\"projectLocation\":${location_json},\"reason\":\"manual\",\"scope\":\"full\"}"
+}
+
+/// Build the admission effect payload handed to the owning desktop before the
+/// reserved experiment identity may start its launch workflow.
+pub fn trial_launch_admission_payload(input: TrialLaunchInput) -> str {
+    let out = "{\"experimentId\":${std.json.encode(input.experiment_id)},\"projectId\":${std.json.encode(input.project_id)},\"prompt\":${std.json.encode(input.prompt)},\"baseBranch\":${std.json.encode(input.base_branch)}"
+    if input.has_segments { out.push(",\"segments\":${trim_js(input.segments_json)}") }
+    out.push(",\"candidates\":[")
+    for i in 0..input.candidates.len() {
+        if i > 0 { out.push(",") }
+        let c = input.candidates[i]
+        out.push("{\"agentKind\":${std.json.encode(c.agent_kind)}")
+        if !c.agent_instance_id.is_empty() {
+            out.push(",\"agentInstanceId\":${std.json.encode(c.agent_instance_id)}")
+        }
+        if !c.agent_label.is_empty() {
+            out.push(",\"agentLabel\":${std.json.encode(c.agent_label)}")
+        }
+        out.push(",\"config\":${c.config_json},\"presentationMode\":${std.json.encode(c.presentation_mode)}}")
+    }
+    out.push("]}")
+    move out
+}
+
+/// Encode one candidate worktree row update.
+pub fn trial_launch_worktree_row_json(thread_id: str, path: str, branch: str) -> str {
+    "{\"threadId\":${std.json.encode(thread_id)},\"worktree\":{\"path\":${std.json.encode(path)},\"branch\":${std.json.encode(branch)}}}"
+}
+
+/// Encode one removed/failed candidate row update.
+pub fn trial_launch_removed_row_json(thread_id: str) -> str {
+    "{\"threadId\":${std.json.encode(thread_id)},\"worktree\":null,\"fail\":true}"
+}
+
+/// Encode one confirmed group-name row update.
+pub fn trial_launch_group_row_json(thread_id: str, title: str) -> str {
+    "{\"threadId\":${std.json.encode(thread_id)},\"groupName\":${std.json.encode(title)}}"
+}
+
+/// Join pre-encoded candidate row updates into a JSON array.
+pub fn trial_launch_rows_json(rows: Vec<str>) -> str {
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push(rows[i].clone())
+    }
+    out.push("]")
+    move out
+}

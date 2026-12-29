@@ -1,0 +1,468 @@
+/// Ephemeral agent vision polling for one thread on the captured host epoch.
+/// Mirrors the renderer's scoped poll, stream handoff, stale reply and grace
+/// fence over the generated thread-agent-vision route. No media is captured
+/// or persisted here; the host owns the image and frames stay bounded.
+namespace state
+
+pub const DEVICE_VISION_VERSION: u64 = 1
+pub const DEVICE_VISION_STREAM_VERSION: u64 = 1
+pub const DEVICE_VISION_POLL_MS: u64 = 1_000
+pub const DEVICE_VISION_STALL_MS: u64 = 3_000
+pub const DEVICE_VISION_GRACE_MS: u64 = 10_000
+pub const DEVICE_VISION_IMAGE_MAX: u64 = 3 * 1024 * 1024
+
+/// One bounded, ephemeral agent vision snapshot.
+pub struct DeviceVision {
+    pub version: u64
+    pub stream_version: Option<u64> = .None
+    pub source: str
+    pub tool_name: str
+    pub status: str
+    pub updated_at: f64
+    pub target: Option<str> = .None
+    pub image: Option<str> = .None
+    pub captured_at: Option<f64> = .None
+}
+
+/// Decoded response state: an explicit null clears the dock.
+pub enum DeviceVisionReply {
+    Empty
+    Vision { vision: DeviceVision }
+    Invalid
+}
+
+pub struct DeviceVisionState {
+    pub thread_id: str = ""
+    pub visible: bool = false
+    pub preview: bool = false
+    pub vision: Option<DeviceVision> = .None
+    pub reconnecting: bool = false
+    pub stream_active: bool = false
+    pub stream_wanted: bool = false
+    pub revision: u64 = 0
+    priv synced: bool = false
+    priv generation: u64 = 0
+    priv authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    priv last_seen_ms: u64 = 0
+    priv next_poll_ms: Option<u64> = .None
+    priv stall_due_ms: u64 = 0
+    priv grace_due_ms: u64 = 0
+    priv pending_token: u64 = 0
+    priv pending_generation: u64 = 0
+    priv pending_thread: str = ""
+    priv pending_authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+}
+
+pub fn DeviceVisionState.new() -> DeviceVisionState {
+    DeviceVisionState {}
+}
+
+priv fn dv_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 43 || b == 47 || b == 61
+}
+
+priv fn dv_image_valid(value: str) -> bool {
+    if value.len() < 24 || value.len() > DEVICE_VISION_IMAGE_MAX { return false }
+    let rest = if value.starts_with("data:image/png;base64,") {
+        value[22..value.len()]
+    } else if value.starts_with("data:image/jpeg;base64,") {
+        value[23..value.len()]
+    } else {
+        return false
+    }
+    if rest.is_empty() { return false }
+    for i in 0..rest.len() {
+        if !dv_hex(rest.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn dv_parse_vision(raw: str) -> Option<DeviceVision> fails { std.json.Bad } {
+    if raw.is_empty() || raw.len() > 4 * 1024 * 1024 || raw == "null" { return .None }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { return .None }
+    if (row.opt_u64("version")? ?? 0) != DEVICE_VISION_VERSION { return .None }
+    let stream_version: Option<u64> = if row.opt_field("streamVersion")? is .Some(field) {
+        if !(field.kind()? is .Number) { return .None }
+        let value = field.as_u64() catch { std.json.Bad { .. } => return .None }
+        if value != DEVICE_VISION_STREAM_VERSION { return .None }
+        .Some(value)
+    } else { .None }
+    let .Some(source) = row.opt_str("source")? else { return .None }
+    if source != "browser" && source != "chrome" && source != "computer" { return .None }
+    let .Some(tool_name) = row.opt_str("toolName")? else { return .None }
+    if tool_name.len() > 256 { return .None }
+    let .Some(status) = row.opt_str("status")? else { return .None }
+    if status != "running" && status != "idle" && status != "error" { return .None }
+    let .Some(updated_at) = row.opt_f64("updatedAt")? else { return .None }
+    if !std.f64.is_finite(updated_at) { return .None }
+    let target = row.opt_str("target")?
+    if target is .Some(text) && text.len() > 8192 { return .None }
+    let image = row.opt_str("image")?
+    if image is .Some(picture) && !dv_image_valid(picture) { return .None }
+    let captured_at = row.opt_f64("capturedAt")?
+    if captured_at is .Some(value) && !std.f64.is_finite(value) { return .None }
+    .Some(DeviceVision {
+        version: DEVICE_VISION_VERSION,
+        stream_version,
+        source,
+        tool_name,
+        status,
+        updated_at,
+        target,
+        image,
+        captured_at,
+    })
+}
+
+/// Strict response decoder: JSON null is an empty vision, malformed values fail.
+pub fn device_vision_parse(raw: str) -> DeviceVisionReply {
+    if raw == "null" { return .Empty }
+    if raw.is_empty() || raw.len() > 4 * 1024 * 1024 { return .Invalid }
+    let parsed = dv_parse_vision(raw) catch { std.json.Bad { .. } => return .Invalid }
+    let .Some(vision) = parsed else { return .Invalid }
+    .Vision { vision }
+}
+
+pub fn device_vision_source_label(source: str) -> str {
+    if source == "computer" { "Computer use" } else { "Browser" }
+}
+
+priv fn dv_contains_after(text: str, first: str, second: str) -> bool {
+    let at = text.find(first) catch { NotFound { .. } => return false }
+    let rest = text[at..text.len()]
+    rest.contains(second)
+}
+
+/// Map the host tool name to the exact localized action caption msgid.
+pub fn device_vision_action_label(tool_name: str) -> str {
+    if tool_name == "perform" { return "Perform actions" }
+    if tool_name.contains("launch") { return "Open app" }
+    if tool_name.contains("drag") { return "Drag" }
+    if tool_name == "press" || dv_contains_after(tool_name, "press", "key") { return "Press key" }
+    if tool_name.contains("click") || tool_name.contains("press") || tool_name.contains("invoke") { return "Click" }
+    if tool_name.contains("type") || tool_name.contains("fill") || dv_contains_after(tool_name, "set", "value") {
+        return "Type text"
+    }
+    if tool_name.contains("scroll") { return "Scroll" }
+    if tool_name.contains("navigate") || tool_name.contains("open") || tool_name.contains("new_tab") ||
+        tool_name.contains("reload") || tool_name.contains("back") || tool_name.contains("forward") {
+        return "Navigate"
+    }
+    if tool_name.contains("screenshot") { return "Screenshot" }
+    "Observe"
+}
+
+priv fn dv_authority_same(a: DevicesSurfaceAuthority, b: DevicesSurfaceAuthority) -> bool {
+    a.endpoint == b.endpoint && a.host == b.host && a.epoch == b.epoch && a.host_thread == b.host_thread
+}
+
+priv fn dv_vision_same(a: DeviceVision, b: DeviceVision) -> bool {
+    if a.version != b.version || a.source != b.source || a.tool_name != b.tool_name ||
+        a.status != b.status || a.updated_at != b.updated_at || a.stream_version != b.stream_version ||
+        a.captured_at != b.captured_at { return false }
+    let target_same = match a.target {
+        .Some(left) => match b.target {
+            .Some(right) => left == right
+            .None => false
+        }
+        .None => b.target is .None
+    }
+    if !target_same { return false }
+    match a.image {
+        .Some(left) => match b.image {
+            .Some(right) => left == right
+            .None => false
+        }
+        .None => b.image is .None
+    }
+}
+
+pub fn device_vision_same(a: DeviceVision, b: DeviceVision) -> bool { dv_vision_same(a, b) }
+
+priv fn dv_clear_pending(mut v: DeviceVisionState, mut c: Connection) {
+    if v.pending_token != 0 {
+        if devices_surface_authority_matches(v.pending_authority, c) { c.release_read(v.pending_token) }
+        v.pending_token = 0
+        v.pending_generation = 0
+        v.pending_thread = ""
+        v.pending_authority = DevicesSurfaceAuthority {}
+    }
+    v.stall_due_ms = 0
+}
+
+priv fn dv_reset_frame(mut v: DeviceVisionState) {
+    v.vision = .None
+    v.reconnecting = false
+    v.stream_wanted = false
+    v.last_seen_ms = 0
+    v.grace_due_ms = 0
+}
+
+priv fn dv_accept(
+    mut v: DeviceVisionState,
+    vision: Option<DeviceVision>,
+    now_ms: u64,
+) -> bool {
+    v.last_seen_ms = now_ms
+    v.grace_due_ms = 0
+    let changed = match vision {
+        .Some(next) => {
+            let same = match v.vision {
+                .Some(current) => dv_vision_same(current, next)
+                .None => false
+            }
+            if !same { v.vision = .Some(next.clone()); true } else { false }
+        }
+        .None => {
+            let had = v.vision is .Some(_)
+            if had { v.vision = .None }
+            had
+        }
+    }
+    let was_reconnecting = v.reconnecting
+    v.reconnecting = false
+    let wanted = match v.vision {
+        .Some(current) => {
+            let has_stream = match current.stream_version {
+                .Some(value) => value == DEVICE_VISION_STREAM_VERSION,
+                .None => false
+            }
+            v.preview && has_stream
+        }
+        .None => false
+    }
+    let stream_changed = v.stream_wanted != wanted
+    v.stream_wanted = wanted
+    if changed || was_reconnecting || stream_changed {
+        v.revision += 1
+        return true
+    }
+    false
+}
+
+priv fn dv_miss(mut v: DeviceVisionState, now_ms: u64) -> bool {
+    if !v.visible || v.stream_active { return false }
+    let expired = v.last_seen_ms == 0 || now_ms.saturating_sub(v.last_seen_ms) >= DEVICE_VISION_GRACE_MS
+    let next_vision: Option<DeviceVision> = if expired { .None } else { v.vision.clone() }
+    let next_reconnecting = next_vision is .Some(_)
+    let changed = v.reconnecting != next_reconnecting || (expired && v.vision is .Some(_))
+    if expired { v.vision = .None }
+    v.reconnecting = next_reconnecting
+    if changed { v.revision += 1 }
+    if next_reconnecting && v.last_seen_ms != 0 {
+        v.grace_due_ms = v.last_seen_ms + DEVICE_VISION_GRACE_MS
+    } else {
+        v.grace_due_ms = 0
+    }
+    if v.vision is .None { v.stream_wanted = false }
+    changed
+}
+
+/// Reconcile the dock inputs with the current thread, visibility and preview.
+pub fn device_vision_sync(
+    mut v: DeviceVisionState,
+    mut c: Connection,
+    thread_id: str,
+    visible: bool,
+    preview: bool,
+    now_ms: u64,
+) -> bool {
+    if !visible {
+        let changed = v.visible || v.synced || v.pending_token != 0 || v.next_poll_ms is .Some(_) ||
+            v.stall_due_ms != 0 || v.grace_due_ms != 0
+        dv_clear_pending(mut v, mut c)
+        v.visible = false
+        v.synced = false
+        v.next_poll_ms = .None
+        v.grace_due_ms = 0
+        if changed { v.revision += 1 }
+        return changed
+    }
+    if thread_id.is_empty() {
+        let changed = v.visible || v.synced || v.vision is .Some(_) || v.reconnecting || v.pending_token != 0
+        dv_clear_pending(mut v, mut c)
+        v.visible = false
+        v.synced = false
+        v.thread_id = ""
+        v.next_poll_ms = .None
+        dv_reset_frame(mut v)
+        if changed { v.revision += 1 }
+        return changed
+    }
+    let authority = devices_surface_authority(c, thread_id)
+    let identity_changed = !v.synced || v.thread_id != thread_id || !dv_authority_same(v.authority, authority)
+    let preview_changed = v.preview != preview
+    if identity_changed || preview_changed {
+        dv_clear_pending(mut v, mut c)
+        if identity_changed {
+            v.generation += 1
+            dv_reset_frame(mut v)
+            v.stream_active = false
+        }
+        v.thread_id = thread_id.clone()
+        v.visible = true
+        v.preview = preview
+        v.authority = authority.clone()
+        v.synced = true
+        v.next_poll_ms = .Some(now_ms)
+        v.revision += 1
+        return true
+    }
+    return false
+}
+
+/// Consume receipts, expire grace windows and schedule the next scoped poll.
+pub fn device_vision_tick(mut v: DeviceVisionState, mut c: Connection, now_ms: u64) -> bool {
+    if !v.visible || v.thread_id.is_empty() { return false }
+    let before = v.revision
+    if v.pending_token != 0 {
+        let found = c.receipt(v.pending_token)
+        if found is .Some(reply) {
+            let token = v.pending_token
+            v.pending_token = 0
+            v.stall_due_ms = 0
+            let _ = token
+            let current = v.pending_generation == v.generation && v.pending_thread == v.thread_id &&
+                devices_surface_authority_matches(v.pending_authority, c) && v.visible
+            if current {
+                if reply.ok() && !v.stream_active {
+                    match device_vision_parse(reply.data) {
+                        .Empty => { let _ = dv_accept(mut v, .None, now_ms); }
+                        .Vision { vision } => { let _ = dv_accept(mut v, .Some(vision), now_ms); }
+                        .Invalid => { let _ = dv_miss(mut v, now_ms); }
+                    }
+                } else if reply.ok() {
+                    // Stream owns the picture; HTTP only refreshes liveness.
+                    v.last_seen_ms = now_ms
+                    v.grace_due_ms = 0
+                } else {
+                    let _ = dv_miss(mut v, now_ms);
+                }
+            }
+            v.pending_generation = 0
+            v.pending_thread = ""
+            v.pending_authority = DevicesSurfaceAuthority {}
+            v.next_poll_ms = .Some(now_ms + DEVICE_VISION_POLL_MS)
+        } else if v.stall_due_ms != 0 && now_ms >= v.stall_due_ms {
+            let _ = dv_miss(mut v, now_ms);
+            v.stall_due_ms = now_ms + DEVICE_VISION_STALL_MS
+            if v.grace_due_ms != 0 && v.grace_due_ms <= v.stall_due_ms {
+                v.stall_due_ms = v.grace_due_ms + 1
+            }
+        }
+    }
+    if v.grace_due_ms != 0 && now_ms >= v.grace_due_ms && v.reconnecting {
+        let _ = dv_miss(mut v, now_ms);
+    }
+    if v.pending_token == 0 && !v.stream_active && v.next_poll_ms is .Some(due) && now_ms >= due {
+        if !devices_surface_transport_matches(v.authority, c, v.thread_id) {
+            let _ = dv_miss(mut v, now_ms);
+            v.next_poll_ms = .Some(now_ms + DEVICE_VISION_POLL_MS)
+        } else {
+            let query = if v.preview { "1" } else { "0" }
+            let path = "/api/threads/${protocol.encode_param(v.thread_id)}/agent-vision?preview=$query"
+            let token = devices_surface_request(mut c, "thread-agent-vision", Command { path })
+            if token is .Some(value) {
+                v.pending_token = value
+                v.pending_generation = v.generation
+                v.pending_thread = v.thread_id.clone()
+                v.pending_authority = v.authority.clone()
+                v.stall_due_ms = now_ms + DEVICE_VISION_STALL_MS
+                v.next_poll_ms = .None
+            } else {
+                let _ = dv_miss(mut v, now_ms);
+                v.next_poll_ms = .Some(now_ms + DEVICE_VISION_POLL_MS)
+            }
+        }
+    }
+    if v.pending_token == 0 && v.stream_active && v.next_poll_ms is .Some(live_due) && now_ms >= live_due {
+        v.last_seen_ms = now_ms
+        v.grace_due_ms = 0
+        if v.reconnecting {
+            v.reconnecting = false
+            v.revision += 1
+        }
+        v.next_poll_ms = .Some(now_ms + DEVICE_VISION_POLL_MS)
+    }
+    v.revision != before
+}
+
+/// Parent transport reports whether the ephemeral watch socket is active.
+pub fn device_vision_set_stream_active(
+    mut v: DeviceVisionState,
+    thread_id: str,
+    active: bool,
+    now_ms: u64,
+) -> bool {
+    if v.thread_id != thread_id || !v.visible { return false }
+    let changed = v.stream_active != active
+    v.stream_active = active
+    if active {
+        v.last_seen_ms = now_ms
+        v.grace_due_ms = 0
+        if v.reconnecting {
+            v.reconnecting = false
+            v.revision += 1
+        }
+    } else {
+        let due = match v.next_poll_ms {
+            .Some(value) => value
+            .None => now_ms + DEVICE_VISION_POLL_MS
+        }
+        if due > now_ms + DEVICE_VISION_POLL_MS {
+            v.next_poll_ms = .Some(now_ms + DEVICE_VISION_POLL_MS)
+        }
+    }
+    if changed { v.revision += 1 }
+    changed
+}
+
+/// Apply one pushed stream frame, fenced to the exact thread and host epoch.
+pub fn device_vision_apply_frame(
+    mut v: DeviceVisionState,
+    mut c: Connection,
+    thread_id: str,
+    raw: str,
+    now_ms: u64,
+) -> bool {
+    if !v.visible || v.thread_id != thread_id || !v.stream_active { return false }
+    let authority = devices_surface_authority(c, thread_id)
+    if !dv_authority_same(v.authority, authority) { return false }
+    match device_vision_parse(raw) {
+        .Empty => dv_accept(mut v, .None, now_ms),
+        .Vision { vision } => dv_accept(mut v, .Some(vision), now_ms),
+        .Invalid => dv_miss(mut v, now_ms),
+    }
+}
+
+/// Clear the dock immediately when the host asks or the thread disappears.
+pub fn device_vision_clear(mut v: DeviceVisionState, mut c: Connection) -> bool {
+    dv_clear_pending(mut v, mut c)
+    let changed = v.vision is .Some(_) || v.reconnecting || v.stream_active || v.stream_wanted
+    dv_reset_frame(mut v)
+    v.stream_active = false
+    if changed { v.revision += 1 }
+    changed
+}
+
+/// Next timer wake for polling, stall/grace checks or stream liveness.
+pub fn device_vision_deadline(v: DeviceVisionState) -> u64 {
+    if !v.visible || v.thread_id.is_empty() { return 0 }
+    let next = 0u64
+    if v.next_poll_ms is .Some(due) {
+        next = if due == 0 { 1 } else { due }
+    }
+    if v.stall_due_ms != 0 && (next == 0 || v.stall_due_ms < next) { next = v.stall_due_ms }
+    if v.grace_due_ms != 0 && (next == 0 || v.grace_due_ms < next) { next = v.grace_due_ms }
+    next
+}
+
+/// Published dock snapshot; stale thread snapshots are never exposed.
+pub fn device_vision_current(v: DeviceVisionState) -> Option<DeviceVision> {
+    if !v.visible { return .None }
+    match v.vision {
+        .Some(value) => .Some(value.clone())
+        .None => .None
+    }
+}

@@ -1,0 +1,224 @@
+namespace state
+
+priv const AUTH_TEST_EXPIRED_TOKEN_MSG: str = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again."
+
+priv fn auth_alert_fixture(auth_state: Option<str>) -> Connection fails { std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.phase = .Live
+    c.socket = 19
+    c.epoch = 1
+    c.nonce = "client-1"
+    c.endpoint = "https://example.test/relay"
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.timeline = Timeline.new("t-1", "")
+    c.workspace.projects.push(Project {
+        id: "p-1",
+        name: "Repo",
+        path: "/repo",
+        location: r#"{"kind":"posix","path":"/repo"}"#,
+        raw: r#"{"id":"p-1","name":"Repo","location":{"kind":"posix","path":"/repo"}}"#,
+    })
+    c.workspace.threads.push(Thread {
+        id: "t-1",
+        project: "p-1",
+        provider: "agent-a",
+        title: "Thread",
+        presentation: "gui",
+        status: "idle",
+        error: "",
+        last_ended: "",
+        attention: "none",
+        updated: "",
+        raw: "{}",
+    })
+    if auth_state is .Some(value) {
+        let raw = "{\"kind\":\"agent-a\",\"label\":\"Agent A\",\"installed\":true,\"authState\":${std.json.encode(value)},\"envKind\":\"posix\",\"loginCommand\":\"agent-a login\",\"capabilities\":{\"models\":[{\"id\":\"m1\",\"label\":\"Model 1\"}],\"presentationMode\":\"gui\"}}"
+        c.providers.push(agent(std.json.Cursor.new(raw))?)
+    }
+    move c
+}
+
+priv fn auth_error_payload(message: str, reason: str, warning: bool) -> str {
+    let out = "{\"message\":${std.json.encode(message)}"
+    if warning { out.push(",\"severity\":\"warning\"") }
+    if !reason.is_empty() { out.push(",\"reason\":${std.json.encode(reason)}") }
+    out.push("}")
+    move out
+}
+
+test "thread alerts: returns a stable empty selection when there are no errors" {
+    let c = auth_alert_fixture(.Some("authenticated"))?
+    c.timeline.append(Item { id: "user-1", kind: "user_message", status: "completed", payload: "{}" })?
+    let dock = ThreadAlerts.new()
+    let catalog = Catalog.source()
+    dock.refresh(c, catalog)
+    assert dock.rows.is_empty() && dock.records.is_empty() && !dock.last_error_cache_hit
+    let stable_version = dock.version
+    dock.refresh(c, catalog)
+    assert dock.version == stable_version && dock.rows.is_empty()
+    c.providers[0].auth = "unknown"
+    dock.refresh(c, catalog)
+    assert dock.rows.is_empty() && dock.records.is_empty() && dock.last_error_cache_hit
+}
+
+test "thread alerts: returns all errors since the latest user message in order" {
+    let c = auth_alert_fixture(.Some("authenticated"))?
+    c.timeline.append(Item { id: "before", kind: "error", status: "completed", payload: auth_error_payload("Earlier failure", "", false) })?
+    c.timeline.append(Item { id: "user-1", kind: "user_message", status: "completed", payload: "{}" })?
+    c.timeline.append(Item { id: "err-a", kind: "error", status: "completed", payload: auth_error_payload("Usage limit reached.", "", false) })?
+    c.timeline.append(Item { id: "err-b", kind: "error", status: "completed", payload: auth_error_payload("Internal error", "", false) })?
+    let dock = ThreadAlerts.new()
+    dock.refresh(c, Catalog.source())
+    assert dock.records.len() == 2 && dock.rows.len() == 2
+    assert dock.records[0].source_item_id == "err-a" && dock.records[0].message == "Usage limit reached."
+    assert dock.records[1].source_item_id == "err-b" && dock.records[1].message == "Internal error"
+    assert dock.rows[0].id == "err-a" && dock.rows[0].summary == "Usage limit reached."
+    assert dock.rows[1].id == "err-b" && dock.rows[1].summary == "Internal error"
+}
+
+test "thread alerts: collapses consecutive identical errors since the latest user message into one dock" {
+    let c = auth_alert_fixture(.Some("authenticated"))?
+    let message = "Agent-a session limit reached"
+    c.timeline.append(Item { id: "user-1", kind: "user_message", status: "completed", payload: "{}" })?
+    c.timeline.append(Item { id: "err-supervisor", kind: "error", status: "completed", payload: auth_error_payload(message, "", false) })?
+    c.timeline.append(Item { id: "err-local", kind: "error", status: "completed", payload: auth_error_payload(message, "", false) })?
+    let dock = ThreadAlerts.new()
+    dock.refresh(c, Catalog.source())
+    assert dock.records.len() == 1 && dock.rows.len() == 1
+    assert dock.records[0].source_item_id == "err-local" && dock.records[0].message == message
+    assert dock.rows[0].id == "err-local" && dock.rows[0].summary == message
+}
+
+test "thread alerts: does not treat a notice as a runtime auth error" {
+    let states: Vec<Option<str>> = [.Some("authenticated"), .None]
+    for auth in states {
+        let c = auth_alert_fixture(auth)?
+        c.timeline.append(Item { id: "w1", kind: "error", status: "completed", payload: auth_error_payload("Please run /login soon", "", true) })?
+        let dock = ThreadAlerts.new()
+        dock.refresh(c, Catalog.source())
+        assert dock.rows.len() == 1 && dock.rows[0].warning
+        assert !dock.auth.has_runtime_auth_error && !dock.auth.auth_required
+    }
+}
+
+test "thread alerts: offers sign-in after a runtime auth failure despite detection state" {
+    let states: Vec<Option<str>> = [.Some("authenticated"), .Some("missing"), .Some("unknown"), .None]
+    for auth in states {
+        let c = auth_alert_fixture(auth)?
+        c.timeline.append(Item { id: "auth-error", kind: "error", status: "completed", payload: auth_error_payload("Failed to authenticate", "", false) })?
+        let dock = ThreadAlerts.new()
+        dock.refresh(c, Catalog.source())
+        let expected_required = !(auth is .Some(value) && value == "authenticated")
+        assert dock.auth.auth_required == expected_required
+        assert dock.auth.has_runtime_auth_error
+    }
+}
+
+test "thread alerts: allows input after the recovered auth error is dismissed" {
+    let c = auth_alert_fixture(.Some("authenticated"))?
+    c.timeline.append(Item { id: "auth-error", kind: "error", status: "completed", payload: auth_error_payload("Failed to authenticate", "", false) })?
+    c.timeline.append(Item { id: "network-error", kind: "error", status: "completed", payload: auth_error_payload("Request failed", "", false) })?
+    let dock = ThreadAlerts.new()
+    dock.refresh(c, Catalog.source())
+    assert !dock.auth.auth_required && dock.auth.has_runtime_auth_error
+    let dismiss = ThreadAlertAction { index: 0, version: dock.version, dismiss: true }
+    assert dock.act(c, dismiss)
+    assert !dock.auth.auth_required && !dock.auth.has_runtime_auth_error
+    assert dock.records.len() == 1 && dock.records[0].source_item_id == "network-error"
+    dock.refresh(c, Catalog.source())
+    assert !dock.auth.auth_required && !dock.auth.has_runtime_auth_error
+}
+
+test "thread alerts: offers sign-in for a structured auth failure whose text is unknown" {
+    assert !context_rows_is_auth_error_message(AUTH_TEST_EXPIRED_TOKEN_MSG)
+    let c_auth = auth_alert_fixture(.Some("authenticated"))?
+    c_auth.timeline.append(Item {
+        id: "err-auth", kind: "error", status: "completed",
+        payload: auth_error_payload(AUTH_TEST_EXPIRED_TOKEN_MSG, "auth_required", false),
+    })?
+    let dock_auth = ThreadAlerts.new()
+    dock_auth.refresh(c_auth, Catalog.source())
+    assert dock_auth.records.len() == 1 && context_rows_is_runtime_auth_error(dock_auth.records[0])
+    assert !dock_auth.auth.auth_required && dock_auth.auth.has_runtime_auth_error
+
+    let c_unknown = auth_alert_fixture(.Some("unknown"))?
+    c_unknown.timeline.append(Item {
+        id: "err-auth", kind: "error", status: "completed",
+        payload: auth_error_payload(AUTH_TEST_EXPIRED_TOKEN_MSG, "auth_required", false),
+    })?
+    let dock_unknown = ThreadAlerts.new()
+    dock_unknown.refresh(c_unknown, Catalog.source())
+    assert dock_unknown.auth.auth_required && dock_unknown.auth.has_runtime_auth_error
+}
+
+test "thread alerts: keeps an error item written before the reason existed as a plain error" {
+    let c = auth_alert_fixture(.Some("unknown"))?
+    c.timeline.append(Item {
+        id: "err-old", kind: "error", status: "completed",
+        payload: auth_error_payload(AUTH_TEST_EXPIRED_TOKEN_MSG, "", false),
+    })?
+    let dock = ThreadAlerts.new()
+    dock.refresh(c, Catalog.source())
+    assert dock.records.len() == 1
+    assert dock.records[0].source_item_id == "err-old"
+    assert dock.records[0].message == AUTH_TEST_EXPIRED_TOKEN_MSG
+    assert dock.records[0].reason.is_none()
+    assert !context_rows_is_runtime_auth_error(dock.records[0])
+    assert !dock.auth.has_runtime_auth_error && !dock.auth.auth_required
+}
+
+test "thread alerts: ignores unknown reasons and warnings with auth reasons" {
+    let c_quota = auth_alert_fixture(.Some("unknown"))?
+    c_quota.timeline.append(Item {
+        id: "future", kind: "error", status: "completed",
+        payload: auth_error_payload("Request failed", "quota", false),
+    })?
+    let dock_quota = ThreadAlerts.new()
+    dock_quota.refresh(c_quota, Catalog.source())
+    assert dock_quota.records.len() == 1 && !context_rows_is_runtime_auth_error(dock_quota.records[0])
+    assert !dock_quota.auth.has_runtime_auth_error && !dock_quota.auth.auth_required
+
+    let c_notice = auth_alert_fixture(.Some("unknown"))?
+    c_notice.timeline.append(Item {
+        id: "notice", kind: "error", status: "completed",
+        payload: auth_error_payload("Request failed", "auth_required", true),
+    })?
+    let dock_notice = ThreadAlerts.new()
+    dock_notice.refresh(c_notice, Catalog.source())
+    assert dock_notice.records.len() == 1 && !context_rows_is_runtime_auth_error(dock_notice.records[0])
+    assert !dock_notice.auth.has_runtime_auth_error && !dock_notice.auth.auth_required
+}
+
+test "thread alerts: recognizes runtime auth messages and ignores ordinary failures" {
+    let auth_messages = [
+        "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+        "Not logged in · Please run /login",
+        "Session expired. Please run /login to sign in again.",
+        "authentication_failed",
+        "API Error: 401",
+        "oauth_org_not_allowed",
+    ]
+    for msg in auth_messages {
+        let c = auth_alert_fixture(.Some("unknown"))?
+        c.timeline.append(Item { id: "e1", kind: "error", status: "completed", payload: auth_error_payload(msg, "", false) })?
+        let dock = ThreadAlerts.new()
+        dock.refresh(c, Catalog.source())
+        assert context_rows_is_auth_error_message(msg)
+        assert dock.auth.has_runtime_auth_error && dock.auth.auth_required
+    }
+    let plain_messages = [
+        "Network error: request failed",
+        "Rate limit exceeded",
+        "Internal server error",
+        "Agent-a turn failed.",
+    ]
+    for msg in plain_messages {
+        let c = auth_alert_fixture(.Some("unknown"))?
+        c.timeline.append(Item { id: "e1", kind: "error", status: "completed", payload: auth_error_payload(msg, "", false) })?
+        let dock = ThreadAlerts.new()
+        dock.refresh(c, Catalog.source())
+        assert !context_rows_is_auth_error_message(msg)
+        assert !dock.auth.has_runtime_auth_error && !dock.auth.auth_required
+    }
+}

@@ -80,6 +80,7 @@ pub fn Model.open_pullreq(mut s: Model) {
 }
 
 pub fn Model.close_pullreq(mut s: Model) {
+    s.pr_ask_close_all()
     s.pr_events.reset()
     s.pr_activity.release(mut s.connection)
     s.pullreq.close(mut s.connection)
@@ -88,6 +89,7 @@ pub fn Model.close_pullreq(mut s: Model) {
 pub fn Model.update_pullreq(mut s: Model) {
     state.pr_activity_update(mut s.pullreq,mut s.pr_activity,mut s.connection)
     s.pr_events.refresh(s.pullreq,s.pr_activity,s.catalog,s.connection.wall_ms)
+    s.reconcile_pr_ask()
 }
 
 pub fn Model.select_pullreq(mut s: Model, key: str) -> bool {

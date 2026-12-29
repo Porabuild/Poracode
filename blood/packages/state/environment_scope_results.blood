@@ -1,0 +1,132 @@
+namespace state
+
+priv fn environment_scope_management_ready(c: Connection) -> bool {
+    c.phase == .Live && !c.host_id.is_empty() && !c.nonce.is_empty() && !c.endpoint.is_empty()
+}
+
+priv fn environment_scope_management_parent_endpoint(
+    sessions: EnvironmentScopeSessions, parent_ref: protocol.EnvironmentScopeParentRef, c: Connection,
+) -> Option<str> {
+    if !protocol.environment_scope_parent_ref_valid(parent_ref) { return .None }
+    if parent_ref.kind == .Connection {
+        let found = environment_scope_find_server(sessions, parent_ref.id)
+        let .Some(parent) = found else { return .None }
+        if environment_scope_is_environment(parent) { return .None }
+        if !parent.desktop_id.is_empty() && parent.desktop_id != c.host_id { return .None }
+        if parent.endpoint != c.endpoint { return .None }
+        if !protocol.environment_scope_endpoint_valid(parent.endpoint) { return .None }
+        return .Some(parent.endpoint)
+    }
+    let managed_endpoint = environment_scope_parent_endpoint(sessions, parent_ref)
+    let .Some(endpoint) = managed_endpoint else { return .None }
+    if !environment_scope_management_ready(c) || endpoint != c.endpoint { return .None }
+    .Some(endpoint)
+}
+
+priv fn environment_scope_reply_error(reply: Receipt) -> str {
+    if reply.error == "environment_revision_conflict" ||
+        reply.error == "environment/revision-conflict" {
+        return environment_scope_revision_conflict_error()
+    }
+    if reply.error == "environment_identity_changed" ||
+        reply.error == "environment/identity-changed" {
+        return environment_scope_identity_changed_error()
+    }
+    let text = reply.explanation().to_owned()
+    if text.is_empty() { environment_scope_host_rejected_error() } else { text }
+}
+
+priv fn environment_scope_release_receipt(
+    mut c: Connection, token: u64, owner: CatalogAuthority,
+) {
+    if token == 0 { return }
+    if owner.epoch != c.epoch {
+        c.retire_epoch(token, owner.epoch)
+        return
+    }
+    if c.issued_to(token, owner) {
+        c.release_read(token)
+    }
+}
+
+priv fn environment_scope_cursor_text(cursor: std.json.Cursor) -> Option<str> {
+    let bytes: Option<[u8]> = try cursor.raw()
+    let .Some(raw) = bytes else { return .None }
+    let text: Option<str> = try std.text.from_utf8_slice(raw)
+    text
+}
+
+priv fn environment_scope_projection_from_cursor(
+    cursor: std.json.Cursor,
+) -> Option<EnvironmentScopeProjection> {
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let row = cursor
+    let id = row.str_or("environmentId", "") catch { std.json.Bad { .. } => return .None }
+    let revision = row.u64_or("revision", 0) catch { std.json.Bad { .. } => return .None }
+    let label = row.str_or("label", "") catch { std.json.Bad { .. } => return .None }
+    let target = row.str_or("target", "") catch { std.json.Bad { .. } => return .None }
+    let state = row.str_or("state", "disconnected") catch { std.json.Bad { .. } => return .None }
+    if id.is_empty() || revision == 0 { return .None }
+    let raw = environment_scope_cursor_text(cursor) ?? ""
+    .Some(EnvironmentScopeProjection {
+        environment_id: id.clone(), revision: revision, label: label,
+        target: target, state: state, raw: raw
+    })
+}
+
+priv fn environment_scope_parse_list_data(
+    data: str,
+) -> Option<Vec<EnvironmentScopeProjection>> {
+    if data.is_empty() || data.len() > 8388608 { return .None }
+    let root = std.json.Cursor.new(data)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let list_field = root.get_field("environments") catch { std.json.Bad { .. } => return .None }
+    let .Some(list) = list_field else { return .None }
+    let list_kind = list.kind() catch { std.json.Bad { .. } => return .None }
+    if !(list_kind is .Array) { return .None }
+    let rows: Vec<EnvironmentScopeProjection> = []
+    let items = list
+    loop {
+        let next = items.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(item) = next else { break }
+        if rows.len() >= 1000 { return .None }
+        let parsed = environment_scope_projection_from_cursor(item)
+        let .Some(projection) = parsed else { return .None }
+        rows.push(projection)
+    }
+    .Some(move rows)
+}
+
+priv fn environment_scope_parse_result_data(
+    data: str,
+) -> Option<EnvironmentScopeProjection> {
+    if data.is_empty() || data.len() > 1048576 { return .None }
+    let root = std.json.Cursor.new(data)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let field = root.get_field("environment") catch { std.json.Bad { .. } => return .None }
+    let .Some(environment) = field else { return .None }
+    environment_scope_projection_from_cursor(environment)
+}
+
+priv fn environment_scope_parse_pairing_data(data: str) -> Option<(str, str, str, str)> {
+    if data.is_empty() || data.len() > 1048576 { return .None }
+    let root = std.json.Cursor.new(data)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let field = root.get_field("pairing") catch { std.json.Bad { .. } => return .None }
+    let .Some(pairing) = field else { return .None }
+    let pairing_kind = pairing.kind() catch { std.json.Bad { .. } => return .None }
+    if !(pairing_kind is .Object) { return .None }
+    let row = pairing
+    let environment_id = row.str_or("environmentId", "") catch { std.json.Bad { .. } => return .None }
+    let endpoint = row.str_or("endpoint", "") catch { std.json.Bad { .. } => return .None }
+    let credential = row.str_or("pairingCredential", "") catch { std.json.Bad { .. } => return .None }
+    let child_id = row.str_or("childDesktopId", "") catch { std.json.Bad { .. } => return .None }
+    if environment_id.is_empty() || endpoint.is_empty() || credential.is_empty() || child_id.is_empty() {
+        return .None
+    }
+    .Some((environment_id, endpoint, credential, child_id))
+}

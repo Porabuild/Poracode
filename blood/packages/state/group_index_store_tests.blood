@@ -1,0 +1,85 @@
+namespace state
+
+test "project group store: rehydrates a v1 payload" {
+    let raw = r#"{"state":{"manualGroups":{"a":"solo:a"},"lastUsedAt":{"a":5}},"version":1}"#
+    let store = group_index_store_hydrate(raw)
+    assert store.manual_groups.get_cloned("a") == .Some("solo:a")
+    assert store.last_used_at.get_cloned("a") == .Some(5.0)
+    assert store.manual_groups.len() == 1 && store.last_used_at.len() == 1
+}
+
+test "project group store: starts fresh from a malformed payload" {
+    let raw = r#"{"state":{"manualGroups":["a"],"lastUsedAt":{"a":"x"}},"version":1}"#
+    let store = group_index_store_hydrate(raw)
+    assert store.manual_groups.is_empty() && store.last_used_at.is_empty()
+}
+
+test "project group store: starts fresh from an unversioned or future payload" {
+    for version in [0u64, 2] {
+        let raw = "{\"state\":{\"manualGroups\":{\"a\":\"solo:a\"},\"lastUsedAt\":{\"a\":5}},\"version\":$version}"
+        let store = group_index_store_hydrate(raw)
+        assert store.manual_groups.is_empty() && store.last_used_at.is_empty()
+    }
+    let unversioned = r#"{"state":{"manualGroups":{"a":"solo:a"},"lastUsedAt":{"a":5}}}"#
+    let store = group_index_store_hydrate(unversioned)
+    assert store.manual_groups.is_empty() && store.last_used_at.is_empty()
+}
+
+test "project group store: ignores an override write that changes nothing" {
+    let store = GroupIndexStore {}
+    let changed = group_index_store_set_overrides(mut store, GroupIndexOverrides {})
+    assert !changed && store.manual_groups.is_empty() && store.last_used_at.is_empty()
+    let overrides = GroupIndexOverrides {}
+    overrides.manual_groups.insert("a", "solo:a")
+    assert group_index_store_set_overrides(mut store, overrides)
+    let before = store.manual_groups.clone()
+    assert !group_index_store_set_overrides(mut store, overrides)
+    assert group_index_manual_groups_equal(store.manual_groups, before)
+}
+
+test "project group store: keeps only the most recent environment choices" {
+    let store = GroupIndexStore {}
+    for index in 0..205u64 {
+        let id = "p$index"
+        let _ = group_index_store_mark_project_used(mut store, id, index.to_f64())
+    }
+    assert store.last_used_at.len() == 200
+    assert store.last_used_at.get_cloned("p0").is_none()
+    assert store.last_used_at.get_cloned("p4").is_none()
+    assert store.last_used_at.get_cloned("p5") == .Some(5.0)
+    assert store.last_used_at.get_cloned("p204") == .Some(204.0)
+}
+
+test "project group store: keeps the update when the persist write is rejected" {
+    let store = GroupIndexStore {}
+    let payload = group_index_store_mark_project_used(mut store, "p1", 5.0)
+    assert !payload.is_empty()
+    let outcome = GroupIndexStorageOutcome {
+        key: protocol.GROUP_INDEX_STORAGE_KEY.clone()
+        ok: false
+        error: "QuotaExceededError"
+    }
+    let (after, warning) = group_index_store_commit_storage(store, outcome)
+    assert after.last_used_at.get_cloned("p1") == .Some(5.0)
+    let .Some(w) = warning else { assert false; return }
+    assert w.key == "poracode-project-groups"
+    assert w.error == "QuotaExceededError"
+    assert w.message == "[localStorage] failed to persist poracode-project-groups"
+}
+
+test "project group store: round-trips overrides and ignores rejected payloads without partial state" {
+    let store = GroupIndexStore {}
+    let overrides = GroupIndexOverrides {}
+    overrides.manual_groups.insert("a", "manual:1")
+    overrides.manual_groups.insert("b", "manual:2")
+    assert group_index_store_set_overrides(mut store, overrides)
+    let payload = group_index_store_mark_project_used(mut store, "p1", 7.25)
+    let restored = group_index_store_hydrate(payload)
+    assert group_index_manual_groups_equal(restored.manual_groups, store.manual_groups)
+    assert restored.last_used_at.get_cloned("p1") == .Some(7.25)
+    let rejected = group_index_store_hydrate("{\"state\":{\"manualGroups\":[1],\"lastUsedAt\":{\"p1\":\"x\"}},\"version\":1}")
+    assert rejected.manual_groups.is_empty() && rejected.last_used_at.is_empty()
+    let ok_outcome = GroupIndexStorageOutcome { key: protocol.GROUP_INDEX_STORAGE_KEY.clone(), ok: true }
+    let (kept, warning) = group_index_store_commit_storage(restored, ok_outcome)
+    assert warning.is_none() && kept.last_used_at.get_cloned("p1") == .Some(7.25)
+}

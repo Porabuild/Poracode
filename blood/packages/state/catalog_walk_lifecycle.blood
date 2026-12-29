@@ -19,8 +19,30 @@ pub fn CatalogWalk.note_membership_event(mut w: CatalogWalk, key: str, event_typ
     w.request_paint_refresh(key, .Threads)
 }
 
+/// Sequence-gap resync: a restarted host owns a fresh sequence space, so
+/// per-thread applied marks from the old episode must not suppress its
+/// lower-sequence truth. A mere reconnect keeps those marks instead.
 pub fn CatalogWalk.reset_resync(mut w: CatalogWalk, key: str) {
     w.begin_attempt(key)
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    w.connections[ci].applied_thread_seq = std.OrderedMap.new<str, u64>()
+    w.connections[ci].threads_paint_running = 0
+    w.connections[ci].projects_paint_running = 0
+    w.connections[ci].threads_running = 0
+    w.connections[ci].projects_running = 0
+    w.connections[ci].threads_scheduled_at = .None
+    w.connections[ci].projects_scheduled_at = .None
+    w.connections[ci].last_preserve_ids = []
+    // Retire superseded reads so the adapter releases their receipts and a
+    // late reply cannot complete against the new attempt.
+    let ids: Vec<u64> = []
+    for i in 0..w.jobs.len() {
+        if w.jobs[i].connection == key { ids.push(w.jobs[i].id) }
+    }
+    for i in 0..ids.len() {
+        let _ = cw_remove_job(mut w, ids[i])
+        cw_remove_outbox(mut w, ids[i])
+    }
     w.request_paint_refresh(key, .Threads)
     w.request_paint_refresh(key, .Projects)
 }

@@ -1,0 +1,377 @@
+/// Durable composer draft journal protocol: storage keys, canonical record and
+/// close-time journal JSON, legacy content migration fingerprint, recovery
+/// submission shape, quota relief sizing and multi-writer content merge.
+///
+/// The persisted v2 record reuses the draft delivery checkpoint content shape
+/// and asset path identity. No storage I/O or browser API is touched here.
+namespace protocol
+
+pub const DRAFT_JOURNAL_PREFIX: str = "poracode-composer-draft-v2:"
+pub const DRAFT_JOURNAL_LEGACY_PREFIX: str = "poracode-composer-draft-v1:"
+pub const DRAFT_JOURNAL_ENTRY_PREFIX: str = "poracode-composer-draft-journal-v1:"
+pub const DRAFT_JOURNAL_MIGRATION_PREFIX: str = "poracode-composer-draft-migration-v2:"
+pub const DRAFT_JOURNAL_FORMAT_VERSION: u64 = 1
+pub const DRAFT_JOURNAL_RECORD_FORMAT_VERSION: u64 = DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION
+pub const DRAFT_JOURNAL_FLUSH_DELAY_MS: u64 = 250
+pub const DRAFT_JOURNAL_RELIEF_MIN_BYTES: u64 = 65536
+pub const DRAFT_JOURNAL_RELIEF_MULTIPLIER: u64 = 4
+pub const DRAFT_JOURNAL_ERROR_PREFIX: str = "[poracode] failed to persist composer draft"
+pub const DRAFT_JOURNAL_SAVE_FAILED_EVENT: str = "poracode:composer-draft-save-failed"
+pub const DRAFT_JOURNAL_CONFLICT_MESSAGE: str = "Composer draft changed in another window."
+pub const DRAFT_JOURNAL_UNSUPPORTED_MESSAGE: str = "Unsupported composer draft version."
+pub const DRAFT_JOURNAL_WRITE_FAILED_MESSAGE: str = "Client draft write failed."
+pub const DRAFT_JOURNAL_QUOTA_MESSAGE: str = "The quota has been exceeded."
+
+/// One storage snapshot entry supplied by the adapter. The order matches the
+/// browser storage key iteration order.
+pub struct DraftJournalStorageEntry {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+/// Parsed `["<kind>","<ownerId>"]` draft key identity.
+pub struct DraftJournalScope {
+    pub kind: str = ""
+    pub owner_id: str = ""
+}
+
+/// Exact persisted v2 draft checkpoint record, independent of `kind`/`ownerId`.
+pub struct DraftJournalRecord {
+    pub format_version: u64 = DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+    pub content: DraftDeliveryContent = DraftDeliveryContent {}
+    pub has_selection: bool = false
+    pub selection_json: str = ""
+    pub has_legacy_fingerprint: bool = false
+    pub legacy_fingerprint: str = ""
+}
+
+/// One parsed close-time journal entry from local storage.
+pub struct DraftJournalEntry {
+    pub key: str = ""
+    pub raw: str = ""
+    pub name: str = ""
+    pub has_base: bool = false
+    pub base: str = ""
+    pub record_is_null: bool = false
+    pub record_valid: bool = false
+    pub record: DraftJournalRecord = DraftJournalRecord {}
+    pub record_json: str = ""
+}
+
+/// One draft returned by a scoped load.
+pub struct DraftJournalLoadedDraft {
+    pub id: str = ""
+    pub content: DraftDeliveryContent = DraftDeliveryContent {}
+}
+
+/// Only project and thread drafts are accepted.
+pub fn draft_journal_is_kind(kind: str) -> bool {
+    kind == "project" || kind == "thread"
+}
+
+/// Local-storage key of one v2 draft record.
+pub fn draft_journal_key(kind: str, owner_id: str) -> str {
+    "${DRAFT_JOURNAL_PREFIX}${draft_delivery_scope_json(kind, owner_id)}"
+}
+
+/// Local-storage key of the matching v1 draft record.
+pub fn draft_journal_legacy_key(name: str) -> str {
+    if !name.starts_with(DRAFT_JOURNAL_PREFIX) { return "" }
+    "${DRAFT_JOURNAL_LEGACY_PREFIX}${name[DRAFT_JOURNAL_PREFIX.len()..].clone()}"
+}
+
+/// Local-storage key of the fingerprint-bound v1 migration marker.
+pub fn draft_journal_migration_key(name: str) -> str {
+    if !name.starts_with(DRAFT_JOURNAL_PREFIX) { return "" }
+    "${DRAFT_JOURNAL_MIGRATION_PREFIX}${name[DRAFT_JOURNAL_PREFIX.len()..].clone()}"
+}
+
+/// Local-storage key of one writer's close-time journal for a draft record.
+pub fn draft_journal_entry_key(writer_id: str, name: str) -> str {
+    "${DRAFT_JOURNAL_ENTRY_PREFIX}$writer_id:$name"
+}
+
+/// Parse the `["kind","ownerId"]` suffix of a v2 draft key.
+pub fn draft_journal_name_scope(name: str) -> Option<DraftJournalScope> {
+    if !name.starts_with(DRAFT_JOURNAL_PREFIX) { return .None }
+    draft_journal_scope_parse(name[DRAFT_JOURNAL_PREFIX.len()..].clone())
+}
+
+/// Parse a JSON `["kind","ownerId"]` scope pair.
+pub fn draft_journal_scope_parse(text: str) -> Option<DraftJournalScope> {
+    let result: Option<DraftJournalScope> = try djm_scope_parse(text)
+    result
+}
+
+priv fn djm_scope_parse(text: str) -> DraftJournalScope fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Array) { fail .Invalid }
+    let .Some(kind_cell) = root.next_elem()? else { fail .Invalid }
+    let kind = kind_cell.as_str()?
+    let .Some(id_cell) = root.next_elem()? else { fail .Invalid }
+    let owner_id = id_cell.as_str()?
+    if root.next_elem()? is .Some(_) { fail .Invalid }
+    DraftJournalScope { kind: kind, owner_id: owner_id }
+}
+
+/// Validate a composer selection metadata document before persisting it.
+/// Requires the two mandatory project draft config fields and the known mode
+/// enum; other optional fields belong to the shared config codec.
+pub fn draft_journal_selection_valid(raw: str) -> bool {
+    if trim_js(raw).is_empty() { return false }
+    let result: Option<bool> = try djm_selection_valid(raw)
+    result ?? false
+}
+
+priv fn djm_selection_valid(raw: str) -> bool fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let agent_kind = root.field("agentKind")?.as_str()?
+    if agent_kind.is_empty() { fail .Invalid }
+    let _model = root.field("model")?.as_str()?
+    if root.get_field("mode")? is .Some(mode) {
+        let value = mode.as_str()?
+        if value != "agent" && value != "plan" && value != "autopilot" { fail .Invalid }
+    }
+    true
+}
+
+/// Validate and normalize draft content through the shared segment/content
+/// codec. Invalid segments or attachment shapes return none.
+pub fn draft_journal_content_clean(content: DraftDeliveryContent) -> Option<DraftDeliveryContent> {
+    let encoded = draft_delivery_content_json(content)
+    let parsed: Option<DraftDeliveryContent> = try draft_delivery_content_parse(encoded)
+    parsed
+}
+
+/// Canonical persisted JSON for a v2 checkpoint record.
+pub fn draft_journal_record_json(record: DraftJournalRecord) -> str {
+    let out = "{\"formatVersion\":${record.format_version},\"draftId\":${std.json.encode(record.draft_id)},\"revision\":${record.revision},\"content\":"
+    out.push(draft_delivery_content_json(record.content))
+    if record.has_selection {
+        out.push(",\"selection\":")
+        out.push(record.selection_json)
+    }
+    if record.has_legacy_fingerprint {
+        out.push(",\"legacyFingerprint\":")
+        out.push(std.json.encode(record.legacy_fingerprint))
+    }
+    out.push("}")
+    move out
+}
+
+/// Parse and validate one persisted v2 checkpoint record.
+pub fn draft_journal_record_parse(raw: str) -> DraftJournalRecord fails { std.json.Bad, Rejection } {
+    if trim_js(raw).is_empty() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let version = root.field("formatVersion")?.as_u64()?
+    if version != DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION { fail .Version }
+    let draft_id = root.field("draftId")?.as_str()?
+    let revision = root.field("revision")?.as_u64()?
+    let content_raw = field_json(root, "content")?
+    if content_raw.is_empty() { fail .Invalid }
+    let content = draft_delivery_content_parse(content_raw)?
+    let record = DraftJournalRecord {
+        format_version: version,
+        draft_id: draft_id,
+        revision: revision,
+        content: content
+    }
+    if root.get_field("selection")? is .Some(selection) {
+        if !(selection.kind()? is .Object) { fail .Invalid }
+        let selection_raw = field_json(root, "selection")?
+        if !draft_journal_selection_valid(selection_raw) { fail .Invalid }
+        record.has_selection = true
+        record.selection_json = selection_raw
+    }
+    if root.get_field("legacyFingerprint")? is .Some(fingerprint) {
+        record.has_legacy_fingerprint = true
+        record.legacy_fingerprint = fingerprint.as_str()?
+    }
+    move record
+}
+
+/// Parse one writer's journal JSON exactly as the close-time writer emits it.
+/// Malformed, unrelated or unknown-version journals are ignored (and preserved
+/// untouched by callers) rather than turned into adoptable entries.
+pub fn draft_journal_read_entries(snapshot: Vec<DraftJournalStorageEntry>)
+    -> Vec<DraftJournalEntry> {
+    let entries: Vec<DraftJournalEntry> = []
+    for storage_entry in snapshot {
+        if !storage_entry.key.starts_with(DRAFT_JOURNAL_ENTRY_PREFIX) { continue }
+        if storage_entry.value.is_empty() { continue }
+        let parsed: Option<DraftJournalEntry> = try djm_parse_entry(
+            storage_entry.key, storage_entry.value)
+        if parsed is .Some(entry) { entries.push(move entry) }
+    }
+    move entries
+}
+
+priv fn djm_parse_entry(key: str, raw: str) -> DraftJournalEntry fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    if root.field("formatVersion")?.as_u64()? != DRAFT_JOURNAL_FORMAT_VERSION { fail .Version }
+    let name = root.field("name")?.as_str()?
+    let .Some(base_cursor) = root.get_field("base")? else { fail .Invalid }
+    let base_kind = base_cursor.kind()?
+    let entry = DraftJournalEntry {
+        key: key.clone(),
+        raw: raw.clone(),
+        name: name
+    }
+    if base_kind is .Null {
+        entry.has_base = false
+    } else if base_kind is .Str {
+        entry.has_base = true
+        entry.base = base_cursor.as_str()?
+    } else {
+        fail .Invalid
+    }
+    let .Some(record_cursor) = root.get_field("record")? else { fail .Invalid }
+    let record_kind = record_cursor.kind()?
+    if record_kind is .Null {
+        entry.record_is_null = true
+        entry.record_json = "null"
+    } else {
+        let record_raw = field_json(root, "record")?
+        let parsed: Option<DraftJournalRecord> = try draft_journal_record_parse(record_raw)
+        if parsed is .Some(record) {
+            entry.record_valid = true
+            entry.record = record
+            entry.record_json = draft_journal_record_json(entry.record)
+        } else {
+            entry.record_json = record_raw
+        }
+    }
+    move entry
+}
+
+/// Serialize one version-1 close-time journal entry. Field order matches the
+/// browser writer: formatVersion, name, base, record.
+pub fn draft_journal_entry_json(name: str, has_base: bool, base: str,
+    has_record: bool, record: DraftJournalRecord) -> str {
+    let out = "{\"formatVersion\":${DRAFT_JOURNAL_FORMAT_VERSION},\"name\":${std.json.encode(name)},\"base\":"
+    if has_base { out.push(std.json.encode(base)) } else { out.push("null") }
+    out.push(",\"record\":")
+    if has_record { out.push(draft_journal_record_json(record)) } else { out.push("null") }
+    out.push("}")
+    move out
+}
+
+/// Exact recovery submission JSON written to the shared outbox when a newer
+/// draft checkpoint cannot be persisted or a stale-base journal must be kept.
+pub fn draft_journal_recovery_json(id: str, name: str, record: DraftJournalRecord) -> str {
+    let .Some(scope) = draft_journal_name_scope(name) else { return "" }
+    let content_json = draft_delivery_content_json(record.content)
+    let out = "{\"formatVersion\":${DRAFT_DELIVERY_FORMAT_VERSION},\"id\":${std.json.encode(id)},\"draftId\":${std.json.encode(record.draft_id)},\"scope\":${std.json.encode(draft_delivery_scope_json(scope.kind, scope.owner_id))},\"revision\":${record.revision},\"target\":\"local-checkpoint\",\"fingerprint\":${std.json.encode(content_json)},\"state\":\"failed\",\"content\":{\"checkpoint\":{\"formatVersion\":${record.format_version},\"draftId\":${std.json.encode(record.draft_id)},\"revision\":${record.revision},\"content\":"
+    out.push(draft_delivery_content_json(record.content))
+    if record.has_selection {
+        out.push(",\"selection\":")
+        out.push(record.selection_json)
+    }
+    if record.has_legacy_fingerprint {
+        out.push(",\"legacyFingerprint\":")
+        out.push(std.json.encode(record.legacy_fingerprint))
+    }
+    out.push(",\"kind\":${std.json.encode(scope.kind)},\"ownerId\":${std.json.encode(scope.owner_id)}},\"recoveryContent\":")
+    out.push(draft_delivery_content_json(record.content))
+    out.push("},\"assets\":")
+    out.push(draft_delivery_assets_json(draft_journal_content_asset_paths(record.content)))
+    out.push("}")
+    move out
+}
+
+/// Client asset paths referenced by a draft: attachment-bar paths first, then
+/// attachment prompt segments, filtered to device-local draft asset paths.
+pub fn draft_journal_content_asset_paths(content: DraftDeliveryContent) -> Vec<str> {
+    let out: Vec<str> = []
+    for attachment in content.attachments {
+        if draft_delivery_is_client_asset(attachment.path) {
+            out.push(attachment.path.clone())
+        }
+    }
+    for segment in content.segments {
+        if segment.kind == "attachment" && draft_delivery_is_client_asset(segment.path) {
+            out.push(segment.path.clone())
+        }
+    }
+    move out
+}
+
+/// Bytes a draft write asks disposable caches for: the record, its close-time
+/// journal and headroom, computed from JavaScript UTF-16 lengths.
+pub fn draft_journal_relief_bytes(name: str, has_record: bool, record_json: str) -> u64 {
+    let record_units = if has_record { utf16_len(record_json) } else { 0u64 }
+    let scaled = (utf16_len(name) + record_units).saturating_mul(DRAFT_JOURNAL_RELIEF_MULTIPLIER)
+    if scaled < DRAFT_JOURNAL_RELIEF_MIN_BYTES {
+        DRAFT_JOURNAL_RELIEF_MIN_BYTES
+    } else {
+        scaled
+    }
+}
+
+/// Merge a conflicting writer's content onto the durable winner: winner
+/// attachments override same-id duplicates in insertion order, segments join
+/// with one blank-line text segment.
+pub fn draft_journal_merge_content(canonical: DraftDeliveryContent,
+    duplicate: DraftDeliveryContent) -> DraftDeliveryContent {
+    let canonical_json = draft_delivery_content_json(canonical)
+    let duplicate_json = draft_delivery_content_json(duplicate)
+    if canonical_json == duplicate_json { return canonical.clone() }
+    if canonical.segments.is_empty() && canonical.attachments.is_empty() { return duplicate.clone() }
+    if duplicate.segments.is_empty() && duplicate.attachments.is_empty() { return canonical.clone() }
+    let attachments: Vec<DraftDeliveryAttachment> = []
+    for attachment in canonical.attachments {
+        djm_merge_attachment(mut attachments, attachment)
+    }
+    for attachment in duplicate.attachments {
+        djm_merge_attachment(mut attachments, attachment)
+    }
+    let segments: Vec<PromptSegment> = []
+    for segment in canonical.segments {
+        segments.push(segment.clone())
+    }
+    if !canonical.segments.is_empty() && !duplicate.segments.is_empty() {
+        segments.push(prompt_text("\n\n"))
+    }
+    for segment in duplicate.segments {
+        segments.push(segment.clone())
+    }
+    DraftDeliveryContent { segments: move segments, attachments: move attachments }
+}
+
+priv fn djm_merge_attachment(mut attachments: Vec<DraftDeliveryAttachment>,
+    attachment: DraftDeliveryAttachment) {
+    for i in 0..attachments.len() {
+        if attachments[i].id == attachment.id {
+            attachments[i] = attachment.clone()
+            return
+        }
+    }
+    attachments.push(attachment.clone())
+}
+
+/// One storage snapshot value by key.
+pub fn draft_journal_snapshot_get(snapshot: Vec<DraftJournalStorageEntry>, key: str) -> Option<str> {
+    for entry in snapshot {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+/// Whether a journal base matches an observed raw storage value (both absent or
+/// equal bytes).
+pub fn draft_journal_base_matches(has_base: bool, base: str,
+    has_raw: bool, raw: str) -> bool {
+    if has_base && has_raw { return base == raw }
+    !has_base && !has_raw
+}
+
+/// Quota error names the browser throws when a storage write exceeds the
+/// origin quota.
+pub fn draft_journal_is_quota_error(name: str) -> bool {
+    name == "QuotaExceededError" || name == "NS_ERROR_DOM_QUOTA_REACHED"
+}

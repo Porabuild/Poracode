@@ -1,0 +1,74 @@
+namespace state
+
+test "host-owned threads with bare ids use the same commands and rollback as mirrored rows" {
+    let thread=cl_local_thread("plain-thread")?
+    let c=provide {std.sys.Host} {cl_cmd_test_connection_with([thread],[cl_test_project("project-1")])?}
+    let s=command_lifecycle_attached(c)
+    assert s.current(c)
+    assert command_lifecycle_toggle_mark_done(mut c,mut s,"plain-thread",cl_test_now())
+    assert c.workspace.threads[0].done && command_lifecycle_pending(s)
+    let .Some(first)=c.take() else {assert false;return}
+    assert first.path=="/api/threads/plain-thread/command" && first.method=="POST"
+    assert first.body==r#"{"kind":"set-done","done":true}"#
+    assert c.accept(first,403,r#"{"code":"permission_denied","message":"Refused"}"#,"")
+    assert command_lifecycle_reconcile(mut c,mut s)
+    assert !c.workspace.threads[0].done && !command_lifecycle_pending(s)
+    assert command_lifecycle_toggle_mark_done(mut c,mut s,"plain-thread",cl_test_now())
+    let .Some(second)=c.take() else {assert false;return}
+    assert second.operation=="thread-command" && second.serial!=first.serial
+    assert c.accept(second,200,r#"{"ok":true}"#,"")
+    assert command_lifecycle_reconcile(mut c,mut s) && c.workspace.threads[0].done
+    assert command_lifecycle_toggle_mark_done(mut c,mut s,"plain-thread",cl_test_now())
+    let .Some(undo)=c.take() else {assert false;return}
+    assert undo.body==r#"{"kind":"set-done","done":false}"#
+    assert c.accept(undo,200,r#"{"ok":true}"#,"")
+    assert command_lifecycle_reconcile(mut c,mut s) && !c.workspace.threads[0].done
+    assert c.receipts_idle() && c.take().is_none()
+}
+
+test "scope denial and a new connection prevent a stale direct toggle from repainting or reaching the owner" {
+    let thread=cl_local_thread("thread-1")?
+    let c=provide {std.sys.Host} {cl_cmd_test_connection_with([thread],[cl_test_project("project-1")])?}
+    let s=command_lifecycle_attached(c)
+    c.scopes=protocol.scope_bit("session:read")
+    assert !command_lifecycle_toggle_mark_done(mut c,mut s,"thread-1",cl_test_now())
+    c.scopes=protocol.ALL_SCOPES
+    c.epoch+=1
+    assert !s.current(c)
+    assert !command_lifecycle_toggle_mark_done(mut c,mut s,"thread-1",cl_test_now())
+    assert !c.workspace.threads[0].done && c.take().is_none()
+}
+
+test "a replacement client keeps its own thread state and its own reused receipt" {
+    let c=provide {std.sys.Host} {
+        cl_cmd_test_connection_with([cl_local_thread("same")?],[cl_test_project("project-1")])?
+    }
+    let old=command_lifecycle_attached(c)
+    assert command_lifecycle_toggle_mark_done(mut c,mut old,"same",cl_test_now())
+    let token=old.jobs[0].token
+    let fresh=provide {std.sys.Host} {
+        cl_cmd_test_connection_with([cl_local_thread("same")?],[cl_test_project("project-1")])?
+    }
+    fresh.nonce="second-client"
+    let current=command_lifecycle_attached(fresh)
+    assert command_lifecycle_toggle_mark_done(mut fresh,mut current,"same",cl_test_now())
+    assert current.jobs[0].token==token && fresh.epoch==c.epoch
+    assert command_lifecycle_reconcile(mut fresh,mut old)
+    assert old.jobs.is_empty() && fresh.workspace.threads[0].done && fresh.jobs.len()==1
+    let .Some(write)=fresh.take() else {assert false;return}
+    assert write.operation=="thread-command" && write.serial==token
+    assert fresh.accept(write,200,r#"{"ok":true}"#,"")
+    assert command_lifecycle_reconcile(mut fresh,mut current)
+    assert fresh.workspace.threads[0].done && fresh.receipts_idle()
+}
+
+test "a retired user's request is retracted only if its receipt still carries that issuer" {
+    let c=provide {std.sys.Host} {
+        cl_cmd_test_connection_with([cl_local_thread("same")?],[cl_test_project("project-1")])?
+    }
+    let old=command_lifecycle_attached(c)
+    assert command_lifecycle_toggle_mark_done(mut c,mut old,"same",cl_test_now())
+    c.nonce="second-client"
+    assert command_lifecycle_reconcile(mut c,mut old)
+    assert c.receipts_idle() && c.take().is_none() && old.jobs.is_empty()
+}

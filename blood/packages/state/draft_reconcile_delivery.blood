@@ -1,0 +1,289 @@
+namespace state
+
+/// Acknowledge one exact submitted checkpoint. Only the durable revision that
+/// still matches the captured draft id and revision can retire storage; newer
+/// local typing or newer durable bytes leave the draft and journals intact.
+/// The adapter must flush the checkpoint scope before calling this inside a
+/// serialized metadata transaction.
+pub fn draft_reconcile_acknowledge(mut window: DraftReconcileWindow,
+    checkpoint: DraftDeliveryCheckpoint, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) -> DraftReconcileAcknowledgeResult {
+    if dr_find_pending(window, checkpoint.kind, checkpoint.owner_id).is_some() {
+        return DraftReconcileAcknowledgeResult {}
+    }
+    let raw = dr_storage_get(storage, .Record, checkpoint.kind, checkpoint.owner_id)
+    if raw.is_none() { return DraftReconcileAcknowledgeResult {} }
+    let raw_value = raw.clone() ?? ""
+    let parsed = protocol.draft_reconcile_record_parse(raw_value)
+    if parsed.kind != .Ok { return DraftReconcileAcknowledgeResult {} }
+    let current = parsed.record
+    if current.draft_id != checkpoint.draft_id || current.revision != checkpoint.revision {
+        return DraftReconcileAcknowledgeResult {}
+    }
+    if current.has_legacy_fingerprint && !current.legacy_fingerprint.is_empty() {
+        window.effects.push(DraftReconcileEffect {
+            kind: .StorageSet,
+            role: .Migration,
+            draft_kind: checkpoint.kind.clone(),
+            owner_id: checkpoint.owner_id.clone(),
+            value: current.legacy_fingerprint.clone()
+        })
+    }
+    let current_json = protocol.draft_reconcile_record_json(current)
+    for entry in journals {
+        if !entry.name_valid || entry.draft_kind != checkpoint.kind ||
+            entry.owner_id != checkpoint.owner_id {
+            continue
+        }
+        if !entry.removal && entry.record_valid && entry.record_json == current_json {
+            window.effects.push(DraftReconcileEffect {
+                kind: .RemoveJournal,
+                key: entry.key.clone(),
+                raw: entry.raw.clone()
+            })
+        }
+    }
+    window.effects.push(DraftReconcileEffect {
+        kind: .StorageRemove,
+        role: .Record,
+        draft_kind: checkpoint.kind.clone(),
+        owner_id: checkpoint.owner_id.clone()
+    })
+    dr_cache_set(mut window, checkpoint.kind, checkpoint.owner_id, true,
+        DraftDeliveryCheckpoint {})
+    dr_pending_delete(mut window, checkpoint.kind, checkpoint.owner_id)
+    dr_observed_set(mut window, checkpoint.kind, checkpoint.owner_id, false, "")
+    DraftReconcileAcknowledgeResult { acknowledged: true, retire_requested: true }
+}
+
+priv fn dr_write_outcome_failure(mut window: DraftReconcileWindow,
+    pending: DrPendingRecord, code: str, message: str) -> DrWriteOutcome {
+    if !pending.removal && pending.checkpoint.revision > 0 {
+        dr_push_backup(mut window,
+            "checkpoint-conflict:${window.window_id}:${pending.checkpoint.draft_id}",
+            pending.kind, pending.owner_id, pending.checkpoint)
+    }
+    DrWriteOutcome { ok: false, failure: dr_failure(code, message) }
+}
+
+priv fn dr_write_one(mut window: DraftReconcileWindow, pending: DrPendingRecord,
+    storage: Vec<DraftReconcileStorageEntry>,
+    journal_entries: Vec<DraftReconcileJournal>) -> DrWriteOutcome {
+    let raw = dr_storage_get(storage, .Record, pending.kind, pending.owner_id)
+    let raw_present = raw.is_some()
+    let raw_value = raw.clone() ?? ""
+    let base = dr_observed_get(window, pending.kind, pending.owner_id)
+    let base_present = base.is_some()
+    let base_value = base.clone() ?? ""
+    let already_removed = pending.removal && !raw_present
+    if !dr_opt_equal(raw_present, raw_value, base_present, base_value) && !already_removed {
+        return dr_write_outcome_failure(mut window, pending,
+            DRAFT_RECONCILE_CODE_WRITE_CONFLICT, DRAFT_RECONCILE_MSG_WRITE_CONFLICT)
+    }
+    let previous_record = protocol.DraftReconcileRecord {}
+    let has_previous = false
+    if raw_present {
+        let parsed = protocol.draft_reconcile_record_parse(raw_value)
+        if parsed.kind != .Ok {
+            return dr_write_outcome_failure(mut window, pending,
+                DRAFT_RECONCILE_CODE_UNSUPPORTED_VERSION,
+                DRAFT_RECONCILE_MSG_UNSUPPORTED_VERSION)
+        }
+        previous_record = parsed.record
+        has_previous = true
+    }
+    let marker: Option<str> = .None
+    if pending.removal {
+        if has_previous && previous_record.has_legacy_fingerprint {
+            marker = .Some(previous_record.legacy_fingerprint.clone())
+        } else {
+            let legacy = dr_legacy_observed_get(window, pending.kind, pending.owner_id)
+            if legacy is .Some(raw_legacy) {
+                marker = .Some(protocol.draft_reconcile_legacy_fingerprint(raw_legacy))
+            }
+        }
+    } else if pending.checkpoint.has_legacy_fingerprint {
+        marker = .Some(pending.checkpoint.legacy_fingerprint.clone())
+    } else if has_previous && previous_record.has_legacy_fingerprint {
+        marker = .Some(previous_record.legacy_fingerprint.clone())
+    } else {
+        let legacy = dr_legacy_observed_get(window, pending.kind, pending.owner_id)
+        if legacy is .Some(raw_legacy) {
+            marker = .Some(protocol.draft_reconcile_legacy_fingerprint(raw_legacy))
+        }
+    }
+    if pending.removal {
+        window.effects.push(DraftReconcileEffect {
+            kind: .StorageRemove,
+            role: .Record,
+            draft_kind: pending.kind.clone(),
+            owner_id: pending.owner_id.clone()
+        })
+        dr_observed_set(mut window, pending.kind, pending.owner_id, false, "")
+        dr_pending_delete(mut window, pending.kind, pending.owner_id)
+        for entry in journal_entries {
+            if !entry.name_valid || entry.draft_kind != pending.kind ||
+                entry.owner_id != pending.owner_id {
+                continue
+            }
+            let base_ok = dr_opt_equal(entry.base_present, entry.base, raw_present, raw_value) ||
+                (already_removed &&
+                    dr_opt_equal(entry.base_present, entry.base, base_present, base_value))
+            if base_ok && entry.removal {
+                window.effects.push(DraftReconcileEffect {
+                    kind: .RemoveJournal,
+                    key: entry.key.clone(),
+                    raw: entry.raw.clone()
+                })
+            }
+        }
+    } else {
+        let encoded = protocol.draft_reconcile_record_json(
+            dr_record_from_checkpoint(pending.checkpoint))
+        window.effects.push(DraftReconcileEffect {
+            kind: .StorageSet,
+            role: .Record,
+            draft_kind: pending.kind.clone(),
+            owner_id: pending.owner_id.clone(),
+            value: encoded.clone()
+        })
+        dr_observed_set(mut window, pending.kind, pending.owner_id, true, encoded)
+        dr_pending_delete(mut window, pending.kind, pending.owner_id)
+        for entry in journal_entries {
+            if !entry.name_valid || entry.draft_kind != pending.kind ||
+                entry.owner_id != pending.owner_id {
+                continue
+            }
+            if !entry.removal && entry.record_json == encoded &&
+                dr_opt_equal(entry.base_present, entry.base, raw_present, raw_value) {
+                window.effects.push(DraftReconcileEffect {
+                    kind: .RemoveJournal,
+                    key: entry.key.clone(),
+                    raw: entry.raw.clone()
+                })
+            }
+        }
+    }
+    if marker is .Some(fingerprint) {
+        window.effects.push(DraftReconcileEffect {
+            kind: .StorageSet,
+            role: .Migration,
+            draft_kind: pending.kind.clone(),
+            owner_id: pending.owner_id.clone(),
+            value: fingerprint.clone()
+        })
+    }
+    if has_previous {
+        let retained = if pending.removal {
+            protocol.DraftDeliveryContent {}
+        } else {
+            pending.checkpoint.content.clone()
+        }
+        dr_push_reclamation(mut window, previous_record.content, retained)
+    }
+    dr_legacy_observed_delete(mut window, pending.kind, pending.owner_id)
+    DrWriteOutcome { ok: true }
+}
+
+priv fn dr_write_pending(mut window: DraftReconcileWindow, has_only: bool, only_kind: str,
+    only_owner: str, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) -> DraftReconcileFlushResult {
+    if !has_only { dr_stop_timer(mut window) }
+    let index = dr_build_journal_index(journals)
+    let wrote = 0u64
+    let failure = DraftReconcileFailure {}
+    let position = 0
+    while position < window.pending.len() {
+        let pending = window.pending[position].clone()
+        if has_only &&
+            (pending.kind != only_kind || pending.owner_id != only_owner) {
+            position += 1
+            continue
+        }
+        let entries = dr_journal_entries(index, pending.kind, pending.owner_id)
+        let outcome = dr_write_one(mut window, pending, storage, entries)
+        if outcome.ok {
+            wrote += 1
+        } else {
+            if failure.code.is_empty() {
+                failure.code = outcome.failure.code.clone()
+                failure.message = outcome.failure.message.clone()
+            }
+            position += 1
+        }
+    }
+    if has_only && window.pending.is_empty() {
+        dr_stop_timer(mut window)
+    }
+    if failure.code.is_empty() { window.reported = false }
+    DraftReconcileFlushResult {
+        ok: failure.code.is_empty(),
+        wrote: wrote,
+        failure: move failure
+    }
+}
+
+/// Flush one scope immediately (checkpoint completion or explicit remove).
+pub fn draft_reconcile_flush_scope(mut window: DraftReconcileWindow, kind: str,
+    owner_id: str, storage: Vec<DraftReconcileStorageEntry>,
+    journals: Vec<DraftReconcileJournal>) -> DraftReconcileFlushResult {
+    dr_write_pending(mut window, true, kind, owner_id, storage, journals)
+}
+
+/// Flush every pending scope inside one serialized metadata transaction.
+pub fn draft_reconcile_flush_required(mut window: DraftReconcileWindow,
+    storage: Vec<DraftReconcileStorageEntry>, journals: Vec<DraftReconcileJournal>)
+    -> DraftReconcileFlushResult {
+    dr_write_pending(mut window, false, "", "", storage, journals)
+}
+
+priv fn dr_write_journals_for_pending(mut window: DraftReconcileWindow) {
+    let snapshot = window.pending.clone()
+    for pending in snapshot {
+        let base = dr_observed_get(window, pending.kind, pending.owner_id)
+        let base_present = base.is_some()
+        let base_value = base.clone() ?? ""
+        let record = if pending.removal {
+            protocol.DraftReconcileRecord {}
+        } else {
+            dr_record_from_checkpoint(pending.checkpoint)
+        }
+        window.effects.push(DraftReconcileEffect {
+            kind: .WriteJournal,
+            draft_kind: pending.kind.clone(),
+            owner_id: pending.owner_id.clone(),
+            writer_id: window.window_id.clone(),
+            base_present: base_present,
+            base: move base_value,
+            removal: pending.removal,
+            record: move record
+        })
+    }
+}
+
+/// Synchronous close-time protection: emit one journal write per pending
+/// checkpoint before any asynchronous metadata transaction can run. The
+/// adapter applies these journal effects synchronously and then starts
+/// `draft_reconcile_flush_required` (or calls it inline without IndexedDB).
+pub fn draft_reconcile_pagehide(mut window: DraftReconcileWindow) {
+    dr_write_journals_for_pending(mut window)
+}
+
+/// Fire the currently scheduled 250 ms autosave timer. Journal effects are
+/// emitted first; the adapter applies them synchronously and then invokes
+/// `draft_reconcile_flush_required` inside the serialized metadata write.
+/// Stale or cancelled generations do nothing.
+pub fn draft_reconcile_timer_fire(mut window: DraftReconcileWindow, generation: u64) -> bool {
+    if !window.timer_active || window.timer_generation != generation {
+        return false
+    }
+    dr_write_journals_for_pending(mut window)
+    true
+}
+
+/// Report one failed asynchronous or scheduled metadata write. The adapter
+/// translates this effect into the save-failed notice; repeated failures stay
+/// quiet until a successful flush clears the window's reported flag.
+pub fn draft_reconcile_report_save_failure(mut window: DraftReconcileWindow) {
+    dr_report_failure(mut window)
+}

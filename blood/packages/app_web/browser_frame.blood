@@ -1,21 +1,31 @@
 namespace app_web
 
-/// A hidden or replaced tab exposes neither a frame key nor pixel bytes.
-@export("poracode_browser_stamp")
-pub fn browser_stamp(handle:u64,lease:bool) -> u64 {
-    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
-    defer {std.hot.box_put<State>(handle,move s)}
-    if s.model.browser.frame(s.model.connection).is_none() {return 0}
-    if lease {s.model.browser.frame_lease} else {s.model.browser.frame_serial}
+/// Stable source numbers shared with surface-image.js.
+priv fn picture_source(code:u32) -> Option<ui_app.PictureSource> {
+    match code {
+        0u32=>.Some(.Browser)
+        1u32=>.Some(.Device)
+        2u32=>.Some(.Vision)
+        _=>.None
+    }
 }
 
-@export("poracode_browser_frame")
-pub fn browser_frame(handle:u64,mut out:[u8]) -> u32 {
+/// A hidden or replaced source exposes neither a frame key nor pixel bytes.
+@export("poracode_picture_stamp")
+pub fn picture_stamp(handle:u64,source:u32,lease:bool) -> u64 {
+    let .Some(kind)=picture_source(source) else {return 0}
     let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
     defer {std.hot.box_put<State>(handle,move s)}
-    let .Some(frame)=s.model.browser.frame(s.model.connection) else {return 0}
-    let data=frame.data
-    if !data.starts_with("/9j/") || data.len()>16777216 {return 0}
+    s.model.picture_stamp(kind,lease)
+}
+
+@export("poracode_picture_data")
+pub fn picture_data(handle:u64,source:u32,mut out:[u8]) -> u32 {
+    let .Some(kind)=picture_source(source) else {return 0}
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let .Some(data)=s.model.picture_data(kind) else {return 0}
+    if !ui_app.picture_admitted(kind,data) {return 0}
     if out.len()>=data.len() {
         for i in 0..data.len() {out[i]=data.byte(i)}
     }

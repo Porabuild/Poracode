@@ -20,7 +20,7 @@ Copy [field-origin-repro.blood](field-origin-repro.blood) to `packages/component
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — field_material moves clearable input bounds and padding together.
+- [`packages/ui_app/field_controls.blood`](../../packages/ui_app/field_controls.blood) — field_material moves clearable input bounds and padding together.
 
 <!-- /sites -->
 

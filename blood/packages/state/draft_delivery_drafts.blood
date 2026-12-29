@@ -1,0 +1,127 @@
+/// Pure model of the local composer draft checkpoint store. A save coalesces
+/// identical content without bumping the revision; newer typing advances the
+/// same draft id and revision so an older acceptance can never remove it.
+namespace state
+
+pub struct DraftDeliveryCheckpoint {
+    pub format_version: u64 = protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+    pub content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub has_selection: bool = false
+    pub selection_json: str = ""
+    pub has_legacy_fingerprint: bool = false
+    pub legacy_fingerprint: str = ""
+}
+
+pub struct DraftDeliveryDraftStore {
+    pub records: Vec<DraftDeliveryCheckpoint> = []
+    pub next_draft_seq: u64 = 0
+}
+
+pub fn draft_delivery_draft_store_new() -> DraftDeliveryDraftStore {
+    DraftDeliveryDraftStore {}
+}
+
+priv fn dd_drafts_find(store: DraftDeliveryDraftStore, kind: str, owner_id: str) -> Option<u64> {
+    for i in 0..store.records.len() {
+        if store.records[i].kind == kind && store.records[i].owner_id == owner_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Save composer content as the durable checkpoint for one (kind, owner).
+/// Unchanged content keeps the existing draft id and revision; changed content
+/// bumps only the revision and preserves selection/legacy metadata.
+pub fn DraftDeliveryDraftStore.save(mut store: DraftDeliveryDraftStore, kind: str, owner_id: str,
+    content: protocol.DraftDeliveryContent) -> DraftDeliveryCheckpoint {
+    let next_json = protocol.draft_delivery_content_json(content)
+    match dd_drafts_find(store, kind, owner_id) {
+        .Some(index) => {
+            let existing = store.records[index].clone()
+            if protocol.draft_delivery_content_json(existing.content) == next_json {
+                return existing
+            }
+            let next = DraftDeliveryCheckpoint {
+                draft_id: existing.draft_id.clone(),
+                revision: existing.revision + 1,
+                content: content.clone(),
+                kind: kind.clone(),
+                owner_id: owner_id.clone(),
+                has_selection: existing.has_selection,
+                selection_json: existing.selection_json.clone(),
+                has_legacy_fingerprint: existing.has_legacy_fingerprint,
+                legacy_fingerprint: existing.legacy_fingerprint.clone()
+            }
+            store.records[index] = next.clone()
+            next
+        }
+        .None => {
+            let seq = store.next_draft_seq + 1
+            store.next_draft_seq = seq
+            let next = DraftDeliveryCheckpoint {
+                draft_id: "draft-${seq}",
+                revision: 1,
+                content: content.clone(),
+                kind: kind.clone(),
+                owner_id: owner_id.clone()
+            }
+            store.records.push(next.clone())
+            next
+        }
+    }
+}
+
+/// Save and return the exact durable checkpoint snapshot.
+pub fn DraftDeliveryDraftStore.checkpoint(mut store: DraftDeliveryDraftStore, kind: str,
+    owner_id: str, content: protocol.DraftDeliveryContent) -> DraftDeliveryCheckpoint {
+    store.save(kind, owner_id, content)
+}
+
+/// Current draft content for one (kind, owner), if any.
+pub fn DraftDeliveryDraftStore.load(store: DraftDeliveryDraftStore, kind: str,
+    owner_id: str) -> Option<protocol.DraftDeliveryContent> {
+    match dd_drafts_find(store, kind, owner_id) {
+        .Some(index) => .Some(store.records[index].content.clone()),
+        .None => .None
+    }
+}
+
+/// Current durable record for one (kind, owner), if any.
+pub fn DraftDeliveryDraftStore.current(store: DraftDeliveryDraftStore, kind: str,
+    owner_id: str) -> Option<DraftDeliveryCheckpoint> {
+    match dd_drafts_find(store, kind, owner_id) {
+        .Some(index) => .Some(store.records[index].clone()),
+        .None => .None
+    }
+}
+
+/// Whether the durable record still is the exact checkpoint accepted earlier.
+/// Newer typing keeps the draft id but advances the revision, so it returns
+/// false and must not be removed.
+pub fn DraftDeliveryDraftStore.matches(store: DraftDeliveryDraftStore,
+    checkpoint: DraftDeliveryCheckpoint) -> bool {
+    match dd_drafts_find(store, checkpoint.kind, checkpoint.owner_id) {
+        .Some(index) => {
+            let record = store.records[index].clone()
+            record.draft_id == checkpoint.draft_id && record.revision == checkpoint.revision
+        }
+        .None => false
+    }
+}
+
+/// Remove a draft only after the device boundary confirmed deletion.
+pub fn DraftDeliveryDraftStore.remove(mut store: DraftDeliveryDraftStore, kind: str,
+    owner_id: str) -> bool {
+    match dd_drafts_find(store, kind, owner_id) {
+        .Some(index) => {
+            let _ = store.records.try_remove(index)
+            true
+        }
+        .None => false
+    }
+}

@@ -1,0 +1,135 @@
+/// Transcript rows that mark an event: a model or provider change, a shortened
+/// context, a plan and its steps, a proposed plan and answered questions.
+namespace ui_app
+
+priv fn note_meta(s: Model) -> f32 { std.f32.max(8.0, s.chat_size - 2.0) }
+
+priv fn note_text(mut v: ui.View<Msg>, key: str, text: str, size: f32, step: f32, face: u8, ink: hero.core.RgbaColor) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: size, line_height: step, face, explicit_face: true }, color: .Some(hero.ink(ink))
+    }))
+}
+
+// UPSTREAM(blood/oblique-text): note_marker stays upright until fonts can be slanted.
+/// One quiet line that says what changed at this point.
+priv fn note_marker(s: Model, mut v: ui.View<Msg>, note: state.NoteRow) {
+    let t = page_theme(s)
+    let ink = hero.core.with_alpha(t.muted, 0.8)
+    let size = note_meta(s)
+    let mark: Lucide = if note.kind == .Compaction { .Builtin(.Layers) } else { .Extra(.ArrowRightLeft) }
+    v.row("marker", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        draw_lucide(mut v, "icon", mark, 12.0, ink)
+        note_text(mut v, "text", note.text, size, std.f32.max(12.0, size), ui.FACE_REGULAR, ink)
+    }
+}
+
+priv fn note_steps(s: Model, mut v: ui.View<Msg>, note: state.NoteRow) {
+    let t = page_theme(s)
+    v.row("steps", ui.Box { gap: 8.0 }) { mut v =>
+        draw_icon(mut v, "mark", .ListChecks, 14.0, t.muted)
+        v.col("list", ui.Box { w: .Fill }) { mut v =>
+            for i in 0..note.steps.len() {
+                let step = note.steps[i]
+                let done = step.status == .Completed
+                let active = i == note.active && !done
+                let fade: f32 = if done { 0.6 } else { 1.0 }
+                let paint = v.style(ui.Style {
+                    bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, if active { 0.05 } else { 0.0 }))), radius: 4.0
+                })
+                v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.all(4.0), style: paint }) { mut v =>
+                    match step.status {
+                        .Completed => draw_icon(mut v, "state", .Check, 14.0, hero.core.with_alpha(t.muted, fade), s.catalog.text("completed"))
+                        .InProgress => v.row("state", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v => pixel_loader(s, mut v, "loader", 12.0, t.foreground) }
+                        .Pending => draw_lucide(mut v, "state", .Extra(.Hourglass), 14.0, hero.core.with_alpha(t.muted, 0.5), s.catalog.text("pending"))
+                    }
+                    v.text_box("text", step.text, .Fill, .Fixed(20.0), v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0, line_height: 20.0, face: ui.FACE_REGULAR, explicit_face: true }
+                        color: .Some(hero.ink(if done { hero.core.with_alpha(t.muted, fade) } else { t.foreground }))
+                    }))
+                }
+            }
+        }
+    }
+}
+
+/// The plan an agent proposes. It grows in place while it is written.
+priv fn note_proposal(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, note: state.NoteRow, width: f32) {
+    let t = page_theme(s)
+    let size = note_meta(s)
+    let room = std.f32.max(1.0, width - 24.0)
+    v.col("proposal", ui.Box { gap: 4.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            plan_icon(mut v, "icon", note.running, 12.0, t.muted, s.indicator_clock)
+            note_text(mut v, "label", note.text, size, size * 1.375, ui.FACE_REGULAR, t.muted)
+        }
+        if item.rich is .Some(doc) { let _ = render_markdown(s, mut v, doc, index, room) }
+        if note.name.is_empty() { return }
+        v.row("path", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            let font = ui.Font { size_pt: size, line_height: size * 1.375, face: ui.FACE_REGULAR, explicit_face: true }
+            let lead = std.f32.min(room, advance(s, mut v, note.name, font) + 1.0)
+            v.text_box("name", note.name, .Fixed(lead), .Hug, v.style(ui.Style { font, color: .Some(hero.ink(t.foreground)) }))
+            if note.folder.is_empty() || room - lead < size * 2.0 { return }
+            let shown = path_tail(s, mut v, note.folder, room - lead - 8.0, font)
+            v.text_box("folder", shown, .Fill, .Hug, v.style(ui.Style { font, color: .Some(hero.ink(hero.core.with_alpha(t.muted, 0.6))) }))
+        }
+    }
+}
+
+/// Mark in front of an answer, level with its first line.
+priv fn note_answer(mut v: ui.View<Msg>, key: str, at: u64, icon: hero.theme.IconName, ink: hero.core.RgbaColor,
+    body: (mut ui.View<Msg>) -> ()) {
+    v.row_at(key, at, ui.Box { gap: 6.0 }) { mut v =>
+        v.col("mark", ui.Box { pad: ui.Insets { top: 3.0 } }) { mut v => draw_icon(mut v, "icon", icon, 12.0, ink) }
+        v.col("body", ui.Box { w: .Fill }) { mut v => body(mut v) }
+    }
+}
+
+priv fn note_answers(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, note: state.NoteRow, width: f32) {
+    let t = page_theme(s)
+    let ink = hero.core.with_alpha(t.foreground, 0.7)
+    v.row("line", ui.Box { pad: ui.Insets.xy(1.0, 2.0) }) { mut v =>
+        v.stack("bubble", ui.Box { style: v.style(content_surface_style(s, ui.Style {})) }) { mut v =>
+            v.col("content", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 8.0 }) { mut v =>
+                for i in 0..note.answers.len() {
+                    let entry = note.answers[i]
+                    if i > 0 { content_divider(s, mut v, "divider-$i") }
+                    v.col_at("answer", i, ui.Box { gap: 4.0 }) { mut v =>
+                        if !entry.header.is_empty() { note_text(mut v, "header", entry.header, 10.0, 13.75, ui.FACE_SEMIBOLD, t.muted) }
+                        if !entry.question.is_empty() { note_text(mut v, "question", entry.question, 11.0, 15.125, ui.FACE_REGULAR, t.muted) }
+                        v.col("choices", ui.Box { gap: 6.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                            for k in 0..entry.selected.len() {
+                                let choice = entry.selected[k]
+                                note_answer(mut v, "choice", k, .Check, ink) { mut v =>
+                                    note_text(mut v, "label", choice.label, 12.0, 16.5, ui.FACE_MEDIUM, t.foreground)
+                                    if choice.description is .Some(text) && !text.is_empty() {
+                                        note_text(mut v, "description", text, 11.0, 15.125, ui.FACE_REGULAR, t.muted)
+                                    }
+                                }
+                            }
+                            if entry.last > entry.first && item.rich is .Some(doc) {
+                                note_answer(mut v, "typed", 0, .MessageSquare, ink) { mut v =>
+                                    let _ = render_markdown(s, mut v, doc, index, std.f32.max(1.0, width - 44.0), 0.0, entry.first, entry.last)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn note_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, width: f32) {
+    if !item.note_shown() { return }
+    let .Some(note) = item.note else { return }
+    let left: f32 = if item.parent.is_empty() { 0.0 } else { 22.0 }
+    let room = std.f32.max(1.0, width - left)
+    v.col("note", ui.Box { pad: ui.Insets { left } }) { mut v =>
+        match note.kind {
+            .Switch | .Compaction => note_marker(s, mut v, note)
+            .Steps => note_steps(s, mut v, note)
+            .Proposal => note_proposal(s, mut v, index, item, note, room)
+            .Answers => note_answers(s, mut v, index, item, note, room)
+        }
+    }
+}

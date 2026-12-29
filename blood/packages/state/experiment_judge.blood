@@ -1,0 +1,218 @@
+namespace state
+
+pub fn exp_judge_eligible(agent: Agent, disabled: Vec<str>) -> bool {
+    agent.installed && agent.auth != "missing" && !disabled.contains(agent.kind.clone()) &&
+        agent.one_shot && agent.surfaces.any { surface => !surface.choices.is_empty() }
+}
+
+pub fn disabled_agents(s: Connection) -> Vec<str> {
+    if s.settings.is_empty() { return [] }
+    let root = std.json.Cursor.new(s.settings)
+    let found = root.opt_field("disabledAgents") catch { std.json.Bad { .. } => .None }
+    if found is .Some(field) {
+        return field.decode<Vec<str>>() catch { std.json.Bad { .. } => return [] }
+    }
+    []
+}
+
+priv fn exp_location_wsl(location: str) -> (bool, str) {
+    let parsed = std.json.Cursor.new(location)
+    let kind = parsed.str_or("kind", "") ?? ""
+    if kind != "wsl" { return (false, "") }
+    (true, parsed.str_or("distro", "") ?? "")
+}
+
+pub fn Connection.judge_agents(s: Connection, project_location: str) -> Vec<u64> {
+    let disabled = disabled_agents(s)
+    let (wsl, distro) = exp_location_wsl(project_location)
+    let candidates: Vec<u64> = []
+    let exact: Vec<u64> = []
+    for i in 0..s.providers.len() {
+        let agent = s.providers[i]
+        if !exp_judge_eligible(agent, disabled) { continue }
+        if wsl {
+            if agent.environment == "wsl" {
+                if agent.distro == distro { exact.push(i) }
+                else if agent.distro.is_empty() { candidates.push(i) }
+            }
+        } else if agent.environment != "wsl" {
+            candidates.push(i)
+        }
+    }
+    if wsl && !exact.is_empty() { return move exact }
+    move candidates
+}
+
+pub fn ExperimentJudgeConfig.agent(f: ExperimentJudgeConfig, s: Connection) -> Option<u64> {
+    for i in 0..s.providers.len() {
+        if s.providers[i].kind == f.agent_kind { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Connection.judge_surface(s: Connection, provider: u64) -> Option<u64> {
+    if provider >= s.providers.len() { return .None }
+    let agent = s.providers[provider]
+    for i in 0..agent.surfaces.len() {
+        if !agent.surfaces[i].choices.is_empty() { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Connection.judge_choice(s: Connection, provider: u64, model: str) -> Option<u64> {
+    let .Some(si) = s.judge_surface(provider) else { return .None }
+    let choices = s.providers[provider].surfaces[si].choices
+    if model.is_empty() { return if choices.is_empty() { .None } else { .Some(0) } }
+    for i in 0..choices.len() {
+        if choices[i].id == model || choices[i].ids.contains(model) { return .Some(i) }
+    }
+    if choices.is_empty() { .None } else { .Some(0) }
+}
+
+pub fn Connection.judge_model_label(s: Connection, provider: u64, model: str) -> str {
+    if provider >= s.providers.len() { return model.clone() }
+    let .Some(si) = s.judge_surface(provider) else { return model.clone() }
+    let choices = s.providers[provider].surfaces[si].choices
+    for i in 0..choices.len() {
+        if choices[i].id == model || choices[i].ids.contains(model) {
+            if choices[i].label.is_empty() { return model.clone() }
+            return choices[i].label.clone()
+        }
+    }
+    model.clone()
+}
+
+pub fn Connection.judge_model(s: Connection, provider: u64, preferred: str) -> str {
+    if provider >= s.providers.len() { return "" }
+    let .Some(si) = s.judge_surface(provider) else { return "" }
+    let choices = s.providers[provider].surfaces[si].choices
+    if choices.is_empty() { return "" }
+    if !preferred.is_empty() {
+        for choice in choices {
+            if choice.id == preferred || choice.ids.contains(preferred) { return choice.id.clone() }
+        }
+    }
+    choices[0].id.clone()
+}
+
+pub fn Connection.judge_effort(s: Connection, provider: u64, model: str, preferred: str) -> str {
+    if provider >= s.providers.len() { return "" }
+    let .Some(ci) = s.judge_choice(provider, model) else { return "" }
+    let .Some(si) = s.judge_surface(provider) else { return "" }
+    let choice = s.providers[provider].surfaces[si].choices[ci]
+    if choice.efforts.is_empty() { return "" }
+    if !preferred.is_empty() && choice.efforts.contains(preferred) { return preferred.clone() }
+    if !choice.preferred.is_empty() && choice.efforts.contains(choice.preferred) { return choice.preferred.clone() }
+    choice.efforts[0].clone()
+}
+
+pub fn Connection.judge_fast(s: Connection, provider: u64, model: str, preferred: bool) -> bool {
+    if provider >= s.providers.len() { return false }
+    let .Some(ci) = s.judge_choice(provider, model) else { return false }
+    let .Some(si) = s.judge_surface(provider) else { return false }
+    let choice = s.providers[provider].surfaces[si].choices[ci]
+    choice.fast && preferred
+}
+
+pub fn Connection.resolve_judge_config(s: Connection, agents: Vec<u64>, saved: ExperimentJudgeConfig) -> Option<ExperimentJudgeConfig> {
+    if agents.is_empty() { return .None }
+    let provider = agents[0]
+    for index in agents {
+        if s.providers[index].kind == saved.agent_kind {
+            provider = index
+            break
+        }
+    }
+    let agent = s.providers[provider]
+    let model = s.judge_model(provider, if agent.kind == saved.agent_kind { saved.model } else { "" })
+    let effort = s.judge_effort(provider, model, if agent.kind == saved.agent_kind { saved.effort } else { "" })
+    let fast = s.judge_fast(provider, model, if agent.kind == saved.agent_kind { saved.fast } else { false })
+    .Some(ExperimentJudgeConfig {
+        agent_kind: agent.kind.clone(), model, effort, fast, mode: saved.mode
+    })
+}
+
+pub fn Connection.judge_pick_agent(s: Connection, config: ExperimentJudgeConfig, provider: u64) -> ExperimentJudgeConfig {
+    if provider >= s.providers.len() { return config.clone() }
+    let agent = s.providers[provider]
+    let model = s.judge_model(provider, "")
+    let effort = s.judge_effort(provider, model, config.effort)
+    let fast = s.judge_fast(provider, model, config.fast)
+    ExperimentJudgeConfig { agent_kind: agent.kind.clone(), model, effort, fast, mode: config.mode }
+}
+
+pub fn Connection.judge_pick_model(s: Connection, config: ExperimentJudgeConfig, model: str) -> ExperimentJudgeConfig {
+    let .Some(index) = config.agent(s) else { return config.clone() }
+    let chosen = s.judge_model(index, model)
+    if chosen.is_empty() { return config.clone() }
+    let effort = s.judge_effort(index, chosen, config.effort)
+    let fast = s.judge_fast(index, chosen, config.fast)
+    ExperimentJudgeConfig { agent_kind: config.agent_kind.clone(), model: chosen, effort, fast, mode: config.mode }
+}
+
+pub fn Connection.judge_pick_effort(s: Connection, config: ExperimentJudgeConfig, effort: str) -> ExperimentJudgeConfig {
+    let .Some(index) = config.agent(s) else { return config.clone() }
+    let chosen = s.judge_effort(index, config.model, effort)
+    ExperimentJudgeConfig { agent_kind: config.agent_kind.clone(), model: config.model.clone(), effort: chosen, fast: config.fast, mode: config.mode }
+}
+
+pub fn Connection.judge_toggle_fast(s: Connection, config: ExperimentJudgeConfig) -> ExperimentJudgeConfig {
+    let .Some(index) = config.agent(s) else { return config.clone() }
+    let fast = s.judge_fast(index, config.model, !config.fast)
+    ExperimentJudgeConfig { agent_kind: config.agent_kind.clone(), model: config.model.clone(), effort: config.effort.clone(), fast, mode: config.mode }
+}
+
+pub fn Connection.model_config_label(s: Connection, catalog: Catalog, agent_kind: str, model: str, effort: str, fast: bool) -> str {
+    let out = ""
+    let provider = std.u64.MAX
+    for i in 0..s.providers.len() {
+        if s.providers[i].kind == agent_kind { provider = i; break }
+    }
+    if !model.is_empty() {
+        let label = if provider == std.u64.MAX { model.clone() } else { s.judge_model_label(provider, model) }
+        out.push(label)
+    }
+    if !effort.is_empty() {
+        if !out.is_empty() { out.push(" · ") }
+        out.push(exp_effort_label(catalog, effort))
+    }
+    if fast && !model.is_empty() && provider != std.u64.MAX && s.judge_fast(provider, model, true) {
+        if !out.is_empty() { out.push(" · ") }
+        out.push(catalog.text("Fast").to_owned())
+    }
+    move out
+}
+
+pub fn exp_effort_label(catalog: Catalog, effort: str) -> str {
+    match effort {
+        "low" => catalog.text("Low").to_owned()
+        "medium" => catalog.text("Medium").to_owned()
+        "high" => catalog.text("High").to_owned()
+        "xhigh" => catalog.text("Extra High").to_owned()
+        "minimal" => catalog.text("Minimal").to_owned()
+        "auto" => catalog.text("Auto").to_owned()
+        "none" => catalog.text("None").to_owned()
+        "max" => catalog.text("Max").to_owned()
+        "" => catalog.text("Default").to_owned()
+        _ => effort
+    }
+}
+
+pub fn candidate_config_label(catalog: Catalog, s: Connection, candidate: protocol.ExperimentCandidate) -> str {
+    let fast = if candidate.fast is .Some(value) { value } else { false }
+    s.model_config_label(catalog, candidate.agent_kind, candidate.model, candidate.effort, fast)
+}
+
+pub fn candidate_provider(candidate: protocol.ExperimentCandidate) -> str {
+    if candidate.agent_label.is_empty() { candidate.agent_kind.clone() } else { candidate.agent_label.clone() }
+}
+
+pub fn candidate_display(catalog: Catalog, s: Connection, candidate: protocol.ExperimentCandidate) -> (str, str) {
+    let provider = candidate_provider(candidate)
+    let model = candidate_config_label(catalog, s, candidate)
+    if model.is_empty() { (provider, "") } else { (model, provider) }
+}
+
+pub fn solution_label(catalog: Catalog, ordinal: u64) -> str {
+    catalog.text("Solution {0}").to_owned().replace("{0}", "$ordinal")
+}

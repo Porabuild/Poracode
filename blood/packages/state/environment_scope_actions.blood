@@ -1,0 +1,348 @@
+namespace state
+
+priv fn environment_scope_find_environment_record(
+    sessions: EnvironmentScopeSessions, parent_ref: protocol.EnvironmentScopeParentRef,
+    environment_id: str,
+) -> Option<EnvironmentScopeServer> {
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    for server in sessions.servers {
+        if !environment_scope_is_environment(server) { continue }
+        if server.environment_id != environment_id { continue }
+        let stored_ref = environment_scope_parent_ref_for_server(server)
+        if stored_ref is .Some(ref) &&
+            protocol.environment_scope_parent_cache_key(ref) == parent_key {
+            return .Some(server.clone())
+        }
+    }
+    .None
+}
+
+pub fn environment_scope_refresh_environments(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, parent_ref: protocol.EnvironmentScopeParentRef,
+) -> u64 {
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let key = "refresh\x00${parent_key}"
+    let started = environment_scope_action_start(
+        mut management, EnvironmentScopeActionSpec { key: key.clone(), kind: "refresh", parent_key: parent_key.clone() })
+    let .Some(started_value) = started else { return 0 }
+    let (action_id, is_new) = started_value
+    if !is_new { return action_id }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return 0 }
+    environment_scope_bucket_set_status(mut management, parent_key, "loading", "")
+    let parent_endpoint = environment_scope_management_parent_endpoint(sessions, parent_ref, c)
+    if !environment_scope_management_ready(c) || parent_endpoint.is_none() {
+        let text = environment_scope_not_connected_error()
+        environment_scope_bucket_set_status(mut management, parent_key, "error", text)
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    if !c.permits("environment-list") {
+        let text = environment_scope_view_permission_error()
+        environment_scope_bucket_set_status(mut management, parent_key, "error", text)
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let sent: Option<u64> = try c.request_json("environment-list", Command {})
+    let .Some(token) = sent else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_bucket_set_status(mut management, parent_key, "error", text)
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+    let action = management.actions[index].clone()
+    action.phase = "list"
+    action.operation = "environment-list"
+    action.token = token
+    action.authority = .Some(CatalogAuthority.capture(c))
+    management.actions[index] = action
+    action_id
+}
+
+pub fn environment_scope_connect_environment(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str,
+) -> u64 {
+    if !protocol.environment_scope_environment_id_valid(environment_id) { return 0 }
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let key = "connect\x00${parent_key}\x00${environment_id}"
+    let started = environment_scope_action_start(
+        mut management, EnvironmentScopeActionSpec { key: key.clone(), kind: "connect", parent_key: parent_key.clone(), environment_id: environment_id.clone() })
+    let .Some(started_value) = started else { return 0 }
+    let (action_id, is_new) = started_value
+    if !is_new { return action_id }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return 0 }
+    let path_opt = protocol.environment_scope_item_path(environment_id, "connect")
+    let .Some(path) = path_opt else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let parent_endpoint = environment_scope_management_parent_endpoint(sessions, parent_ref, c)
+    if !environment_scope_management_ready(c) || parent_endpoint.is_none() {
+        let text = environment_scope_not_connected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    if !c.permits("environment-connect") {
+        let text = environment_scope_change_permission_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let sent: Option<u64> = try c.request_json("environment-connect", Command { path: path.clone() })
+    let .Some(token) = sent else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, true)
+        return action_id
+    }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+    let action = management.actions[index].clone()
+    action.phase = "connect"
+    action.operation = "environment-connect"
+    action.path = path
+    action.token = token
+    action.authority = .Some(CatalogAuthority.capture(c))
+    management.actions[index] = action
+    action_id
+}
+
+pub fn environment_scope_update_environment(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, parent_ref: protocol.EnvironmentScopeParentRef,
+    environment_id: str, patch_json: str,
+) -> u64 {
+    if !protocol.environment_scope_environment_id_valid(environment_id) { return 0 }
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let key = "update\x00${parent_key}\x00${environment_id}"
+    let started = environment_scope_action_start(
+        mut management, EnvironmentScopeActionSpec { key: key.clone(), kind: "update", parent_key: parent_key.clone(), environment_id: environment_id.clone(), patch: patch_json.clone() })
+    let .Some(started_value) = started else { return 0 }
+    let (action_id, is_new) = started_value
+    if !is_new { return action_id }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return 0 }
+    let patch_check = protocol.environment_scope_update_body(1u64, patch_json)
+    if patch_check.is_none() {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let parent_endpoint = environment_scope_management_parent_endpoint(sessions, parent_ref, c)
+    if !environment_scope_management_ready(c) || parent_endpoint.is_none() {
+        let text = environment_scope_not_connected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let cached = environment_scope_cached_revision(management, parent_key, environment_id)
+    if cached is .Some(revision) {
+        if !c.permits("environment-update") {
+            let text = environment_scope_change_permission_error()
+            environment_scope_action_finish(mut management, index, false, text, false)
+            return action_id
+        }
+        let body_opt = protocol.environment_scope_update_body(revision, patch_json)
+        let path_opt = protocol.environment_scope_item_path(environment_id, "")
+        if body_opt is .None || path_opt is .None {
+            let text = environment_scope_host_rejected_error()
+            environment_scope_action_finish(mut management, index, false, text, false)
+            return action_id
+        }
+        let .Some(body) = body_opt else { return action_id }
+        let .Some(path) = path_opt else { return action_id }
+        let sent: Option<u64> = try c.request_json(
+            "environment-update", Command { path: path.clone(), body: body.clone() })
+        let .Some(token) = sent else {
+            let text = environment_scope_host_rejected_error()
+            environment_scope_action_finish(mut management, index, false, text, true)
+            return action_id
+        }
+        let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+        let action = management.actions[index].clone()
+        action.phase = "update"
+        action.operation = "environment-update"
+        action.path = path
+        action.body = body
+        action.expected_revision = revision
+        action.token = token
+        action.authority = .Some(CatalogAuthority.capture(c))
+        management.actions[index] = action
+        return action_id
+    }
+    if !c.permits("environment-get") {
+        let text = environment_scope_view_permission_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let path_opt = protocol.environment_scope_item_path(environment_id, "")
+    let .Some(path) = path_opt else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let sent: Option<u64> = try c.request_json("environment-get", Command { path: path.clone() })
+    let .Some(token) = sent else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, true)
+        return action_id
+    }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+    let action = management.actions[index].clone()
+    action.phase = "get_update"
+    action.operation = "environment-get"
+    action.path = path
+    action.token = token
+    action.authority = .Some(CatalogAuthority.capture(c))
+    management.actions[index] = action
+    action_id
+}
+
+pub fn environment_scope_delete_environment(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str,
+) -> u64 {
+    if !protocol.environment_scope_environment_id_valid(environment_id) { return 0 }
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let key = "delete\x00${parent_key}\x00${environment_id}"
+    let started = environment_scope_action_start(
+        mut management, EnvironmentScopeActionSpec { key: key.clone(), kind: "delete", parent_key: parent_key.clone(), environment_id: environment_id.clone() })
+    let .Some(started_value) = started else { return 0 }
+    let (action_id, is_new) = started_value
+    if !is_new { return action_id }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return 0 }
+    let parent_endpoint = environment_scope_management_parent_endpoint(sessions, parent_ref, c)
+    if !environment_scope_management_ready(c) || parent_endpoint.is_none() {
+        let text = environment_scope_not_connected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let cached = environment_scope_cached_revision(management, parent_key, environment_id)
+    if cached is .Some(revision) {
+        if !c.permits("environment-delete") {
+            let text = environment_scope_change_permission_error()
+            environment_scope_action_finish(mut management, index, false, text, false)
+            return action_id
+        }
+        let body_opt = protocol.environment_scope_revision_body(revision)
+        let path_opt = protocol.environment_scope_item_path(environment_id, "delete")
+        if body_opt is .None || path_opt is .None {
+            let text = environment_scope_host_rejected_error()
+            environment_scope_action_finish(mut management, index, false, text, false)
+            return action_id
+        }
+        let .Some(body) = body_opt else { return action_id }
+        let .Some(path) = path_opt else { return action_id }
+        let sent: Option<u64> = try c.request_json(
+            "environment-delete", Command { path: path.clone(), body: body.clone() })
+        let .Some(token) = sent else {
+            let text = environment_scope_host_rejected_error()
+            environment_scope_action_finish(mut management, index, false, text, true)
+            return action_id
+        }
+        let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+        let action = management.actions[index].clone()
+        action.phase = "delete"
+        action.operation = "environment-delete"
+        action.path = path
+        action.body = body
+        action.expected_revision = revision
+        action.token = token
+        action.authority = .Some(CatalogAuthority.capture(c))
+        management.actions[index] = action
+        return action_id
+    }
+    if !c.permits("environment-get") {
+        let text = environment_scope_view_permission_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let path_opt = protocol.environment_scope_item_path(environment_id, "")
+    let .Some(path) = path_opt else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let sent: Option<u64> = try c.request_json("environment-get", Command { path: path.clone() })
+    let .Some(token) = sent else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, true)
+        return action_id
+    }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+    let action = management.actions[index].clone()
+    action.phase = "get_delete"
+    action.operation = "environment-get"
+    action.path = path
+    action.token = token
+    action.authority = .Some(CatalogAuthority.capture(c))
+    management.actions[index] = action
+    action_id
+}
+
+pub fn environment_scope_pair_environment_device(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, parent_ref: protocol.EnvironmentScopeParentRef, environment_id: str,
+) -> u64 {
+    if !protocol.environment_scope_environment_id_valid(environment_id) { return 0 }
+    let parent_key = protocol.environment_scope_parent_cache_key(parent_ref)
+    let key = "pair\x00${parent_key}\x00${environment_id}"
+    let started = environment_scope_action_start(
+        mut management, EnvironmentScopeActionSpec { key: key.clone(), kind: "pair", parent_key: parent_key.clone(), environment_id: environment_id.clone() })
+    let .Some(started_value) = started else { return 0 }
+    let (action_id, is_new) = started_value
+    if !is_new { return action_id }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return 0 }
+    let parent_endpoint = environment_scope_management_parent_endpoint(sessions, parent_ref, c)
+    if !environment_scope_management_ready(c) || parent_endpoint.is_none() {
+        let text = environment_scope_not_connected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    if !c.permits("environment-pairing") {
+        let text = environment_scope_change_permission_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let path_opt = protocol.environment_scope_item_path(environment_id, "pairing")
+    let .Some(path) = path_opt else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, false)
+        return action_id
+    }
+    let sent: Option<u64> = try c.request_json("environment-pairing", Command { path: path.clone() })
+    let .Some(token) = sent else {
+        let text = environment_scope_host_rejected_error()
+        environment_scope_action_finish(mut management, index, false, text, true)
+        return action_id
+    }
+    let .Some(index) = environment_scope_action_index(management, action_id) else { return action_id }
+    let action = management.actions[index].clone()
+    action.phase = "pair_request"
+    action.operation = "environment-pairing"
+    action.path = path
+    action.token = token
+    action.authority = .Some(CatalogAuthority.capture(c))
+    action.pair_parent_kind = if parent_ref.kind == .Connection { "connection" } else { "managed" }
+    action.pair_parent_id = parent_ref.id.clone()
+    management.actions[index] = action
+    action_id
+}
+
+priv fn environment_scope_dispose_pair_client(
+    mut sessions: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    client_index: u64, parent_kind: str, parent_id: str, environment_id: str, owner: u64,
+) -> bool {
+    if client_index >= management.pairing_clients.len() { return false }
+    if management.pairing_clients[client_index].disposed { return false }
+    management.pairing_clients[client_index].disposed = true
+    management.pairing_clients[client_index].dispose_count += 1
+    let parent_ref = if parent_kind == "connection" {
+        protocol.environment_scope_connection_ref(parent_id)
+    } else {
+        protocol.environment_scope_managed_ref(parent_id)
+    }
+    let subject_opt = protocol.environment_scope_grant_subject(parent_ref, environment_id)
+    if subject_opt is .Some(subject) {
+        release_refresh_ownership(mut sessions.grants, subject, owner)
+    }
+    true
+}

@@ -1,0 +1,171 @@
+/// Inactive transcript retention over `ChatWindowStore` as the one canonical
+/// item cache: reader refcounts, inactive LRU, per-thread and aggregate byte
+/// budgets, count limits and eviction cleanup (pending reads, boundaries,
+/// window ledgers). Canonical history stays on the host.
+namespace state
+
+pub fn history_pages_reader_count(state: HistoryPagesState, thread_id: str) -> u64 {
+    state.retention.readers.get_cloned(thread_id) ?? 0u64
+}
+
+pub fn history_pages_is_retained(state: HistoryPagesState, thread_id: str) -> bool {
+    history_pages_reader_count(state, thread_id) > 0u64
+}
+
+fn history_pages_lru_remove(mut state: HistoryPagesState, thread_id: str) {
+    let kept: Vec<str> = []
+    for i in 0..state.retention.inactive_lru.len() {
+        let id = state.retention.inactive_lru[i].clone()
+        if id != thread_id { kept.push(id) }
+    }
+    state.retention.inactive_lru = move kept
+}
+
+fn history_pages_lru_contains(state: HistoryPagesState, thread_id: str) -> bool {
+    for i in 0..state.retention.inactive_lru.len() {
+        if state.retention.inactive_lru[i] == thread_id { return true }
+    }
+    false
+}
+
+fn history_pages_lru_add(mut state: HistoryPagesState, thread_id: str) {
+    if history_pages_lru_contains(state, thread_id) { return }
+    state.retention.inactive_lru.push(thread_id.clone())
+}
+
+pub fn history_pages_retain(mut state: HistoryPagesState, thread_id: str) {
+    let count = history_pages_reader_count(state, thread_id) + 1u64
+    state.retention.readers.insert(thread_id.clone(), count)
+    history_pages_lru_remove(mut state, thread_id)
+}
+
+pub fn history_pages_estimate_thread_bytes(thread: ChatWindowThreadRuntime) -> u64 {
+    let bytes = 16u64
+    for i in 0..thread.item_ids.len() {
+        let id = thread.item_ids[i].clone()
+        bytes += 16u64 + protocol.utf16_len(id) * 2u64
+        let .Some(item) = thread.items.get_view(id.clone()) else { continue }
+        bytes += history_pages_admission_item_bytes(item)
+    }
+    bytes += 16u64 + thread.completed_turns.len() * 48u64
+    bytes
+}
+
+pub fn history_pages_estimate_thread_bytes_in_store(state: HistoryPagesState,
+    store: ChatWindowStore, thread_id: str) -> u64 {
+    let _ = state
+    let .Some(thread) = store.threads.get_view(thread_id) else { return 0u64 }
+    history_pages_estimate_thread_bytes(thread)
+}
+
+fn history_pages_cancel_pending_hydration(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut c: Connection, thread_id: str, force: bool) {
+    let index_opt = history_pages_pending_hydration_index(state, thread_id)
+    let .Some(index) = index_opt else { return }
+    if !force && state.pending_hydrations[index].recovery_owned { return }
+    let pending = state.pending_hydrations[index].clone()
+    let _ = state.pending_hydrations.try_remove(index)
+    if pending.token != 0 {
+        let _ = bounded_reads_cancel_pending(mut bstore, mut c, pending.token)
+    }
+}
+
+/// A thread reset drops every disposable read proof and pending source-stream
+/// request for the thread. Preserved transcript rows keep their loaded values
+/// but lose the cursor, scan, sparse-control, window-ledger and unlocated
+/// state; a non-preserving reset also clears the canonical transcript.
+pub fn history_pages_reset_thread(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_id: str, preserve_transcript: bool) {
+    history_pages_cancel_pending_hydration(mut state, mut bstore, mut c, thread_id, true)
+    history_pages_cancel_pending_load(mut state, mut bstore, mut c, thread_id)
+    history_pages_cancel_pending_align(mut state, mut bstore, mut c, thread_id)
+    history_pages_window_ledger_remove(mut state, thread_id)
+    history_pages_forget_boundary(mut state, thread_id)
+    if !preserve_transcript {
+        let _ = history_pages_remove_store_thread(mut store, thread_id)
+    }
+    let boundary = HistoryPagesBoundary { generation: history_pages_next_generation(mut state) }
+    history_pages_boundary_put(mut state, thread_id, boundary)
+    state.last_load_outcomes.insert(thread_id.clone(), .Cancelled)
+    state.last_align_outcomes.insert(thread_id.clone(), .Cancelled)
+}
+
+pub fn history_pages_evict_thread(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_id: str) {
+    history_pages_lru_remove(mut state, thread_id)
+    history_pages_cancel_pending_hydration(mut state, mut bstore, mut c, thread_id, true)
+    history_pages_cancel_pending_load(mut state, mut bstore, mut c, thread_id)
+    history_pages_cancel_pending_align(mut state, mut bstore, mut c, thread_id)
+    history_pages_forget_boundary(mut state, thread_id)
+    history_pages_window_ledger_remove(mut state, thread_id)
+    let _ = history_pages_remove_store_thread(mut store, thread_id)
+}
+
+pub fn history_pages_release(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_id: str) {
+    let count = history_pages_reader_count(state, thread_id)
+    let next = if count == 0u64 { 0u64 } else { count - 1u64 }
+    if next > 0u64 {
+        state.retention.readers.insert(thread_id.clone(), next)
+        return
+    }
+    let _ = state.retention.readers.remove(thread_id)
+    history_pages_cancel_pending_hydration(mut state, mut bstore, mut c, thread_id, false)
+    history_pages_cancel_pending_load(mut state, mut bstore, mut c, thread_id)
+    history_pages_cancel_pending_align(mut state, mut bstore, mut c, thread_id)
+    if store.threads.contains(thread_id) {
+        history_pages_lru_remove(mut state, thread_id)
+        state.retention.inactive_lru.push(thread_id.clone())
+    }
+    let _ = history_pages_evict_oversized_inactive(mut state, mut bstore,
+        mut store, mut c, [thread_id.clone()])
+}
+
+pub fn history_pages_evict_oversized_inactive(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut store: ChatWindowStore, mut c: Connection,
+    thread_ids: [str]) -> Vec<str> {
+    let evicted: Vec<str> = []
+    for thread_id in thread_ids {
+        if history_pages_reader_count(state, thread_id) > 0u64 { continue }
+        if store.threads.contains(thread_id.clone()) {
+            history_pages_lru_add(mut state, thread_id)
+            let .Some(thread) = store.threads.get_cloned(thread_id.clone()) else { continue }
+            let too_many = thread.item_ids.len() > HISTORY_PAGES_MAX_CACHED_ITEMS
+            let too_large = history_pages_estimate_thread_bytes(thread) >
+                HISTORY_PAGES_MAX_INACTIVE_THREAD_BYTES
+            if too_many || too_large {
+                evicted.push(thread_id.clone())
+                history_pages_evict_thread(mut state, mut bstore, mut store, mut c, thread_id)
+            }
+        } else {
+            history_pages_lru_remove(mut state, thread_id)
+        }
+    }
+    let cleaned: Vec<str> = []
+    for i in 0..state.retention.inactive_lru.len() {
+        let id = state.retention.inactive_lru[i].clone()
+        if store.threads.contains(id.clone()) && history_pages_reader_count(state, id) == 0u64 {
+            cleaned.push(id)
+        }
+    }
+    state.retention.inactive_lru = move cleaned
+    let total_sum = 0u64
+    for i in 0..state.retention.inactive_lru.len() {
+        let id = state.retention.inactive_lru[i].clone()
+        total_sum += history_pages_estimate_thread_bytes_in_store(state, store, id)
+    }
+    let total = total_sum
+    while state.retention.inactive_lru.len() > HISTORY_PAGES_MAX_CACHED_TRANSCRIPTS ||
+        total > HISTORY_PAGES_MAX_INACTIVE_RUNTIME_BYTES {
+        if state.retention.inactive_lru.is_empty() { break }
+        let oldest = state.retention.inactive_lru[0].clone()
+        let bytes = history_pages_estimate_thread_bytes_in_store(state, store, oldest)
+        total -= bytes
+        evicted.push(oldest.clone())
+        history_pages_evict_thread(mut state, mut bstore, mut store, mut c, oldest)
+    }
+    evicted
+}

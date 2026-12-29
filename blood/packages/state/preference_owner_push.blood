@@ -1,6 +1,6 @@
 namespace state
 
-priv fn po_host_delivered_fallible(raw: str) -> str fails { std.json.Bad, protocol.Rejection } {
+priv fn po_host_delivered_fallible(raw: str) -> str fails { std.json.Bad } {
     let root = std.json.Cursor.new(raw)
     if !(root.kind()? is .Object) { return "{}" }
     let out = "{"

@@ -1,0 +1,152 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum LoginEvent { Close, Dismiss, DismissNotice }
+
+priv fn login_panel() -> ui.Id {
+    ui.Id.root().child("surface").child("login-terminal").child("place").child("panel")
+}
+
+/// The terminal keeps one id while its shell starts, so focus survives.
+fn login_grid() -> ui.Id { login_panel().child("body").child("grid") }
+
+/// Work shared by every connection update: perform shell requests, hand
+/// finished commands back to their caller and forward sign-in links.
+fn Model.login_terminal_refresh(mut s: Model) {
+    let now = s.connection.clock()
+    s.login_terminal.pump(mut s.connection, now)
+    for result in s.login_terminal.take_results() {
+        let _ = s.alerts.complete_terminal_login(mut s.connection, result, s.catalog)
+    }
+}
+
+fn Model.login_terminal_start(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    let browser = s.surface != .Desktop || s.remote_session
+    s.login_terminal.unable = s.catalog.text("Unable to open {0} login.").to_owned()
+    let now = s.connection.clock()
+    let outcome = s.alerts.start_login(mut s.connection, mut s.login_terminal, browser, now)
+    if outcome == "settings" { s.open_options("general", false) }
+    if outcome == "terminal" { cmds.focus(login_grid()) }
+    s.login_terminal_refresh()
+}
+
+fn Model.login_terminal_event(mut s: Model, event: LoginEvent) {
+    match event {
+        .Close => {
+            let now = s.connection.clock()
+            s.login_terminal.close(mut s.connection, now)
+            s.login_terminal_refresh()
+        }
+        .Dismiss => s.alerts.auth_feedback = ""
+        .DismissNotice => s.login_terminal.notice = ""
+    }
+}
+
+/// Match the host's terminal to the panel once both exist.
+fn Model.login_terminal_track(mut s: Model, scene: ui.Scene<Msg>) {
+    if !s.login_terminal.is_open() || s.connection.phase != .Live { return }
+    let id = s.login_terminal.shell()
+    let .Some(bounds) = scene.rect_of(login_grid()) else { return }
+    let cell = terminal_cell(s, id)
+    if bounds.w <= 0.0 || bounds.h <= 0.0 || cell.advance <= 0.0 || cell.height <= 0.0 { return }
+    let cols = std.f32.clamp(bounds.w / cell.advance, 20.0, 400.0).to_u64()
+    let rows = std.f32.clamp(bounds.h / cell.height, 5.0, 200.0).to_u64()
+    let changed = s.connection.terminals.any { pane =>
+        pane.id == id && pane.tape.ready && (pane.tape.size_cols != cols || pane.tape.size_rows != rows)
+    }
+    if changed { let _ = (try s.connection.terminal_resize(id, cols, rows)).is_ok() }
+}
+
+priv fn login_header(s: Model, mut v: ui.View<Msg>, active: state.LoginSessionActive, t: hero.theme.Theme) {
+    let m = s.appearance_ui.css.metrics
+    let noun = s.catalog.text(if active.purpose == "install" { "install" } else if active.purpose == "update" { "update" } else { "login" })
+    let title = "${active.label} $noun"
+    let failed = active.failed_exit_code.is_some()
+    if failed { title.push(" "); title.push(s.catalog.text("failed")) }
+    let detail = if active.failed_exit_code is .Some(code) {
+        s.catalog.text("Exited with code {0}. Close to retry.").to_owned().replace("{0}", "$code")
+    } else if active.purpose == "install" {
+        s.catalog.text("Installing in this terminal. Closes when finished.").to_owned()
+    } else if active.purpose == "update" {
+        s.catalog.text("Updating in this terminal. Closes when finished.").to_owned()
+    } else {
+        s.catalog.text("Complete the prompts in this terminal. Closes when finished.").to_owned()
+    }
+    let close = s.catalog.text("Close {purposeNoun} terminal").to_owned().replace("{purposeNoun}", noun)
+    v.row("header", ui.Box { align: .Center, gap: m.unit * 2.0, pad: ui.Insets.xy(m.unit * 4.0, m.unit * 2.0) }) { mut v =>
+        v.col("text", ui.Box { w: .Fill }) { mut v =>
+            hero.text(mut v, "title", title, t, hero.Text {
+                size: m.text_sm.size, line_height: m.text_sm.line_height, face: ui.FACE_MEDIUM, width: .Fill
+                color: .Some(if failed { t.danger } else { t.foreground })
+            })
+            hero.text(mut v, "detail", detail, t, hero.Text {
+                size: m.text_xs.size, line_height: m.text_xs.line_height, color: .Some(t.muted), width: .Fill
+            })
+        }
+        icon_button(s, mut v, "close", close, .X, t, .Login(.Close))
+    }
+    content_divider(s, mut v, "edge")
+}
+
+/// Sign-in terminal above every page, Settings included. Only the close
+/// button and the backdrop dismiss it: Escape belongs to the agent's prompt.
+pub fn login_terminal_view(s: Model, mut v: ui.View<Msg>) {
+    let .Some(active) = s.login_terminal.session.active else { return }
+    let t = page_theme(s)
+    let m = s.appearance_ui.css.metrics
+    let inset = m.unit * 8.0
+    let width = std.f32.max(1.0, std.f32.min(640.0, v.width() - inset * 2.0))
+    let clear = ui.Color.clear()
+    let scrim = ui.Style {
+        overlay: true, blocks_input: true, fade_enter: true, fade_exit: true, transition: .Curve(motion.GLIDE.enter)
+        bg: .Some(hero.ink(hero.core.with_alpha(hero.core.rgba32(s.appearance_ui.css.paint.black), 0.4)))
+    }
+    v.stack_at("login-terminal", 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
+        v.button_box("backdrop", s.catalog.text("Dismiss"), .Fill, .Fill, v.style(ui.Style {
+            color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero()
+        }), .Login(.Close))
+    }
+    // UPSTREAM(blood/horizontal-entry): entry motion has no horizontal offset, so the panel fades in place.
+    let motion_style = ui.Style {
+        overlay: true, blocks_input: false, fade_enter: true, fade_exit: true, transition: .Curve(motion.GLIDE.enter)
+    }
+    v.stack("login-terminal", ui.Box { h: .Fill, style: v.style(motion_style) }) { mut v =>
+        v.col("place", ui.Box { h: .Fill, align: .End, pad: ui.Insets.all(inset) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style {
+                overlay: true, blocks_input: true, clip_children: true, radius: t.capped(t.radius * 3.0)
+                bg: .Some(hero.ink(t.background)), border: .Some(hero.ink(t.border)), border_w: 1.0
+            }) }) { mut v =>
+                v.describe_dialog()
+                surface_elevation(s, mut v, s.appearance_ui.css.effects.modal)
+                login_header(s, mut v, active, t)
+                v.col("body", ui.Box { h: .Fill, pad: ui.Insets.all(m.unit * 2.0), style: v.style(ui.Style {
+                    bg: .Some(hero.ink(hero.core.rgba32(s.appearance_ui.css.paint.content_background)))
+                }) }) { mut v =>
+                    if terminal_hub_tape_index(s, active.shell_id).is_some() {
+                        terminal_surface_grid(s, mut v, active.shell_id, true, false)
+                    } else {
+                        v.stack("grid", ui.Box { h: .Fill }) { mut v =>
+                            v.col("starting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                pixel_loader(s, mut v, "spinner", 16.0, t.muted)
+                            }
+                        }
+                        v.on_input { move event => if event.kind is .Down { .. } { .Take } else { .Pass } }
+                        v.describe(0u8, s.catalog.text("Terminal input"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sign-in outcomes from the browser flow, the terminal and status reads.
+pub fn login_toasts(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    if !s.login_terminal.notice.is_empty() {
+        let notice = hero.Toast { key: "terminal-${s.login_terminal.notice_serial}", title: s.catalog.text(s.login_terminal.notice).to_owned(), color: .Danger }
+        hero.toast_region(mut v, "login-notice", [notice], t) { _key => Msg.Login(.DismissNotice) }
+    } else if !s.alerts.auth_feedback.is_empty() {
+        let notice = hero.Toast { key: "auth", title: s.alerts.auth_feedback.clone(), color: if s.alerts.auth_feedback_danger { .Danger } else { .Success } }
+        hero.toast_region(mut v, "login-result", [notice], t) { _key => Msg.Login(.Dismiss) }
+    }
+}

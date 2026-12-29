@@ -1,0 +1,307 @@
+namespace state
+
+priv fn uf_response(raw: str) -> UsageResponseData fails { std.json.Bad, protocol.Rejection } {
+    let response = usage_response(raw)?
+    response
+}
+
+priv fn uf_snapshot(raw: str) -> UsageSnapshotData fails { std.json.Bad, protocol.Rejection } {
+    let response = uf_response("{\"fromCache\":false,\"snapshots\":[$raw]}")?
+    response.snapshots[0].clone()
+}
+
+priv fn uf_window(raw: str) -> UsageWindowData fails { std.json.Bad, protocol.Rejection } {
+    let snapshot = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"ok\",\"windows\":[$raw],\"fetchedAt\":1}")?
+    snapshot.windows[0].clone()
+}
+
+priv fn uf_quota_windows(a: str, b: str) -> Vec<UsageWindowData> fails { std.json.Bad, protocol.Rejection } {
+    let snapshot = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"ok\",\"windows\":[{\"id\":\"monthly\",\"label\":\"Quota\",\"usedPercent\":$a},{\"id\":\"weekly\",\"label\":\"Quota\",\"usedPercent\":$b}],\"fetchedAt\":1}")?
+    snapshot.windows.clone()
+}
+
+priv fn uf_credits(raw: str) -> UsageCreditsData fails { std.json.Bad, protocol.Rejection } {
+    let snapshot = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"credits\":$raw}")?
+    let .Some(credits) = snapshot.credits.clone() else { fail .Invalid }
+    credits
+}
+
+test "usage format status copy follows reported status and browser balance capability" {
+    let browser = protocol.LoginSessionUsageDescriptor { id: "fixture-browser", needs_login: true, browser_login: true, browser_balance: true }
+    let unsupported = uf_snapshot("{\"providerId\":\"fixture-browser\",\"status\":\"unsupported\",\"windows\":[],\"fetchedAt\":1}")?
+    assert usage_format_status_text(.Some(unsupported.clone()), "Fixture", "fixture-browser", .Some(browser), Catalog.source(), 1) == "Not signed in"
+    assert usage_format_status_text(.Some(unsupported.clone()), "Fixture", "fixture-browser", .None, Catalog.source(), 1) == "Usage not supported"
+    let plain = protocol.LoginSessionUsageDescriptor { id: "fixture-browser" }
+    assert usage_format_status_text(.Some(unsupported), "Fixture", "fixture-browser", .Some(plain), Catalog.source(), 1) == "Usage not supported"
+    let missing = uf_snapshot("{\"providerId\":\"fixture-plain\",\"status\":\"auth-missing\",\"windows\":[],\"fetchedAt\":1}")?
+    assert usage_format_status_text(.Some(missing.clone()), "Fixture", "fixture-plain", .None, Catalog.source(), 1) == "Not signed in"
+    assert usage_format_status_text(.Some(missing), "Fixture", "fixture-plain", .Some(protocol.LoginSessionUsageDescriptor { id: "fixture-plain", browser_balance: true }), Catalog.source(), 1) == "Not signed in"
+    assert usage_format_status_text(.None, "Fixture", "fixture-plain", .None, Catalog.source(), 1) == "No data yet"
+    let limited = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"rate-limited\",\"windows\":[],\"fetchedAt\":1,\"rateLimitedUntil\":1000000}")?
+    assert usage_format_status_text(.Some(limited), "Fixture", "fixture", .None, Catalog.source(), 400000) == "Rate limited · retry in 10m"
+    let running = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"app-not-running\",\"windows\":[],\"fetchedAt\":1}")?
+    assert usage_format_status_text(.Some(running.clone()), "Fixture", "fixture", .None, Catalog.source(), 1) == "Start Fixture to see usage"
+    assert usage_format_status_text(.Some(running), "", "fixture", .None, Catalog.source(), 1) == "Start the app to see usage"
+    let failed = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"error\",\"windows\":[],\"fetchedAt\":1}")?
+    assert usage_format_status_text(.Some(failed), "Fixture", "fixture", .None, Catalog.source(), 1) == "Error"
+    let failed_message = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"error\",\"windows\":[],\"fetchedAt\":1,\"error\":\"Host unavailable\"}")?
+    assert usage_format_status_text(.Some(failed_message), "Fixture", "fixture", .None, Catalog.source(), 1) == "Host unavailable"
+    let quota = uf_snapshot("{\"providerId\":\"fixture\",\"status\":\"quota-hit\",\"windows\":[],\"fetchedAt\":1}")?
+    assert usage_format_status_text(.Some(quota), "Fixture", "fixture", .None, Catalog.source(), 1) == "Quota reached"
+}
+
+test "usage format credit balances use whole credits unless a currency is reported" {
+    let credit = uf_snapshot("{\"providerId\":\"fixture-credit\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"credits\":{\"balance\":796.9}}")?
+    let .Some(bundle) = credit.credits.clone() else { assert false; return }
+    assert usage_format_credit_balance(bundle, "en") == "796"
+    assert usage_format_status_text(.Some(credit), "Fixture", "fixture-credit", .None, Catalog.source(), 1) == "Credits: 796"
+    let empty = uf_snapshot("{\"providerId\":\"fixture-credit\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"credits\":{\"balance\":0}}")?
+    assert usage_format_status_text(.Some(empty), "Fixture", "fixture-credit", .None, Catalog.source(), 1) == "Credits: 0"
+    let currency = uf_snapshot("{\"providerId\":\"fixture-credit\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"credits\":{\"balance\":24.5,\"currency\":\"USD\"}}")?
+    let .Some(money_bundle) = currency.credits.clone() else { assert false; return }
+    assert usage_format_credit_balance(money_bundle, "en") == "$24.50"
+    assert usage_format_status_text(.Some(currency), "Fixture", "fixture-credit", .None, Catalog.source(), 1) == "Credits: $24.50"
+    let labeled = uf_snapshot("{\"providerId\":\"fixture-credit\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"credits\":{\"balance\":1234.9,\"label\":\"Fixture Credits\"}}")?
+    assert usage_format_status_text(.Some(labeled), "Fixture", "fixture-credit", .None, Catalog.source(), 1) == "Fixture Credits: 1,234"
+    let unlimited = uf_snapshot("{\"providerId\":\"fixture-credit\",\"status\":\"ok\",\"windows\":[],\"fetchedAt\":1,\"credits\":{\"balance\":0,\"unlimited\":true}}")?
+    assert usage_format_status_text(.Some(unlimited), "Fixture", "fixture-credit", .None, Catalog.source(), 1) == "Unlimited"
+    assert usage_format_credit_balance(uf_credits("{\"balance\":-1.0}")?, "en") == "0"
+}
+
+test "usage format credits are displayable only while capacity or balance remains" {
+    let weekly = uf_window("{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":84}")?
+    let exhausted = uf_window("{\"id\":\"session-5h\",\"label\":\"5-hour\",\"usedPercent\":100}")?
+    let zero = uf_credits("{\"balance\":0}")?
+    assert !usage_format_has_displayable_credits(.None, [weekly.clone()])
+    assert !usage_format_has_displayable_credits(.Some(zero.clone()), [weekly.clone()])
+    assert usage_format_has_displayable_credits(.Some(zero.clone()), [])
+    assert usage_format_has_displayable_credits(.Some(zero.clone()), [exhausted])
+    let remaining = uf_quota_windows("99", "50")?
+    assert !usage_format_has_displayable_credits(.None, remaining)
+    assert usage_format_has_displayable_credits(.Some(uf_credits("{\"balance\":1}")?), remaining)
+    assert usage_format_has_displayable_credits(.Some(uf_credits("{\"balance\":0,\"unlimited\":true}")?), remaining)
+    assert !usage_format_has_displayable_credits(.Some(zero.clone()), remaining)
+    assert usage_format_has_displayable_credits(.Some(zero.clone()), uf_quota_windows("100", "50")?)
+    assert usage_format_has_displayable_credits(.Some(zero.clone()), uf_quota_windows("50", "100")?)
+    assert usage_format_has_displayable_credits(.Some(zero.clone()), [UsageWindowData { id: "1", label: "Quota", used_percent: 101.0 }])
+    assert usage_format_has_displayable_credits(.Some(uf_credits("{\"balance\":0,\"capturedAt\":1}")?), [weekly.clone()])
+    assert usage_format_has_displayable_credits(.Some(uf_credits("{\"balance\":0,\"additional\":[]}")?), [weekly])
+}
+
+test "usage format window values keep percent primary and fold request counts" {
+    let usd_full = uf_window("{\"id\":\"session-5h\",\"label\":\"5-hour limit\",\"usedPercent\":100,\"unit\":\"usd\",\"currency\":\"USD\",\"used\":3.08,\"limit\":3}")?
+    let usd_partial = uf_window("{\"id\":\"session-5h\",\"label\":\"5-hour limit\",\"usedPercent\":56.8,\"unit\":\"usd\",\"currency\":\"USD\",\"used\":3.08,\"limit\":3}")?
+    assert usage_window_value(usd_full, "used") == "100%"
+    assert usage_window_value(usd_partial, "used") == "57%"
+    let credits = uf_window("{\"id\":\"monthly\",\"label\":\"Credits\",\"usedPercent\":12.8,\"unit\":\"credits\",\"used\":766,\"limit\":6000}")?
+    assert usage_window_value(credits, "used") == "13%"
+    let used_limit = uf_window("{\"id\":\"monthly\",\"label\":\"Requests\",\"usedPercent\":25,\"unit\":\"requests\",\"used\":250,\"limit\":1000}")?
+    assert usage_window_value(used_limit, "used") == "25% · 250 / 1,000"
+    let used_only = uf_window("{\"id\":\"monthly\",\"label\":\"Requests\",\"usedPercent\":25,\"unit\":\"requests\",\"used\":250}")?
+    assert usage_window_value(used_only, "used") == "25% · 250"
+    let limit_only = uf_window("{\"id\":\"monthly\",\"label\":\"Requests\",\"usedPercent\":25,\"unit\":\"requests\",\"limit\":1000}")?
+    assert usage_window_value(limit_only, "used") == "25%"
+    let zero = uf_window("{\"id\":\"monthly\",\"label\":\"Requests\",\"usedPercent\":0,\"unit\":\"requests\",\"used\":0,\"limit\":0}")?
+    assert usage_window_value(zero, "used") == "0% · 0 / 0"
+}
+
+test "usage format window secondary labels format money and credits" {
+    let usd_full = uf_window("{\"id\":\"session-5h\",\"label\":\"5-hour limit\",\"usedPercent\":100,\"unit\":\"usd\",\"currency\":\"USD\",\"used\":3.08,\"limit\":3}")?
+    assert usage_format_window_secondary(usd_full, "used", "en") == "$3.08 / $3.00"
+    let monthly_money = uf_window("{\"id\":\"monthly\",\"label\":\"Monthly credits\",\"usedPercent\":38,\"unit\":\"usd\",\"currency\":\"USD\",\"used\":3.83,\"limit\":10}")?
+    assert usage_format_window_secondary(monthly_money, "used", "en") == "$3.83 / $10.00"
+    let weekly = uf_window("{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":12}")?
+    assert usage_format_window_secondary(weekly, "used", "en") == ""
+    let credits = uf_window("{\"id\":\"monthly\",\"label\":\"Credits\",\"usedPercent\":12.8,\"unit\":\"credits\",\"used\":766,\"limit\":6000}")?
+    assert usage_format_window_secondary(credits, "used", "en") == "766 / 6,000"
+    let credits_only = uf_window("{\"id\":\"monthly\",\"label\":\"Credits\",\"usedPercent\":5,\"unit\":\"credits\",\"used\":300}")?
+    assert usage_format_window_secondary(credits_only, "used", "en") == "300"
+    let money_no_limit = uf_window("{\"id\":\"monthly\",\"label\":\"Usage\",\"usedPercent\":25,\"unit\":\"usd\",\"used\":3.08}")?
+    assert usage_format_window_secondary(money_no_limit, "used", "en") == "$3.08"
+    let currency_percent = uf_window("{\"id\":\"monthly\",\"label\":\"Usage\",\"usedPercent\":25,\"currency\":\"USD\",\"used\":2,\"limit\":10}")?
+    assert usage_format_window_secondary(currency_percent, "used", "en") == "$2.00 / $10.00"
+    let credits_limit_only = uf_window("{\"id\":\"monthly\",\"label\":\"Usage\",\"usedPercent\":25,\"unit\":\"credits\",\"limit\":6000}")?
+    assert usage_format_window_secondary(credits_limit_only, "used", "en") == ""
+    let zero_credits = uf_window("{\"id\":\"monthly\",\"label\":\"Usage\",\"usedPercent\":25,\"unit\":\"credits\",\"used\":0,\"limit\":0}")?
+    assert usage_format_window_secondary(zero_credits, "used", "en") == "0 / 0"
+    let requests = uf_window("{\"id\":\"monthly\",\"label\":\"Usage\",\"usedPercent\":25,\"unit\":\"requests\",\"used\":250,\"limit\":1000}")?
+    assert usage_format_window_secondary(requests, "used", "en") == ""
+}
+
+test "usage format remaining mode inverts percentages counts and money" {
+    assert usage_display_percent(0.0, "used") == 0u64
+    assert usage_display_percent(21.0, "used") == 21u64
+    assert usage_display_percent(0.0, "remaining") == 100u64
+    assert usage_display_percent(21.0, "remaining") == 79u64
+    assert usage_display_percent(100.0, "remaining") == 0u64
+    assert usage_display_percent(120.0, "remaining") == 0u64
+    assert usage_display_percent(-5.0, "remaining") == 100u64
+    for value in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        assert usage_display_percent(value, "used") == 0u64
+        assert usage_display_percent(value, "remaining") == 0u64
+        let window = UsageWindowData { id: "session-5h", label: "Session", used_percent: value }
+        assert usage_window_value(window, "used") == "0%"
+        assert usage_window_value(window, "remaining") == "0%"
+    }
+    let weekly = uf_window("{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":21}")?
+    assert usage_window_value(weekly, "remaining") == "79%"
+    let requests_limit = uf_window("{\"id\":\"monthly\",\"label\":\"Requests\",\"usedPercent\":25,\"unit\":\"requests\",\"used\":250,\"limit\":1000}")?
+    assert usage_window_value(requests_limit, "remaining") == "75% · 750 / 1,000"
+    let requests_used = uf_window("{\"id\":\"monthly\",\"label\":\"Requests\",\"usedPercent\":25,\"unit\":\"requests\",\"used\":250}")?
+    assert usage_window_value(requests_used, "remaining") == "75% · 250"
+    let extra = uf_window("{\"id\":\"extra-usage\",\"label\":\"Extra usage\",\"usedPercent\":20,\"unit\":\"usd\",\"currency\":\"USD\",\"used\":200,\"limit\":1000}")?
+    assert usage_format_window_secondary(extra, "remaining", "en") == "$800.00 / $1,000.00"
+    let credits = uf_window("{\"id\":\"monthly\",\"label\":\"Credits\",\"usedPercent\":25,\"unit\":\"credits\",\"used\":1500,\"limit\":6000}")?
+    assert usage_format_window_secondary(credits, "remaining", "en") == "4,500 / 6,000"
+    let spend = uf_window("{\"id\":\"monthly\",\"label\":\"Usage\",\"usedPercent\":15,\"unit\":\"usd\",\"currency\":\"USD\",\"used\":3.08}")?
+    assert usage_format_window_secondary(spend, "remaining", "en") == "$3.08"
+}
+
+test "usage format pace summary shows projection and run-out warnings" {
+    let now = 1_700_000_000_000u64
+    let resets_at = now + 3u64 * 86_400_000u64 + 43_200_000u64
+    let weekly = uf_window("{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":20,\"resetsAt\":$resets_at}")?
+    let .Some(left) = usage_format_window_pace(weekly, now, "remaining", Catalog.source()) else { assert false; return }
+    assert left.text == "≈60% left by reset" && left.tone == UsagePaceTone.Normal
+    let .Some(used) = usage_format_window_pace(weekly, now, "used", Catalog.source()) else { assert false; return }
+    assert used.text == "≈40% by reset" && used.tone == UsagePaceTone.Normal
+    let projection = UsagePaceProjection {
+        elapsed_fraction: 0.5, projected_percent: 140.0, pace_delta: 20.0,
+        lasts_to_reset: false, runs_out_at: .Some(now + 600_000u64)
+    }
+    let exhausted = usage_format_pace_summary(projection, resets_at, now, "remaining", Catalog.source())
+    assert exhausted.text == "Runs out in 10m" && exhausted.tone == UsagePaceTone.Danger
+    assert usage_format_window_duration_ms("weekly", resets_at) is .Some(604_800_000u64)
+    assert usage_format_window_duration_ms("session-5h", resets_at) is .Some(18_000_000u64)
+    assert usage_format_window_duration_ms("daily", resets_at) is .Some(86_400_000u64)
+    assert usage_format_window_duration_ms("custom:weekly", resets_at) is .Some(604_800_000u64)
+    assert usage_format_window_duration_ms("custom:45m", resets_at) is .Some(2_700_000u64)
+    assert usage_format_window_duration_ms("custom:0m", resets_at) is .None
+    assert usage_format_window_duration_ms("custom:unknown", resets_at) is .None
+    assert usage_format_window_duration_ms("extra-usage", resets_at) is .None
+    assert usage_format_window_duration_ms("monthly", resets_at) is .Some(_)
+    let tiny = uf_window("{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":0.4,\"resetsAt\":$resets_at}")?
+    assert usage_format_project_window(tiny, now) is .None
+    let spend = uf_window("{\"id\":\"monthly\",\"label\":\"Monthly\",\"usedPercent\":50,\"unit\":\"usd\",\"resetsAt\":$resets_at}")?
+    assert usage_format_project_window(spend, now) is .None
+    let unknown = uf_window("{\"id\":\"custom:unknown\",\"label\":\"Custom\",\"usedPercent\":50,\"resetsAt\":$resets_at}")?
+    assert usage_format_project_window(unknown, now) is .None
+}
+
+test "usage format host providers keep remote ids and host labels" {
+    let catalog = usage_descriptors(r#"[{"id":"alpha","label":"Alpha"},{"id":"unused","label":"Unused"}]"#)?
+    let response = usage_response(r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","windows":[],"fetchedAt":1},{"providerId":"sample:work","status":"ok","windows":[],"fetchedAt":1},{"providerId":"remote-only","status":"ok","windows":[],"fetchedAt":1}]}"#)?
+    let order: Vec<str> = ["sample:work", "alpha"]
+    let agents_empty: Vec<Agent> = []
+    let aliases_empty: Vec<UsageAccountAlias> = []
+    let cards = usage_format_resolve_host_providers(response.snapshots, order, catalog, agents_empty, aliases_empty)
+    assert cards.len() == 3u64
+    assert cards[0].id == "sample:work" && cards[0].label == "sample:work" && cards[0].source_id == "sample:work"
+    assert cards[1].id == "alpha" && cards[1].label == "Alpha" && cards[1].source_id == "alpha"
+    assert cards[2].id == "remote-only" && cards[2].label == "remote-only" && cards[2].source_id == "remote-only"
+    let remote = agents(r#"{"windows":[{"kind":"sample:work","installed":true,"label":"Sample Work","capabilities":{"presentationMode":"terminal"}},{"kind":"alpha","installed":true,"label":"Remote Alpha","capabilities":{"presentationMode":"terminal"}}],"wsl":[]}"#)?
+    let labeled = usage_format_resolve_host_providers(response.snapshots, order, catalog, remote, [])
+    assert labeled.len() == 3u64
+    assert labeled[0].id == "sample:work" && labeled[0].label == "Sample Work"
+    assert labeled[1].id == "alpha" && labeled[1].label == "Alpha"
+    assert labeled[2].id == "remote-only" && labeled[2].label == "remote-only"
+}
+
+test "usage format current provider separation keeps the saved order" {
+    let providers: Vec<UsageIdentity> = [
+        UsageIdentity { id: "alpha", label: "Alpha" },
+        UsageIdentity { id: "beta", label: "Beta" },
+        UsageIdentity { id: "gamma", label: "Gamma" }
+    ]
+    let separated = usage_format_separate_current(providers, "gamma")
+    assert separated.current is .Some(current) && current.id == "gamma" && current.label == "Gamma"
+    assert separated.rest.len() == 2u64
+    assert separated.rest[0].id == "alpha" && separated.rest[1].id == "beta"
+    assert providers.len() == 3u64
+    assert providers[0].id == "alpha" && providers[1].id == "beta" && providers[2].id == "gamma"
+    let missing = usage_format_separate_current(providers, "unknown")
+    assert missing.current.is_none() && missing.rest.len() == 3u64
+    let none = usage_format_separate_current(providers, "")
+    assert none.current.is_none() && none.rest.len() == 3u64
+}
+
+test "usage format rail visibility keeps pending readings and retained usage" {
+    let empty = Usage {}
+    assert rail_usage_visible(empty.find("absent"))
+    for (status, visible) in [("ok", true), ("app-not-running", true), ("rate-limited", true), ("quota-hit", true), ("error", true), ("auth-missing", false), ("unsupported", false)] {
+        let raw = "{\"providerId\":\"fixture\",\"status\":\"$status\",\"windows\":[],\"fetchedAt\":0}"
+        let snapshot = uf_snapshot(raw)?
+        assert usage_snapshot_has_rail_usage(snapshot) == visible
+        let parsed = Usage.read("{\"fromCache\":false,\"snapshots\":[$raw]}")?
+        assert rail_usage_visible(parsed.find("fixture")) == visible
+    }
+    let retained_raw = "{\"providerId\":\"fixture\",\"status\":\"auth-missing\",\"windows\":[{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":56}],\"fetchedAt\":10}"
+    let retained = uf_snapshot(retained_raw)?
+    assert usage_snapshot_has_rail_usage(retained)
+    let retained_usage = Usage.read("{\"fromCache\":true,\"snapshots\":[$retained_raw]}")?
+    assert rail_usage_visible(retained_usage.find("fixture"))
+    let credit_raw = "{\"providerId\":\"fixture\",\"status\":\"auth-missing\",\"windows\":[],\"credits\":{\"balance\":0},\"fetchedAt\":11}"
+    let credited = uf_snapshot(credit_raw)?
+    assert usage_snapshot_has_rail_usage(credited)
+    let credited_usage = Usage.read("{\"fromCache\":true,\"snapshots\":[$credit_raw]}")?
+    assert rail_usage_visible(credited_usage.find("fixture"))
+    let unsupported_retained = "{\"providerId\":\"fixture\",\"status\":\"unsupported\",\"windows\":[{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":56}],\"fetchedAt\":12}"
+    let blocked = uf_snapshot(unsupported_retained)?
+    assert !usage_snapshot_has_rail_usage(blocked)
+}
+
+test "usage format host aliases resolve one latest card per account and reject malformed data" {
+    let catalog = usage_descriptors(r#"[{"id":"alpha","label":"Alpha"}]"#)?
+    let aliases: Vec<UsageAccountAlias> = [
+        UsageAccountAlias { id: "legacy-a", group_id: "alpha", label: "Legacy Alpha", secondary: true },
+        UsageAccountAlias { id: "sample:work", group_id: "sample:work", label: "Sample Work", profile_scoped: true },
+        UsageAccountAlias { id: "sample:work@native", group_id: "sample:work", label: "Sample Work", profile_scoped: true, scoped: true }
+    ]
+    let raw = r#"{"fromCache":false,"snapshots":[
+        {"providerId":"alpha","status":"ok","windows":[{"id":"weekly","label":"Weekly","usedPercent":10}],"fetchedAt":1},
+        {"providerId":"legacy-a","status":"ok","windows":[],"fetchedAt":2},
+        {"providerId":"sample:work@native","status":"ok","windows":[],"fetchedAt":3},
+        {"providerId":"alpha","status":"ok","windows":[{"id":"weekly","label":"Weekly","usedPercent":30}],"fetchedAt":4},
+        {"providerId":"alpha","status":"ok","windows":[{"id":"weekly","label":"Weekly","usedPercent":20}],"fetchedAt":2},
+        {"providerId":"sample:work","status":"unsupported","windows":[],"fetchedAt":5},
+        {"providerId":"peer","status":"auth-missing","windows":[],"fetchedAt":6}
+    ]}"#
+    let response = uf_response(raw)?
+    assert response.snapshots.len() == 5u64
+    assert response.snapshots[0].provider_id == "alpha" && response.snapshots[0].windows.len() == 1u64
+    assert response.snapshots[0].windows[0].used_percent == 30.0 && response.snapshots[0].fetched_at == 4u64
+    assert response.snapshots[1].provider_id == "legacy-a" && response.snapshots[2].provider_id == "sample:work@native"
+    assert response.snapshots[3].provider_id == "sample:work" && response.snapshots[4].provider_id == "peer"
+    let order: Vec<str> = []
+    let cards = usage_format_resolve_host_providers(response.snapshots, order, catalog, [], aliases)
+    assert cards.len() == 3u64
+    assert cards[0].id == "alpha" && cards[0].label == "Alpha" && cards[0].source_id == "alpha"
+    assert cards[1].id == "sample:work" && cards[1].label == "Sample Work" && cards[1].source_id == "sample:work@native"
+    assert cards[2].id == "peer" && cards[2].label == "peer" && cards[2].source_id == "peer"
+    let bad: Option<UsageResponseData> = try usage_response(r#"{"fromCache":false,"snapshots":[{"providerId":"alpha","status":"ok","windows":[{"id":"weekly","label":"Weekly","usedPercent":101}],"fetchedAt":1}]}"#)
+    assert bad.is_none()
+    let malformed: Option<UsageResponseData> = try usage_response("{}")
+    assert malformed.is_none()
+}
+
+test "usage format profile inventory places one supported provider per host profile" {
+    let catalog = usage_descriptors(r#"[{"id":"alpha","label":"Alpha"}]"#)?
+    let aliases: Vec<UsageAccountAlias> = [
+        UsageAccountAlias { id: "sample:work", group_id: "sample:work", label: "Sample Work", profile_scoped: true },
+        UsageAccountAlias { id: "sample:work@native", group_id: "sample:work", label: "Sample Work (Native)", profile_scoped: true, scoped: true }
+    ]
+    let response = usage_response(r#"{"fromCache":false,"snapshots":[{"providerId":"sample:work","status":"unsupported","windows":[],"fetchedAt":1},{"providerId":"sample:work@native","status":"ok","windows":[],"fetchedAt":2}]}"#)?
+    let inventory = usage_format_account_inventory(response.snapshots, aliases)
+    assert inventory.len() == 2u64
+    assert inventory[0].id == "sample:work" && !inventory[0].supported
+    assert inventory[1].id == "sample:work@native" && inventory[1].supported
+    let configured: Vec<UsageIdentity> = [
+        UsageIdentity { id: "sample:home", label: "Sample Home" },
+        UsageIdentity { id: "sample:work", label: "Sample Work" }
+    ]
+    let providers = usage_format_provider_inventory(catalog, configured, inventory, aliases)
+    assert providers.len() == 3u64
+    assert providers[0].id == "alpha" && providers[0].label == "Alpha"
+    assert providers[1].id == "sample:home" && providers[1].label == "Sample Home"
+    assert providers[2].id == "sample:work@native" && providers[2].label == "Sample Work (Native)"
+}

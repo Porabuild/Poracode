@@ -1,0 +1,211 @@
+namespace protocol
+
+priv fn mbsnap_item(id: str, kind: str, state: str, payload: str, streams: str) -> MentionBridgeRuntimeItem {
+    MentionBridgeRuntimeItem {
+        id: id.clone(), kind: kind.clone(), state: state.clone(),
+        payload: payload.clone(), streams: streams.clone()
+    }
+}
+
+priv fn mbsnap_user(id: str, text: str) -> MentionBridgeRuntimeItem {
+    mbsnap_item(id, "user_message", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}", "{}")
+}
+
+test "mention bridge snapshot: conversation item projection follows display truth and block mapping" {
+    let block_payload = r#"{"content":[{"kind":"text","text":"Hello "},{"kind":"skill","name":"docs","invocation":"/docs","pluginName":"Docs"},{"kind":"skill","name":"raw","invocation":"/raw"},{"kind":"mcp","name":"browser"},{"kind":"thread","threadId":"t1","title":"Plan"},{"kind":"thread","threadId":"t2","title":""},{"kind":"diff_comment","path":"src/a.ts","lineNumber":3,"side":"old","staged":true,"body":"  fix  "},{"kind":"file","path":"src/b.ts"},{"kind":"image","mimeType":"image/png","dataUrl":"data:image/png;base64,AA","path":"img.png"}]}"#
+    let user = mbsnap_item("u1", "user_message", "completed", block_payload, "{}")
+    let projected = mention_bridge_project_conversation_item(user, 2000)
+    assert projected.item_id == "u1" && projected.role == "user" && projected.kind == "user_message"
+    assert projected.state == "completed" && projected.has_text && !projected.truncated
+    let expected = "Hello @Docs/raw@browser@Plan@t2Review comment on src/a.ts:-3 (staged):\nfix@src/b.ts[image: img.png]"
+    assert projected.text == expected
+
+    let assistant = mbsnap_item("a1", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"payload"},{"kind":"mcp","name":"Docs"}]}"#, "{}")
+    let assistant_projection = mention_bridge_project_conversation_item(assistant, 2000)
+    assert assistant_projection.role == "assistant" && assistant_projection.text == "payload\n@Docs"
+
+    let authoritative = mbsnap_item("a2", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"   "}],"displayAuthoritative":true}"#,
+        "{\"assistant_text\":\"streamed\"}")
+    let suppressed = mention_bridge_project_conversation_item(authoritative, 2000)
+    assert !suppressed.has_text && suppressed.text.is_empty()
+
+    let streamed = mbsnap_item("a3", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"payload"}]}"#,
+        "{\"assistant_text\":\"streamed\"}")
+    let stream_projection = mention_bridge_project_conversation_item(streamed, 2000)
+    assert stream_projection.text == "streamed"
+
+    let user_stream = mbsnap_item("u2", "user_message", "completed",
+        r#"{"content":[{"kind":"text","text":"payload"}]}"#,
+        "{\"command_output\":\"streamed output\"}")
+    assert mention_bridge_project_conversation_item(user_stream, 2000).text == "streamed output"
+
+    let invalid = mbsnap_item("a4", "assistant_message", "completed",
+        r#"{"content":"bad"}"#, "{\"assistant_text\":\"fallback\"}")
+    assert mention_bridge_project_conversation_item(invalid, 2000).text == "fallback"
+    let invalid_user = mbsnap_item("u3", "user_message", "completed", r#"{"content":"bad"}"#, "{}")
+    assert !mention_bridge_project_conversation_item(invalid_user, 2000).has_text
+
+    let long = std.text.repeat("x", 510)
+    let oversized = mention_bridge_project_conversation_item(mbsnap_user("u4", long), 500)
+    assert oversized.has_text && oversized.truncated && oversized.text.ends_with("…")
+    assert utf16_len(oversized.text) == 501
+}
+
+test "mention bridge snapshot: transcript preserves tiers, truncation and terminal fallback" {
+    let items: Vec<MentionBridgeRuntimeItem> = []
+    items.push(mbsnap_user("u1", "first question"))
+    items.push(mbsnap_item("a1", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"answer one"}]}"#, "{}"))
+    items.push(mbsnap_item("p1", "plan", "completed",
+        r#"{"steps":[{"step":"inspect","status":"completed"},{"step":"patch"}]}"#, "{}"))
+    items.push(mbsnap_item("g1", "goal", "completed", r#"{"objective":"ship it","status":"active"}"#, "{}"))
+    items.push(mbsnap_item("e1", "error", "completed", r#"{"message":"boom"}"#, "{}"))
+    items.push(mbsnap_item("h1", "provider_handoff", "completed",
+        r#"{"fromAgentKind":"alpha","toAgentKind":"beta"}"#, "{}"))
+    items.push(mbsnap_item("m1", "model_switch", "completed",
+        r#"{"fromModel":"one","toModel":"two"}"#, "{}"))
+    items.push(mbsnap_item("c1", "command_execution", "completed", r#"{"command":"ls"}"#, "{}"))
+    items.push(mbsnap_item("f1", "file_change", "completed", r#"{"path":"a.ts","changeKind":"edit"}"#, "{}"))
+    items.push(mbsnap_item("i1", "image_view", "completed", r#"{}"#, "{}"))
+    let child = mbsnap_user("child", "child hidden")
+    child.has_parent_item_id = true
+    child.parent_item_id = "u1"
+    items.push(child)
+    let .Some(transcript) = mention_bridge_format_transcript(items, 200000) else { assert false; return }
+    assert transcript.contains("User:\nfirst question")
+    assert transcript.contains("Assistant:\nanswer one")
+    assert transcript.contains("Plan:\n- [completed] inspect\n- [pending] patch")
+    assert transcript.contains("Goal (active):\nship it")
+    assert transcript.contains("Error:\nboom")
+    assert transcript.contains("[Thread switched provider: alpha → beta]")
+    assert transcript.contains("[Thread switched model: one → two]")
+    assert transcript.contains("Command: ls") && transcript.contains("File edit: a.ts")
+    assert !transcript.contains("child hidden")
+    let user_at = transcript.find("User:") ?? transcript.len()
+    let command_at = transcript.find("Command: ls") ?? transcript.len()
+    assert user_at < command_at
+
+    let first = std.text.repeat("h", 6100)
+    let huge: Vec<MentionBridgeRuntimeItem> = []
+    huge.push(mbsnap_user("u1", first))
+    huge.push(mbsnap_user("u2", "second"))
+    huge.push(mbsnap_item("a2", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"tail answer"}]}"#, "{}"))
+    let capped = mention_bridge_format_transcript(huge, 600)
+    let .Some(bounded) = capped else { assert false; return }
+    assert utf16_len(bounded) <= 600
+    assert bounded.contains("User:") && bounded.contains("[message truncated]")
+
+    let budget_items: Vec<MentionBridgeRuntimeItem> = []
+    budget_items.push(mbsnap_user("u1", "the first request"))
+    budget_items.push(mbsnap_item("a1", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"older reply"}]}"#, "{}"))
+    budget_items.push(mbsnap_user("u2", "latest question"))
+    budget_items.push(mbsnap_item("a2", "assistant_message", "completed",
+        r#"{"content":[{"kind":"text","text":"latest reply"}]}"#, "{}"))
+    budget_items.push(mbsnap_item("c1", "command_execution", "completed", r#"{"command":"echo hi"}"#, "{}"))
+    let tight = mention_bridge_format_transcript(budget_items, 120)
+    let .Some(selected) = tight else { assert false; return }
+    assert utf16_len(selected) <= 120
+    assert selected.contains("the first request")
+    assert selected.contains("[earlier turns omitted]") || selected.contains("[turns omitted]")
+
+    // Selection cost reserves ROW_SEPARATOR + GAP_MARKER_ALLOWANCE (27 chars)
+    // on each kept row. A user row of 100 chars leaves 73 of a 200-char budget;
+    // a 48-char assistant row fits only under the old 25-char reserve and must
+    // be excluded now.
+    let cost_items: Vec<MentionBridgeRuntimeItem> = []
+    cost_items.push(mbsnap_user("u1", std.text.repeat("a", 94)))
+    cost_items.push(mbsnap_item("a1", "assistant_message", "completed",
+        "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(std.text.repeat("b", 37))}}]}",
+        "{}"))
+    let cost_bounded = mention_bridge_format_transcript(cost_items, 200)
+    let .Some(cost_text) = cost_bounded else { assert false; return }
+    assert utf16_len(cost_text) == 100
+    assert cost_text.contains("User:\n")
+    assert !cost_text.contains("Assistant:")
+
+    let terminal_items: Vec<MentionBridgeRuntimeItem> = []
+    let terminal = mention_bridge_snapshot_build(MentionBridgeSnapshotInput {
+        label: "SSH build log", mention_id: "remote:env-mac:thread:pty-thread",
+        same_host: false, runtime_items: terminal_items,
+        terminal_scrollback: "\x1b[32mBUILD SUCCEEDED\x1b[0m\r\n"
+    })
+    assert terminal.markdown.contains("BUILD SUCCEEDED")
+    assert !terminal.markdown.contains("\x1b[32m")
+    assert !terminal.markdown.contains(MENTION_BRIDGE_MSG_EMPTY_TRANSCRIPT)
+
+    let tail = "${std.text.repeat("a", 200010)}TAIL"
+    let huge_terminal = mention_bridge_snapshot_build(MentionBridgeSnapshotInput {
+        label: "Log", mention_id: "t", has_transcript: false,
+        terminal_scrollback: tail
+    })
+    assert huge_terminal.markdown.contains("[earlier terminal output omitted]")
+    assert huge_terminal.markdown.contains("TAIL")
+    let cutoff = huge_terminal.markdown.len()
+    assert cutoff < 210000
+
+    let empty = mention_bridge_snapshot_build(MentionBridgeSnapshotInput {
+        label: "Empty", mention_id: "t", same_host: true
+    })
+    assert empty.markdown.contains(MENTION_BRIDGE_MSG_EMPTY_TRANSCRIPT)
+    assert empty.markdown.contains(MENTION_BRIDGE_MSG_SAME_HOST)
+    assert !empty.markdown.contains(MENTION_BRIDGE_MSG_OTHER_HOST)
+
+    let full = mention_bridge_snapshot_build(MentionBridgeSnapshotInput {
+        label: "PR #5001: Prepare macOS Lume certification",
+        mention_id: "remote:env-mac:thread:lume-5001",
+        environment: "MacBook", provider: "sample-agent", branch: "cert/lume",
+        same_host: false, used_cached_copy: true, runtime_gap_notice: true,
+        has_transcript: true, transcript: "User:\nhello"
+    })
+    assert full.file_name == "referenced-thread-pr-5001-prepare-macos-lume-certification-lume5001.md"
+    assert full.markdown.starts_with("# Referenced Poracode thread: PR #5001: Prepare macOS Lume certification\nEnvironment: MacBook\nProvider: sample-agent\nBranch: cert/lume\n\n")
+    assert full.markdown.contains(MENTION_BRIDGE_MSG_OTHER_HOST)
+    assert full.markdown.contains(MENTION_BRIDGE_MSG_CACHED_NOTE)
+    assert full.markdown.contains(MENTION_BRIDGE_MSG_RUNTIME_GAP_NOTE)
+    assert full.markdown.ends_with("User:\nhello\n")
+
+    assert mention_bridge_slugify_thread_label("  My Thread / 42  ") == "my-thread-42"
+    assert mention_bridge_slugify_thread_label("!!!") == "thread"
+    let long_label = std.text.repeat("word ", 30)
+    assert mention_bridge_slugify_thread_label(long_label).len() <= 48
+    assert mention_bridge_short_mention_key("remote:env-mac:thread:lume-5001") == "lume5001"
+    assert mention_bridge_short_mention_key("t-5001") == "t5001"
+    assert mention_bridge_short_mention_key("!!!") == "id"
+    assert mention_bridge_short_mention_key("abcdefghijklmnop") == "ijklmnop"
+}
+
+test "mention bridge snapshot: seeded text stays inside the transcript budget and filenames stay safe" (seed: u64) {
+    for i in 0..24u64 {
+        let fill = std.text.repeat("x", (seed + i * 3) % 120)
+        let items: Vec<MentionBridgeRuntimeItem> = []
+        items.push(mbsnap_user("u1", "question $fill"))
+        items.push(mbsnap_item("a1", "assistant_message", "completed",
+            "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(fill)}}]}", "{}"))
+        items.push(mbsnap_user("u2", "latest $fill"))
+        items.push(mbsnap_item("c1", "command_execution", "completed",
+            "{\"command\":${std.json.encode(fill)}}", "{}"))
+        let budget = 100 + ((seed + i) % 400)
+        let formatted = mention_bridge_format_transcript(items, budget)
+        if formatted is .Some(text) {
+            assert utf16_len(text) <= budget
+            assert !trim_js(text).is_empty()
+        }
+        let label = " Thread / ${(seed + i) % 1000} :: $fill "
+        let slug = mention_bridge_slugify_thread_label(label)
+        assert !slug.is_empty() && slug.len() <= 48
+        assert !slug.starts_with("-") && !slug.ends_with("-")
+        for j in 0..slug.len() {
+            let b = slug.byte(j)
+            let valid = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+            assert valid
+        }
+        let file_name = mention_bridge_snapshot_file_name(label, "remote:d1:thread:${i}")
+        assert file_name.ends_with(".md") && !file_name.contains(" ") && !file_name.contains("/")
+    }
+}

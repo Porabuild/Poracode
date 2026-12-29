@@ -1,0 +1,109 @@
+namespace state
+
+priv fn esmedia_env_id() -> str { "80608060-8060-4806-8806-806080608060" }
+priv fn esmedia_child_ticket() -> str { "pc_media_ccccccccccccccccccccccccccccccccccccccccccc" }
+priv fn esmedia_parent_ticket() -> str { "pc_media_ppppppppppppppppppppppppppppppppppppppppppp" }
+priv fn esmedia_record(token: str, endpoint_hint: str) -> EnvironmentScopeServer {
+    EnvironmentScopeServer {
+        connection_id: "child", desktop_id: "child-host", label: "Child",
+        endpoint: endpoint_hint.clone(),
+        access_token: token.clone(), scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: esmedia_env_id(),
+        child_desktop_id: "child-host", parent_connection_id: .Some("parent")
+    }
+}
+priv fn esmedia_state() -> EnvironmentScopeSessions {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, EnvironmentScopeServer {
+        connection_id: "parent", desktop_id: "parent-host", label: "Parent",
+        endpoint: "http://127.0.0.1:49153/", access_token: "parent-access",
+        scopes: protocol.scope_bit("session:read"), transport_kind: "direct"
+    })
+    environment_scope_put_server(mut s, esmedia_record("child-access",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy"))
+    s
+}
+priv fn esmedia_open_ticket() -> EnvironmentScopeMediaOpen {
+    EnvironmentScopeMediaOpen {
+        child_ticket: esmedia_child_ticket(), parent_ticket: esmedia_parent_ticket(),
+        source_url: "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy/api/files/media?ticket=${esmedia_child_ticket()}&parentMediaTicket=${esmedia_parent_ticket()}"
+    }
+}
+
+test "environment media custody keeps source and grants through endpoint normalization" {
+    let s = esmedia_state()
+    let child = esmedia_record("child-access",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy")
+    let .Some(child_id) = environment_scope_session_for_server(mut s, child) else {
+        assert false; return
+    }
+    let ticket = esmedia_open_ticket()
+    let source_url = ticket.source_url.clone()
+    assert environment_scope_media_open(mut s, child_id, ticket)
+    // Reconnect normalization writes the canonical proxy endpoint hint; the
+    // canonical identity and issuing client must stay identical.
+    let normalized = esmedia_record("child-access",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy/")
+    environment_scope_put_server(mut s, normalized)
+    let again_record = esmedia_record("child-access",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy")
+    let .Some(again_id) = environment_scope_session_for_server(mut s, again_record) else {
+        assert false; return
+    }
+    assert again_id == child_id && s.children.len() == 1
+    assert environment_scope_media_renewal_allowed(s, child_id, esmedia_child_ticket())
+    assert environment_scope_media_source_url(s, child_id, esmedia_child_ticket()) == source_url
+    assert s.children[0].media_released.is_empty()
+    assert environment_scope_media_release(mut s, child_id, esmedia_child_ticket())
+    assert s.children[0].media_released.len() == 2
+    assert !environment_scope_media_renewal_allowed(s, child_id, esmedia_child_ticket())
+}
+
+test "environment media custody releases both tickets when a genuine identity change retires the issuer" {
+    let s = esmedia_state()
+    let child = esmedia_record("child-access",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy")
+    let .Some(first_id) = environment_scope_session_for_server(mut s, child) else {
+        assert false; return
+    }
+    let ticket = esmedia_open_ticket()
+    assert environment_scope_media_open(mut s, first_id, ticket)
+    let changed = esmedia_record("repaired-child",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy")
+    let .Some(second_id) = environment_scope_session_for_server(mut s, changed) else {
+        assert false; return
+    }
+    assert second_id != first_id
+    let .Some(first) = environment_scope_child_by_id(s, first_id) else { assert false; return }
+    assert first.disposed && first.media_released.len() == 2
+    let child_release = first.media_released[0]
+    let parent_release = first.media_released[1]
+    assert child_release.kind == "child" && child_release.ticket == esmedia_child_ticket()
+    assert parent_release.kind == "parent" && parent_release.ticket == esmedia_parent_ticket()
+    assert child_release.endpoint.contains("/proxy/api/files/media-release")
+    assert parent_release.endpoint == "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/media-release"
+    assert !environment_scope_media_renewal_allowed(s, first_id, esmedia_child_ticket())
+}
+
+test "environment media renewal and release reject tickets that do not belong to the live issuer" {
+    let s = esmedia_state()
+    let child = esmedia_record("child-access",
+        "http://127.0.0.1:49153/api/environments/${esmedia_env_id()}/proxy")
+    let .Some(child_id) = environment_scope_session_for_server(mut s, child) else {
+        assert false; return
+    }
+    let bad = EnvironmentScopeMediaOpen {
+        child_ticket: "", parent_ticket: esmedia_parent_ticket(), source_url: "http://127.0.0.1:49153/media"
+    }
+    assert !environment_scope_media_open(mut s, child_id, bad)
+    assert !environment_scope_media_renewal_allowed(s, child_id, "unknown")
+    assert !environment_scope_media_release(mut s, child_id, "unknown")
+    assert s.children[0].media_released.is_empty()
+    let ticket = esmedia_open_ticket()
+    assert environment_scope_media_open(mut s, child_id, ticket)
+    assert !environment_scope_media_release(mut s, child_id, "unknown")
+    assert s.children[0].media_released.is_empty()
+    assert environment_scope_media_release(mut s, child_id, esmedia_child_ticket())
+    assert s.children[0].media_released.len() == 2
+    assert !environment_scope_media_release(mut s, child_id, esmedia_child_ticket())
+}

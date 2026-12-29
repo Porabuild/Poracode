@@ -47,6 +47,7 @@ test "CSS foundation resolves every semantic paint for each renderer and scheme 
             assert css_matches(t.backdrop,p.backdrop_scrim)
             assert css_matches(dialog_theme(model,t).backdrop,p.modal_backdrop)
             assert css_matches(drawer_theme(model).backdrop,p.drawer_scrim)
+            assert (p.lightbox_backdrop&255u32)>0u32
             assert css_matches(dialog_theme(model,t).muted,p.modal_muted)
             assert css_matches(app_composer_color(model),p.composer_surface)
             assert css_matches(page_theme(model).background,p.content_background)

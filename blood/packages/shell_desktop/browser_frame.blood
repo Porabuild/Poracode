@@ -1,55 +1,65 @@
 namespace shell_desktop
 
-/// Only CDP screencast JPEG bytes enter the device decoder. Decoding must
-/// not block the window loop or the network reader.
-priv fn decode_browser_frame(data:str) -> Option<image.Image> {
-    if !data.starts_with("/9j/") || data.len()>16777216 {return .None}
+/// Only the image formats the host contract admits enter the device decoder.
+/// Decoding must not block the window loop or the network reader.
+priv fn decode_picture(source:ui_app.PictureSource,data:str) -> Option<image.Image> {
+    if !ui_app.picture_admitted(source,data) {return .None}
     let .Ok(bytes)=try std.enc.base64_decode_vec(data,.Standard) else {return .None}
     let .Ok(pixels)=try image.decode(bytes.view_of(),image.Caps {max_pixels:16777216}) else {return .None}
     if pixels.w==0 || pixels.h==0 {return .None}
     .Some(move pixels)
 }
 
-priv fn clear_browser_picture(mut image_slot:ui_app.BrowserTexture,mut window:ui.Window) needs {ui.WindowHost} {
-    if std.mem.replace(mut image_slot.texture,.None) is .Some(old) {
-        window.release_image(old.image)
-    }
-    image_slot.shown=0
+priv fn clear_picture(mut slot:ui_app.BrowserTexture,mut window:ui.Window) needs {ui.WindowHost} {
+    if std.mem.replace(mut slot.texture,.None) is .Some(old) {window.release_image(old.image)}
+    slot.shown=0
 }
 
-/// Keep one decode in flight. If a sequence arrives while it runs, the
-/// next wake takes the newest one directly, with no pending frame FIFO.
-priv fn browser_picture_request(mut model:ui_app.Model,mut window:ui.Window,
+/// Keep one decode in flight for each source. If a sequence arrives while it
+/// runs, the next wake takes the newest one directly, with no pending FIFO.
+priv fn picture_request(mut model:ui_app.Model,mut window:ui.Window,source:ui_app.PictureSource,
     jobs:std.sync.Channel<DeviceJob>) needs {ui.WindowHost} {
-    let lease=model.browser.frame_lease
-    if model.browser_image.lease!=lease || model.browser.frame(model.connection).is_none() {
-        clear_browser_picture(mut model.browser_image,mut window)
-        model.browser_image.lease=lease
+    let slot=model.picture_image(source)
+    let lease=model.picture_stamp(source,true)
+    let serial=model.picture_stamp(source,false)
+    if slot.lease!=lease || serial==0 {
+        clear_picture(mut slot,mut window)
+        slot.lease=lease
     }
-    let serial=model.browser.frame_serial
-    if serial==0 || model.browser_image.pending!=0 || serial==model.browser_image.shown ||
-        model.browser_image.failed==serial || jobs.len()>=16 {return}
-    let .Some(frame)=model.browser.frame(model.connection) else {return}
-    if jobs.try_send(.BrowserPicture {lease,serial,base64:frame.data.clone()}).is_ok() {
-        model.browser_image.pending=serial
-    }
-}
-
-priv fn browser_picture_reply(mut model:ui_app.Model,mut window:ui.Window,reply:Delivery) -> bool needs {ui.WindowHost} {
-    if reply.serial==0 || reply.serial!=model.browser_image.pending {return false}
-    model.browser_image.pending=0
-    if reply.epoch!=model.browser.frame_lease || model.browser.frame(model.connection).is_none() {return false}
-    if reply.picture is .Some(pixels) {
-        let handle=window.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
-        if !handle.is_none() {
-            clear_browser_picture(mut model.browser_image,mut window)
-            model.browser_image.texture=.Some(ui_app.Texture {image:handle,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
-            model.browser_image.lease=reply.epoch
-            model.browser_image.shown=reply.serial
-            return true
+    if serial!=0 && slot.pending==0 && serial!=slot.shown && serial!=slot.failed && jobs.len()<16 {
+        if model.picture_data(source) is .Some(data) {
+            if jobs.try_send(.Picture {source,lease,serial,base64:data.to_owned()}).is_ok() {slot.pending=serial}
         }
     }
-    clear_browser_picture(mut model.browser_image,mut window)
-    model.browser_image.failed=reply.serial
+    model.set_picture_image(source,slot)
+}
+
+priv fn picture_requests(mut model:ui_app.Model,mut window:ui.Window,
+    jobs:std.sync.Channel<DeviceJob>) needs {ui.WindowHost} {
+    picture_request(mut model,mut window,.Browser,jobs)
+    picture_request(mut model,mut window,.Device,jobs)
+    picture_request(mut model,mut window,.Vision,jobs)
+}
+
+priv fn picture_reply(mut model:ui_app.Model,mut window:ui.Window,source:ui_app.PictureSource,
+    reply:Delivery) -> bool needs {ui.WindowHost} {
+    let slot=model.picture_image(source)
+    if reply.serial==0 || reply.serial!=slot.pending {return false}
+    slot.pending=0
+    let current=model.picture_stamp(source,true)
+    if current==0 || reply.epoch!=current {
+        model.set_picture_image(source,slot)
+        return false
+    }
+    let handle=if reply.picture is .Some(pixels) {
+        window.upload_image(pixels.pixels.view_of(),pixels.w.to_u64(),pixels.h.to_u64())
+    } else {ui.ImageId.none()}
+    clear_picture(mut slot,mut window)
+    if !handle.is_none() && reply.picture is .Some(pixels) {
+        slot.texture=.Some(ui_app.Texture {image:handle,width:pixels.w.to_f32(),height:pixels.h.to_f32()})
+        slot.lease=reply.epoch
+        slot.shown=reply.serial
+    } else {slot.failed=reply.serial}
+    model.set_picture_image(source,slot)
     true
 }

@@ -1,0 +1,58 @@
+namespace protocol
+
+priv fn pieces_of(raw: str) -> Vec<Block> fails { std.json.Bad, Rejection } {
+    let out: Vec<Block> = []
+    let list = std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(row) { out.push(block(row)?) }
+    move out
+}
+
+priv fn text_block(text: str) -> str { "{\"kind\":\"text\",\"text\":${std.json.encode(text)}}" }
+
+test "a typed command becomes a chip and keeps the text after it" {
+    let parts = prompt_pieces(pieces_of("[${text_block("/review the diff")}]")?)
+    assert parts.len() == 2 && parts[0].chip == .Some(.Command) && parts[0].text == "review"
+    assert parts[1].chip.is_none() && parts[1].text == " the diff"
+    let goal = prompt_pieces(pieces_of("[${text_block("/goal ship it")}]")?)
+    assert goal[0].chip == .Some(.Goal) && goal[1].text == " ship it"
+    let skill = prompt_pieces(pieces_of("[${text_block("/skill:docs now")}]")?)
+    assert skill[0].chip == .Some(.Skill) && skill[0].text == "docs"
+}
+
+test "a path or a slash inside a sentence is not a command" {
+    for text in ["/usr/bin is a path", "see /review", "/ alone", "/1st"] {
+        let parts = prompt_pieces(pieces_of("[${text_block(text)}]")?)
+        assert parts.len() == 1 && parts[0].chip.is_none() && parts[0].text == text
+    }
+}
+
+test "references keep their order and what they point to" {
+    let raw = "[{\"kind\":\"skill\",\"name\":\"browser-control\",\"invocation\":\"/browser-control\",\"pluginId\":\"browser-tools\",\"pluginName\":\"Browser\"},${text_block(" open ")},{\"kind\":\"file\",\"path\":\"src/deep/app.ts\",\"source\":\"mention\"},{\"kind\":\"thread\",\"threadId\":\"t-9\",\"title\":\"Design\"},{\"kind\":\"mcp\",\"name\":\"Docs\"},{\"kind\":\"diff_comment\",\"path\":\"src/deep/app.ts\",\"lineNumber\":12,\"side\":\"new\",\"staged\":false,\"body\":\"Why?\"}]"
+    let content = pieces_of(raw)?
+    let parts = prompt_pieces(content)
+    assert parts.len() == 6
+    assert parts[0].chip == .Some(.Plugin) && parts[0].text == "Browser" && parts[0].target == "browser-tools"
+    assert parts[1].text == " open "
+    assert parts[2].chip == .Some(.File) && parts[2].text == "app.ts" && parts[2].target == "src/deep/app.ts"
+    assert parts[3].chip == .Some(.Thread) && parts[3].text == "Design" && parts[3].target == "t-9"
+    assert parts[4].chip == .Some(.Server) && parts[4].text == "Docs"
+    assert parts[5].chip == .Some(.Comment) && parts[5].text.starts_with("app.ts") && parts[5].title.contains("src/deep/app.ts") && parts[5].title.ends_with("Why?")
+    assert user_prompt_text(content).starts_with("@Browser open src/deep/app.ts@Design@Docs")
+}
+
+test "only sent attachments are listed as files" {
+    let raw = "[{\"kind\":\"file\",\"path\":\"src/app.ts\",\"source\":\"mention\"},{\"kind\":\"file\",\"path\":\"C:\\\\tmp\\\\notes.md\",\"source\":\"attachment\"},{\"kind\":\"image\",\"path\":\"/tmp/shot.png\",\"name\":\"Screen\",\"mimeType\":\"image/png\",\"dataUrl\":\"\",\"source\":\"attachment\"},{\"kind\":\"file\",\"path\":\"/tmp/photo.jpg\",\"mimeType\":\"image/jpeg\",\"source\":\"attachment\"}]"
+    let files = prompt_files(pieces_of(raw)?)
+    assert files.len() == 3
+    assert files[0].name == "notes.md" && !files[0].image
+    assert files[1].name == "Screen" && files[1].image && files[2].name == "photo.jpg" && files[2].image
+}
+
+test "canvas area text belongs to the picture before it" {
+    let area = "\n\nCanvas area 1 of 1 (the last attached image), from https://example.test/a:\nMake it blue\n"
+    let image = "{\"kind\":\"image\",\"path\":\"/tmp/a.png\",\"mimeType\":\"image/png\",\"dataUrl\":\"\",\"source\":\"attachment\"}"
+    let kept = without_canvas_areas(pieces_of("[${text_block("Hi")},$image,${text_block(area)}]")?)
+    assert kept.len() == 2 && user_prompt_text(kept) == "Hi"
+    let apart = without_canvas_areas(pieces_of("[$image,${text_block("Hi")},${text_block(area)}]")?)
+    assert apart.len() == 3
+}

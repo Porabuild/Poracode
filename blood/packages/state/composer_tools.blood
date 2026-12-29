@@ -32,6 +32,7 @@ pub struct ComposerTool {
 pub struct ToolMenu {
     pub pane:AddPane = .Root
     pub available:bool=false
+    pub side_chat:bool=false
     pub active:bool=false
     pub project_settings:bool=true
     pub owner:bool=false

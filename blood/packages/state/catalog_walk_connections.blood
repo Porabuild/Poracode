@@ -127,6 +127,101 @@ fn cw_remove_outbox(mut w: CatalogWalk, id: u64) {
     }
 }
 
+fn cw_hidden_rows(w: CatalogWalk, key: str) -> Vec<Project> {
+    for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key == key { return w.hidden_projects[i].rows.clone() }
+    }
+    []
+}
+
+fn cw_apply_hidden_project_rows(mut w: CatalogWalk, ci: u64, rows: Vec<Project>) {
+    let next = Set.new<str>()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let id = row.id.clone()
+        let _ = next.insert(id.clone())
+        let found = for j in 0..w.connections[ci].runtime_projects.len() {
+            if w.connections[ci].runtime_projects[j].id == id {
+                w.connections[ci].runtime_projects[j] = row.clone()
+                break true
+            }
+        } else { false }
+        if !found { w.connections[ci].runtime_projects.push(row.clone()) }
+        w.connections[ci].app_projects.retain { entry => entry.id != id }
+    }
+    let previous = w.connections[ci].hidden_project_ids.clone()
+    for id in previous.items_view() {
+        let lifted = id.clone()
+        if next.contains(lifted.clone()) { continue }
+        let found_index = w.connections[ci].runtime_projects.find_index { entry => entry.id == lifted }
+        if found_index is .Some(index) {
+            let row = w.connections[ci].runtime_projects[index].clone()
+            let mirrored = for j in 0..w.connections[ci].app_projects.len() {
+                if w.connections[ci].app_projects[j].id == row.id {
+                    w.connections[ci].app_projects[j] = row.clone()
+                    break true
+                }
+            } else { false }
+            if !mirrored { w.connections[ci].app_projects.push(row.clone()) }
+        }
+    }
+    w.connections[ci].hidden_project_ids = next
+}
+
+fn cw_update_hidden_project_row(mut w: CatalogWalk, key: str, row: Project) {
+    for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key != key { continue }
+        for j in 0..w.hidden_projects[i].rows.len() {
+            if w.hidden_projects[i].rows[j].id == row.id {
+                w.hidden_projects[i].rows[j] = row.clone()
+                return
+            }
+        }
+        return
+    }
+}
+
+fn cw_forget_hidden_project_rows(mut w: CatalogWalk, key: str, ids: Vec<str>) {
+    for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key == key {
+            w.hidden_projects[i].rows.retain { row => !ids.contains(row.id) }
+        }
+    }
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    let remaining = Set.new<str>()
+    for id in w.connections[ci].hidden_project_ids.items_view() {
+        let kept = id.clone()
+        if !ids.contains(kept.clone()) { let _ = remaining.insert(kept) }
+    }
+    w.connections[ci].hidden_project_ids = remaining
+}
+
+/// Pending project removals stay resident for membership reconciliation while
+/// remaining absent from the visible app mirror. Pass the owner's current
+/// pending removal rows before catalog reads (and again after any change);
+/// rows retained across a connection rebuild are reapplied automatically.
+pub fn CatalogWalk.set_hidden_project_rows(mut w: CatalogWalk, key: str, rows: Vec<Project>) {
+    let updated = for i in 0..w.hidden_projects.len() {
+        if w.hidden_projects[i].key == key {
+            w.hidden_projects[i].rows = rows.clone()
+            break true
+        }
+    } else { false }
+    if !updated {
+        w.hidden_projects.push(CatalogWalkHiddenProjects { key: key.clone(), rows: rows.clone() })
+    }
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    cw_apply_hidden_project_rows(mut w, ci, rows)
+    w.connections[ci].pending_projects = true
+    if w.connections[ci].passes_started {
+        cw_schedule_inventory(mut w, ci, .Projects, 0)
+    }
+}
+
+pub fn CatalogWalk.hidden_project_rows(w: CatalogWalk, key: str) -> Vec<Project> {
+    cw_hidden_rows(w, key)
+}
+
 fn cw_emit(mut w: CatalogWalk, move job: CatalogWalkJob, move request: CatalogWalkRequest) {
     let id = w.next_id + 1
     w.next_id = id
@@ -156,6 +251,7 @@ fn cw_ensure_connection(mut w: CatalogWalk, key: str) -> Option<u64> {
     let .Some(li) = cw_resolve_live_index(mut w, key) else { return .None }
     let generation = w.live[li].generation
     let identity = w.live[li].identity.clone()
+    let hidden = cw_hidden_rows(w, key)
     if cw_conn_index(w, key) is .Some(existing) {
         let conn = w.connections[existing]
         let owner_valid = w.consumers[ci].id == conn.owner_id &&
@@ -169,13 +265,17 @@ fn cw_ensure_connection(mut w: CatalogWalk, key: str) -> Option<u64> {
         w.connections.push(CatalogWalkConnection {
             key: key.clone(), owner_id, generation, identity, attempt, last_reconcile_at: w.clock
         })
-        return cw_conn_index(w, key)
+        let .Some(ci) = cw_conn_index(w, key) else { return .None }
+        cw_apply_hidden_project_rows(mut w, ci, hidden)
+        return .Some(ci)
     }
     let owner_id = w.consumers[ci].id.clone()
     w.connections.push(CatalogWalkConnection {
         key: key.clone(), owner_id, generation, identity, attempt: 1, last_reconcile_at: w.clock
     })
-    cw_conn_index(w, key)
+    let .Some(ci) = cw_conn_index(w, key) else { return .None }
+    cw_apply_hidden_project_rows(mut w, ci, hidden)
+    .Some(ci)
 }
 
 fn cw_is_manual_order(w: CatalogWalk, ci: u64) -> bool {
@@ -208,4 +308,16 @@ pub fn CatalogWalk.note_agent_status_error(mut w: CatalogWalk, key: str, message
         w.connections[ci].message = message.clone()
         w.connections[ci].status_history.push(message.clone())
     }
+}
+
+/// Confirmed project removals retire the hidden pending-removal rows, release
+/// drafts/thread panes and return the updated navigation view.
+pub fn catalog_walk_finalize_project_removals(
+    mut s: ProjectSync, mut c: Connection, mut view: ProjectSyncView, ids: Vec<str>,
+) -> ProjectSyncView {
+    for i in 0..ids.len() {
+        let id = ids[i].clone()
+        view = s.finalize_project_removal(mut c, id, view)
+    }
+    view.clone()
 }

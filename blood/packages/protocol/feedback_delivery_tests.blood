@@ -1,0 +1,221 @@
+namespace protocol
+
+test "feedback delivery validates draft fields and attachment limits" {
+    assert feedback_kind_valid("bug") && feedback_kind_valid("idea")
+    assert !feedback_kind_valid("question") && !feedback_kind_valid("")
+    assert feedback_details_label("bug") == "What happened?"
+    assert feedback_details_label("idea") == "What would you like to see?"
+    assert feedback_title_valid("12345")
+    assert feedback_title_valid("  abcde  ")
+    assert !feedback_title_valid("1234")
+    assert !feedback_title_valid("     ")
+    assert feedback_details_valid("12345678901234567890")
+    assert !feedback_details_valid("1234567890123456789")
+    assert !feedback_details_valid("                    ")
+    let long_title = ""
+    let i = 0u64
+    while i < 161 {
+        long_title.push("a")
+        i += 1
+    }
+    assert !feedback_title_valid(long_title)
+    let long_details = ""
+    let j = 0u64
+    while j < 5001 {
+        long_details.push("a")
+        j += 1
+    }
+    assert !feedback_details_valid(long_details)
+    assert feedback_file_name_valid("screenshot.png")
+    assert feedback_file_name_valid("SHOT.JPG")
+    assert feedback_file_name_valid("a.jpeg")
+    assert feedback_file_name_valid("b.WEBP")
+    assert feedback_file_name_valid("c.gif")
+    assert feedback_file_name_valid("clip.MP4")
+    assert feedback_file_name_valid("clip.webm")
+    assert !feedback_file_name_valid("notes.txt")
+    assert !feedback_file_name_valid("a.png.exe")
+    assert !feedback_file_name_valid("../a.png")
+    assert !feedback_file_name_valid("dir/a.png")
+    assert !feedback_file_name_valid("dir\\a.png")
+    assert !feedback_file_name_valid("bad\nname.png")
+    assert !feedback_file_name_valid("")
+    let boundary_name = ""
+    let n = 0u64
+    while n < 146 {
+        boundary_name.push("a")
+        n += 1
+    }
+    boundary_name.push(".png")
+    assert feedback_file_name_valid(boundary_name)
+    let long_name = ""
+    let k = 0u64
+    while k < 147 {
+        long_name.push("a")
+        k += 1
+    }
+    long_name.push(".png")
+    assert !feedback_file_name_valid(long_name)
+    assert feedback_file_valid("a.png", 1)
+    assert feedback_file_valid("a.png", 10000000)
+    assert !feedback_file_valid("a.png", 0)
+    assert !feedback_file_valid("a.png", 10000001)
+    let five: Vec<FeedbackFile> = [
+        FeedbackFile { handle: 1, name: "a.png", size: 1 },
+        FeedbackFile { handle: 2, name: "a.png", size: 2 },
+        FeedbackFile { handle: 3, name: "c.jpg", size: 3 },
+        FeedbackFile { handle: 4, name: "d.jpeg", size: 4 },
+        FeedbackFile { handle: 5, name: "e.webm", size: 5 }
+    ]
+    assert feedback_files_valid(five)
+    let six: Vec<FeedbackFile> = [
+        FeedbackFile { handle: 1, name: "a.png", size: 1 },
+        FeedbackFile { handle: 2, name: "b.png", size: 1 },
+        FeedbackFile { handle: 3, name: "c.png", size: 1 },
+        FeedbackFile { handle: 4, name: "d.png", size: 1 },
+        FeedbackFile { handle: 5, name: "e.png", size: 1 },
+        FeedbackFile { handle: 6, name: "f.png", size: 1 }
+    ]
+    assert !feedback_files_valid(six)
+}
+
+test "feedback delivery builds restricted prepare resume and complete JSON without paths or credentials" {
+    assert feedback_diagnostics("2.0.0", "win32") == "Poracode 2.0.0; win32"
+    let draft = FeedbackDraft {
+        kind: "bug",
+        title: "Changes stay stale",
+        details: "Previous branch files remain after switching branches.",
+        diagnostics: "Poracode 2.0.0; win32"
+    }
+    let files: Vec<FeedbackFile> = [
+        FeedbackFile { handle: 7, name: "screenshot.png", size: 5 },
+        FeedbackFile { handle: 9, name: "clip.webm", size: 10000000 }
+    ]
+    let prepare = feedback_prepare_json(draft, files) ?? ""
+    assert prepare == "{\"version\":1,\"kind\":\"bug\",\"title\":\"Changes stay stale\",\"details\":\"Previous branch files remain after switching branches.\",\"diagnostics\":\"Poracode 2.0.0; win32\",\"files\":[{\"name\":\"screenshot.png\",\"size\":5},{\"name\":\"clip.webm\",\"size\":10000000}]}"
+    assert !prepare.contains("token")
+    assert !prepare.contains("handle")
+    assert !prepare.contains("lastModified")
+    assert !prepare.contains("path")
+    assert !prepare.contains("profile")
+    assert !prepare.contains("content_type")
+    let receipt = "12345678-1234-1234-1234-123456789012"
+    assert (feedback_resume_json(receipt) ?? "") ==
+        "{\"action\":\"resume\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert (feedback_complete_json(receipt) ?? "") ==
+        "{\"action\":\"complete\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert feedback_resume_json("").is_none()
+    assert feedback_complete_json("12345678-1234-1234-1234-12345678901").is_none()
+    assert feedback_resume_json("12345678-1234-1234-1234-12345678901g").is_none()
+    let bad_draft = FeedbackDraft {
+        kind: "bug",
+        title: "short",
+        details: "Previous branch files remain after switching branches.",
+        diagnostics: "Poracode 2.0.0; win32"
+    }
+    // The title minimum is inclusive and applies after trim.
+    assert feedback_prepare_json(bad_draft, []).is_some()
+    bad_draft.title=" tiny "
+    assert feedback_prepare_json(bad_draft, []).is_none()
+    bad_draft.title="tiny"
+    assert feedback_prepare_json(bad_draft, []).is_none()
+    let bad_file: Vec<FeedbackFile> = [FeedbackFile { handle: 1, name: "../screenshot.png", size: 5 }]
+    assert feedback_prepare_json(draft, bad_file).is_none()
+    let bad_file2: Vec<FeedbackFile> = [FeedbackFile { handle: 1, name: "screenshot.png", size: 10000001 }]
+    assert feedback_prepare_json(draft, bad_file2).is_none()
+}
+
+test "feedback delivery validates config replies, service errors and issue URLs fail closed" {
+    assert (feedback_config_reply(200, "{\"enabled\":true}") ?? false)
+    assert (feedback_config_reply(200, "{\"enabled\":false}") ?? true) == false
+    assert (feedback_config_reply(200, "{}") ?? true) == false
+    assert feedback_config_reply(200, "{\"enabled\":\"true\"}").is_none()
+    assert feedback_config_reply(500, "{\"enabled\":true}").is_none()
+    assert feedback_config_reply(200, "not json").is_none()
+    assert feedback_config_reply(200, "{\"enabled\":true} trailing").is_none()
+    assert feedback_config_reply(200, "[]").is_none()
+    assert feedback_config_reply(200, "").is_none()
+    assert (feedback_error_message("{\"error\":\"Retry delivery\"}") ?? "") == "Retry delivery"
+    assert feedback_error_message("{\"error\":\"\"}").is_none()
+    assert feedback_error_message("{\"error\":7}").is_none()
+    assert feedback_error_message("not json").is_none()
+    assert feedback_error_message("{\"error\":\"x\"} trailing").is_none()
+    assert feedback_reply_is_object("{\"error\":\"Expired\"}")
+    assert !feedback_reply_is_object("[]") && !feedback_reply_is_object("")
+    assert feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/42")
+    assert feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/1")
+    assert !feedback_issue_url_valid("http://github.com/Porabuild/Poracode/issues/42")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/42/")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/42?x=1")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/abc")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/pull/42")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/42\n")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/42 ")
+    assert !feedback_issue_url_valid("https://github.com/Other/Poracode/issues/42")
+    assert !feedback_issue_url_valid("https://github.com/Porabuild/Poracode/issues/42/extra")
+}
+
+test "feedback delivery parses grants with upload index fences and rejects malformed replies" {
+    let receipt = "12345678-1234-1234-1234-123456789012"
+    let prepare_body = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"tok-1"},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}],"uploaded":[0]}"#
+    let prepare = feedback_parse_prepare_reply(prepare_body, 2) ?? FeedbackDelivery {}
+    assert prepare.receipt == receipt
+    assert prepare.grants.len() == 2 && prepare.uploaded.is_empty()
+    assert prepare.grants[0].path == "feedback:v1:r/0"
+    assert prepare.grants[0].content_type == "image/png"
+    assert prepare.grants[0].token == "tok-1"
+    assert prepare.grants[1].token == "tok-2"
+    assert feedback_parse_prepare_reply(prepare_body, 1).is_none()
+    assert feedback_parse_prepare_reply(prepare_body, 0).is_none()
+    assert feedback_parse_prepare_reply("not json", 2).is_none()
+    assert feedback_parse_prepare_reply("[]", 2).is_none()
+    let empty_token = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}]}"#
+    assert feedback_parse_prepare_reply(empty_token, 2).is_none()
+    let bad_type = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"text/plain","token":"tok-1"},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}]}"#
+    assert feedback_parse_prepare_reply(bad_type, 2).is_none()
+    let empty_path = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"","type":"image/png","token":"tok-1"},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}]}"#
+    assert feedback_parse_prepare_reply(empty_path, 2).is_none()
+    let missing_token = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png"},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}]}"#
+    assert feedback_parse_prepare_reply(missing_token, 2).is_none()
+    let resume_body = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}],"uploaded":[0]}"#
+    let resumed = feedback_resume_reply(resume_body, receipt, 2)
+    assert resumed.kind == .Delivery && resumed.delivery.uploaded == [0]
+    assert resumed.delivery.grants[0].token.is_empty()
+    assert resumed.delivery.grants[1].token == "tok-2"
+    assert feedback_delivery_valid(resumed.delivery, 2)
+    assert !feedback_delivery_valid(resumed.delivery, 1)
+    let duplicate = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}],"uploaded":[0,0]}"#
+    assert feedback_resume_reply(duplicate, receipt, 2).kind == .Invalid
+    let out_of_range = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}],"uploaded":[2]}"#
+    assert feedback_resume_reply(out_of_range, receipt, 2).kind == .Invalid
+    let string_index = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}],"uploaded":["0"]}"#
+    assert feedback_resume_reply(string_index, receipt, 2).kind == .Invalid
+    let missing_uploaded = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"tok-1"},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}]}"#
+    assert feedback_resume_reply(missing_uploaded, receipt, 2).kind == .Invalid
+    let mismatch_receipt = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    assert feedback_resume_reply(resume_body, mismatch_receipt, 2).kind == .Invalid
+    assert feedback_resume_reply(resume_body, "bad", 2).kind == .Invalid
+    let empty_unuploaded = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"tok-2"}],"uploaded":[]}"#
+    assert feedback_resume_reply(empty_unuploaded, receipt, 2).kind == .Invalid
+    let url_wins = r#"{"url":"https://github.com/Porabuild/Poracode/issues/42","pending":true,"grants":"bad"}"#
+    let url_reply = feedback_resume_reply(url_wins, receipt, 2)
+    assert url_reply.kind == .Url && url_reply.url == "https://github.com/Porabuild/Poracode/issues/42"
+    let pending_wins = r#"{"url":"https://evil.test/issues/1","pending":true}"#
+    assert feedback_resume_reply(pending_wins, receipt, 2).kind == .Pending
+    assert feedback_resume_reply(r#"{"url":null}"#, receipt, 2).kind == .Invalid
+    assert feedback_resume_reply(r#"{"pending":"true"}"#, receipt, 2).kind == .Invalid
+    assert feedback_resume_reply(r#"{"grants":null}"#, receipt, 2).kind == .Invalid
+    assert feedback_resume_reply("{}", receipt, 2).kind == .Expired
+    assert feedback_resume_reply(r#"{"pending":false}"#, receipt, 2).kind == .Expired
+    assert feedback_resume_reply("{", receipt, 2).kind == .Invalid
+    let complete_url = feedback_complete_reply("{\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}")
+    assert complete_url.kind == .Url && complete_url.url == "https://github.com/Porabuild/Poracode/issues/42"
+    assert feedback_complete_reply("{\"pending\":false,\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}").kind == .Url
+    assert feedback_complete_reply("{\"pending\":true,\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}").kind == .Pending
+    assert feedback_complete_reply("{\"pending\":true,\"url\":\"https://evil.test/issues/1\"}").kind == .Pending
+    assert feedback_complete_reply("{\"url\":\"https://evil.test/issues/1\"}").kind == .Invalid
+    assert feedback_complete_reply("{\"pending\":\"true\",\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}").kind == .Invalid
+    assert feedback_complete_reply("{}").kind == .Invalid
+    assert feedback_complete_reply("not json").kind == .Invalid
+}

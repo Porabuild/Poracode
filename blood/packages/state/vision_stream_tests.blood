@@ -1,0 +1,330 @@
+namespace state
+
+priv fn vst_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.socket = 11
+    move c
+}
+
+priv fn vst_watch_id(body: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    protocol.required(std.json.Cursor.new(body), "watchId")?
+}
+
+priv fn vst_vision_json(target: str, stream: bool) -> str {
+    let stream_field = if stream { ",\"streamVersion\":1" } else { "" }
+    "{\"version\":1${stream_field},\"source\":\"browser\",\"toolName\":\"press\",\"status\":\"running\",\"updatedAt\":1,\"target\":${std.json.encode(target)},\"image\":\"data:image/jpeg;base64,aGVsbG8=\",\"capturedAt\":1}"
+}
+
+priv fn vst_frame(watch_id: str, vision: str) -> str {
+    "{\"type\":\"agent-vision-frame\",\"watchId\":${std.json.encode(watch_id)},\"vision\":${vision}}"
+}
+
+priv fn vst_updates(hub: VisionStreamHub, token: u64) -> u64 {
+    let .Some(snapshot) = vision_stream_snapshot(hub, token) else { return 0 }
+    snapshot.updates
+}
+
+priv fn vst_vision(hub: VisionStreamHub, token: u64) -> Option<protocol.Vision> {
+    let .Some(snapshot) = vision_stream_snapshot(hub, token) else { return .None }
+    snapshot.vision.clone()
+}
+
+test "keeps managed and paired owners distinct for the same thread" {
+    let managed = provide { std.sys.Host } { vst_connection()? }
+    let paired = provide { std.sys.Host } { vst_connection()? }
+    let hub = VisionStreamHub.new()
+    vision_stream_attach(mut hub, "", mut managed)
+    vision_stream_attach(mut hub, "undefined", mut paired)
+    let token = vision_stream_subscribe(mut hub, "", "thread", mut managed)
+    assert token != 0
+    assert paired.take().is_none()
+    let .Some(watch) = managed.take() else { assert false; return }
+    assert watch.operation == "send" && watch.method == "SEND" && watch.serial == 11
+    let watch_id = vst_watch_id(watch.body)?
+    let frame = vst_frame(watch_id, "null")
+    assert vision_stream_receive(mut hub, "undefined", mut paired, frame)
+    assert vst_updates(hub, token) == 0
+    assert vision_stream_receive(mut hub, "", mut managed, frame)
+    assert vst_updates(hub, token) == 1
+    assert vst_vision(hub, token).is_none()
+    assert vision_stream_unsubscribe(mut hub, token, mut managed)
+    let .Some(unwatch) = managed.take() else { assert false; return }
+    assert unwatch.operation == "send" && unwatch.method == "SEND"
+    assert unwatch.body == "{\"type\":\"agent-vision-unwatch\",\"watchId\":${std.json.encode(watch_id)}}"
+    assert managed.take().is_none() && paired.take().is_none()
+    assert !vision_stream_unsubscribe(mut hub, token, mut managed)
+    assert managed.take().is_none()
+}
+
+test "rides out a short connection loss and clears the view after a long one" {
+    let c = provide { std.sys.Host } { vst_connection()? }
+    let hub = VisionStreamHub.new()
+    vision_stream_attach(mut hub, "host", mut c)
+    let token = vision_stream_subscribe(mut hub, "host", "thread", mut c)
+    let .Some(watch) = c.take() else { assert false; return }
+    let watch_id = vst_watch_id(watch.body)?
+    vision_stream_detach(mut hub, "host", 0)
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS - 1)
+    assert vst_updates(hub, token) == 0
+    vision_stream_attach(mut hub, "host", mut c)
+    let .Some(restored) = c.take() else { assert false; return }
+    assert restored.operation == "send" && vst_watch_id(restored.body)? == watch_id
+    assert restored.body == watch.body
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS * 3)
+    assert vst_updates(hub, token) == 0
+    vision_stream_detach(mut hub, "host", VISION_STREAM_GRACE_MS * 3 - 1)
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS * 4 - 1)
+    assert vst_updates(hub, token) == 1
+    assert vst_vision(hub, token).is_none()
+    assert !vision_stream_has_sender(hub, "host")
+    vision_stream_attach(mut hub,"host",mut c)
+    assert vision_stream_has_sender(hub,"host")
+}
+
+test "shares a watch between panel and popout, fences owners, and restores it on reconnect" {
+    let first = provide { std.sys.Host } { vst_connection()? }
+    let next = provide { std.sys.Host } { vst_connection()? }
+    next.socket = 22
+    let hub = VisionStreamHub.new()
+    vision_stream_attach(mut hub, "host", mut first)
+    let panel = vision_stream_subscribe(mut hub, "host", "thread", mut first)
+    let popout = vision_stream_subscribe(mut hub, "host", "thread", mut first)
+    assert panel != 0 && popout != 0 && panel != popout
+    let .Some(watch) = first.take() else { assert false; return }
+    let watch_id = vst_watch_id(watch.body)?
+    assert first.take().is_none()
+    let frame = vst_frame(watch_id, "null")
+    assert vision_stream_receive(mut hub, "another-host", mut first, frame)
+    assert vst_updates(hub, panel) == 0 && vst_updates(hub, popout) == 0
+    assert vision_stream_receive(mut hub, "host", mut first, frame)
+    assert vst_updates(hub, panel) == 1 && vst_updates(hub, popout) == 1
+    assert vst_vision(hub, panel).is_none() && vst_vision(hub, popout).is_none()
+    assert vision_stream_unsubscribe(mut hub, panel, mut first)
+    assert first.take().is_none()
+    vision_stream_detach(mut hub, "host", 0)
+    assert vst_updates(hub, popout) == 1
+    vision_stream_attach(mut hub, "host", mut next)
+    let .Some(restored) = next.take() else { assert false; return }
+    assert restored.operation == "send" && restored.method == "SEND" && restored.serial == 22
+    assert restored.body == watch.body
+    assert vision_stream_unsubscribe(mut hub, popout, mut next)
+    let .Some(unwatch) = next.take() else { assert false; return }
+    assert unwatch.operation == "send" && unwatch.method == "SEND" && unwatch.serial == 22
+    assert unwatch.body == "{\"type\":\"agent-vision-unwatch\",\"watchId\":${std.json.encode(watch_id)}}"
+    assert next.take().is_none()
+    vision_stream_detach(mut hub, "host", 0)
+}
+
+test "clears the view on time while reconnects keep failing" {
+    let c = provide { std.sys.Host } { vst_connection()? }
+    let hub = VisionStreamHub.new()
+    vision_stream_attach(mut hub, "host", mut c)
+    let token = vision_stream_subscribe(mut hub, "host", "thread", mut c)
+    let .Some(watch) = c.take() else { assert false; return }
+    assert vst_watch_id(watch.body)? != ""
+    vision_stream_detach(mut hub, "host", 0)
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS / 2)
+    vision_stream_detach(mut hub, "host", VISION_STREAM_GRACE_MS / 2)
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS)
+    assert vst_updates(hub, token) == 1
+    assert vst_vision(hub, token).is_none()
+    vision_stream_detach(mut hub, "host", VISION_STREAM_GRACE_MS * 2)
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS * 3)
+    assert vst_updates(hub, token) == 1
+}
+
+test "restores a watch created during a loss grace and clears it with the expiry" {
+    let c = provide { std.sys.Host } { vst_connection()? }
+    let hub = VisionStreamHub.new()
+    vision_stream_attach(mut hub, "host", mut c)
+    vision_stream_detach(mut hub, "host", 0)
+    let token = vision_stream_subscribe(mut hub, "host", "thread", mut c)
+    assert c.take().is_none()
+    vision_stream_advance(mut hub, VISION_STREAM_GRACE_MS)
+    assert vst_updates(hub, token) == 1 && vst_vision(hub, token).is_none()
+    vision_stream_attach(mut hub, "host", mut c)
+    let .Some(watch) = c.take() else { assert false; return }
+    let watch_id = vst_watch_id(watch.body)?
+    assert vision_stream_receive(mut hub, "host", mut c, vst_frame(watch_id, vst_vision_json("https://example.test", true)))
+    assert vst_updates(hub, token) == 2
+    let .Some(vision) = vst_vision(hub, token) else { assert false; return }
+    assert vision.tool_name == "press" && vision.stream_version == .Some(1)
+    assert vision_stream_unsubscribe(mut hub, token, mut c)
+    let .Some(unwatch) = c.take() else { assert false; return }
+    assert vst_watch_id(unwatch.body)? == watch_id
+}
+
+test "keeps a shared watch across a stale unsubscribe and starts a fresh watch after all listeners leave" {
+    let c = provide { std.sys.Host } { vst_connection()? }
+    let hub = VisionStreamHub.new()
+    vision_stream_attach(mut hub, "host", mut c)
+    let panel = vision_stream_subscribe(mut hub, "host", "thread", mut c)
+    let popout = vision_stream_subscribe(mut hub, "host", "thread", mut c)
+    let .Some(first_watch) = c.take() else { assert false; return }
+    let first_id = vst_watch_id(first_watch.body)?
+    assert c.take().is_none()
+    assert vision_stream_unsubscribe(mut hub, panel, mut c)
+    assert c.take().is_none()
+    assert vision_stream_unsubscribe(mut hub, popout, mut c)
+    let .Some(unwatch) = c.take() else { assert false; return }
+    assert unwatch.body == "{\"type\":\"agent-vision-unwatch\",\"watchId\":${std.json.encode(first_id)}}"
+    let fresh = vision_stream_subscribe(mut hub, "host", "thread", mut c)
+    let .Some(second_watch) = c.take() else { assert false; return }
+    let second_id = vst_watch_id(second_watch.body)?
+    assert second_id != first_id
+    assert !vision_stream_unsubscribe(mut hub, popout, mut c)
+    assert c.take().is_none()
+    assert vst_updates(hub, fresh) == 0
+    assert vision_stream_unsubscribe(mut hub, fresh, mut c)
+    let .Some(second_unwatch) = c.take() else { assert false; return }
+    assert second_unwatch.body == "{\"type\":\"agent-vision-unwatch\",\"watchId\":${std.json.encode(second_id)}}"
+}
+
+test "fails closed without session scope, bearer, contract, live socket or valid frame data" {
+    let c = provide { std.sys.Host } { vst_connection()? }
+    let hub = VisionStreamHub.new()
+    c.scopes = protocol.scope_bit("session:operate")
+    vision_stream_attach(mut hub, "", mut c)
+    let token = vision_stream_subscribe(mut hub, "", "thread", mut c)
+    assert c.take().is_none()
+    assert c.request_vision_stream_read("thread", true).is_none()
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    vision_stream_attach(mut hub, "", mut c)
+    let .Some(watch) = c.take() else { assert false; return }
+    let watch_id = vst_watch_id(watch.body)?
+    assert c.vision_stream_receive_frame(vst_frame(watch_id, "null")).is_some()
+    assert c.vision_stream_receive_frame(vst_frame(watch_id, "{\"version\":2}")).is_none()
+    assert !vision_stream_receive(mut hub, "", mut c, vst_frame(watch_id, "{\"version\":2}"))
+    assert vst_updates(hub, token) == 0
+    assert vision_stream_receive(mut hub, "", mut c, vst_frame(watch_id, "null"))
+    assert vst_updates(hub, token) == 1
+    let saved = c.grant.access.clone()
+    c.grant.access = ""
+    assert !c.vision_stream_watch("thread", "watch-x")
+    assert !c.vision_stream_unwatch(watch_id)
+    assert c.request_vision_stream_read("thread", true).is_none()
+    assert c.vision_stream_receive_frame(vst_frame(watch_id, "null")).is_none()
+    c.grant.access = saved
+    c.socket = 0
+    assert !c.vision_stream_watch("thread", "watch-x")
+    assert c.request_vision_stream_read("thread", true).is_none()
+    c.socket = 11
+    c.phase = .Recovering
+    assert !c.vision_stream_watch("thread", "watch-x")
+    assert c.request_vision_stream_read("thread", true).is_none()
+    c.phase = .Live
+    assert c.vision_stream_watch("thread", "watch-x")
+    let .Some(extra) = c.take() else { assert false; return }
+    assert vst_watch_id(extra.body)? == "watch-x"
+    assert !c.vision_stream_watch("thread", "")
+    assert c.take().is_none()
+    let bare = Connection.new()
+    bare.phase = .Live
+    bare.socket = 11
+    bare.grant.access = "test-access"
+    bare.scopes = protocol.ALL_SCOPES
+    assert !bare.vision_stream_watch("thread", "watch-x")
+    assert !bare.vision_stream_unwatch("watch-x")
+    assert bare.request_vision_stream_read("thread", true).is_none()
+    assert bare.vision_stream_receive_frame(vst_frame(watch_id, "null")).is_none()
+    assert bare.take().is_none()
+}
+
+test "reconciles a fallback vision read through the canonical contract and receipt lifecycle" {
+    let c = provide { std.sys.Host } { vst_connection()? }
+    let token = c.request_vision_stream_read("thread-a", true) ?? 0
+    assert token != 0
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-agent-vision" && request.method == "GET"
+    assert request.path == "/api/threads/thread-a/agent-vision?preview=1"
+    assert request.bearer == "test-access" && request.body.is_empty()
+    assert c.accept(request, 200, vst_vision_json("thread-a", false), "")
+    let .Some(reply) = c.receipt(token) else { assert false; return }
+    assert reply.ok() && reply.code == 200 && c.retained == 0
+    let .Some(graph) = c.contract else { assert false; return }
+    let parsed = graph.vision_stream_read_response(reply.data)?
+    let .Some(vision) = parsed.vision else { assert false; return }
+    assert vision.tool_name == "press" && vision.target == .Some("thread-a")
+    let bad_token = c.request_vision_stream_read("thread-a", false) ?? 0
+    assert bad_token != 0
+    let .Some(bad_request) = c.take() else { assert false; return }
+    assert bad_request.path == "/api/threads/thread-a/agent-vision?preview=0"
+    assert c.accept(bad_request, 200, "{\"version\":2}", "")
+    let .Some(bad_reply) = c.receipt(bad_token) else { assert false; return }
+    assert !bad_reply.ok() && bad_reply.error == "invalid-response" && c.retained == 0
+    let saved = c.scopes
+    c.scopes = protocol.scope_bit("session:operate")
+    assert c.request_vision_stream_read("thread-a", true).is_none()
+    assert c.take().is_none()
+    c.scopes = saved
+    c.phase = .Recovering
+    assert c.request_vision_stream_read("thread-a", true).is_none()
+    assert c.take().is_none()
+    c.phase = .Live
+    assert c.request_vision_stream_read("", true).is_none()
+}
+
+test "socket vision delivery is live only on the subscribing connection and releases once per owner" {
+    let c=provide {std.sys.Host} {vst_connection()?}
+    let one=c.subscribe_vision("shared")
+    let two=c.subscribe_vision("shared")
+    let .Some(open)=c.take() else {assert false;return}
+    assert one!=two && c.take().is_none()
+    let id=vst_watch_id(open.body)?
+    let data=vst_frame(id,vst_vision_json("visible",true))
+    assert !c.receive(c.epoch,c.socket+1,true,101,data,"")
+    assert vst_updates(c.vision,one)==0 && vst_updates(c.vision,two)==0
+    assert c.receive(c.epoch,c.socket,true,101,data,"")
+    assert vst_updates(c.vision,one)==1 && vst_updates(c.vision,two)==1
+    assert c.unsubscribe_vision(one) && c.take().is_none()
+    c.advance(500)
+    c.suspend_vision()
+    assert c.vision_deadline()==10500
+    assert c.receive(c.epoch,c.socket,true,101,vst_frame(id,"null"),"")
+    assert vst_updates(c.vision,two)==1 && vst_vision(c.vision,two).is_some()
+    c.advance(10499)
+    assert vst_vision(c.vision,two).is_some()
+    c.advance(10500)
+    assert vst_updates(c.vision,two)==2 && vst_vision(c.vision,two).is_none()
+    c.socket+=1
+    c.epoch+=1
+    c.restore_vision()
+    c.restore_vision()
+    let .Some(restarted)=c.take() else {assert false;return}
+    assert restarted.body==open.body && c.take().is_none()
+    assert c.vision_deadline()==0
+    assert c.unsubscribe_vision(two) && !c.unsubscribe_vision(two)
+    let .Some(close)=c.take() else {assert false;return}
+    assert protocol.required(std.json.Cursor.new(close.body),"type")?=="agent-vision-unwatch"
+    assert vst_watch_id(close.body)?==id && c.take().is_none()
+}
+
+test "vision never reuses a subscription or forwards its thread to another pairing at the same label" {
+    let a=provide {std.sys.Host} {vst_connection()?}
+    let b=provide {std.sys.Host} {vst_connection()?}
+    b.nonce="other-client"
+    let hub=VisionStreamHub.new()
+    vision_stream_attach(mut hub,"key",mut a)
+    let t=vision_stream_subscribe(mut hub,"key","shared",mut a)
+    let .Some(open)=a.take() else {assert false;return}
+    let id=vst_watch_id(open.body)?
+    let frame=vst_frame(id,vst_vision_json("private",true))
+    assert vision_stream_receive(mut hub,"key",mut b,frame)
+    assert vst_updates(hub,t)==0
+    assert vision_stream_receive(mut hub,"key",mut a,frame)
+    assert vst_vision(hub,t).is_some()
+    vision_stream_attach(mut hub,"key",mut b)
+    assert b.take().is_none() && vision_stream_snapshot(hub,t).is_none()
+    assert !vision_stream_unsubscribe(mut hub,t,mut b)
+}

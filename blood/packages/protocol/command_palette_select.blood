@@ -1,0 +1,244 @@
+/// Thread slash-command selection and filtering over validated descriptors.
+/// Scoped preference, skill merging, disabled skills, side-chat reservation and
+/// tier-ordered search live here; provider/local policy arrives as descriptors.
+namespace protocol
+
+/// One already-built GUI-local command registration supplied by the app layer.
+/// `enabled` carries the registration's runtime-scope decision.
+pub struct CommandPaletteRegistration {
+    pub enabled: bool = true
+    pub include_session_commands: bool = false
+    pub commands: Vec<SlashCommand> = []
+    pub actions: Vec<CommandPaletteActionDescriptor> = []
+}
+
+/// Pure thread/draft selection context. Localized command copy and provider
+/// registrations are supplied by callers; no branch names an agent or provider.
+pub struct CommandPaletteContext {
+    pub presentation: str = ""
+    pub supports_side_chat: bool = false
+    pub local_registration: Option<CommandPaletteRegistration> = .None
+    pub skill_commands: Vec<SlashCommand> = []
+    pub disabled_skill_names: Vec<str> = []
+    pub skill_catalog_authoritative: bool = false
+}
+
+/// Build one generic `id - description` GUI command descriptor.
+pub fn command_palette_gui_command(id: str, description: str) -> SlashCommand {
+    SlashCommand {
+        id: id.clone(),
+        label: "${id} - $description",
+        description: description.clone()
+    }
+}
+
+/// The stable skill key used by merge and disabled-skill filtering:
+/// `skillName ?? id`, lowercased.
+pub fn command_palette_skill_key(command: SlashCommand) -> str {
+    if command.skill_name is .Some(value) { return std.text.lower(value) }
+    std.text.lower(command.id)
+}
+
+priv fn pal_in(ids:[str],key:str) -> bool {
+    for id in ids { if id==key { return true } }
+    false
+}
+
+priv fn pal_filter_disabled(commands: [SlashCommand], disabled: [str]) -> Vec<SlashCommand> {
+    let out: Vec<SlashCommand> = []
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        if is_skill_command(command) {
+            let key = command_palette_skill_key(command)
+            if pal_in(disabled,key) { continue }
+        }
+        out.push(command)
+    }
+    move out
+}
+
+priv fn pal_merge_skill_into(mut merged: Vec<SlashCommand>, commands: [SlashCommand]) {
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        if !is_skill_command(command) { continue }
+        let name = command_palette_skill_key(command)
+        let found = merged.len()
+        for j in 0..merged.len() {
+            if command_palette_skill_key(merged[j].clone()) == name {
+                found = j
+                break
+            }
+        }
+        if found < merged.len() {
+            let existing = merged[found].clone()
+            let command_has_path = command.skill_path is .Some(_)
+            let existing_has_path = existing.skill_path is .Some(_)
+            if command_has_path && !existing_has_path {
+                let existing_segment = command_palette_skill_segment(existing)
+                let command_segment = command_palette_skill_segment(command)
+                if existing_segment is .Some(_) && command_segment is .Some(_) {
+                    merged[found] = command
+                }
+            }
+        } else {
+            merged.push(command)
+        }
+    }
+}
+
+priv fn pal_source_commands(thread_commands: Option<Vec<SlashCommand>>,
+    capability_commands: Option<Vec<SlashCommand>>) -> Vec<SlashCommand> {
+    if thread_commands is .Some(items) { return items.clone() }
+    if capability_commands is .Some(items) { return items.clone() }
+    []
+}
+
+priv fn pal_resolve_skill_commands(thread_commands: Option<Vec<SlashCommand>>,
+    capability_commands: Option<Vec<SlashCommand>>, local_skills: [SlashCommand],
+    authoritative: bool, disabled_names: [str]) -> Vec<SlashCommand> {
+    let disabled: Vec<str> = []
+    for i in 0..disabled_names.len() { disabled.push(std.text.lower(disabled_names[i])) }
+    let provider_source = pal_source_commands(thread_commands, capability_commands)
+    let provider_commands = pal_filter_disabled(provider_source, disabled)
+    let local_filtered = pal_filter_disabled(local_skills, disabled)
+    let merged: Vec<SlashCommand> = []
+    pal_merge_skill_into(mut merged, provider_commands)
+    if !authoritative { pal_merge_skill_into(mut merged, local_filtered) }
+    move merged
+}
+
+priv fn pal_dedupe_base(commands: [SlashCommand], skills: [SlashCommand]) -> Vec<SlashCommand> {
+    let seen: Vec<str> = []
+    for i in 0..skills.len() { seen.push(command_palette_skill_key(skills[i].clone())) }
+    let out: Vec<SlashCommand> = []
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        if is_skill_command(command) { continue }
+        let id = std.text.lower(command.id)
+        if seen.contains(id.clone()) { continue }
+        seen.push(id)
+        out.push(command)
+    }
+    move out
+}
+
+priv fn pal_unreserved(command: SlashCommand, reserved: [str]) -> bool {
+    let key = command_palette_skill_key(command)
+    !pal_in(reserved,key)
+}
+
+priv fn pal_filter_unreserved(commands: [SlashCommand], reserved: [str]) -> Vec<SlashCommand> {
+    let out: Vec<SlashCommand> = []
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        if pal_unreserved(command, reserved) { out.push(command) }
+    }
+    move out
+}
+
+/// Resolve the available slash commands for one thread or draft. Session
+/// commands win over the capability fallback (an empty session catalog still
+/// replaces it); GUI registrations own local ordering; side chat appears only
+/// on a GUI surface that offers it and reserves its name everywhere.
+pub fn resolve_available_slash_commands(
+    thread_commands: Option<Vec<SlashCommand>>,
+    capability_commands: Option<Vec<SlashCommand>>,
+    context: Option<CommandPaletteContext>,
+) -> Vec<SlashCommand> {
+    let has_context = false
+    let presentation = ""
+    let supports_side_chat = false
+    let authoritative = false
+    let local_skills: Vec<SlashCommand> = []
+    let disabled_names: Vec<str> = []
+    let local_registration: Option<CommandPaletteRegistration> = .None
+    if context is .Some(value) {
+        has_context = true
+        presentation = value.presentation.clone()
+        supports_side_chat = value.supports_side_chat
+        authoritative = value.skill_catalog_authoritative
+        local_skills = value.skill_commands.clone()
+        disabled_names = value.disabled_skill_names.clone()
+        local_registration = value.local_registration.clone()
+    }
+    let skills = pal_resolve_skill_commands(thread_commands, capability_commands,
+        local_skills, authoritative, disabled_names)
+    let side: Vec<SlashCommand> = []
+    if presentation == "gui" && supports_side_chat {
+        side.push(command_palette_gui_command(SIDE_CHAT_BTW, SIDE_CHAT_COMMAND_LABEL))
+    }
+    let reserved: Vec<str> = []
+    for i in 0..side.len() { reserved.push(command_palette_skill_key(side[i].clone())) }
+
+    if has_context && presentation == "terminal" {
+        let base = pal_source_commands(thread_commands, capability_commands)
+        let deduped = pal_dedupe_base(base, skills)
+        let out: Vec<SlashCommand> = []
+        for i in 0..deduped.len() { out.push(deduped[i].clone()) }
+        for i in 0..skills.len() { out.push(skills[i].clone()) }
+        return move out
+    }
+
+    if local_registration is .Some(reg) {
+        if reg.enabled && has_context && presentation != "terminal" {
+            let local = pal_filter_unreserved(reg.commands, reserved)
+            let session: Vec<SlashCommand> = []
+            if reg.include_session_commands {
+                let seed: Vec<SlashCommand> = []
+                for i in 0..skills.len() { seed.push(skills[i].clone()) }
+                for i in 0..local.len() { seed.push(local[i].clone()) }
+                let thread_only = pal_source_commands(thread_commands, .None)
+                let deduped = pal_dedupe_base(thread_only, seed)
+                for i in 0..deduped.len() {
+                    if pal_unreserved(deduped[i].clone(), reserved) {
+                        session.push(deduped[i].clone())
+                    }
+                }
+            }
+            let out: Vec<SlashCommand> = []
+            for i in 0..side.len() { out.push(side[i].clone()) }
+            for i in 0..local.len() { out.push(local[i].clone()) }
+            for i in 0..session.len() { out.push(session[i].clone()) }
+            for i in 0..skills.len() {
+                if pal_unreserved(skills[i].clone(), reserved) { out.push(skills[i].clone()) }
+            }
+            return move out
+        }
+    }
+
+    let base = pal_source_commands(thread_commands, capability_commands)
+    let deduped = pal_dedupe_base(base, skills)
+    let out: Vec<SlashCommand> = []
+    for i in 0..side.len() { out.push(side[i].clone()) }
+    for i in 0..deduped.len() {
+        if pal_unreserved(deduped[i].clone(), reserved) { out.push(deduped[i].clone()) }
+    }
+    for i in 0..skills.len() {
+        if pal_unreserved(skills[i].clone(), reserved) { out.push(skills[i].clone()) }
+    }
+    move out
+}
+
+/// Filter visible commands by a slash query, ranked prefix, word-start, then
+/// substring while keeping provider order within a tier. A null query yields no
+/// suggestions.
+pub fn filter_slash_commands(commands: [SlashCommand], query: Option<str>) -> Vec<SlashCommand> {
+    let .Some(needle) = query else { return [] }
+    let prefix: Vec<SlashCommand> = []
+    let word: Vec<SlashCommand> = []
+    let sub: Vec<SlashCommand> = []
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        let matched = slash_command_match(command, needle)
+        if matched is .Some(found) {
+            if found.tier == .Prefix { prefix.push(command) }
+            else if found.tier == .WordStart { word.push(command) }
+            else { sub.push(command) }
+        }
+    }
+    let out: Vec<SlashCommand> = []
+    for i in 0..prefix.len() { out.push(prefix[i].clone()) }
+    for i in 0..word.len() { out.push(word[i].clone()) }
+    for i in 0..sub.len() { out.push(sub[i].clone()) }
+    move out
+}

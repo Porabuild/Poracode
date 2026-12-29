@@ -5,6 +5,12 @@ namespace state
 @derive(Copy, Eq)
 pub enum Phase { Disconnected, Discovering, Pairing, Synchronizing, Live, Recovering, Refused }
 
+pub struct AuxEventBatch {
+    pub thread: str
+    pub seq: u64
+    pub events: Vec<protocol.RuntimeEvent>
+}
+
 pub struct Connection {
     priv contract: Option<protocol.Schema> = .None
     pub phase: Phase = .Disconnected
@@ -29,6 +35,9 @@ pub struct Connection {
     pub tools: protocol.ToolCatalog = protocol.ToolCatalog {}
     priv advice: Option<PresentationRead> = .None
     pub mirror: Mirror = Mirror {}
+    pub vision:VisionStreamHub=VisionStreamHub {}
+    pub progress:TaskProgress=TaskProgress {}
+    priv task_sequence:u64=0
     pub terminals: Vec<TerminalFeed> = []
     pub active_terminal: str = ""
     priv frames: Vec<protocol.Request> = []
@@ -41,6 +50,10 @@ pub struct Connection {
     pub model_revision: u64 = 0
     pub show_all_permissions:bool=false
     pub timeline: Timeline = Timeline.new("", "")
+    priv aux_threads: Vec<str> = []
+    priv aux_events: Vec<AuxEventBatch> = []
+    priv aux_overflow: Vec<str> = []
+    priv aux_interests_dirty: bool = false
     pub requests: Vec<protocol.RuntimeEvent> = []
     pub opened_requests:u64=0
     pub controls: Vec<ThreadControl> = []
@@ -102,6 +115,7 @@ pub fn Connection.clock(s:Connection) -> u64 { s.backlog.clock }
 
 pub fn Connection.advance(mut s: Connection, now_ms: u64) {
     s.backlog.advance(now_ms)
+    vision_stream_advance(mut s.vision,now_ms)
 }
 
 pub fn Connection.start(mut s: Connection, move link: protocol.Pairing, device: str)
@@ -156,6 +170,7 @@ pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     if route.body=="raw-upload" {
         let .Some(part)=upload else {fail .Invalid}
         if !part.valid(operation) || !source.is_empty() || !command.is_empty() || s.contract.is_none() {fail .Invalid}
+        if part.transfer && !protocol.transfer_part_matches(part,subpath) {fail .Invalid}
     } else if upload.is_some() {fail .Invalid}
     if s.queue.len() >= 64 || source.len() > 16777216 { fail .Limit }
     let body = s.project_command(operation, source)?
@@ -195,6 +210,11 @@ pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
     }
     if s.demand.dirty && s.phase == .Live && s.frames.is_empty() && s.queue.is_empty() && s.active.is_none() {
         if (try s.sync_git()).is_err() { s.demand.dirty = true }
+    }
+    if s.aux_interests_dirty && s.phase == .Live && s.socket != 0 && s.permits("thread-history") && !s.awaiting_baseline() && s.frames.is_empty() {
+        let primary = s.timeline.thread.clone()
+        s.aux_interests_dirty = false
+        if (try s.follow(primary)).is_err() { s.aux_interests_dirty = true }
     }
     if s.frames.try_remove(0) is .Some(frame) {
         s.frame_bytes -= frame.body.len()
@@ -304,246 +324,6 @@ pub fn Connection.renew(mut s: Connection) fails { protocol.Rejection } {
     s.phase = .Pairing
 }
 
-pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, data: str, leaf: str)
-    fails { std.json.Bad, protocol.Rejection } {
-    if epoch != s.epoch { fail .Stale }
-    let .Some(pending) = s.active else { fail .Stale }
-    if pending.serial != serial { fail .Stale }
-    let op = pending.operation.clone()
-    let path = pending.path.clone()
-    let started = if op == "terminal-start" { protocol.required(std.json.Cursor.new(pending.body), "shellId")? } else { "" }
-    if !s.pin.is_empty() && s.pin != leaf { fail .Transport }
-    if !leaf.is_empty() && s.pin.is_empty() { s.pin = leaf.clone() }
-    s.last_status = code
-    if op == "terminal-write" {
-        // A routed write has a JSON receipt. A pane write uses its input
-        // queue. Neither may be submitted again after an ambiguous failure.
-        s.active = .None
-        if s.complete_json(serial,code,data) {
-            s.jobs.retain {job=>!job.discarded || !job.completed}
-            return
-        }
-        let accepted = code == 200 && (std.json.Cursor.new(data).bool_or("ok", false) ?? false)
-        let _ = s.input_result(serial, accepted)
-        return
-    }
-    let repeated=s.retried.contains(serial)
-    if repeated {s.retried.retain {id=>id!=serial}}
-    if code==401 && !repeated && !pending.bearer.is_empty() && !s.grant.refresh.is_empty() &&
-        !(s.jobs.any {job=>job.serial==serial && (job.no_retry || job.discarded)}) {
-        // An entire parallel upload window can reject the same bearer.
-        // Rotate once, never replay a cancelled request or retry a retry.
-        if s.retry.len()>=protocol.MAX_PARALLEL {fail .Limit}
-        let again=pending.clone()
-        again.bearer=""
-        s.retry.push(move again)
-        s.active = .None
-        if s.phase!=.Pairing {s.renew()?}
-        return
-    }
-    s.active = .None
-    if op=="token-exchange" && code!=200 && !s.grant.refresh.is_empty() &&
-        !protocol.definitive_refresh_grant_refusal(code,data) {
-        s.decline_rotation(code)
-        return
-    }
-    if repeated && code==401 {
-        // A bearer refusal belongs to this operation. It cannot revoke a
-        // successor refresh grant that the owner just issued.
-        let handled:Option<()> = try s.finish_response(op,path,move started,serial,code,data)
-        if handled.is_none() {s.pause_session(code)}
-        return
-    }
-    s.finish_response(op,path,move started,serial,code,data)?
-}
-
-fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,serial:u64,code:u64,data:str)
-    fails {std.json.Bad,protocol.Rejection} {
-    if s.complete_json(serial,code,data) { s.jobs.retain { job => !job.discarded || !job.completed }; return }
-    if op == "thread-item-presentations" {
-        s.finish_advice(code, data)
-        return
-    }
-    if op == "procedure-call" || op == "thread-runtime-procedure" {
-        s.complete_call(serial, code, data)?
-        s.jobs.retain { job => !job.discarded || !job.completed }
-        return
-    }
-    if op == "environment" && code == 404 {
-        s.enqueue("environment-legacy", Command {})?
-        return
-    }
-    let .Some(spec) = protocol.route(op) else { fail .Invalid }
-    if code != spec.status {
-        if op == "browser-state" || op == "browser-command" {
-            s.mirror.pending = false
-            s.mirror.failed = true
-            return
-        }
-        if op == "thread-send" || op == "thread-command" || op == "thread-runtime-command" ||
-            op == "thread-start-existing" || op == "thread-runtime-start" {
-            s.sending = false
-            s.send_failed = true
-            return
-        }
-        if op == "thread-history" {
-            if s.history_read == serial {
-                s.timeline.loading = false
-                s.timeline.last_error = "history"
-                s.backlog.clear()
-                s.history_read = 0
-            }
-            return
-        }
-        if op == "thread-interrupt" {
-            s.timeline.last_error = "interrupt"
-            return
-        }
-        if op == "project-command" {
-            s.mutating = false
-            return
-        }
-        fail .Transport
-    }
-    match op {
-        "environment" | "environment-legacy" => {
-            let host = protocol.environment(data)?
-            let body=if s.resuming.is_none() {protocol.token_request(s.credential,host.scopes,s.metadata)?} else {""}
-            s.credential = ""
-            s.host_id = host.id.clone()
-            s.label = host.label.clone()
-            s.scopes = protocol.known_scopes(host.scopes)
-            s.supports_input = protocol.terminal_feed_capabilities(host).terminal_input
-            s.bounded = host.bounded
-            if s.contract is .Some(graph) && !host.tool_presentation.is_empty() {
-                let read: Option<protocol.ToolCatalog> = try graph.tool_catalog(host.tool_presentation)
-                if read is .Some(catalog) { s.tools = move catalog }
-            }
-            s.descriptor = .Some(move host)
-            if std.mem.replace(mut s.resuming,.None) is .Some(record) {
-                if record.endpoint!=s.endpoint || record.owner!=s.host_id {fail .Stale}
-                s.install_grant(move record.credentials)?
-                return
-            }
-            s.phase = .Pairing
-            s.enqueue("token-exchange", Command { body: move body })?
-        }
-        "token-exchange" => {
-            s.install_grant(protocol.tokens(data)?)?
-        }
-        "shell-snapshot" => {
-            let next = snapshot(data)?
-            let live=serial==s.refresh_serial
-            if live {
-                s.refresh_serial=0
-                if s.socket==0 || s.phase!=.Live || next.seq<s.cursor ||
-                    (!s.origin.is_empty() && next.origin!=s.origin) {
-                    // A racing snapshot cannot undo a later event or join
-                    // two host instances. Re-establish a full baseline.
-                    s.reconnect(true)?
-                    return
-                }
-            }
-            s.refresh_due=false
-            if s.recovering {
-                // A history snapshot cannot prove that a pending approval from a
-                // previous stream is still actionable after a replay gap.
-                s.requests.clear()
-                s.controls.clear()
-                s.timeline = Timeline.new(s.timeline.thread, s.nonce)
-                s.history_read = 0
-                s.history_opened = 0
-                s.history_prompt_changed = false
-                s.backlog.clear()
-                s.timeline.loading = false
-                s.advice = .None
-            }
-            s.cursor = next.seq
-            s.origin = next.origin.clone()
-            s.workspace = move next
-            s.project_generation += 1
-            s.demand.tree_revision = 0
-            s.first_pages(std.json.Cursor.new(data))?
-            s.project_seq = s.cursor
-            s.thread_seq = s.cursor
-            s.agent_seq = 0
-            s.windows_agents_seq=0
-            s.wsl_agents_seq=0
-            s.revision += 1
-            if live {
-                if !s.timeline.thread.is_empty() && s.permits("thread-history") {
-                    let id=s.timeline.thread.clone()
-                    s.select_thread(id)?
-                }
-                s.hydrate()?
-                s.continue_pages()?
-            } else {
-                s.phase = .Synchronizing
-                s.enqueue("websocket-ticket", Command {})?
-            }
-        }
-        "browser-state" | "browser-command" => s.browser_result(op, data)?
-        "thread-list" => s.accept_threads(data)?
-        "project-list" => s.accept_projects(data)?
-        "websocket-ticket" => open_socket(mut s, data)?
-        "agent-statuses" => {
-            if s.agent_seq <= s.active_seq {
-                s.providers = agents(data)?
-                s.native_loaded = true
-                s.wsl_loaded = true
-                s.refresh_picker()?
-            }
-        }
-        "settings-read" | "settings-write" => s.publish_settings(op, data)?
-        "terminal-start" | "terminal-resize" | "terminal-close" => {
-            if !std.json.Cursor.new(data).field("ok")?.as_bool()? { fail .Transport }
-            if op == "terminal-start" {
-                s.watch_terminal(started, true)?
-                s.active_terminal = move started
-            }
-            if op == "terminal-close" { s.close_received(path)? }
-        }
-        "thread-history" => s.publish_history(serial, data)?
-        "thread-runtime-start" | "thread-start-existing" => {
-            s.sending = false
-            s.send_failed = (std.json.Cursor.new(data).str_or("threadId","") ?? "") != s.sending_to
-            if !s.send_failed {
-                s.pending_prompt = ""
-                if s.sending_to == s.timeline.thread && s.socket != 0 {
-                    let id = s.timeline.thread.clone()
-                    s.read_thread(id)?
-                }
-            }
-        }
-        "thread-command" | "thread-runtime-command" | "thread-send" => {
-            s.sending = false
-            s.send_failed = !std.json.Cursor.new(data).field("ok")?.as_bool()?
-            if !s.send_failed {
-                s.pending_prompt = ""
-                s.starting = false
-                if op != "thread-send" && s.sending_to == s.timeline.thread && s.socket != 0 {
-                    let id = s.timeline.thread.clone()
-                    s.read_thread(id)?
-                }
-            }
-        }
-        "thread-interrupt" => { if !std.json.Cursor.new(data).field("ok")?.as_bool()? { fail .Transport } }
-        "project-command" => {
-            s.mutating = false
-            if s.project_seq <= s.active_seq {
-                let row = std.json.Cursor.new(data)
-                if row.opt_field("projects")? is .Some(rows) {
-                    s.workspace.projects = project_list(rows)?
-                    s.project_generation += 1
-                    s.workspace.index_threads()
-                    s.revision += 1
-                } else { s.reconnect(true)? }
-            }
-        }
-        _ => fail .Invalid
-    }
-}
-
 pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rejection } {
     if s.grant.access.is_empty() { fail .Grant }
     for pane in mut s.terminals {
@@ -557,7 +337,9 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
     s.signals=HostSignals {}
     s.frames.clear()
     s.frame_bytes = 0
+    s.aux_events.clear()
     s.mirror.suspend()
+    s.suspend_vision()
     if s.active.is_some() || !s.parts.is_empty() || !s.queue.is_empty() {
         s.deferred_recovery = .Some(fresh || (s.deferred_recovery ?? false))
         s.socket = 0
@@ -578,6 +360,7 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
 
 priv fn Connection.reset_restart_state(mut s: Connection) {
     s.signals=HostSignals {}
+    s.drop_active_tasks()
     let thread = s.timeline.thread.clone()
     let nonce = s.nonce.clone()
     s.timeline = Timeline.new(thread, nonce)
@@ -589,6 +372,10 @@ priv fn Connection.reset_restart_state(mut s: Connection) {
     s.history_opened = 0
     s.history_prompt_changed = false
     s.backlog.clear()
+    s.aux_events.clear()
+    for tid in s.aux_threads {
+        if !s.aux_overflow.contains(tid) { s.aux_overflow.push(tid.clone()) }
+    }
     s.workspace.git = GitState {}
     s.workspace.git_summaries = ""
     s.workspace.summaries = std.OrderedMap.new<str, protocol.Summary>()
@@ -724,6 +511,7 @@ pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
         }
         "terminal-output" | "terminal-watch-result" | "terminal-watch-baseline-chunk" => s.terminal_message(data)?
         "browser-state" | "browser-frame" | "browser-mirror-status" => s.browser_message(data)?
+        "agent-vision-frame" => if !s.accept_vision(data) {fail .Invalid}
         "pong" => { let _ = protocol.pong(row)? }
         _ => ()
     }

@@ -1,0 +1,32 @@
+namespace state
+
+test "captures the element that owned focus when search opens" {
+    let palette = KeyCatalogPalette {}
+    palette.open("origin")
+    assert palette.is_open && palette.origin == "origin"
+    // Focus moves into the palette; the stored origin is an opaque element
+    // identity supplied by the UI adapter and is never replaced by focus.
+    let palette_focus = "palette"
+    assert palette_focus != palette.origin && palette.origin == "origin"
+}
+
+test "does not replace the origin when an open palette is opened again" {
+    let palette = KeyCatalogPalette {}
+    palette.open("origin")
+    palette.open("palette")
+    assert palette.is_open && palette.origin == "origin"
+    palette.close()
+    assert !palette.is_open && palette.origin.is_empty()
+    palette.open("palette")
+    assert palette.is_open && palette.origin == "palette"
+}
+
+test "toggle closes an open palette and captures a new origin when reopening" {
+    let palette = KeyCatalogPalette {}
+    palette.toggle("origin")
+    assert palette.is_open && palette.origin == "origin"
+    palette.toggle("palette")
+    assert !palette.is_open && palette.origin.is_empty()
+    palette.toggle("palette")
+    assert palette.is_open && palette.origin == "palette"
+}

@@ -1,0 +1,233 @@
+/// Start a conversation in its own checkout. The thread is created first, so
+/// the user sees it while the worktree is made; the agent starts last. The
+/// launch does not depend on which conversation is open.
+namespace state
+
+pub struct WorktreeStart {
+    pub project: Project
+    pub draft: Draft
+    pub choice: CheckoutChoice = CheckoutChoice {}
+    pub refs: CheckoutRefs = CheckoutRefs {}
+}
+
+@derive(Copy, Eq)
+pub enum WorktreeOutcome { Pending, Accepted, Failed, Uncertain, Cancelled }
+
+/// What one step of a launch leaves to the caller.
+pub struct WorktreeStep {
+    pub changed: bool = false
+    pub outcome: WorktreeOutcome = .Pending
+    pub message: str = ""
+    /// The uncommitted changes stayed behind.
+    pub left_changes: bool = false
+    pub setup: Option<LaunchSetupScript> = .None
+}
+
+pub struct WorktreeLaunch {
+    pub thread: str = ""
+    pub prompt: str = ""
+    priv flow: LaunchIntent = LaunchIntent {}
+    priv authority: TreeAuthority = TreeAuthority {}
+    priv adding: u64 = 0
+    priv bring: bool = false
+}
+
+pub fn WorktreeLaunch.new() -> WorktreeLaunch { WorktreeLaunch {} }
+
+pub fn WorktreeLaunch.active(s: WorktreeLaunch) -> bool { !s.thread.is_empty() }
+
+/// True from the first request until the host knows the worktree.
+pub fn WorktreeLaunch.provisioning(s: WorktreeLaunch) -> bool {
+    s.active() && s.flow.draft.creates_worktree &&
+        (s.flow.draft.phase == "creating" || s.flow.draft.phase == "waiting_worktree" || s.flow.draft.phase == "setting_worktree")
+}
+
+priv const BRANCH_ADJECTIVES: str = "awesome brave calm daring eager fair gentle happy keen lively merry noble polite quiet royal sharp swift tender vivid warm bold clear fresh grand bright clever cosmic crisp golden honest nimble quick silver steady sunny tidy"
+priv const BRANCH_NOUNS: str = "albatross badger condor dolphin eagle falcon gazelle heron ibis jaguar kestrel lemur marten newt otter puma quail raven stork tern viper wren yak zebra beacon comet ember harbor lantern meteor meadow pixel summit willow"
+
+@overflow(wrap)
+priv fn branch_mix(value: u64) -> u64 {
+    let z = value + 0x9e3779b97f4a7c15u64
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31)
+}
+
+@overflow(wrap)
+priv fn branch_seed(text: str) -> u64 {
+    let state = 0xcbf29ce484222325u64
+    for i in 0..text.len() { state = (state ^ text.byte(i).to_u64()) * 0x100000001b3u64 }
+    state
+}
+
+priv fn branch_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in text.split(" ") { out.push(word.clone()) }
+    out
+}
+
+/// `poracode/<adjective>-<noun>-<8 hex>`, the scheme every client uses.
+pub fn worktree_branch_name(seed: str) -> str {
+    let first = branch_mix(branch_seed(seed))
+    let second = branch_mix(first)
+    let third = branch_mix(second)
+    let adjectives = branch_words(BRANCH_ADJECTIVES)
+    let nouns = branch_words(BRANCH_NOUNS)
+    let digits = "0123456789abcdef"
+    let tail = ""
+    for i in 0..8u64 {
+        let at = (third >> (i * 4)) & 15
+        tail.push(digits[at..at + 1])
+    }
+    "poracode/${adjectives[first % adjectives.len()]}-${nouns[second % nouns.len()]}-$tail"
+}
+
+priv fn copy_patterns(project: Project) -> Vec<str> {
+    let out: Vec<str> = []
+    if project.raw.is_empty() { return out }
+    let .Some(scripts) = std.json.Cursor.new(project.raw).opt_field("scripts") ?? .None else { return out }
+    let .Some(rows) = scripts.opt_field("worktreeCopyPatterns") ?? .None else { return out }
+    while (rows.next_elem() ?? .None) is .Some(row) {
+        let text = row.as_str() ?? ""
+        if !text.is_empty() { out.push(move text) }
+    }
+    out
+}
+
+pub fn WorktreeLaunch.begin(mut s: WorktreeLaunch, mut c: Connection, start: WorktreeStart) -> bool {
+    if s.active() || c.socket == 0 || !start.choice.worktree { return false }
+    if start.choice.path.is_empty() && !c.can_call("gitAddWorktree") { return false }
+    // The plain start validates the same choices and encodes them once.
+    let .Some(plan) = prepare_thread_start(c, start.draft) else { return false }
+    let body = std.json.Cursor.new(plan.command.body)
+    let config = protocol.field_json(body, "config") ?? ""
+    let parsed: Option<Vec<protocol.PromptSegment>> = try protocol.parse_prompt_segments(protocol.field_json(body, "segments") ?? "[]")
+    let .Some(segments) = parsed else { return false }
+    if config.is_empty() { return false }
+    let made = start.choice.path.is_empty()
+    let input = LaunchDraftInput {
+        project: start.project.clone(), host: launch_host_managed(true), thread_id: plan.thread.clone()
+        agent_kind: start.draft.provider.clone(), config: move config
+        prompt: body.str_or("prompt", "") ?? "", segments: move segments, presentation: start.draft.presentation.clone()
+        existing_worktree_path: start.choice.path.clone()
+        worktree_branch: if made { worktree_branch_name(plan.thread) } else { start.choice.branch.clone() }
+        worktree_base_branch: if made { start.choice.start(start.refs) } else { "" }
+        worktree_is_new_branch: made
+        worktree_transfer_uncommitted: made && start.choice.mode(start.refs) == .WorktreeWithChanges
+    }
+    s.flow = launch_intent_new("${c.nonce}-${c.epoch}-${c.next_id}")
+    let prompt = input.prompt.clone()
+    s.bring = input.worktree_transfer_uncommitted
+    if !launch_intent_begin_draft(mut s.flow, mut c, input) { s = WorktreeLaunch {}; return false }
+    s.thread = plan.thread.clone()
+    s.prompt = move prompt
+    s.authority = tree_authority_capture(c)
+    if s.flow.draft.thread_value.clone() is .Some(row) {
+        row.status = "launching"
+        if (try c.workspace.threads.insert(0, row.clone())).is_err() { c.workspace.threads.push(move row) }
+        c.workspace.index_threads()
+        c.revision += 1
+    }
+    let step = WorktreeStep {}
+    s.apply(mut c, mut step)
+    true
+}
+
+priv fn WorktreeLaunch.row(s: WorktreeLaunch, c: Connection) -> Option<Thread> {
+    for row in c.workspace.threads { if row.id == s.thread { return .Some(row.clone()) } }
+    .None
+}
+
+/// Carry out what the flow decided since the last step.
+priv fn WorktreeLaunch.apply(mut s: WorktreeLaunch, mut c: Connection, mut step: WorktreeStep) {
+    let effects = launch_intent_take_effects(mut s.flow)
+    for request in effects.worktree_requests {
+        let options = protocol.NewWorktree {
+            branch: request.branch.clone(), create: request.create_branch, start: request.start_point.clone()
+            transfer: request.transfer_uncommitted, copy: request.keep_changes_in_source, ignored: copy_patterns(request.project)
+        }
+        let fields: Option<str> = try options.fields()
+        let token: Option<u64> = if fields is .Some(extra) {
+            try c.call("gitAddWorktree", "{\"projectLocation\":${request.project.location}$extra}")
+        } else { .None }
+        if token is .Some(value) { s.adding = value }
+        else { let _ = launch_intent_worktree_failed(mut s.flow, mut c, "", .Unclassified) }
+        step.changed = true
+    }
+    for removal in effects.worktree_removals {
+        // Made for this conversation a moment ago, which is gone. The branch stays.
+        let fields = ",\"path\":${std.json.encode(removal.path)},\"expectedBranch\":${std.json.encode(removal.branch)},\"force\":true,\"deleteBranch\":false"
+        let sent: Option<u64> = try c.call("gitRemoveWorktree", "{\"projectLocation\":${removal.project.location}$fields}")
+        if sent is .Some(token) { c.release_read(token) }
+        step.changed = true
+    }
+    for change in effects.thread_worktree_updates {
+        for row in mut c.workspace.threads {
+            if row.id != change.thread_id { continue }
+            row.worktree = change.path.clone()
+            row.worktree_branch = change.branch.clone()
+        }
+        c.workspace.index_threads()
+        c.revision += 1
+        step.changed = true
+    }
+    for change in effects.runtime_updates {
+        for row in mut c.workspace.threads {
+            if row.id != change.thread { continue }
+            if !change.status.is_empty() { row.status = change.status.clone() }
+            row.error = change.error_message.clone()
+        }
+        c.revision += 1
+        step.changed = true
+    }
+    for script in effects.setup_scripts { step.setup = .Some(script.clone()) }
+}
+
+/// Take the host's answers. Returns what is left to do on the client.
+pub fn WorktreeLaunch.update(mut s: WorktreeLaunch, mut c: Connection) -> WorktreeStep {
+    let step = WorktreeStep {}
+    if !s.active() { return step }
+    if !tree_authority_matches(s.authority, c) {
+        // Another host session cannot answer. The draft goes back to the
+        // user, and the host's own list says what became of the thread.
+        step.changed = true
+        step.outcome = .Uncertain
+        s = WorktreeLaunch {}
+        return step
+    }
+    let now = c.clock()
+    if s.adding != 0 {
+        if c.receipt(s.adding) is .Some(reply) {
+            s.adding = 0
+            step.changed = true
+            let data = std.json.Cursor.new(reply.data)
+            let path = data.str_or("path", "") ?? ""
+            if reply.ok() && !path.is_empty() {
+                step.left_changes = s.bring && !(data.bool_or("changesTransferred", true) ?? true)
+                let row = s.row(c)
+                let _ = launch_intent_worktree_ready(mut s.flow, mut c, path, "", row, now)
+            } else {
+                let error: protocol.HandoffOutcomeError = if reply.possibly_applied() || reply.ok() {
+                    .Remote { chain: [protocol.HandoffOutcomeFailure { status: reply.code, code: "command_outcome_uncertain", may_have_committed: .Some(true) }] }
+                } else { .Unclassified }
+                let _ = launch_intent_worktree_failed(mut s.flow, mut c, reply.explanation().to_owned(), error)
+            }
+        }
+    }
+    if launch_intent_update_draft(mut s.flow, mut c, now) { step.changed = true }
+    s.apply(mut c, mut step)
+    let phase = s.flow.draft.phase.clone()
+    step.outcome = match phase {
+        "accepted" => .Accepted
+        "failed" => .Failed
+        "uncertain" => .Uncertain
+        "cancelled" => .Cancelled
+        _ => .Pending
+    }
+    if step.outcome != .Pending {
+        step.changed = true
+        step.message = s.flow.draft.error.clone()
+        s = WorktreeLaunch {}
+    }
+    step
+}

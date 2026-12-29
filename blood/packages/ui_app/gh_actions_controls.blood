@@ -48,11 +48,11 @@ priv fn gh_ui_accent_color(tone: protocol.Tone, t: hero.theme.Theme) -> hero.cor
     }
 }
 
-priv fn gh_ui_status_icon(mut v: ui.View<Msg>, key: str, status: str, conclusion: str, t: hero.theme.Theme, side: f32) {
+priv fn gh_ui_status_icon(s: Model, mut v: ui.View<Msg>, key: str, status: str, conclusion: str, t: hero.theme.Theme, side: f32) {
     let tone = protocol.run_tone(status, conclusion)
     if tone == .Success { draw_icon(mut v, key, .CircleCheck, side, t.success, "") }
     else if tone == .Danger { draw_icon(mut v, key, .CircleX, side, t.danger, "") }
-    else if tone == .Accent { hero.spinner(mut v, key, "", t, .Accent, side) }
+    else if tone == .Accent { pixel_loader(s, mut v, key, side, t.accent) }
     else if tone == .Warning { draw_icon(mut v, key, .Clock, side, t.warning, "") }
     else {
         let done = std.text.lower(conclusion)

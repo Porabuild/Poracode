@@ -53,6 +53,8 @@ pub struct LoginSessionFlow {
 /// named `LoginSessionIntent` values, while completion markers, URL handoff,
 /// timers and overlay state are reduced deterministically.
 pub struct LoginSessionState {
+    /// Keeps shell ids and completion tokens unique across clients of a host.
+    pub id_prefix: str = ""
     pub sequence: u64 = 0
     pub next_flow_id: u64 = 1
     pub flows: Vec<LoginSessionFlow> = []
@@ -63,6 +65,10 @@ pub struct LoginSessionState {
 }
 
 pub fn LoginSessionState.new() -> LoginSessionState { LoginSessionState {} }
+
+priv fn login_session_key(s: LoginSessionState, seq: u64) -> str {
+    if s.id_prefix.is_empty() { "$seq" } else { "${s.id_prefix}-$seq" }
+}
 
 pub fn login_session_location_remote_id(location_json: str) -> str {
     let parsed: Option<str> = try {
@@ -220,8 +226,8 @@ pub fn LoginSessionState.start_login(mut s: LoginSessionState, project: LoginSes
     let seq = s.sequence
     let flow_id = s.next_flow_id
     s.next_flow_id += 1
-    let shell_id = "login:${seq}"
-    let token = "lc_${seq}"
+    let shell_id = "login:${login_session_key(s, seq)}"
+    let token = "lc_${login_session_key(s, seq)}"
     let kind = project.kind.clone()
     if kind != "windows" && kind != "wsl" && kind != "posix" { kind = "posix" }
     let remote_server_id = if !project.location_remote_server_id.is_empty() {
@@ -281,8 +287,8 @@ pub fn LoginSessionState.start_install(mut s: LoginSessionState, project: LoginS
     let flow_id = s.next_flow_id
     s.next_flow_id += 1
     let base_purpose = if background { "update" } else { "install" }
-    let shell_id = "${base_purpose}:${seq}"
-    let token = "lc_${seq}"
+    let shell_id = "${base_purpose}:${login_session_key(s, seq)}"
+    let token = "lc_${login_session_key(s, seq)}"
     let kind = project.kind.clone()
     if kind != "windows" && kind != "wsl" && kind != "posix" { kind = "posix" }
     let remote_server_id = if !project.location_remote_server_id.is_empty() {

@@ -1,0 +1,59 @@
+/// Unsent drafts live in localStorage under the names the released client
+/// uses, so switching clients keeps them.
+namespace app_web
+
+priv fn put_text(value:str,mut out:[u8]) -> u32 {
+    if out.len()>=value.len() {for i in 0..value.len() {out[i]=value.byte(i)}}
+    value.len().to_u32()
+}
+
+priv fn text_at(root:std.json.Cursor,key:str) -> Option<str> {
+    let found:Option<str> = try {
+        match root.get_field(key)? {
+            .Some(value)=>.Some(value.as_str()?)
+            .None=>.None
+        }
+    } catch { std.json.Bad { .. } => .None }
+    found
+}
+
+/// 1 loads the stored drafts, 2 saves against what is stored now, 3 reports a
+/// failed write, 4 reports a change made by another window.
+@export("poracode_drafts_input")
+pub fn drafts_input(handle:u64,mode:u32,input:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if input.len()>state.DRAFT_STORE_LIMIT {return false}
+    let .Ok(text)=try std.text.from_utf8_slice(input) else {return false}
+    let root=std.json.Cursor.new(text)
+    match mode {
+        1=>s.model.unsent.store.load(root.str_or("writer","web")??"web",protocol.field_json(root,"entries")??"[]")
+        2=>{
+            s.model.unsent.store.refresh(protocol.field_json(root,"entries")??"[]")
+            s.model.save_drafts()
+        }
+        3=>s.model.draft_rejected(text)
+        4=>{
+            let key=text_at(root,"key")??""
+            let old=text_at(root,"old")
+            let new=text_at(root,"new")
+            s.model.unsent.store.observe(key,old,new)
+        }
+        _=>return false
+    }
+    invalidate_frame(mut s)
+    true
+}
+
+/// 0 answers whether a save is wanted, 1 returns the writes of the last save.
+@export("poracode_drafts_output")
+pub fn drafts_output(handle:u64,mode:u32,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if mode==0 {return if s.model.unsent.store.wanted {1u32} else {0u32}}
+    if s.model.unsent.store.changes.is_empty() {return 0}
+    let value=std.json.encode(s.model.unsent.store.changes)
+    let n=put_text(value,mut out)
+    if out.len()>=value.len() {s.model.unsent.store.changes.clear()}
+    n
+}

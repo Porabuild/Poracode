@@ -7,7 +7,7 @@ const REQUEST_MARKDOWN:u64=std.u64.MAX-1
 
 priv fn rich_revision(s:Model,item:u64) -> u64 {
     if item==REQUEST_MARKDOWN {return s.requests.generation}
-    if item==EDITOR_MARKDOWN {s.explorer.generation} else {s.connection.timeline.revision}
+    if item==EDITOR_MARKDOWN {s.explorer.generation} else {s.feed_revision(item)}
 }
 
 priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaColor {
@@ -51,7 +51,6 @@ priv fn piece_style(t: hero.theme.Theme, part: state.RichPiece, code: bool, face
     }
 }
 
-@derive(Copy)
 priv struct SourceLine {
     item: u64
     block: u64
@@ -60,6 +59,11 @@ priv struct SourceLine {
     toolbar_width: f32 = 0.0
     toolbar_height: f32 = 0.0
     pan_limit: u64 = 0
+    /// Stop after this many rows. The caller clips what is left.
+    max_rows: u64 = std.u64.MAX
+    /// Find is open and this message has matches; `find` is the current one.
+    marks: bool = false
+    find: Option<FindSpot> = .None
 }
 
 pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
@@ -107,6 +111,21 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
     let skip = if code && !block.wrap { std.num.min(block.left,spec.pan_limit) } else { 0u64 }
     for i in 0..line.parts.len() {
         let part = line.parts[i]
+        if part.chip is .Some(kind) {
+            let w = prompt_chip_width(s,mut v,part,kind,base)
+            if x > 0.5 && w > available - x + 0.5 {
+                v.end(move group)
+                if rows >= spec.max_rows { return rows + 1 }
+                ordinal += 1
+                group = v.open_row_ix(ordinal,row)
+                rows += 1
+                x = 0.0
+            }
+            ordinal += 1
+            prompt_chip(s,mut v,ordinal,part,kind,std.f32.min(w,available),base)
+            x += w
+            continue
+        }
         let face = rich_font(part,block.level,base)
         let style = v.style(piece_style(s.theme,part,code,face))
         let text = part.text
@@ -143,6 +162,11 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
             if end > start {
                 ordinal += 1
                 let bounds = ui.Box { h:.Fixed(height), w:.Fixed(std.f32.max(1.0,w)), align:.Center }
+                if spec.marks {
+                    v.stack_at("marks",ordinal,ui.Box { w:.Fixed(0.0),h:.Fixed(height) }) { mut v =>
+                        find_marks(s,mut v,text,start,end,face,height,spec.block,spec.line,i,spec.find)
+                    }
+                }
                 v.row_at("run",ordinal,bounds) { mut v =>
                     if part.link.is_empty() {
                         v.text_box("value",text[start..end],.Fixed(std.f32.max(1.0,w + 1.0)),.Fixed(height),style)
@@ -159,6 +183,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
             }
             if end < text.len() {
                 v.end(move group)
+                if rows >= spec.max_rows { return rows + 1 }
                 ordinal += 1
                 group = v.open_row_ix(ordinal, row)
                 if rows.to_f32()*height >= spec.toolbar_height { available = std.f32.max(1.0,spec.width) }
@@ -173,7 +198,7 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
     rows
 }
 
-priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32) {
+priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32, limit_height: f32, found: SourceLine) -> f32 {
     let t = page_theme(s)
     let small = compact(s.surface, v.width())
     let side: f32 = if small || (s.surface != .Desktop && s.coarse_pointer) { 44.0 } else { 24.0 }
@@ -189,11 +214,13 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
     let copied = s.selection.block==.Some(index) && (if item==EDITOR_MARKDOWN {
         s.selection.owner==s.explorer.ui.preview_owner
     } else if item==REQUEST_MARKDOWN {s.selection.owner==s.request_ui.copy_owner}
-    else {item<s.connection.timeline.items.len() && s.selection.owner==s.connection.timeline.items[item].id})
+    else {let owner=s.feed_item_id(item); !owner.is_empty() && s.selection.owner==owner})
     let bg = ui.Style {
         bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true
         border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w:1.0
     }
+    let line_height = size*1.375
+    let body = 0.0f32
     v.stack("code", ui.Box { style:v.style(bg) }) { mut v =>
         v.col("source",ui.Box { pad:ui.Insets.xy(1.0 + size * 0.5,1.0 + size * 0.375), min_h:corner,justify:.Center }) { mut v =>
             if limit > 0 && !block.wrap {
@@ -217,12 +244,15 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
             }
             let remaining = corner-2.0-size*0.375
             for k in 0..block.lines.len() {
+                if limit_height > 0.0 && body > limit_height { break }
                 v.col_ix(k,ui.Box {}) { mut v =>
                     let count = render_line(s,mut v,block.lines[k],block,SourceLine {
                         item,block:index,line:k,width:body_width,toolbar_height:remaining
                         toolbar_width:2.0*side,pan_limit:limit
+                        marks:found.marks,find:found.find
                     })
-                    remaining -= count.to_f32()*size*1.375
+                    remaining -= count.to_f32()*line_height
+                    body += count.to_f32()*line_height
                 }
             }
         }
@@ -250,31 +280,49 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
             }))
         }
     }
+    std.f32.max(corner,body + 2.0 + size*0.75)
 }
 
-priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, item:u64, width:f32) {
-    if block.columns == 0 { return }
+priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, item:u64, width:f32, spec:SourceLine) -> f32 {
+    if block.columns == 0 { return 0.0 }
     let rows = block.lines.len() / block.columns
     let w = std.f32.max(1.0,width / block.columns.to_f32() - 12.0)
+    let height = 0.0f32
     for r in 0..rows {
+        let most = 1u64
         let bg = if r == 0 { s.theme.default } else if r % 2 == 0 { page_theme(s).background } else { page_theme(s).surface }
         v.row_ix(r,ui.Box { style:v.style(ui.Style { bg:.Some(hero.ink(bg)),clip_children:true }) }) { mut v =>
             for col in 0..block.columns {
                 let line = r * block.columns + col
                 v.col_ix(col,ui.Box { w:.Fill,pad:ui.Insets.xy(6.0,4.0) }) { mut v =>
-                    let _ = render_line(s,mut v,block.lines[line],block,SourceLine { item,block:index,line,width:w })
+                    let count = render_line(s,mut v,block.lines[line],block,SourceLine { item,block:index,line,width:w,marks:spec.marks,find:spec.find })
+                    most = std.num.max(most,count)
                 }
             }
         }
+        height += most.to_f32()*markdown_base(s,item)*1.375 + 8.0
     }
+    height
 }
 
-pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item: u64, width: f32) {
+/// Returns the drawn height. With a limit, drawing stops just past it: a
+/// folded message costs its visible lines, not its whole text. `first` and
+/// `last` draw one part of a document that holds several texts.
+pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item: u64, width: f32, limit: f32 = 0.0,
+    first: u64 = 0, last: u64 = std.u64.MAX) -> f32 {
     let base=markdown_base(s,item)
-    for index in 0..doc.blocks.len() {
+    let height = 0.0f32
+    let found=SourceLine {item,block:0,line:0,width}
+    if feed_of(item)==FEED_MAIN && s.find_chat_has_highlights() && item<s.connection.timeline.items.len() &&
+        s.find_chat_item_has_match(s.connection.timeline.items[item].id) {
+        found.marks=true
+        found.find=s.find_spot(doc,s.connection.timeline.items[item].id)
+    }
+    for index in first..std.num.min(last, doc.blocks.len()) {
+        if limit > 0.0 && height > limit { break }
         let block = doc.blocks[index]
         let indent = block.indent.to_f32() * base * 1.5 + block.depth.to_f32() * 14.0
-        let gap: f32 = if index == 0 { 0.0 }
+        let gap: f32 = if index == first { 0.0 }
             else if block.kind==.Heading {
                 std.f32.max(heading_size(base,block.level)*0.6,if doc.blocks[index-1].tight {base*0.75} else {0.0})
             } else if doc.blocks[index-1].kind==.Heading {heading_size(base,doc.blocks[index-1].level)*0.2}
@@ -283,11 +331,12 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
             } else if doc.blocks[index - 1].tight { base * 0.75 + 1.0 }
             else if block.tight { 16.0 } else { 12.0 }
         let length = std.f32.max(1.0,width - indent)
+        height += gap
         v.col_at("markdown",index,ui.Box { pad:ui.Insets { top:gap } }) { mut v =>
             match block.kind {
-                .Code => markdown_code(s,mut v,index,block,item,length)
-                .Table => table(s,mut v,block,index,item,length)
-                .Rule => v.spacer("rule",.Fill,.Fixed(12.0))
+                .Code => height += markdown_code(s,mut v,index,block,item,length,limit,found)
+                .Table => height += table(s,mut v,block,index,item,length,found)
+                .Rule => { v.spacer("rule",.Fill,.Fixed(12.0)); height += 12.0 }
                 .Paragraph | .Heading => {
                     let left = if block.marker.is_empty() { indent } else { std.f32.max(0.0,indent - 18.0) }
                     v.row("paragraph",ui.Box { pad:ui.Insets { left },align:.Start }) { mut v =>
@@ -297,9 +346,13 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
                             })
                         }
                         v.col("lines",ui.Box {}) { mut v =>
+                            let step = if block.level>0 {heading_size(base,block.level)*1.3} else {base*1.375}
                             for i in 0..block.lines.len() {
+                                if limit > 0.0 && height > limit { break }
+                                let most = if limit > 0.0 { std.f32.max(1.0,std.f32.ceil((limit - height)/step)).to_u64() } else { std.u64.MAX }
                                 v.col_ix(i,ui.Box {}) { mut v =>
-                                    let _ = render_line(s,mut v,block.lines[i],block,SourceLine { item,block:index,line:i,width:length })
+                                    let count = render_line(s,mut v,block.lines[i],block,SourceLine { item,block:index,line:i,width:length,max_rows:most,marks:found.marks,find:found.find })
+                                    height += count.to_f32()*step
                                 }
                             }
                         }
@@ -308,4 +361,5 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
             }
         }
     }
+    height
 }

@@ -1,0 +1,13 @@
+/// Compatibility adapter over the single project-settings engine in
+/// `state.project_settings`. Id-keyed callers resolve the resident row and
+/// delegate to the primary loaded-marker query; no separate cache, read or
+/// authority state is retained here.
+namespace state
+
+pub fn project_settings_loaded_for_id(
+    s: ProjectSettings, c: Connection, project_id: str,
+) -> bool {
+    let found = c.workspace.projects.find_index { row => row.id == project_id }
+    let .Some(index) = found else { return false }
+    project_settings_is_loaded(s, c, c.workspace.projects[index])
+}

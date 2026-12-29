@@ -1,30 +1,14 @@
 namespace ui_app
 
 pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
-    let t = page_theme(s)
-    let snapshot = s.git.repo.snapshot
-    if !snapshot.status.repo { return }
-    let natural = v.measure_text(snapshot.status.branch, ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }) + 34.0
-    let height=if compact(s.surface,v.width()) {44.0f32} else {26.0f32}
-    v.row("branch", ui.Box { w: .Fixed(width), h: .Fixed(height), align: .Center, gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        let entry = ActionStyle { height, center: true, glyph: 12.0, gap:4.0, inset:5.0, muted_icon:true }
-        action(mut v, "where", s.catalog.text("Worktree mode"), s.catalog.text("Branch"), t,
-            ActionStyle { width: 72.0, icon: .Some(.GitBranch), ..entry }, .Git(.Show(.Worktrees)))
-        action(mut v, "select", s.catalog.text("Select branch"), snapshot.status.branch, t, ActionStyle {
-            width: std.f32.clamp(natural, 72.0, std.f32.max(72.0, width - 122.0))
-            trailing: .Some(.ChevronDown), ..entry
-        }, .Git(.Show(.Branch)))
-        v.spacer("gap", .Fill, .Hug)
-        let dirty=!snapshot.status.staged.is_empty() || !snapshot.status.unstaged.is_empty() ||
-            snapshot.status.additions!=0 || snapshot.status.deletions!=0
-        if !s.quick_drawing && dirty && width >= 216.0 {
-            compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.OpenReview))
-        }
-    }
+    if s.git.repo.snapshot.status.repo { checkout_row(s, mut v, width) }
 }
 
 priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
     let repo = s.git.repo
+    // A new worktree only needs a base, so nothing is checked out here.
+    let base = (s.page == .Draft || s.page == .Start) && s.checkout_mode() != .Branch
+    let start = if base { s.checkout_choice().start(s.checkout.refs) } else { "" }
     let t = page_theme(s)
     let can = !repo.loading && s.connection.can_call("gitSwitchBranch")
     app_button(s,mut v, "new", s.catalog.text("Create new branch"), t, hero.Button {
@@ -34,6 +18,15 @@ priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
         for i in 0..repo.snapshot.branches.len() {
             let item = repo.snapshot.branches[i]
             v.row_ix(i, ui.Box {}) { mut v =>
+                if base {
+                    let name = if item.remote && !item.origin.is_empty() { "${item.origin}/${item.name}" } else { item.name.clone() }
+                    let chosen = name == start
+                    let pick = Msg.Checkout(.Base(name.clone()))
+                    action(mut v, "pick", name, name, t, ActionStyle {
+                        icon: .Some(.GitBranch), active: chosen, trailing: if chosen { .Some(.Check) } else { .None }
+                    }, move pick)
+                    return
+                }
                 action(mut v, "pick", item.name, item.name, t, ActionStyle {
                     icon: .Some(.GitBranch), disabled: !can || item.selected, active: item.selected
                     trailing: if item.selected { .Some(.Check) } else { .None }

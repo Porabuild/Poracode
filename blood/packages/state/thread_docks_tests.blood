@@ -1,0 +1,434 @@
+namespace state
+
+priv fn tdt_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn tdt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, tdt_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "thread-docks"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 1700000000000i64
+    c.contract = .Some(protocol.Schema.load(std.sys.Fs.read_text("contracts/v3.schema")?)?)
+    move c
+}
+
+priv fn tdt_thread(id: str) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let raw = "{\"id\":\"$id\",\"projectId\":\"p1\",\"title\":\"Chat\",\"agentKind\":\"sample\",\"config\":{\"model\":\"test\"},\"status\":\"idle\",\"attention\":\"none\",\"worktreePath\":\"C:/repo/worktree\",\"worktreeBranch\":\"feature\",\"sessionRef\":{\"providerSessionId\":\"session-one\",\"discoveredAt\":\"2026-10-19\"},\"createdAt\":\"2026-10-19\",\"updatedAt\":\"2026-10-19\"}"
+    thread(std.json.Cursor.new(raw))?
+}
+
+priv fn tdt_project() -> Project {
+    Project { id: "p1", name: "Repository", initial: "R", path: "C:/repo", location: "{\"kind\":\"windows\",\"path\":\"C:/repo\"}", raw: "{}" }
+}
+
+priv fn tdt_snapshot(source: str) -> Vec<UsageSnapshotData> {
+    let parsed: Option<UsageResponseData> = try usage_response(source)
+    let .Some(data) = parsed else { return [] }
+    data.snapshots
+}
+
+test "thread dock order normalizes legacy files and reorders visible slots without moving hidden ones" {
+    let defaults = protocol.thread_docks_default_order()
+    assert defaults.len() == 14u64 && defaults[7] == "changes" && defaults[8] == "info" && defaults[9] == "context"
+    assert defaults[10] == "usage" && defaults[11] == "images" && defaults[12] == "files" && defaults[13] == "artifacts"
+    let legacy = protocol.thread_docks_normalize_order(["goal", "agents", "context", "images", "unknown"])
+    assert !legacy.contains("unknown")
+    let agents = legacy.find_index { kind => kind == "agents" } ?? 0u64
+    assert legacy[agents + 1u64] == "crossagents" && legacy[agents + 2u64] == "workflows"
+    let ctx = legacy.find_index { kind => kind == "context" } ?? 0u64
+    assert legacy[ctx - 1u64] == "info" && legacy[ctx - 2u64] == "changes"
+    let images = legacy.find_index { kind => kind == "images" } ?? 0u64
+    assert legacy[images + 1u64] == "files" && legacy[images + 2u64] == "artifacts"
+    let parsed = protocol.thread_docks_parse_order("[\"usage\",\"info\",\"info\"]")
+    assert parsed[0] == "usage" && parsed.contains("info") && parsed.len() == 14u64
+    assert protocol.thread_docks_parse_order("not json").is_empty()
+
+    let order = protocol.thread_docks_default_order()
+    let visible: Vec<str> = ["info", "context"]
+    let moved = protocol.thread_docks_reorder_visible(order, visible, 1u64, 0u64)
+    assert moved[8] == "context" && moved[9] == "info" && moved[10] == "usage" && moved[0] == "vision"
+    let unchanged = protocol.thread_docks_reorder_visible(order, visible, 0u64, 9u64)
+    assert unchanged[7] == "changes" && unchanged[8] == "info"
+
+    let d = ThreadDocks.new()
+    let initial = d.ordered()
+    assert initial.len() == 14u64
+    assert d.reorder(visible, 0u64, 1u64)
+    assert d.order[8] == "context" && d.order[9] == "info" && d.order[10] == "usage"
+    let swapped: Vec<str> = ["context", "info"]
+    assert d.reorder(swapped, 0u64, 1u64)
+    assert d.order[8] == "info" && d.order[9] == "context"
+    let available: Vec<str> = ["info", "context", "usage"]
+    d.hide_dock("context")
+    let hidden_view = d.visible_order(available)
+    assert hidden_view.len() == 2u64 && hidden_view[0] == "info" && hidden_view[1] == "usage"
+    d.show_dock("context")
+    let shown_view = d.visible_order(available)
+    assert shown_view.len() == 3u64 && shown_view[1] == "context"
+    assert d.request_focus("usage", "t1") && d.focus == "usage" && d.focus_thread == "t1"
+    assert !d.consume_focus("usage")
+    d.thread = "t1"
+    assert d.consume_focus("usage") && d.focus.is_empty()
+    d.set_expanded("info", true)
+    assert d.is_expanded("info")
+    d.toggle_expanded("info")
+    assert !d.is_expanded("info")
+}
+
+test "context summary reports formatted usage, breakdown, tones, zeroes and configured model limits" {
+    let c = Catalog.source()
+    let thread = tdt_thread("t1")?
+    let payload = "{\"usedTokens\":20000,\"maxTokens\":100000,\"breakdown\":[{\"id\":\"messages\",\"label\":\"Messages\",\"tokens\":15000},{\"id\":\"tools\",\"label\":\"Tools\",\"tokens\":5000}]}"
+    let summary = dock_context_projection(thread, .None, payload, c)
+    assert summary.reported && summary.has_used && summary.has_limit
+    assert summary.used_label == "20K" && summary.limit_label == "100K"
+    assert summary.percent == .Some(20u64) && summary.tone == "normal" && summary.detail_tone == "default"
+    assert summary.detail == "20K / 100K tokens" && summary.headline == "20% full"
+    assert summary.breakdown.len() == 2u64 && summary.breakdown[0].label == "Messages" && summary.breakdown[0].tokens == 15000u64
+    assert summary.breakdown[1].label == "Tools" && summary.breakdown[1].tokens == 5000u64
+
+    let fallback = dock_context_projection(thread, .None, "{\"usedTokens\":123}", c)
+    assert fallback.percent.is_none() && fallback.detail == "123 tokens" && fallback.breakdown[0].label == "Used"
+    let empty = dock_context_projection(thread, .None, "{}", c)
+    assert !empty.reported && empty.percent.is_none() && empty.used_label == "Unknown" && empty.limit_label == "Unknown"
+    assert empty.detail == "Provider has not reported token usage." && empty.headline == "Context usage"
+    let zero = dock_context_projection(thread, .None, "{\"usedTokens\":0}", c)
+    assert zero.has_used && zero.used_label == "0" && zero.detail == "0 tokens" && zero.percent.is_none()
+    let breakdown_only = dock_context_projection(thread, .None, "{\"breakdown\":[{\"id\":\"tools\",\"label\":\"Tools\",\"tokens\":0}]}", c)
+    assert breakdown_only.reported && !breakdown_only.has_used && !breakdown_only.has_limit
+    assert breakdown_only.limit_label == "Unknown" && breakdown_only.breakdown[0].label == "Tools" && breakdown_only.breakdown[0].tokens == 0u64
+    let clamped = dock_context_projection(thread, .None, "{\"usedTokens\":125000,\"maxTokens\":100000}", c)
+    assert clamped.percent == .Some(100u64) && clamped.tone == "danger" && clamped.detail_tone == "danger"
+    let warning = dock_context_projection(thread, .None, "{\"usedTokens\":75000,\"maxTokens\":100000}", c)
+    assert warning.percent == .Some(75u64) && warning.tone == "warning" && warning.detail_tone == "warning"
+    let large = dock_context_projection(thread, .None, "{\"usedTokens\":300000,\"maxTokens\":1000000}", c)
+    assert large.percent == .Some(30u64) && large.tone == "normal" && large.detail_tone == "warning"
+    assert context_tone_for_percent(.None) == "unknown" && context_tone_for_percent(.Some(45u64)) == "normal"
+    assert context_tone_for_percent(.Some(70u64)) == "warning" && context_tone_for_percent(.Some(90u64)) == "danger"
+    assert context_token_count(595u64) == "595" && context_token_count(8400u64) == "8.4K"
+    assert context_token_count(200000u64) == "200K" && context_token_count(1000000u64) == "1M"
+    assert context_token_count(24767000u64) == "24.8M"
+}
+
+test "configured model context limit resolves from host capabilities without provider names" {
+    let c = Catalog.source()
+    let thread = tdt_thread("t1")?
+    let caps = "{\"contextSizes\":[{\"id\":\"250k\",\"label\":\"250K\"}],\"modelContextSizes\":{\"test\":[\"250k\"]}}"
+    let derived = tdt_context_limit(caps, "test", "")
+    assert derived == .Some(250000u64)
+    assert tdt_context_limit(caps, "other", "250k") == .Some(250000u64)
+    assert tdt_context_limit(caps, "other", "") == .None
+    assert tdt_context_limit("{}", "test[context=1M]", "") == .Some(1000000u64)
+    assert tdt_context_limit("{\"defaultContextSize\":\"200K\"}", "x", "") == .Some(200000u64)
+    let agent = Agent { kind: "sample", name: "Sample", installed: true, auth: "authenticated", environment: "windows", presentation: "gui", capabilities: caps, raw: "{}" }
+    let summary = dock_context_projection(thread, .Some(agent.clone()), "{\"usedTokens\":25000}", c)
+    assert summary.has_limit && summary.limit == 250000u64
+    assert summary.used_label == "25K" && summary.limit_label == "250K"
+    assert summary.percent == .Some(10u64) && summary.detail == "25K / 250K tokens"
+    assert thread.session_id == "session-one" && thread.worktree_branch == "feature"
+    let info_rows = thread_info_rows(thread, .None, "master", c)
+    assert info_rows.len() == 3u64 && info_rows[0].label == "Branch" && info_rows[0].value == "master"
+    assert info_rows[1].value == "session-one" && info_rows[2].value == "C:/repo/worktree"
+    assert thread_info_summary(thread, .None, "master") == "master"
+    assert thread_info_summary(thread, .None, "") == "feature"
+    let linked_raw = "{\"id\":\"t-pr\",\"projectId\":\"p1\",\"title\":\"Chat\",\"agentKind\":\"sample\",\"config\":{\"model\":\"test\"},\"status\":\"idle\",\"attention\":\"none\",\"pullRequests\":[{\"projectId\":\"p1\",\"repository\":\"owner/repo\",\"number\":6,\"url\":\"https://example.test/pr/6\",\"title\":\"Linked PR 6\",\"state\":\"open\"}],\"createdAt\":\"2026-10-19\",\"updatedAt\":\"2026-10-19\"}"
+    let linked_thread = state.thread(std.json.Cursor.new(linked_raw))?
+    let linked_rows = thread_info_rows(linked_thread, .Some(tdt_project()), "", c)
+    let has_workspace = false
+    let has_pr = false
+    for row in linked_rows {
+        if row.label == "Workspace" && row.value == "Repository" { has_workspace = true }
+        if row.label == "Pull requests" || row.value.contains("Linked PR 6") { has_pr = true }
+    }
+    assert has_workspace && !has_pr
+    let none: Vec<UsageSnapshotData> = []
+    let quota = Usage.read("{\"fromCache\":false,\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":9,\"windows\":[{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":38}]}]}")?
+    let merged = thread_usage_merge_quotas(none, quota)
+    let now = 1700000000000u64
+    let fallback_view = thread_agent_usage(.Some(thread), .None, merged, ThreadUsageCache {}, [agent], ThreadUsageOptions {}, now, c)
+    assert fallback_view.visible && fallback_view.windows.len() == 1u64
+    assert fallback_view.windows[0].label == "Weekly" && fallback_view.windows[0].value_text == "38%"
+}
+
+test "agent usage respects estimates, zero tokens, window bars, reset countdowns and paces" {
+    let c = Catalog.source()
+    let thread: Option<Thread> = .Some(tdt_thread("t1")?)
+    let now = 1700000000000u64
+    let snapshot_src = "{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"tokens\":{\"total\":1000},\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":true}}],\"fromCache\":false}"
+    let snaps = tdt_snapshot(snapshot_src)
+    let no_agents: Vec<Agent> = []
+    let hidden = thread_agent_usage(thread, .None, snaps, ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, now, c)
+    assert hidden.visible && !hidden.show_cost && hidden.show_tokens_line
+    assert hidden.tokens_line == "1.0K tokens" && hidden.cost_line.is_empty()
+    let estimated_only = tdt_snapshot("{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":true}}],\"fromCache\":false}")
+    let omitted = thread_agent_usage(thread, .None, estimated_only, ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, now, c)
+    assert !omitted.visible
+    let shown = thread_agent_usage(thread, .None, estimated_only, ThreadUsageCache {}, no_agents, ThreadUsageOptions { show_estimated_cost: true }, now, c)
+    assert shown.visible && shown.show_cost && shown.cost_line.contains("12.34") && shown.cost_line.contains("est.")
+    let zero_src = "{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"tokens\":{\"total\":0},\"cost\":{\"amount\":0,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}}],\"fromCache\":false}"
+    let zero = thread_agent_usage(thread, .None, tdt_snapshot(zero_src), ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, now, c)
+    assert zero.visible && zero.show_tokens_line && zero.tokens_line == "0 tokens" && zero.show_cost
+
+    let pace_now = 1700000000000u64
+    let tick_snap = tdt_snapshot("{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"plan\":\"Pro\",\"windows\":[{\"id\":\"session-5h\",\"label\":\"Session (5h)\",\"usedPercent\":19,\"resetsAt\":1700003840000},{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":6,\"resetsAt\":1700360000000}],\"cost\":{\"amount\":0,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}}],\"fromCache\":false}")
+    let view = thread_agent_usage(thread, .None, tick_snap, ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, pace_now, c)
+    assert view.visible && view.has_windows && view.windows.len() == 2u64
+    assert view.windows[0].label == "Session (5h)" && view.windows[0].value_text == "19%" && view.windows[0].used_percent == 19.0
+    assert view.windows[0].reset_text == "1h 4m" && view.windows[0].pace_text == "≈24% by reset"
+    assert view.windows[1].label == "Weekly" && view.windows[1].reset_text == "4d 4h" && view.windows[1].pace_text == "≈15% by reset"
+    assert view.ring_summary == "19% · 6%" && view.window_summary == "Session (5h) 19% · Weekly 6%"
+    assert view.show_cost && view.cost_line.contains("0.00")
+    let remaining = thread_agent_usage(thread, .None, tdt_snapshot("{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[{\"id\":\"session\",\"label\":\"Session\",\"usedPercent\":48},{\"id\":\"weekly\",\"label\":\"Weekly\",\"usedPercent\":61}],\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}}],\"fromCache\":false}"), ThreadUsageCache {}, no_agents, ThreadUsageOptions { remaining: true }, pace_now, c)
+    assert remaining.ring_summary == "52% · 39%" && remaining.windows[0].bar_fraction == 52.0 && remaining.windows[0].value_text == "52%"
+}
+
+test "agent usage ignores local snapshots for remote threads and other profiles and labels cached offline usage" {
+    let c = Catalog.source()
+    let now = 1700000000000u64
+    let snapped = tdt_snapshot("{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"cost\":{\"amount\":12.34,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}}],\"fromCache\":false}")
+    let no_agents: Vec<Agent> = []
+    let no_snaps: Vec<UsageSnapshotData> = []
+    let remote = Thread { id: "tr", project: "p1", title: "Remote", provider: "sample", remote_server: "remote", presentation: "gui", status: "idle", attention: "none", updated: "", raw: "{}" }
+    let local_only = thread_agent_usage(.Some(remote.clone()), .None, snapped, ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, now, c)
+    assert !local_only.visible
+    let cache = ThreadUsageCache {}
+    assert cache.publish("remote", "offline", snapped)
+    assert !cache.publish("remote", "offline", snapped)
+    let cached = thread_agent_usage(.Some(remote), .None, no_snaps, cache, no_agents, ThreadUsageOptions {}, now, c)
+    assert cached.visible && cached.remote && cached.remote_offline && cached.show_cost
+    assert cached.status_message == "Host offline. Showing last known usage."
+    let profile = Thread { id: "tp", project: "p1", title: "Profile", provider: "sample", agent_instance: "work", presentation: "gui", status: "idle", attention: "none", updated: "", raw: "{}" }
+    let wrong_profile = thread_agent_usage(.Some(profile.clone()), .None, snapped, ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, now, c)
+    assert !wrong_profile.visible
+    let work_snap = tdt_snapshot("{\"snapshots\":[{\"providerId\":\"sample:work\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"cost\":{\"amount\":3,\"currency\":\"USD\",\"period\":\"cycle\",\"estimated\":false}}],\"fromCache\":false}")
+    let right_profile = thread_agent_usage(.Some(profile), .None, work_snap, ThreadUsageCache {}, no_agents, ThreadUsageOptions {}, now, c)
+    assert right_profile.visible && right_profile.cost_line.contains("3.00")
+}
+
+test "thread status labels, tones and error dock fallbacks match runtime state" {
+    let c = Catalog.source()
+    let base = tdt_thread("t1")?
+    let state_thread = base.clone()
+    state_thread.status = "idle"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags { is_connecting: true, is_waiting_for_background: true }, c) == "Resuming session…"
+    state_thread.status = "launching"
+    state_thread.session_id = ""
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Starting agent…"
+    state_thread.session_id = "session-one"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Resuming session…"
+    state_thread.status = "inactive"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Inactive"
+    state_thread.status = "error"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Error"
+    assert thread_status_tone(state_thread, ThreadStatusFlags {}) == "error"
+    state_thread.status = "needs_approval"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Needs approval"
+    state_thread.status = "idle"
+    state_thread.attention = "needs_reply"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Needs reply"
+    state_thread.attention = "none"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags { has_background: true, is_waiting_for_background: true }, c) == "Waiting for background tasks"
+    assert thread_status_tone(state_thread, ThreadStatusFlags { has_background: true, is_waiting_for_background: true }) == "active"
+    state_thread.status = "finished"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags { has_background: true }, c) == "Working"
+    assert thread_status_tone(state_thread, ThreadStatusFlags { has_background: true }) == "working"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Finished"
+    state_thread.status = "idle"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags { has_background: true }, c) == "Working"
+    assert thread_status_tone(state_thread, ThreadStatusFlags { has_background: true }) == "working"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Idle"
+    state_thread.status = "working"
+    assert thread_runtime_status_label(state_thread, ThreadStatusFlags {}, c) == "Working"
+    assert thread_status_tone(state_thread, ThreadStatusFlags { has_background: true }) == "working"
+    assert thread_tasks_present("[{\"id\":\"task\"}]") && !thread_tasks_present("[]") && !thread_tasks_present("{}")
+
+    let errored = base.clone()
+    errored.status = "error"
+    errored.error = "Process failed."
+    errored.last_ended = "2026-05-02T09:00:00.000Z"
+    let no_items: Vec<Item> = []
+    let fallback = thread_error_dock_states(errored, no_items, "", c)
+    assert fallback.len() == 1u64 && fallback[0].source_id == "thread-status-error:2026-05-02T09:00:00.000Z" && fallback[0].message == "Process failed."
+    errored.error = ""
+    let generic = thread_error_dock_states(errored, no_items, "", c)
+    assert generic[0].message == "The agent stopped because of an error."
+    let item_user = Item { id: "user", kind: "user_message", status: "completed", payload: "{}" }
+    let item_error = Item { id: "err-after", kind: "error", status: "completed", payload: "{\"message\":\"Transient item error.\"}" }
+    let item_old = Item { id: "err-old", kind: "error", status: "completed", payload: "{\"message\":\"Old error.\"}" }
+    let since_user: Vec<Item> = [item_old, item_user, item_error.clone()]
+    let with_item = thread_error_dock_states(errored, since_user, "", c)
+    assert with_item.len() == 1u64 && with_item[0].source_id == "err-after" && with_item[0].message == "Transient item error."
+    let one_error: Vec<Item> = [item_error.clone()]
+    let dismissed = thread_error_dock_states(errored, one_error, "err-after", c)
+    assert dismissed.len() == 1u64 && dismissed[0].source_id == "thread-status-error:2026-05-02T09:00:00.000Z"
+    let fallback_dismissed = thread_error_dock_states(errored, no_items, "thread-status-error:2026-05-02T09:00:00.000Z", c)
+    assert fallback_dismissed.is_empty()
+    errored.status = "working"
+    let quiet = thread_error_dock_states(errored, no_items, "", c)
+    assert quiet.is_empty()
+}
+
+test "dock cache reuses snapshots, ignores hinted background updates and rescans conservative misses" {
+    let items: Vec<Item> = [
+        Item { id: "u", kind: "user_message", status: "completed", payload: "{}" },
+        Item { id: "e", kind: "error", status: "completed", payload: "{\"message\":\"boom\"}" }
+    ]
+    let cache = ThreadDockCache {}
+    let first = cache.sync("t1", 7u64, items.clone(), false)
+    assert cache.scans == 1u64 && first.entries.len() == 1u64 && first.entries[0] == "e"
+    for _ in 0..50u64 { cache.hint_background("t2", 3u64) }
+    let reused = cache.sync("t1", 7u64, items.clone(), false)
+    assert cache.scans == 1u64 && reused.entries == first.entries
+    let own = cache.sync("t1", 7u64, items.clone(), true)
+    assert cache.scans == 2u64 && own.entries[0] == "e"
+    let restructured = cache.sync("t1", 8u64, items.clone(), false)
+    assert cache.scans == 3u64 && restructured.version == 8u64
+    // A hinted predecessor observed for another thread is never trusted.
+    let fresh = ThreadDockCache {}
+    fresh.hint_background("t1", 4u64)
+    let hint_only = fresh.sync("t1", 8u64, items, false)
+    assert fresh.scans == 1u64 && hint_only.entries.len() == 1u64
+}
+
+test "tool rail hides git and files on home scope and disables worktree tools while pending" {
+    let c = Catalog.source()
+    let project = tdt_project()
+    let items = thread_tool_items(.Some(project.clone()), ThreadToolFlags { worktree_pending: true, thread_info_active: true }, c)
+    assert items.len() == 6u64
+    assert items[0].tool == .Git && items[0].disabled && items[0].disabled_reason == "Creating worktree…"
+    assert items[1].tool == .Files && items[1].disabled
+    assert items[2].tool == .Terminal && items[2].disabled
+    assert items[3].tool == .Notes && !items[3].disabled && !items[3].active
+    assert items[4].tool == .Devices && !items[4].disabled
+    assert items[5].tool == .ThreadInfo && items[5].active
+    let home = Project { id: "__lightcode_home__", name: "Home", initial: "H", path: "", location: "{}", raw: "{}" }
+    let home_items = thread_tool_items(.Some(home), ThreadToolFlags {}, c)
+    assert home_items.len() == 4u64 && home_items[0].tool == .Terminal
+    assert thread_tool_from_id("thread-info") is .Some(.ThreadInfo) && thread_tool_from_id("missing").is_none()
+    assert ThreadTool.Notes.id() == "notes" && ThreadTool.ThreadInfo.msgid() == "Thread info"
+}
+
+test "thread dock usage read uses real receipts, permission gates, failure retry and authority cleanup" {
+    let c = provide { std.sys.Host } { tdt_connection()? }
+    let thread = tdt_thread("t1")?
+    let rows: Vec<Thread> = [thread.clone()]
+    c.workspace.threads = rows
+    c.timeline.thread = "t1"
+    c.timeline.context = "{\"usedTokens\":20000,\"maxTokens\":100000}"
+    let prefs = Preferences {}
+    let d = ThreadDocks.new()
+    d.open_panel("thread-info", "t1")
+    let now = 1700000000000u64
+    // Revoked permission never issues a request.
+    c.scopes = 0u64
+    d.update(mut c, prefs, "t1", now)
+    assert d.usage_token == 0u64 && !d.usage_pending && c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    d.update(mut c, prefs, "t1", now)
+    assert d.usage_pending && d.usage_token != 0u64
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "getProviderUsage"
+    let result = "{\"snapshots\":[{\"providerId\":\"sample\",\"status\":\"ok\",\"fetchedAt\":5,\"windows\":[],\"tokens\":{\"total\":1000}}],\"fromCache\":false}"
+    assert c.accept(req, 200, "{\"result\":$result}", "")
+    d.update(mut c, prefs, "t1", now + 100u64)
+    assert !d.usage_pending && d.usage_token == 0u64 && d.usage_loaded && !d.usage_failed
+    assert d.snapshots.len() == 1u64 && d.usage_generation == 2u64
+
+    // Leaving the panel retires a pending read: its late reply never lands.
+    let d2 = ThreadDocks.new()
+    d2.open_panel("thread-info", "t1")
+    d2.update(mut c, prefs, "t1", now)
+    assert d2.usage_pending
+    let .Some(pending) = c.take() else { assert false; return }
+    d2.close_panel()
+    d2.cancel_usage(mut c)
+    assert d2.usage_token == 0u64 && !d2.usage_pending
+    let accepted = c.accept(pending, 200, "{\"result\":$result}", "")
+    assert accepted
+    d2.update(mut c, prefs, "t1", now + 50u64)
+    assert !d2.usage_loaded || d2.snapshots.is_empty()
+
+    // A failed read retries only after the retry window.
+    let d3 = ThreadDocks.new()
+    d3.open_panel("thread-info", "t1")
+    d3.update(mut c, prefs, "t1", now)
+    let .Some(fail_req) = c.take() else { assert false; return }
+    assert c.accept(fail_req, 500, "{\"error\":{\"code\":\"boom\",\"message\":\"failed\"}}", "")
+    d3.update(mut c, prefs, "t1", now + 100u64)
+    assert d3.usage_failed && !d3.usage_pending && d3.usage_token == 0u64 && !d3.usage_loaded
+    d3.update(mut c, prefs, "t1", now + 200u64)
+    assert c.take().is_none() && !d3.usage_pending
+    d3.update(mut c, prefs, "t1", now + 4100u64)
+    assert d3.usage_pending && c.take() is .Some(_)
+
+    // Host/epoch ownership changes drop cached snapshots and pending tokens.
+    d.update(mut c, prefs, "t1", now + 200u64)
+    let before = d.snapshots.len()
+    assert before == 1u64
+    c.epoch += 1u64
+    c.host_id = "other"
+    d.update(mut c, prefs, "t1", now + 300u64)
+    assert d.snapshots.is_empty() && !d.usage_loaded && d.panel.is_empty() && d.epoch == c.epoch
+    c.epoch = d.usage_epoch + 1u64
+    let _ = d
+}
+
+test "thread dock panel focus, hover timers and persistence stay scoped to their generation" {
+    let d = ThreadDocks.new()
+    let serial = d.hover_enter("terminal", 10.0, 20.0, 28.0, 28.0)
+    assert d.tool_hover_active && !d.tool_hover_visible
+    d.hover_leave("other")
+    assert d.tool_hover_active
+    d.hover_reveal(serial + 1u64)
+    assert !d.tool_hover_visible
+    d.hover_reveal(serial)
+    assert d.tool_hover_visible
+    d.clear_hover()
+    assert !d.tool_hover_active && !d.tool_hover_visible
+    d.hover_enter("terminal", 0.0, 0.0, 0.0, 0.0)
+    d.hover_leave("terminal")
+    assert !d.tool_hover_active
+    d.usage_hover_enter(10.0, 20.0, 24.0, 24.0)
+    assert d.usage_hover_active && !d.usage_hover_visible
+    assert d.usage_anchor_x == 10.0 && d.usage_anchor_w == 24.0
+    let usage_serial = d.usage_hover_serial
+    d.usage_hover_show(usage_serial)
+    assert d.usage_hover_visible
+    d.clear_usage_hover()
+    assert !d.usage_hover_visible && d.usage_anchor_w == 0.0
+    d.rail_press_begin(100.0)
+    let _ = d.rail_pointer(110.0, 400i64, false)
+    assert d.rail_moved && d.rail_offset == 66i64
+    let _ = d.rail_pointer(110.0, 400i64, true)
+    assert !d.rail_press && d.rail_moved
+    d.rail_moved = false
+    d.rail_consume_click()
+    assert !d.rail_consume_click()
+    d.open_panel("thread-info", "t1")
+    assert d.thread_info_open() && d.return_thread == "t1"
+    let gen = d.panel_generation
+    d.request_focus("info", "t1")
+    assert d.focus == "info" && d.focus_thread == "t1"
+    d.close_panel()
+    assert !d.thread_info_open() && d.focus.is_empty() && d.panel_generation == gen + 1u64
+    let _ = protocol.thread_docks_default_order()
+    let _ = tdt_project()
+}
+
+priv fn tdt_context_limit(caps:str,model:str,context:str)->Option<u64> {
+    let config=if context.is_empty() { "{\"model\":${std.json.encode(model)}}" }
+        else {"{\"model\":${std.json.encode(model)},\"contextSize\":${std.json.encode(context)}}"}
+    context_summary(ContextSource {config},"{\"capabilities\":$caps}","{}",Catalog.source()).max_tokens
+}

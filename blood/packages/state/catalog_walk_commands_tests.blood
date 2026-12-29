@@ -120,6 +120,24 @@ test "keeps a paired reorder local while the host has not advertised catalog mut
     assert pdispatch.body.contains("\"targetProjectId\":\"p-b\"")
 }
 
+test "catalog command queue retires completed jobs and bounds outcomes" {
+    let q = CatalogWalkCommands.new("command")
+    let options = CatalogWalkDispatchOptions {}
+    let last = 0u64
+    for i in 0..80u64 {
+        let id = q.dispatch("http://host.test", .Thread, "rename", "t$i",
+            catalog_walk_thread_rename_body("Renamed"), .None, options)
+        assert id != 0 && q.jobs.len() == 1
+        let .Some(dispatch) = q.next_dispatch() else { assert false; break }
+        assert dispatch.id == id
+        assert q.complete(id, true, "")
+        assert q.jobs.is_empty() && q.outcomes.len() <= CATALOG_WALK_COMMAND_MAX_OUTCOMES
+        last = id
+    }
+    assert last == 80 && q.outcomes.len() == CATALOG_WALK_COMMAND_MAX_OUTCOMES
+    assert q.outcome_for(last) is .Some && q.outcome_for(1) is .None
+}
+
 test "catalog command ids follow narrow mutation, bounded result and stable retry rules" {
     let q = CatalogWalkCommands.new("command")
     let options = CatalogWalkDispatchOptions { catalog_mutations: true }

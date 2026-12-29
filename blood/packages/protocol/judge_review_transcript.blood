@@ -1,0 +1,168 @@
+namespace protocol
+
+priv fn jr_stream_text(streams_json: str) -> str fails { std.json.Bad } {
+    if streams_json.is_empty() { return "" }
+    let row = std.json.Cursor.new(streams_json)
+    if !(row.kind()? is .Object) { return "" }
+    let .Some(value) = row.get_field("assistant_text")? else { return "" }
+    if value.kind()? is .Str { return value.as_str()? }
+    ""
+}
+
+priv fn jr_has_nonwhite(text: str) -> bool {
+    for cp in text.chars() {
+        if !js_space(cp) { return true }
+    }
+    false
+}
+
+priv fn jr_join_text_parts(parts: Vec<str>, authoritative: bool) -> str {
+    let joined = ""
+    for part in parts {
+        if part.is_empty() { continue }
+        if !joined.is_empty() { joined.push("\n") }
+        joined.push(part)
+    }
+    if authoritative && !jr_has_nonwhite(joined) { return "" }
+    move joined
+}
+
+priv fn jr_assistant_display_checked(item: SideChatHistoryItem) -> str fails { std.json.Bad } {
+    let stream = jr_stream_text(item.streams)?
+    let payload = item.payload
+    let has_payload = false
+    let authoritative = false
+    let texts: Vec<str> = []
+    if !payload.is_empty() {
+        let root = std.json.Cursor.new(payload)
+        if root.kind()? is .Object {
+            if root.get_field("content")? is .Some(content) && content.kind()? is .Array {
+                let content_list = content
+                while content_list.next_elem()? is .Some(block) {
+                    if !(block.kind()? is .Object) { continue }
+                    let .Some(kind_row) = block.get_field("kind")? else { continue }
+                    if !(kind_row.kind()? is .Str) || kind_row.as_str()? != "text" { continue }
+                    if block.get_field("text")? is .Some(text_row) && text_row.kind()? is .Str {
+                        texts.push(text_row.as_str()?)
+                    }
+                }
+                if !texts.is_empty() {
+                    has_payload = true
+                    if root.get_field("displayAuthoritative")? is .Some(flag) && flag.kind()? is .Bool {
+                        authoritative = flag.as_bool()?
+                    }
+                }
+            }
+        }
+    }
+    if item.state == "completed" && has_payload && authoritative {
+        return jr_join_text_parts(texts, true)
+    }
+    if !stream.is_empty() { return stream }
+    if has_payload { return jr_join_text_parts(texts, false) }
+    ""
+}
+
+priv fn jr_assistant_display(item: SideChatHistoryItem) -> str {
+    let result = jr_assistant_display_checked(item) catch { std.json.Bad { .. } => return "" }
+    result
+}
+
+priv fn jr_block_text(block: std.json.Cursor, include_text: bool) -> str fails { std.json.Bad } {
+    if !(block.kind()? is .Object) { return "" }
+    let .Some(kind_row) = block.get_field("kind")? else { return "" }
+    if !(kind_row.kind()? is .Str) { return "" }
+    let kind = kind_row.as_str()?
+    if kind == "text" {
+        if !include_text { return "" }
+        let .Some(value) = block.get_field("text")? else { return "" }
+        if value.kind()? is .Str { return value.as_str()? }
+        return ""
+    }
+    if kind == "file" {
+        let .Some(value) = block.get_field("path")? else { return "" }
+        if value.kind()? is .Str { return "@${value.as_str()?}" }
+        return ""
+    }
+    if kind == "mcp" {
+        let .Some(value) = block.get_field("name")? else { return "" }
+        if value.kind()? is .Str { return "@${value.as_str()?}" }
+        return ""
+    }
+    if kind == "thread" {
+        let title = block.get_field("title")?
+        let thread = block.get_field("threadId")?
+        let .Some(title_row) = title else { return "" }
+        let .Some(thread_row) = thread else { return "" }
+        if !(title_row.kind()? is .Str) || !(thread_row.kind()? is .Str) { return "" }
+        let label = if title_row.as_str()?.is_empty() { thread_row.as_str()? } else { title_row.as_str()? }
+        return "@$label"
+    }
+    if kind == "image" {
+        if block.get_field("path")? is .Some(value) && value.kind()? is .Str {
+            return "@${value.as_str()?}"
+        }
+        if block.get_field("name")? is .Some(value) && value.kind()? is .Str {
+            return "[image: ${value.as_str()?}]"
+        }
+        return "[image]"
+    }
+    ""
+}
+
+priv fn jr_runtime_blocks_checked(payload: str, include_text: bool) -> str fails { std.json.Bad } {
+    if payload.is_empty() { return "" }
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return "" }
+    let .Some(content) = root.get_field("content")? else { return "" }
+    if !(content.kind()? is .Array) { return "" }
+    let out = ""
+    while content.next_elem()? is .Some(block) {
+        let piece = jr_block_text(block, include_text)?
+        if piece.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(piece)
+    }
+    move out
+}
+
+priv fn jr_runtime_blocks(payload: str, include_text: bool) -> str {
+    let result = jr_runtime_blocks_checked(payload, include_text) catch { std.json.Bad { .. } => return "" }
+    result
+}
+
+/// Build the ordered experiment response transcript exactly like the shared
+/// renderer builder: top-level user/assistant messages only, display-authority
+/// text, visible attachment references, blank-message filtering and the
+/// 200,000 UTF-16-unit tail truncation marker.
+pub fn judge_review_transcript(items: Vec<SideChatHistoryItem>) -> str {
+    let messages: Vec<str> = []
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        if !item.parent.is_empty() { continue }
+        let message = if item.kind == "user_message" {
+            let text = jr_runtime_blocks(item.payload, true)
+            if text.is_empty() { "" } else { "User:\n$text" }
+        } else if item.kind == "assistant_message" {
+            let display = jr_assistant_display(item)
+            let refs = jr_runtime_blocks(item.payload, false)
+            let combined = ""
+            if !display.is_empty() { combined.push(display) }
+            if !refs.is_empty() {
+                if !combined.is_empty() { combined.push("\n") }
+                combined.push(refs)
+            }
+            if combined.is_empty() { "" } else { "Assistant:\n$combined" }
+        } else {
+            ""
+        }
+        if trim_js(message).is_empty() { continue }
+        messages.push(message)
+    }
+    let transcript = std.text.join(messages, "\n\n")
+    if utf16_len(transcript) <= MAX_EXPERIMENT_RESPONSE_LENGTH { return transcript }
+    let prefix = "[earlier chat truncated]\n\n"
+    let keep = MAX_EXPERIMENT_RESPONSE_LENGTH - utf16_len(prefix)
+    let tail = side_chat_slice_tail(transcript, keep)
+    "${prefix}${tail}"
+}

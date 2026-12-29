@@ -1,0 +1,28 @@
+/// Command palette open state. The client supplies the identity of the
+/// element that owned focus when opening; reopening an already open palette
+/// preserves that origin so focus returns to the original control.
+namespace state
+
+pub struct KeyCatalogPalette {
+    pub is_open: bool = false
+    pub origin: str = ""
+}
+
+pub fn KeyCatalogPalette.open(mut p: KeyCatalogPalette, origin: str) {
+    if p.is_open { return }
+    p.is_open = true
+    p.origin = origin.clone()
+}
+
+pub fn KeyCatalogPalette.close(mut p: KeyCatalogPalette) {
+    p.is_open = false
+    p.origin = ""
+}
+
+pub fn KeyCatalogPalette.toggle(mut p: KeyCatalogPalette, origin: str) {
+    if p.is_open {
+        p.close()
+    } else {
+        p.open(origin)
+    }
+}

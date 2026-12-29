@@ -1,0 +1,119 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum InlineAlertTone { Danger, Warning, Success, Info }
+
+@derive(Copy, Eq)
+pub enum InlineAlertRole { Automatic, Alert, Status, None }
+
+@derive(Copy)
+pub struct InlineAlert {
+    pub tone: InlineAlertTone = .Info
+    pub compact: bool = false
+    pub icon: Option<hero.theme.IconName> = .None
+    pub icon_size: f32 = 0.0
+    pub role: InlineAlertRole = .Automatic
+    /// Backdrop under the translucent alert paint; defaults to the page content canvas.
+    pub ground: Option<hero.core.RgbaColor> = .None
+}
+
+pub fn alert_role(spec:InlineAlert) -> InlineAlertRole {
+    if spec.role!=.Automatic {return spec.role}
+    if spec.tone==.Danger {.Alert} else {.Status}
+}
+
+priv fn notice_key(role:InlineAlertRole,title:bool) -> str {
+    match role {
+        .Alert=>if title {"alert-title"} else {"alert-copy"}
+        .Status=>if title {"status-title"} else {"status-copy"}
+        _=>if title {"title"} else {"message"}
+    }
+}
+
+/// A label is a live announcement only when its typed local name
+/// belongs to the actual parent. No visible text is used for matching.
+// UPSTREAM(blood/web-semantic-roles): notice_role preserves alert and status intent absent from the native semantic role set.
+@budget(max_heap_allocs:0)
+pub fn notice_role(parent:ui.Id,id:ui.Id) -> InlineAlertRole {
+    for role in [InlineAlertRole.Alert,InlineAlertRole.Status] {
+        if id==parent.child(notice_key(role,false)) || id==parent.child(notice_key(role,true)) {return role}
+    }
+    .None
+}
+
+priv fn notice_line(mut v:ui.View<Msg>,role:InlineAlertRole,title:bool,value:view str,t:hero.theme.Theme,style:hero.Text) {
+    hero.text(mut v,notice_key(role,title),value,t,style)
+    if role==.Status {v.describe_live_polite()}
+}
+
+/// Shared boxed semantic callout for inline errors, warnings, successes and info notices.
+pub fn inline_alert(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.Box,
+    message:view str,title:view str="") {
+    alert_content(s,mut v,key,spec,layout,message,title,false) {mut _v=>()}
+}
+
+// UPSTREAM(bloodheroui/content-surfaces): alert_content keeps the four authored status tones and puts optional actions below the message.
+fn alert_content(s:Model,mut v:ui.View<Msg>,key:str,spec:InlineAlert,layout:ui.Box,
+    message:view str,title:view str,has_actions:bool,actions:(mut ui.View<Msg>)->()) {
+    let role=alert_role(spec)
+    let t = page_theme(s)
+    let p = s.appearance_ui.css.paint
+    let m = s.appearance_ui.css.metrics
+    let (bg, fg, border) = match spec.tone {
+        .Danger => (p.inline_alert_danger_bg, p.inline_alert_danger_fg, p.inline_alert_danger_border),
+        .Warning => (p.inline_alert_warning_bg, p.inline_alert_warning_fg, p.inline_alert_warning_border),
+        .Success => (p.inline_alert_success_bg, p.inline_alert_success_fg, p.inline_alert_success_border),
+        .Info => (p.inline_alert_info_bg, p.inline_alert_info_fg, p.inline_alert_info_border)
+    }
+    let ground = spec.ground ?? control_ground(mut v,t.background)
+    let fill = css_over(ground, hero.core.rgba32(bg))
+    let edge = css_over(fill, hero.core.rgba32(border))
+    let ink = hero.core.rgba32(fg)
+    let padding=if spec.compact {(m.alert_compact_px,m.alert_compact_py)}
+        else {(m.alert_default_px,m.alert_default_py)}
+    let (px,py)=padding
+    let pad=ui.Insets.xy(px+m.card_border,py+m.card_border)
+    let typography=if spec.compact {m.alert_compact} else {m.alert_default}
+    let line_h=typography.line_height
+    let side=if spec.icon_size>0.0 {spec.icon_size} else {m.alert_icon_size}
+    let base = v.lookup_style(layout.style)
+    let style = ui.Style {
+        bg: .Some(hero.ink(fill)), border: .Some(hero.ink(edge)), border_w: m.card_border,
+        radius: m.card_radius, ..base
+    }
+    if title.is_empty() && spec.icon.is_none() && !has_actions {
+        v.col(key,ui.Box {pad,style:v.style(style),..layout}) {mut v=>
+            notice_line(mut v,role,false,message,t,hero.Text {
+                size:typography.size,line_height:line_h,color:.Some(ink),width:.Fill
+            })
+        }
+        v.describe(ui.READ_ONLY,message)
+        return
+    }
+    let gap: f32 = if spec.icon.is_some() { m.alert_gap } else { 0.0 }
+    v.row(key, ui.Box { gap, align: .Start, pad, style: v.style(style), ..layout }) { mut v =>
+        if spec.icon is .Some(icon) {
+            v.col("icon", ui.Box { w: .Fixed(side), pad:ui.Insets {top:m.alert_icon_margin}, align: .Start }) { mut v =>
+                v.decorative()
+                draw_icon(mut v, "glyph", icon, side, ink, "")
+            }
+        }
+        v.col("content", ui.Box { w: .Fill, gap: 0.0, align: .Start }) { mut v =>
+            if !title.is_empty() {
+                notice_line(mut v,role,true,title,t,hero.Text {
+                    size: typography.size, line_height: line_h, face: ui.FACE_MEDIUM, color: .Some(ink), width: .Fill
+                })
+            }
+            if !message.is_empty() {
+                notice_line(mut v,role,false,message,t,hero.Text {
+                    size: typography.size, line_height: line_h, color: .Some(ink), width: .Fill
+                })
+            }
+            if has_actions {
+                v.spacer("action-gap",.Hug,.Fixed(m.alert_action_margin))
+                actions(mut v)
+            }
+        }
+    }
+    v.describe(ui.READ_ONLY,if title.is_empty() {message} else {title})
+}

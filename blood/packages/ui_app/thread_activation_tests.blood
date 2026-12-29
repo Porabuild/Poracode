@@ -4,8 +4,9 @@ test "snapshot activation opens the selected identity once after replay even whe
     let model=provide {std.sys.Host} {ready_model(.Browser)?}
     model.connection.phase=.Synchronizing
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+    h.model.reconcile()
     h.redraw()
-    assert h.click("surface/workspace/sidebar/threads/thread/#0/open")
+    assert h.click("surface/workspace/sidebar/list/threads/thread:thread-fixture-001/row/open")
     assert h.model.deferred_thread.is_some() && h.model.connection.timeline.thread.is_empty()
     h.model.reconcile()
     assert h.model.page==.Start && h.model.deferred_thread.is_some()

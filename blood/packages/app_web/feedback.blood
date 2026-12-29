@@ -1,0 +1,157 @@
+namespace app_web
+
+priv fn encode_feedback_effect(effect: state.FeedbackEffect) -> str {
+    let kind = match effect.kind {
+        .FetchConfig => "fetch_config"
+        .Request => "request"
+        .Upload => "upload"
+    }
+    "{\"kind\":${std.json.encode(kind)},\"request_id\":${effect.request_id},\"url\":${std.json.encode(effect.url)},\"method\":${std.json.encode(effect.method)},\"credentials\":${std.json.encode(effect.credentials)},\"content_type\":${std.json.encode(effect.content_type)},\"body\":${std.json.encode(effect.body)},\"timeout_ms\":${effect.timeout_ms},\"attachment_index\":${effect.attachment_index},\"attachment_handle\":${effect.attachment_handle}}"
+}
+
+priv fn parse_feedback_files(raw: str) -> Option<Vec<protocol.FeedbackFile>> {
+    let root = std.json.Cursor.new(raw)
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Array) { return .None }
+    let out: Vec<protocol.FeedbackFile> = []
+    while true {
+        let next = root.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(item) = next else { break }
+        if out.len() >= 256 { return .None }
+        let handle = item.field("handle") catch { std.json.Bad { .. } => return .None }
+        let h_val = handle.as_u64() catch { std.json.Bad { .. } => return .None }
+        let name = item.field("name") catch { std.json.Bad { .. } => return .None }
+        let n_val = name.as_str() catch { std.json.Bad { .. } => return .None }
+        let size = item.field("size") catch { std.json.Bad { .. } => return .None }
+        let s_val = size.as_u64() catch { std.json.Bad { .. } => return .None }
+        out.push(protocol.FeedbackFile { handle: h_val, name: move n_val, size: s_val })
+    }
+    .Some(move out)
+}
+
+@export("poracode_feedback_pending")
+pub fn feedback_pending(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let bits = 0u32
+    if !s.model.feedback.effects.is_empty() { bits = bits | 1u32 }
+    if s.model.feedback_ui.pick_files_requested { bits = bits | 2u32 }
+    if !s.model.feedback_ui.external_url.is_empty() { bits = bits | 4u32 }
+    let count = std.num.min(s.model.feedback.files.len(), 255u64).to_u32()
+    bits | (count << 8u32)
+}
+
+@export("poracode_feedback_effects")
+pub fn feedback_effects(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.feedback.effects.is_empty() { return 0u32 }
+    let payload = "["
+    let first = true
+    for effect in s.model.feedback.effects {
+        if !first { payload.push(",") }
+        first = false
+        payload.push(encode_feedback_effect(effect))
+    }
+    payload.push("]")
+    if out.len() >= payload.len() {
+        for i in 0..payload.len() { out[i] = payload.byte(i) }
+        let _ = s.model.take_feedback_effects()
+    }
+    payload.len().to_u32()
+}
+
+@export("poracode_feedback_upload_grant")
+pub fn feedback_upload_grant(handle: u64, request_id: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(grant) = s.model.feedback_upload_grant(request_id) else { return 0u32 }
+    let payload = "{\"path\":${std.json.encode(grant.path)},\"type\":${std.json.encode(grant.content_type)},\"token\":${std.json.encode(grant.token)}}"
+    if out.len() >= payload.len() {
+        for i in 0..payload.len() { out[i] = payload.byte(i) }
+    }
+    payload.len().to_u32()
+}
+
+@export("poracode_feedback_file_pick")
+pub fn feedback_file_pick(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.take_feedback_file_pick()
+}
+
+@export("poracode_feedback_add_files")
+pub fn feedback_add_files(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 65536 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let .Some(files) = parse_feedback_files(text) else { return false }
+    let ok = s.model.feedback_add_files(files)
+    invalidate_frame(mut s)
+    ok
+}
+
+@export("poracode_feedback_active_handles")
+pub fn feedback_active_handles(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let payload = "["
+    let first = true
+    for file in s.model.feedback.files {
+        if !first { payload.push(",") }
+        first = false
+        payload.push("${file.handle}")
+    }
+    payload.push("]")
+    if out.len() >= payload.len() {
+        for i in 0..payload.len() { out[i] = payload.byte(i) }
+    }
+    payload.len().to_u32()
+}
+
+@export("poracode_feedback_external_url")
+pub fn feedback_external_url(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if out.len() < 2048 { return 0u32 }
+    let value = s.model.take_feedback_external_url()
+    if value != ui_app.FEEDBACK_ISSUES_URL && !protocol.feedback_issue_url_valid(value) { return 0u32 }
+    if value.len() > out.len() { return 0u32 }
+    for i in 0..value.len() { out[i] = value.byte(i) }
+    value.len().to_u32()
+}
+
+@export("poracode_feedback_config_reply")
+pub fn feedback_config_reply(handle: u64, request_id: u64, status: u32, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let text = if bytes.len() <= 65536 { std.text.from_utf8_slice(bytes) ?? "" } else { "" }
+    let code = if bytes.len() <= 65536 { status.to_u64() } else { 0u64 }
+    let ok = s.model.feedback_config_reply(request_id, code, text)
+    if ok { invalidate_frame(mut s) }
+    ok
+}
+
+@export("poracode_feedback_reply")
+pub fn feedback_reply(handle: u64, request_id: u64, status: u32, now_ms: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let text = if bytes.len() <= 1048576 { std.text.from_utf8_slice(bytes) ?? "" } else { "" }
+    let code = if bytes.len() <= 1048576 { status.to_u64() } else { 0u64 }
+    s.model.connection.advance(now_ms)
+    let ok = s.model.feedback_reply(request_id, code, text)
+    if ok { invalidate_frame(mut s) }
+    ok
+}
+
+@export("poracode_feedback_upload_done")
+pub fn feedback_upload_done(handle: u64, request_id: u64, ok: bool, now_ms: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let text = if bytes.len() <= 4096 { std.text.from_utf8_slice(bytes) ?? "" } else { "" }
+    s.model.connection.advance(now_ms)
+    let applied = s.model.feedback_upload_done(request_id, ok, text)
+    if applied { invalidate_frame(mut s) }
+    applied
+}

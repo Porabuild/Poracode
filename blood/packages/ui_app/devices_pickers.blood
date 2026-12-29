@@ -1,0 +1,145 @@
+namespace ui_app
+
+pub fn devices_empty_picker() -> hero.PickerState {
+    let items: Vec<hero.Item> = []
+    hero.PickerState.new(move items)
+}
+
+priv fn devices_pick(catalog: state.Catalog, key: str, label: str) -> hero.Item {
+    hero.Item { key: key.clone(), label: catalog.text(label).to_owned() }
+}
+
+priv fn devices_picker_with(catalog: state.Catalog, kind: str, selected: str) -> hero.PickerState {
+    let items: Vec<hero.Item> = []
+    match kind {
+        "appearance" => {
+            items.push(devices_pick(catalog, "light", "Light"))
+            items.push(devices_pick(catalog, "dark", "Dark"))
+        }
+        "text_size" => {
+            items.push(devices_pick(catalog, "small", "Small"))
+            items.push(devices_pick(catalog, "standard", "Default"))
+            items.push(devices_pick(catalog, "large", "Large"))
+            items.push(devices_pick(catalog, "extraLarge", "Extra large"))
+        }
+        "orientation" => {
+            items.push(devices_pick(catalog, "portrait", "Portrait"))
+            items.push(devices_pick(catalog, "landscapeLeft", "Landscape left"))
+            items.push(devices_pick(catalog, "upsideDown", "Upside down"))
+            items.push(devices_pick(catalog, "landscapeRight", "Landscape right"))
+        }
+        "reduce_motion" | "network" => {
+            items.push(devices_pick(catalog, "true", "Enabled"))
+            items.push(devices_pick(catalog, "false", "Disabled"))
+        }
+        "permission" => {
+            items.push(devices_pick(catalog, "camera", "Camera"))
+            items.push(devices_pick(catalog, "microphone", "Microphone"))
+            items.push(devices_pick(catalog, "photos", "Photos"))
+            items.push(devices_pick(catalog, "contacts", "Contacts"))
+            items.push(devices_pick(catalog, "calendar", "Calendar"))
+            items.push(devices_pick(catalog, "location", "Location"))
+            items.push(devices_pick(catalog, "notifications", "Notifications"))
+            items.push(devices_pick(catalog, "motion", "Motion"))
+        }
+        _ => {}
+    }
+    let picker = hero.PickerState.new(move items)
+    devices_picker_select(mut picker, selected)
+    move picker
+}
+
+priv fn devices_picker_select(mut picker: hero.PickerState, selected: str) {
+    let keys: Vec<str> = []
+    if !selected.is_empty() { keys.push(selected.clone()) }
+    picker.data.selected = hero.core.SelectedKeys.from_keys(keys.view_of(), .Single)
+}
+
+priv fn devices_f32_near(value: f64, target: f64) -> bool {
+    let delta = value - target
+    delta > -0.0001 && delta < 0.0001
+}
+
+priv fn devices_text_size_key(scale: f64) -> str {
+    if devices_f32_near(scale, 0.85) { return "small" }
+    if devices_f32_near(scale, 1.0) { return "standard" }
+    if devices_f32_near(scale, 1.15) { return "large" }
+    if devices_f32_near(scale, 1.3) { return "extraLarge" }
+    ""
+}
+
+priv fn devices_control_sig(w: state.DevicesSurfaceWorkspace) -> str {
+    match w.control_state {
+        .Some(state) => {
+            let appearance = state.appearance ?? ""
+            let reduce = match state.reduce_motion {
+                .Some(true) => "1"
+                .Some(false) => "0"
+                .None => ""
+            }
+            let network = match state.network_enabled {
+                .Some(true) => "1"
+                .Some(false) => "0"
+                .None => ""
+            }
+            let scale = state.font_scale ?? 0.0
+            "$appearance|$reduce|$network|$scale"
+        }
+        .None => ""
+    }
+}
+
+priv fn devices_picker_any_open(s: Model) -> bool {
+    s.devices.permission.overlay.open || s.devices.appearance.overlay.open ||
+        s.devices.text_size.overlay.open || s.devices.orientation.overlay.open ||
+        s.devices.reduce_motion.overlay.open || s.devices.network.overlay.open
+}
+
+priv fn devices_tools_sync_pickers(mut s: Model, force: bool) {
+    if !s.devices.tools_open { return }
+    let sig = devices_control_sig(s.devices.workspace)
+    if !force && sig == s.devices.tools_control_sig { return }
+    if !force && devices_picker_any_open(s) { return }
+    s.devices.tools_control_sig = sig
+    let state: Option<protocol.DeviceControlState> = match s.devices.workspace.control_state.clone() {
+        .Some(value) => .Some(value.clone())
+        .None => .None
+    }
+    let appearance_key: str = match state.clone() {
+        .Some(control) => match control.appearance {
+            .Some(value) => if value == "light" || value == "dark" { value } else { "" }
+            .None => ""
+        }
+        .None => ""
+    }
+    let size_key = match state.clone() {
+        .Some(control) => match control.font_scale {
+            .Some(scale) => devices_text_size_key(scale)
+            .None => ""
+        }
+        .None => ""
+    }
+    let reduce_key = match state.clone() {
+        .Some(control) => match control.reduce_motion {
+            .Some(true) => "true"
+            .Some(false) => "false"
+            .None => ""
+        }
+        .None => ""
+    }
+    let network_key = match state {
+        .Some(control) => match control.network_enabled {
+            .Some(true) => "true"
+            .Some(false) => "false"
+            .None => ""
+        }
+        .None => ""
+    }
+    s.devices.appearance = devices_picker_with(s.catalog, "appearance", appearance_key)
+    s.devices.text_size = devices_picker_with(s.catalog, "text_size", size_key)
+    s.devices.orientation = devices_picker_with(s.catalog, "orientation", "")
+    s.devices.reduce_motion = devices_picker_with(s.catalog, "reduce_motion", reduce_key)
+    s.devices.network = devices_picker_with(s.catalog, "network", network_key)
+    let permission = s.devices.tools_permission.clone()
+    s.devices.permission = devices_picker_with(s.catalog, "permission", permission)
+}

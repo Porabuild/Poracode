@@ -1,0 +1,161 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn feedback_dialog_redraw_zero(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "feedback dialog opens from expanded sidebar, validates, handles attachments, queues requests, retries failure and shows success" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.platform = "darwin"
+    m.feedback_ui.app_version = "2.1.0"
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/bottom/feedback/action")
+    h.redraw()
+    let _ = h.settle(300)
+    let effects = h.model.take_feedback_effects()
+    assert effects.len() == 1 && effects[0].kind == .FetchConfig && effects[0].method == "GET"
+    assert effects[0].url == protocol.FEEDBACK_URL && effects[0].credentials == "omit"
+    assert h.model.connection.take().is_none()
+
+    let root = "surface/feedback-dialog/place/panel"
+    assert h.speak("$root/title/heading/text").contains("Send feedback")
+    assert h.click("$root/footer/issues/action")
+    assert h.model.take_feedback_external_url() == FEEDBACK_ISSUES_URL
+
+    // Disabled config displays unavailable notice and keeps Send disabled.
+    assert h.model.feedback_config_reply(effects[0].request_id, 200, "{\"enabled\":false}")
+    h.redraw()
+    assert h.speak("$root/body/status/message").contains("temporarily unavailable")
+    assert h.click("$root/footer/cancel/action")
+    h.redraw()
+    assert h.click("surface/workspace/sidebar/bottom/feedback/action")
+    h.redraw()
+    let _ = h.settle(300)
+    let cfg_enabled = h.model.take_feedback_effects()
+    assert cfg_enabled.len() == 1
+    assert h.model.feedback_config_reply(cfg_enabled[0].request_id, 200, "{\"enabled\":true}")
+    h.redraw()
+    let send_btn = "$root/footer/send/action"
+    assert ((h.flags(send_btn) ?? 0u8) & ui.DISABLED) != 0u8
+
+    // Switch to Idea and back to Bug.
+    assert h.click("$root/body/kind/idea/action")
+    h.redraw()
+    assert h.speak("$root/body/details-field/caption/label/text").contains("What would you like to see?")
+    assert h.click("$root/body/kind/bug/action")
+    h.redraw()
+    assert h.speak("$root/body/details-field/caption/label/text").contains("What happened?")
+
+    // Type title and details.
+    let title_edit = "$root/body/title-field/title/edit"
+    h.input(.Focus(hero.scene.id(title_edit)))
+    h.input(.Commit { text: "Shortcut save issue" })
+    h.redraw()
+    assert ((h.flags(send_btn) ?? 0u8) & ui.DISABLED) != 0u8
+
+    let details_edit = "$root/body/details-field/details/field"
+    h.input(.Focus(hero.scene.id(details_edit)))
+    h.input(.Commit { text: "Steps to reproduce the bug with enough detail to pass validation." })
+    h.redraw()
+    assert ((h.flags(send_btn) ?? 0u8) & ui.DISABLED) == 0u8
+
+    // Trigger file picker, add a valid file, verify it draws, then remove and re-add.
+    assert h.click("$root/body/attachments/dropzone/add/action")
+    assert h.model.take_feedback_file_pick()
+    assert h.model.feedback_add_files([protocol.FeedbackFile { handle: 7, name: "shot.png", size: 4096 }])
+    h.redraw()
+    assert h.speak("$root/body/attachments/file/#0/meta/name").contains("shot.png")
+    assert h.click("$root/body/attachments/file/#0/remove/action")
+    h.redraw()
+    assert h.find("$root/body/attachments/file/#0").is_none()
+    assert h.model.feedback_add_files([protocol.FeedbackFile { handle: 8, name: "shot.png", size: 4096 }])
+    h.redraw()
+
+    // Click Send -> queues Prepare POST (never actually sends).
+    assert h.click(send_btn)
+    h.redraw()
+    let prep = h.model.take_feedback_effects()
+    assert prep.len() == 1 && prep[0].kind == .Request && prep[0].method == "POST"
+    assert prep[0].body.contains("\"kind\":\"bug\"") && prep[0].body.contains("Poracode 2.1.0; darwin")
+    assert h.speak("$root/body/status/message").contains("Preparing")
+
+    // Prepare reply returns receipt + upload grant -> queues Upload effect, grant stays in memory.
+    let receipt = "12345678-1234-1234-1234-123456789012"
+    let prep_reply = "{\"receipt\":\"$receipt\",\"grants\":[{\"path\":\"p/1\",\"type\":\"image/png\",\"token\":\"tok-secret\"}]}"
+    assert h.model.feedback_reply(prep[0].request_id, 200, prep_reply)
+    h.redraw()
+    let up = h.model.take_feedback_effects()
+    assert up.len() == 1 && up[0].kind == .Upload && up[0].attachment_handle == 8
+    assert h.model.feedback_upload_grant(up[0].request_id) is .Some(grant) && grant.token == "tok-secret"
+    assert h.speak("$root/body/status/message").contains("Uploading attachment 1")
+
+    // Upload fails -> keeps draft and receipt, allows close and reopen resume.
+    assert h.model.feedback_upload_done(up[0].request_id, false, "Upload interrupted")
+    h.redraw()
+    assert h.speak("$root/body/status/message").contains("Upload interrupted")
+    assert h.click("$root/footer/cancel/action")
+    h.redraw()
+    assert !h.model.feedback_open()
+
+    // Reopen -> draft preserved -> Send queues Resume -> completes to GitHub URL.
+    assert h.click("surface/workspace/sidebar/bottom/feedback/action")
+    h.redraw()
+    let _ = h.settle(300)
+    let cfg2 = h.model.take_feedback_effects()
+    assert cfg2.len() == 1 && h.model.feedback_config_reply(cfg2[0].request_id, 200, "{\"enabled\":true}")
+    h.redraw()
+    assert h.click(send_btn)
+    let res = h.model.take_feedback_effects()
+    assert res.len() == 1 && res[0].body.contains("\"action\":\"resume\"") && res[0].body.contains(receipt)
+    assert h.model.feedback_reply(res[0].request_id, 200, "{\"url\":\"https://github.com/Porabuild/Poracode/issues/99\"}")
+    h.redraw()
+    assert h.speak("$root/title/heading/text").contains("Feedback sent")
+    assert h.click("$root/footer/view/action")
+    assert h.model.take_feedback_external_url() == "https://github.com/Porabuild/Poracode/issues/99"
+    assert h.click("$root/footer/close/action")
+    h.redraw()
+    assert !h.model.feedback_open()
+}
+
+test "feedback dialog opens on desktop PWA compact footer and compact mobile More sheet" {
+    // Desktop PWA (>=768px) with collapsed footer.
+    let web = provide { std.sys.Host } { ready_model(.Browser)? }
+    web.workspaces_ui.footer_compact = true
+    let hw = hero.scene.Harness.open<Model, Msg>(move web, 1024.0, 800.0, true)
+    hw.redraw()
+    assert hw.click("surface/workspace/sidebar/footer/feedback/action")
+    hw.redraw()
+    let _ = hw.settle(300)
+    assert hw.model.feedback_open() && hw.find("surface/feedback-dialog/place/panel").is_some()
+    let _ = hw.model.take_feedback_effects()
+
+    // Compact PWA (<768px) via More sheet -> full-viewport dialog.
+    let phone = provide { std.sys.Host } { ready_model(.Browser)? }
+    let hp = hero.scene.Harness.open<Model, Msg>(move phone, 390.0, 844.0, true)
+    hp.redraw()
+    assert hp.click("surface/workspace/body/dock/more/action")
+    hp.redraw()
+    let _ = hp.settle(300)
+    hp.redraw()
+    // The list is longer than the sheet, so the last rows scroll into reach.
+    let more = ui.Id.root().child("surface").child("navigate").child("place").child("panel").child("more")
+    let _ = hp.scene.eph.scroll_by(more, 1000.0, 1000.0, hp.scene.now_ns)
+    hp.scene.invalidate()
+    hp.redraw()
+    assert hp.click("surface/navigate/place/panel/more/more-tail/feedback/action")
+    hp.redraw()
+    assert hp.model.feedback_open()
+    let .Some(panel) = hp.find("surface/feedback-dialog/place/panel") else { assert false; return }
+    assert panel.w == 390.0
+    assert hp.model.take_feedback_effects().len() == 1
+}
+
+test "feedback dialog does no work or allocation per frame when closed" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    let before = std.perf.heap_allocs()
+    feedback_dialog_redraw_zero(mut h)
+    assert std.perf.heap_allocs() == before
+}

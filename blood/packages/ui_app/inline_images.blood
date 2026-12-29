@@ -1,0 +1,97 @@
+/// Pictures drawn inside the transcript. Payloads can hold whole images, so
+/// each item is read once per revision and drawing only looks the result up.
+namespace ui_app
+
+/// Embedded images can be megabytes long. Drawing looks a picture up by key on
+/// every frame, so those get a short fingerprint instead of their whole data.
+fn picture_key(source: str) -> str {
+    if source.len() <= 512 { return source.clone() }
+    let hash = 14695981039346656037u64
+    for i in 0..source.len() { hash = (hash ^ source.byte(i).to_u64()).wrapping_mul(1099511628211u64) }
+    "embedded:${source.len()}:$hash"
+}
+
+priv fn item_may_have_images(item: state.Item) -> bool {
+    if item.kind == "image_view" { return true }
+    if item.kind == "user_message" {
+        return item.payload.contains("image") || item.payload.contains("attachments")
+    }
+    if item.kind == "assistant_message" {
+        return item.payload.contains("\"image\"") || item.payload.contains("data:image") ||
+            item.body().contains("![")
+    }
+    item.payload.contains("data:image") || item.payload.contains("imageRef") ||
+        item.payload.contains("b64_json") || item.payload.contains("\"images\"")
+}
+
+priv fn collect_item_inline_images(item: state.Item, resolvers: state.GalleryItemsResolvers) -> Vec<ImageViewerSlideData> {
+    let out: Vec<ImageViewerSlideData> = []
+    if !item_may_have_images(item) { return out }
+    if item.kind == "image_view" || item.kind == "tool_call" ||
+        item.kind == "mcp_tool_call" || item.kind == "dynamic_tool_call" {
+        let sources: Option<Vec<state.TranscriptImagesViewSource>> = try {
+            .Some(state.transcript_images_resolve_view_sources(
+                .Some(item.payload.clone()), .None, state.TranscriptImagesViewOptions {},
+            )?)
+        } catch { state.GalleryItemsResolveError { .. } => .None }
+        if sources is .Some(list) {
+            for src in list {
+                if src.src.is_empty() { continue }
+                out.push(ImageViewerSlideData {
+                    key: picture_key(src.src)
+                    src: src.src.clone()
+                    alt: src.alt.clone()
+                    file_name: src.file_name.clone()
+                    mime: src.mime.clone()
+                    width: src.width ?? 0u64
+                    height: src.height ?? 0u64
+                })
+            }
+        }
+        return out
+    }
+    let single: Vec<state.Item> = [item.clone()]
+    let collected: Option<Vec<state.GalleryItemsImage>> = try {
+        .Some(state.gallery_items_collect_images(single, resolvers)?)
+    } catch { state.GalleryItemsResolveError { .. } => .None }
+    if collected is .Some(list) {
+        let i = list.len()
+        while i > 0 {
+            i -= 1
+            let entry = list[i]
+            if entry.src.is_empty() { continue }
+            let dims = state.transcript_images_read_dimensions(entry.src, entry.mime)
+            let w = if dims is .Some(d) { d.width } else { 0u64 }
+            let h = if dims is .Some(d) { d.height } else { 0u64 }
+            out.push(ImageViewerSlideData {
+                key: picture_key(state.gallery_items_image_key(entry))
+                src: entry.src.clone()
+                alt: entry.alt.clone()
+                file_name: entry.file_name.clone()
+                mime: entry.mime.clone()
+                width: w
+                height: h
+            })
+        }
+    }
+    move out
+}
+
+fn Model.refresh_inline_images(mut s: Model) {
+    let thread = s.connection.timeline.thread
+    if s.image_viewer.inline_thread != thread {
+        s.image_viewer.inline_thread = thread.clone()
+        s.image_viewer.inline.clear()
+        for item in mut s.connection.timeline.items { item.pictures_at = .None }
+    }
+    if !(s.connection.timeline.items.any { item => item.pictures_at != .Some(item.revision) }) { return }
+    let resolvers = image_viewer_build_resolvers(s, thread)
+    for item in mut s.connection.timeline.items {
+        if item.pictures_at == .Some(item.revision) { continue }
+        item.pictures_at = .Some(item.revision)
+        let images = collect_item_inline_images(item, resolvers)
+        item.pictured = !images.is_empty()
+        if item.pictured { s.image_viewer.inline.insert(item.id.clone(), InlineImages { images: move images }) }
+        else { let _ = s.image_viewer.inline.remove(item.id) }
+    }
+}

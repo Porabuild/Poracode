@@ -1,0 +1,177 @@
+namespace ui_app
+
+/// Every retained picture a host streams into a panel follows one path: this
+/// module owns which source is current, and the shells only decode and paint.
+/// A lease changes with the owner, so a late decode for a previous thread,
+/// session or host can never be presented. A serial changes with the pixels.
+pub const DEVICE_SLOT:u32=2147483645u32
+pub const VISION_SLOT:u32=2147483644u32
+pub const VISION_PREVIEW_SLOT:u32=2147483643u32
+
+@derive(Copy,Eq)
+pub enum PictureSource {
+    Browser
+    Device
+    Vision
+}
+
+pub struct LivePicture {
+    pub lease:u64=0
+    pub serial:u64=0
+    pub image:BrowserTexture=BrowserTexture {}
+    priv host:str=""
+    priv owner:str=""
+    priv frame:str=""
+    priv stamp:u64=0
+}
+
+/// Compare before copying: an unchanged frame allocates nothing.
+fn LivePicture.track(mut p:LivePicture,host:view str,owner:view str,frame:view str,stamp:u64) {
+    if owner.is_empty() {
+        if !p.owner.is_empty() {
+            p.lease+=1
+            p.host=""
+            p.owner=""
+            p.frame=""
+            p.stamp=0
+        }
+        return
+    }
+    if p.owner!=owner || p.host!=host {
+        p.lease+=1
+        p.serial+=1
+        p.host=host.to_owned()
+        p.owner=owner.to_owned()
+        p.frame=frame.to_owned()
+        p.stamp=stamp
+    } else if p.stamp!=stamp || p.frame!=frame {
+        p.serial+=1
+        p.frame=frame.to_owned()
+        p.stamp=stamp
+    }
+}
+
+fn Model.device_frame(s:Model) -> Option<view protocol.DeviceFrame> from {s} {
+    if !s.devices.open || !s.devices.mounted || s.devices.workspace.session is .None ||
+        s.devices.workspace.session_authority.host!=s.connection.host_id ||
+        s.devices.workspace.session_authority.endpoint!=s.connection.endpoint ||
+        state.devices_surface_workspace_wants_live(s.devices.workspace) {return .None}
+    if s.devices.workspace.frame is .Some(frame) && !frame.base64.is_empty() {return .Some(frame)}
+    .None
+}
+
+/// Borrows the validated data URL without copying a multi-megabyte frame.
+fn Model.vision_image(s:Model) -> Option<view str> from {s} {
+    if !s.vision_visible() || !s.vision.state.visible ||
+        s.vision.state.thread_id!=s.connection.timeline.thread {return .None}
+    if s.vision.state.vision is .Some(vision) {
+        if vision.image is .Some(url) {
+            if url.starts_with("data:image/png;base64,") {return .Some(url[22..url.len()])}
+            if url.starts_with("data:image/jpeg;base64,") {return .Some(url[23..url.len()])}
+        }
+    }
+    .None
+}
+
+/// Current pixels, or nothing when the source is hidden, stale or replaced.
+pub fn Model.picture_data(s:Model,source:PictureSource) -> Option<view str> from {s} {
+    match source {
+        .Browser=>if s.browser.frame(s.connection) is .Some(frame) {return .Some(frame.data)}
+        .Device=>if s.device_frame() is .Some(frame) {return .Some(frame.base64)}
+        .Vision=>return s.vision_image()
+    }
+    .None
+}
+
+pub fn Model.picture_stamp(s:Model,source:PictureSource,lease:bool) -> u64 {
+    if s.picture_data(source).is_none() {return 0}
+    match source {
+        .Browser=>if lease {s.browser.frame_lease} else {s.browser.frame_serial}
+        .Device=>if lease {s.device_picture.lease} else {s.device_picture.serial}
+        .Vision=>if lease {s.vision_picture.lease} else {s.vision_picture.serial}
+    }
+}
+
+/// Only the formats the host contract admits reach a decoder. PNG is limited
+/// to Agent vision; both frame producers for the other panels emit JPEG.
+pub fn picture_admitted(source:PictureSource,data:view str) -> bool {
+    data.len()<=16777216 && (data.starts_with("/9j/") ||
+        (source==.Vision && data.starts_with("iVBORw0KGgo")))
+}
+
+/// Taking the record out lets it borrow the identifiers it is compared with.
+fn Model.sync_pictures(mut s:Model) {
+    let device=std.mem.replace(mut s.device_picture,LivePicture {})
+    if s.device_frame() is .Some(frame) && s.devices.workspace.session is .Some(session) {
+        device.track(s.connection.host_id,session.id,frame.id,0)
+    } else {device.track("","","",0)}
+    s.device_picture=move device
+    let vision=std.mem.replace(mut s.vision_picture,LivePicture {})
+    if s.vision_image().is_some() {
+        vision.track(s.connection.host_id,s.vision.state.thread_id,"",s.vision.state.revision)
+    } else {vision.track("","","",0)}
+    s.vision_picture=move vision
+}
+
+/// Shells hold one texture per source. The record is a plain handle.
+pub fn Model.picture_image(s:Model,source:PictureSource) -> BrowserTexture {
+    match source {
+        .Browser=>s.browser_image
+        .Device=>s.device_picture.image
+        .Vision=>s.vision_picture.image
+    }
+}
+
+pub fn Model.set_picture_image(mut s:Model,source:PictureSource,image:BrowserTexture) {
+    match source {
+        .Browser=>{s.browser_image=image}
+        .Device=>{s.device_picture.image=image}
+        .Vision=>{s.vision_picture.image=image}
+    }
+}
+
+/// CSS object-fit: contain with max-width/max-height 100%: fits, never enlarges.
+pub fn fit_picture(width:f32,height:f32,room:ui.Size) -> ui.Size {
+    if width<=0.0 || height<=0.0 || room.w<=0.0 || room.h<=0.0 {return ui.Size {w:0.0,h:0.0}}
+    let scale=std.f32.min(1.0,std.f32.min(room.w/width,room.h/height))
+    ui.Size {w:width*scale,h:height*scale}
+}
+
+/// Pointer coordinates are relative to the node. The picture is centered in
+/// it, and a drag that leaves the picture clamps to its nearest edge.
+fn picture_point(event:ui.InputEvent,picture:ui.Size) -> (f64,f64) {
+    let left=(event.rect.w-picture.w)*0.5
+    let top=(event.rect.h-picture.h)*0.5
+    (std.f64.clamp(((event.x-left)/std.f32.max(1.0,picture.w)).to_f64(),0.0,1.0),
+        std.f64.clamp(((event.y-top)/std.f32.max(1.0,picture.h)).to_f64(),0.0,1.0))
+}
+
+/// The device stage shares its column with controls of varying height, so its
+/// room is known only after layout. True asks the caller for another frame.
+pub fn Model.fit_pictures(mut s:Model,scene:ui.Scene<Msg>) -> bool {
+    if s.device_frame().is_none() {return false}
+    let root=ui.Id.root().child("surface")
+    let found:Option<ui.Rect> = .None
+    for parent in [root.child("workspace"),root.child("device-drawer").child("place").child("panel"),
+        root.child("devices-page")] {
+        let id=parent.child("devices").child("panel").child("session").child("stage")
+        if scene.rect_of(id) is .Some(rect) {found=.Some(rect);break}
+    }
+    let .Some(rect)=found else {return false}
+    let room=ui.Size {w:std.f32.max(0.0,rect.w-16.0),h:std.f32.max(0.0,rect.h-16.0)}
+    if std.f32.abs(room.w-s.devices.stage.w)<0.5 && std.f32.abs(room.h-s.devices.stage.h)<0.5 {return false}
+    s.devices.stage=room
+    true
+}
+
+/// Desktop draws the decoded texture. A browser paints an element over the
+/// reserved slot, so its pixels never cross into Wasm image memory.
+fn live_picture(s:Model,mut v:ui.View<Msg>,p:LivePicture,slot:u32,size:ui.Size,radius:f32=0.0) {
+    if size.w<=0.0 || size.h<=0.0 {return}
+    let style=v.style(ui.Style {radius})
+    if s.surface!=.Desktop {
+        v.surface_styled("image",slot,.Fixed(size.w),.Fixed(size.h),style)
+    } else if p.image.lease==p.lease && p.image.texture is .Some(texture) {
+        v.image_styled("image",size,texture.image,style)
+    }
+}

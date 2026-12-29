@@ -1,0 +1,393 @@
+namespace state
+
+/// Commit-generation task config: registered model/default, then a mini model
+/// variant when advertised, then model-specific efforts.
+pub fn git_flow_commit_task_config(
+    agent: Option<Agent>,
+    model: str,
+    effort: str,
+    defaults: Option<GitFlowTaskDefaults>,
+) -> GitFlowTaskConfig {
+    let .Some(item) = agent else { return GitFlowTaskConfig {} }
+    let caps = gf_agent_caps(item)
+    let fallbacks: Vec<str> = []
+    if defaults is .Some(found) { fallbacks.push(found.model.clone()) }
+    let mini = gf_mini_model_id(caps)
+    if !mini.is_empty() { fallbacks.push(mini) }
+    git_flow_task_config(.Some(item.clone()), model, effort, defaults, fallbacks)
+}
+
+/// Conflict-resolver task config: no mini-model fallback; model and effort
+/// fall back to registered defaults and the capability's default effort.
+pub fn git_flow_conflict_task_config(
+    agent: Option<Agent>,
+    model: str,
+    effort: str,
+    defaults: Option<GitFlowTaskDefaults>,
+) -> GitFlowTaskConfig {
+    git_flow_task_config(agent, model, effort, defaults, [])
+}
+
+@derive(Eq)
+pub struct GitFlowTaskConfig {
+    pub model: str = ""
+    pub effort: str = ""
+    pub available_efforts: Vec<str> = []
+}
+
+priv fn gf_resolve_fast(caps: GitFlowAgentCaps, model: str, preferred: bool) -> bool {
+    if !preferred { return false }
+    if caps.fast_disabled { return false }
+    caps.fast_models.contains(model)
+}
+
+priv fn gf_preferred_default(agent: Agent, defaults: std.OrderedMap<str, GitFlowTaskDefaults>) -> bool {
+    let .Some(entry) = defaults.get_view(agent.kind) else { return true }
+    if entry.model.is_empty() { return true }
+    gf_caps_has_model(gf_agent_caps(agent), entry.model)
+}
+
+priv fn gf_sort_by_utility_rank(agents_in: Vec<Agent>) -> Vec<Agent> {
+    let agents = agents_in.clone()
+    let ranks: Vec<u64> = []
+    for item in agents { ranks.push(git_flow_agent_utility_rank(item) ?? 9007199254740991u64) }
+    if agents.len() > 1 {
+        let i = 1u64
+        while i < agents.len() {
+            let rank = ranks[i]
+            let current = agents[i].clone()
+            let j = i
+            while j > 0 && ranks[j - 1] > rank {
+                agents[j] = agents[j - 1].clone()
+                ranks[j] = ranks[j - 1]
+                j -= 1
+            }
+            agents[j] = move current
+            ranks[j] = rank
+            i += 1
+        }
+    }
+    move agents
+}
+
+priv fn gf_filter_agents(
+    agents: Vec<Agent>,
+    provider: str,
+    defaults: std.OrderedMap<str, GitFlowTaskDefaults>,
+    require_one_shot: bool,
+) -> Vec<Agent> {
+    let available: Vec<Agent> = []
+    for i in 0..agents.len() {
+        let item = agents[i]
+        if !item.installed || item.auth == "missing" { continue }
+        if require_one_shot && !item.one_shot { continue }
+        let caps = gf_agent_caps(item)
+        if caps.models.is_empty() { continue }
+        available.push(item.clone())
+    }
+    let selected: Vec<Agent> = []
+    if provider == "auto" {
+        let preferred: Vec<Agent> = []
+        for item in available {
+            if gf_preferred_default(item, defaults) { preferred.push(item.clone()) }
+        }
+        if preferred.is_empty() { selected = available } else { selected = preferred }
+    } else {
+        for item in available {
+            if item.kind == provider { selected.push(item.clone()) }
+        }
+    }
+    gf_sort_by_utility_rank(selected)
+}
+
+/// One-shot-capable candidate agents for commit messages and PR summaries,
+/// filtered by the provider setting ("auto" or an exact host-declared kind)
+/// and ordered by the host-declared utility rank.
+pub fn git_flow_commit_candidates(
+    agents: Vec<Agent>,
+    provider: str,
+    defaults: std.OrderedMap<str, GitFlowTaskDefaults>,
+) -> Vec<Agent> {
+    gf_filter_agents(agents, provider, defaults, true)
+}
+
+/// Candidate agents for the conflict resolver (full sessions, so one-shot
+/// support is not required).
+pub fn git_flow_conflict_candidates(
+    agents: Vec<Agent>,
+    provider: str,
+    defaults: std.OrderedMap<str, GitFlowTaskDefaults>,
+) -> Vec<Agent> {
+    gf_filter_agents(agents, provider, defaults, false)
+}
+
+/// Resolve the selection payload for one generation candidate. A present
+/// canonical tuple is authoritative and carried verbatim (including its
+/// binding); an implicit empty model resolves only the model default. An
+/// absent canonical tuple builds an unstamped exact tuple from the legacy
+/// scalars, resolving model/effort and fast support per candidate.
+pub fn git_flow_commit_selection(
+    agent: Agent,
+    settings: GitFlowCommitGenSettings,
+    defaults: Option<GitFlowTaskDefaults>,
+) -> GitFlowSelection {
+    if settings.canonical is .Some(selection) {
+        if selection.model.is_empty() {
+            let fallback = git_flow_commit_task_config(.Some(agent.clone()), "", "", defaults)
+            let next = selection.clone()
+            next.model = fallback.model
+            return move next
+        }
+        return selection.clone()
+    }
+    let caps = gf_agent_caps(agent)
+    let config = git_flow_commit_task_config(.Some(agent.clone()), settings.legacy.model, settings.legacy.effort, defaults)
+    let fast = gf_resolve_fast(caps, config.model, settings.legacy.fast)
+    GitFlowSelection {
+        model: config.model.clone(), effort: .Some(config.effort.clone()), fast: .Some(fast)
+    }
+}
+
+/// Host-selected descriptors for one project's desktop/remote host. Tests and
+/// callers pass the descriptors for that host, never a global local list.
+pub fn git_flow_can_generate_message(
+    agents: Vec<Agent>,
+    settings_json: str,
+    is_wsl: bool,
+    defaults: std.OrderedMap<str, GitFlowTaskDefaults>,
+) -> bool {
+    let settings = git_flow_commit_gen_settings(settings_json, is_wsl)
+    !git_flow_commit_candidates(agents, settings.provider, defaults).is_empty()
+}
+
+/// Build one generateCommitMessage payload. The selection object is always
+/// present and preserves every field of the resolved tuple.
+pub fn git_flow_generate_commit_message_payload(
+    location_json: str,
+    agent_kind: str,
+    selection: GitFlowSelection,
+    language: str,
+) -> str {
+    let body = "{\"projectLocation\":$location_json,\"agentKind\":${std.json.encode(agent_kind)},\"selection\":${selection.json()}"
+    if !language.is_empty() { body.push(",\"language\":${std.json.encode(language)}") }
+    body.push("}")
+    move body
+}
+
+pub struct GitFlowPrSummaryPayloadInput {
+    pub location_json: str = ""
+    pub agent_kind: str = ""
+    pub branch: str = ""
+    pub base_branch: str = ""
+    pub selection: GitFlowSelection = GitFlowSelection {}
+    pub language: str = ""
+}
+
+/// Build one generatePrSummary payload for a branch pair.
+pub fn git_flow_generate_pr_summary_payload(input: GitFlowPrSummaryPayloadInput) -> str {
+    let body = "{\"projectLocation\":${input.location_json},\"agentKind\":${std.json.encode(input.agent_kind)},\"branch\":${std.json.encode(input.branch)},\"baseBranch\":${std.json.encode(input.base_branch)},\"selection\":${input.selection.json()}"
+    if !input.language.is_empty() { body.push(",\"language\":${std.json.encode(input.language)}") }
+    body.push("}")
+    move body
+}
+
+/// Exact base-language conflict-resolution prompt and file list.
+pub fn git_flow_conflict_prompt(files: Vec<str>) -> str {
+    let prompt = "Resolve conflicts in this worktree. First inspect Git status and the active operation; the file list below may be stale. Compare both sides and the base, preserving intended behavior and unrelated edits. During rebase, verify what ours/theirs refer to. Handle rename/delete, binary, and generated-file conflicts using repository conventions. If intent is ambiguous, ask before discarding changes. Validate the resolution with appropriate checks, then stage only resolved paths. Do not commit, continue or abort the operation, or push. Report resolutions, checks, and remaining conflicts.\n\nFiles:"
+    for file in files {
+        prompt.push("\n- $file")
+    }
+    move prompt
+}
+
+@derive(Eq)
+pub struct GitFlowConflictSettings {
+    pub provider: str = "auto"
+    pub model: str = ""
+    pub effort: str = ""
+    pub fast: bool = false
+    pub presentation_mode: str = "terminal"
+    pub selection: GitFlowSelection = GitFlowSelection {}
+    /// True when a canonical tuple (not legacy scalar siblings) was read.
+    pub canonical: bool = false
+}
+
+priv fn gf_raw_present(row: std.json.Cursor, key: str) -> bool {
+    let raw = gf_json_field_raw(row, key)
+    !raw.is_empty() && raw != "null"
+}
+
+/// Read the conflict-resolver settings for a location kind. A WSL location
+/// uses the native settings only while the WSL variant is unset (provider
+/// auto, blank scalar model, and no canonical WSL tuple).
+pub fn git_flow_read_conflict_settings(location_kind: str, settings_json: str) -> GitFlowConflictSettings {
+    let row = std.json.Cursor.new(settings_json)
+    let native_provider = gf_json_str(row, "conflictResolverProvider", "auto")
+    let native_model = gf_json_str(row, "conflictResolverModel", "")
+    let native_effort = gf_json_str(row, "conflictResolverEffort", "")
+    let native_fast = gf_json_bool(row, "conflictResolverFast", false)
+    let native_mode = gf_json_str(row, "conflictResolverPresentationMode", "terminal")
+    let native_canonical = gf_json_selection(row, "conflictResolverSelection")
+    let wsl_provider = gf_json_str(row, "wslConflictResolverProvider", "auto")
+    let wsl_model = gf_json_str(row, "wslConflictResolverModel", "")
+    let wsl_effort = gf_json_str(row, "wslConflictResolverEffort", "")
+    let wsl_fast = gf_json_bool(row, "wslConflictResolverFast", false)
+    let wsl_mode = gf_json_str(row, "wslConflictResolverPresentationMode", "terminal")
+    let wsl_canonical = gf_json_selection(row, "wslConflictResolverSelection")
+    let wsl_canonical_present = gf_raw_present(row, "wslConflictResolverSelection")
+    let wsl_trimmed = wsl_model.trim()
+    let use_wsl = location_kind == "wsl" && !(wsl_provider == "auto" && wsl_trimmed.is_empty() && !wsl_canonical_present)
+    let provider = if use_wsl { wsl_provider.clone() } else { native_provider.clone() }
+    let model = if use_wsl { wsl_model.clone() } else { native_model.clone() }
+    let effort = if use_wsl { wsl_effort.clone() } else { native_effort.clone() }
+    let fast = if use_wsl { wsl_fast } else { native_fast }
+    let mode = if use_wsl { wsl_mode.clone() } else { native_mode.clone() }
+    let canonical = if use_wsl { wsl_canonical.clone() } else { native_canonical.clone() }
+    let result = GitFlowConflictSettings {
+        provider: provider.clone(), presentation_mode: mode.clone()
+    }
+    if canonical is .Some(selection) {
+        result.canonical = true
+        result.selection = selection.clone()
+        result.model = selection.model.clone()
+        result.effort = selection.effort ?? ""
+        result.fast = selection.fast ?? false
+    } else {
+        result.selection = GitFlowSelection {
+            model: model.clone(), effort: .Some(effort.clone()), fast: .Some(fast)
+        }
+        result.model = model.clone()
+        result.effort = effort.clone()
+        result.fast = fast
+    }
+    move result
+}
+
+@derive(Eq)
+pub struct GitFlowConflictConfig {
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
+    pub context_size: Option<str> = .None
+    pub approval_policy: str = "bypassPermissions"
+    pub sandbox_mode: Option<str> = .None
+}
+
+pub fn GitFlowConflictConfig.json(config: GitFlowConflictConfig) -> str {
+    let body = "{\"model\":${std.json.encode(config.model)}"
+    if config.effort is .Some(value) { body.push(",\"effort\":${std.json.encode(value)}") }
+    if config.fast is .Some(value) { body.push(",\"fast\":${std.json.encode(value)}") }
+    if config.thinking is .Some(value) { body.push(",\"thinking\":${std.json.encode(value)}") }
+    if config.context_size is .Some(value) { body.push(",\"contextSize\":${std.json.encode(value)}") }
+    body.push(",\"approvalPolicy\":${std.json.encode(config.approval_policy)}")
+    if config.sandbox_mode is .Some(value) { body.push(",\"sandboxMode\":${std.json.encode(value)}") }
+    body.push("}")
+    move body
+}
+
+/// Resolve the conflict-resolver launch config for the chosen host agent.
+/// Canonical tuples keep every actual axis verbatim but strip any utility
+/// binding; legacy settings normalize through the task config and fast policy.
+pub fn git_flow_conflict_launch_config(
+    settings: GitFlowConflictSettings,
+    agent: Agent,
+    defaults: Option<GitFlowTaskDefaults>,
+) -> GitFlowConflictConfig {
+    let caps = gf_agent_caps(agent)
+    let config = GitFlowConflictConfig {}
+    if settings.canonical {
+        config.model = settings.selection.model.clone()
+        config.effort = settings.selection.effort.clone()
+        config.fast = settings.selection.fast
+        config.thinking = settings.selection.thinking
+        config.context_size = settings.selection.context_size.clone()
+        if config.model.is_empty() {
+            config.model = git_flow_conflict_task_config(.Some(agent.clone()), "", "", defaults).model
+        }
+    } else {
+        let resolved = git_flow_conflict_task_config(.Some(agent.clone()), settings.model, settings.effort, defaults)
+        let trimmed = settings.model.trim()
+        let explicit = settings.provider != "auto" && settings.provider != "disabled" && !trimmed.is_empty()
+        config.model = if explicit { trimmed.clone() } else { resolved.model.clone() }
+        if !resolved.effort.is_empty() { config.effort = .Some(resolved.effort.clone()) }
+        if gf_resolve_fast(caps, config.model, settings.fast) { config.fast = .Some(true) }
+    }
+    if caps.bypass_policy is .Some(value) {
+        if !value.is_empty() { config.approval_policy = value }
+    }
+    if caps.bypass_sandbox is .Some(value) {
+        if !value.is_empty() { config.sandbox_mode = .Some(value) }
+    }
+    move config
+}
+
+/// Presentation mode supported by the chosen agent, preferring the user's
+/// configured mode when the capability declares it.
+pub fn git_flow_conflict_presentation(agent: Agent, preferred: str) -> str {
+    let caps = gf_agent_caps(agent)
+    if caps.presentation_modes.is_empty() {
+        if caps.presentation_mode.is_empty() { return "terminal" }
+        if caps.presentation_mode == preferred { return preferred.clone() }
+        return caps.presentation_mode
+    }
+    if caps.presentation_modes.contains(preferred) { return preferred.clone() }
+    caps.presentation_mode
+}
+
+@derive(Eq)
+pub struct GitFlowConflictLaunchInput {
+    pub agent_kind: str = ""
+    pub config: GitFlowConflictConfig = GitFlowConflictConfig {}
+    pub prompt: str = ""
+    pub presentation_mode: str = "terminal"
+    pub existing_worktree_path: Option<str> = .None
+    pub worktree_branch: Option<str> = .None
+}
+
+pub fn GitFlowConflictLaunchInput.config_json(input: GitFlowConflictLaunchInput) -> str {
+    input.config.json()
+}
+
+/// Whether the conflict resolver has an eligible host agent.
+pub fn git_flow_conflict_can_resolve(
+    agents: Vec<Agent>,
+    settings_json: str,
+    location_kind: str,
+    defaults: std.OrderedMap<str, GitFlowTaskDefaults>,
+) -> bool {
+    let settings = git_flow_read_conflict_settings(location_kind, settings_json)
+    !git_flow_conflict_candidates(agents, settings.provider, defaults).is_empty()
+}
+
+/// Resolve the conflict-resolver launch for the current settings and host
+/// descriptors. Returns `.None` when there are no conflict files or no
+/// eligible agent. The returned input is the typed handoff for either thread
+/// launch path: an external callback or the app's thread store.
+pub fn git_flow_conflict_launch(
+    agents: Vec<Agent>,
+    settings_json: str,
+    location_kind: str,
+    conflict_files: Vec<str>,
+    worktree_path: str,
+    worktree_branch: str,
+    defaults: std.OrderedMap<str, GitFlowTaskDefaults>,
+) -> Option<GitFlowConflictLaunchInput> {
+    if conflict_files.is_empty() { return .None }
+    let settings = git_flow_read_conflict_settings(location_kind, settings_json)
+    let candidates = git_flow_conflict_candidates(agents, settings.provider, defaults)
+    if candidates.is_empty() { return .None }
+    let agent = candidates[0].clone()
+    let agent_defaults = defaults.get_cloned(agent.kind)
+    let config = git_flow_conflict_launch_config(settings, agent, agent_defaults)
+    let presentation = git_flow_conflict_presentation(agent, settings.presentation_mode)
+    let launch = GitFlowConflictLaunchInput {
+        agent_kind: agent.kind.clone()
+        config: move config
+        prompt: git_flow_conflict_prompt(conflict_files)
+        presentation_mode: move presentation
+    }
+    if !worktree_path.is_empty() { launch.existing_worktree_path = .Some(worktree_path.clone()) }
+    if !worktree_branch.is_empty() { launch.worktree_branch = .Some(worktree_branch.clone()) }
+    .Some(move launch)
+}

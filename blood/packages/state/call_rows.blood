@@ -1,0 +1,197 @@
+namespace state
+
+/// Everything a collapsed call row shows, worked out once per item revision.
+/// Painting a long transcript never parses a payload.
+pub struct CallRow {
+    pub revision: u64 = 0
+    pub title: CallTitle = CallTitle {}
+    /// The file name and its folder, relative to the thread's checkout.
+    pub name: str = ""
+    pub folder: str = ""
+    /// Quiet trailing fact, such as a duration or a result count.
+    pub meta: str = ""
+    pub added: str = ""
+    pub removed: str = ""
+    pub failed: bool = false
+    pub running: bool = false
+    pub body: bool = false
+    /// The unwrapped command line, shown above its output.
+    pub command: str = ""
+    pub spoken: str = ""
+}
+
+/// The checkout a call ran in. Rows shorten the paths inside it.
+pub struct CallPlace {
+    pub location: Option<protocol.ProjectOptionsLocation> = .None
+    pub key: str = ""
+}
+
+priv fn payload_has(payload: std.json.Cursor, key: str) -> bool {
+    let .Some(value) = (payload.opt_field(key) ?? .None) else { return false }
+    !((value.kind() ?? .Null) is .Null)
+}
+
+priv fn split_folder(path: str) -> (str, str) {
+    let end = path.len()
+    let at = end
+    while at > 0 && path.byte(at - 1) != 47 && path.byte(at - 1) != 92 { at -= 1 }
+    if at == end { return (path.clone(), "") }
+    let folder = if at > 1 { path[0..at - 1].clone() } else { path[0..at].clone() }
+    (path[at..end].clone(), move folder)
+}
+
+priv fn dotted(text: str) -> str {
+    let at = text.find(": ") ?? text.len()
+    if at == text.len() { return text.clone() }
+    "${text[0..at]} · ${text[at + 2..text.len()]}"
+}
+
+priv fn mark_of(kind: protocol.ShellSummaryKind) -> CallMark {
+    match kind {
+        .View => .View, .Search => .Search, .Git => .Git, .Check => .Check
+        .Install | .Package => .Package, .List => .Folder, .Command => .Command
+    }
+}
+
+priv fn command_title(catalog: Catalog, payload: std.json.Cursor, line: str) -> CallTitle {
+    if line.is_empty() && !payload_has(payload, "actions") {
+        return plain_title(.Command, catalog.text("Run command").to_owned())
+    }
+    let shown = shell_summary_catalog_payload_display(catalog, payload, line)
+    let title = CallTitle { mark: mark_of(shown.kind), text: shown.title.clone() }
+    if shown.parts is .Some(parts) {
+        title.prefix = parts.prefix.clone()
+        title.path = parts.path.clone()
+        title.file = parts.file_path ?? false
+    }
+    move title
+}
+
+/// Build the row for a call, or nothing for an item that is not one.
+pub fn call_row(catalog: Catalog, item: Item, place: CallPlace) -> Option<CallRow> {
+    let .Some(tool) = item.tool else { return .None }
+    let raw = if item.payload.is_empty() { "{}" } else { item.payload.clone() }
+    let payload = std.json.Cursor.new(raw)
+    let row = CallRow { revision: item.revision, running: item.status != "completed" }
+    row.failed = !row.running && call_string(payload, "status") == "error"
+    row.body = payload_has(payload, "args") || payload_has(payload, "result") || !item.streams.is_empty() ||
+        item.details_deferred
+    match item.kind {
+        "command_execution" => {
+            let line = protocol.shell_summary_read_command_invocation(payload)
+            row.title = command_title(catalog, payload, line)
+            row.command = protocol.shell_summary_finalize_title(protocol.shell_summary_extract_command(line))
+            row.body = true
+            if !row.running {
+                if (payload.opt_field("exitCode") ?? .None) is .Some(code) && (code.as_f64() ?? 0.0) != 0.0 { row.failed = true }
+                if (payload.opt_field("durationMs") ?? .None) is .Some(time) { row.meta = protocol.call_duration(time.as_f64() ?? -1.0) }
+            }
+            if tool.advice(1) is .Some(header) {
+                if !header.heading.is_empty() {
+                    row.title = CallTitle { mark: row.title.mark, text: header.heading.clone() }
+                }
+                if !row.running {
+                    if header.failed { row.failed = true }
+                    if row.meta.is_empty() && header.duration is .Some(ms) { row.meta = protocol.call_duration(ms) }
+                }
+            }
+        }
+        "file_change" => row.title = change_title(catalog, payload)
+        "web_search" => {
+            row.title = web_title(catalog, payload)
+            row.body = payload_has(payload, "args") || payload_has(payload, "result")
+            if !row.running && web_results(payload) is .Some(count) {
+                row.meta = plural_text(catalog, "{resultCount, plural, one {# result} other {# results}}", count)
+            }
+        }
+        "image_view" => row.title = target_title(.Picture, catalog.text("Image").to_owned(), call_string(payload, "path"), true)
+        "tool_call" | "dynamic_tool_call" | "mcp_tool_call" => {
+            row.title = call_title(catalog, item.kind, payload)
+            if tool.workflow() is .Some(advice) && advice.workflow is .Some(plan) && !plan.description.is_empty() {
+                row.title = CallTitle { mark: row.title.mark, text: catalog.text("Workflow: {description}").to_owned().replace("{description}", plan.description) }
+            } else if tool.advice(2) is .Some(header) {
+                if !header.heading.is_empty() {
+                    row.title = CallTitle { mark: row.title.mark, text: header.heading.clone() }
+                }
+                if !row.running {
+                    if header.failed { row.failed = true }
+                    if row.meta.is_empty() && header.duration is .Some(ms) { row.meta = protocol.call_duration(ms) }
+                }
+            }
+        }
+        _ => return .None
+    }
+    if !row.running && !row.failed && tool.info.stats is .Some(stats) && stats.added + stats.removed > 0 {
+        row.added = "+${stats.added}"
+        row.removed = "-${stats.removed}"
+    }
+    row.shorten(place)
+    row.spoken = row.title.spoken()
+    row.title.text = dotted(row.title.text)
+    row.title.prefix = dotted(row.title.prefix)
+    .Some(move row)
+}
+
+priv fn CallRow.shorten(mut row: CallRow, place: CallPlace) {
+    if !row.title.file || row.title.path.is_empty() { return }
+    let path = if place.location is .Some(root) {
+        chat_window_to_project_relative_display_path(row.title.path, root)
+    } else { row.title.path.clone() }
+    let (name, folder) = split_folder(path)
+    row.name = move name
+    row.folder = move folder
+}
+
+/// `3 edits: file` stands for a run of edits to one file.
+priv fn edit_run_row(catalog: Catalog, segment: ToolSegment, place: CallPlace) -> CallRow {
+    let noun = plural_text(catalog, "{0, plural, one {edit} other {edits}}", segment.edits)
+    let row = CallRow { body: true, title: CallTitle {
+        mark: .Edit, prefix: "${segment.edits} $noun: ", path: segment.path.clone(), file: true
+    } }
+    if segment.stats is .Some(stats) && stats.added + stats.removed > 0 {
+        row.added = "+${stats.added}"
+        row.removed = "-${stats.removed}"
+    }
+    row.shorten(place)
+    row.spoken = row.title.spoken()
+    move row
+}
+
+/// A finished or running thought shortened to one line. Grouped rows keep the
+/// source lines apart with the same dot as the rows around them.
+priv fn Item.preview_thought(mut item: Item) {
+    let text = item.body().to_owned()
+    if item.status == "completed" {
+        item.preview = protocol.thought_preview(text, " ")
+        item.preview_dotted = protocol.thought_preview(text, " · ")
+        return
+    }
+    item.preview = protocol.thought_tail(text)
+    item.preview_dotted = item.preview.clone()
+}
+
+/// Title every row that changed. A new language or checkout retitles them all.
+pub fn Timeline.title_calls(mut t: Timeline, catalog: Catalog, place: CallPlace) {
+    let key = "${catalog.locale}|${place.key}"
+    let fresh = t.titled_for == key
+    if !fresh { t.titled_for = move key }
+    for i in 0..t.items.len() {
+        if t.items[i].kind == "reasoning" {
+            if t.items[i].previewed_at == .Some(t.items[i].revision) { continue }
+            t.items[i].previewed_at = .Some(t.items[i].revision)
+            t.items[i].preview_thought()
+            continue
+        }
+        let ready = fresh && t.items[i].tool is .Some(tool) && tool.row is .Some(row) && row.revision == t.items[i].revision
+        if ready || t.items[i].tool.is_none() { continue }
+        let row = call_row(catalog, t.items[i], place)
+        let .Some(tool) = std.mem.replace(mut t.items[i].tool, .None) else { continue }
+        tool.row = move row
+        t.items[i].tool = .Some(move tool)
+    }
+    for group in mut t.groups {
+        for segment in mut group.segments {
+            if segment.edits > 1 && (!fresh || segment.row.is_none()) { segment.row = .Some(edit_run_row(catalog, segment, place)) }
+        }
+    }
+}

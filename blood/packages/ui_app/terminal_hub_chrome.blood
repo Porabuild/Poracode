@@ -1,0 +1,71 @@
+namespace ui_app
+
+/// Context menu for a bottom-layout tab row (Split Terminal / Close Split).
+fn terminal_hub_context_menu(s: Model, mut v: ui.View<Msg>, layout: state.TerminalTabsLayoutKind) {
+    if s.terminal_hub.menu_tab.is_empty() { return }
+    if s.terminal_hub.tabs.dev.source == .Global { return }
+    let labels = s.terminal_hub.labels
+    let .Some(tab) = terminal_hub_find_tab(s.terminal_hub.tabs.dev.tabs, s.terminal_hub.menu_tab) else { return }
+    let items = state.terminal_tabs_dev_panel_context_items(layout, tab, labels)
+    if items.is_empty() { return }
+    let t = s.theme
+    let count = items.len()
+    app_popover(s,mut v, "context", popover_theme(s, t), hero.Popover {
+        anchor: ui.Rect.new(s.terminal_hub.menu_x, s.terminal_hub.menu_y, 1.0, 1.0),
+        placement: .BottomEnd, width: 176.0, height: 12.0 + 30.0 * count.to_f32(),
+        offset: 2.0, padding: 6.0
+    }, .TerminalHub(.ContextDismiss)) { mut v =>
+        v.col("items", ui.Box { gap: 2.0 }) { mut v =>
+            for i in 0..items.len() {
+                let item = items[i]
+                action(mut v, item.key.clone(), item.label.clone(), item.label.clone(), t,
+                    ActionStyle { height: 30.0, size: 12.0, inset: 8.0 },
+                    .TerminalHub(.ContextAction { id: tab.id.clone(), key: item.key.clone() }))
+            }
+        }
+    }
+}
+
+/// Compact browser terminal page header: one back control carries the chevron
+/// and the localized page title, matching the shared mobile page shell.
+pub fn terminal_hub_compact_header(s: Model, mut v: ui.View<Msg>) {
+    let t = phone_theme(s)
+    let title = s.catalog.text("Terminal")
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.surface_secondary)),
+        pad: ui.Insets.zero(), radius: 24.0
+    }
+    v.row("top", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 } }) { mut v =>
+        v.stack("back", ui.Box { h: .Fixed(44.0), w: .Hug }) { mut v =>
+            v.button_box("action", title, .Fill, .Fill, v.style(style), .Home)
+            v.describe(0u8, s.catalog.text("Return to app"))
+            v.row("content", ui.Box { h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0, right: 10.0 } }) { mut v =>
+                draw_icon(mut v, "icon", .ChevronLeft, 20.0, t.foreground, "")
+                hero.text(mut v, "label", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Hug })
+            }
+        }
+    }
+}
+
+/// The single terminal hub screen: responsive layout, context menu and toast.
+/// The caller supplies the layout resolved from the outer viewport so the
+/// inner content width (sidebar/panel reduced) cannot misclassify desktop web.
+pub fn terminal_hub_view_for(s: Model, mut v: ui.View<Msg>, layout: state.TerminalTabsLayoutKind) {
+    if layout == .Mobile { terminal_hub_mobile(s, mut v, layout) }
+    else if layout == .Right { terminal_hub_right(s, mut v, layout) }
+    else { terminal_hub_bottom(s, mut v, layout) }
+    terminal_hub_context_menu(s, mut v, layout)
+}
+
+pub fn terminal_hub_view(s: Model, mut v: ui.View<Msg>) {
+    terminal_hub_view_for(s, mut v, terminal_hub_layout_kind(s))
+}
+
+pub fn terminal_hub_toast(s: Model, mut v: ui.View<Msg>) {
+    if s.terminal_hub.toast.is_empty() { return }
+    let t = s.theme
+    let key = "terminal-${s.terminal_hub.toast_serial}"
+    let toast = hero.Toast { key: move key, title: s.terminal_hub.toast.clone(), color: .Danger }
+    hero.toast_region(mut v, "terminal-toast", [toast], t) { _name => Msg.TerminalHub(.DismissToast) }
+}

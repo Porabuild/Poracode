@@ -1,0 +1,290 @@
+namespace state
+
+priv fn liu_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn liu_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, liu_read("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, liu_read("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, liu_read("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let graph = protocol.Schema.load(source)?
+    s.contract = .Some(move graph)
+    s.nonce = "client"
+    s.phase = .Live
+    move s
+}
+
+priv fn liu_session_ref(id: str) -> str {
+    "{\"providerSessionId\":${std.json.encode(id)},\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn liu_thread(id: str, project_id: str, presentation: str, status: str,
+    can_resume: Option<bool>, session_ref: str, error_message: str, remote_server: str,
+    remote_id: str) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let session_field = ""
+    if !session_ref.is_empty() { session_field = ",\"sessionRef\":$session_ref" }
+    let resume_field = ""
+    if can_resume is .Some(flag) {
+        resume_field = if flag { ",\"canResumeWithConfig\":true" } else { ",\"canResumeWithConfig\":false" }
+    }
+    let error_field = ""
+    if !error_message.is_empty() { error_field = ",\"errorMessage\":${std.json.encode(error_message)}" }
+    let remote_field = ""
+    if !remote_server.is_empty() {
+        remote_field = ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}"
+    }
+    let attention = if status == "error" { "error" } else { "none" }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project_id)},\"title\":\"Thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"model-a\"},\"status\":${std.json.encode(status)},\"attention\":${std.json.encode(attention)},\"presentationMode\":${std.json.encode(presentation)},\"archived\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"$session_field$resume_field$error_field$remote_field}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn liu_local_location() -> str {
+    "{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"}"
+}
+
+priv fn liu_remote_location() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/srv/repo\",\"remoteServerId\":\"d1\"}"
+}
+
+priv fn liu_history(thread_id: str, status: str, attention: str, error_message: str,
+    session_ref: str, seq: u64) -> str {
+    let error_field = ""
+    if !error_message.is_empty() { error_field = ",\"errorMessage\":${std.json.encode(error_message)}" }
+    let session_field = ""
+    if !session_ref.is_empty() { session_field = ",\"sessionRef\":$session_ref" }
+    "{\"snapshotSeq\":$seq,\"thread\":{\"id\":${std.json.encode(thread_id)},\"projectId\":\"remote:d1:p1\",\"title\":\"Fixture thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"model-a\"},\"status\":${std.json.encode(status)},\"attention\":${std.json.encode(attention)},\"archived\":false,\"canResumeWithConfig\":true,\"done\":false,\"starred\":false,\"presentationMode\":\"gui\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"$error_field$session_field},\"runtimeItems\":[],\"runtimeNextCursor\":null,\"completedTurns\":[],\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"reads\":\"bounded-v1\",\"historyProjection\":\"details-v1\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+test "reconciles once and stays quiet for an automatic empty reopen" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "inactive",
+        .None, "", "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_remote_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(start.body).bool_or("ensureRunning", false)? == true
+    assert c.accept(start, 409,
+        "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"Remote command outcome is uncertain and was not repeated.\"}}",
+        "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "reconciling" && s.episode.reconciled_count == 1
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "thread-history"
+    assert c.accept(reconcile, 200, liu_history("rt-1", "working", "working", "", "", 42u64), "")
+    assert launch_intent_episode_update(mut s, mut c, 3000)
+    assert s.episode.status == "uncertain" && s.episode.uncertain
+    assert s.episode.error_code == "command_outcome_uncertain"
+    assert s.episode.reconciled_count == 1
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.is_empty() && effects.started_threads.is_empty()
+    assert c.take().is_none()
+}
+
+test "reconciles a wrapped transport failure on an automatic reopen without warning" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "inactive",
+        .None, "", "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_remote_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 0, "", "")
+    let wrapped = protocol.handoff_outcome_remote_error([
+        protocol.handoff_outcome_wrapper_failure(),
+        protocol.handoff_outcome_failure(0, "timeout", .Dispatched, .Some(true))
+    ])
+    assert launch_intent_episode_fail(mut s, mut c, "Remote server unreachable.", wrapped, 2000)
+    assert s.episode.error_message == "Remote server unreachable."
+    assert s.episode.status == "reconciling" && s.episode.reconciled_count == 1
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "thread-history"
+    assert c.accept(reconcile, 500,
+        "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 3000)
+    assert s.episode.status == "uncertain"
+    assert s.episode.error_message == "Remote server unreachable."
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.is_empty() && effects.started_threads.is_empty()
+    assert c.take().is_none()
+}
+
+test "keeps a definite remote start failure on the ordinary path" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "inactive",
+        .None, "", "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_remote_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 409,
+        "{\"error\":{\"code\":\"command_id_conflict\",\"message\":\"conflict\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "failed" && !s.episode.uncertain
+    assert s.episode.error_status == 409 && s.episode.error_code == "command_id_conflict"
+    assert s.episode.error_message == "conflict"
+    assert s.episode.reconciled_count == 0
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.is_empty() && effects.started_threads.is_empty()
+    assert c.take().is_none()
+}
+
+test "handles an uncertain local start the same way" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("local-thread", "local-project", "terminal", "inactive",
+        .None, "", "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_local_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 409,
+        "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"Remote command outcome is uncertain and was not repeated.\"}}",
+        "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "reconciling" && s.episode.reconciled_count == 1
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.local_snapshot_requests.len() == 1
+    let request_id = effects.local_snapshot_requests[0]
+    assert launch_intent_episode_local_reconciled(mut s, mut c, request_id, "[]", true, 3000)
+    assert s.episode.status == "uncertain"
+    let final_effects = launch_intent_take_effects(mut s)
+    assert final_effects.notices.len() == 1
+    assert final_effects.notices[0].kind == "warning"
+    assert final_effects.notices[0].code == "command_outcome_uncertain"
+    assert final_effects.started_threads.is_empty()
+}
+
+test "reports a definite launch error without an uncertainty warning when reconciliation finds the thread failed" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "inactive",
+        .None, "", "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_remote_location(), prompt: "build it"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 500,
+        "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "reconciling"
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "thread-history"
+    assert c.accept(reconcile, 200,
+        liu_history("rt-1", "error", "error", "Provider quota exceeded", "", 42u64), "")
+    assert launch_intent_episode_update(mut s, mut c, 3000)
+    assert s.episode.status == "failed"
+    assert s.episode.error_status == 422
+    assert s.episode.error_code == "thread_launch_failed"
+    assert s.episode.error_message == "Provider quota exceeded"
+    assert !s.episode.uncertain && !s.episode.may_have_committed
+    assert s.episode.reconciled_count == 1
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.is_empty() && effects.started_threads.is_empty()
+    assert c.take().is_none()
+}
+
+test "keeps uncertainty when reconciliation fails on an already-errored or resumed thread" {
+    for resumed in [false, true] {
+        let c = provide { std.sys.Host } { liu_connection()? }
+        let s = launch_intent_new()
+        let thread = if resumed {
+            liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "inactive",
+                .None, liu_session_ref("ses-1"), "", "d1", "rt-1")?
+        } else {
+            liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "error",
+                .None, "", "Earlier error", "d1", "rt-1")?
+        }
+        let input = LaunchInitialInput {
+            thread: thread, project_location: liu_remote_location(), prompt: "resume turn"
+        }
+        assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+        let .Some(start) = c.take() else { assert false; return }
+        assert c.accept(start, 0, "", "")
+        let error = protocol.handoff_outcome_remote_error(
+            [protocol.handoff_outcome_failure(0, "timeout", .Dispatched, .Some(true))])
+        assert launch_intent_episode_fail(mut s, mut c, "timed out", error, 2000)
+        assert s.episode.status == "reconciling" && s.episode.reconciled_count == 1
+        let .Some(reconcile) = c.take() else { assert false; return }
+        assert reconcile.operation == "thread-history"
+        assert c.accept(reconcile, 500,
+            "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+        assert launch_intent_episode_update(mut s, mut c, 3000)
+        assert s.episode.status == "uncertain" && s.episode.uncertain
+        let effects = launch_intent_take_effects(mut s)
+        let warnings = 0u64
+        for li_index in 0..effects.notices.len() {
+            let notice = effects.notices[li_index]
+            if notice.kind == "warning" && notice.code == "command_outcome_uncertain" {
+                warnings += 1
+            }
+        }
+        assert warnings == 1 && effects.started_threads.is_empty()
+    }
+}
+
+test "keeps uncertainty when reconciliation shows an errored row that already has a sessionRef" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "inactive",
+        .None, "", "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_remote_location(), prompt: "build it"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 500,
+        "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert c.accept(reconcile, 200,
+        liu_history("rt-1", "error", "error", "Mid-turn failure",
+            liu_session_ref("ses-live"), 42u64), "")
+    assert launch_intent_episode_update(mut s, mut c, 3000)
+    assert s.episode.status == "uncertain" && s.episode.uncertain
+    assert s.episode.error_code == "internal_error"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.len() == 1
+    assert effects.notices[0].code == "command_outcome_uncertain"
+    assert effects.started_threads.is_empty()
+}
+
+test "does not touch uncertainty handling on a successful start" {
+    let c = provide { std.sys.Host } { liu_connection()? }
+    let s = launch_intent_new()
+    let thread = liu_thread("local-thread", "local-project", "terminal", "inactive",
+        .None, "", "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: liu_local_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted" && !s.episode.uncertain
+    assert s.episode.reconciled_count == 0
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.is_empty()
+    assert effects.started_threads.len() == 1
+    assert effects.started_threads[0] == "local-thread"
+}

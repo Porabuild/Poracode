@@ -1,7 +1,7 @@
 namespace shell_desktop
 
 priv fn launch() -> u8
-    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.Tasks }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
     let args = std.os.args()
     let options = hero.capture.Options.parse(args, "workspace") catch { hero.capture.Error { .. } => fail .Install }
@@ -16,6 +16,7 @@ priv fn launch() -> u8
     let releases=local_value(local_path(install_dir()?,"changelog.json"),8388608)
     if !model.releases.replace(releases) { fail .Install }
     model.releases.boot(APP_VERSION,"")
+    model.feedback_ui.app_version = APP_VERSION
     if model.remote_session {
         let stamp=std.num.max(0i64,std.sys.Clock.wall().ns/1000000).to_u64()
         model.news.load("","",stamp,(stamp&4294967295).to_u32())
@@ -24,6 +25,10 @@ priv fn launch() -> u8
     let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(icons)
     let .Some(pack) = installed else { fail .Install }
     model.artwork = move pack
+    let command_text = std.sys.Fs.read_regular_bounded_nofollow(local_path(install_dir()?, "provider-commands.json"), 262144)?.to_str()?
+    let parsed_commands: Option<state.CommandRegistrations> = try state.CommandRegistrations.parse(command_text)
+    let .Some(regs) = parsed_commands else { fail .Install }
+    model.set_command_registrations(move regs)
     let tiles=std.sys.Fs.read_regular_bounded_nofollow(local_path(install_dir()?,"file-marks.pack"),8388608)?
     if !model.install_file_marks(tiles.view_of()) {fail .Install}
     let collectors=local_value(local_path(install_dir()?,"usage-catalog.json"),1048576)
@@ -71,7 +76,7 @@ priv fn refused(message: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks } {
+    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, Notifier, FontInventory, LocalListeners, Microphone, std.tasks.PoolTasks } {
         launch() catch {
             Startup.AlreadyOwned => refused("The profile is in use by another host.")
             Startup.Credentials => refused("The profile credential could not be verified.")

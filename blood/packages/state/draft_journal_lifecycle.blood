@@ -1,0 +1,216 @@
+namespace state
+
+/// Whether every durable draft record is valid and every journal entry is a
+/// recognized exact value, so device asset reclamation can proceed safely.
+pub fn draft_journal_can_reclaim_assets(snapshot: Vec<protocol.DraftJournalStorageEntry>)
+    -> bool {
+    for storage_entry in snapshot {
+        if !storage_entry.key.starts_with(protocol.DRAFT_JOURNAL_PREFIX) { continue }
+        let parsed: Option<protocol.DraftJournalRecord> = try protocol.draft_journal_record_parse(
+            storage_entry.value)
+        if parsed.is_none() { return false }
+    }
+    let journals = protocol.draft_journal_read_entries(snapshot)
+    for storage_entry in snapshot {
+        if !storage_entry.key.starts_with(protocol.DRAFT_JOURNAL_ENTRY_PREFIX) { continue }
+        let known = false
+        for i in 0..journals.len() {
+            if journals[i].key == storage_entry.key { known = true }
+        }
+        if !known { return false }
+    }
+    for i in 0..journals.len() {
+        if !journals[i].record_is_null && !journals[i].record_valid { return false }
+    }
+    true
+}
+
+/// Client asset paths referenced by every loaded draft, valid journal and
+/// durable raw record, in insertion order without duplicates.
+pub fn draft_journal_referenced_assets(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    let project = draft_journal_load(mut journal, snapshot, "project")
+    for loaded in project {
+        dj_collect_paths(mut out, protocol.draft_journal_content_asset_paths(loaded.content))
+    }
+    let thread = draft_journal_load(mut journal, snapshot, "thread")
+    for loaded in thread {
+        dj_collect_paths(mut out, protocol.draft_journal_content_asset_paths(loaded.content))
+    }
+    let journals = protocol.draft_journal_read_entries(snapshot)
+    for entry in journals {
+        if entry.record_valid {
+            dj_collect_paths(mut out,
+                protocol.draft_journal_content_asset_paths(entry.record.content))
+        }
+    }
+    for storage_entry in snapshot {
+        if !storage_entry.key.starts_with(protocol.DRAFT_JOURNAL_PREFIX) { continue }
+        let parsed: Option<protocol.DraftJournalRecord> = try protocol.draft_journal_record_parse(
+            storage_entry.value)
+        if parsed is .Some(record) {
+            dj_collect_paths(mut out,
+                protocol.draft_journal_content_asset_paths(record.content))
+        }
+    }
+    move out
+}
+
+priv fn dj_collect_paths(mut out: Vec<str>, paths: Vec<str>) {
+    for path in paths {
+        if !out.contains(path) { out.push(path.clone()) }
+    }
+}
+
+/// Debounced flush entry point. Async metadata stores synchronously journal
+/// every pending write first, then start the serialized metadata write loop;
+/// synchronous stores write pending entries directly without a journal.
+pub fn draft_journal_flush(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if journal.disposed { return }
+    if journal.active.kind != "" { return }
+    journal.failure = .None
+    if journal.async_metadata {
+        dj_start_journal_pass(mut journal, snapshot)
+    } else {
+        journal.active = DraftJournalActive { kind: "write_sync", report_on_failure: true }
+        dj_start_write_pass(mut journal, snapshot, "", false, false, true)
+    }
+}
+
+pub fn draft_journal_dispatch_pagehide(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    draft_journal_flush(mut journal, snapshot)
+}
+
+pub fn draft_journal_dispatch_visibility_hidden(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    draft_journal_flush(mut journal, snapshot)
+}
+
+pub fn draft_journal_dispatch_timer(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if !journal.scheduled { return }
+    draft_journal_flush(mut journal, snapshot)
+}
+
+/// Start (or coalesce into) the serialized metadata write loop. Runs until no
+/// pending entries remain; a failure leaves the failed entry pending and stops.
+pub fn draft_journal_flush_required(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if journal.disposed { return }
+    if journal.active.kind == "flush_required" || journal.active.kind == "journal_pass" {
+        return
+    }
+    if journal.active.kind != "" {
+        journal.queued_flush_required = true
+        journal.queued_flush_report = false
+        return
+    }
+    journal.failure = .None
+    dj_start_flush_required(mut journal, snapshot, false)
+}
+
+/// Flush one draft scope now rather than after the checkpoint delay.
+pub fn draft_journal_flush_draft(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str) {
+    if journal.disposed { return }
+    if !protocol.draft_journal_is_kind(kind) { return }
+    if journal.active.kind != "" {
+        journal.queued_scope_has = true
+        journal.queued_scope_kind = kind.clone()
+        journal.queued_scope_owner = owner_id.clone()
+        return
+    }
+    journal.failure = .None
+    dj_start_flush_scope(mut journal, snapshot, kind, owner_id)
+}
+
+/// Conditional retirement of one captured checkpoint. Flushes that scope
+/// first, then removes the record only when the durable revision still matches
+/// the captured draft id and revision. Result in `draft_journal_acknowledged`.
+pub fn draft_journal_acknowledge(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, checkpoint: DraftDeliveryCheckpoint) {
+    if journal.disposed { return }
+    if !protocol.draft_journal_is_kind(checkpoint.kind) { return }
+    if journal.active.kind != "" {
+        journal.queued_ack_has = true
+        journal.queued_ack_checkpoint = checkpoint.clone()
+        return
+    }
+    journal.failure = .None
+    journal.acknowledged = false
+    dj_start_acknowledge(mut journal, snapshot, checkpoint)
+}
+
+/// Reconcile every close-time journal: exact-base writes are restored or
+/// retried, already-durable entries are cleaned up, and stale-base records are
+/// preserved as recovery submissions before the journal is removed.
+pub fn draft_journal_recover_journals(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) {
+    if journal.disposed || journal.active.kind != "" { return }
+    journal.failure = .None
+    let entries = protocol.draft_journal_read_entries(snapshot)
+    journal.active = DraftJournalActive {
+        kind: "recover_journals",
+        phase: "entry",
+        rj_entries: entries,
+        rj_index: 0,
+        rj_stage: "entry"
+    }
+    if journal.async_metadata {
+        let token = dj_emit_barrier(mut journal)
+        journal.active.await_token = token
+        journal.active.await_kind = "rj_barrier"
+        return
+    }
+    dj_rj_advance(mut journal, snapshot)
+}
+
+/// Explicit recovery of one stale writer: merge with the durable winner when
+/// storage changed since this writer's observed base, mint a fresh draft id and
+/// revision, apply the recovered content, then flush that scope.
+pub fn draft_journal_recover(mut journal: DraftJournal,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>, kind: str, owner_id: str) {
+    if journal.disposed || journal.active.kind != "" { return }
+    if !protocol.draft_journal_is_kind(kind) { return }
+    journal.failure = .None
+    journal.recovered = .None
+    journal.active = DraftJournalActive {
+        kind: "recover",
+        phase: "barrier",
+        recover_kind: kind.clone(),
+        recover_owner: owner_id.clone(),
+        recover_name: protocol.draft_journal_key(kind, owner_id)
+    }
+    if journal.async_metadata {
+        let token = dj_emit_barrier(mut journal)
+        journal.active.await_token = token
+        journal.active.await_kind = "recover_barrier"
+        return
+    }
+    dj_recover_prepare(mut journal, snapshot)
+}
+
+/// Cancel timers, drop undisposed pending writes and mark this instance
+/// disposed (renderer teardown registry equivalent).
+pub fn draft_journal_cleanup(mut journal: DraftJournal) {
+    dj_stop_timer(mut journal)
+    journal.pending.clear()
+    journal.queued_flush_required = false
+    journal.queued_scope_has = false
+    journal.queued_ack_has = false
+    journal.active = DraftJournalActive {}
+    journal.disposed = true
+}
+
+pub fn draft_journal_dispose(mut journal: DraftJournal) {
+    if journal.disposed { return }
+    dj_stop_timer(mut journal)
+    journal.queued_flush_required = false
+    journal.queued_scope_has = false
+    journal.queued_ack_has = false
+    journal.active = DraftJournalActive {}
+    journal.disposed = true
+}

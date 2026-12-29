@@ -71,6 +71,38 @@ pub fn ContextRowsErrorCache.select(
     ContextRowsErrorSelection { states, cache_hit: false }
 }
 
+pub fn ContextRowsErrorCache.select_timeline(
+    mut cache: ContextRowsErrorCache,
+    timeline: Timeline,
+) -> ContextRowsErrorSelection {
+    let token = timeline.structural_version
+    let hit = cache.entries.any { entry =>
+        entry.thread_id == timeline.thread && entry.item_ids_token == token
+    }
+    if hit {
+        return cache.select(timeline.thread, token, ContextRowsThreadSnapshot {})
+    }
+    let ids: Vec<str> = []
+    let by_id = Map.new<str, ContextRowsItem>()
+    for i in 0..timeline.items.len() {
+        let item = timeline.items[i]
+        ids.push(item.id.clone())
+        if item.kind == "error" || item.kind == "user_message" {
+            by_id.insert(item.id.clone(), ContextRowsItem {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                status: item.status.clone(),
+                payload: if item.kind == "error" { item.payload.clone() } else { "" },
+            })
+        }
+    }
+    cache.select(
+        timeline.thread,
+        token,
+        ContextRowsThreadSnapshot { item_ids: move ids, items_by_id: move by_id },
+    )
+}
+
 /// A thread whose status is `error` must explain itself without a transient
 /// error item. Append the fallback only when every existing row is a warning.
 pub fn context_rows_with_status_error_dock(

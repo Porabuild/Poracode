@@ -1,0 +1,270 @@
+namespace ui_app
+
+/// Layout and material options shared by the toolbar, form pickers and
+/// regular text actions. The renderer applies one neutral primary scale.
+@derive(Copy, Eq)
+pub enum ButtonUse { Standard, Tight, Icon {options:IconOptions}, Field, Composer, ComposerAdd, ComposerPillAdd, ComposerMic, Circle, Dialog }
+
+/// Resolve the actual container. The same CSS wash can occur on a page,
+/// a card and a dialog in one frame. Do not mix in overlays from siblings.
+@budget(max_heap_allocs:0)
+fn control_ground(mut v:ui.View<Msg>,fallback:hero.core.RgbaColor) -> hero.core.RgbaColor {
+    let count=v.open.len()
+    while count>0 {
+        count-=1
+        let i=v.open[count].to_u64()
+        let slot=v.decl.style[i].to_u64()
+        if slot>=v.decl.styles.len() {continue}
+        if v.decl.styles[slot].bg is .Some(color) && color.a>=1.0 {
+            return hero.core.RgbaColor {r:color.r,g:color.g,b:color.b,a:color.a}
+        }
+    }
+    fallback
+}
+
+/// A muted glyph uses one CSS opacity for its whole stroke group.
+/// Checking that a backdrop is opaque is important for glass and images.
+// UPSTREAM(blood/canvas-groups): Resolve uniform icon backgrounds once until the canvas supports isolated groups.
+// UPSTREAM(bloodheroui/icon-opacity): grouped_ink composites the authored icon tint once on the current solid surface.
+@budget(max_heap_allocs:0)
+fn grouped_ink(tint:hero.core.RgbaColor,base:hero.core.RgbaColor) -> hero.core.RgbaColor {
+    if tint.a<=0.0 || tint.a>=1.0 || base.a<1.0 {return tint}
+    css_over(base,tint)
+}
+
+@derive(Copy)
+priv struct ButtonPaint {
+    bg:hero.core.RgbaColor
+    hover:hero.core.RgbaColor
+    down:hero.core.RgbaColor
+    ink:hero.core.RgbaColor
+}
+
+priv fn composer_button(role:ButtonUse) -> bool {
+    role==.Composer || role==.ComposerAdd || role==.ComposerPillAdd || role==.ComposerMic
+}
+
+/// Toolbar colors are element colors. Resolve each wash on this exact
+/// editor or collapsed pill before applying any group opacity.
+priv fn composer_button_paint(s:Model,base:hero.core.RgbaColor,spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
+    let p=s.appearance_ui.css.paint
+    let blocked=spec.disabled || spec.pending
+    let (fill,over,down,ink)=if usage==.ComposerAdd {
+        (p.composer_add_bg,p.composer_add_hovered,p.composer_add_pressed,p.composer_add_fg)
+    } else if usage==.ComposerPillAdd {
+        (p.composer_collapsed_add_bg,p.composer_collapsed_add_hovered,p.composer_collapsed_add_pressed,p.composer_collapsed_add_fg)
+    } else if usage==.ComposerMic {
+        (p.composer_collapsed_voice_bg,p.composer_collapsed_voice_hovered,p.composer_collapsed_voice_pressed,p.composer_collapsed_voice_fg)
+    } else if blocked {
+        (p.composer_disabled_bg,p.composer_disabled_hovered,p.composer_disabled_pressed,p.composer_disabled_fg)
+    } else {
+        (p.composer_submit_bg,p.composer_submit_hovered,p.composer_submit_pressed,p.composer_submit_fg)
+    }
+    let rest=css_over(base,hero.core.rgba32(fill))
+    let label=css_over(rest,hero.core.rgba32(ink))
+    if blocked {
+        let opacity=if usage==.Composer {s.appearance_ui.css.metrics.composer_disabled_alpha} else {s.theme.disabled_opacity}
+        let muted=control_tint(base,rest,opacity.to_f64())
+        return ButtonPaint {bg:muted,hover:muted,down:muted,ink:control_tint(base,label,opacity.to_f64())}
+    }
+    let hover=if over!=fill {css_over(base,hero.core.rgba32(over))}
+        else {css_over(rest,hero.core.rgba32(p.ghost_button_bg_hover))}
+    let pressed=if down!=fill && down!=over {css_over(base,hero.core.rgba32(down))}
+        else {css_over(rest,hero.core.rgba32(p.ghost_button_bg_pressed))}
+    ButtonPaint {bg:rest,hover,down:pressed,ink:label}
+}
+
+priv fn button_paint(s:Model,t:hero.theme.Theme,base:hero.core.RgbaColor,
+    spec:hero.Button,usage:ButtonUse) -> ButtonPaint {
+    let p=s.appearance_ui.css.paint
+    let fill=hero.core.rgba32(p.button_bg)
+    let hover=hero.core.rgba32(p.button_bg_hover)
+    let down=hero.core.rgba32(p.button_bg_pressed)
+    let ink=t.foreground
+    if composer_button(usage) {return composer_button_paint(s,base,spec,usage)}
+    if usage==.Field {
+        fill=t.field
+        hover=hero.core.rgba32(p.picker_button_bg_hover)
+        down=hero.core.rgba32(p.picker_button_bg_pressed)
+        ink=t.field_foreground
+    } else if spec.variant==.Ghost || spec.variant==.Outline {
+        fill=hero.core.with_alpha(t.foreground,0.0)
+        if usage is .Icon(options) {
+            let item=icon_material(s,t,options,false)
+            hover=item.hover??fill
+            down=item.pressed??fill
+            ink=css_over(base,item.ink)
+        } else {
+            hover=hero.core.rgba32(p.ghost_button_bg_hover)
+            down=hero.core.rgba32(p.ghost_button_bg_pressed)
+            ink=if usage==.Dialog && spec.variant==.Ghost {t.muted} else {hero.core.rgba32(p.ghost_button_fg)}
+        }
+    } else if spec.variant==.Danger {
+        fill=t.danger
+        hover=hero.core.rgba32(p.danger_button_bg_hover)
+        down=hero.core.rgba32(p.danger_button_bg_pressed)
+        ink=hero.core.rgba32(p.danger_button_fg)
+    } else if spec.variant==.DangerSoft {
+        fill=t.soft(.Danger,false)
+        hover=t.soft(.Danger,true)
+        down=hover
+        ink=t.soft_foreground(.Danger)
+    } else if spec.variant==.Primary && spec.color!=.Accent && spec.color!=.Default {
+        let role=t.role(spec.color)
+        fill=role.color
+        hover=t.hover(spec.color)
+        down=t.pressed(spec.color)
+        ink=role.foreground
+    }
+    if spec.disabled {
+        let alpha=t.disabled_opacity.to_f64()
+        let muted=control_tint(base,css_over(base,fill),alpha)
+        return ButtonPaint {bg:muted,hover:muted,down:muted,ink:control_tint(base,ink,alpha)}
+    }
+    ButtonPaint {bg:css_over(base,fill),hover:css_over(base,hover),down:css_over(base,down),ink}
+}
+
+/// HeroUI owns the event receiver, semantic state, icon, pending indicator
+/// and grouping. Adapt the child style once before layout and hit testing.
+pub fn app_button(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,
+    spec:hero.Button,move click:Msg,usage:ButtonUse=ButtonUse.Standard,stroke_width:f32=2.0) {
+    let m=control_metrics(s,v.width())
+    let base=control_ground(mut v,t.background)
+    let paint=button_paint(s,t,base,spec,usage)
+    let hover_owner=v.scope_id().child(key).child("action")
+    if usage is .Icon(options) && options.tone!=.Inherit && !spec.disabled && v.is_hovered(hover_owner) {
+        paint.ink=t.foreground
+    }
+    let theme=hero.theme.Theme {
+        radius:m.button_radius,foreground:paint.ink,default_foreground:paint.ink,default:paint.bg
+        surface:base,default_hover:.Some(paint.hover),disabled_opacity:1.0,..t
+    }
+    let kind:hero.core.Variant=if spec.variant==.Outline {hero.core.Variant.Outline} else {.Tertiary}
+    let shape:hero.core.Radius=if usage==.Circle || (composer_button(usage) && spec.radius==.Full) {.Full}
+        else if spec.radius==.None {.None} else {.Lg}
+    let id=v.scope_id().child(key)
+    let start=v.decl.len()
+    let held=s.appearance_ui.held==id && !spec.disabled && !spec.pending
+    let button=hero.Button {variant:kind,radius:shape,..spec}
+    // UPSTREAM(bloodheroui/button-name): Copy an icon-only accessible label straight into the retained control bytes.
+    let native_label:view str=if spec.icon_only {""} else {label}
+    if spec.disabled || spec.pending {
+        hero.button(mut v,key,native_label,theme,button,move click)
+    } else {
+        hero.pressable(mut v,key,native_label,held,theme,button) {event=>
+            match event {
+                .Activate=>click.clone()
+                .Down=>.HoldButton(id)
+                .Cancel=>.HoldButton(ui.Id.none())
+            }
+        }
+    }
+    if spec.icon_only && !label.is_empty() {label_control(mut v,id.child("action"),label)}
+    let .Some(owner)=v.decl.find(id.child("action")) else {return}
+    let leaf=owner.to_u64()
+    let h=if usage is .Icon(options) {icon_material(s,t,options,false).side}
+        else if composer_button(usage) {m.composer_control_height}
+        else {shared_button_height(s,v.width(),spec.size)}
+    let (inset,gap,regular_glyph,margin)=match spec.size {
+        .Sm=>(m.button_sm_inset,m.button_sm_gap,m.glyph_sm_side,m.glyph_sm_margin)
+        .Md=>(m.button_md_inset,m.button_md_gap,m.glyph_md_side,m.glyph_md_margin)
+        .Lg=>(m.button_lg_inset,m.button_lg_gap,m.glyph_lg_side,m.glyph_lg_margin)
+    }
+    let glyph=if composer_button(usage) {m.composer_icon} else if usage==.Field && spec.icon.is_some() {
+        m.picker_glyph_side
+    } else {regular_glyph}
+    let with_icon=spec.pending || spec.icon.is_some()
+    let only=spec.icon_only && with_icon
+    let separation=if usage==.Tight {m.tight_gap} else {gap}
+    let extra=if !only && with_icon {glyph+separation+margin*2.0} else {0.0}
+    let pad=if only {ui.Insets.zero()} else {ui.Insets {
+        left:if spec.trailing {inset} else {inset+extra},right:if spec.trailing {inset+extra} else {inset}
+    }}
+    // UPSTREAM(bloodheroui/control-sizing): app_button ties the root and actual child to measured CSS heights and inset.
+    for i in [start,leaf] {
+        v.decl.h[i]=.Fixed(h)
+        if only {v.decl.w[i]=.Fixed(h)}
+    }
+    let blocked=spec.disabled || spec.pending
+    let style=v.decl.styles[v.decl.style[leaf].to_u64()]
+    style.bg=.Some(hero.ink(if held {paint.down} else {paint.bg}))
+    style.hover_bg=.Some(hero.ink(if blocked {paint.bg} else {paint.hover}))
+    // UPSTREAM(blood/button-focus): app_button distinguishes keyboard focus from a held pointer in the shared pressed paint slot.
+    style.pressed_bg=.Some(hero.ink(if held {paint.down} else {paint.bg}))
+    if !blocked && spec.edge==.Alone && spec.variant!=.Outline {
+        style.focus_for=ui.Id.none()
+        style.border_w=m.card_border
+        style.border=.Some(hero.ink(paint.bg))
+        style.hover_border=.Some(hero.ink(paint.hover))
+        style.pressed_border=.Some(hero.ink(if held {paint.down} else {css_over(paint.bg,t.focus)}))
+    }
+    style.color=if only {.Some(ui.Color.clear())} else {.Some(hero.ink(paint.ink))}
+    style.opacity=1.0
+    style.pad=pad
+    v.decl.pad[leaf]=pad
+    if held && spec.edge==.Alone && !spec.expanded {
+        // Reduced motion still shows the pressed endpoint. Keep a single
+        // physical hit rect and never scale an attached button group.
+        let wrapper=v.decl.styles[v.decl.style[start].to_u64()]
+        wrapper.scale=match spec.size {
+            .Sm=>m.button_sm_press
+            .Md=>m.button_md_press
+            .Lg=>m.button_lg_press
+        }
+        let scaled=v.decl.intern_style(ui.engine.NO_SLOT,wrapper)
+        v.decl.style[start]=scaled
+    }
+    let at=v.decl.intern_style(owner,style)
+    v.decl.style[leaf]=at
+    // UPSTREAM(bloodheroui/composite-labels): app_button centers the leading icon and its label together with the CSS gap.
+    if spec.icon.is_some() && !spec.pending && (!only || stroke_width!=2.0 || composer_button(usage) || spec.disabled) {
+        fit_button_glyph(mut v,id.child("mark").child("icon"),glyph,stroke_width,
+            if spec.disabled {.Some(paint.ink)} else {.None})
+    }
+    if with_icon && !only && v.decl.find(id.child("mark")) is .Some(mark) {
+        let n=mark.to_u64()
+        let face=v.decl.font[leaf]
+        let extent=advance(s,mut v,label,face)+separation
+        v.decl.justify[n]=.Center
+        v.decl.pad[n]=if spec.trailing {ui.Insets {left:extent}} else {ui.Insets {right:extent}}
+    }
+}
+
+/// Chromium rounds each outer edge of a CSS box before applying the
+/// backing scale. Keep subpixel layout for labels, icons and hit testing.
+/// The renderer may also supply unrelated quads and transformed panes.
+/// Only adjust an exact control body in the outgoing web frame.
+@budget(max_heap_allocs:0)
+pub fn align_button_paint(mut quads:[ui.engine.QuadInst],controls:[ui.engine.A11yNode]) {
+    let ids=[0u32;512]
+    let active=false
+    for i in 0..controls.len() {
+        let c=controls[i]
+        if c.role!=ui.engine.Role.Button.raw() || c.w<1.0 || c.h<1.0 {continue}
+        if c.x==std.f32.floor(c.x) && c.y==std.f32.floor(c.y) &&
+            c.w==std.f32.floor(c.w) && c.h==std.f32.floor(c.h) {continue}
+        active=true
+        let key=button_bucket(c.x,c.y)
+        ids[key]=if ids[key]==0 {i.to_u32()+1} else {std.u32.MAX}
+    }
+    if !active {return}
+    for quad in mut quads {
+        if quad.kind!=ui.engine.QUAD_RECT {continue}
+        let b=std.simd.f32x4.to_array(quad.rect)
+        let hit=ids[button_bucket(b[0],b[1])]
+        if hit==0 {continue}
+        let start=if hit==std.u32.MAX {0u64} else {hit.to_u64()-1}
+        let end=if hit==std.u32.MAX {controls.len()} else {start+1}
+        for j in start..end {
+            let item=controls[j]
+            if item.role!=ui.engine.Role.Button.raw() || item.x!=b[0] || item.y!=b[1] ||
+                item.w!=b[2] || item.h!=b[3] || item.w<1.0 || item.h<1.0 {continue}
+            let x=std.f32.floor(item.x+0.5)
+            let y=std.f32.floor(item.y+0.5)
+            let w=std.f32.floor(item.x+item.w+0.5)-x
+            let h=std.f32.floor(item.y+item.h+0.5)-y
+            quad.rect=std.simd.f32x4.from_array([x,y,w,h])
+            break
+        }
+    }
+}

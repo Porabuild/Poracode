@@ -1,0 +1,209 @@
+namespace protocol
+
+priv fn pn_test_same_json(left: str, right: str) -> bool fails { std.json.Bad } {
+    let a = std.json.Value.parse(left)?
+    let b = std.json.Value.parse(right)?
+    a.encode() == b.encode()
+}
+
+priv fn pn_test_rules() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+priv fn pn_test_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn test_notes_doc() -> str {
+    r#"{"type":"doc","content":[{"type":"paragraph","attrs":{"textAlign":"left","custom":{"k":1}},"content":[{"type":"text","text":"first","marks":[{"type":"bold"},{"type":"link","attrs":{"href":"https://example.test/Ω"}}]}]}]}"#
+}
+
+test "returns undefined for empty or malformed docs" {
+    assert project_notes_first_line("null").is_none()
+    assert project_notes_first_line("\"doc\"").is_none()
+    assert project_notes_first_line("{\"type\":\"doc\"}").is_none()
+    assert project_notes_first_line(r#"{"type":"doc","content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"   "}]}]}"#).is_none()
+    assert project_notes_first_line("").is_none()
+    assert project_notes_first_line("{bad").is_none()
+}
+
+test "returns the first non-empty block, joining its inline text" {
+    let doc = r#"{"type":"doc","content":[{"type":"paragraph"},{"type":"heading","content":[{"type":"text","text":"Release "},{"type":"text","text":"plan"}]},{"type":"paragraph","content":[{"type":"text","text":"Second line"}]}]}"#
+    assert project_notes_first_line(doc) is .Some("Release plan")
+}
+
+test "splits on hard breaks and descends into nested blocks" {
+    let doc = r#"{"type":"doc","content":[{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"  "},{"type":"hardBreak"},{"type":"text","text":"  Ship it  "}]}]}]}]}"#
+    assert project_notes_first_line(doc) is .Some("Ship it")
+    let embedded = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"first\n  second\n  "}]}]}"#
+    assert project_notes_first_line(embedded) is .Some("first")
+    let trailing = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"\n  later  "}]}]}"#
+    assert project_notes_first_line(trailing) is .Some("later")
+}
+
+test "keeps adjacent blocks on separate lines" {
+    let doc = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One"}]},{"type":"paragraph","content":[{"type":"text","text":"Two"}]}]}"#
+    assert project_notes_first_line(doc) is .Some("One")
+}
+
+test "project notes protocol accepts the exact v3 read fixture and guarded writes flag" {
+    let source = provide { std.sys.Host } { pn_test_fixture("project-notes")? }
+    let rows = std.json.Cursor.new(source)
+    let reads = rows.field("readCases")?
+    let .Some(empty_case) = reads.next_elem()? else { assert false; return }
+    let empty = project_notes_read_result(field_json(empty_case, "response")?)?
+    assert empty.notes.is_none() && !empty.guarded_writes
+    let .Some(value_case) = reads.next_elem()? else { assert false; return }
+    let response = field_json(value_case, "response")?
+    let read = project_notes_read_result(response)?
+    assert !read.guarded_writes
+    let .Some(notes) = read.notes else { assert false; return }
+    assert notes.project_id == "project-notes" && notes.todos.len() == 2
+    assert notes.todos[0].id == "todo-first" && notes.todos[0].done
+    assert notes.todos[1].id == "todo-second" && !notes.todos[1].done
+    assert notes.revision.is_none()
+    let source_doc = field_json(std.json.Cursor.new(field_json(value_case, "response")?).field("notes")?, "doc")?
+    assert notes.doc == source_doc
+    assert pn_test_same_json(notes.doc, source_doc)?
+    let flagged = project_notes_read_result(
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[],\"updatedAt\":\"t\",\"revision\":\"r1\"},\"guardedWrites\":1}"
+    )?
+    assert flagged.guarded_writes && flagged.notes is .Some(record) && record.revision == .Some("r1")
+    for bad in [
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[],\"updatedAt\":\"t\"},\"guardedWrites\":0}",
+        "{\"notes\":null,\"guardedWrites\":2}",
+        "{\"notes\":null,\"guardedWrites\":\"1\"}",
+        "{}",
+        "{\"notes\":[]}",
+        "{\"notes\":{\"projectId\":\"p\",\"todos\":[],\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[{\"id\":\"\",\"text\":\"x\",\"done\":false,\"createdAt\":\"t\"}],\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[{\"id\":\"x\",\"done\":false,\"createdAt\":\"t\"}],\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":{\"bad\":},\"todos\":[],\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[],\"updatedAt\":\"t\",\"revision\":\"\"}}"
+    ] {
+        let parsed: Option<ProjectNotesReadResult> = try project_notes_read_result(bad)
+        assert parsed.is_none()
+    }
+}
+
+test "project notes guarded and legacy write bodies match the generated v3 schema" {
+    let rules = provide { std.sys.Host } { pn_test_rules()? }
+    let schema = Schema.load(rules)?
+    let todos: Vec<ProjectNotesTodo> = [
+        ProjectNotesTodo { id: "todo-a", text: "First", done: false, created_at: "2026-08-12T10:00:00.000Z" },
+        ProjectNotesTodo { id: "todo-b", text: "Second 東京", done: true, created_at: "2026-08-12T10:01:00.000Z" }
+    ]
+    let doc = test_notes_doc()
+    let body = project_notes_write_body("project one", .None, doc, todos)?
+    let prepared = schema.prepare("project-notes-write", "{\"projectId\":\"project one\"}", body)?
+    assert prepared.method == "POST" && prepared.path == "/api/projects/project%20one/notes"
+    let root = std.json.Cursor.new(prepared.body)
+    assert root.get_field("projectId")?.is_none() && root.get_field("updatedAt")?.is_none()
+    assert root.field("baseRevision")?.kind()? is .Null
+    let replacement = root.field("replacement")?
+    assert pn_test_same_json(field_json(replacement, "doc")?, doc)?
+    assert field_json(replacement, "doc")? == doc
+    assert replacement.field("todos")?.decode<Vec<ProjectNotesTodo>>()?.len() == 2
+    let guarded = project_notes_write_body("project one", .Some("revision-1"), doc, todos)?
+    let prepared_guarded = schema.prepare("project-notes-write", "{\"projectId\":\"project one\"}", guarded)?
+    assert std.json.Cursor.new(prepared_guarded.body).field("baseRevision")?.as_str()? == "revision-1"
+    let rejected: Option<str> = try project_notes_write_body("project one", .Some(""), doc, todos)
+    assert rejected.is_none()
+    let long_revision = std.text.repeat("r", 129)
+    let rejected: Option<str> = try project_notes_write_body("project one", .Some(long_revision), doc, todos)
+    assert rejected.is_none()
+    let rejected: Option<str> = try project_notes_write_body("", .None, doc, todos)
+    assert rejected.is_none()
+    let rejected: Option<str> = try project_notes_write_body("project one", .None, "{bad", todos)
+    assert rejected.is_none()
+    let bad_todos: Vec<ProjectNotesTodo> = [ProjectNotesTodo { id: "", text: "x", done: false, created_at: "t" }]
+    let rejected: Option<str> = try project_notes_write_body("project one", .None, doc, bad_todos)
+    assert rejected.is_none()
+    let fixture = provide { std.sys.Host } { pn_test_fixture("project-notes")? }
+    let write_case = std.json.Cursor.new(fixture).field("writeCases")?.index(0)?
+    let fixture_body = field_json(write_case, "body")?
+    let legacy = project_notes_legacy_write_body(doc, todos, "2026-08-12T11:01:00.000Z")?
+    let prepared_legacy = schema.prepare("project-notes-write", "{\"projectId\":\"project one\"}", legacy)?
+    let fixture_prepared = schema.prepare("project-notes-write", "{\"projectId\":\"project-1\"}", fixture_body)?
+    let fixture_todos: Vec<ProjectNotesTodo> = std.json.Cursor.new(fixture_prepared.body).field("todos")?.decode<Vec<ProjectNotesTodo>>()?
+    assert fixture_todos.len() == 3
+    let actual_todos: Vec<ProjectNotesTodo> = std.json.Cursor.new(prepared_legacy.body).field("todos")?.decode<Vec<ProjectNotesTodo>>()?
+    assert actual_todos == todos
+    assert pn_test_same_json(field_json(std.json.Cursor.new(prepared_legacy.body), "doc")?, doc)?
+    let rejected_legacy: Option<str> = try project_notes_legacy_write_body(doc, todos, "")
+    assert rejected_legacy.is_none()
+}
+
+test "project notes write outcome preserves saved and conflict wire shapes" {
+    let rules = provide { std.sys.Host } { pn_test_rules()? }
+    let schema = Schema.load(rules)?
+    let saved_body = "{\"result\":{\"status\":\"saved\",\"notes\":{\"projectId\":\"p1\",\"doc\":{\"type\":\"doc\",\"content\":[]},\"todos\":[{\"id\":\"t1\",\"text\":\"x\",\"done\":false,\"createdAt\":\"2026-08-12T10:00:00.000Z\"}],\"updatedAt\":\"2026-08-12T10:01:00.000Z\",\"revision\":\"rev-1\"}}}"
+    let projected = schema.project("route.project-notes-write.response", saved_body)?
+    let outcome = project_notes_write_outcome(projected)?
+    let .Saved(notes) = outcome else { assert false; return }
+    assert notes.project_id == "p1" && notes.revision == .Some("rev-1") && notes.todos.len() == 1
+    let conflict = project_notes_write_outcome("{\"result\":{\"status\":\"conflict\",\"notes\":null}}")?
+    let .Conflict(none) = conflict else { assert false; return }
+    assert none.is_none()
+    let conflict_value = project_notes_write_outcome(
+        "{\"result\":{\"status\":\"conflict\",\"notes\":{\"projectId\":\"p1\",\"doc\":null,\"todos\":[],\"updatedAt\":\"t\",\"revision\":\"rev-2\"}}}"
+    )?
+    let .Conflict(some) = conflict_value else { assert false; return }
+    assert some is .Some(other) && other.revision == .Some("rev-2")
+    let .Missing = project_notes_write_outcome("{}")? else { assert false; return }
+    for bad in [
+        "[]",
+        "{\"result\":null}",
+        "{\"result\":{\"status\":\"saved\",\"notes\":null}}",
+        "{\"result\":{\"status\":\"saved\"}}",
+        "{\"result\":{\"status\":\"other\",\"notes\":null}}",
+        "{\"result\":{\"notes\":null}}"
+    ] {
+        let parsed: Option<ProjectNotesWriteOutcome> = try project_notes_write_outcome(bad)
+        assert parsed.is_none()
+    }
+}
+
+test "project notes round-trip the saved editor document shape and unfamiliar attributes" {
+    let saved = r#"{"type":"doc","content":[{"type":"heading","attrs":{"level":2,"futureAttr":{"x":true}},"content":[{"type":"text","text":"Notes"}]},{"type":"paragraph","content":[{"type":"text","marks":[{"type":"bold"}],"text":"Bold"},{"type":"hardBreak"},{"type":"text","marks":[{"type":"italic"}],"text":"Italic"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"Task"}]}]}]},{"type":"codeBlock","attrs":{"language":null},"content":[{"type":"text","text":"const saved = true;"}]},{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"Quote"}]}]},{"type":"horizontalRule"},{"type":"futureNode","attrs":{"opaque":[1,2,{"nested":"Ω"}]},"content":[]}]}"#
+    let source = "{\"notes\":{\"projectId\":\"p1\",\"doc\":$saved,\"todos\":[],\"updatedAt\":\"2026-08-12T10:00:00.000Z\",\"revision\":\"r1\"},\"guardedWrites\":1}"
+    let read = project_notes_read_result(source)?
+    let .Some(record) = read.notes else { assert false; return }
+    assert record.doc == saved
+    let body = project_notes_write_body("p1", record.revision, record.doc, record.todos)?
+    let replacement = std.json.Cursor.new(body).field("replacement")?
+    assert field_json(replacement, "doc")? == saved
+    assert pn_test_same_json(field_json(replacement, "doc")?, saved)?
+    let legacy = project_notes_legacy_write_body(record.doc, record.todos, "t")?
+    assert field_json(std.json.Cursor.new(legacy), "doc")? == saved
+    for doc in [
+        "null",
+        "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"A \\\"quoted\\\" line\\nwith 東京\"}]}]}",
+        "{\"type\":\"doc\",\"attrs\":{\"unfamiliar\":[null,true,false,1.5,\"x\"]},\"content\":[]}"
+    ] {
+        let rec = project_notes_parse_record(std.json.Cursor.new(
+            "{\"projectId\":\"p\",\"doc\":$doc,\"todos\":[],\"updatedAt\":\"u\"}"
+        ))?
+        assert rec.doc == doc
+        let round = project_notes_write_body("p", .None, rec.doc, [])?
+        assert field_json(std.json.Cursor.new(round).field("replacement")?, "doc")? == doc
+    }
+}
+
+test "project notes malformed records are rejected without inventing defaults" {
+    for raw in [
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":{},\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[{\"id\":\"a\",\"text\":\"x\",\"done\":\"no\",\"createdAt\":\"t\"}],\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[{\"id\":\"a\",\"text\":\"x\",\"done\":false,\"createdAt\":\"\"}],\"updatedAt\":\"t\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[],\"updatedAt\":\"\"}}",
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":null,\"todos\":[],\"updatedAt\":\"t\",\"revision\":null}}"
+    ] {
+        let parsed: Option<ProjectNotesReadResult> = try project_notes_read_result(raw)
+        assert parsed.is_none()
+    }
+    let retained = project_notes_read_result(
+        "{\"notes\":{\"projectId\":\"p\",\"doc\":{\"type\":\"doc\",\"attrs\":{\"unknown\":1}},\"todos\":[],\"updatedAt\":\"t\",\"futureRecordField\":true}}"
+    )?
+    let .Some(record) = retained.notes else { assert false; return }
+    assert record.doc.contains("\"unknown\":1") && record.todos.is_empty()
+}

@@ -85,12 +85,9 @@ priv fn profile_plural_branch(block:str, locale:str, count:u64) -> str {
     let result = ""
     let j = 0u64
     while j < picked.len() {
-        if picked.byte(j) == 35u8 {
-            result.push("$count")
-        } else {
-            result.push(picked[j..j + 1u64])
-        }
-        j += 1u64
+        let after = std.text.next_grapheme(picked, j)
+        if picked.byte(j) == 35u8 { result.push("$count") } else { result.push(picked[j..after]) }
+        j = after
     }
     move result
 }

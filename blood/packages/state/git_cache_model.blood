@@ -1,0 +1,272 @@
+/// Portable data model for the renderer's legacy Git cache, host read-model
+/// snapshot and bounded persistence records. Pure values only: no storage,
+/// transport, clock or UI calls live here.
+namespace state
+
+pub const GIT_CACHE_PREFIX: str = "poracode-git-cache-v3:"
+pub const GIT_CACHE_UPDATED_KEY: str = "poracode-git-cache-v3:updated"
+pub const GIT_CACHE_LEGACY_KEY: str = "poracode-git-cache-v2"
+pub const GIT_CACHE_TTL_MS: u64 = 604800000
+
+/// Git status plus the legacy remote fields the refresh model folds into
+/// owner/repo text. The transport problem is transient and stripped on write.
+pub struct GitFetchProblem {
+    pub remote: str = ""
+    pub message: str = ""
+    pub failed_at: str = ""
+}
+
+pub struct GitCacheStatus {
+    pub status: protocol.GitStatus = protocol.GitStatus {}
+    pub remote_info: Option<protocol.RemoteInfo> = .None
+    pub fetch_problem: Option<GitFetchProblem> = .None
+}
+
+pub struct GithubPollingProblem {
+    pub kind: str = ""
+    pub execution_host: str = ""
+    pub retry_at: str = ""
+}
+
+/// Review details split along the existing fixture boundary: the base details
+/// decoder owns shared review fields and the activity extras own description
+/// and comment reactions.
+pub struct GitCacheDetail {
+    pub details: protocol.Details = protocol.Details {}
+    pub extras: protocol.PrActivityDetailExtras = protocol.PrActivityDetailExtras {}
+}
+
+@derive(Copy, Eq)
+pub enum GitCacheField { Statuses, Worktrees, Branches, GhAvailable, WorktreeStatuses, PrData, WorktreeSourceInfo }
+
+pub fn git_cache_fields() -> Vec<GitCacheField> {
+    let fields: Vec<GitCacheField> = [
+        .Statuses, .Worktrees, .Branches, .GhAvailable, .WorktreeStatuses, .PrData, .WorktreeSourceInfo
+    ]
+    move fields
+}
+
+pub fn git_cache_field_name(field: GitCacheField) -> str {
+    match field {
+        .Statuses => "statuses"
+        .Worktrees => "worktrees"
+        .Branches => "branches"
+        .GhAvailable => "ghAvailable"
+        .WorktreeStatuses => "worktreeStatuses"
+        .PrData => "prData"
+        .WorktreeSourceInfo => "worktreeSourceInfo"
+    }
+}
+
+pub fn git_cache_field_parse(name: str) -> Option<GitCacheField> {
+    match name {
+        "statuses" => .Some(.Statuses)
+        "worktrees" => .Some(.Worktrees)
+        "branches" => .Some(.Branches)
+        "ghAvailable" => .Some(.GhAvailable)
+        "worktreeStatuses" => .Some(.WorktreeStatuses)
+        "prData" => .Some(.PrData)
+        "worktreeSourceInfo" => .Some(.WorktreeSourceInfo)
+        _ => .None
+    }
+}
+
+pub enum GitCacheValue {
+    Status { value: GitCacheStatus }
+    Worktrees { value: Vec<GitRefreshWorktree> }
+    Branches { value: GitRefreshBranches }
+    GhAvailable { value: bool }
+    Pr { value: protocol.GitRefreshSlot }
+    Source { value: GitRefreshSourceInfo }
+}
+
+pub struct GitCacheState {
+    pub statuses: std.OrderedMap<str, GitCacheStatus> = std.OrderedMap.new<str, GitCacheStatus>()
+    pub worktree_statuses: std.OrderedMap<str, GitCacheStatus> = std.OrderedMap.new<str, GitCacheStatus>()
+    pub worktrees: std.OrderedMap<str, Vec<GitRefreshWorktree>> = std.OrderedMap.new<str, Vec<GitRefreshWorktree>>()
+    pub branches: std.OrderedMap<str, GitRefreshBranches> = std.OrderedMap.new<str, GitRefreshBranches>()
+    pub gh_available: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub pr_data: std.OrderedMap<str, protocol.GitRefreshSlot> = std.OrderedMap.new<str, protocol.GitRefreshSlot>()
+    pub worktree_source_info: std.OrderedMap<str, GitRefreshSourceInfo> = std.OrderedMap.new<str, GitRefreshSourceInfo>()
+}
+
+/// In-memory legacy Git store: durable cache fields plus transient projection
+/// fields that are never persisted.
+pub struct GitCacheStore {
+    pub state: GitCacheState = GitCacheState {}
+    pub github_polling_problems: std.OrderedMap<str, Option<GithubPollingProblem>> = std.OrderedMap.new<str, Option<GithubPollingProblem>>()
+    pub pr_lookup_errors: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub pr_details: std.OrderedMap<str, GitCacheDetail> = std.OrderedMap.new<str, GitCacheDetail>()
+}
+
+/// Host read-model snapshot keys and references mirror the UTF-16 key shape
+/// already used by the wire Git state.
+pub fn git_cache_project_key(host: str, project: str) -> str {
+    protocol.ProjectRef { host:host.clone(), project:project.clone() }.key("project", "")
+}
+
+pub fn git_cache_target_key(host: str, project: str, worktree_path: str) -> str {
+    protocol.ProjectRef { host:host.clone(), project:project.clone() }.key("target", worktree_path)
+}
+
+pub fn git_cache_pr_key(host: str, project: str, number: u64) -> str {
+    protocol.ProjectRef { host:host.clone(), project:project.clone() }.key("pr", "$number")
+}
+
+pub enum GitReadPullRequestLink {
+    Unset
+    Cleared
+    Linked { key: str }
+}
+
+pub struct GitReadProject {
+    pub host_id: str = ""
+    pub project_id: str = ""
+    pub status: Option<GitCacheStatus> = .None
+    pub branches: Option<GitRefreshBranches> = .None
+    pub worktrees: Option<Vec<GitRefreshWorktree>> = .None
+    pub gh_available: Option<bool> = .None
+    pub polling_problem: Option<GithubPollingProblem> = .None
+    pub refreshed_at: str = ""
+}
+
+pub struct GitReadTarget {
+    pub host_id: str = ""
+    pub project_id: str = ""
+    pub worktree_path: str = ""
+    pub status: Option<GitCacheStatus> = .None
+    pub source_info: Option<GitRefreshSourceInfo> = .None
+    pub pull_request_key: GitReadPullRequestLink = .Unset
+    pub refreshed_at: str = ""
+}
+
+pub struct GitReadPullRequest {
+    pub host_id: str = ""
+    pub project_id: str = ""
+    pub pr_number: u64 = 0
+    pub data: protocol.GitRefreshPr = protocol.GitRefreshPr {}
+    pub details: Option<protocol.Details> = .None
+    pub refreshed_at: str = ""
+}
+
+pub struct GitReadProjectPullRequestList {
+    pub host_id: str = ""
+    pub project_id: str = ""
+    pub pull_request_keys: Vec<str> = []
+    pub viewer_login: str = ""
+    pub refreshed_at: str = ""
+}
+
+pub struct GitReadSnapshot {
+    pub host_id: str = ""
+    pub epoch: str = ""
+    pub revision: u64 = 0
+    pub projects: std.OrderedMap<str, GitReadProject> = std.OrderedMap.new<str, GitReadProject>()
+    pub targets: std.OrderedMap<str, GitReadTarget> = std.OrderedMap.new<str, GitReadTarget>()
+    pub pull_requests: std.OrderedMap<str, GitReadPullRequest> = std.OrderedMap.new<str, GitReadPullRequest>()
+    pub pull_request_key_by_branch: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub project_pull_request_lists: std.OrderedMap<str, GitReadProjectPullRequestList> = std.OrderedMap.new<str, GitReadProjectPullRequestList>()
+}
+
+pub struct GitReadPatch {
+    pub host_id: str = ""
+    pub epoch: str = ""
+    pub revision: u64 = 0
+    pub projects: std.OrderedMap<str, GitReadProject> = std.OrderedMap.new<str, GitReadProject>()
+    pub targets: std.OrderedMap<str, GitReadTarget> = std.OrderedMap.new<str, GitReadTarget>()
+    pub pull_requests: std.OrderedMap<str, GitReadPullRequest> = std.OrderedMap.new<str, GitReadPullRequest>()
+    pub remove_projects: Vec<str> = []
+    pub remove_targets: Vec<str> = []
+    pub remove_pull_requests: Vec<str> = []
+    pub pull_request_key_by_branch: std.OrderedMap<str, Option<str>> = std.OrderedMap.new<str, Option<str>>()
+    pub project_pull_request_lists: std.OrderedMap<str, GitReadProjectPullRequestList> = std.OrderedMap.new<str, GitReadProjectPullRequestList>()
+    pub remove_project_pull_request_lists: Vec<str> = []
+}
+
+pub struct GitReadModel {
+    pub snapshot: GitReadSnapshot = GitReadSnapshot {}
+    pub host_available: bool = false
+    /// Retired owner/epoch identities remain fenced until an explicit reset.
+    pub retired: Set<str> = Set.new<str>()
+}
+
+/// One workspace thread as the legacy summary projection sees it. The host
+/// project field is the raw host id; callers choose the legacy key prefix.
+pub struct GitCacheMember {
+    pub project: str = ""
+    pub worktree_path: str = ""
+}
+
+/// Last summary applied to one host thread so an unchanged broadcast cannot
+/// overwrite a newer direct status read.
+pub struct GitSummaryMark {
+    pub worktree_path: str = ""
+    pub repo: bool = false
+    pub branch: str = ""
+    pub additions: u64 = 0
+    pub deletions: u64 = 0
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub problem: Option<GitFetchProblem> = .None
+}
+
+pub struct GitSummaryTracker {
+    pub applied: std.OrderedMap<str, GitSummaryMark> = std.OrderedMap.new<str, GitSummaryMark>()
+}
+
+pub struct GitCacheEntry {
+    pub storage_key: str = ""
+    pub field: GitCacheField = .Statuses
+    pub key: str = ""
+    pub ts: u64 = 0
+    pub value: Option<GitCacheValue> = .None
+    pub raw: str = ""
+    pub stored: bool = true
+}
+
+pub struct GitCache {
+    pub entries: std.OrderedMap<str, GitCacheEntry> = std.OrderedMap.new<str, GitCacheEntry>()
+    pub future_keys: Set<str> = Set.new<str>()
+    pub previous: GitCacheState = GitCacheState {}
+    pub migration_failed: bool = false
+}
+
+pub struct GitCacheItem {
+    pub key: str = ""
+    pub raw: str = ""
+}
+
+pub struct GitCacheWrite {
+    pub key: str = ""
+    pub raw: str = ""
+}
+
+pub struct GitCacheMigrationPlan {
+    pub legacy_key: str = ""
+    pub legacy_raw: str = ""
+    pub writes: Vec<GitCacheWrite> = []
+}
+
+pub struct GitCacheLoad {
+    pub cache: GitCache = GitCache {}
+    pub state: GitCacheState = GitCacheState {}
+    pub removals: Vec<str> = []
+    pub migration: Option<GitCacheMigrationPlan> = .None
+}
+
+pub struct GitCachePersistPlan {
+    pub cache: GitCache = GitCache {}
+    pub removals: Vec<str> = []
+    pub writes: Vec<GitCacheWrite> = []
+}
+
+pub struct GitCacheClearPlan {
+    pub cache: GitCache = GitCache {}
+    pub removals: Vec<str> = []
+}
+
+pub struct GitCacheRelievePlan {
+    pub cache: GitCache = GitCache {}
+    pub removals: Vec<str> = []
+    pub freed: u64 = 0
+}

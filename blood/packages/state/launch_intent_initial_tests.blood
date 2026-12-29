@@ -1,0 +1,368 @@
+namespace state
+
+priv fn lie_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn lie_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, lie_read("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, lie_read("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, lie_read("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let graph = protocol.Schema.load(source)?
+    s.contract = .Some(move graph)
+    s.nonce = "client"
+    s.phase = .Live
+    move s
+}
+
+priv fn lie_session_ref(id: str) -> str {
+    "{\"providerSessionId\":${std.json.encode(id)},\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn lie_thread(id: str, project_id: str, presentation: str, status: str,
+    can_resume: Option<bool>, session_ref: str, remote_server: str, remote_id: str) -> Thread
+    fails { std.json.Bad, protocol.Rejection } {
+    let session_field = ""
+    if !session_ref.is_empty() { session_field = ",\"sessionRef\":$session_ref" }
+    let resume_field = ""
+    if can_resume is .Some(flag) {
+        resume_field = if flag { ",\"canResumeWithConfig\":true" } else { ",\"canResumeWithConfig\":false" }
+    }
+    let remote_field = ""
+    if !remote_server.is_empty() {
+        remote_field = ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}"
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project_id)},\"title\":\"Thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"model-a\"},\"status\":${std.json.encode(status)},\"attention\":\"none\",\"presentationMode\":${std.json.encode(presentation)},\"archived\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"$session_field$resume_field$remote_field}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn lie_local_location() -> str {
+    "{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"}"
+}
+
+priv fn lie_remote_location() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/srv/repo\",\"remoteServerId\":\"d1\"}"
+}
+
+test "launches a mirrored remote thread on its host without client MCP servers" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "launching",
+        .None, "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_remote_location(), prompt: "", initial_cols: 120,
+        initial_rows: 30
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-start-existing" && req.path == "/api/threads/start"
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "rt-1"
+    let loc = body.field("projectLocation")?
+    assert loc.str_or("kind", "")? == "posix" && loc.str_or("path", "")? == "/srv/repo"
+    assert loc.get_field("remoteServerId")?.is_none()
+    assert body.str_or("agentKind", "")? == "sample"
+    assert body.str_or("prompt", "")? == ""
+    assert body.bool_or("ensureRunning", false)? == true
+    let size = body.field("initialSize")?
+    assert size.u64_or("cols", 0)? == 120 && size.u64_or("rows", 0)? == 30
+    let mcp = body.field("mcpServers")?
+    assert mcp.kind()? is .Array && mcp.next_elem()?.is_none()
+    assert body.get_field("disabledBuiltInMcpServerIds")?.is_none()
+    let disabled=body.field("disabledBuiltInMcpTools")?
+    assert disabled.kind()? is .Object && disabled.next_field()?.is_none()
+    assert c.take().is_none()
+    assert c.accept(req, 200, "{\"threadId\":\"rt-1\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.started_threads.len() == 1
+    assert effects.started_threads[0] == "remote:d1:thread:rt-1"
+}
+
+test "stays quiet when an automatic ensure-running reopen has an unknown outcome" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "launching",
+        .None, "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_remote_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 500, "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "reconciling" && s.episode.reconciled_count == 1
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "thread-history"
+    assert c.accept(reconcile, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"Not found\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 3000)
+    assert s.episode.status == "uncertain" && s.episode.uncertain
+    assert s.episode.reconciled_count == 1
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.notices.is_empty() && effects.started_threads.is_empty()
+    assert c.take().is_none()
+}
+
+test "keeps an empty launch carrying a user message on the mutation path" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("remote:d1:thread:rt-1", "remote:d1:p1", "terminal", "launching",
+        .None, "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_remote_location(), prompt: "",
+        user_message_item_id: "user-existing"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.get_field("ensureRunning")?.is_none()
+    assert body.str_or("userMessageItemId", "")? == "user-existing"
+    assert c.accept(req, 200, "{\"threadId\":\"rt-1\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "forwards providerSwitch on a switched remote launch and drops the stale session" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let session = lie_session_ref("old-session")
+    let thread = lie_thread("remote:d1:thread:rt-1", "remote:d1:p1", "gui", "launching",
+        .None, session, "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_remote_location(), prompt: "next step",
+        provider_switch: "{\"fromAgentKind\":\"sample-a\",\"handoffItemId\":\"handoff-1\"}"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "rt-1"
+    assert body.str_or("agentKind", "")? == "sample"
+    let switch = body.field("providerSwitch")?
+    assert switch.str_or("fromAgentKind", "")? == "sample-a"
+    assert switch.str_or("handoffItemId", "")? == "handoff-1"
+    assert body.get_field("sessionRef")?.is_none()
+    assert body.get_field("ensureRunning")?.is_none()
+    assert c.accept(req, 200, "{\"threadId\":\"rt-1\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.events.is_empty()
+}
+
+test "lets the supervisor order a switched prompt after the handoff divider" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "gui", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(), prompt: "continue here",
+        provider_switch: "{\"fromAgentKind\":\"sample-a\"}"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    let switch = body.field("providerSwitch")?
+    assert switch.str_or("fromAgentKind", "")? == "sample-a"
+    let user_id = body.str_or("userMessageItemId", "")?
+    assert user_id.starts_with("user-")
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.events.is_empty()
+    assert effects.runtime_updates.is_empty()
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "launches a local thread over the bridge with the MCP launch snapshot" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "terminal", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-start-existing"
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "local-thread"
+    let loc = body.field("projectLocation")?
+    assert loc.str_or("path", "")? == "C:\\repo"
+    assert body.get_field("mcpServers")?.is_some()
+    assert body.get_field("disabledBuiltInMcpServerIds")?.is_some()
+    assert body.field("mcpServers")?.kind()? is .Array
+    assert c.take().is_none()
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "ensures a saved GUI session is running instead of replacing an existing host runtime" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let session = lie_session_ref("saved-session")
+    let thread = lie_thread("local-thread", "local-project", "gui", "idle",
+        .Some(true), session, "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(), prompt: ""
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "ensureThreadRunning"
+    let payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(req.body), "payload")?)
+    assert payload.str_or("threadId", "")? == "local-thread"
+    assert payload.field("sessionRef")?.str_or("providerSessionId", "")? == "saved-session"
+    assert payload.str_or("presentationMode", "")? == "gui"
+    assert payload.str_or("prompt", "")? == ""
+    assert payload.get_field("mcpServers")?.is_some()
+    assert c.take().is_none()
+    assert c.accept(req, 200, "{\"result\":{\"threadId\":\"local-thread\"}}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.events.is_empty() && effects.runtime_updates.is_empty()
+}
+
+test "reuses an optimistic user message created before provider launch" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "gui", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(), prompt: "build it",
+        user_message_item_id: "user-provisioning"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "local-thread"
+    assert body.str_or("prompt", "")? == "build it"
+    assert body.str_or("userMessageItemId", "")? == "user-provisioning"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.events.is_empty()
+    assert effects.runtime_updates.len() == 1
+    let update = effects.runtime_updates[0]
+    assert update.status == "working" && update.attention == "working"
+    assert update.can_resume_with_config is .None
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "sends automaticPrompt for a launch that paints no row (a CLI target)" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "terminal", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(),
+        prompt: "Continue where the previous provider left off.", automatic_prompt: true
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.bool_or("automaticPrompt", false)? == true
+    assert body.get_field("userMessageItemId")?.is_none()
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.events.is_empty() && effects.runtime_updates.is_empty()
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "sends the mark alongside an already painted row" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "gui", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(),
+        prompt: "Continue where the previous provider left off.",
+        user_message_item_id: "user-auto", automatic_prompt: true
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("userMessageItemId", "")? == "user-auto"
+    assert body.bool_or("automaticPrompt", false)? == true
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "sends it over the host connection of a mirrored thread too" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("remote:d1:thread:rt-1", "remote:d1:p1", "gui", "launching",
+        .None, "", "d1", "rt-1")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_remote_location(),
+        prompt: "Continue where you left off.", automatic_prompt: true
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "rt-1"
+    assert body.bool_or("automaticPrompt", false)? == true
+    assert c.accept(req, 200, "{\"threadId\":\"rt-1\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "paints its own row as automatic when the caller marks the prompt" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "gui", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(),
+        prompt: "Continue where you left off.", automatic_prompt: true
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    let painted = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" {
+            painted += 1
+            assert event.payload_json.contains("\"automatic\":true")
+        }
+    }
+    assert painted == 1
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.bool_or("automaticPrompt", false)? == true
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}
+
+test "sends no mark for a typed prompt" {
+    let c = provide { std.sys.Host } { lie_connection()? }
+    let s = launch_intent_new()
+    let thread = lie_thread("local-thread", "local-project", "gui", "launching",
+        .None, "", "", "")?
+    let input = LaunchInitialInput {
+        thread: thread, project_location: lie_local_location(), prompt: "build it",
+        user_message_item_id: "user-typed"
+    }
+    assert launch_intent_perform_initial(mut s, mut c, input, 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.get_field("automaticPrompt")?.is_none()
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_episode_update(mut s, mut c, 2000)
+    assert s.episode.status == "accepted"
+}

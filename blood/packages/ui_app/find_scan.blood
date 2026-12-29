@@ -1,0 +1,280 @@
+namespace ui_app
+
+priv fn build_chat_entries(timeline: state.Timeline) -> Vec<state.FindChatEntry> {
+    let entries: Vec<state.FindChatEntry> = []
+    let i = 0u64
+    let gi = 0u64
+    while i < timeline.items.len() {
+        if gi < timeline.groups.len() && timeline.groups[gi].first == i {
+            let group = timeline.groups[gi]
+            if group.open {
+                for j in group.first..group.end {
+                    if j < timeline.items.len() && !timeline.items[j].prompt_record() && timeline.items[j].kind != "error" {
+                        entries.push(state.FindChatEntry { id: timeline.items[j].id.clone(), item: true })
+                    }
+                }
+            } else {
+                entries.push(state.FindChatEntry { id: "group-$gi", item: false })
+            }
+            i = group.end
+            gi += 1
+        } else {
+            if !timeline.items[i].prompt_record() && timeline.items[i].kind != "error" {
+                entries.push(state.FindChatEntry { id: timeline.items[i].id.clone(), item: true })
+            }
+            i += 1
+        }
+    }
+    move entries
+}
+
+pub fn Model.find_sync_chat(mut s: Model) {
+    if !s.find_chat_open() { return }
+    let thread = s.connection.timeline.thread
+    let revision = s.connection.timeline.revision
+    let query = s.find.chrome.chat.cursor.query
+    let case_sensitive = s.find.chrome.chat.cursor.case_sensitive
+    if s.find.chat_scan_thread == thread && s.find.chat_scan_revision == revision &&
+        s.find.chat_scan_query == query && s.find.chat_scan_case == case_sensitive {
+        return
+    }
+    s.find.chat_scan_thread = thread.clone()
+    s.find.chat_scan_revision = revision
+    s.find.chat_scan_query = query.clone()
+    s.find.chat_scan_case = case_sensitive
+    if query.is_empty() {
+        s.find.chat_matches.clear()
+        s.find.chrome.chat.cursor.set_match_count(0)
+        let _ = protocol.clear_find_highlights(mut s.find.highlights)
+        return
+    }
+    let entries = build_chat_entries(s.connection.timeline)
+    let matches = state.collect_chat_matches(s.connection.timeline.items, entries, query, case_sensitive)
+    let count = matches.len()
+    s.find.chat_matches = move matches
+    s.find.chrome.chat.cursor.set_match_count(count)
+    s.find_sync_highlights_chat()
+}
+
+fn Model.find_sync_highlights_chat(mut s: Model) {
+    if !s.find_chat_has_highlights() || s.find.chat_matches.is_empty() {
+        let _ = protocol.clear_find_highlights(mut s.find.highlights)
+        return
+    }
+    let ranges: Vec<protocol.FindMatchRange> = []
+    for i in 0..s.find.chat_matches.len() {
+        let m = s.find.chat_matches[i]
+        ranges.push(protocol.FindMatchRange {
+            start_node: m.item_index, start_offset: m.occurrence,
+            end_node: m.item_index, end_offset: m.occurrence + 1
+        })
+    }
+    let active = s.find.chrome.chat.cursor.current_index
+    let current: Option<protocol.FindMatchRange> = if active >= 0 && active.to_u64() < ranges.len() {
+        .Some(ranges[active.to_u64()])
+    } else { .None }
+    let _ = protocol.set_find_highlights(mut s.find.highlights, ranges, current)
+}
+
+pub fn Model.find_sync_git(mut s: Model) {
+    if !s.find_git_open() { return }
+    let revision = s.git.repo.revision
+    let path = s.git.repo.patch.path
+    let query = s.find.chrome.git.cursor.query
+    let case_sensitive = s.find.chrome.git.cursor.case_sensitive
+    if s.find.git_scan_revision == revision && s.find.git_scan_path == path &&
+        s.find.git_scan_query == query && s.find.git_scan_case == case_sensitive {
+        return
+    }
+    s.find.git_scan_revision = revision
+    s.find.git_scan_path = path.clone()
+    s.find.git_scan_query = query.clone()
+    s.find.git_scan_case = case_sensitive
+    let matches: Vec<FindGitMatch> = []
+    if query.is_empty() {
+        s.find.git_matches = move matches
+        s.find.chrome.git.cursor.set_match_count(0)
+        return
+    }
+    let doc = s.git.repo.patch.doc
+    if !doc.lines.is_empty() {
+        let row = 0u64
+        for i in 0..doc.lines.len() {
+            let line = doc.lines[i]
+            if line.kind == .Header || (line.kind == .Meta &&
+                (line.text.starts_with("diff --git ") || line.text.starts_with("index "))) { continue }
+            let count = protocol.count_occurrences(line.text, query, case_sensitive)
+            for occ in 0..count {
+                matches.push(FindGitMatch {
+                    line_index: i, row_index: row, occurrence: occ,
+                    file_index: 0, staged: s.git.repo.patch.staged, is_path: false
+                })
+            }
+            row += 1
+        }
+    } else {
+        let status = s.git.repo.snapshot.status
+        for i in 0..status.staged.len() {
+            let count = protocol.count_occurrences(status.staged[i].path, query, case_sensitive)
+            for occ in 0..count {
+                matches.push(FindGitMatch {
+                    line_index: 0, row_index: i, occurrence: occ,
+                    file_index: i, staged: true, is_path: true
+                })
+            }
+        }
+        for i in 0..status.unstaged.len() {
+            let count = protocol.count_occurrences(status.unstaged[i].path, query, case_sensitive)
+            for occ in 0..count {
+                matches.push(FindGitMatch {
+                    line_index: 0, row_index: status.staged.len() + i, occurrence: occ,
+                    file_index: i, staged: false, is_path: true
+                })
+            }
+        }
+    }
+    let count = matches.len()
+    s.find.git_matches = move matches
+    s.find.chrome.git.cursor.set_match_count(count)
+}
+
+priv fn terminal_row_text(pane: state.Tape, row_index: u64) -> str {
+    let out = ""
+    let line = pane.display.rows[row_index]
+    for j in 0..line.runs.len() { out.push(line.runs[j].text) }
+    move out
+}
+
+pub fn Model.find_sync_terminal(mut s: Model) {
+    if !s.find_terminal_open() { return }
+    let term_id = if s.find.terminal_id.is_empty() { find_active_terminal_id(s) } else { s.find.terminal_id.clone() }
+    let query = s.find.terminal_cursor.query
+    let case_sensitive = s.find.terminal_cursor.case_sensitive
+    let matches: Vec<FindTerminalMatch> = []
+    if query.is_empty() {
+        s.find.terminal_matches = move matches
+        s.find.terminal_cursor.set_match_count(0)
+        return
+    }
+    let row_count = 0u64
+    for feed in s.connection.terminals {
+        if feed.id != term_id { continue }
+        row_count = feed.tape.display.rows.len()
+        if s.find.terminal_scan_id == term_id && s.find.terminal_scan_query == query &&
+            s.find.terminal_scan_case == case_sensitive && s.find.terminal_scan_rows == row_count {
+            return
+        }
+        for r in 0..row_count {
+            let text = terminal_row_text(feed.tape, r)
+            let hits = protocol.find_occurrences(text, query, case_sensitive)
+            for hit in hits {
+                matches.push(FindTerminalMatch { row_index: r, start: hit.start, end: hit.end })
+            }
+        }
+        break
+    }
+    s.find.terminal_scan_id = move term_id
+    s.find.terminal_scan_query = query.clone()
+    s.find.terminal_scan_case = case_sensitive
+    s.find.terminal_scan_rows = row_count
+    let count = matches.len()
+    s.find.terminal_matches = move matches
+    s.find.terminal_cursor.set_match_count(count)
+}
+
+pub fn Model.find_chat_item_active_occurrence(s: Model, item_id: str) -> Option<u64> {
+    if !s.find_chat_has_highlights() || s.find.chat_matches.is_empty() { return .None }
+    let idx = s.find.chrome.chat.cursor.current_index
+    if idx < 0 || idx.to_u64() >= s.find.chat_matches.len() { return .None }
+    let active = s.find.chat_matches[idx.to_u64()]
+    if active.item_id == item_id { .Some(active.occurrence) } else { .None }
+}
+
+pub fn Model.find_chat_item_has_match(s: Model, item_id: str) -> bool {
+    if !s.find_chat_has_highlights() { return false }
+    for m in s.find.chat_matches {
+        if m.item_id == item_id { return true }
+    }
+    false
+}
+
+priv fn find_apply_scroll(mut s: Model, mut scene: ui.Scene<Msg>, scroller: ui.Id, target: ui.Id, total_h: f32, part: f32 = 0.0) {
+    let .Some(view_rect) = scene.rect_of(scroller) else { return }
+    let .Some(target_rect) = scene.rect_of(target) else { return }
+    // A long message is taller than the view: aim at the match, not the message.
+    if target_rect.h > view_rect.h * 0.5 {
+        target_rect = ui.Rect.new(target_rect.x, target_rect.y + (target_rect.h - 24.0) * part, target_rect.w, 24.0)
+    }
+    let current = scene.eph.scroll_of(scroller)
+    let input = protocol.FindScrollInput {
+        container: protocol.FindRect { left: view_rect.x.to_f64(), top: view_rect.y.to_f64(), width: view_rect.w.to_f64(), height: view_rect.h.to_f64() }
+        range: protocol.FindRect { left: target_rect.x.to_f64(), top: target_rect.y.to_f64(), width: target_rect.w.to_f64(), height: target_rect.h.to_f64() }
+        container_top: current.to_f64()
+        horizontally: false
+    }
+    let plan = protocol.scroll_range_into_view(input)
+    if plan.effects.is_empty() { return }
+    let max_scroll = std.f32.max(0.0, total_h - view_rect.h)
+    let target_top = std.f32.clamp(plan.container_top.to_f32(), 0.0, max_scroll)
+    let delta = target_top - current
+    if std.f32.abs(delta) < 0.5 { return }
+    s.find.last_scroll_top = target_top.to_f64()
+    s.find.scroll_count += 1
+    if scene.eph.scroll_by(scroller, delta, max_scroll, scene.now_ns) { scene.invalidate() }
+}
+
+pub fn Model.reveal_find(mut s: Model, mut scene: ui.Scene<Msg>) {
+    s.find.viewport_width = scene.vp().w
+    if !s.find.reveal_pending { return }
+    s.find.reveal_pending = false
+    if s.find_chat_open() {
+        let idx = s.find.chrome.chat.cursor.current_index
+        if idx < 0 || idx.to_u64() >= s.find.chat_matches.len() { return }
+        let matched = s.find.chat_matches[idx.to_u64()]
+        let .Some(pos) = s.connection.timeline.index(matched.item_id) else { return }
+        let scroller = ui.Id.root().child("surface").child("workspace").child("body").child("timeline")
+        let transcript = scroller.child("transcript")
+        let target = transcript.child("item").index(pos)
+        // A row far from the view is not drawn yet: go there first, then aim.
+        if scene.rect_of(target).is_none() && !s.find.sought {
+            s.find.sought = true
+            s.find.reveal_pending = s.transcript.seek(s.connection.timeline, true, pos, mut scene, scroller)
+            return
+        }
+        s.find.sought = false
+        let total_h = if scene.rect_of(transcript) is .Some(r) { r.h + 24.0 } else { 0.0 }
+        let part = 0.0f32
+        let source = state.get_chat_item_search_text(s.connection.timeline.items[pos])
+        let hits = protocol.find_occurrences(source, s.find.chrome.chat.cursor.query, s.find.chrome.chat.cursor.case_sensitive)
+        if matched.occurrence < hits.len() { part = hits[matched.occurrence].start.to_f32() / std.num.max(1u64, source.len()).to_f32() }
+        find_apply_scroll(mut s, mut scene, scroller, target, total_h, part)
+        return
+    }
+    if s.find_git_open() {
+        let idx = s.find.chrome.git.cursor.current_index
+        if idx < 0 || idx.to_u64() >= s.find.git_matches.len() { return }
+        let matched = s.find.git_matches[idx.to_u64()]
+        if !matched.is_path && s.git.repo.patch.doc.view.count(.Unified) > 120 {
+            let pitch = if s.workspace_phone { 19.2f32 } else { 20.0f32 }
+            let desired = std.f32.max(0.0, matched.row_index.to_f32() * pitch - 60.0)
+            s.git.repo.patch.top = desired
+            s.find.last_scroll_top = desired.to_f64()
+            s.find.scroll_count += 1
+            scene.invalidate()
+            return
+        }
+        let scroller = if s.workspace_phone {
+            workspace_id().child("changes").child("content")
+        } else {
+            ui.Id.root().child("surface").child("workspace").child("git").child("review").child("files")
+        }
+        let group = if matched.staged { "staged" } else { if s.workspace_phone { "unstaged" } else { "changes" } }
+        let target = if s.workspace_phone {
+            scroller.child(group).child("file").index(matched.file_index)
+        } else {
+            scroller.child(group).index(matched.file_index)
+        }
+        let total_h = if scene.rect_of(scroller) is .Some(r) { r.h * 3.0 } else { 0.0 }
+        find_apply_scroll(mut s, mut scene, scroller, target, total_h)
+    }
+}

@@ -1,0 +1,73 @@
+namespace state
+
+priv fn pv_todo(id: str, text: str, done: bool) -> protocol.ProjectNotesTodo {
+    protocol.ProjectNotesTodo { id: id.clone(), text: text.clone(), done, created_at: "2026-10-19T00:00:00.000Z" }
+}
+
+priv fn pv_store(entry: ProjectNotesEntry) -> ProjectNotesStore {
+    let store = ProjectNotesStore.new()
+    store.entries.push(entry.clone())
+    move store
+}
+
+test "notes preview summarizes open todos, limits four rows and shows the first note line" {
+    let doc = r#"{"type":"doc","content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"Ship rail previews"}]}]}"#
+    let entry = ProjectNotesEntry {
+        project_id: "project-1", status: .Ready, doc, conflict: false,
+        todos: [
+            pv_todo("a", "Write tests", false),
+            pv_todo("b", "Done item", true),
+            pv_todo("c", "Take screenshots", false),
+            pv_todo("d", "Update catalogs", false),
+            pv_todo("e", "Fourth open", false),
+            pv_todo("f", "Fifth open", false)
+        ]
+    }
+    let store = pv_store(entry)
+    let preview = project_notes_preview(store, "project-1")
+    assert preview.ready && preview.editable && !preview.conflict && !preview.empty
+    assert preview.open_count == 5u64 && preview.done_count == 1u64 && preview.total_count == 6u64
+    assert preview.open_todos.len() == 4u64
+    assert preview.open_todos[0].text == "Write tests" && preview.open_todos[3].text == "Fourth open"
+    assert preview.note_line is .Some("Ship rail previews")
+    let missing = project_notes_preview(store, "project-2")
+    assert missing.status == .Unloaded && missing.open_count == 0u64 && !missing.ready
+}
+
+test "notes preview reacts to the last open todo and to an empty ready project" {
+    let store = pv_store(ProjectNotesEntry {
+        project_id: "project-1", status: .Ready, doc: "null", conflict: false,
+        todos: [pv_todo("only", "Only", false)]
+    })
+    let one = project_notes_preview(store, "project-1")
+    assert one.open_count == 1u64 && one.done_count == 0u64 && one.open_todos.len() == 1u64
+    assert one.note_line is .None && !one.empty
+    assert store.toggle_todo("project-1", "only", 0)
+    let done = project_notes_preview(store, "project-1")
+    assert done.open_count == 0u64 && done.done_count == 1u64 && done.open_todos.is_empty()
+
+    let empty_store = pv_store(ProjectNotesEntry {
+        project_id: "project-1", status: .Ready, doc: "null", conflict: false, todos: []
+    })
+    let empty = project_notes_preview(empty_store, "project-1")
+    assert empty.ready && empty.editable && empty.empty
+    assert empty.note_line is .None && empty.total_count == 0u64
+}
+
+test "notes preview disables edits on conflict and hides empty state while non-ready" {
+    let store = pv_store(ProjectNotesEntry {
+        project_id: "project-1", status: .Ready, doc: "null", conflict: true,
+        todos: [pv_todo("a", "Local edit", false)]
+    })
+    let conflict = project_notes_preview(store, "project-1")
+    assert conflict.status == .Ready && conflict.ready && conflict.conflict && !conflict.editable
+    assert conflict.open_count == 1u64 && conflict.open_todos.len() == 1u64 && !conflict.empty
+
+    let loading_store = pv_store(ProjectNotesEntry {
+        project_id: "project-1", status: .Loading, doc: "null", conflict: false,
+        todos: [pv_todo("a", "Cached", false)]
+    })
+    let loading = project_notes_preview(loading_store, "project-1")
+    assert loading.status == .Loading && !loading.ready && !loading.editable && !loading.empty
+    assert loading.open_todos.len() == 1u64 && loading.open_todos[0].text == "Cached"
+}

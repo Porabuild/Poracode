@@ -11,6 +11,8 @@ priv struct PulseStart {
 /// restart a running cursor. Removing an icon forgets its phase.
 pub struct IndicatorClock {
     priv starts:Vec<PulseStart>=[]
+    /// Loading pattern of this session, picked at the first frame.
+    priv pattern:Option<u64> = .None
 }
 
 @budget(max_heap_allocs:0)
@@ -36,9 +38,10 @@ priv fn IndicatorClock.retain(mut c:IndicatorClock,id:ui.Id,start:u64,now:u64) -
 /// two animated leaves opt in. Static and reduced motion declare no
 /// drift at all, so an idle scene never asks for another frame.
 // UPSTREAM(blood/stroke-envelope): advance_indicators samples phased ink on paint-only frames until Drift supports an envelope.
-pub fn advance_indicators(mut clock:IndicatorClock,mut scene:ui.Scene<Msg>) {
+fn advance_indicators(mut clock:IndicatorClock,mut scene:ui.Scene<Msg>) {
     let now=scene.now_ns
     let start=scene.slab.v.now_ns
+    if clock.pattern.is_none() {clock.pattern=.Some((now/1000000u64)%PIXEL_PATTERNS)}
     for slot in mut clock.starts {slot.seen=false}
     let length=scene.slab.v.decl.canvases.len()
     for i in 0..length {
@@ -47,14 +50,24 @@ pub fn advance_indicators(mut clock:IndicatorClock,mut scene:ui.Scene<Msg>) {
         let node=rec.node.to_u64()
         let id=scene.slab.v.decl.id[node]
         let since=clock.retain(id,start,now)
-        refresh_indicator(mut scene.slab.v.decl,rec,since)
+        refresh_indicator(mut scene.slab.v.decl,rec,since,clock.pattern ?? 0)
     }
     if !clock.starts.is_empty() {clock.starts.retain {slot=>slot.seen}}
+}
+
+/// Shared work both hosts run immediately before each scene step.
+pub fn prepare_frame(mut s:Model,mut scene:ui.Scene<Msg>) {
+    advance_indicators(mut s.indicator_clock,mut scene)
+    s.reveal_palette(mut scene)
+    s.reveal_mentions(mut scene)
+    s.prepare_transcript(mut scene)
+    s.reveal_find(mut scene)
+    s.image_viewer_track(scene)
 }
 
 fn initialize_indicator(mut v:ui.View<Msg>,clock:IndicatorClock) {
     if v.decl.canvases.is_empty() || v.is_probe {return}
     let rec=v.decl.canvases[v.decl.canvases.len()-1]
     let since=clock.elapsed(v.decl.id[rec.node.to_u64()],v.now_ns)
-    refresh_indicator(mut v.decl,rec,since)
+    refresh_indicator(mut v.decl,rec,since,clock.pattern ?? 0)
 }

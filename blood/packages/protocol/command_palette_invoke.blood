@@ -1,0 +1,192 @@
+/// Skill invocation formatting and structured prompt-segment binding for slash
+/// commands. No UI, OS or provider branches live here.
+namespace protocol
+
+/// Format one skill invocation from its descriptor kind and skill name.
+/// Unknown kinds fail closed to an empty string so callers can skip the entry.
+pub fn command_palette_format_skill_invocation(kind: str, name: str) -> str {
+    if kind == "dollar" {
+        let out = "$"
+        out.push(name)
+        return move out
+    }
+    if kind == "skill" { return "/skill:$name" }
+    if kind == "prompt" { return "Use the $name skill." }
+    if kind == "slash" { return "/$name" }
+    ""
+}
+
+pub fn command_palette_default_skill_prompt(name: str) -> str {
+    "Use the $name skill."
+}
+
+/// Convert one command descriptor into a structured skill segment. Missing
+/// name, invocation, provider or scope fails closed; a SKILL.md path is
+/// optional because provider-native skills have no on-disk path.
+pub fn command_palette_skill_segment(command: SlashCommand) -> Option<PromptSegment> {
+    let name = if command.skill_name is .Some(value) { value.clone() } else { "" }
+    if name.is_empty() { return .None }
+    let invocation = if command.skill_invocation is .Some(value) { value.clone() } else { "" }
+    if invocation.is_empty() { return .None }
+    let provider = if command.skill_provider is .Some(value) { value.clone() } else { "" }
+    if provider.is_empty() { return .None }
+    if command.skill_scope.is_empty() { return .None }
+    let skill_path = if command.skill_path is .Some(value) { value.clone() } else { "" }
+    let plugin_id = if command.plugin_id is .Some(value) { value.clone() } else { "" }
+    let plugin_name = if command.plugin_name is .Some(value) { value.clone() } else { "" }
+    .Some(PromptSegment {
+        kind: "skill",
+        name: move name,
+        invocation: move invocation,
+        provider: move provider,
+        scope: command.skill_scope.clone(),
+        skill_path: move skill_path,
+        plugin_id: move plugin_id,
+        plugin_name: move plugin_name
+    })
+}
+
+priv struct PaletteLeadingSkillToken {
+    name: str = ""
+    rest: str = ""
+}
+
+priv fn pal_ascii_alnum(byte: u8) -> bool {
+    (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+/// Parse the reference `^\s*[/$]([a-z0-9][a-z0-9-]*)(\s|$)` token. Returned
+/// `rest` starts at the separator so the flattened prompt keeps its spacing.
+priv fn pal_leading_skill_token(text: str) -> Option<PaletteLeadingSkillToken> {
+    let pos = 0u64
+    while pos < text.len() {
+        let decoded = std.text.decode_char(text, pos)
+        if !js_space(decoded.c) { break }
+        pos += decoded.len
+    }
+    if pos >= text.len() { return .None }
+    let prefix = text.byte(pos)
+    if prefix != 47 && prefix != 36 { return .None }
+    pos += 1
+    if pos >= text.len() { return .None }
+    if !pal_ascii_alnum(text.byte(pos)) { return .None }
+    let start = pos
+    while pos < text.len() {
+        let byte = text.byte(pos)
+        if pal_ascii_alnum(byte) || byte == 45 { pos += 1 } else { break }
+    }
+    if pos < text.len() {
+        let next = std.text.decode_char(text, pos)
+        if !js_space(next.c) { return .None }
+    }
+    .Some(PaletteLeadingSkillToken {
+        name: text[start..pos].clone(),
+        rest: text[pos..text.len()].clone()
+    })
+}
+
+/// Bind a typed `/name` or `$name` leading token to a structured skill segment.
+/// A no-op when a skill segment already exists, no skill matches, or the
+/// leading token lacks complete skill metadata.
+pub fn command_palette_bind_leading_skill(segments: Vec<PromptSegment>,
+    commands: [SlashCommand]) -> Vec<PromptSegment> {
+    for i in 0..segments.len() {
+        if segments[i].kind == "skill" { return segments.clone() }
+    }
+    let leading_index = segments.len()
+    for i in 0..segments.len() {
+        let is_blank_text = segments[i].kind == "text" && trim_js(segments[i].content).is_empty()
+        if !is_blank_text {
+            leading_index = i
+            break
+        }
+    }
+    if leading_index >= segments.len() { return segments.clone() }
+    if segments[leading_index].kind != "text" { return segments.clone() }
+    let leading = segments[leading_index].clone()
+    let .Some(parsed) = pal_leading_skill_token(leading.content) else { return segments.clone() }
+    let wanted = std.text.lower(parsed.name)
+    let found: Option<SlashCommand> = .None
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        if !is_skill_command(command) { continue }
+        let key = command_palette_skill_key(command)
+        if key == wanted {
+            found = .Some(command)
+            break
+        }
+    }
+    let .Some(command) = found else { return segments.clone() }
+    let .Some(skill_segment) = command_palette_skill_segment(command) else { return segments.clone() }
+    let replacement: Vec<PromptSegment> = []
+    replacement.push(skill_segment)
+    if !parsed.rest.is_empty() {
+        replacement.push(PromptSegment { kind: "text", content: parsed.rest.clone() })
+    }
+    let out: Vec<PromptSegment> = []
+    for i in 0..segments.len() {
+        if i == leading_index {
+            for j in 0..replacement.len() { out.push(replacement[j].clone()) }
+        } else {
+            out.push(segments[i].clone())
+        }
+    }
+    move out
+}
+
+/// Rebind saved skill segments to the active command catalog. A matching
+/// complete skill entry keeps the saved plugin label only when its plugin id
+/// still matches. Unmatched or incomplete skills become fallback text.
+pub fn command_palette_rebind_skill_segments(segments: Vec<PromptSegment>,
+    commands: [SlashCommand], fallback: fn(str) -> str) -> Vec<PromptSegment> {
+    let keys: Vec<str> = []
+    let skill_commands: Vec<SlashCommand> = []
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        if !is_skill_command(command) { continue }
+        let key = command_palette_skill_key(command)
+        let found = keys.len()
+        for j in 0..keys.len() {
+            if keys[j] == key {
+                found = j
+                break
+            }
+        }
+        if found < keys.len() {
+            skill_commands[found] = command
+        } else {
+            keys.push(key)
+            skill_commands.push(command)
+        }
+    }
+    let out: Vec<PromptSegment> = []
+    for i in 0..segments.len() {
+        let segment = segments[i].clone()
+        if segment.kind != "skill" {
+            out.push(segment)
+            continue
+        }
+        let target = std.text.lower(segment.name)
+        let found = skill_commands.len()
+        for j in 0..keys.len() {
+            if keys[j] == target {
+                found = j
+                break
+            }
+        }
+        if found >= skill_commands.len() {
+            out.push(PromptSegment { kind: "text", content: fallback(segment.name.clone()) })
+            continue
+        }
+        let rebound = command_palette_skill_segment(skill_commands[found].clone())
+        let .Some(value) = rebound else {
+            out.push(PromptSegment { kind: "text", content: fallback(segment.name.clone()) })
+            continue
+        }
+        if !segment.plugin_name.is_empty() && segment.plugin_id == value.plugin_id {
+            value.plugin_name = segment.plugin_name.clone()
+        }
+        out.push(value)
+    }
+    move out
+}

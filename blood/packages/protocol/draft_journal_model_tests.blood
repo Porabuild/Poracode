@@ -1,0 +1,284 @@
+namespace protocol
+
+priv fn djm_test_text(value: str) -> DraftDeliveryContent {
+    DraftDeliveryContent { segments: [prompt_text(value)], attachments: [] }
+}
+
+priv fn djm_test_selection() -> str {
+    "{\"agentKind\":\"fixture-agent\",\"model\":\"fixture-model\",\"mode\":\"plan\"}"
+}
+
+test "draft journal protocol keys and record JSON match persisted shapes" {
+    assert DRAFT_JOURNAL_PREFIX == "poracode-composer-draft-v2:"
+    assert DRAFT_JOURNAL_LEGACY_PREFIX == "poracode-composer-draft-v1:"
+    assert DRAFT_JOURNAL_ENTRY_PREFIX == "poracode-composer-draft-journal-v1:"
+    assert DRAFT_JOURNAL_MIGRATION_PREFIX == "poracode-composer-draft-migration-v2:"
+    assert DRAFT_JOURNAL_FLUSH_DELAY_MS == 250
+    assert DRAFT_JOURNAL_RELIEF_MIN_BYTES == 65536
+    let name = draft_journal_key("thread", "one")
+    assert name == "poracode-composer-draft-v2:[\"thread\",\"one\"]"
+    assert draft_journal_key("project", "remote:a:thread:1") ==
+        "poracode-composer-draft-v2:[\"project\",\"remote:a:thread:1\"]"
+    assert draft_journal_legacy_key(name) ==
+        "poracode-composer-draft-v1:[\"thread\",\"one\"]"
+    assert draft_journal_migration_key(name) ==
+        "poracode-composer-draft-migration-v2:[\"thread\",\"one\"]"
+    assert draft_journal_entry_key("writer-a", name) ==
+        "poracode-composer-draft-journal-v1:writer-a:poracode-composer-draft-v2:[\"thread\",\"one\"]"
+    assert draft_journal_legacy_key("unrelated") == ""
+    assert draft_journal_migration_key("unrelated") == ""
+    let scope = draft_journal_name_scope(name)
+    assert scope is .Some(parsed) && parsed.kind == "thread" && parsed.owner_id == "one"
+    assert draft_journal_name_scope("poracode-composer-draft-v1:[\"thread\",\"one\"]") is .None
+    assert draft_journal_scope_parse("[\"project\",\"p\"]") is .Some(scope2) &&
+        scope2.kind == "project" && scope2.owner_id == "p"
+    assert draft_journal_scope_parse("[\"project\"]") is .None
+    assert draft_journal_scope_parse("[\"project\",\"p\",\"extra\"]") is .None
+    assert draft_journal_scope_parse("not-json") is .None
+    assert draft_journal_is_kind("project") && draft_journal_is_kind("thread")
+    assert !draft_journal_is_kind("other") && !draft_journal_is_kind("")
+    let content = djm_test_text("unsent text")
+    let content_json = draft_delivery_content_json(content)
+    assert content_json ==
+        "{\"segments\":[{\"kind\":\"text\",\"content\":\"unsent text\"}],\"attachments\":[]}"
+    let record = DraftJournalRecord {
+        draft_id: "draft-1", revision: 1, content: content.clone()
+    }
+    assert draft_journal_record_json(record) ==
+        "{\"formatVersion\":2,\"draftId\":\"draft-1\",\"revision\":1,\"content\":${content_json}}"
+    let full = DraftJournalRecord {
+        draft_id: "draft-1",
+        revision: 2,
+        content: content.clone(),
+        has_selection: true,
+        selection_json: djm_test_selection(),
+        has_legacy_fingerprint: true,
+        legacy_fingerprint: "12:abc:def"
+    }
+    assert draft_journal_record_json(full) ==
+        "{\"formatVersion\":2,\"draftId\":\"draft-1\",\"revision\":2,\"content\":${content_json},\"selection\":${djm_test_selection()},\"legacyFingerprint\":\"12:abc:def\"}"
+    let parsed = draft_journal_record_parse(draft_journal_record_json(full))?
+    assert parsed.draft_id == "draft-1" && parsed.revision == 2
+    assert parsed.content.segments[0].content == "unsent text"
+    assert parsed.has_selection && parsed.selection_json == djm_test_selection()
+    assert parsed.has_legacy_fingerprint && parsed.legacy_fingerprint == "12:abc:def"
+    let extra_future = "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0,\"content\":${content_json},\"future\":true}"
+    let parsed_future = draft_journal_record_parse(extra_future)?
+    assert parsed_future.draft_id == "d" && parsed_future.revision == 0
+}
+
+test "draft journal protocol rejects malformed records and invalid selections" {
+    let content_json = draft_delivery_content_json(djm_test_text("x"))
+    let broken: Option<DraftJournalRecord> = try draft_journal_record_parse("{broken")
+    assert broken.is_none()
+    let wrong_version: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":1,\"draftId\":\"d\",\"revision\":0,\"content\":${content_json}}")
+    assert wrong_version.is_none()
+    let future_version: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":99,\"draftId\":\"d\",\"revision\":0,\"content\":${content_json}}")
+    assert future_version.is_none()
+    let missing_id: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"revision\":0,\"content\":${content_json}}")
+    assert missing_id.is_none()
+    let negative: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":-1,\"content\":${content_json}}")
+    assert negative.is_none()
+    let fractional: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":1.5,\"content\":${content_json}}")
+    assert fractional.is_none()
+    let missing_content: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0}")
+    assert missing_content.is_none()
+    let bad_segment: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0,\"content\":{\"segments\":[{}],\"attachments\":[]}}")
+    assert bad_segment.is_none()
+    let bad_attachment: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0,\"content\":{\"segments\":[],\"attachments\":[{}]}}")
+    assert bad_attachment.is_none()
+    let bad_selection: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0,\"content\":${content_json},\"selection\":{}}")
+    assert bad_selection.is_none()
+    let bad_selection_type: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0,\"content\":${content_json},\"selection\":[]}")
+    assert bad_selection_type.is_none()
+    let bad_fingerprint: Option<DraftJournalRecord> = try draft_journal_record_parse(
+        "{\"formatVersion\":2,\"draftId\":\"d\",\"revision\":0,\"content\":${content_json},\"legacyFingerprint\":4}")
+    assert bad_fingerprint.is_none()
+    assert draft_journal_selection_valid(djm_test_selection())
+    assert draft_journal_selection_valid(
+        "{\"agentKind\":\"fixture-agent\",\"model\":\"\",\"mode\":\"autopilot\",\"fast\":true}")
+    assert !draft_journal_selection_valid("")
+    assert !draft_journal_selection_valid("[]")
+    assert !draft_journal_selection_valid("{\"model\":\"m\"}")
+    assert !draft_journal_selection_valid("{\"agentKind\":\"\",\"model\":\"m\"}")
+    assert !draft_journal_selection_valid("{\"agentKind\":\"fixture-agent\",\"model\":\"m\",\"mode\":\"other\"}")
+    assert !draft_journal_selection_valid("{\"agentKind\":\"fixture-agent\",\"model\":\"m\",\"mode\":false}")
+    let invalid_content = DraftDeliveryContent {
+        segments: [PromptSegment { kind: "bogus" }], attachments: []
+    }
+    assert draft_journal_content_clean(invalid_content).is_none()
+    let cleaned = draft_journal_content_clean(djm_test_text("ok"))
+    assert cleaned is .Some(value) &&
+        draft_delivery_content_json(value) ==
+            "{\"segments\":[{\"kind\":\"text\",\"content\":\"ok\"}],\"attachments\":[]}"
+}
+
+test "draft journal protocol serializes close-time entries and parses exact bases" {
+    let name = draft_journal_key("thread", "one")
+    let empty = DraftJournalRecord {}
+    assert draft_journal_entry_json(name, false, "", false, empty) ==
+        "{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":null,\"record\":null}"
+    let base_json = draft_journal_entry_json(name, true, "base-raw", false, empty)
+    assert base_json ==
+        "{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":\"base-raw\",\"record\":null}"
+    let record = DraftJournalRecord {
+        draft_id: "draft-1", revision: 1, content: djm_test_text("unsent text")
+    }
+    let record_json = draft_journal_record_json(record)
+    let with_record = draft_journal_entry_json(name, true, "base-raw", true, record)
+    assert with_record ==
+        "{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":\"base-raw\",\"record\":${record_json}}"
+    let snapshot: Vec<DraftJournalStorageEntry> = [
+        DraftJournalStorageEntry {
+            key: draft_journal_entry_key("writer-a", name), value: with_record.clone()
+        },
+        DraftJournalStorageEntry { key: "poracode-composer-draft-v2:other", value: "{}" },
+        DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:bad", value: "{broken"
+        },
+        DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:future",
+            value: "{\"formatVersion\":99,\"name\":\"n\",\"base\":null,\"record\":null}"
+        },
+        DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:no-record",
+            value: "{\"formatVersion\":1,\"name\":\"n\",\"base\":null}"
+        },
+        DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:null",
+            value: "{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":null,\"record\":null}"
+        }
+    ]
+    let entries = draft_journal_read_entries(snapshot)
+    assert entries.len() == 2
+    assert entries[0].name == name && entries[0].has_base && entries[0].base == "base-raw"
+    assert entries[0].record_valid && !entries[0].record_is_null
+    assert entries[0].record_json == record_json
+    assert entries[0].raw == with_record
+    assert entries[1].name == name && !entries[1].has_base
+    assert entries[1].record_is_null && entries[1].record_json == "null"
+    assert !entries[1].record_valid
+    let invalid_record = "{\"formatVersion\":1,\"name\":${std.json.encode(name)},\"base\":null,\"record\":{\"formatVersion\":2}}"
+    let parsed_invalid = draft_journal_read_entries([
+        DraftJournalStorageEntry {
+            key: "poracode-composer-draft-journal-v1:invalid", value: invalid_record
+        }
+    ])
+    assert parsed_invalid.len() == 1
+    assert parsed_invalid[0].record_valid == false
+    assert parsed_invalid[0].record_is_null == false
+    assert draft_journal_base_matches(false, "", false, "")
+    assert !draft_journal_base_matches(false, "", true, "x")
+    assert draft_journal_base_matches(true, "x", true, "x")
+    assert !draft_journal_base_matches(true, "x", true, "y")
+    assert !draft_journal_base_matches(true, "x", false, "")
+    assert draft_journal_is_quota_error("QuotaExceededError")
+    assert draft_journal_is_quota_error("NS_ERROR_DOM_QUOTA_REACHED")
+    assert !draft_journal_is_quota_error("OtherError")
+}
+
+test "draft journal protocol sizes relief, merges content and builds recovery submissions" {
+    assert draft_journal_relief_bytes("ab", false, "") == 65536
+    let long_text = ""
+    for _i in 0..20000 { long_text.push("x") }
+    let long_content = djm_test_text(long_text)
+    let long_record = DraftJournalRecord {
+        draft_id: "draft-long", revision: 3, content: long_content
+    }
+    let long_json = draft_journal_record_json(long_record)
+    let name = draft_journal_key("project", "p")
+    let expected_relief = (utf16_len(name) + utf16_len(long_json)) * 4
+    assert expected_relief > 65536
+    assert draft_journal_relief_bytes(name, true, long_json) == expected_relief
+    let content = DraftDeliveryContent {
+        segments: [
+            prompt_text("hi"),
+            side_chat_attachment("poracode-draft-asset:segment/a.png", "image/png")
+        ],
+        attachments: [
+            DraftDeliveryAttachment {
+                id: "bar",
+                path: "poracode-draft-asset:bar/b.png",
+                name: "b.png",
+                is_image: true
+            },
+            DraftDeliveryAttachment {
+                id: "host", path: "/host/file.txt", name: "file.txt"
+            }
+        ]
+    }
+    assert draft_journal_content_asset_paths(content) == [
+        "poracode-draft-asset:bar/b.png", "poracode-draft-asset:segment/a.png"
+    ]
+    let loser = DraftDeliveryContent {
+        segments: [prompt_text("loser")],
+        attachments: [
+            DraftDeliveryAttachment {
+                id: "a",
+                path: "poracode-draft-asset:a/a.png",
+                name: "a-loser.png",
+                is_image: true
+            }
+        ]
+    }
+    let winner = DraftDeliveryContent {
+        segments: [prompt_text("winner")],
+        attachments: [
+            DraftDeliveryAttachment {
+                id: "a",
+                path: "poracode-draft-asset:a/a.png",
+                name: "a-winner.png",
+                is_image: true
+            },
+            DraftDeliveryAttachment {
+                id: "b",
+                path: "poracode-draft-asset:b/b.png",
+                name: "b.png",
+                is_image: true
+            }
+        ]
+    }
+    let merged = draft_journal_merge_content(loser, winner)
+    assert merged.segments.len() == 3
+    assert merged.segments[0].content == "loser"
+    assert merged.segments[1].kind == "text" && merged.segments[1].content == "\n\n"
+    assert merged.segments[2].content == "winner"
+    assert merged.attachments.len() == 2
+    assert merged.attachments[0].id == "a" && merged.attachments[0].name == "a-winner.png"
+    assert merged.attachments[1].id == "b" && merged.attachments[1].name == "b.png"
+    let empty = DraftDeliveryContent {}
+    let merged_empty = draft_journal_merge_content(loser, empty)
+    assert draft_delivery_content_json(merged_empty) == draft_delivery_content_json(loser)
+    let simple = DraftDeliveryContent { segments: [prompt_text("unsent text")], attachments: [] }
+    let content_json = draft_delivery_content_json(simple)
+    let record = DraftJournalRecord {
+        draft_id: "draft-1", revision: 2, content: simple.clone()
+    }
+    let recovered = draft_journal_recovery_json(
+        "checkpoint-conflict:writer:draft-1", draft_journal_key("thread", "one"), record)
+    let expected = "{\"formatVersion\":1,\"id\":\"checkpoint-conflict:writer:draft-1\",\"draftId\":\"draft-1\",\"scope\":${std.json.encode(draft_delivery_scope_json("thread", "one"))},\"revision\":2,\"target\":\"local-checkpoint\",\"fingerprint\":${std.json.encode(content_json)},\"state\":\"failed\",\"content\":{\"checkpoint\":{\"formatVersion\":2,\"draftId\":\"draft-1\",\"revision\":2,\"content\":${content_json},\"kind\":\"thread\",\"ownerId\":\"one\"},\"recoveryContent\":${content_json}},\"assets\":[]}"
+    assert recovered == expected
+    let with_selection = DraftJournalRecord {
+        draft_id: "draft-1",
+        revision: 2,
+        content: simple,
+        has_selection: true,
+        selection_json: djm_test_selection()
+    }
+    let recovered_selection = draft_journal_recovery_json(
+        "journal:key", draft_journal_key("project", "p"), with_selection)
+    assert recovered_selection.contains("\"selection\":${djm_test_selection()},\"kind\":\"project\",\"ownerId\":\"p\"")
+    let after_record = draft_journal_recovery_json(
+        "id", "poracode-composer-draft-journal-v1:writer:key", record)
+    assert after_record == ""
+}

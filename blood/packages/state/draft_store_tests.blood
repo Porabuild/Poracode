@@ -1,0 +1,161 @@
+namespace state
+
+priv const FIRST: str = "poracode-composer-draft-v2:[\"thread\",\"t1\"]"
+
+priv fn written(text: str) -> protocol.DraftDeliveryContent {
+    protocol.unsent_draft_content(protocol.UnsentDraft { prompt: protocol.RevertedPrompt { text: text.clone() } })
+}
+
+priv fn opened(mut s: DraftStore, kind: str, owner: str) -> str {
+    let .Some(content) = s.find(kind, owner) else { return "-" }
+    let draft = protocol.unsent_draft_open(content)
+    draft.prompt.text.clone()
+}
+
+priv fn fresh(raw: str) -> DraftStore {
+    let s = DraftStore.new()
+    s.load("w1", raw)
+    move s
+}
+
+test "an unsent draft is written once after the delay and read back by a new window" {
+    let s = fresh("[]")
+    s.put("thread", "t1", written("half a thought"))
+    s.edited(1000)
+    s.edited(1200)
+    assert(s.deadline() == 1250)
+    s.tick(1249)
+    assert(!s.wanted)
+    s.tick(1250)
+    assert(s.wanted)
+    s.flush()
+    assert(!s.wanted && !s.failed)
+    assert(s.deadline() == 0)
+    assert(s.changes.len() == 1)
+    assert(s.changes[0].key == FIRST)
+    let next = fresh(s.document())
+    assert(opened(mut next, "thread", "t1") == "half a thought")
+    assert(opened(mut next, "project", "t1") == "-")
+}
+
+test "an unchanged draft is not written again, and a cleared one is removed" {
+    let s = fresh("[]")
+    s.put("project", "p1", written("a"))
+    s.flush()
+    s.changes.clear()
+    s.put("project", "p1", written("a"))
+    s.flush()
+    assert(s.changes.len() == 0)
+    s.put("project", "p1", protocol.DraftDeliveryContent {})
+    s.flush()
+    assert(s.changes.len() == 1)
+    assert(s.changes[0].value.is_none())
+    assert(s.document() == "[]")
+}
+
+test "removing a draft that was never stored writes nothing" {
+    let s = fresh("[]")
+    s.put("thread", "t1", protocol.DraftDeliveryContent {})
+    s.flush()
+    assert(s.changes.len() == 0)
+    assert(!s.failed)
+}
+
+test "two windows editing one draft keep both texts" {
+    let one = fresh("[]")
+    one.put("thread", "t1", written("shared"))
+    one.flush()
+    let two = fresh(one.document())
+    assert(opened(mut two, "thread", "t1") == "shared")
+    one.put("thread", "t1", written("from one"))
+    one.flush()
+    two.put("thread", "t1", written("from two"))
+    two.refresh(one.document())
+    two.flush()
+    assert(two.merged.len() == 1)
+    let both = protocol.unsent_draft_open(two.merged[0].content)
+    assert(both.prompt.text == "from two\n\nfrom one")
+    let later = fresh(two.document())
+    assert(opened(mut later, "thread", "t1") == "from two\n\nfrom one")
+    assert(!two.failed)
+}
+
+test "a draft sent here but edited elsewhere stays stored" {
+    let one = fresh("[]")
+    one.put("thread", "t1", written("shared"))
+    one.flush()
+    let two = fresh(one.document())
+    assert(opened(mut two, "thread", "t1") == "shared")
+    one.put("thread", "t1", written("newer"))
+    one.flush()
+    two.put("thread", "t1", protocol.DraftDeliveryContent {})
+    two.refresh(one.document())
+    two.flush()
+    assert(!two.failed)
+    let later = fresh(two.document())
+    assert(opened(mut later, "thread", "t1") == "newer")
+}
+
+test "a refused write is reported and the next edit tries again" {
+    let s = fresh("[]")
+    s.put("thread", "t1", written("one"))
+    s.flush()
+    s.changes.clear()
+    s.reject(FIRST)
+    assert(s.failed)
+    s.failed = false
+    // The platform reads what is really stored before each save.
+    s.refresh("[]")
+    s.put("thread", "t1", written("one more"))
+    s.flush()
+    assert(s.changes.len() == 1)
+    assert(!s.failed)
+    assert(s.merged.len() == 0)
+}
+
+test "a draft from a newer client is reported and never overwritten" {
+    let raw = "[[${std.json.encode(FIRST)},\"{\\\"formatVersion\\\":9,\\\"draftId\\\":\\\"x\\\"}\"]]"
+    let s = fresh(raw)
+    s.put("thread", "t1", written("mine"))
+    s.flush()
+    assert(s.failed)
+    assert(s.changes.len() == 0)
+    assert(s.document() == raw)
+}
+
+test "one unwritable draft does not hold back the others" {
+    let raw = "[[${std.json.encode(FIRST)},\"{\\\"formatVersion\\\":9}\"]]"
+    let s = fresh(raw)
+    s.put("thread", "t1", written("mine"))
+    s.put("thread", "t2", written("fine"))
+    s.flush()
+    assert(s.changes.len() == 1)
+    assert(opened(mut s, "thread", "t2") == "fine")
+}
+
+test "stored values that are not drafts are ignored" {
+    let s = fresh("[[\"poracode-shared-settings\",\"{}\"],[\"x\"],3]")
+    assert(s.ready)
+    assert(s.document() == "[]")
+}
+
+test "nothing is saved before the stored drafts were read" {
+    let s = DraftStore.new()
+    s.put("thread", "t1", written("early"))
+    s.edited(5)
+    s.request()
+    s.flush()
+    assert(!s.wanted)
+    assert(s.deadline() == 0)
+    assert(s.changes.len() == 0)
+}
+
+test "a draft retired by another window is not restored from memory" {
+    let one = fresh("[]")
+    one.put("thread", "t1", written("sent elsewhere"))
+    one.flush()
+    let raw = one.changes[0].value ?? ""
+    one.observe(FIRST, .Some(raw.clone()), .None)
+    one.refresh("[]")
+    assert(opened(mut one, "thread", "t1") == "-")
+}

@@ -86,7 +86,7 @@ function fixture() {
   };
 }
 
-test("a host notification opens only its original thread once and a blocked sound never rejects the task", async () => {
+await test("a host notification opens only its original thread once and a blocked sound never rejects the task", async () => {
   const f = fixture();
   f.show(8);
   assert.deepEqual(f.policies, [2]);
@@ -112,7 +112,7 @@ test("a host notification opens only its original thread once and a blocked soun
   await new Promise((resolve) => setImmediate(resolve));
 });
 
-test("permission completion rechecks the owner, active web push and window teardown before display", async () => {
+await test("permission completion rechecks the owner, active web push and window teardown before display", async () => {
   for (const reason of ["allow", "deny", "switched", "push", "closed"]) {
     const f = fixture();
     f.browser.Notification.permission = "default";
@@ -130,7 +130,7 @@ test("permission completion rechecks the owner, active web push and window teard
   }
 });
 
-test("no page notification or sound duplicates a push subscription and stale clicks never regain focus", () => {
+await test("no page notification or sound duplicates a push subscription and stale clicks never regain focus", () => {
   const f = fixture();
   setBrowserWebPushActive(true, f.browser);
   f.show(1);
@@ -160,7 +160,7 @@ test("no page notification or sound duplicates a push subscription and stale cli
   assert.deepEqual(f.audio, []);
 });
 
-test("unsupported, denied and rejected native adapters preserve page use", () => {
+await test("unsupported, denied and rejected native adapters preserve page use", () => {
   for (const kind of ["missing", "denied", "reject"]) {
     const f = fixture();
     if (kind === "missing") delete f.browser.Notification;

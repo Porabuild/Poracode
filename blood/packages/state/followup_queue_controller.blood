@@ -6,6 +6,7 @@ namespace state
 
 pub const FOLLOWUP_QUEUE_NOTICE_MISSING: str =
     "This message is no longer queued. Your edit is still available to copy."
+
 pub const FOLLOWUP_QUEUE_NOTICE_CHANGED: str =
     "This queued follow-up changed. Reopen it before saving."
 
@@ -192,20 +193,6 @@ priv fn followup_queue_discard_read(mut c: Connection, token: u64, authority: Fo
     if token == 0 || !followup_queue_authority_matches(authority, c) { return }
     if c.retract(token) { return }
     c.release_read(token)
-}
-
-priv fn followup_queue_clear_editing(mut ctl: FollowUpQueueController) {
-    if ctl.editing.is_some() {
-        ctl.editing = .None
-        ctl.editing_serial += 1
-        ctl.revision += 1
-    }
-}
-
-priv fn followup_queue_editing_matches(ctl: FollowUpQueueController, thread_id: str, serial: u64) -> bool {
-    if ctl.editing_serial != serial { return false }
-    if ctl.editing is .Some(editing) { return editing.thread == thread_id }
-    false
 }
 
 priv fn followup_queue_controller_issue_fetch(mut ctl: FollowUpQueueController, mut c: Connection) -> bool {
@@ -519,161 +506,6 @@ pub fn followup_queue_controller_reorder_disabled(ctl: FollowUpQueueController, 
     if ctl.editing.is_some() { return true }
     let .Some(queue) = followup_queue_store_visible(ctl.store, thread_id) else { return true }
     queue.items.len() < 2
-}
-
-/// View: stale-edit notice for the open editor.
-pub fn followup_queue_controller_edit_notice(ctl: FollowUpQueueController, thread_id: str)
-    -> Option<FollowUpQueueEditNotice> {
-    if ctl.editing is .None { return .None }
-    let editing = if ctl.editing is .Some(current) { current.clone() } else { return .None }
-    if editing.thread != thread_id { return .None }
-    let .Some(queue) = followup_queue_store_visible(ctl.store, thread_id) else {
-        return .Some(.Missing)
-    }
-    let .Some(index) = queue.items.find_index { item => item.id == editing.item.id } else {
-        return .Some(.Missing)
-    }
-    if queue.items[index].at != editing.item.at || !queue.paused { return .Some(.Changed) }
-    .None
-}
-
-/// View: rows for the in-place editor. Attachments show a safe file name;
-/// text rows stay editable; every other rich segment stays a token.
-pub fn followup_queue_controller_edit_rows(ctl: FollowUpQueueController) -> Vec<FollowUpQueueEditorRow> {
-    let rows: Vec<FollowUpQueueEditorRow> = []
-    if ctl.editing is .None { return move rows }
-    let editing = if ctl.editing is .Some(current) { current.clone() } else { return move rows }
-    for i in 0..editing.parts.len() {
-        let part = editing.parts[i].clone()
-        if part.kind == "attachment" {
-            let name = protocol.followup_queue_attachment_name(part.text)
-            rows.push(FollowUpQueueEditorRow {
-                kind: .Attachment, index: i, content: move name, title: part.text
-            })
-        } else if part.kind == "text" {
-            rows.push(FollowUpQueueEditorRow {
-                kind: .Text, index: i, content: part.text, title: ""
-            })
-        } else {
-            let inline = protocol.followup_queue_part_inline_text(part)
-            rows.push(FollowUpQueueEditorRow {
-                kind: .Token, index: i, content: inline.clone(), title: inline
-            })
-        }
-    }
-    move rows
-}
-
-pub fn followup_queue_controller_edit_prompt(ctl: FollowUpQueueController) -> str {
-    if ctl.editing is .Some(editing) { return editing.prompt.clone() }
-    ""
-}
-
-/// View: Save is enabled only for a clean, paused, still-present draft with
-/// non-empty flattened text (attachments alone do not enable Save).
-pub fn followup_queue_controller_can_save(ctl: FollowUpQueueController, thread_id: str) -> bool {
-    if ctl.pending || ctl.editing.is_none() { return false }
-    let editing = if ctl.editing is .Some(current) { current.clone() } else { return false }
-    if editing.thread != thread_id || editing.prompt.is_empty() { return false }
-    followup_queue_controller_edit_notice(ctl, thread_id) is .None
-}
-
-pub fn followup_queue_controller_can_cancel(ctl: FollowUpQueueController) -> bool {
-    !ctl.pending && ctl.editing.is_some()
-}
-
-/// Edit one text segment of the open draft, preserving every other rich part
-/// and their exact wire metadata.
-pub fn followup_queue_controller_edit_text(mut ctl: FollowUpQueueController, index: u64, content: str) -> bool {
-    if ctl.pending { return false }
-    let current = if ctl.editing is .Some(editing) { editing.clone() } else { return false }
-    if index >= current.parts.len() || current.parts[index].kind != "text" { return false }
-    let draft = current
-    draft.parts[index] = protocol.followup_queue_text_block(content)
-    let prompt = protocol.followup_queue_flatten_parts(draft.parts)
-    draft.prompt = prompt
-    ctl.editing = .Some(move draft)
-    ctl.revision += 1
-    true
-}
-
-/// Close the editor without changing the message or issuing a command.
-pub fn followup_queue_controller_cancel_edit(mut ctl: FollowUpQueueController) -> bool {
-    if ctl.pending || ctl.editing.is_none() { return false }
-    followup_queue_clear_editing(mut ctl)
-    true
-}
-
-/// Open the editor and pause the queue before saving. The editor is visible
-/// immediately while the pause request is in flight; a failed pause closes it
-/// and restores the host queue.
-pub fn followup_queue_controller_begin_edit(mut ctl: FollowUpQueueController, mut c: Connection,
-    thread_id: str, id: str) -> bool {
-    if ctl.pending || ctl.editing.is_some() || thread_id.is_empty() || id.is_empty() { return false }
-    let .Some(queue) = followup_queue_store_visible(ctl.store, thread_id) else { return false }
-    let .Some(index) = queue.items.find_index { item => item.id == id } else { return false }
-    let item = queue.items[index].clone()
-    let parts = protocol.followup_queue_editor_segments(item)
-    let prompt = protocol.followup_queue_flatten_parts(parts)
-    ctl.error = ""
-    ctl.retry = .None
-    ctl.editing_serial += 1
-    let serial = ctl.editing_serial
-    ctl.editing = .Some(FollowUpQueueEditing {
-        thread: thread_id.clone(), item: item.clone(), parts, prompt
-    })
-    ctl.revision += 1
-    let edit_token = followup_queue_store_begin_edit(mut ctl.store, thread_id, FollowUpQueueEdit.pause())
-    let .Some(payload) = protocol.followup_queue_pause_payload(thread_id, id) else {
-        followup_queue_controller_abort_pause(mut ctl, thread_id, id, edit_token, serial, "invalid")
-        return false
-    }
-    if !followup_queue_can_issue(c, "pauseThreadFollowUps") {
-        let message = followup_queue_action_error(c, "pauseThreadFollowUps")
-        followup_queue_controller_abort_pause(mut ctl, thread_id, id, edit_token, serial, message)
-        return false
-    }
-    let .Some(token) = followup_queue_call(mut c, "pauseThreadFollowUps", payload) else {
-        followup_queue_controller_abort_pause(mut ctl, thread_id, id, edit_token, serial, "unavailable")
-        return false
-    }
-    ctl.action = .Some(FollowUpQueueInFlight {
-        kind: .Pause, thread: thread_id.clone(), id: id.clone(), before_id: .None, token,
-        authority: followup_queue_authority(c), optimistic: edit_token, editing_serial: serial
-    })
-    ctl.pending = true
-    ctl.revision += 1
-    true
-}
-
-/// Save the open editor with compare-and-set stagedAt and rich segments.
-pub fn followup_queue_controller_save_edit(mut ctl: FollowUpQueueController, mut c: Connection,
-    thread_id: str) -> bool {
-    if !followup_queue_controller_can_save(ctl, thread_id) { return false }
-    let editing = if ctl.editing is .Some(current) { current.clone() } else { return false }
-    let segments = protocol.followup_queue_segments_json(editing.parts)
-    let .Some(payload) = protocol.followup_queue_edit_payload(thread_id, editing.item.id, .Some(editing.item.at), editing.prompt, .Some(segments)) else {
-        followup_queue_controller_fail_action(mut ctl, "invalid", .EditSave, thread_id, editing.item.id, .None)
-        return false
-    }
-    ctl.error = ""
-    ctl.retry = .None
-    if !followup_queue_can_issue(c, "editQueuedThreadFollowUp") {
-        let message = followup_queue_action_error(c, "editQueuedThreadFollowUp")
-        followup_queue_controller_fail_action(mut ctl, message, .EditSave, thread_id, editing.item.id, .None)
-        return false
-    }
-    let .Some(token) = followup_queue_call(mut c, "editQueuedThreadFollowUp", payload) else {
-        followup_queue_controller_fail_action(mut ctl, "unavailable", .EditSave, thread_id, editing.item.id, .None)
-        return false
-    }
-    ctl.action = .Some(FollowUpQueueInFlight {
-        kind: .EditSave, thread: thread_id.clone(), id: editing.item.id.clone(), before_id: .None,
-        token, authority: followup_queue_authority(c), optimistic: 0, editing_serial: ctl.editing_serial
-    })
-    ctl.pending = true
-    ctl.revision += 1
-    true
 }
 
 /// Remove one queued item optimistically; a rejection restores the row.

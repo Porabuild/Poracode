@@ -98,3 +98,19 @@ test "narrow desktop reveals the full sidebar and anchors Project actions there 
     assert h.model.project_form.page==.New && !h.model.navigation.expanded_overlay
     assert h.find("$header/add/action").is_none()
 }
+
+test "wide desktop expands a manually collapsed sidebar when Show sidebar is pressed" {
+    let m=provide {std.sys.Host} {new_project_model(.Desktop,true)?}
+    m.close_create_menu()
+    m.sidebar=false
+    let h=hero.scene.Harness.open<Model,Msg>(move m,1280.0,800.0,true)
+    h.redraw()
+    let expand="surface/workspace/sidebar/expand/action"
+    assert !h.model.sidebar && !h.model.navigation.expanded_overlay
+    assert h.speak(expand).contains("Show sidebar")
+    assert h.click(expand)
+    h.redraw()
+    assert h.model.sidebar && !h.model.navigation.expanded_overlay
+    assert h.find(expand).is_none()
+    assert h.find("surface/workspace/sidebar/actions/add/action").is_some()
+}

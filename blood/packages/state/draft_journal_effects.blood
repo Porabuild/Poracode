@@ -1,0 +1,91 @@
+namespace state
+
+priv fn dj_emit_write(mut journal: DraftJournal, key: str, value: str) -> u64 {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .WriteValue, key: key.clone(), value: value.clone()
+    })
+    token
+}
+
+priv fn dj_emit_remove(mut journal: DraftJournal, key: str, has_expected: bool,
+    expected: str) -> u64 {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .RemoveValue, key: key.clone(), has_expected: has_expected,
+        expected: expected.clone()
+    })
+    token
+}
+
+priv fn dj_emit_relief(mut journal: DraftJournal, min_bytes: u64) -> u64 {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .RelievePressure, min_bytes: min_bytes
+    })
+    token
+}
+
+priv fn dj_emit_barrier(mut journal: DraftJournal) -> u64 {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect { token: token, kind: .AcquireMetadataWrite })
+    token
+}
+
+priv fn dj_emit_release(mut journal: DraftJournal) {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect { token: token, kind: .ReleaseMetadataWrite })
+}
+
+priv fn dj_emit_backup(mut journal: DraftJournal, recovery_json: str) {
+    if recovery_json.is_empty() { return }
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .BackupRecovery, value: recovery_json.clone()
+    })
+}
+
+priv fn dj_emit_report(mut journal: DraftJournal, message: str) {
+    let notify = !journal.reported
+    journal.reported = true
+    journal.error_logs += 1
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .ReportFailure, message: message.clone(), notify: notify
+    })
+}
+
+priv fn dj_emit_protect(mut journal: DraftJournal, paths: Vec<str>) {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .ProtectReferences, paths: paths.clone()
+    })
+}
+
+priv fn dj_emit_reclaim(mut journal: DraftJournal, paths: Vec<str>) {
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .ReclaimAssets, paths: paths.clone()
+    })
+}
+
+priv fn dj_schedule(mut journal: DraftJournal) {
+    if journal.scheduled { return }
+    journal.scheduled = true
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect {
+        token: token, kind: .ScheduleFlush, delay_ms: protocol.DRAFT_JOURNAL_FLUSH_DELAY_MS
+    })
+}
+
+priv fn dj_stop_timer(mut journal: DraftJournal) {
+    if !journal.scheduled { return }
+    journal.scheduled = false
+    let token = dj_next_token(mut journal)
+    journal.effects.push(DraftJournalEffect { token: token, kind: .CancelFlush })
+}
+
+priv fn dj_snapshot_value(snapshot: Vec<protocol.DraftJournalStorageEntry>, key: str)
+    -> Option<str> {
+    protocol.draft_journal_snapshot_get(snapshot, key)
+}

@@ -1,0 +1,210 @@
+namespace ui_app
+
+priv fn crp_picker_title(s: Model, editor: state.CrewPageEditor) -> str {
+    let kind = s.crew_page.state.picker.clone()
+    if kind == "lead" {
+        return s.catalog.text("Model for {memberLabel}").to_owned().replace("{memberLabel}", s.catalog.text("Lead"))
+    }
+    if kind == "add-role" { return s.catalog.text("Model for the new role").to_owned() }
+    if kind == "parallel" { return s.catalog.text("At once").to_owned() }
+    let role_id = s.crew_page.state.picker_role_id.clone()
+    let mut_label = ""
+    for role in editor.draft.roles {
+        if role.id == role_id { mut_label = role.label.clone() }
+    }
+    if kind == "effort-lead" {
+        return s.catalog.text("Reasoning for {memberLabel}").to_owned().replace("{memberLabel}", s.catalog.text("Lead"))
+    }
+    if kind == "effort-role" {
+        return s.catalog.text("Reasoning for {memberLabel}").to_owned().replace("{memberLabel}", mut_label)
+    }
+    if kind == "fallback" { return s.catalog.text("Select model").to_owned() }
+    if kind == "role-model" {
+        return s.catalog.text("Model for {memberLabel}").to_owned().replace("{memberLabel}", mut_label)
+    }
+    s.catalog.text("Select model").to_owned()
+}
+
+priv fn crp_picker_providers(s: Model, editor: state.CrewPageEditor) -> Vec<state.CrewPolicyMenuProvider> {
+    let kind = s.crew_page.state.picker.clone()
+    if kind == "lead" {
+        return state.crew_page_lead_providers(s.connection, .Some(editor.draft.lead.clone()))
+    }
+    let options = state.crew_page_helper_options(s.connection)
+    if kind == "add-role" { return options.providers.clone() }
+    let role_id = s.crew_page.state.picker_role_id.clone()
+    if kind == "fallback" {
+        let index = s.crew_page.state.picker_fallback_index
+        for role in editor.draft.roles {
+            if role.id == role_id && index < role.fallbacks.len() {
+                return options.providers_for(role.fallbacks[index])
+            }
+        }
+        return options.providers.clone()
+    }
+    for role in editor.draft.roles {
+        if role.id == role_id {
+            return options.providers_for(role.selection)
+        }
+    }
+    options.providers.clone()
+}
+
+priv fn crp_picker_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let st = s.crew_page.state
+    let .Some(editor) = st.editor.clone() else { return }
+    let kind = st.picker.clone()
+    let title = crp_picker_title(s, editor)
+    let small = compact(s.surface, v.width())
+    modal(s, mut v, "crew-page-picker", title, t, hero.Panel { width: 420.0, padding: 16.0, gap: 10.0 }, .CrewPage(.EditorPickerClose)) { mut v =>
+        if kind == "parallel" {
+            v.scroll("options", ui.Box { max_h: 320.0, gap: 4.0 }) { mut v =>
+                let role_id = st.picker_role_id.clone()
+                for i in 0..64u64 {
+                    let value = i + 1
+                    let label = "$value"
+                    v.col_at("option", i, ui.Box {}) { mut v =>
+                        action(mut v, "action", label, label, t, ActionStyle {
+                            height: 34.0, size: 13.0
+                        }, .CrewPage(.EditorParallelPick { role_id: role_id.clone(), value }))
+                    }
+                }
+            }
+            return
+        }
+        if kind == "effort-lead" || kind == "effort-role" {
+            let role_id = st.picker_role_id.clone()
+            let selection = if kind == "effort-lead" {
+                editor.draft.lead.clone()
+            } else {
+                let mut_selection = editor.draft.lead.clone()
+                for role in editor.draft.roles {
+                    if role.id == role_id { mut_selection = role.selection.clone() }
+                }
+                mut_selection
+            }
+            let providers = if kind == "effort-lead" {
+                state.crew_page_lead_providers(s.connection, .Some(editor.draft.lead.clone()))
+            } else {
+                state.crew_page_helper_options(s.connection).providers_for(selection)
+            }
+            let runtime = if selection.runtime_variant is .Some(value) { value.clone() } else { "" }
+            let provider_opt = state.crew_page_find_provider(providers, selection.agent_kind, runtime)
+            if provider_opt is .Some(provider) {
+                let display = state.crew_policy_member_matches_display(provider.capabilities, selection)
+                let options = display.efforts
+                v.scroll("options", ui.Box { max_h: 320.0, gap: 4.0 }) { mut v =>
+                    for i in 0..options.len() {
+                        let value = options[i].clone()
+                        let label = state.crew_policy_effort_label(value, s.catalog)
+                        v.col_at("option", i, ui.Box {}) { mut v =>
+                            if kind == "effort-lead" {
+                                action(mut v, "action", label, label, t, ActionStyle { height: 34.0, size: 13.0 },
+                                    .CrewPage(.EditorLeadEffortPick { value: value.clone() }))
+                            } else {
+                                action(mut v, "action", label, label, t, ActionStyle { height: 34.0, size: 13.0 },
+                                    .CrewPage(.EditorRoleEffortPick { role_id: role_id.clone(), value: value.clone() }))
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        let providers = crp_picker_providers(s, editor.clone())
+        let current = if kind == "lead" {
+            editor.draft.lead.clone()
+        } else {
+            let role_id = st.picker_role_id.clone()
+            let mut_found = editor.draft.lead.clone()
+            for role in editor.draft.roles {
+                if role.id == role_id {
+                    if kind == "fallback" && st.picker_fallback_index < role.fallbacks.len() {
+                        mut_found = role.fallbacks[st.picker_fallback_index].clone()
+                    } else {
+                        mut_found = role.selection.clone()
+                    }
+                }
+            }
+            mut_found
+        }
+        v.scroll("providers", ui.Box { max_h: if small { 480.0 } else { 360.0 }, gap: 4.0 }) { mut v =>
+            for p in 0..providers.len() {
+                let provider = providers[p].clone()
+                let models_opt: Option<Vec<protocol.CrewPolicyModelChoice>> = try protocol.crew_policy_capability_models(provider.capabilities)
+                let .Some(models) = models_opt else { continue }
+                if models.is_empty() { continue }
+                v.col_at("provider", p, ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("head", ui.Box { h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                        agent_mark(s, mut v, "icon", provider.kind.clone(), 14.0, t.muted)
+                        hero.text(mut v, "label", provider.label.clone(), t, hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, muted: true, line_height: 16.0 })
+                    }
+                    for m in 0..models.len() {
+                        let model = models[m]
+                        let label = model.label.clone()
+                        let selected = current.agent_kind == provider.kind && current.model == model.id &&
+                            (provider.runtime_variant.is_empty() || current.runtime_variant == .Some(provider.runtime_variant.clone()))
+                        let msg = if kind == "add-role" {
+                            Msg.CrewPage(.EditorAddRolePick {
+                                agent_kind: provider.kind.clone(), model: model.id.clone(),
+                                runtime_variant: provider.runtime_variant.clone(), intent: "exact"
+                            })
+                        } else if kind == "fallback" {
+                            Msg.CrewPage(.EditorFallbackPick {
+                                role_id: st.picker_role_id.clone(), index: st.picker_fallback_index,
+                                agent_kind: provider.kind.clone(), model: model.id.clone(),
+                                runtime_variant: provider.runtime_variant.clone(), intent: "exact"
+                            })
+                        } else if kind == "role-model" {
+                            Msg.CrewPage(.EditorRoleModelPick {
+                                role_id: st.picker_role_id.clone(), agent_kind: provider.kind.clone(), model: model.id.clone(),
+                                runtime_variant: provider.runtime_variant.clone(), intent: "exact"
+                            })
+                        } else {
+                            Msg.CrewPage(.EditorLeadModelPick {
+                                agent_kind: provider.kind.clone(), model: model.id.clone(),
+                                runtime_variant: provider.runtime_variant.clone(), intent: "exact"
+                            })
+                        }
+                        v.col_at("models", m, ui.Box {}) { mut v =>
+                            action(mut v, "option", label, label, t, ActionStyle {
+                                height: if small { 44.0 } else { 32.0 }, size: 13.0, active: selected,
+                                trailing: if selected { .Some(.Check) } else { .None }
+                            }, move msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn crp_role_template_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let .Some(editor) = s.crew_page.state.editor.clone() else { return }
+    let role_id = s.crew_page.state.template_role_id.clone()
+    let templates = state.crew_policy_ready_role_templates(s.catalog)
+    modal(s, mut v, "crew-page-role-templates", s.catalog.text("Use a predefined role"), t,
+        hero.Panel { width: 320.0, padding: 10.0, gap: 4.0 }, .CrewPage(.EditorRoleTemplateClose)) { mut v =>
+        v.scroll("options", ui.Box { max_h: 360.0, gap: 2.0 }) { mut v =>
+            let shown = 0u64
+            for i in 0..templates.len() {
+                let template = templates[i].clone()
+                let mut_used = false
+                for other in editor.draft.roles {
+                    if other.id != role_id && other.id == template.id { mut_used = true }
+                }
+                if mut_used { continue }
+                let label = template.label.clone()
+                let template_id = template.id.clone()
+                let option_index = shown
+                v.col_at("option", option_index, ui.Box {}) { mut v =>
+                    action(mut v, "pick", label, label, t, ActionStyle { height: 34.0, size: 13.0 },
+                        .CrewPage(.EditorRoleApplyTemplate { role_id: role_id.clone(), template_id: template_id.clone() }))
+                }
+                shown += 1
+            }
+        }
+    }
+}

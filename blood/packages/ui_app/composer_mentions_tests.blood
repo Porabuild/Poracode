@@ -1,0 +1,95 @@
+namespace ui_app
+
+priv const MENTION_PATH:str="surface/workspace/body/stage/compose/card"
+
+priv fn mention_harness(surface:Surface,width:f32,height:f32) -> hero.scene.Harness<Model,Msg> needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m=ready_model(surface)?
+    m.reconcile()
+    let h=hero.scene.Harness.open<Model,Msg>(move m,width,height,true)
+    h.redraw()
+    move h
+}
+
+priv fn mention_prompt(h:hero.scene.Harness<Model,Msg>) -> str {"$MENTION_PATH/entry/#${h.model.composer.generation}/prompt"}
+
+priv fn mention_settle(mut h:hero.scene.Harness<Model,Msg>) {
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.scene.invalidate()
+    h.redraw()
+    // Rows take clicks once the menu has faded in.
+    let _=h.settle(300)
+}
+
+test "an at sign lists threads beside the caret and the keyboard inserts one" {
+    let h=provide {std.sys.Host} {mention_harness(.Desktop,1440.0,900.0)?}
+    let edit=mention_prompt(h)
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit {text:"ask "})
+    h.redraw()
+    assert h.find("surface/mentions").is_none()
+    h.input(.Commit {text:"@"})
+    mention_settle(mut h)
+    assert h.model.mentions.open()
+    let .Some(panel)=h.find("surface/mentions/place/panel") else {assert false;return}
+    let .Some(field)=h.find(edit) else {assert false;return}
+    // Above the caret's line, starting at the at sign rather than the field's edge.
+    assert panel.y+panel.h<=field.y+field.h && panel.x>field.x+10.0 && panel.x<field.x+100.0 && panel.w<=480.5
+    let count=h.model.mentions.rows.len()
+    h.key(.Up)
+    h.redraw()
+    assert h.model.mentions.active==count-1
+    h.key(.Down)
+    h.redraw()
+    assert h.model.mentions.active==0
+    let title=h.model.mentions.rows[0].name.clone()
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.composer.current.doc.value()=="ask @$title " && !h.model.connection.sending
+    assert !h.model.mentions.listening() && h.find("surface/mentions").is_none()
+    // The host still receives a typed thread reference.
+    let typed=h.model.composer.current.doc.value().to_owned()
+    let sending=h.model.palette.outgoing(typed)
+    assert sending.links.len()==1 && sending.links[0].kind=="thread"
+}
+
+test "Escape closes the mention list without closing the composer, and a pointer accepts" {
+    let h=provide {std.sys.Host} {mention_harness(.Desktop,1440.0,900.0)?}
+    let edit=mention_prompt(h)
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit {text:"@"})
+    mention_settle(mut h)
+    h.key(.Escape)
+    h.redraw()
+    assert h.find("surface/mentions").is_none() && h.model.composer.current.doc.value()=="@"
+    h.model.composer.current.doc=hero.TextAreaState.new("")
+    h.model.composer.generation+=1
+    h.redraw()
+    let next=mention_prompt(h)
+    h.input(.Focus(hero.scene.id(next)))
+    h.input(.Commit {text:"@"})
+    mention_settle(mut h)
+    h.click("surface/mentions/place/panel/list/row/#0/option")
+    h.redraw()
+    assert h.model.composer.current.doc.value().starts_with("@") && h.model.composer.current.doc.value().ends_with(" ")
+}
+
+test "the menu stays inside a phone and opens below when there is no room above" {
+    let low=mention_popover(ui.Rect.new(20.0,700.0,0.0,20.0),ui.Size {w:390.0,h:844.0},600.0)
+    assert low.placement==.TopStart && low.width==374.0 && low.height==320.0
+    let high=mention_popover(ui.Rect.new(20.0,60.0,0.0,20.0),ui.Size {w:1440.0,h:900.0},200.0)
+    assert high.placement==.BottomStart && high.width==480.0 && high.height==200.0
+}
+
+test "the quick composer keeps its own menu while the main window draws" {
+    let m=provide {std.sys.Host} {ready_model(.Desktop)?}
+    let other=QuickBuffer {}
+    let c=m.connection
+    other.palette.wants_skills=true
+    let before=m.palette.revision
+    other.exchange(mut m)
+    assert m.palette.wants_skills && c.epoch==m.connection.epoch
+    other.exchange(mut m)
+    assert !m.palette.wants_skills && m.palette.revision==before
+}

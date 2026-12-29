@@ -1,0 +1,343 @@
+namespace ui_app
+
+fn notes_project_name(s: Model) -> str {
+    for project in s.connection.workspace.projects {
+        if project.id == s.notes.project_id { return project.name.clone() }
+    }
+    if s.project_index() is .Some(i) { return s.connection.workspace.projects[i].name.clone() }
+    s.catalog.text("Notes").to_owned()
+}
+
+priv fn notes_conflict_banner(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let bottom_rule = ui.Style { bg: .Some(hero.ink(t.border)) }
+    v.col("conflict", ui.Box { gap: 0.0 }) { mut v =>
+        v.row("banner", ui.Box {
+            min_h: 48.0, align: .Center, gap: 8.0
+            pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }
+        }) { mut v =>
+            hero.text(mut v, "message", s.catalog.text("Project Notes changed elsewhere. Your draft is still here."),
+                t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+            app_button(s,mut v, "reload", s.catalog.text("Load saved notes"), t,
+                hero.Button { size: .Sm, variant: .Secondary }, Msg.Notes { action: .ReloadSaved })
+        }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(bottom_rule) })
+    }
+}
+
+priv fn notes_divider(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, ratio: f32,
+    compact_layout: bool, height: f32) {
+    let hairline = ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08))) }
+    let pill = ui.Style {
+        bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.18))), radius: 2.0
+    }
+    let divider_id = v.scope_id().child("divider")
+    v.stack("divider", ui.Box { h: .Fixed(12.0) }) { mut v =>
+        v.col("hairline-wrap", ui.Box {
+            h: .Fill, justify: .Center, pad: ui.Insets.xy(12.0, 0.0)
+        }) { mut v =>
+            v.rect("hairline", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(hairline) })
+        }
+        v.row("handle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.rect("pill", ui.Box { w: .Fixed(28.0), h: .Fixed(3.0), style: v.style(pill) })
+        }
+        let resize_label = s.catalog.text("Resize notes and to-dos")
+        v.stack("resize", ui.Box { h: .Fill }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("grip", resize_label, .Fill, .Fill, v.style(ui.Style {
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear),
+                pad: ui.Insets.zero()
+            }), Msg.Notes { action: .Noop })
+            v.on_input { move event =>
+                let gy = event.rect.y + event.y
+                if event.kind is .Down { button: .Left, .. } {
+                    return .Send(Msg.Notes { action: .SplitDown { y: gy, height: height } })
+                }
+                if event.kind is .Move {
+                    return .Send(Msg.Notes { action: .SplitMove { y: gy } })
+                }
+                if event.kind is .Up { button: .Left, .. } {
+                    return .Send(Msg.Notes { action: .SplitUp })
+                }
+                if event.kind is .Cancel {
+                    return .Send(Msg.Notes { action: .SplitUp })
+                }
+                .Pass
+            }
+        }
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let side: f32 = if compact_layout { 28.0 } else { 20.0 }
+            v.stack("swap", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+                let swap_style = ui.Style {
+                    color: .Some(ui.Color.clear()), bg: .Some(hero.ink(t.overlay))
+                    hover_bg: .Some(hero.ink(t.default)), pressed_bg: .Some(hero.ink(t.surface))
+                    border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.12))), border_w: 1.0
+                    radius: side * 0.5, pad: ui.Insets.zero()
+                    opacity: if compact_layout || v.hover_within(divider_id) { 1.0 } else { 0.0 }
+                }
+                let label = s.catalog.text("Swap notes and to-dos")
+                v.button_box("action", label, .Fill, .Fill, v.style(swap_style),
+                    Msg.Notes { action: .SwapOrder { ratio: ratio } })
+                v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    draw_icon(mut v, "icon", .ArrowUpDown, 12.0, t.muted, "")
+                }
+            }
+        }
+    }
+}
+
+priv fn notes_loading(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("loading", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        hero.text(mut v, "text", s.catalog.text("Loading notes…"), t, hero.Text {
+            size: 12.0, muted: true, align: .Center
+        })
+    }
+}
+
+pub fn notes_sheet_content(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_layout: bool, available: f32) {
+    let requested = std.f32.max(1.0, available)
+    let entry = s.notes.store.entry(s.notes.project_id)
+    let .Some(found) = entry else {
+        notes_loading(s, mut v, t)
+        return
+    }
+    if found.status != .Ready {
+        notes_loading(s, mut v, t)
+        return
+    }
+    let ratio = project_notes_ratio(s, compact_layout)
+    let banner = if found.conflict { 49.0 } else { 0.0 }
+    let content_h = std.f32.max(1.0, requested - banner)
+    let top_h = std.f32.max(1.0, content_h * ratio)
+    if found.conflict {
+        notes_conflict_banner(s, mut v, t)
+    }
+    let editor_h: ui.Sizing = if s.notes.notes_first { .Fixed(top_h) } else { .Fill }
+    let todo_h: ui.Sizing = if s.notes.notes_first { .Fill } else { .Fixed(top_h) }
+    if s.notes.notes_first {
+        project_notes_editor(s, mut v, t, editor_h)
+        notes_divider(s, mut v, t, ratio, compact_layout, content_h)
+        project_notes_todos(s, mut v, t, compact_layout, todo_h)
+    } else {
+        project_notes_todos(s, mut v, t, compact_layout, todo_h)
+        notes_divider(s, mut v, t, ratio, compact_layout, content_h)
+        project_notes_editor(s, mut v, t, editor_h)
+    }
+}
+
+priv fn notes_sheet(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_layout: bool, page: bool, title: str) {
+    let style = if page {
+        ui.Style { bg: .Some(ui.Color.clear()), clip_children: true }
+    } else {
+        ui.Style { bg: .Some(hero.ink(t.overlay)), radius: 10.0, clip_children: true }
+    }
+    let available = std.f32.max(1.0, v.height() - (if page { 116.0 } else { 84.0 }))
+    v.col("sheet", ui.Box { h: .Fill, gap: 0.0, style: v.style(style) }) { mut v =>
+        if !page {
+            v.row("bar", ui.Box {
+                h: .Fixed(32.0), align: .Center, pad: ui.Insets { left: 10.0, right: 10.0 }
+            }) { mut v =>
+                hero.text(mut v, "project", title, t, hero.Text {
+                    size: 12.0, face: ui.FACE_MEDIUM, width: .Fill, line_height: 18.0
+                    color: .Some(hero.core.with_alpha(t.foreground, 0.9))
+                })
+            }
+        }
+        notes_sheet_content(s, mut v, t, compact_layout, available)
+    }
+}
+
+pub fn notes_panel_desktop(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    v.col("notes-panel", ui.Box {
+        w: .Fixed(width), h: .Fill
+        pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 }
+    }) { mut v =>
+        if s.notes.todo_menu is .None && !s.notes.project_picker {
+            v.key(.Escape, ui.Mods {}, Msg.Notes { action: .Close })
+        }
+        thread_panel_tabs(s,mut v,.Notes,width)
+        notes_sheet(s, mut v, t, false, false, notes_project_name(s))
+    }
+}
+
+pub fn notes_overlay(s: Model, mut v: ui.View<Msg>) {
+    let width = std.f32.clamp(v.width() - 32.0, 1.0, 520.0)
+    app_drawer(s,mut v,"notes-overlay",.Right,hero.Panel {
+        backdrop: .Transparent, width, padding: 0.0, gap: 0.0, close_button: false
+    }, Msg.Notes { action: .Close }) { mut v =>
+        notes_panel_desktop(s, mut v, width)
+    }
+}
+
+priv fn notes_page_panel(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("notes-panel", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        notes_sheet(s, mut v, t, true, true, "")
+    }
+}
+
+pub fn notes_page(s: Model, mut v: ui.View<Msg>) {
+    let t = phone_theme(s)
+    v.col("notes-page", ui.Box {
+        h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
+    }) { mut v =>
+        if s.notes.todo_menu is .None && !s.notes.project_picker {
+            v.key(.Escape, ui.Mods {}, Msg.Notes { action: .Close })
+        }
+        v.row("header", ui.Box {
+            h: .Fixed(48.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(3.2, 0.0)
+        }) { mut v =>
+            let back_label = s.catalog.text("Return to app")
+            action(mut v, "back", back_label, "", t, ActionStyle {
+                width: 34.0, height: 44.0, icon: .Some(.ChevronLeft), glyph: 20.0,
+                label: false, center: true, inset: 0.0
+            }, Msg.Notes { action: .Close })
+            hero.text(mut v, "title", s.catalog.text("Notes"), t, hero.Text {
+                size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 21.0
+            })
+        }
+        v.col("body", ui.Box { h: .Fill }) { mut v =>
+            notes_page_panel(s, mut v, t)
+        }
+        notes_page_picker(s, mut v, t)
+    }
+}
+
+priv fn notes_page_picker(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let projects = project_notes_projects(s)
+    if projects.is_empty() { return }
+    let index = 0u64
+    for i in 0..projects.len() {
+        if projects[i].id == s.notes.project_id { index = i; break }
+    }
+    let project = projects[index]
+    let font = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM, explicit_face: true, line_height: 20.0 }
+    let measured = v.measure_text(project.name, font)
+    let width = std.f32.min(std.f32.max(1.0, v.width() - 32.0), measured + 88.0)
+    v.col("picker-bar", ui.Box {
+        h: .Fixed(68.0), align: .Center, justify: .End
+        pad: ui.Insets { left: 11.2, right: 11.2, bottom: 12.0 }
+    }) { mut v =>
+        v.stack("picker", ui.Box { w: .Fixed(width), h: .Fixed(44.0) }) { mut v =>
+            let picker_style = ui.Style {
+                color: .Some(ui.Color.clear()), bg: .Some(hero.ink(t.default))
+                hover_bg: .Some(hero.ink(t.surface)), pressed_bg: .Some(hero.ink(t.surface_secondary))
+                border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 22.0, pad: ui.Insets.zero()
+            }
+            let label = s.catalog.text("Project")
+            v.button_box("action", label, .Fill, .Fill, v.style(picker_style),
+                Msg.Notes { action: .PickerOpen })
+            v.row("content", ui.Box {
+                h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0)
+            }) { mut v =>
+                v.decorative()
+                project_avatar(s,mut v,"badge",project,t)
+                let name_style = ui.Style {
+                    font, color: .Some(hero.ink(t.foreground))
+                }
+                v.text_box("name", project.name, .Fill, .Fixed(20.0), v.style(name_style))
+                draw_icon(mut v, "chevron", .ChevronUp, 16.0, t.muted, "")
+            }
+        }
+    }
+}
+
+priv fn notes_picker_sheet(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let projects = project_notes_projects(s)
+    let height = std.f32.max(120.0, std.f32.min(v.height() - 80.0, 84.0 + 48.0 * projects.len().to_f32()))
+    compact_layer(s, mut v, "notes-picker", s.catalog.text("Project"), t,
+        hero.Panel { height, padding: 12.0, gap: 4.0 }, true, Msg.Notes { action: .PickerClose }) { mut v =>
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..projects.len() {
+                let project = projects[i]
+                let selected = project.id == s.notes.project_id
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    let name = project.name.clone()
+                    action(mut v, "choose", name, name, t, ActionStyle {
+                        height: 44.0, size: 14.0, inset: 10.0, gap: 8.0, glyph: 16.0,
+                        icon: .Some(.Folder), trailing: if selected { .Some(.Check) } else { .None }
+                    }, Msg.Notes { action: .PickProject { id: project.id.clone() } })
+                }
+            }
+        }
+    }
+}
+
+priv fn notes_todo_actions(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, todo_id: str, compact_mode: bool) {
+    let gap = if compact_mode { 44.0 } else { 32.0 }
+    let size = if compact_mode { 14.0 } else { 12.0 }
+    v.col("items", ui.Box { gap: 2.0 }) { mut v =>
+        let rename = s.catalog.text("Rename")
+        action(mut v, "rename", rename, rename, t, ActionStyle {
+            icon: .Some(.Pencil), height: gap, size, inset: 10.0, gap: 8.0, glyph: 16.0
+        }, Msg.Notes { action: .MenuRename { id: todo_id.clone() } })
+        let thread = s.catalog.text("New thread from this to-do")
+        action(mut v, "new-thread", thread, thread, t, ActionStyle {
+            icon: .Some(.MessageSquare), height: gap, size, inset: 10.0, gap: 8.0, glyph: 16.0
+        }, Msg.Notes { action: .MenuThread { id: todo_id.clone() } })
+        let delete = s.catalog.text("Delete")
+        action(mut v, "delete", delete, delete, t, ActionStyle {
+            icon: .Some(.Trash2), height: gap, size, inset: 10.0, gap: 8.0, glyph: 16.0
+        }, Msg.Notes { action: .MenuDelete { id: todo_id.clone() } })
+    }
+}
+
+priv fn notes_todo_menu_layers(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let .Some(menu) = s.notes.todo_menu else { return }
+    let todo = notes_todo_text_value(s, menu.todo_id)
+    let compact_mode = compact(s.surface, v.width()) || s.notes.mobile
+    if compact_mode {
+        compact_layer(s, mut v, "todo-actions", s.catalog.text("To-dos"), t,
+            hero.Panel { height: 224.0, padding: 12.0, gap: 4.0 }, true,
+            Msg.Notes { action: .CloseTodoMenu }) { mut v =>
+            if !todo.is_empty() {
+                hero.text(mut v, "preview", todo, t, hero.Text {
+                    size: 13.0, muted: true, width: .Fill, line_height: 20.0
+                })
+            }
+            notes_todo_actions(s, mut v, t, menu.todo_id.clone(), true)
+        }
+    } else {
+        let anchor = ui.Rect.new(menu.x, menu.y, 1.0, 1.0)
+        app_popover(s,mut v, "todo-actions", t, hero.Popover {
+            anchor, placement: .BottomEnd, width: 216.0, height: 112.0,
+            offset: 4.0, padding: 6.0
+        }, Msg.Notes { action: .CloseTodoMenu }) { mut v =>
+            notes_todo_actions(s, mut v, t, menu.todo_id.clone(), false)
+        }
+    }
+}
+
+pub fn notes_layers(s: Model, mut v: ui.View<Msg>) {
+    if s.notes.todo_menu is .Some(_) {
+        notes_todo_menu_layers(s, mut v, s.theme)
+    }
+    if s.notes.project_picker {
+        notes_picker_sheet(s, mut v, phone_theme(s))
+    }
+    if !s.notes.toasts.is_empty() {
+        let t = s.theme
+        let overlay = ui.Style { overlay: true, blocks_input: false }
+        v.col("notes-toast", ui.Box {
+            h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0), style: v.style(overlay)
+        }) { mut v =>
+            let width = std.f32.clamp(v.width() - 32.0, 1.0, 380.0)
+            v.col("messages", ui.Box { w: .Fixed(width), h: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+                let first = if s.notes.toasts.len() > 3 { s.notes.toasts.len() - 3 } else { 0 }
+                for i in first..s.notes.toasts.len() {
+                    let item = s.notes.toasts[i]
+                    let key = item.key.clone()
+                    hero.toast(mut v, item, t, Msg.Notes { action: .DismissToast { key: move key } })
+                }
+            }
+        }
+    }
+}
+
+fn notes_todo_text_value(s: Model, todo_id: str) -> str {
+    let .Some(entry) = s.notes.store.entry(s.notes.project_id) else { return "" }
+    for todo in entry.todos {
+        if todo.id == todo_id { return todo.text.clone() }
+    }
+    ""
+}

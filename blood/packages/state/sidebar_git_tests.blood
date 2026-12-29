@@ -1,0 +1,47 @@
+namespace state
+
+priv fn sg_summary(extra: str, pr: str) -> protocol.Summary fails { std.json.Bad, protocol.Rejection } {
+    protocol.summary(std.json.Cursor.new("{\"isRepo\":true,\"branch\":\"feature\",\"totalInsertions\":4,\"totalDeletions\":1,\"ahead\":2,\"behind\":0,\"pr\":$pr$extra}"))?
+}
+
+test "a row reads its checkout from the host's summary" {
+    let w = Workspace {}
+    assert !row_git(w, "a").known
+    w.summaries.insert("a", sg_summary(",\"remoteFetchProblem\":{\"remote\":\"origin\",\"message\":\"offline\",\"failedAt\":\"2026-12-20T10:00:00.000Z\"}",
+        r#"{"number":7,"state":"open","title":"T","url":"https://example.com/7","isDraft":false,"checksStatus":"FAILURE"}"#)?)
+    let git = row_git(w, "a")
+    assert git.known && git.repo && git.branch == "feature" && git.changed() && git.ahead == 2
+    assert git.pr_number == 7 && git.pr_tone == "danger" && git.pr_phrase == "checks-failed"
+    assert git.fetch_remote == "origin" && git.fetch_message == "offline"
+}
+
+test "the sync command follows which side is ahead" {
+    assert row_sync_command(0, 0).is_empty() && row_sync_command(2, 0) == "gitPush"
+    assert row_sync_command(0, 1) == "gitPull" && row_sync_command(3, 1) == "gitSync"
+}
+
+priv fn sg_link(number: u64, status: str, checks: str) -> str {
+    "{\"projectId\":\"p1\",\"repository\":\"o/r\",\"number\":$number,\"url\":\"https://github.com/o/r/pull/$number\",\"source\":\"manual\",\"headBranch\":\"h$number\",\"baseBranch\":\"main\",\"title\":\"PR $number\",\"state\":\"$status\",\"checksStatus\":\"$checks\",\"updatedAt\":\"2026-12-0${number}T00:00:00.000Z\"}"
+}
+
+test "one mark stands for several pull requests, with trouble first among the open ones" {
+    let raw = "{\"id\":\"a\",\"title\":\"A\",\"projectId\":\"p1\",\"presentationMode\":\"gui\",\"status\":\"idle\",\"pullRequests\":[${sg_link(1, "merged", "SUCCESS")},${sg_link(2, "open", "FAILURE")},${sg_link(3, "open", "SUCCESS")}]}"
+    let pulls = row_pulls(thread(std.json.Cursor.new(raw))?)
+    assert pulls.count == 3 && pulls.number == 2 && pulls.tone == "danger"
+}
+
+test "plural messages use each language's own forms and keep the words around them" {
+    let id = r#"This closes {0, plural, one {# linked thread} other {# linked threads}}. The folders and branches stay."#
+    assert plural_text(Catalog { locale: "en", messages: Map.new<str, str>() }, id, 1) == "This closes 1 linked thread. The folders and branches stay."
+    assert plural_text(Catalog { locale: "en", messages: Map.new<str, str>() }, id, 3) == "This closes 3 linked threads. The folders and branches stay."
+}
+
+test "languages with few and many forms use them" {
+    let id = "{0, plural, one {# chat} other {# chats}}"
+    let words = Map.new<str, str>()
+    words.insert(id.clone(), "Осталось: {0, plural, one {# чат} few {# чата} many {# чатов} other {# чата}}.")
+    let c = Catalog { locale: "ru", messages: move words }
+    for (count, text) in [(1u64, "Осталось: 1 чат."), (3, "Осталось: 3 чата."), (5, "Осталось: 5 чатов."), (11, "Осталось: 11 чатов."), (21, "Осталось: 21 чат.")] {
+        assert plural_text(c, id, count) == text
+    }
+}

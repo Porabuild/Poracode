@@ -1,0 +1,55 @@
+/// Host, client, session and epoch authority shared by device workspace,
+/// preview lifecycle and transport policy modules.
+namespace state
+
+/// Authority captured when a device request, lease or transport is created.
+pub struct DevicesSurfaceAuthority {
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub host_thread: str = ""
+}
+
+/// Capture the current connection authority and host thread identity.
+pub fn devices_surface_authority(c: Connection, host_thread: str) -> DevicesSurfaceAuthority {
+    DevicesSurfaceAuthority {
+        endpoint: c.endpoint.clone(),
+        host: c.host_id.clone(),
+        epoch: c.epoch,
+        host_thread: host_thread.clone(),
+    }
+}
+
+/// Whether a captured authority still names the exact live connection epoch.
+pub fn devices_surface_authority_matches(owner: DevicesSurfaceAuthority, c: Connection) -> bool {
+    !owner.host.is_empty() && !owner.endpoint.is_empty() && owner.host_thread.len() > 0 &&
+        owner.host == c.host_id && owner.endpoint == c.endpoint && owner.epoch == c.epoch
+}
+
+/// Compare only the captured host thread and endpoint, as the preview
+/// transport seam does before resolving a fresh credential for a dispatch.
+pub fn devices_surface_transport_matches(
+    owner: DevicesSurfaceAuthority,
+    c: Connection,
+    host_thread: str,
+) -> bool {
+    !owner.endpoint.is_empty() && !owner.host_thread.is_empty() &&
+        owner.endpoint == c.endpoint && owner.host == c.host_id &&
+        owner.epoch == c.epoch && owner.host_thread == host_thread
+}
+
+/// Issue one scoped JSON route request and return its receipt token.
+pub fn devices_surface_request(mut c: Connection, operation: str, command: Command) -> Option<u64> {
+    let token: Option<u64> = try c.request_json(operation, command)
+    token
+}
+
+/// Exact msgids shared by the workspace and preview state; the view passes
+/// every one through the catalog text lookup.
+pub const DEVICES_SURFACE_MSG_OLD_HOST: str = "This host does not support the device workspace."
+pub const DEVICES_SURFACE_MSG_OPERATION_FAILED: str = "Device operation failed."
+pub const DEVICES_SURFACE_MSG_WINDOW_BLOCKED: str = "Unable to open device window."
+pub const DEVICES_SURFACE_MSG_LIVE_UNAVAILABLE: str = "Live preview is unavailable. Retry or use snapshots."
+pub const DEVICES_SURFACE_MSG_LIVE_HOST_UNAVAILABLE: str = "Live preview is unavailable for this device on this host. Use snapshots."
+pub const DEVICES_SURFACE_MSG_ACCESS_EXPIRED: str = "Device access expired. Attach again."
+pub const DEVICES_SURFACE_MSG_STREAM_FAILED: str = "Device preview stream failed."

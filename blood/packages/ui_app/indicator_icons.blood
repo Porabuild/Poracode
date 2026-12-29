@@ -196,7 +196,7 @@ priv fn tint_indicator(mut stroke:ui.engine.StrokeInst,source:ui.engine.StrokeIn
 }
 
 @budget(max_heap_allocs:0)
-fn refresh_indicator(mut d:ui.engine.Decl,rec:ui.canvas.Rec,ns:u64) {
+fn refresh_indicator(mut d:ui.engine.Decl,rec:ui.canvas.Rec,ns:u64,pattern:u64) {
     if !rec.drifts || rec.to<=rec.from {return}
     let node=rec.node.to_u64()
     let from=rec.from.to_u64()
@@ -208,6 +208,8 @@ fn refresh_indicator(mut d:ui.engine.Decl,rec:ui.canvas.Rec,ns:u64) {
         // stack. Its last stroke carries the unattenuated presentation.
         let body=d.strokes[from-1]
         tint_indicator(mut d.strokes[from],body,terminal_cursor_opacity(ns,false))
+    } else if d.id[node]==d.id[parent].child("pixel-motion") && end-from==PIXEL_STROKES {
+        refresh_pixels(mut d,from,pattern,ns)
     } else if d.id[node]==d.id[parent].child("plan-motion") && end-from==7 {
         let body=d.strokes[from]
         let one=ui.canvas.scale_alpha(body,plan_check_opacity(ns,1,false)).ink

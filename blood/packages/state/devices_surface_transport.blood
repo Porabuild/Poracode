@@ -1,0 +1,220 @@
+/// Bound preview transport policy for one captured host/preview authority.
+/// Allowed metadata and tickets dispatch through generated v3 routes and
+/// resolve current host credentials per request. The seam accepts no SDK
+/// headers or caller-provided bearer material.
+namespace state
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceFetchOutcome {
+    HostChanged
+    Cancelled
+    Forbidden
+    NotFound
+    InvalidResource
+    Metadata
+    VideoTicket
+}
+
+/// Result of one facade fetch request.
+pub struct DevicesSurfaceFetchResult {
+    pub outcome: DevicesSurfaceFetchOutcome = .InvalidResource
+    pub token: u64 = 0
+    pub channel: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceSocketOutcome {
+    HostChanged
+    Cancelled
+    InvalidResource
+    ForbiddenChannel
+    ControlDenied
+    InputTicket
+}
+
+/// Result of one websocket admission request.
+pub struct DevicesSurfaceSocketResult {
+    pub outcome: DevicesSurfaceSocketOutcome = .InvalidResource
+    pub token: u64 = 0
+    pub channel: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceTicketState { Pending, Invalid, Expired, Ready }
+
+/// Result of resolving a one-use connection ticket into a socket URL.
+pub struct DevicesSurfaceTicketResult {
+    pub state: DevicesSurfaceTicketState = .Pending
+    pub url: str = ""
+    pub channel: str = ""
+    pub control: bool = false
+}
+
+/// Captured preview seam; credentials ride the current Connection only.
+pub struct DevicesSurfaceTransport {
+    pub authority: DevicesSurfaceAuthority = DevicesSurfaceAuthority {}
+    pub base_url: str = ""
+    pub preview: protocol.DevicePreview
+    pub cancelled: bool = false
+}
+
+/// Create a transport bound to one preview and captured host authority.
+pub fn devices_surface_transport_new(
+    authority: DevicesSurfaceAuthority,
+    preview: protocol.DevicePreview,
+    base_url: str,
+) -> Option<DevicesSurfaceTransport> {
+    if base_url.is_empty() { return .None }
+    .Some(DevicesSurfaceTransport {
+        authority: authority.clone(),
+        base_url: base_url.clone(),
+        preview: preview.clone(),
+    })
+}
+
+/// Cancel the transport lifetime; no new operation may open a connection.
+pub fn devices_surface_transport_cancel(mut t: DevicesSurfaceTransport) {
+    t.cancelled = true
+}
+
+/// Facade fetch accepts only GET; all other methods fail closed with 403.
+pub fn devices_surface_transport_method_allowed(method: str) -> bool {
+    std.text.ascii_upper_str(method) == "GET"
+}
+
+priv fn ds_ticket_request(
+    mut t: DevicesSurfaceTransport,
+    mut c: Connection,
+    host_thread: str,
+    channel: str,
+) -> Option<u64> {
+    if t.cancelled { return .None }
+    if !devices_surface_transport_matches(t.authority, c, host_thread) { return .None }
+    let body = protocol.devices_surface_preview_ticket_body(t.preview, channel) ?? ""
+    let path = protocol.devices_surface_preview_ticket_path(t.authority.host_thread, t.preview) ?? ""
+    if body.is_empty() || path.is_empty() { return .None }
+    devices_surface_request(mut c, "device-preview-websocket-ticket", Command { path, body })
+}
+
+/// Admit and dispatch one facade fetch for the captured preview base URL.
+pub fn devices_surface_transport_fetch(
+    mut t: DevicesSurfaceTransport,
+    mut c: Connection,
+    host_thread: str,
+    raw: str,
+    method: str,
+) -> DevicesSurfaceFetchResult {
+    if t.cancelled { return DevicesSurfaceFetchResult { outcome: .Cancelled } }
+    if !devices_surface_transport_matches(t.authority, c, host_thread) {
+        return DevicesSurfaceFetchResult { outcome: .HostChanged }
+    }
+    if !devices_surface_transport_method_allowed(method) {
+        return DevicesSurfaceFetchResult { outcome: .Forbidden }
+    }
+    let route = protocol.devices_surface_preview_route(t.base_url, t.preview, raw, false)
+    let .Some(route) = route else {
+        return DevicesSurfaceFetchResult { outcome: .InvalidResource }
+    }
+    let resource = protocol.devices_surface_preview_resource(route.path, t.preview)
+    let .Some(resource) = resource else {
+        return DevicesSurfaceFetchResult { outcome: .NotFound }
+    }
+    if resource is .IosVideo {
+        let token = ds_ticket_request(mut t, mut c, host_thread, "ios-video")
+        if token is .Some(value) {
+            return DevicesSurfaceFetchResult { outcome: .VideoTicket, token: value, channel: "ios-video" }
+        }
+        if t.cancelled { return DevicesSurfaceFetchResult { outcome: .Cancelled } }
+        if !devices_surface_transport_matches(t.authority, c, host_thread) {
+            return DevicesSurfaceFetchResult { outcome: .HostChanged }
+        }
+        return DevicesSurfaceFetchResult { outcome: .InvalidResource }
+    }
+    let operation = protocol.devices_surface_preview_metadata_op(t.preview, resource) ?? ""
+    let path = protocol.devices_surface_preview_metadata_path(
+        t.authority.host_thread, t.preview, resource,
+    ) ?? ""
+    if operation.is_empty() || path.is_empty() {
+        return DevicesSurfaceFetchResult { outcome: .NotFound }
+    }
+    let token = devices_surface_request(mut c, operation, Command { path })
+    if token is .Some(value) {
+        return DevicesSurfaceFetchResult { outcome: .Metadata, token: value }
+    }
+    if t.cancelled { return DevicesSurfaceFetchResult { outcome: .Cancelled } }
+    if !devices_surface_transport_matches(t.authority, c, host_thread) {
+        return DevicesSurfaceFetchResult { outcome: .HostChanged }
+    }
+    DevicesSurfaceFetchResult { outcome: .InvalidResource }
+}
+
+/// Admit a typed input socket and mint its one-use ticket.
+pub fn devices_surface_transport_websocket(
+    mut t: DevicesSurfaceTransport,
+    mut c: Connection,
+    host_thread: str,
+    raw: str,
+) -> DevicesSurfaceSocketResult {
+    if t.cancelled { return DevicesSurfaceSocketResult { outcome: .Cancelled } }
+    if !devices_surface_transport_matches(t.authority, c, host_thread) {
+        return DevicesSurfaceSocketResult { outcome: .HostChanged }
+    }
+    let route = protocol.devices_surface_preview_route(t.base_url, t.preview, raw, true)
+    let .Some(route) = route else {
+        return DevicesSurfaceSocketResult { outcome: .InvalidResource }
+    }
+    if !protocol.devices_surface_preview_socket_path(t.preview, route.path) {
+        return DevicesSurfaceSocketResult { outcome: .ForbiddenChannel }
+    }
+    if !protocol.devices_surface_preview_socket_control(t.preview) {
+        return DevicesSurfaceSocketResult { outcome: .ControlDenied }
+    }
+    let channel = protocol.devices_surface_preview_input_channel(t.preview)
+    let token = ds_ticket_request(mut t, mut c, host_thread, channel)
+    if token is .Some(value) {
+        return DevicesSurfaceSocketResult { outcome: .InputTicket, token: value, channel }
+    }
+    if t.cancelled { return DevicesSurfaceSocketResult { outcome: .Cancelled } }
+    if !devices_surface_transport_matches(t.authority, c, host_thread) {
+        return DevicesSurfaceSocketResult { outcome: .HostChanged }
+    }
+    DevicesSurfaceSocketResult { outcome: .InvalidResource }
+}
+
+/// Consume a ticket receipt, validate expiry and build the bound socket URL.
+pub fn devices_surface_transport_consume_ticket(
+    mut c: Connection,
+    token: u64,
+    preview: protocol.DevicePreview,
+    channel: str,
+    base_url: str,
+    now_ms: u64,
+) -> DevicesSurfaceTicketResult {
+    if token == 0 {
+        return DevicesSurfaceTicketResult { state: .Invalid }
+    }
+    let receipt = c.receipt(token)
+    let .Some(reply) = receipt else {
+        return DevicesSurfaceTicketResult { state: .Pending }
+    }
+    if !reply.ok() {
+        return DevicesSurfaceTicketResult { state: .Invalid }
+    }
+    let parsed = protocol.devices_surface_preview_ticket(reply.data) catch { std.json.Bad { .. } => .None }
+    let .Some(ticket) = parsed else {
+        return DevicesSurfaceTicketResult { state: .Invalid }
+    }
+    if !protocol.devices_surface_ticket_valid(ticket, now_ms) {
+        return DevicesSurfaceTicketResult { state: .Expired, channel: channel.clone() }
+    }
+    let url = protocol.devices_surface_preview_socket_url(base_url, preview, channel, ticket.ticket) ?? ""
+    if url.is_empty() {
+        return DevicesSurfaceTicketResult { state: .Invalid, channel: channel.clone() }
+    }
+    DevicesSurfaceTicketResult {
+        state: .Ready,
+        url,
+        channel: channel.clone(),
+        control: preview.access == "control",
+    }
+}

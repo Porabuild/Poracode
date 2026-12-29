@@ -1,0 +1,151 @@
+namespace protocol
+
+priv fn mbwire_item(id: str, kind: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":${std.json.encode(kind)},\"state\":\"completed\",\"streams\":{},\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}]}}"
+}
+
+priv fn mbwire_conversation(items: Vec<str>, cursor: str) -> str {
+    let list = std.text.join(items, ",")
+    "{\"reads\":\"bounded-v1\",\"items\":[$list],\"nextCursor\":$cursor}"
+}
+
+priv fn mbwire_thread(thread_id: str) -> str {
+    "{\"id\":${std.json.encode(thread_id)},\"projectId\":\"project-fixture\",\"title\":\"Fixture thread\",\"agentKind\":\"sample-agent\",\"config\":{\"model\":\"default\"},\"status\":\"idle\",\"attention\":\"none\",\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-11-11T00:00:00.000Z\",\"updatedAt\":\"2026-11-11T00:00:00.000Z\",\"worktreeBranch\":\"cert/lane\"}"
+}
+
+priv fn mbwire_history(thread_id: str, items: str, scrollback: str, notice: str) -> str {
+    let reads = ",\"reads\":\"bounded-v1\""
+    let notify = if notice.is_empty() { "" } else { ",\"runtimeNotice\":$notice" }
+    let scroll = if scrollback.is_empty() { "" } else { ",\"terminalScrollback\":${std.json.encode(scrollback)}" }
+    "{\"snapshotSeq\":1,\"thread\":${mbwire_thread(thread_id)},\"runtimeItems\":[$items],\"runtimeNextCursor\":null,\"completedTurns\":[],\"completedTurnsNextCursor\":null,\"contextUsage\":null,\"updatedAt\":\"2026-11-11T00:00:00.000Z\"$reads$scroll$notify}"
+}
+
+test "mention bridge wire: bounded paths, relay body and registration response follow canonical shapes" {
+    let .Some(history) = mention_bridge_history_path("thread x", false) else { assert false; return }
+    assert history == "/api/threads/thread%20x/history?projection=details-v1&deferBodies=file_change&reads=bounded-v1&runtimePage=1&completedTurnsLimit=200&targetTimelineEntryCount=100&maxBytes=33554432&maxDecodeBytes=67108864"
+    let .Some(notified) = mention_bridge_history_path("t", true) else { assert false; return }
+    assert notified.contains("&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864")
+    assert mention_bridge_history_path("", false).is_none()
+
+    let .Some(page_path) = mention_bridge_conversation_path("t/1", 2, false, 0) else { assert false; return }
+    assert page_path == "/api/threads/t%2F1/history/conversation?reads=bounded-v1&limit=2&maxBytes=33554432&maxDecodeBytes=67108864"
+    let .Some(older) = mention_bridge_conversation_path("t", 2, true, 5) else { assert false; return }
+    assert older == "/api/threads/t/history/conversation?reads=bounded-v1&limit=2&beforePosition=5&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert mention_bridge_conversation_path("t", 0, false, 0).is_none()
+    assert mention_bridge_conversation_path("t", 501, false, 0).is_none()
+
+    let grant = "5704a46b-a965-44fe-983e-e00a0d2288b0"
+    let .Some(body) = mention_bridge_relay_registration_body("target", "desktop-mac", "source", grant, "managed") else { assert false; return }
+    assert body == "{\"targetThreadId\":\"target\",\"sourceHostId\":\"desktop-mac\",\"sourceThreadId\":\"source\",\"grantId\":\"$grant\",\"responder\":\"managed\",\"ttlMs\":3600000}"
+    assert mention_bridge_relay_registration_body("target", "desktop-mac", "source", "bad", "managed").is_none()
+    assert mention_bridge_relay_registration_body("target", "desktop-mac", "source", grant, "other").is_none()
+    assert mention_bridge_relay_registration_body("", "desktop-mac", "source", grant, "managed").is_none()
+
+    let .Some(response) = mention_bridge_relay_registration_parse("{\"ok\":true,\"reference\":\"ref\"}") else { assert false; return }
+    assert response.reference == "ref"
+    assert mention_bridge_relay_registration_parse("{\"reference\":\"ref\",\"ok\":true}") is .Some(_)
+    assert mention_bridge_relay_registration_parse("{\"ok\":true}").is_none()
+    assert mention_bridge_relay_registration_parse("{\"ok\":false,\"reference\":\"ref\"}").is_none()
+    assert mention_bridge_relay_registration_parse("{\"ok\":true,\"reference\":\"ref\",\"extra\":1}").is_none()
+    assert mention_bridge_relay_registration_parse("not json").is_none()
+}
+
+test "mention bridge wire: history parsing fences the exact source thread and bounded echo" {
+    let items = "${mbwire_item("u1", "user_message", "first")},${mbwire_item("a1", "assistant_message", "answer")}"
+    let raw = mbwire_history("source", items, "\x1b[32mBUILD\x1b[0m", "{\"acknowledgedCount\":1}")
+    let parsed = mention_bridge_history_parse(raw, "source")
+    assert parsed.ok && parsed.page.bounded && parsed.page.runtime_notice
+    assert parsed.page.thread.id == "source" && parsed.page.thread.provider == "sample-agent"
+    assert parsed.page.thread.worktree_branch == "cert/lane" && parsed.page.thread.project_id == "project-fixture"
+    assert parsed.page.items.len() == 2 && parsed.page.items[0].id == "u1"
+    assert parsed.page.items[1].kind == "assistant_message"
+    assert parsed.page.terminal_scrollback == "\x1b[32mBUILD\x1b[0m"
+
+    let mismatch = mention_bridge_history_parse(raw, "target")
+    assert !mismatch.ok && mismatch.error.code == MENTION_BRIDGE_ERROR_BOUNDED
+    assert mismatch.error.status == 500 && mismatch.error.violation == "bounded_response_invalid"
+    assert mismatch.error.message == MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD
+    assert mismatch.error.msgid == MENTION_BRIDGE_MSG_HISTORY_DIFFERENT_THREAD
+
+    let legacy = r#"{"snapshotSeq":1,"thread":{"id":"source"},"runtimeItems":[],"completedTurns":[],"nextCursor":null}"#
+    let legacy_result = mention_bridge_history_parse(legacy, "source")
+    assert legacy_result.ok && !legacy_result.page.bounded && legacy_result.page.items.is_empty()
+
+    let wrong_echo = raw.replace("\"bounded-v1\"", "\"future-v2\"")
+    let echo_result = mention_bridge_history_parse(wrong_echo, "source")
+    assert !echo_result.ok && echo_result.error.violation == "reads_echo_mismatch"
+    assert echo_result.error.status == 500 && echo_result.error.code == MENTION_BRIDGE_ERROR_BOUNDED
+
+    let malformed = mention_bridge_history_parse("{\"reads\":\"bounded-v1\",\"thread\":{\"id\":\"source\"}}", "source")
+    assert !malformed.ok && malformed.error.violation == "bounded_response_invalid"
+    assert malformed.error.code == MENTION_BRIDGE_ERROR_BOUNDED
+    assert mention_bridge_history_parse("[]", "source").error.violation == "bounded_response_invalid"
+}
+
+test "mention bridge wire: conversation pages enforce ordering, limits and item shape" {
+    let two: Vec<str> = []
+    two.push(mbwire_item("5", "user_message", "next"))
+    two.push(mbwire_item("7", "assistant_message", "latest"))
+    let valid = mention_bridge_conversation_parse(mbwire_conversation(two, "5"), 2, false, 0)
+    assert valid.ok && valid.page.items.len() == 2 && valid.page.has_next && valid.page.next_cursor == 5
+    assert valid.page.items[0].id == "5" && valid.page.items[1].id == "7"
+    assert valid.page.reads == "bounded-v1"
+    let no_cursor = mention_bridge_conversation_parse(mbwire_conversation(two, "null"), 2, false, 0)
+    assert no_cursor.ok && !no_cursor.page.has_next
+    let older = mention_bridge_conversation_parse(mbwire_conversation(two, "3"), 2, true, 5)
+    assert older.ok && older.page.has_next && older.page.next_cursor == 3
+
+    let too_many = mention_bridge_conversation_parse(mbwire_conversation(two, "null"), 1, false, 0)
+    assert !too_many.ok && too_many.error.code == MENTION_BRIDGE_ERROR_BOUNDED
+    assert too_many.error.status == 500 && too_many.error.violation == "bounded_response_invalid"
+    assert too_many.error.message == MENTION_BRIDGE_MSG_INVALID_CONVERSATION
+
+    let parent_item = "{\"id\":\"5\",\"type\":\"user_message\",\"state\":\"completed\",\"parentItemId\":\"p\",\"streams\":{},\"payload\":{}}"
+    let parent_list: Vec<str> = []
+    parent_list.push(parent_item)
+    let nested = mention_bridge_conversation_parse(mbwire_conversation(parent_list, "null"), 2, false, 0)
+    assert !nested.ok && nested.error.violation == "bounded_response_invalid"
+    let tool_list: Vec<str> = []
+    tool_list.push(mbwire_item("5", "tool_call", "run"))
+    let tool = mbwire_conversation(tool_list, "null")
+    let wrong_kind = mention_bridge_conversation_parse(tool, 2, false, 0)
+    assert !wrong_kind.ok && wrong_kind.error.violation == "bounded_response_invalid"
+    let empty_list: Vec<str> = []
+    let empty_cursor = mention_bridge_conversation_parse(mbwire_conversation(empty_list, "5"), 2, false, 0)
+    assert !empty_cursor.ok && empty_cursor.error.violation == "bounded_response_invalid"
+    let same_cursor = mention_bridge_conversation_parse(mbwire_conversation(two, "5"), 2, true, 5)
+    assert !same_cursor.ok && same_cursor.error.violation == "bounded_response_invalid"
+    let newer_cursor = mention_bridge_conversation_parse(mbwire_conversation(two, "9"), 2, true, 5)
+    assert !newer_cursor.ok && newer_cursor.error.violation == "bounded_response_invalid"
+
+    let missing_echo = "{\"items\":[],\"nextCursor\":null}"
+    let absent = mention_bridge_conversation_parse(missing_echo, 2, false, 0)
+    assert !absent.ok && absent.error.violation == "reads_echo_absent_after_negotiation"
+    assert absent.error.code == MENTION_BRIDGE_ERROR_BOUNDED
+    let future = "{\"reads\":\"bounded-v9\",\"items\":[],\"nextCursor\":null}"
+    let wrong_echo = mention_bridge_conversation_parse(future, 2, false, 0)
+    assert !wrong_echo.ok && wrong_echo.error.violation == "reads_echo_mismatch"
+    let broken_item = "{\"reads\":\"bounded-v1\",\"items\":[{\"id\":\"x\",\"type\":\"user_message\",\"state\":\"completed\"}],\"nextCursor\":null}"
+    let missing_streams = mention_bridge_conversation_parse(broken_item, 2, false, 0)
+    assert !missing_streams.ok && missing_streams.error.violation == "bounded_response_invalid"
+    assert !mention_bridge_conversation_parse("garbage", 2, false, 0).ok
+}
+
+test "mention bridge wire: seeded continuation cursors stay strictly older or are refused" (seed: u64) {
+    for i in 0..16u64 {
+        let before = (seed % 97) + i + 2
+        let older = before - 1
+        let item = mbwire_item("1", "user_message", "older page")
+        let list: Vec<str> = []
+        list.push(item)
+        let accepted = mention_bridge_conversation_parse(
+            mbwire_conversation(list, "$older"), 5, true, before)
+        assert accepted.ok && accepted.page.has_next && accepted.page.next_cursor == older
+        let rejected = mention_bridge_conversation_parse(
+            mbwire_conversation(list, "$before"), 5, true, before)
+        assert !rejected.ok && rejected.error.violation == "bounded_response_invalid"
+        let beyond = mention_bridge_conversation_parse(
+            mbwire_conversation(list, "${before + 1}"), 5, true, before)
+        assert !beyond.ok && beyond.error.violation == "bounded_response_invalid"
+    }
+}

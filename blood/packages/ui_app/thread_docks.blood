@@ -1,0 +1,500 @@
+namespace ui_app
+
+// Thread details docks, tool rail actions and panel routing. Rendering lives
+// in thread_info.blood and thread_tool_rail.blood.
+
+pub enum DockAction {
+    Toggle { kind: str }
+    Gesture { kind: str, from: u64, event: ui.DragEvent }
+    Move { from: u64, to: u64 }
+    ClosePanel
+    Copy { owner: str, value: str }
+    ClearCopy { serial: u64 }
+    UsageHover { enter: bool, rect: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    UsageHoverShow { serial: u64 }
+    HideDock { kind: str }
+    ShowDock { kind: str }
+    Focus { kind: str }
+    ToggleBackground
+    ToggleStatusDetail
+    OpenUsage
+}
+
+@derive(Copy)
+pub enum ToolRailAction {
+    OpenMenu { hover: bool }
+    ToggleMenu
+    CloseMenu
+    MenuHoverEnter
+    MenuHoverShow { serial: u64 }
+    MenuHoverLeave
+    MenuHoverClose { serial: u64 }
+    MenuAction { tool: state.ThreadTool }
+    Activate { tool: state.ThreadTool }
+    Panel { tool: state.ThreadTool }
+    Rail { tool: state.ThreadTool, max_y: f64, event: ui.DragEvent }
+    HoverEnter { tool: state.ThreadTool, generation: u64, x: f32, y: f32, w: f32, h: f32 }
+    HoverShow { serial: u64, generation: u64 }
+    HoverLeave { tool: state.ThreadTool }
+    HoverDismiss
+    MenuHoverItem { tool: state.ThreadTool }
+}
+
+pub fn Model.update_thread_docks(mut s: Model) {
+    let now = if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { s.connection.clock() }
+    let active = if s.page == .Conversation && !s.quick_drawing { s.connection.timeline.thread.clone() } else { "" }
+    s.thread_docks.update(mut s.connection, s.prefs, active, now)
+    if !s.thread_docks.panel.is_empty() && (s.page != .Conversation || s.quick_drawing) {
+        s.close_thread_tool_panel()
+    }
+    s.refresh_thread_header_status()
+    s.refresh_bubbles()
+    // Hover previews retire when an overlay takes the pointer or ownership changes.
+    if s.thread_docks.usage_hover_visible &&
+        (s.thread_docks.is_expanded("usage") || s.thread_docks.panel != "thread-info") {
+        s.thread_docks.clear_usage_hover()
+    }
+    if s.thread_docks.tool_hover_visible &&
+        (s.navigation.menu != .Closed || s.navigation.expanded_overlay || s.media.menu || s.composer.menu != .Closed ||
+         s.meter.detail || s.add_project || s.releases.open || s.ports.open) {
+        s.thread_docks.clear_hover()
+    }
+}
+
+pub fn Model.dock_thread(s: Model) -> Option<state.Thread> {
+    for row in s.connection.workspace.threads {
+        if row.id == s.connection.timeline.thread { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn Model.dock_project(s: Model) -> Option<state.Project> {
+    if s.dock_thread() is .Some(thread) {
+        for row in s.connection.workspace.projects {
+            if row.id == thread.project { return .Some(row.clone()) }
+        }
+    }
+    let id = s.selected_project.clone()
+    for row in s.connection.workspace.projects {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+/// Branch shown by Thread info. Prefer a live git snapshot for the same
+/// project/worktree, falling back to the thread's recorded worktree branch.
+pub fn Model.dock_thread_branch(s: Model, thread: state.Thread) -> str {
+    let repo = s.git.repo
+    let same_host = repo.host.is_empty() || repo.host == s.connection.host_id
+    let same_project = repo.project.is_empty() || repo.project == thread.project
+    let same_worktree = thread.worktree.is_empty() || repo.worktree == thread.worktree
+    if same_host && same_project && same_worktree && !repo.snapshot.status.branch.is_empty() {
+        return repo.snapshot.status.branch.clone()
+    }
+    thread.worktree_branch.clone()
+}
+
+pub fn Model.dock_agent(s: Model, provider: str) -> Option<state.Agent> {
+    for agent in s.connection.providers {
+        if agent.kind == provider && agent.presentation == "gui" { return .Some(agent.clone()) }
+    }
+    for agent in s.connection.providers {
+        if agent.kind == provider { return .Some(agent.clone()) }
+    }
+    .None
+}
+
+pub fn Model.dock_context_summary(s: Model, thread: state.Thread) -> state.ContextSummary {
+    let agent = s.dock_agent(thread.provider)
+    state.dock_context_projection(thread, agent, s.connection.timeline.context, s.catalog)
+}
+
+pub fn Model.dock_usage_view(s: Model, thread: state.Thread) -> state.AgentUsageView {
+    let display = state.usage_display_effective(s.prefs.local, s.connection.settings)
+    let now = if s.connection.wall_ms > 0 { s.connection.wall_ms.to_u64() } else { s.connection.clock() }
+    let snapshots = if s.thread_docks.usage_loaded { s.thread_docks.snapshots.clone() }
+        else { state.thread_usage_merge_quotas(s.thread_docks.snapshots, s.connection.usage) }
+    state.thread_agent_usage(.Some(thread.clone()), s.dock_project(), snapshots,
+        s.thread_docks.remote_usage, s.connection.providers,
+        state.ThreadUsageOptions { show_estimated_cost: display.show_estimated_cost, remaining: s.usage_remaining },
+        now, s.catalog)
+}
+
+pub fn Model.dock_available_sections(s: Model, thread: state.Thread) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.vision_visible() && state.device_vision_current(s.vision.state).is_some() {out.push("vision")}
+    out.push("info")
+    out.push("context")
+    if s.dock_usage_view(thread).visible { out.push("usage") }
+    move out
+}
+
+pub fn Model.dock_visible_sections(s: Model, thread: state.Thread) -> Vec<str> {
+    s.thread_docks.visible_order(s.dock_available_sections(thread))
+}
+
+pub fn Model.dock_worktree_pending(s:Model) -> bool {
+    let c=s.connection
+    if s.checkout.launch.provisioning() && s.checkout.launch.thread==c.timeline.thread {return true}
+    if c.timeline.thread.is_empty() || !(s.thread_commands.provisioning.any {id=>id==c.timeline.thread}) {return false}
+    c.workspace.threads.any {row=>row.id==c.timeline.thread && row.status=="launching" && row.worktree.is_empty()}
+}
+
+/// Existing right-panel surfaces take precedence; opening one clears the dock
+/// panel so git/files/usage/ports entry points keep their own behavior.
+pub fn Model.cancel_dock_usage(mut s: Model) {
+    s.thread_docks.cancel_usage(mut s.connection)
+}
+
+pub fn Model.close_thread_tool_panel(mut s: Model) {
+    s.cancel_dock_usage()
+    s.thread_docks.close_panel()
+    s.reconcile_vision()
+}
+
+pub fn Model.clear_right_panel_for_tools(mut s: Model) {
+    if s.usage_rail.open {
+        s.usage_rail.open = false
+        s.usage_rail.chooser = false
+        s.usage_rail.selected = ""
+    }
+    if s.ports.open { s.ports.close(mut s.connection) }
+    if s.workflow.open { s.workflow_action(.Close) }
+    if s.browser.requested {s.browser.close(mut s.connection)}
+    if s.side_chat_open() {state.side_chat_close_all_panels(mut s.side_chat.actions.panels)}
+    if s.notes.open {s.close_project_notes()}
+    if s.devices.open {s.close_devices()}
+    s.close_navigation()
+}
+
+pub fn Model.open_dock_tool(mut s: Model, panel: str) {
+    let thread_id = s.connection.timeline.thread.clone()
+    if s.notes.open {s.close_project_notes()}
+    if s.devices.open {s.close_devices()}
+    s.clear_right_panel_for_tools()
+    s.cancel_dock_usage()
+    if s.thread_docks.panel == panel {
+        s.thread_docks.panel_generation += 1u64
+        return
+    }
+    s.thread_docks.open_panel(panel, thread_id)
+    s.reconcile_vision()
+}
+
+pub fn Model.open_thread_info_panel(mut s: Model) {
+    s.open_dock_tool("thread-info")
+}
+
+/// Moving to another conversation or a different right panel retires all
+/// transient previews. Saving notes remains with the owning project store.
+fn Model.close_conversation_tools(mut s:Model) {
+    if s.notes.open {s.close_project_notes()}
+    if s.devices.open {s.close_devices()}
+    if !s.thread_docks.panel.is_empty() || s.thread_docks.tool_menu ||
+        s.thread_docks.tool_hover_visible || s.thread_docks.status_open {s.close_thread_tool_panel()}
+}
+
+pub fn Model.dock_move(mut s: Model, from: u64, to: u64) {
+    let .Some(thread) = s.dock_thread() else { return }
+    let visible = s.dock_visible_sections(thread)
+    if s.thread_docks.reorder(visible, from, to) {
+        let _ = s.thread_docks.persist_order(mut s.prefs, mut s.connection)
+    }
+}
+
+pub fn Model.dock_action(mut s: Model, action: DockAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Toggle { kind } => {
+            let .Some(thread) = s.dock_thread() else { return }
+            if !s.dock_available_sections(thread).contains(kind) { return }
+            s.thread_docks.toggle_expanded(kind)
+            if kind == "usage" { s.thread_docks.clear_usage_hover() }
+        }
+        .Gesture { kind, from, event } => {
+            if event.kind == .Start {
+                s.thread_docks.drag = kind.clone()
+                s.thread_docks.drag_from = from
+            }
+            if event.kind == .Cancel {
+                s.thread_docks.drag = ""
+                return
+            }
+            if event.kind != .End || s.thread_docks.drag != kind { return }
+            s.thread_docks.drag = ""
+            let dx = event.x - event.start_x
+            let dy = event.y - event.start_y
+            if dx * dx + dy * dy <= 25.0 {
+                // A press on the header without movement toggles collapse.
+                let .Some(thread) = s.dock_thread() else { return }
+                if !s.dock_available_sections(thread).contains(kind) { return }
+                s.thread_docks.toggle_expanded(kind)
+                if kind == "usage" { s.thread_docks.clear_usage_hover() }
+                return
+            }
+            let .Some(thread) = s.dock_thread() else { return }
+            let visible = s.dock_visible_sections(thread)
+            if visible.is_empty() { return }
+            let steps = std.f32.round(dy / 44.0).to_i64()
+            let target = std.num.clamp(from.to_i64() + steps, 0i64, (visible.len() - 1u64).to_i64()).to_u64()
+            if target != from { s.dock_move(from, target) }
+        }
+        .Move { from, to } => s.dock_move(from, to)
+        .ClosePanel => s.close_thread_tool_panel()
+        .Copy { owner, value } => {
+            s.selection.offer(owner, .None, value.clone())
+            let serial = s.selection.serial
+            cmds.after(std.time.Duration { ns: 1800000000 }, .Docks(.ClearCopy { serial }))
+        }
+        .ClearCopy { serial } => {
+            if s.selection.serial == serial { s.selection = TranscriptSelection { serial } }
+        }
+        .UsageHover { enter, rect } => {
+            if !enter {
+                s.thread_docks.clear_usage_hover()
+                return
+            }
+            if s.thread_docks.is_expanded("usage") || s.thread_docks.panel != "thread-info" { return }
+            let serial = s.thread_docks.usage_hover_enter(rect.x, rect.y, rect.w, rect.h)
+            cmds.after(std.time.Duration { ns: 150000000 }, .Docks(.UsageHoverShow { serial }))
+        }
+        .UsageHoverShow { serial } => s.thread_docks.usage_hover_show(serial)
+        .HideDock { kind } => s.thread_docks.hide_dock(kind)
+        .ShowDock { kind } => s.thread_docks.show_dock(kind)
+        .Focus { kind } => {
+            let thread_id = s.connection.timeline.thread.clone()
+            let _ = s.thread_docks.request_focus(kind, thread_id)
+        }
+        .ToggleBackground => s.thread_docks.background_open = !s.thread_docks.background_open
+        .ToggleStatusDetail => s.thread_docks.status_open = !s.thread_docks.status_open
+        .OpenUsage => {
+            if !s.usage_rail.visible { return }
+            s.close_thread_tool_panel()
+            s.clear_right_panel_for_tools()
+            if s.git.visible { s.repository_action(.Hide) }
+            s.usage_rail.open = true
+            s.usage_rail.selected = ""
+            s.usage_rail.chooser = false
+        }
+    }
+}
+
+pub fn thread_tool_items_for(s: Model) -> Vec<state.ThreadToolItem> {
+    let thread_id = s.connection.timeline.thread.clone()
+    let thread_active = s.page == .Conversation && !thread_id.is_empty()
+    let panel = s.thread_docks.panel.clone()
+    let panel_open = !panel.is_empty()
+    let git_active = thread_active && s.git.visible && !s.git.files && !panel_open && !s.usage_rail.open && !s.ports.open
+    let files_active = thread_active && s.git.visible && s.git.files && !panel_open && !s.usage_rail.open && !s.ports.open
+    let terminal_active = s.terminal_open
+    let notes_active = panel == "notes" && !thread_id.is_empty()
+    let devices_active = panel == "devices" && !thread_id.is_empty()
+    let info_active = panel == "thread-info" && !thread_id.is_empty()
+    state.thread_tool_items(s.dock_project(), state.ThreadToolFlags {
+        worktree_pending: s.dock_worktree_pending(), git_active, files_active,
+        terminal_active, notes_active, devices_active, thread_info_active: info_active
+    }, s.catalog)
+}
+
+pub fn Model.tool_activate(mut s: Model, tool: state.ThreadTool) {
+    s.thread_docks.tool_menu = false
+    s.thread_docks.tool_menu_hover = false
+    s.thread_docks.tool_menu_serial += 1u64
+    s.thread_docks.clear_hover()
+    let thread_id = s.connection.timeline.thread.clone()
+    if thread_id.is_empty() && tool != .Notes { return }
+    if s.dock_worktree_pending() && (tool == .Git || tool == .Files || tool == .Terminal) { return }
+    match tool {
+        .Git => {
+            let active = s.git.visible && !s.git.files && s.thread_docks.panel.is_empty() &&
+                !s.usage_rail.open && !s.ports.open && !s.workflow.open
+            if active {
+                s.repository_action(.Hide)
+                return
+            }
+            s.close_thread_tool_panel()
+            s.clear_right_panel_for_tools()
+            s.repository_action(.OpenReview)
+        }
+        .Files => {
+            let active = s.git.visible && s.git.files && s.thread_docks.panel.is_empty() &&
+                !s.usage_rail.open && !s.ports.open && !s.workflow.open
+            if active {
+                s.repository_action(.Hide)
+                return
+            }
+            s.close_thread_tool_panel()
+            s.clear_right_panel_for_tools()
+            if !s.git.visible { s.repository_action(.Toggle) }
+            s.repository_action(.ChangeTab(true))
+        }
+        .Terminal => {
+            s.close_thread_tool_panel()
+            s.clear_right_panel_for_tools()
+            s.git.visible=false
+            s.terminal_hub_toggle()
+        }
+        .Notes => if s.workspace_phone {s.open_project_notes_mobile()} else {s.open_project_notes()}
+        .Devices => if s.devices.open {s.close_devices()} else {s.open_devices()}
+        .ThreadInfo => {
+            if s.thread_docks.panel == "thread-info" { s.close_thread_tool_panel() }
+            else { s.open_thread_info_panel() }
+        }
+    }
+}
+
+pub fn Model.tool_rail_action(mut s: Model, action: ToolRailAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .OpenMenu { hover } => {
+            if hover {
+                if s.thread_docks.tool_menu { return }
+                s.thread_docks.tool_menu = true
+                s.thread_docks.tool_menu_hover = true
+            } else {
+                let was_open = s.thread_docks.tool_menu && !s.thread_docks.tool_menu_hover
+                s.thread_docks.tool_menu = !was_open
+                s.thread_docks.tool_menu_hover = false
+                if was_open { s.thread_docks.clear_hover() }
+            }
+        }
+        .ToggleMenu => {
+            s.thread_docks.tool_menu_serial += 1u64
+            let was = s.thread_docks.tool_menu
+            s.thread_docks.tool_menu = !was
+            s.thread_docks.tool_menu_hover = false
+            if was { s.thread_docks.clear_hover() }
+        }
+        .CloseMenu => {
+            s.thread_docks.tool_menu = false
+            s.thread_docks.tool_menu_hover = false
+            s.thread_docks.tool_menu_serial += 1u64
+        }
+        .MenuHoverEnter => {
+            if s.thread_docks.tool_menu { return }
+            s.thread_docks.tool_menu_serial += 1u64
+            let serial = s.thread_docks.tool_menu_serial
+            cmds.after(std.time.Duration { ns: 150000000 }, .ToolRail(.MenuHoverShow { serial }))
+        }
+        .MenuHoverShow { serial } => {
+            if serial != s.thread_docks.tool_menu_serial || s.thread_docks.tool_menu { return }
+            s.thread_docks.tool_menu = true
+            s.thread_docks.tool_menu_hover = true
+        }
+        .MenuHoverLeave => {
+            s.thread_docks.tool_menu_serial += 1u64
+            if !s.thread_docks.tool_menu || !s.thread_docks.tool_menu_hover { return }
+            s.thread_docks.tool_menu_hover_serial += 1u64
+            let serial = s.thread_docks.tool_menu_hover_serial
+            cmds.after(std.time.Duration { ns: 200000000 }, .ToolRail(.MenuHoverClose { serial }))
+        }
+        .MenuHoverClose { serial } => {
+            if serial != s.thread_docks.tool_menu_hover_serial { return }
+            if s.thread_docks.tool_menu && s.thread_docks.tool_menu_hover {
+                s.thread_docks.tool_menu = false
+                s.thread_docks.tool_menu_hover = false
+            }
+        }
+        .MenuAction { tool } => s.tool_activate(tool)
+        .Activate { tool } => {
+            if s.thread_docks.rail_dragged { s.thread_docks.rail_dragged = false; return }
+            s.tool_activate(tool)
+        }
+        .Panel { tool } => {
+            if tool == .ThreadInfo {
+                if s.thread_docks.panel != "thread-info" { s.open_thread_info_panel() }
+            } else {
+                s.tool_activate(tool)
+            }
+        }
+        .Rail { tool, max_y, event } => {
+            if event.kind == .Start {
+                s.thread_docks.rail_press_begin(event.start_y)
+                return
+            }
+            if event.kind == .Cancel {
+                s.thread_docks.rail_press = false
+                s.thread_docks.rail_moved = false
+                s.thread_docks.rail_dragged = false
+                return
+            }
+            if !s.thread_docks.rail_press { return }
+            if event.kind == .Move {
+                if s.thread_docks.rail_moved {
+                    let _ = s.thread_docks.rail_pointer(event.y, max_y.to_i64(), false)
+                } else {
+                    let dy = event.y - event.start_y
+                    if dy > 4.0 || dy < -4.0 { let _ = s.thread_docks.rail_pointer(event.y, max_y.to_i64(), false) }
+                }
+                return
+            }
+            if event.kind == .End {
+                let _ = s.thread_docks.rail_pointer(event.y, max_y.to_i64(), true)
+                let moved = s.thread_docks.rail_moved
+                s.thread_docks.rail_moved = false
+                s.thread_docks.rail_press = false
+                if moved {
+                    s.thread_docks.rail_dragged = true
+                    let _ = s.thread_docks.persist_rail_offset(mut s.prefs, mut s.connection)
+                } else {
+                    s.tool_activate(tool)
+                }
+            }
+        }
+        .HoverEnter { tool, generation, x, y, w, h } => {
+            if generation != s.thread_docks.hover_generation || s.thread_docks.rail_press { return }
+            let serial = s.thread_docks.hover_enter(tool.id(), x, y, w, h)
+            let next_generation = s.thread_docks.hover_generation
+            cmds.after(std.time.Duration { ns: 150000000 }, .ToolRail(.HoverShow { serial, generation: next_generation }))
+        }
+        .HoverShow { serial, generation } => {
+            if generation != s.thread_docks.hover_generation || serial != s.thread_docks.tool_hover_serial { return }
+            s.thread_docks.hover_reveal(serial)
+        }
+        .HoverLeave { tool } => s.thread_docks.hover_leave(tool.id()),
+        .HoverDismiss => s.thread_docks.clear_hover(),
+        .MenuHoverItem { tool } => {
+            if tool != .ThreadInfo { return }
+            let serial = s.thread_docks.hover_enter("thread-info", 0.0, 0.0, 0.0, 0.0)
+            let next_generation = s.thread_docks.hover_generation
+            cmds.after(std.time.Duration { ns: 150000000 }, .ToolRail(.HoverShow { serial, generation: next_generation }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Precomputed header status strings keep the steady conversation frame free
+// of heap allocations. Reconcile refreshes them only when they change.
+
+pub fn Model.refresh_thread_header_status(mut s: Model) {
+    if s.page != .Conversation {
+        if !s.status_label.is_empty() {
+            s.status_label = ""
+            s.status_accessible = ""
+            s.status_detail = ""
+            s.status_tone = "idle"
+        }
+        return
+    }
+    let .Some(thread) = s.dock_thread() else { return }
+    if s.project_index() is .Some(index) {
+        let template=s.catalog.text("New thread in {0}")
+        s.project_caption=template.to_owned().replace("{0}",s.connection.workspace.projects[index].name)
+    }
+    let has_background = state.thread_tasks_present(s.connection.timeline.tasks)
+    let is_connecting = false
+    let is_waiting = s.waits_for_background(thread, has_background)
+    let status_flags = state.ThreadStatusFlags { has_background, is_connecting, is_waiting_for_background: is_waiting }
+    let label = state.thread_runtime_status_label(thread, status_flags, s.catalog)
+    let agent_label = if thread.provider.is_empty() { thread.provider.clone() }
+        else if s.dock_agent(thread.provider) is .Some(agent) { agent.name.clone() }
+        else { thread.provider.clone() }
+    let accessible = s.catalog.text("{agent}: {status}. Hover for status details.").to_owned()
+        .replace("{agent}", agent_label).replace("{status}", label)
+    let tone = state.thread_status_tone(thread, status_flags)
+    let detail = s.catalog.text("Status: {status}").to_owned().replace("{status}", label)
+    if s.status_label == label && s.status_accessible == accessible && s.status_tone == tone &&
+        s.status_detail == detail { return }
+    s.status_label = label
+    s.status_accessible = accessible
+    s.status_tone = tone
+    s.status_detail = detail
+}

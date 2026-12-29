@@ -1,0 +1,113 @@
+namespace protocol
+
+priv fn hnt_notice_json() -> str {
+    r#"{"kind":"history-incomplete","source":"exact","reason":"thread-events","refusedEvents":7,"refusedBytes":1024,"acknowledgedCount":1,"firstAcknowledgedAt":1,"lastAcknowledgedAt":2}"#
+}
+
+priv fn hnt_gap_json() -> str {
+    r#"{"token":"gap2:e11111111-1111-1111-1111-111111111111","source":"exact","reason":"thread-events","refusedEvents":7,"refusedBytes":1024,"createdAt":3}"#
+}
+
+priv fn hnt_upgrade_invalid(value: str) -> bool {
+    let parsed: Option<str> = try history_notice_upgrade_url(value)
+    parsed.is_none()
+}
+
+priv fn hnt_gap_read_invalid(text: str) -> bool {
+    let parsed: Option<HistoryGapReadResult> = try history_gap_read_result(text)
+    parsed.is_none()
+}
+
+priv fn hnt_ack_invalid(text: str) -> bool {
+    let parsed: Option<HistoryGapAckResult> = try history_gap_ack_result(text)
+    parsed.is_none()
+}
+
+test "history notice: adds the notices=v1 declaration to a WS upgrade URL" {
+    assert history_notice_upgrade_url("wss://host/ws?ticket=t")? == "wss://host/ws?ticket=t&notices=v1"
+    let declared = history_notice_upgrade_url("wss://host/ws?ticket=t")?
+    assert history_notice_upgrade_url(declared)? == declared
+    assert history_notice_upgrade_url("wss://host/ws?ticket=t&notices=v0&x=1")? == "wss://host/ws?ticket=t&notices=v1&x=1"
+    assert history_notice_upgrade_url("wss://host/ws?ticket=t#frag")? == "wss://host/ws?ticket=t&notices=v1#frag"
+    assert history_notice_upgrade_url("ws://127.0.0.1:9000/ws?ticket=t")? == "ws://127.0.0.1:9000/ws?ticket=t&notices=v1"
+    for bad in [
+        "", "http://host/ws?ticket=t", "wss://", "/ws?ticket=t",
+        "wss://host/ws?ticket=t#frag ment", "wss://user@host/ws?ticket=t"
+    ] {
+        assert hnt_upgrade_invalid(bad)
+    }
+}
+
+test "history notice: decodes gap descriptors and read results and rejects malformed payloads" {
+    let read = history_gap_read_result(
+        "{\"gap\":${hnt_gap_json()},\"notice\":${hnt_notice_json()}}")?
+    let .Some(gap) = read.gap else { assert false; return }
+    assert gap.token == "gap2:e11111111-1111-1111-1111-111111111111"
+    assert gap.source == "exact" && gap.reason == "thread-events"
+    assert gap.refused_events == 7 && gap.refused_bytes == 1024 && gap.created_at == 3
+    let .Some(notice) = read.notice else { assert false; return }
+    assert notice.source == "exact" && notice.reason == "thread-events"
+    assert notice.refused_events == 7 && notice.refused_bytes == 1024
+    assert notice.acknowledged_count == 1
+    assert notice.first_acknowledged_at == 1 && notice.last_acknowledged_at == 2
+    let empty = history_gap_read_result("{\"gap\":null,\"notice\":null}")?
+    assert empty.gap.is_none() && empty.notice.is_none()
+    let suspect = history_gap_descriptor(std.json.Cursor.new(
+        "{\"token\":\"gap2:s1\",\"source\":\"suspect\",\"reason\":\"unclean-epoch\",\"refusedEvents\":0,\"refusedBytes\":0,\"createdAt\":0}"))?
+    assert suspect.source == "suspect" && suspect.reason == "unclean-epoch" && suspect.created_at == 0
+    assert hnt_gap_read_invalid("{\"gap\":null}")
+    assert hnt_gap_read_invalid("{\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":{},\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":{\"token\":\"\",\"source\":\"exact\",\"reason\":\"thread-events\",\"refusedEvents\":0,\"refusedBytes\":0,\"createdAt\":0},\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":{\"token\":\"gap2:s1\",\"source\":\"future\",\"reason\":\"thread-events\",\"refusedEvents\":0,\"refusedBytes\":0,\"createdAt\":0},\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":{\"token\":\"gap2:s1\",\"source\":\"exact\",\"reason\":\"future\",\"refusedEvents\":0,\"refusedBytes\":0,\"createdAt\":0},\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":{\"token\":\"gap2:s1\",\"source\":\"exact\",\"reason\":\"thread-events\",\"refusedEvents\":-1,\"refusedBytes\":0,\"createdAt\":0},\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":{\"token\":\"gap2:s1\",\"source\":\"exact\",\"reason\":\"thread-events\",\"refusedEvents\":0,\"refusedBytes\":0,\"createdAt\":9007199254740992},\"notice\":null}")
+    assert hnt_gap_read_invalid("{\"gap\":null,\"notice\":{\"kind\":\"history-incomplete\",\"source\":\"exact\",\"reason\":\"thread-events\",\"refusedEvents\":0,\"refusedBytes\":0,\"acknowledgedCount\":0,\"firstAcknowledgedAt\":0,\"lastAcknowledgedAt\":0}}")
+    assert hnt_gap_read_invalid("{\"gap\":null,\"notice\":null} {}")
+    assert hnt_gap_read_invalid("[]")
+    assert hnt_gap_read_invalid("not json")
+}
+
+test "history notice: decodes acknowledge outcomes and builds canonical gap requests" {
+    let applied_text = "{\"outcome\":\"applied\",\"notice\":${hnt_notice_json()},\"descriptor\":${hnt_gap_json()},\"supersededAcceptedEvents\":2}"
+    let applied = history_gap_ack_result(applied_text)?
+    assert applied.outcome == .Applied && applied.superseded_accepted_events == 2
+    let .Some(applied_notice) = applied.notice else { assert false; return }
+    assert applied_notice.refused_events == 7 && applied_notice.acknowledged_count == 1
+    let .Some(applied_descriptor) = applied.descriptor else { assert false; return }
+    assert applied_descriptor.token == "gap2:e11111111-1111-1111-1111-111111111111"
+    assert applied.current.is_none()
+    let already = history_gap_ack_result(
+        "{\"outcome\":\"already\",\"notice\":${hnt_notice_json()}}")?
+    assert already.outcome == .Already && already.notice.is_some()
+    let stale = history_gap_ack_result(
+        "{\"outcome\":\"stale\",\"current\":{\"token\":\"gap2:e22222222-2222-2222-2222-222222222222\",\"source\":\"exact\",\"reason\":\"thread-events\",\"refusedEvents\":9,\"refusedBytes\":1024,\"createdAt\":4}}")?
+    let .Some(current) = stale.current else { assert false; return }
+    assert stale.outcome == .Stale && current.token == "gap2:e22222222-2222-2222-2222-222222222222"
+    assert current.refused_events == 9 && stale.notice.is_none()
+    let cleared = history_gap_ack_result("{\"outcome\":\"stale\",\"current\":null}")?
+    assert cleared.outcome == .Stale && cleared.current.is_none()
+    assert hnt_ack_invalid("{\"outcome\":\"applied\",\"notice\":${hnt_notice_json()},\"supersededAcceptedEvents\":0}")
+    assert hnt_ack_invalid("{\"outcome\":\"applied\",\"descriptor\":${hnt_gap_json()},\"supersededAcceptedEvents\":0}")
+    assert hnt_ack_invalid("{\"outcome\":\"applied\",\"notice\":${hnt_notice_json()},\"descriptor\":${hnt_gap_json()},\"supersededAcceptedEvents\":-1}")
+    assert hnt_ack_invalid("{\"outcome\":\"already\"}")
+    assert hnt_ack_invalid("{\"outcome\":\"stale\"}")
+    assert hnt_ack_invalid("{\"outcome\":\"future\",\"notice\":null}")
+    assert hnt_ack_invalid("{\"outcome\":\"already\",\"notice\":${hnt_notice_json()}} {}")
+    assert history_gap_path("thread space")? == "/api/threads/thread%20space/runtime/gap?notices=v1"
+    assert history_gap_path("rt-1")? == "/api/threads/rt-1/runtime/gap?notices=v1"
+    assert history_gap_ack_path("rt-1")? == "/api/threads/rt-1/runtime/gap/acknowledge?notices=v1"
+    let body = history_gap_ack_body("rt-1", "gap2:s1")?
+    let parsed = std.json.Cursor.new(body)
+    assert parsed.field("threadId")?.as_str()? == "rt-1"
+    assert parsed.field("episodeToken")?.as_str()? == "gap2:s1"
+    let bad_path: Option<str> = try history_gap_path("")
+    assert bad_path.is_none()
+    let bad_ack_path: Option<str> = try history_gap_ack_path("")
+    assert bad_ack_path.is_none()
+    let bad_body: Option<str> = try history_gap_ack_body("rt-1", "")
+    assert bad_body.is_none()
+    let bad_body2: Option<str> = try history_gap_ack_body("", "gap2:s1")
+    assert bad_body2.is_none()
+}

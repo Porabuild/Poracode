@@ -1,0 +1,103 @@
+namespace state
+
+// ---------------------------------------------------------------------------
+// Tool rail projection
+
+@derive(Copy, Eq)
+pub enum ThreadTool { Git, Files, Terminal, Notes, Devices, ThreadInfo }
+
+pub fn ThreadTool.id(t: ThreadTool) -> str {
+    match t {
+        .Git => "git"
+        .Files => "files"
+        .Terminal => "terminal"
+        .Notes => "notes"
+        .Devices => "devices"
+        .ThreadInfo => "thread-info"
+    }
+}
+
+pub fn ThreadTool.msgid(t: ThreadTool) -> str {
+    match t {
+        .Git => "Git"
+        .Files => "Files"
+        .Terminal => "Terminal"
+        .Notes => "Notes"
+        .Devices => "Devices"
+        .ThreadInfo => "Thread info"
+    }
+}
+
+pub fn thread_tool_from_id(id: str) -> Option<ThreadTool> {
+    match id {
+        "git" => .Some(.Git)
+        "files" => .Some(.Files)
+        "terminal" => .Some(.Terminal)
+        "notes" => .Some(.Notes)
+        "devices" => .Some(.Devices)
+        "thread-info" => .Some(.ThreadInfo)
+        _ => .None
+    }
+}
+
+pub struct ThreadToolItem {
+    pub tool: ThreadTool = .Git
+    pub id: str
+    pub label: str
+    pub active: bool = false
+    pub disabled: bool = false
+    pub disabled_reason: str = ""
+}
+
+@derive(Copy)
+pub struct ThreadToolFlags {
+    pub worktree_pending: bool = false
+    pub git_active: bool = false
+    pub files_active: bool = false
+    pub terminal_active: bool = false
+    pub notes_active: bool = false
+    pub devices_active: bool = false
+    pub thread_info_active: bool = false
+}
+
+/// Build the per-thread tool entries. Git/Files are hidden on the home scope;
+/// a pending worktree disables the thread-scoped tools with the shared reason.
+pub fn thread_tool_items(project: Option<Project>, flags: ThreadToolFlags, catalog: Catalog) -> Vec<ThreadToolItem> {
+    let out: Vec<ThreadToolItem> = []
+    let home_scope = if project is .Some(p) { p.id == "__lightcode_home__" } else { false }
+    let reason = catalog.text("Creating worktree…").to_owned()
+    if !home_scope {
+        out.push(ThreadToolItem {
+            tool: .Git, id: "git", label: catalog.text("Git").to_owned(),
+            active: flags.git_active, disabled: flags.worktree_pending, disabled_reason: if flags.worktree_pending { reason.clone() } else { "" }
+        })
+        out.push(ThreadToolItem {
+            tool: .Files, id: "files", label: catalog.text("Files").to_owned(),
+            active: flags.files_active, disabled: flags.worktree_pending, disabled_reason: if flags.worktree_pending { reason.clone() } else { "" }
+        })
+    }
+    out.push(ThreadToolItem {
+        tool: .Terminal, id: "terminal", label: catalog.text("Terminal").to_owned(),
+        active: flags.terminal_active, disabled: flags.worktree_pending, disabled_reason: if flags.worktree_pending { reason.clone() } else { "" }
+    })
+    out.push(ThreadToolItem {
+        tool: .Notes, id: "notes", label: catalog.text("Notes").to_owned(),
+        active: flags.notes_active
+    })
+    out.push(ThreadToolItem {
+        tool: .Devices, id: "devices", label: catalog.text("Devices").to_owned(),
+        active: flags.devices_active
+    })
+    out.push(ThreadToolItem {
+        tool: .ThreadInfo, id: "thread-info", label: catalog.text("Thread info").to_owned(),
+        active: flags.thread_info_active
+    })
+    move out
+}
+
+pub fn thread_tool_find(items: Vec<ThreadToolItem>, id: str) -> Option<ThreadToolItem> {
+    for item in items {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}

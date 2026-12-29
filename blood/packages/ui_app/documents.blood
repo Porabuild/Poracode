@@ -25,5 +25,6 @@ fn Model.apply_prompt_edit(mut s:Model,change:ui.FieldChange) -> bool {
     if !s.can_edit() || !s.composer.current.doc.apply(change) {return false}
     if !s.quick_drawing && !(change.operation is .Select) {s.news.typing()}
     s.composer.current.invalid=false
+    s.update_palette()
     true
 }

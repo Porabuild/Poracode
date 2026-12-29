@@ -1,0 +1,438 @@
+namespace state
+
+priv fn gcp_status(branch: str) -> GitCacheStatus {
+    GitCacheStatus {
+        status: protocol.GitStatus {
+            repo: true, full: true, branch: branch.clone(), tracking: "origin/main",
+            has_remote: true, remote: "owner/repo"
+        }
+        remote_info: .Some(protocol.RemoteInfo {
+            url: "https://github.com/owner/repo.git", platform: "github", owner: "owner", repo: "repo"
+        })
+    }
+}
+
+priv fn gcp_pr(number: u64, state: str, title: str, checks: str, updated: str) -> protocol.GitRefreshPr {
+    git_cache_pr_from_data(protocol.PrData {
+        number, state: state.clone(), title: title.clone(), url: "https://example.test/pull/$number",
+        base_branch: "main", is_draft: false, checks_status: checks.clone(), updated_at: updated.clone()
+    })
+}
+
+priv fn gcp_details(checks: Vec<protocol.Check>) -> protocol.Details {
+    protocol.Details {
+        number: 42, title: "Fresh title", body: "", base_branch: "main", head_branch: "feature",
+        additions: 1, deletions: 0, changed_files: 1, checks: checks.clone()
+    }
+}
+
+priv fn gcp_pr_at(store: GitCacheStore, key: str) -> Option<protocol.GitRefreshPr> {
+    if store.state.pr_data.get_view(key) is .Some(slot) {
+        match slot.to_owned() {
+            .Current { pr } => return .Some(pr.clone())
+            _ => return .None
+        }
+    }
+    .None
+}
+
+priv fn gcp_detail_at(store: GitCacheStore, key: str) -> Option<GitCacheDetail> {
+    if store.pr_details.get_view(key) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+priv fn gcp_polling_at(store: GitCacheStore, key: str) -> Option<GithubPollingProblem> {
+    if store.github_polling_problems.get_view(key) is .Some(value) {
+        return value.to_owned()
+    }
+    .None
+}
+
+priv fn gcp_slot_at(store: GitCacheStore, key: str) -> Option<str> {
+    if store.state.pr_data.get_view(key) is .Some(slot) {
+        match slot.to_owned() {
+            .Missing => return .Some("missing")
+            .Empty => return .Some("empty")
+            .Current { pr } => return .Some(pr.data.state.clone())
+        }
+    }
+    .None
+}
+
+test "projects and clears host polling problems across recovery and old snapshot reconnects" {
+    let problem = GithubPollingProblem { kind: "authentication", execution_host: "server", retry_at: "later" }
+    let snapshot = GitReadSnapshot { revision: 0 }
+    let _ = snapshot.projects.insert(git_cache_project_key("host", "project"), GitReadProject {
+        host_id: "host", project_id: "project", polling_problem: .Some(problem), refreshed_at: "now"
+    })
+    let store = git_cache_store_new()
+    let _ = git_cache_project_read_model(mut store, snapshot, .None)
+    if gcp_polling_at(store, "project") is .Some(found) {
+        assert found.kind == "authentication" && found.execution_host == "server" && found.retry_at == "later"
+    } else { assert false }
+    let cleared = GitReadSnapshot { revision: 0 }
+    let _ = cleared.projects.insert(git_cache_project_key("host", "project"), GitReadProject {
+        host_id: "host", project_id: "project", refreshed_at: "later"
+    })
+    let _ = git_cache_project_read_model(mut store, cleared, .None)
+    assert store.github_polling_problems.contains("project") && gcp_polling_at(store, "project") is .None
+    let _ = git_cache_project_read_model(mut store, snapshot, .None)
+    assert gcp_polling_at(store, "project") is .Some(_)
+    git_cache_store_reset(mut store)
+    assert store.github_polling_problems.is_empty()
+}
+
+test "projects a canonical PR update into the existing worktree panel cache" {
+    let target_ref_key = git_cache_target_key("desktop-1", "project-1", "/repo/worktree")
+    let pr_key = git_cache_pr_key("desktop-1", "project-1", 42)
+    let pr = gcp_pr(42, "open", "Fresh title", "SUCCESS", "2026-07-28T00:00:00.000Z")
+    let details = gcp_details([protocol.Check {
+        name: "build", state: "COMPLETED", conclusion: "SUCCESS"
+    }])
+    let snapshot = GitReadSnapshot { revision: 3 }
+    let _ = snapshot.targets.insert(target_ref_key, GitReadTarget {
+        host_id: "desktop-1", project_id: "project-1", worktree_path: "/repo/worktree",
+        pull_request_key: .Linked { key: pr_key.clone() }, refreshed_at: "2026-07-28T00:00:00.000Z"
+    })
+    let _ = snapshot.pull_requests.insert(pr_key, GitReadPullRequest {
+        host_id: "desktop-1", project_id: "project-1", pr_number: 42, data: pr,
+        details: .Some(details), refreshed_at: "2026-07-28T00:00:00.000Z"
+    })
+    let store = git_cache_store_new()
+    let _ = git_cache_project_read_model(mut store, snapshot, .None)
+    if gcp_pr_at(store, "/repo/worktree") is .Some(found) {
+        assert found.data.title == "Fresh title" && found.data.checks_status == "SUCCESS"
+    } else { assert false }
+    if gcp_detail_at(store, "project-1#42") is .Some(detail) {
+        assert detail.details.checks.len() == 1 && detail.details.checks[0].name == "build" &&
+            detail.details.checks[0].state == "COMPLETED" && detail.details.checks[0].conclusion == "SUCCESS"
+    } else { assert false }
+}
+
+test "projects the project-root PR under the __branch: key legacy readers use" {
+    let target_key = git_cache_target_key("desktop-1", "project-1", "")
+    let pr_key = git_cache_pr_key("desktop-1", "project-1", 7)
+    let pr = gcp_pr(7, "merged", "Root branch PR", "SUCCESS", "2026-07-28T00:00:00.000Z")
+    let snapshot = GitReadSnapshot { revision: 1 }
+    let _ = snapshot.targets.insert(target_key, GitReadTarget {
+        host_id: "desktop-1", project_id: "project-1",
+        pull_request_key: .Linked { key: pr_key.clone() }, refreshed_at: "2026-07-28T00:00:00.000Z"
+    })
+    let _ = snapshot.pull_requests.insert(pr_key, GitReadPullRequest {
+        host_id: "desktop-1", project_id: "project-1", pr_number: 7, data: pr,
+        refreshed_at: "2026-07-28T00:00:00.000Z"
+    })
+    let store = git_cache_store_new()
+    let _ = git_cache_project_read_model(mut store, snapshot, .None)
+    if gcp_pr_at(store, "__branch:project-1") is .Some(found) {
+        assert found.data.number == 7 && found.data.state == "merged"
+    } else { assert false }
+    assert !store.state.pr_data.contains("project-1")
+}
+
+test "clears the __branch: key when the project root loses its PR" {
+    let store = git_cache_store_new()
+    let existing: protocol.GitRefreshSlot = .Current {
+        pr: gcp_pr(7, "open", "Root branch PR", "", "2026-07-28T00:00:00.000Z")
+    }
+    let _ = git_cache_store_set_pr_data(mut store, "__branch:project-1", existing)
+    let target_key = git_cache_target_key("desktop-1", "project-1", "")
+    let snapshot = GitReadSnapshot { revision: 2 }
+    let _ = snapshot.targets.insert(target_key, GitReadTarget {
+        host_id: "desktop-1", project_id: "project-1",
+        pull_request_key: .Cleared, refreshed_at: "2026-07-28T00:00:00.000Z"
+    })
+    let _ = git_cache_project_read_model(mut store, snapshot, .None)
+    assert gcp_slot_at(store, "__branch:project-1") == .Some("empty")
+}
+
+test "clears a failed lookup once the host answers for the branch" {
+    let target_key = git_cache_target_key("host", "project", "/wt")
+    let error_key = protocol.branch_pr_key("project", "topic")
+    let target = GitReadTarget {
+        host_id: "host", project_id: "project", worktree_path: "/wt",
+        status: .Some(gcp_status("topic")), refreshed_at: "now"
+    }
+    let waiting = GitReadSnapshot { revision: 0 }
+    let _ = waiting.targets.insert(target_key.clone(), target.clone())
+    let store = git_cache_store_new()
+    let _ = git_cache_store_set_pr_lookup_error(mut store, error_key, .Some("No access"))
+    let _ = git_cache_project_read_model(mut store, waiting, .None)
+    assert store.pr_lookup_errors.get_view(error_key.clone()) is .Some(_)
+    let answered = GitReadSnapshot { revision: 0 }
+    let linked = target.clone()
+    linked.pull_request_key = .Cleared
+    let _ = answered.targets.insert(target_key, linked)
+    let _ = git_cache_project_read_model(mut store, answered, .Some(waiting))
+    assert store.pr_lookup_errors.get_view(error_key) is .None
+}
+
+priv fn gcp_model_pr(host: str, project: str, number: u64, title: str) -> GitReadPullRequest {
+    GitReadPullRequest {
+        host_id: host.clone(), project_id: project.clone(), pr_number: number,
+        data: gcp_pr(number, "open", title, "", "2026-07-28T12:00:00.000Z"),
+        refreshed_at: "2026-07-28T12:00:00.000Z"
+    }
+}
+
+priv fn gcp_target(host: str, project: str, worktree: str, pr_key: str) -> GitReadTarget {
+    GitReadTarget {
+        host_id: host.clone(), project_id: project.clone(), worktree_path: worktree.clone(),
+        pull_request_key: .Linked { key: pr_key.clone() }, refreshed_at: "2026-07-28T12:00:00.000Z"
+    }
+}
+
+test "updates every target consumer when the canonical PR entity changes" {
+    let target_key = git_cache_target_key("host-a", "project-a", "/repo/worktree")
+    let pr_key = git_cache_pr_key("host-a", "project-a", 42)
+    let model = git_read_model_new()
+    let first = GitReadPatch { revision: 1 }
+    let _ = first.targets.insert(target_key.clone(), gcp_target("host-a", "project-a", "/repo/worktree", pr_key))
+    let _ = first.pull_requests.insert(pr_key.clone(), gcp_model_pr("host-a", "project-a", 42, "Old title"))
+    assert git_read_model_apply_patch(mut model, first) && model.host_available
+    if git_read_model_pr_for_target(model, target_key) is .Some(pr) {
+        assert pr.data.data.title == "Old title"
+    } else { assert false }
+    let second = GitReadPatch { revision: 2 }
+    let _ = second.pull_requests.insert(pr_key.clone(), gcp_model_pr("host-a", "project-a", 42, "New title"))
+    assert git_read_model_apply_patch(mut model, second)
+    if git_read_model_pr_for_target(model, target_key) is .Some(pr) {
+        assert pr.data.data.title == "New title"
+    } else { assert false }
+    let stale = GitReadPatch { revision: 1 }
+    let _ = stale.pull_requests.insert(pr_key, gcp_model_pr("host-a", "project-a", 42, "Stale title"))
+    assert !git_read_model_apply_patch(mut model, stale)
+    if git_read_model_pr_for_target(model, git_cache_target_key("host-a", "project-a", "/repo/worktree")) is .Some(pr) {
+        assert pr.data.data.title == "New title"
+    } else { assert false }
+}
+
+test "distinguishes a modern host's empty revision-zero snapshot from no host model" {
+    let model = git_read_model_new()
+    assert !model.host_available
+    assert git_read_model_replace_snapshot(mut model, GitReadSnapshot { revision: 0 })
+    assert model.host_available
+    git_read_model_reset(mut model)
+    assert !model.host_available && model.snapshot.revision == 0
+}
+
+test "isolates equal project and worktree identifiers across hosts" {
+    let target_a = git_cache_target_key("host-a", "project-a", "/repo/worktree")
+    let target_b = git_cache_target_key("host-b", "project-a", "/repo/worktree")
+    let pr_a = git_cache_pr_key("host-a", "project-a", 42)
+    let pr_b = git_cache_pr_key("host-b", "project-a", 42)
+    assert target_a != target_b && pr_a != pr_b
+    let model = git_read_model_new()
+    let patch = GitReadPatch { revision: 1 }
+    let _ = patch.targets.insert(target_a.clone(), gcp_target("host-a", "project-a", "/repo/worktree", pr_a))
+    let _ = patch.targets.insert(target_b.clone(), gcp_target("host-b", "project-a", "/repo/worktree", pr_b))
+    let _ = patch.pull_requests.insert(pr_a.clone(), gcp_model_pr("host-a", "project-a", 42, "Host A"))
+    let _ = patch.pull_requests.insert(pr_b.clone(), gcp_model_pr("host-b", "project-a", 42, "Host B"))
+    assert git_read_model_apply_patch(mut model, patch)
+    if git_read_model_pr_for_target(model, target_a) is .Some(pr) {
+        assert pr.data.data.title == "Host A"
+    } else { assert false }
+    if git_read_model_pr_for_target(model, target_b) is .Some(pr) {
+        assert pr.data.data.title == "Host B"
+    } else { assert false }
+}
+
+test "git read model: applies and removes project pull request lists" {
+    let key = git_cache_project_key("host-a", "project-a")
+    let model = git_read_model_new()
+    let patch = GitReadPatch { revision: 1 }
+    let list = GitReadProjectPullRequestList {
+        host_id: "host-a", project_id: "project-a",
+        pull_request_keys: ["pr-1", "pr-2"], viewer_login: "alice", refreshed_at: "now"
+    }
+    let _ = patch.project_pull_request_lists.insert(key.clone(), list.clone())
+    assert git_read_model_apply_patch(mut model, patch)
+    if model.snapshot.project_pull_request_lists.get_view(key.clone()) is .Some(found) {
+        assert found.pull_request_keys == ["pr-1", "pr-2"] && found.viewer_login == "alice"
+    } else { assert false }
+    let updated = GitReadPatch { revision: 2 }
+    updated.project_pull_request_lists.insert(key.clone(), GitReadProjectPullRequestList {
+        host_id: "host-a", project_id: "project-a",
+        pull_request_keys: ["pr-3"], viewer_login: "", refreshed_at: "later"
+    })
+    assert git_read_model_apply_patch(mut model, updated)
+    if model.snapshot.project_pull_request_lists.get_view(key.clone()) is .Some(found) {
+        assert found.pull_request_keys == ["pr-3"]
+    } else { assert false }
+    let removed = GitReadPatch { revision: 3 }
+    removed.remove_project_pull_request_lists.push(key.clone())
+    assert git_read_model_apply_patch(mut model, removed)
+    assert model.snapshot.project_pull_request_lists.is_empty()
+}
+
+priv fn gcp_read_snapshot(host: str, epoch: str, revision: u64, behind: i64) -> GitReadSnapshot {
+    let snapshot = GitReadSnapshot { host_id: host.clone(), epoch: epoch.clone(), revision }
+    let status = gcp_status("main")
+    status.status.behind = behind
+    let _ = snapshot.projects.insert(git_cache_project_key(host, "project"), GitReadProject {
+        host_id: host.clone(), project_id: "project", status: .Some(status), refreshed_at: "now"
+    })
+    move snapshot
+}
+
+test "git read model accepts lower revisions on a new snapshot epoch and fences retired and missing identity" {
+    let model = git_read_model_new()
+    assert git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "epoch-1", 4, 4))
+    assert model.host_available && model.snapshot.revision == 4 && model.snapshot.epoch == "epoch-1"
+    assert !git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "epoch-1", 1, 9))
+    assert model.snapshot.revision == 4 && model.snapshot.epoch == "epoch-1"
+    let missing = GitReadSnapshot { host_id: "host", epoch: "", revision: 3 }
+    assert !git_read_model_replace_snapshot(mut model, missing)
+    assert model.snapshot.revision == 4
+    assert git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "epoch-2", 1, 1))
+    assert model.snapshot.revision == 1 && model.snapshot.epoch == "epoch-2"
+    assert !git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "epoch-1", 99, 9))
+    assert model.snapshot.revision == 1 && model.snapshot.epoch == "epoch-2"
+    let missing_after_epoch = GitReadSnapshot { host_id: "host", epoch: "", revision: 0 }
+    assert !git_read_model_replace_snapshot(mut model, missing_after_epoch)
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "epoch-1", revision: 100
+    })
+    assert model.snapshot.revision == 1
+    assert git_read_model_replace_snapshot(mut model, gcp_read_snapshot("other", "epoch-2", 0, 0))
+    assert model.snapshot.host_id == "other" && model.snapshot.revision == 0
+    assert !git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "epoch-2", 50, 7))
+    assert model.snapshot.host_id == "other" && model.snapshot.revision == 0
+    assert git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "epoch-3", 1, 2))
+    assert model.snapshot.host_id == "host" && model.snapshot.epoch == "epoch-3"
+}
+
+test "git read model enforces same owner monotonic patches and fences old epoch callbacks" {
+    let model = git_read_model_new()
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 0
+    })
+    assert !model.host_available
+    assert git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 1
+    })
+    assert model.host_available && model.snapshot.revision == 1 && model.snapshot.host_id == "host" &&
+        model.snapshot.epoch == "e1"
+    assert git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 2
+    })
+    assert model.snapshot.revision == 2
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 2
+    })
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 1
+    })
+    assert !git_read_model_apply_patch(mut model, GitReadPatch { revision: 2 })
+    assert git_read_model_apply_patch(mut model, GitReadPatch { revision: 3 })
+    assert model.snapshot.revision == 3 && model.snapshot.epoch == "e1"
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e2", revision: 9
+    })
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "other", epoch: "e1", revision: 9
+    })
+    assert model.snapshot.revision == 3
+    assert git_read_model_replace_snapshot(mut model, gcp_read_snapshot("host", "e2", 1, 1))
+    assert model.snapshot.revision == 1 && model.snapshot.epoch == "e2"
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 9
+    })
+    assert !git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e3", revision: 9
+    })
+    assert git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e2", revision: 2
+    })
+    assert model.snapshot.revision == 2
+    git_read_model_reset(mut model)
+    assert git_read_model_apply_patch(mut model, GitReadPatch {
+        host_id: "host", epoch: "e1", revision: 1
+    })
+    assert model.snapshot.epoch == "e1" && model.snapshot.revision == 1
+}
+
+test "remote project read model prefixes legacy keys and keeps equal identifiers isolated" {
+    let target_key = git_cache_target_key("desktop-1", "project-1", "/repo/worktree")
+    let pr_key = git_cache_pr_key("desktop-1", "project-1", 42)
+    let pr = gcp_pr(42, "open", "Remote title", "SUCCESS", "2026-07-28T00:00:00.000Z")
+    let details = gcp_details([protocol.Check {
+        name: "build", state: "COMPLETED", conclusion: "SUCCESS"
+    }])
+    let snapshot = GitReadSnapshot { host_id: "desktop-1", epoch: "e1", revision: 2 }
+    let _ = snapshot.projects.insert(git_cache_project_key("desktop-1", "project-1"), GitReadProject {
+        host_id: "desktop-1", project_id: "project-1", status: .Some(gcp_status("main")),
+        refreshed_at: "now"
+    })
+    let _ = snapshot.targets.insert(target_key, GitReadTarget {
+        host_id: "desktop-1", project_id: "project-1", worktree_path: "/repo/worktree",
+        pull_request_key: .Linked { key: pr_key.clone() }, refreshed_at: "now"
+    })
+    let _ = snapshot.pull_requests.insert(pr_key, GitReadPullRequest {
+        host_id: "desktop-1", project_id: "project-1", pr_number: 42, data: pr,
+        details: .Some(details), refreshed_at: "now"
+    })
+    let store = git_cache_store_new()
+    assert git_cache_remote_project_read_model(mut store, "desktop-1", snapshot, .None)
+    assert store.state.statuses.contains("remote:desktop-1:project:project-1")
+    assert !store.state.statuses.contains("project-1")
+    if gcp_pr_at(store, "/repo/worktree") is .Some(found) {
+        assert found.data.title == "Remote title"
+    } else { assert false }
+    if gcp_detail_at(store, "remote:desktop-1:project:project-1#42") is .Some(detail) {
+        assert detail.details.title == "Fresh title"
+    } else { assert false }
+}
+
+test "summary projection updates worktree status and prunes removed membership" {
+    let members = std.OrderedMap.new<str, GitCacheMember>()
+    let _ = members.insert("thread-1", GitCacheMember {
+        project: "project-1", worktree_path: "/repo/worktree"
+    })
+    let tracker = GitSummaryTracker {}
+    let store = git_cache_store_new()
+    let full = gcp_status("main")
+    full.status.staged = []
+    full.status.unstaged = [protocol.FileChange {
+        path: "a.ts", old_path: "", status: "M", staged: false,
+        additions: 2, deletions: 1, counts: "+2 −1"
+    }]
+    full.status.additions = 2
+    full.status.deletions = 1
+    let _ = git_cache_store_set_worktree_status(mut store, "/repo/worktree", full)
+    let parsed: Option<protocol.Summary> = try protocol.summary(std.json.Cursor.new(
+        "{\"isRepo\":true,\"branch\":\"main\",\"totalInsertions\":2,\"totalDeletions\":1,\"ahead\":1,\"behind\":0,\"pr\":null}"))
+    let .Some(summary) = parsed else { assert false; return }
+    let summaries = std.OrderedMap.new<str, protocol.Summary>()
+    let _ = summaries.insert("thread-1", summary)
+    assert git_cache_apply_summaries(mut tracker, mut store, "d1", members, summaries)
+    if store.state.worktree_statuses.get_view("/repo/worktree") is .Some(status) {
+        assert status.status.behind == 0 && status.status.ahead == 1 && status.status.full &&
+            status.status.unstaged.len() == 1 && status.status.unstaged[0].additions == 2 &&
+            status.status.additions == 2
+    } else { assert false }
+    assert tracker.applied.contains("thread-1")
+    let empty = std.OrderedMap.new<str, protocol.Summary>()
+    let _ = git_cache_apply_summaries(mut tracker, mut store, "d1", members, empty)
+    assert tracker.applied.contains("thread-1")
+    let no_members = std.OrderedMap.new<str, GitCacheMember>()
+    git_cache_prune_summaries(mut tracker, no_members)
+    assert !tracker.applied.contains("thread-1")
+}
+
+test "restores a locally cleared worktree status from an unchanged host snapshot" {
+    let target_key = git_cache_target_key("host-a", "project-a", "/repo/worktree")
+    let snapshot = GitReadSnapshot { host_id: "host-a", epoch: "epoch-1", revision: 2 }
+    let target = GitReadTarget {
+        host_id: "host-a", project_id: "project-a", worktree_path: "/repo/worktree",
+        status: .Some(gcp_status("main")), refreshed_at: "now"
+    }
+    let _ = snapshot.targets.insert(target_key, target)
+    let store = git_cache_store_new()
+    assert git_cache_remote_project_read_model(mut store, "host-a", snapshot, .None)
+    assert store.state.worktree_statuses.contains("/repo/worktree")
+    git_cache_store_clear_worktree_status(mut store, "/repo/worktree")
+    assert !store.state.worktree_statuses.contains("/repo/worktree")
+    assert git_cache_remote_project_read_model(mut store, "host-a", snapshot.clone(), .Some(snapshot))
+    assert store.state.worktree_statuses.contains("/repo/worktree")
+}

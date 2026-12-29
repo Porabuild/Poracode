@@ -1,0 +1,222 @@
+namespace state
+
+/// Complete the controller's own desktop snapshot capture intent. The reply
+/// is accepted only for the live matching authority, generation and
+/// experiment revision; a changed hash or changed record refuses the merge.
+pub fn trial_winner_complete_snapshot(mut w: TrialWinner, mut c: Connection, mut experiments: Experiments,
+    id: u64, ok: bool, data: str) -> bool {
+    if !w.active || w.kind != .Merge || w.phase != .WaitingSnapshot ||
+        !w.inflight_taken || w.inflight_id != id { return false }
+    if !CatalogAuthority.matches(w.owner, c) || c.phase != .Live || !c.experiment_authority() { return false }
+    w.inflight_taken = false
+    w.inflight_id = 0
+    if !ok {
+        let detail = protocol.trial_winner_error_message(data)
+        let message = if detail.is_empty() { "The candidate snapshot could not be verified." } else { detail }
+        tw_fail(mut w, mut c, .SnapshotUnavailable, message)
+        return true
+    }
+    let parsed = protocol.judge_review_snapshot_result(data)
+    let .Some(result) = parsed else {
+        tw_fail(mut w, mut c, .Invalid, "The candidate snapshot response was invalid.")
+        return true
+    }
+    if experiments.revision != w.snapshot_revision || experiments.revision_seq != w.snapshot_seq {
+        tw_fail(mut w, mut c, .Stale, "The experiment changed while its candidate snapshot was being verified.")
+        return true
+    }
+    let .Some(index) = experiments.find_index(w.experiment_id) else {
+        tw_fail(mut w, mut c, .Stale, "The experiment changed while its candidate snapshot was being verified.")
+        return true
+    }
+    let current = experiments.records[index].clone()
+    let current_crown = if current.crown is .Some(crown) { crown.encode() } else { "" }
+    if current_crown != w.snapshot_crown_json {
+        tw_fail(mut w, mut c, .Stale, "The experiment changed while its candidate snapshot was being verified.")
+        return true
+    }
+    if w.requires_snapshot_hash && result.hash != w.snapshot_expected_hash {
+        tw_fail(mut w, mut c, .SnapshotChanged, "The candidates changed after judging. Compare them again.")
+        return true
+    }
+    let head = protocol.trial_winner_snapshot_head_commit(result, w.winner_thread_id)
+    let .Some(head_commit) = head else {
+        tw_fail(mut w, mut c, .Invalid, "The candidate snapshot response was invalid.")
+        return true
+    }
+    if !protocol.full_commit(head_commit) {
+        tw_fail(mut w, mut c, .Invalid, "The candidate snapshot response was invalid.")
+        return true
+    }
+    w.expected_worktree_commit = head_commit
+    let .Some(candidate) = w.candidate.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment candidate is unavailable.")
+        return true
+    }
+    let payload = protocol.trial_winner_worktree_branch_payload(
+        w.project_location, candidate.worktree_branch)
+    let issued = tw_issue(mut c, "gitGetWorktreeSourceBranch", payload)
+    if !issued.ok {
+        tw_fail_issue(mut w, mut c, issued)
+        return true
+    }
+    w.token = issued.token
+    w.phase = .SourceBranch
+    true
+}
+
+/// Complete the typed retirement handoff. Only the exact candidate order is
+/// accepted; confirmed removals are recorded in the decided experiment record
+/// while failed removals keep their ownership. The parent detaches the
+/// returned `cleaned_thread_ids` and a separate retirement controller owns
+/// every deletion/worktree operation.
+pub fn trial_winner_complete_retirement(mut w: TrialWinner, mut c: Connection, mut experiments: Experiments,
+    id: u64, results: Vec<TrialWinnerRetirementResult>, now_ms: i64) -> bool {
+    if !w.active || w.kind != .Merge || w.phase != .Retiring ||
+        !w.inflight_taken || w.inflight_id != id { return false }
+    if !CatalogAuthority.matches(w.owner, c) || c.phase != .Live || !c.experiment_authority() { return false }
+    w.inflight_taken = false
+    w.inflight_id = 0
+    let .Some(experiment) = w.experiment.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment could not be verified.")
+        return true
+    }
+    if results.len() != experiment.candidates.len() {
+        tw_fail(mut w, mut c, .Invalid, "The candidate cleanup result was invalid.")
+        return true
+    }
+    let cleaned: Vec<str> = []
+    for i in 0..results.len() {
+        if results[i].thread_id != experiment.candidates[i].thread_id {
+            tw_fail(mut w, mut c, .Invalid, "The candidate cleanup result was invalid.")
+            return true
+        }
+        if results[i].removed { cleaned.push(results[i].thread_id.clone()) }
+    }
+    w.cleaned_thread_ids = cleaned.clone()
+    w.cleanup_complete = cleaned.len() == experiment.candidates.len()
+    if !Experiments.ready(experiments, c) {
+        tw_fail(mut w, mut c, .Unavailable, "The experiment state could not be verified.")
+        return true
+    }
+    let .Some(index) = experiments.find_index(w.experiment_id) else {
+        tw_fail(mut w, mut c, .NotFound, "The experiment no longer exists on the host.")
+        return true
+    }
+    let current = experiments.records[index].clone()
+    let stamp = if now_ms > 0 { now_ms } else { c.wall_ms }
+    let at = protocol.iso_from_ms(stamp)
+    let decided_opt = protocol.trial_winner_decided_record(current, w.winner_thread_id, cleaned, at)
+    let .Some(decided) = decided_opt else {
+        tw_fail(mut w, mut c, .NoWinner, "The experiment winner is no longer available.")
+        return true
+    }
+    let rows = protocol.trial_winner_decided_rows(current, cleaned)
+    let body = protocol.replace_body(experiments.revision, decided.encode(), rows)
+    let _ = tw_begin_command(mut w, mut c, "decided", body, .Some(decided), experiments.revision)
+    true
+}
+
+priv fn tw_poll_command(mut w: TrialWinner, mut c: Connection, mut experiments: Experiments) -> bool {
+    let .Some(pending) = w.pending_command.clone() else { return false }
+    if pending.token == 0 { return false }
+    let .Some(reply) = c.receipt(pending.token) else { return false }
+    w.pending_command = .None
+    if reply.ok() {
+        let parsed: Option<str> = try protocol.experiment_command_result(reply.data)
+        let .Some(revision) = parsed else {
+            tw_fail(mut w, mut c, .Invalid, "The experiment state could not be verified.")
+            return true
+        }
+        if revision.is_empty() {
+            tw_fail(mut w, mut c, .Invalid, "The experiment state could not be verified.")
+            return true
+        }
+        if experiments.revision != pending.starting_revision && experiments.revision != revision {
+            tw_fail(mut w, mut c, .Conflict, "The experiment changed on the host while it was being saved. Reload and try again.")
+            return true
+        }
+        experiments.revision = revision
+        if pending.kind == "decided" {
+            let .Some(record) = pending.record.clone() else {
+                tw_fail(mut w, mut c, .Invalid, "The experiment state could not be verified.")
+                return true
+            }
+            experiments.install(record)
+            experiments.local += 1
+            experiments.revision_seq += 1
+            experiments.error = ""
+            experiments.code = ""
+            experiments.status = .Ready
+            w.succeeded = true
+            w.completed = true
+            w.active = false
+            w.phase = .Done
+            w.error_kind = .None
+            w.error = ""
+            tw_emit_refresh(mut w)
+            return true
+        }
+        experiments.remove_confirmed(pending.experiment_id)
+        experiments.local += 1
+        experiments.revision_seq += 1
+        experiments.error = ""
+        experiments.code = ""
+        w.removed_experiment_id = pending.experiment_id.clone()
+        w.released_thread_ids = w.candidate_thread_ids.clone()
+        w.succeeded = true
+        w.completed = true
+        w.active = false
+        w.phase = .Done
+        w.error_kind = .None
+        w.error = ""
+        tw_emit_refresh(mut w)
+        return true
+    }
+    let code = reply.code
+    let error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+    if protocol.trial_winner_command_uncertain(code, error) {
+        if pending.retries < 2 {
+            let path = protocol.trial_winner_command_path(pending.experiment_id)
+            let retried: Option<u64> = try c.request_json("experiment-command", Command {
+                path, body: pending.body.clone(), id: pending.command_id.clone()
+            })
+            let .Some(token) = retried else {
+                tw_fail(mut w, mut c, .Uncertain, "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again.")
+                return true
+            }
+            let next = pending.clone()
+            next.token = token
+            next.retries += 1
+            next.uncertain_seen = true
+            w.pending_command = .Some(next)
+            return true
+        }
+        tw_fail(mut w, mut c, .Uncertain, "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again.")
+        return true
+    }
+    let mapped_kind: TrialWinnerErrorKind = if error == "experiment_not_found" {
+        .NotFound
+    } else if error == "experiments_unavailable" || error == "experiments_desktop_local" {
+        .Unsupported
+    } else if error == "experiment_revision_conflict" {
+        .Conflict
+    } else {
+        .Refused
+    }
+    let mapped: str = if error == "experiment_not_found" {
+        "The experiment no longer exists on the host."
+    } else if error == "experiments_too_large" {
+        "The experiment state is too large to load or change safely."
+    } else if error == "experiments_unavailable" || error == "experiments_desktop_local" {
+        "Experiments are unavailable on this host. The change was not saved."
+    } else if error == "experiment_revision_conflict" {
+        "The experiment changed on the host while it was being saved. Reload and try again."
+    } else if error == "candidate_retirement_unconfirmed" {
+        "A candidate runtime could not be confirmed retired; nothing was deleted."
+    } else {
+        "The desktop's own server refused the change."
+    }
+    tw_fail(mut w, mut c, mapped_kind, "${tw_flow_prefix(w.kind)}${mapped}")
+    true
+}

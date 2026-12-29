@@ -1,0 +1,242 @@
+/// Pure composer draft checkpoint fencing, close-journal reconciliation and
+/// conflict recovery. Every device or browser boundary crosses as a typed
+/// effect: storage reads/writes, journal writes/removals, timers, recovery-copy
+/// admission and asset reclamation. Journal serialization and storage key
+/// naming stay in their adapters; this state machine never performs I/O.
+namespace state
+
+pub const DRAFT_RECONCILE_MSG_WRITE_CONFLICT: str = "Composer draft changed in another window."
+
+pub const DRAFT_RECONCILE_MSG_UNSUPPORTED_VERSION: str = "Unsupported composer draft version."
+
+pub const DRAFT_RECONCILE_MSG_SAVE_FAILED: str = "Composer draft could not be saved."
+
+pub const DRAFT_RECONCILE_CODE_WRITE_CONFLICT: str = "composer_draft_write_conflict"
+
+pub const DRAFT_RECONCILE_CODE_UNSUPPORTED_VERSION: str = "composer_draft_unsupported_version"
+
+pub const DRAFT_RECONCILE_CODE_SAVE_FAILED: str = "composer_draft_save_failed"
+
+pub const DRAFT_RECONCILE_AUTOSAVE_DELAY_MS: u64 = 250
+
+@derive(Copy, Eq)
+pub enum DraftReconcileStorageRole { Record, Legacy, Migration }
+
+/// One snapshot entry supplied by the browser storage adapter. `draft_kind`
+/// and `owner_id` are already decoded from its storage key; this layer treats
+/// the storage namespace and journal wrapper as opaque.
+pub struct DraftReconcileStorageEntry {
+    pub role: DraftReconcileStorageRole = .Record
+    pub draft_kind: str = ""
+    pub owner_id: str = ""
+    pub value: str = ""
+}
+
+/// One decoded journal entry supplied by the journal/storage adapter. `key`
+/// and `raw` are opaque compare-and-remove tokens; `record_json` is the
+/// adapter's normalized serialization of the journal record (or "null" for a
+/// removal journal). Invalid journals keep `name_valid`/`record_valid` false
+/// so this layer preserves them untouched.
+pub struct DraftReconcileJournal {
+    pub key: str = ""
+    pub raw: str = ""
+    pub draft_kind: str = ""
+    pub owner_id: str = ""
+    pub name_valid: bool = false
+    pub base_present: bool = false
+    pub base: str = ""
+    pub removal: bool = false
+    pub record_valid: bool = false
+    pub record: protocol.DraftReconcileRecord = protocol.DraftReconcileRecord {}
+    pub record_json: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum DraftReconcileEffectKind {
+    StorageSet
+    StorageRemove
+    WriteJournal
+    RemoveJournal
+    ScheduleFlush
+    CancelFlush
+    BackupRecovery
+    QueueReclamation
+    ProtectReferences
+    NotifySaveFailed
+}
+
+/// One ordered host effect for the platform adapter to apply.
+pub struct DraftReconcileEffect {
+    pub kind: DraftReconcileEffectKind = .StorageSet
+    pub role: DraftReconcileStorageRole = .Record
+    pub draft_kind: str = ""
+    pub owner_id: str = ""
+    pub value: str = ""
+    pub key: str = ""
+    pub raw: str = ""
+    pub writer_id: str = ""
+    pub base_present: bool = false
+    pub base: str = ""
+    pub removal: bool = false
+    pub record: protocol.DraftReconcileRecord = protocol.DraftReconcileRecord {}
+    pub delay_ms: u64 = 0
+    pub generation: u64 = 0
+    pub backup: DraftDeliveryRecord = DraftDeliveryRecord {}
+    pub paths: Vec<str> = []
+}
+
+pub struct DraftReconcileFailure {
+    pub code: str = ""
+    pub message: str = ""
+}
+
+pub struct DraftReconcileLoaded {
+    pub owner_id: str = ""
+    pub content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+}
+
+pub struct DraftReconcileCheckpointResult {
+    pub ok: bool = false
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+    pub failure: DraftReconcileFailure = DraftReconcileFailure {}
+}
+
+pub struct DraftReconcileFlushResult {
+    pub ok: bool = true
+    pub wrote: u64 = 0
+    pub failure: DraftReconcileFailure = DraftReconcileFailure {}
+}
+
+pub struct DraftReconcileAcknowledgeResult {
+    pub acknowledged: bool = false
+    pub retire_requested: bool = false
+    pub failure: DraftReconcileFailure = DraftReconcileFailure {}
+}
+
+pub struct DraftReconcileRecoverResult {
+    pub ok: bool = true
+    pub applied: bool = false
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+    pub content: protocol.DraftDeliveryContent = protocol.DraftDeliveryContent {}
+    pub failure: DraftReconcileFailure = DraftReconcileFailure {}
+}
+
+priv struct DrCachedRecord {
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub removal: bool = false
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+}
+
+priv struct DrPendingRecord {
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub removal: bool = false
+    pub checkpoint: DraftDeliveryCheckpoint = DraftDeliveryCheckpoint {}
+}
+
+priv struct DrObservedRecord {
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub has_value: bool = false
+    pub value: str = ""
+}
+
+priv struct DrLegacyObserved {
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub value: str = ""
+}
+
+priv struct DrMovedIdentity {
+    pub kind: str = ""
+    pub owner_id: str = ""
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+}
+
+priv struct DrJournalGroup {
+    pub draft_kind: str = ""
+    pub owner_id: str = ""
+    pub entries: Vec<DraftReconcileJournal> = []
+}
+
+priv struct DrWriteOutcome {
+    pub ok: bool = false
+    pub failure: DraftReconcileFailure = DraftReconcileFailure {}
+}
+
+/// One window's local cache, pending checkpoint writes, observed bases and
+/// queued host effects. Multiple windows share only the injected storage and
+/// journal snapshot; none can overwrite a newer durable revision.
+pub struct DraftReconcileWindow {
+    priv window_id: str = ""
+    priv records: Vec<DrCachedRecord> = []
+    priv pending: Vec<DrPendingRecord> = []
+    priv observed: Vec<DrObservedRecord> = []
+    priv legacy_observed: Vec<DrLegacyObserved> = []
+    priv moved: Vec<DrMovedIdentity> = []
+    priv reported: bool = false
+    priv timer_active: bool = false
+    priv timer_generation: u64 = 0
+    priv next_timer_generation: u64 = 0
+    priv next_draft_seq: u64 = 0
+    priv effects: Vec<DraftReconcileEffect> = []
+}
+
+pub fn draft_reconcile_window_new(window_id: str) -> DraftReconcileWindow {
+    DraftReconcileWindow { window_id: window_id.clone() }
+}
+
+pub fn draft_reconcile_take_effects(mut window: DraftReconcileWindow)
+    -> Vec<DraftReconcileEffect> {
+    let out: Vec<DraftReconcileEffect> = std.mem.replace(mut window.effects, [])
+    move out
+}
+
+pub fn draft_reconcile_timer_active(window: DraftReconcileWindow) -> bool {
+    window.timer_active
+}
+
+priv fn dr_failure(code: str, message: str) -> DraftReconcileFailure {
+    DraftReconcileFailure { code: code.clone(), message: message.clone() }
+}
+
+priv fn dr_new_id(mut window: DraftReconcileWindow, prefix: str) -> str {
+    window.next_draft_seq += 1
+    "${prefix}-${window.window_id}-${window.next_draft_seq}"
+}
+
+priv fn dr_checkpoint_from_record(kind: str, owner_id: str,
+    record: protocol.DraftReconcileRecord) -> DraftDeliveryCheckpoint {
+    DraftDeliveryCheckpoint {
+        format_version: record.format_version,
+        draft_id: record.draft_id.clone(),
+        revision: record.revision,
+        content: record.content.clone(),
+        kind: kind.clone(),
+        owner_id: owner_id.clone(),
+        has_selection: record.has_selection,
+        selection_json: record.selection_json.clone(),
+        has_legacy_fingerprint: record.has_legacy_fingerprint,
+        legacy_fingerprint: record.legacy_fingerprint.clone()
+    }
+}
+
+priv fn dr_record_from_checkpoint(checkpoint: DraftDeliveryCheckpoint)
+    -> protocol.DraftReconcileRecord {
+    protocol.DraftReconcileRecord {
+        format_version: checkpoint.format_version,
+        draft_id: checkpoint.draft_id.clone(),
+        revision: checkpoint.revision,
+        content: checkpoint.content.clone(),
+        has_selection: checkpoint.has_selection,
+        selection_json: checkpoint.selection_json.clone(),
+        has_legacy_fingerprint: checkpoint.has_legacy_fingerprint,
+        legacy_fingerprint: checkpoint.legacy_fingerprint.clone()
+    }
+}
+
+pub fn draft_reconcile_pending_count(window: DraftReconcileWindow) -> u64 {
+    window.pending.len()
+}

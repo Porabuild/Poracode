@@ -20,7 +20,7 @@ Draw Plus and Sparkles in `rgba(255,255,255,0.5)` on a uniform dark row. Compare
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — grouped_ink composites the authored icon tint once on the current solid surface.
+- [`packages/ui_app/button_controls.blood`](../../packages/ui_app/button_controls.blood) — grouped_ink composites the authored icon tint once on the current solid surface.
 
 <!-- /sites -->
 

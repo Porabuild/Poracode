@@ -1,0 +1,835 @@
+namespace state
+
+priv fn pst_test_server(id: str, name: str, description: str, url: str) -> protocol.McpServer {
+    protocol.McpServer {
+        id: id.clone(), name: name.clone(), description: description.clone(),
+        enabled: true, timeout_ms: 30000,
+        transport: protocol.McpTransport { kind: "http", url: url.clone(), headers: [] }
+    }
+}
+
+priv fn pst_test_external() -> protocol.McpServer {
+    pst_test_server(
+        "smoke-external-id", "smoke_external",
+        "Persisted before the projection existed", "http://127.0.0.1:1/mcp"
+    )
+}
+
+priv fn pst_test_second() -> protocol.McpServer {
+    pst_test_server(
+        "smoke-second-id", "smoke_second",
+        "Added host-side after the first load", "http://127.0.0.1:2/mcp"
+    )
+}
+
+priv fn pst_test_settings_response(servers: [protocol.McpServer]) -> str {
+    let out = "{\"mcpServers\":["
+    for i in 0..servers.len() {
+        if i > 0 { out.push(",") }
+        out.push(protocol.mcp_server_json(servers[i].clone()))
+    }
+    out.push("]}")
+    move out
+}
+
+priv fn pst_test_error(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn pst_test_servers_json(servers: Vec<protocol.McpServer>) -> str {
+    protocol.project_sync_mcp_array_json(servers)
+}
+
+priv fn pst_test_project_raw(id: str, name: str, extra: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":{\"kind\":\"posix\",\"path\":\"/tmp/smoke\"},\"createdAt\":\"2026-01-01T00:00:00.000Z\"$extra}"
+}
+
+priv fn pst_test_project(id: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project(std.json.Cursor.new(pst_test_project_raw(id, "Smoke project", "")))?
+}
+
+priv fn pst_test_named_project(id: str, name: str) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project(std.json.Cursor.new(pst_test_project_raw(id, name, "")))?
+}
+
+priv fn pst_test_home_project() -> Project fails { std.json.Bad, protocol.Rejection } {
+    project(std.json.Cursor.new(pst_test_project_raw("__lightcode_home__", "Home", "")))?
+}
+
+priv fn pst_test_paired_raw(
+    id: str, remote_server: str, remote_id: str, location_remote: str,
+) -> str {
+    "{\"id\":${std.json.encode(id)},\"name\":\"Remote App\",\"location\":{\"kind\":\"posix\",\"path\":\"/r/app\",\"remoteServerId\":${std.json.encode(location_remote)}},\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}}"
+}
+
+priv fn pst_test_paired(
+    id: str, remote_server: str, remote_id: str, location_remote: str,
+) -> Project fails { std.json.Bad, protocol.Rejection } {
+    project(std.json.Cursor.new(pst_test_paired_raw(id, remote_server, remote_id, location_remote)))?
+}
+
+priv fn pst_test_paired_default() -> Project fails { std.json.Bad, protocol.Rejection } {
+    pst_test_paired("remote:d1:project:p1", "d1", "p1", "d1")?
+}
+
+priv fn pst_test_connection(projects: Vec<Project>) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-1"
+    c.epoch = 7
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.settings = "{}"
+    c.workspace.projects = projects.clone()
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pst_test_successor(source: Connection, epoch: u64, nonce: str) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let contract = std.sys.Fs.read_text("contracts/v3.schema")?
+    let c = Connection.new()
+    assert c.install_contract(contract)
+    c.phase = .Live
+    c.host_id = source.host_id.clone()
+    c.endpoint = source.endpoint.clone()
+    c.nonce = nonce.clone()
+    c.epoch = epoch
+    c.grant.access = "test-access"
+    c.scopes = source.scopes
+    c.settings = "{}"
+    c.workspace.projects = source.workspace.projects.clone()
+    c.workspace.index_threads()
+    move c
+}
+
+priv fn pst_test_take(mut c: Connection) -> protocol.Request {
+    let request = c.take() ?? protocol.Request {
+        epoch: 0, serial: 0, operation: "", endpoint: "", path: "", method: ""
+    }
+    assert request.serial != 0
+    move request
+}
+
+priv fn pst_test_outcome(outcomes: Vec<ProjectSettingsOutcome>, id: u64) -> Option<ProjectSettingsOutcome> {
+    for outcome in outcomes {
+        if outcome.id == id { return .Some(outcome.clone()) }
+    }
+    .None
+}
+
+priv fn pst_test_take_outcome(mut s: ProjectSettings, id: u64) -> Option<ProjectSettingsOutcome> {
+    let outcomes = s.take_outcomes()
+    pst_test_outcome(outcomes, id)
+}
+
+priv fn pst_test_row(c: Connection, project_id: str) -> Project {
+    let found = c.workspace.projects.find_index { row => row.id == project_id }
+    let .Some(index) = found else {
+        assert false
+        return Project { id: "", name: "", path: "", location: "", raw:"{}" }
+    }
+    c.workspace.projects[index].clone()
+}
+
+priv fn pst_test_row_servers_json(c: Connection, project_id: str) -> str {
+    let row = pst_test_row(c, project_id)
+    pst_test_servers_json(project_sync_row_mcp_list(row.raw))
+}
+
+priv fn pst_test_patch_row(source: Project, patch: str) -> Project
+    fails { std.json.Bad, protocol.Rejection } {
+    let raw = protocol.project_sync_apply_local_patch(source.raw, patch)
+    project_sync_row_from_raw(raw)?
+}
+
+test "project-settings: loads authoritative settings into the root row and a catalog refresh retains them" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let pending = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert pending.pending && pending.id != 0 && pending.kind == .Display
+    let request = pst_test_take(mut c)
+    assert request.operation == "project-settings" && request.method == "GET"
+    assert request.path == "/api/projects/smoke-project/settings"
+    assert request.required == protocol.scope_bit("projects:manage")
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert done.ok && !done.pending && !done.fenced
+    assert pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([external.clone()].to_vec())
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let renamed = pst_test_named_project("smoke-project", "Renamed host-side")?
+    let merged = project_settings_catalog_row(s, c, renamed)
+    c.workspace.projects[0] = merged
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    let refreshed = pst_test_row(c, "smoke-project")
+    assert refreshed.name == "Renamed host-side"
+    assert pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([external.clone()].to_vec())
+    assert project_settings_is_loaded(s, c, refreshed)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: an activation swap fences the late response and retires the loaded marker" {
+    let row = pst_test_project("smoke-project")?
+    let c1 = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let pending = project_settings_ensure_loaded(mut s, mut c1, "smoke-project")
+    assert pending.pending
+    let request = pst_test_take(mut c1)
+    let c2 = provide { std.sys.Host } { pst_test_successor(c1, c1.epoch + 1, "client-2")? }
+    assert !project_settings_is_loaded(s, c2, pst_test_row(c2, "smoke-project"))
+    project_settings_update(mut s, mut c2)
+    let .Some(fenced) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert fenced.ok && fenced.fenced && !fenced.pending
+    assert c1.accept(request, 200, pst_test_settings_response([external]), "")
+    let old_receipt = c1.receipt(request.serial)
+    assert old_receipt is .Some(reply) && reply.ok()
+    project_settings_update(mut s, mut c2)
+    let row2 = pst_test_row(c2, "smoke-project")
+    assert !protocol.project_sync_row_has(row2.raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c2, row2)
+    assert !protocol.project_sync_row_has(pst_test_row(c1, "smoke-project").raw, "mcpServers")
+    assert c1.receipts_idle() && c2.take().is_none() && c2.receipts_idle()
+}
+
+test "project-settings: an offline managed root rejects the returned promise instead of throwing" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    c.phase = .Disconnected
+    c.host_id = ""
+    c.endpoint = ""
+    c.nonce = ""
+    c.epoch = 0
+    let s = ProjectSettings.new()
+    let failed = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert !failed.ok && !failed.pending && failed.error == PROJECT_SETTINGS_OFFLINE_ERROR
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    assert c.take().is_none() && c.receipts_idle()
+    c.phase = .Live
+    c.host_id = "host-1"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-1"
+    c.epoch = 7
+    let pending = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert pending.pending
+    let request = pst_test_take(mut c)
+    assert request.path == "/api/projects/smoke-project/settings"
+    assert c.accept(request, 200, "{}", "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert done.ok && project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: a refused read changes nothing and the next authoritative load re-reads" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let first = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert first.pending
+    let request = pst_test_take(mut c)
+    assert c.accept(request, 500, pst_test_error("refused", "refused"), "")
+    project_settings_update(mut s, mut c)
+    let .Some(failed) = pst_test_take_outcome(mut s, first.id) else { assert false; return }
+    assert !failed.ok && !failed.pending && !failed.fenced && failed.error == "refused"
+    assert !protocol.project_sync_row_has(pst_test_row(c, "smoke-project").raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let second = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    assert second.pending
+    let request2 = pst_test_take(mut c)
+    assert request2.path == "/api/projects/smoke-project/settings"
+    assert c.accept(request2, 500, pst_test_error("refused", "refused"), "")
+    project_settings_update(mut s, mut c)
+    let .Some(failed2) = pst_test_take_outcome(mut s, second.id) else { assert false; return }
+    assert !failed2.ok && failed2.error == "refused"
+    assert !protocol.project_sync_row_has(pst_test_row(c, "smoke-project").raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: refuses an authoritative read for a row that no longer exists" {
+    let c = provide { std.sys.Host } { pst_test_connection([])? }
+    let s = ProjectSettings.new()
+    let outcome = project_settings_load_authoritative(mut s, mut c, "gone-project")
+    assert !outcome.ok && !outcome.pending && !outcome.fenced
+    assert outcome.error.contains("MCP server settings")
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: loaded-empty is distinct from not-loaded and the display path stays coalesced" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let pending = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    assert pending.pending && pending.kind == .Authoritative
+    let request = pst_test_take(mut c)
+    assert c.accept(request, 200, "{}", "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert done.ok && done.servers.is_empty()
+    let loaded = pst_test_row(c, "smoke-project")
+    assert !protocol.project_sync_row_has(loaded.raw, "mcpServers")
+    assert project_sync_row_mcp_list(loaded.raw).is_empty()
+    assert project_settings_is_loaded(s, c, loaded)
+    let cached = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert cached.ok && !cached.pending && !cached.fenced && cached.error.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: the authoritative load re-reads the endpoint instead of serving the display cache" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let first = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    assert first.pending
+    let request = pst_test_take(mut c)
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(first_done) = pst_test_take_outcome(mut s, first.id) else { assert false; return }
+    assert first_done.ok && pst_test_servers_json(first_done.servers) == pst_test_servers_json([external.clone()].to_vec())
+    let next = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    assert next.pending && next.id != first.id
+    let request2 = pst_test_take(mut c)
+    assert request2.path == "/api/projects/smoke-project/settings"
+    assert c.accept(request2, 200, pst_test_settings_response([external.clone(), second.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(next_done) = pst_test_take_outcome(mut s, next.id) else { assert false; return }
+    assert next_done.ok
+    assert pst_test_servers_json(next_done.servers) == pst_test_servers_json([external.clone(), second.clone()].to_vec())
+    assert pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([external.clone(), second.clone()].to_vec())
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: removing a row retires its loaded marker, so a same-id re-creation re-reads" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row.clone()])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let first = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    let request = pst_test_take(mut c)
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, first.id) else { assert false; return }
+    assert done.ok && project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    c.workspace.projects.clear()
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    assert s.entry_count() == 0 && c.receipts_idle()
+    c.workspace.projects.push(row.clone())
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    let recreated = pst_test_row(c, "smoke-project")
+    assert !project_settings_is_loaded(s, c, recreated)
+    let again = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert again.pending && again.id != first.id
+    let request2 = pst_test_take(mut c)
+    assert request2.path == "/api/projects/smoke-project/settings"
+    assert c.accept(request2, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done2) = pst_test_take_outcome(mut s, again.id) else { assert false; return }
+    assert done2.ok && project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    assert pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([external.clone()].to_vec())
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: does not suppress one project's read when another project's response arrives first" {
+    let a = pst_test_named_project("a", "Smoke project")?
+    let b = pst_test_named_project("b", "Smoke project")?
+    let c = provide { std.sys.Host } { pst_test_connection([a, b])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let pending_a = project_settings_load_authoritative(mut s, mut c, "a")
+    let pending_b = project_settings_load_authoritative(mut s, mut c, "b")
+    assert pending_a.pending && pending_b.pending && pending_a.id != pending_b.id
+    let request_a = pst_test_take(mut c)
+    assert request_a.path == "/api/projects/a/settings"
+    assert c.accept(request_a, 200, pst_test_settings_response([external.clone()]), "")
+    let request_b = pst_test_take(mut c)
+    assert request_b.path == "/api/projects/b/settings"
+    assert c.accept(request_b, 200, pst_test_settings_response([second.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let outcomes = s.take_outcomes()
+    let .Some(done_a) = pst_test_outcome(outcomes, pending_a.id) else { assert false; return }
+    let .Some(done_b) = pst_test_outcome(outcomes, pending_b.id) else { assert false; return }
+    assert done_a.ok && done_b.ok
+    assert pst_test_servers_json(done_a.servers) == pst_test_servers_json([external.clone()].to_vec())
+    assert pst_test_servers_json(done_b.servers) == pst_test_servers_json([second.clone()].to_vec())
+    assert pst_test_row_servers_json(c, "a") == pst_test_servers_json([external.clone()].to_vec())
+    assert pst_test_row_servers_json(c, "b") == pst_test_servers_json([second.clone()].to_vec())
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: rejects a late read after a row is removed and recreated under the same activation" {
+    let row = pst_test_project("a")?
+    let c = provide { std.sys.Host } { pst_test_connection([row.clone()])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let pending = project_settings_load_authoritative(mut s, mut c, "a")
+    assert pending.pending
+    let request = pst_test_take(mut c)
+    c.workspace.projects.clear()
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    let .Some(fenced) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert !fenced.ok && fenced.fenced && fenced.error.contains("MCP server settings")
+    c.workspace.projects.push(row.clone())
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "a"))
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    assert !protocol.project_sync_row_has(pst_test_row(c, "a").raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "a"))
+    assert s.take_outcomes().is_empty() && c.receipts_idle()
+    let again = project_settings_ensure_loaded(mut s, mut c, "a")
+    assert again.pending
+    let request2 = pst_test_take(mut c)
+    assert request2.path == "/api/projects/a/settings"
+    assert c.accept(request2, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, again.id) else { assert false; return }
+    assert done.ok && project_settings_is_loaded(s, c, pst_test_row(c, "a"))
+    assert pst_test_row_servers_json(c, "a") == pst_test_servers_json([external.clone()].to_vec())
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: keeps a newer successful read when an older display read finishes later" {
+    let row = pst_test_project("a")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let display = project_settings_ensure_loaded(mut s, mut c, "a")
+    assert display.pending
+    let authoritative = project_settings_load_authoritative(mut s, mut c, "a")
+    assert authoritative.pending && authoritative.id != display.id
+    let first_request = pst_test_take(mut c)
+    assert c.accept(first_request, 200, pst_test_settings_response([external.clone()]), "")
+    let second_request = pst_test_take(mut c)
+    assert c.accept(second_request, 200, pst_test_settings_response([second.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let outcomes = s.take_outcomes()
+    let .Some(authoritative_done) = pst_test_outcome(outcomes, authoritative.id) else { assert false; return }
+    let .Some(display_done) = pst_test_outcome(outcomes, display.id) else { assert false; return }
+    assert authoritative_done.ok && authoritative_done.superseded == false
+    assert pst_test_servers_json(authoritative_done.servers) == pst_test_servers_json([second.clone()].to_vec())
+    assert display_done.ok && display_done.superseded
+    assert pst_test_row_servers_json(c, "a") == pst_test_servers_json([second.clone()].to_vec())
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: does not treat a successor activation's successful read as proof for a retired request" {
+    let row = pst_test_project("a")?
+    let c1 = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let retired = project_settings_load_authoritative(mut s, mut c1, "a")
+    assert retired.pending
+    let retired_request = pst_test_take(mut c1)
+    let c2 = provide { std.sys.Host } { pst_test_successor(c1, c1.epoch + 1, "client-2")? }
+    project_settings_update(mut s, mut c2)
+    let current = project_settings_load_authoritative(mut s, mut c2, "a")
+    assert current.pending && current.id != retired.id
+    let request = pst_test_take(mut c2)
+    assert c2.accept(request, 200, pst_test_settings_response([second.clone()]), "")
+    project_settings_update(mut s, mut c2)
+    assert c1.accept(retired_request, 200, pst_test_settings_response([external]), "")
+    let old_receipt = c1.receipt(retired_request.serial)
+    assert old_receipt is .Some(reply) && reply.ok()
+    project_settings_update(mut s, mut c2)
+    let outcomes = s.take_outcomes()
+    let .Some(current_done) = pst_test_outcome(outcomes, current.id) else { assert false; return }
+    let .Some(retired_done) = pst_test_outcome(outcomes, retired.id) else { assert false; return }
+    assert current_done.ok && pst_test_servers_json(current_done.servers) == pst_test_servers_json([second.clone()].to_vec())
+    assert !retired_done.ok && retired_done.fenced && retired_done.error.contains("MCP server settings")
+    assert pst_test_row_servers_json(c2, "a") == pst_test_servers_json([second.clone()].to_vec())
+    assert project_settings_is_loaded(s, c2, pst_test_row(c2, "a"))
+    assert c1.receipts_idle() && c2.take().is_none() && c2.receipts_idle()
+}
+
+test "project-settings: accepts a pending read across a public catalog refresh of the same project" {
+    let row = pst_test_named_project("a", "Smoke project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let pending = project_settings_load_authoritative(mut s, mut c, "a")
+    assert pending.pending
+    let request = pst_test_take(mut c)
+    let renamed = pst_test_named_project("a", "Renamed")?
+    let merged = project_settings_catalog_row(s, c, renamed)
+    c.workspace.projects[0] = merged
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    assert s.take_outcomes().is_empty()
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "a"))
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert done.ok
+    let loaded = pst_test_row(c, "a")
+    assert loaded.name == "Renamed"
+    assert pst_test_row_servers_json(c, "a") == pst_test_servers_json([external.clone()].to_vec())
+    assert project_settings_is_loaded(s, c, loaded)
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: drops a paired response after the row moves to another owner" {
+    let paired = pst_test_paired_default()?
+    let c = provide { std.sys.Host } { pst_test_connection([paired.clone()])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let pending = project_settings_ensure_loaded(mut s, mut c, "remote:d1:project:p1")
+    assert pending.pending
+    let request = pst_test_take(mut c)
+    assert request.operation == "project-settings" && request.method == "GET"
+    assert request.path == "/api/projects/p1/settings"
+    let moved = pst_test_paired("remote:d1:project:p1", "d2", "p1", "d1")?
+    c.workspace.projects[0] = moved
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    let .Some(fenced) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert fenced.ok && fenced.fenced
+    assert c.accept(request, 200, pst_test_settings_response([external]), "")
+    project_settings_update(mut s, mut c)
+    let row = pst_test_row(c, "remote:d1:project:p1")
+    assert !protocol.project_sync_row_has(row.raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c, row)
+    assert s.take_outcomes().is_empty() && c.receipts_idle()
+}
+
+test "project-settings: refuses an authoritative paired read after its row disappears" {
+    let paired = pst_test_paired_default()?
+    let c = provide { std.sys.Host } { pst_test_connection([paired])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let pending = project_settings_load_authoritative(mut s, mut c, "remote:d1:project:p1")
+    assert pending.pending
+    let request = pst_test_take(mut c)
+    assert request.path == "/api/projects/p1/settings"
+    c.workspace.projects.clear()
+    c.revision += 1
+    assert c.accept(request, 200, pst_test_settings_response([external]), "")
+    project_settings_update(mut s, mut c)
+    let outcomes = s.take_outcomes()
+    let .Some(fenced) = pst_test_outcome(outcomes, pending.id) else { assert false; return }
+    assert !fenced.ok && fenced.fenced && fenced.error.contains("MCP server settings")
+    assert c.workspace.projects.is_empty() && c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: a reconnect to the same host retires the marker and fences the old client's read" {
+    let paired = pst_test_paired_default()?
+    let c1 = provide { std.sys.Host } { pst_test_connection([paired])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let first = project_settings_ensure_loaded(mut s, mut c1, "remote:d1:project:p1")
+    let first_request = pst_test_take(mut c1)
+    assert first_request.path == "/api/projects/p1/settings"
+    assert c1.accept(first_request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c1)
+    let .Some(done) = pst_test_take_outcome(mut s, first.id) else { assert false; return }
+    assert done.ok && project_settings_is_loaded(s, c1, pst_test_row(c1, "remote:d1:project:p1"))
+    let pending = project_settings_load_authoritative(mut s, mut c1, "remote:d1:project:p1")
+    assert pending.pending
+    let request = pst_test_take(mut c1)
+    let c2 = provide { std.sys.Host } { pst_test_successor(c1, c1.epoch + 1, "client-1")? }
+    assert !project_settings_is_loaded(s, c2, pst_test_row(c2, "remote:d1:project:p1"))
+    project_settings_update(mut s, mut c2)
+    let .Some(fenced) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert !fenced.ok && fenced.fenced && fenced.error.contains("MCP server settings")
+    let row2 = pst_test_row(c2, "remote:d1:project:p1")
+    assert protocol.project_sync_row_has(row2.raw, "mcpServers")
+    assert pst_test_row_servers_json(c2, "remote:d1:project:p1") == pst_test_servers_json([external.clone()].to_vec())
+    assert !project_settings_is_loaded(s, c2, row2)
+    assert c1.accept(request, 200, pst_test_settings_response([second]), "")
+    let old_receipt = c1.receipt(request.serial)
+    assert old_receipt is .Some(reply) && reply.ok()
+    project_settings_update(mut s, mut c2)
+    let after = pst_test_row(c2, "remote:d1:project:p1")
+    assert pst_test_row_servers_json(c2, "remote:d1:project:p1") == pst_test_servers_json([external.clone()].to_vec())
+    assert !project_settings_is_loaded(s, c2, after)
+    assert c1.receipts_idle() && c2.take().is_none() && c2.receipts_idle()
+}
+
+test "project-settings: removing a paired row retires its marker so same-owner re-projection re-reads" {
+    let paired = pst_test_paired_default()?
+    let c = provide { std.sys.Host } { pst_test_connection([paired.clone()])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let first = project_settings_ensure_loaded(mut s, mut c, "remote:d1:project:p1")
+    let request = pst_test_take(mut c)
+    assert request.path == "/api/projects/p1/settings"
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, first.id) else { assert false; return }
+    assert done.ok && project_settings_is_loaded(s, c, pst_test_row(c, "remote:d1:project:p1"))
+    c.workspace.projects.clear()
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    assert s.entry_count() == 0
+    c.workspace.projects.push(paired.clone())
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "remote:d1:project:p1"))
+    let again = project_settings_ensure_loaded(mut s, mut c, "remote:d1:project:p1")
+    assert again.pending && again.id != first.id
+    let request2 = pst_test_take(mut c)
+    assert request2.path == "/api/projects/p1/settings"
+    assert c.accept(request2, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done2) = pst_test_take_outcome(mut s, again.id) else { assert false; return }
+    assert done2.ok && project_settings_is_loaded(s, c, pst_test_row(c, "remote:d1:project:p1"))
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings: never fetch and always count as loaded" {
+    let row = pst_test_project("local-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    s.managed_root = false
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "local-project"))
+    let display = project_settings_ensure_loaded(mut s, mut c, "local-project")
+    assert display.ok && !display.pending && !display.fenced
+    let authoritative = project_settings_load_authoritative(mut s, mut c, "local-project")
+    assert authoritative.ok && !authoritative.pending && authoritative.servers.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "local-project"))
+}
+
+test "project-settings: keeps the Home row out of the fetch paths" {
+    let row = pst_test_home_project()?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let display = project_settings_ensure_loaded(mut s, mut c, "__lightcode_home__")
+    assert display.ok && !display.pending
+    let authoritative = project_settings_load_authoritative(mut s, mut c, "__lightcode_home__")
+    assert authoritative.ok && authoritative.servers.is_empty()
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "__lightcode_home__"))
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings-extra: concurrent display needs coalesce and a failed read retries cleanly" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let first = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    let second = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert first.pending && second.pending && first.id == second.id
+    let request = pst_test_take(mut c)
+    assert c.take().is_none() && s.pending_count() == 1
+    assert c.accept(request, 500, pst_test_error("refused", "refused"), "")
+    project_settings_update(mut s, mut c)
+    let outcomes = s.take_outcomes()
+    assert outcomes.len() == 1
+    let .Some(failed) = pst_test_outcome(outcomes, first.id) else { assert false; return }
+    assert !failed.ok && failed.error == "refused" && s.pending_count() == 0
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let retry = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert retry.pending && retry.id != first.id
+    let request2 = pst_test_take(mut c)
+    assert c.accept(request2, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, retry.id) else { assert false; return }
+    assert done.ok && project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let cached = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert cached.ok && !cached.pending && c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings-extra: revoked permissions and malformed responses fail closed and retry after recovery" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    c.scopes = protocol.scope_bit("session:read")
+    let denied = project_settings_ensure_loaded(mut s, mut c, "smoke-project")
+    assert !denied.ok && !denied.pending && denied.error == PROJECT_OPTIONS_MCP_ERROR
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    assert c.take().is_none() && c.receipts_idle()
+    c.scopes = protocol.ALL_SCOPES
+    let malformed = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    assert malformed.pending
+    let request = pst_test_take(mut c)
+    assert c.accept(request, 200, "{\"mcpServers\":\"bad\"}", "")
+    project_settings_update(mut s, mut c)
+    let .Some(failed) = pst_test_take_outcome(mut s, malformed.id) else { assert false; return }
+    assert !failed.ok && !failed.fenced && !failed.error.is_empty()
+    assert !protocol.project_sync_row_has(pst_test_row(c, "smoke-project").raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let retry = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    assert retry.pending
+    let request2 = pst_test_take(mut c)
+    assert c.accept(request2, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, retry.id) else { assert false; return }
+    assert done.ok && pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([external.clone()].to_vec())
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings-extra: long catalogs keep membership and per-row settings" {
+    let rows: Vec<Project> = []
+    for i in 0..128 {
+        rows.push(pst_test_named_project("p$i", "Project $i")?)
+    }
+    let c = provide { std.sys.Host } { pst_test_connection(rows)? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let first = project_settings_ensure_loaded(mut s, mut c, "p0")
+    let first_request = pst_test_take(mut c)
+    assert first_request.path == "/api/projects/p0/settings"
+    assert c.accept(first_request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(first_done) = pst_test_take_outcome(mut s, first.id) else { assert false; return }
+    assert first_done.ok
+    let last = project_settings_ensure_loaded(mut s, mut c, "p127")
+    let last_request = pst_test_take(mut c)
+    assert last_request.path == "/api/projects/p127/settings"
+    assert c.accept(last_request, 200, pst_test_settings_response([second.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(last_done) = pst_test_take_outcome(mut s, last.id) else { assert false; return }
+    assert last_done.ok
+    let incoming_rows: Vec<Project> = []
+    for i in 0..128 {
+        incoming_rows.push(pst_test_named_project("p$i", "Renamed $i")?)
+    }
+    let merged_rows = project_settings_catalog_rows(s, c, incoming_rows)
+    c.workspace.projects = move merged_rows
+    c.revision += 1
+    project_settings_update(mut s, mut c)
+    assert c.workspace.projects.len() == 128
+    for i in 0..128 {
+        assert c.workspace.projects[i].id == "p$i"
+        assert c.workspace.projects[i].name == "Renamed $i"
+    }
+    assert pst_test_row_servers_json(c, "p0") == pst_test_servers_json([external.clone()].to_vec())
+    assert pst_test_row_servers_json(c, "p127") == pst_test_servers_json([second.clone()].to_vec())
+    assert !protocol.project_sync_row_has(pst_test_row(c, "p64").raw, "mcpServers")
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "p0"))
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "p127"))
+    assert !project_settings_is_loaded(s, c, pst_test_row(c, "p64"))
+    let middle = project_settings_load_authoritative(mut s, mut c, "p64")
+    let middle_request = pst_test_take(mut c)
+    assert middle_request.path == "/api/projects/p64/settings"
+    assert c.accept(middle_request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(middle_done) = pst_test_take_outcome(mut s, middle.id) else { assert false; return }
+    assert middle_done.ok && c.workspace.projects.len() == 128
+    assert pst_test_row_servers_json(c, "p0") == pst_test_servers_json([external.clone()].to_vec())
+    assert pst_test_row_servers_json(c, "p64") == pst_test_servers_json([external.clone()].to_vec())
+    assert pst_test_row_servers_json(c, "p127") == pst_test_servers_json([second.clone()].to_vec())
+    assert !protocol.project_sync_row_has(pst_test_row(c, "p1").raw, "mcpServers")
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "project-settings-extra: a detail response preserves concurrent row edits and never crosses owners" {
+    let row = pst_test_project("smoke-project")?
+    let c = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let pending = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    let request = pst_test_take(mut c)
+    c.workspace.projects[0] = pst_test_patch_row(c.workspace.projects[0].clone(), "{\"name\":\"Edited during read\"}")?
+    c.revision += 1
+    assert c.accept(request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(done) = pst_test_take_outcome(mut s, pending.id) else { assert false; return }
+    assert done.ok && pst_test_row(c, "smoke-project").name == "Edited during read"
+    assert pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([external.clone()].to_vec())
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    let stale = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    let stale_request = pst_test_take(mut c)
+    let mutated = pst_test_patch_row(
+        c.workspace.projects[0].clone(),
+        protocol.project_sync_mcp_servers_patch([second.clone()].to_vec())
+    )?
+    c.workspace.projects[0] = mutated
+    c.revision += 1
+    assert c.accept(stale_request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(fenced) = pst_test_take_outcome(mut s, stale.id) else { assert false; return }
+    assert !fenced.ok && fenced.fenced && fenced.error.contains("MCP server settings")
+    assert pst_test_row_servers_json(c, "smoke-project") == pst_test_servers_json([second.clone()].to_vec())
+    assert project_settings_is_loaded(s, c, pst_test_row(c, "smoke-project"))
+    c.workspace.projects.push(pst_test_named_project("other-project", "Other")?)
+    c.revision += 1
+    let fresh = project_settings_load_authoritative(mut s, mut c, "smoke-project")
+    let fresh_request = pst_test_take(mut c)
+    assert c.accept(fresh_request, 200, pst_test_settings_response([second.clone()]), "")
+    project_settings_update(mut s, mut c)
+    let .Some(fresh_done) = pst_test_take_outcome(mut s, fresh.id) else { assert false; return }
+    assert fresh_done.ok && c.workspace.projects.len() == 2
+    assert c.workspace.projects[0].id == "smoke-project" && c.workspace.projects[1].id == "other-project"
+    let paired = pst_test_paired_default()?
+    let paired_connection = provide { std.sys.Host } { pst_test_connection([paired])? }
+    let paired_state = ProjectSettings.new()
+    let owned = project_settings_ensure_loaded(mut paired_state, mut paired_connection, "remote:d1:project:p1")
+    let owned_request = pst_test_take(mut paired_connection)
+    assert paired_connection.accept(owned_request, 200, pst_test_settings_response([external.clone()]), "")
+    project_settings_update(mut paired_state, mut paired_connection)
+    let .Some(owned_done) = pst_test_take_outcome(mut paired_state, owned.id) else { assert false; return }
+    assert owned_done.ok && project_settings_is_loaded(
+        paired_state, paired_connection, pst_test_row(paired_connection, "remote:d1:project:p1")
+    )
+    let moved = pst_test_paired("remote:d1:project:p1", "d2", "p1", "d1")?
+    let carried = project_settings_catalog_row(paired_state, paired_connection, moved)
+    assert carried.id == "remote:d1:project:p1"
+    assert !protocol.project_sync_row_has(carried.raw, "mcpServers")
+    paired_connection.workspace.projects[0] = carried
+    paired_connection.revision += 1
+    project_settings_update(mut paired_state, mut paired_connection)
+    assert !project_settings_is_loaded(
+        paired_state, paired_connection, pst_test_row(paired_connection, "remote:d1:project:p1")
+    )
+    assert !protocol.project_sync_row_has(
+        pst_test_row(paired_connection, "remote:d1:project:p1").raw, "mcpServers"
+    )
+}
+
+test "project-settings-extra: replacement host sessions fence reads without touching new receipts" {
+    let row = pst_test_project("smoke-project")?
+    let c1 = provide { std.sys.Host } { pst_test_connection([row])? }
+    let s = ProjectSettings.new()
+    let external = pst_test_external()
+    let second = pst_test_second()
+    let retired = project_settings_load_authoritative(mut s, mut c1, "smoke-project")
+    let old_request = pst_test_take(mut c1)
+    let c2 = provide { std.sys.Host } { pst_test_successor(c1, c1.epoch, "client-2")? }
+    let foreign_opt: Option<u64> = try c2.request_json(
+        "project-settings", Command { path: "/api/projects/smoke-project/settings" }
+    )
+    let .Some(foreign) = foreign_opt else { assert false; return }
+    assert foreign == old_request.serial
+    let foreign_request = pst_test_take(mut c2)
+    assert c2.accept(foreign_request, 200, pst_test_settings_response([second.clone()]), "")
+    project_settings_update(mut s, mut c2)
+    let outcomes = s.take_outcomes()
+    let .Some(fenced) = pst_test_outcome(outcomes, retired.id) else { assert false; return }
+    assert !fenced.ok && fenced.fenced && fenced.error.contains("MCP server settings")
+    let foreign_receipt = c2.receipt(foreign)
+    let .Some(foreign_reply) = foreign_receipt else { assert false; return }
+    assert foreign_reply.ok()
+    assert c1.accept(old_request, 200, pst_test_settings_response([external]), "")
+    let old_receipt = c1.receipt(old_request.serial)
+    let .Some(old_reply) = old_receipt else { assert false; return }
+    assert old_reply.ok()
+    assert !protocol.project_sync_row_has(pst_test_row(c2, "smoke-project").raw, "mcpServers")
+    assert !project_settings_is_loaded(s, c2, pst_test_row(c2, "smoke-project"))
+    assert c1.receipts_idle() && c2.receipts_idle()
+}

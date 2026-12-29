@@ -97,6 +97,11 @@ def artwork(stage):
                    cwd=REPO, check=True)
 
 
+def provider_commands(stage):
+    subprocess.run(["node", str(ROOT / "scripts/provider-commands.mjs"),
+                    str(stage / "provider-commands.json")], cwd=REPO, check=True)
+
+
 def web():
     destination = REPO / "dist" / "web-blood"
     destination.parent.mkdir(exist_ok=True)
@@ -105,6 +110,7 @@ def web():
         stage.mkdir()
         hero_runtime.assets(CACHE, stage)
         artwork(stage)
+        provider_commands(stage)
         file_marks(stage)
         subprocess.run(["node", str(ROOT / "scripts/speech.mjs"), str(stage)], cwd=REPO, check=True)
         public_content(stage)
@@ -188,8 +194,10 @@ def desktop():
     hero_runtime.notices(CACHE, dest)
     usage_inventory.stage(REPO, dest)
     artwork(dest)
+    provider_commands(dest)
     file_marks(dest)
     public_content(dest)
+    shutil.copyfile(REPO / "public/notification.mp3", dest / "notification.mp3")
     shutil.copyfile(ROOT / "LUCIDE-LICENSE.txt", dest / "LUCIDE-LICENSE.txt")
     shutil.copyfile(ROOT / "contracts/v3.schema", dest / "contract.json")
     catalogs.export(dest / "locales")

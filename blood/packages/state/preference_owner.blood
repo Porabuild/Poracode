@@ -116,15 +116,13 @@ pub fn PreferenceAuthority.pending_waits(a: PreferenceAuthority) -> u64 {
 }
 
 pub fn PreferenceAuthority.take_resolved(mut a: PreferenceAuthority) -> Vec<u64> {
-    let out = a.resolved.clone()
-    a.resolved.clear()
+    let out = std.mem.take(mut a.resolved)
     move out
 }
 
 priv fn po_notify_admitted(mut a: PreferenceAuthority) {
     if a.waiters.is_empty() { return }
-    let waiting = a.waiters.clone()
-    a.waiters.clear()
+    let waiting = std.mem.take(mut a.waiters)
     for id in waiting { a.resolved.push(id) }
 }
 

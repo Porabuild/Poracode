@@ -1,0 +1,91 @@
+/// Device-local project-group preference store. Manual grouping tokens and
+/// recent environment choices never become host authority and never write to a
+/// host; storage is best-effort so a rejected write keeps the in-memory update.
+namespace state
+
+pub struct GroupIndexStore {
+    pub manual_groups: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
+    pub last_used_at: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+}
+
+pub struct GroupIndexStorageOutcome {
+    pub key: str = ""
+    pub ok: bool = true
+    pub error: str = ""
+}
+
+pub struct GroupIndexStorageWarning {
+    pub key: str = ""
+    pub error: str = ""
+    pub message: str = ""
+}
+
+pub fn group_index_store() -> GroupIndexStore { GroupIndexStore {} }
+
+/// Restore a v1 payload into a fresh store; malformed, unversioned or future
+/// payloads start with empty maps.
+pub fn group_index_store_hydrate(raw: str) -> GroupIndexStore {
+    let parsed = protocol.group_index_state_parse(raw)
+    if parsed is .Some(persisted) {
+        let store = GroupIndexStore {}
+        store.manual_groups = persisted.manual_groups.clone()
+        store.last_used_at = persisted.last_used_at.clone()
+        return move store
+    }
+    GroupIndexStore {}
+}
+
+/// Replace overrides only when the record changes. Returns false when the
+/// write is a no-op so the caller keeps the current state untouched.
+pub fn group_index_store_set_overrides(mut store: GroupIndexStore, overrides: GroupIndexOverrides) -> bool {
+    if group_index_manual_groups_equal(store.manual_groups, overrides.manual_groups) { return false }
+    store.manual_groups = overrides.manual_groups.clone()
+    true
+}
+
+/// Record one environment choice and return the encoded document to persist.
+/// At most the 200 most recent choices are kept.
+pub fn group_index_store_mark_project_used(mut store: GroupIndexStore, project_id: str, at: f64) -> str {
+    store.last_used_at.insert(project_id.clone(), at)
+    if store.last_used_at.len() > protocol.GROUP_INDEX_MAX_RECENT {
+        let entries: Vec<(str, f64)> = []
+        let keys = store.last_used_at.keys()
+        for key in keys {
+            entries.push((key.clone(), store.last_used_at.get_cloned(key) ?? 0.0))
+        }
+        entries.sort_by { a, b =>
+            if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal }
+        }
+        let kept: std.OrderedMap<str, f64> = std.OrderedMap.new<str, f64>()
+        let limit = std.num.min(entries.len(), protocol.GROUP_INDEX_MAX_RECENT)
+        for i in 0..limit { kept.insert(entries[i].0.clone(), entries[i].1) }
+        store.last_used_at = move kept
+    }
+    let snapshot = protocol.GroupIndexPersistedState {
+        manual_groups: store.manual_groups.clone()
+        last_used_at: store.last_used_at.clone()
+    }
+    protocol.group_index_state_encode(snapshot)
+}
+
+pub fn group_index_store_warning_line(key: str) -> str {
+    "[localStorage] failed to persist $key"
+}
+
+/// Commit one best-effort storage outcome. The in-memory state is returned
+/// unchanged even when the write was rejected; a rejection is reported as a
+/// warning for the adapter to emit.
+pub fn group_index_store_commit_storage(
+    move store: GroupIndexStore,
+    outcome: GroupIndexStorageOutcome,
+) -> (GroupIndexStore, Option<GroupIndexStorageWarning>) {
+    let warning: Option<GroupIndexStorageWarning> = .None
+    if !outcome.ok {
+        warning = .Some(GroupIndexStorageWarning {
+            key: outcome.key.clone()
+            error: outcome.error.clone()
+            message: group_index_store_warning_line(outcome.key)
+        })
+    }
+    (store, warning)
+}

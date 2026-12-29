@@ -1,0 +1,59 @@
+namespace ui_app
+
+priv struct PixelFixture { indicator_clock: IndicatorClock = IndicatorClock {} }
+
+impl ui.App<Msg> for PixelFixture {
+    fn draw(s: PixelFixture, mut v: ui.View<Msg>) {
+        let ink = hero.theme.Theme.dark().foreground
+        v.row("preview", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            pixel_mark(mut v, s.indicator_clock, "named", 24.0, ink, "Loading runs")
+            pixel_mark(mut v, s.indicator_clock, "quiet", 12.0, ink)
+        }
+    }
+
+    fn on(mut _s: PixelFixture, _event: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "every loader pattern lights cells, fades them and repeats" {
+    for pattern in 0..PIXEL_PATTERNS {
+        let step = pixel_frame_ns(pattern)
+        let count = pixel_frames(pattern)
+        for frame in 0..count {
+            let lit = 0u64
+            for cell in 0..9u64 {
+                let now = pixel_opacity(pattern, cell, frame * step)
+                assert now >= 0.0 && now <= 1.0
+                assert now == pixel_opacity(pattern, cell, (frame + count) * step)
+                if now == 1.0 { lit += 1 }
+            }
+            assert lit >= 1
+        }
+    }
+    // A wave crosses three columns in 480 ms.
+    assert pixel_frames(0) * pixel_frame_ns(0) == 480000000
+    assert pixel_opacity(0, 0, 0) == 1.0
+    assert pixel_opacity(0, 1, 160000000) == 1.0
+    assert std.f32.abs(pixel_opacity(0, 0, 160000000) - 0.45) < 1.0e-5
+    assert std.f32.abs(pixel_opacity(0, 0, 80000000) - 0.725) < 1.0e-5
+}
+
+test "the loader moves only under full motion and names itself when asked" {
+    let h = hero.scene.Harness.open<PixelFixture, Msg>(PixelFixture {}, 200.0, 100.0, true)
+    h.redraw()
+    let .Some(named) = h.find("preview/named") else { assert false; return }
+    let .Some(quiet) = h.find("preview/quiet") else { assert false; return }
+    assert named.w == 24.0 && named.h == 24.0
+    assert quiet.w == 12.0 && quiet.h == 12.0
+    assert h.speak("preview/named").contains("Loading runs")
+    assert h.find("preview/named/pixel-motion").is_some()
+    assert h.scene.slab.v.decl.drifting()
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let still = hero.scene.Harness.open<PixelFixture, Msg>(PixelFixture {}, 200.0, 100.0, true)
+        still.scene.prefer(pref)
+        still.redraw()
+        assert still.find("preview/named/pixels").is_some()
+        assert still.find("preview/named/pixel-motion").is_none()
+        assert !still.scene.wants_frame_now()
+        assert !still.scene.slab.v.decl.drifting()
+    }
+}

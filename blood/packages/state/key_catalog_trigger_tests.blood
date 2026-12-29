@@ -1,0 +1,125 @@
+namespace state
+
+priv fn kct_project(id: str, name: str, path: str) -> Project {
+    Project {
+        id: id.clone(), name: name.clone(), initial: "?", path: path.clone(),
+        location: "{\"kind\":\"posix\",\"path\":${std.json.encode(path)}}".clone(), raw: "{}"
+    }
+}
+
+priv fn kct_thread(id: str, project: str) -> Thread {
+    Thread {
+        id: id.clone(), project: project.clone(), title: id.clone(), provider: "sample",
+        presentation: "gui", status: "idle", attention: "none",
+        updated: "2026-01-01T00:00:00Z", raw: "{}"
+    }
+}
+
+priv fn kct_default_condition(command: str) -> str {
+    let parsed: Option<Vec<protocol.Shortcut>> = try protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)
+    let .Some(bindings) = parsed else { return "" }
+    let condition = ""
+    for binding in bindings {
+        if binding.command == command { condition = binding.condition.clone() }
+    }
+    move condition
+}
+
+test "keeps workspace chat commands in the same key routing scope as next/previous chat" {
+    let scope = "hasThread && !editorFocus && !terminalFocus && !browserFocus"
+    let next = protocol.KeyCatalogCommand {
+        id: "thread.next", title: "Next chat", description: "",
+        group: "Thread", when: scope.clone()
+    }
+    let previous = protocol.KeyCatalogCommand {
+        id: "thread.previous", title: "Previous chat", description: "",
+        group: "Thread", when: scope.clone()
+    }
+    let workspace_next = protocol.KeyCatalogCommand {
+        id: "thread.nextInWorkspace", title: "Next chat in workspace", description: "",
+        group: "Thread", when: scope.clone()
+    }
+    let workspace_previous = protocol.KeyCatalogCommand {
+        id: "thread.previousInWorkspace", title: "Previous chat in workspace",
+        description: "", group: "Thread", when: scope.clone()
+    }
+    assert next.when == previous.when
+    for id in ["thread.nextInWorkspace", "thread.previousInWorkspace"] {
+        let .Some(command) = protocol.key_catalog_command_by_id([next.clone(), previous.clone(),
+            workspace_next.clone(), workspace_previous.clone()], id) else { assert false; return }
+        assert command.when == next.when
+        assert protocol.key_catalog_when_eligible(command.when, "{\"hasThread\":true}")
+        assert protocol.key_catalog_when_eligible(command.when, "{\"hasThread\":true,\"composerFocus\":true}")
+        assert !protocol.key_catalog_when_eligible(command.when, "{\"hasThread\":true,\"editorFocus\":true}")
+        assert !protocol.key_catalog_when_eligible(command.when, "{\"hasThread\":true,\"terminalFocus\":true}")
+        assert !protocol.key_catalog_when_eligible(command.when, "{\"hasThread\":true,\"browserFocus\":true}")
+        assert !protocol.key_catalog_when_eligible(command.when, "{\"hasThread\":false}")
+    }
+}
+
+test "keeps the markdown preview toggle unavailable while the editor surface is closed" {
+    let tabs = FileTabs.new()
+    tabs.root = .Some(FileTabsRoot {
+        project: "project-1", project_name: "Poracode", root_label: "Poracode"
+    })
+    tabs.overlay = .None
+    tabs.tabs = ["README.md"]
+    tabs.active = .Some("README.md")
+    tabs.markdown_preview = .Some("README.md")
+    let view = QuickDraftView { kind: "home" }
+    let closed_context = key_catalog_context_json(view, Vec.new<Project>(), Vec.new<Thread>(),
+        tabs, false, KeyCatalogFocus {})
+    assert protocol.key_catalog_when_eligible("markdownActive", closed_context)
+    assert !protocol.key_catalog_when_eligible("editorSurfaceOpen", closed_context)
+    let command = protocol.KeyCatalogCommand {
+        id: "editor.toggle-markdown-preview", title: "Toggle Markdown Preview",
+        description: "Switch the active Markdown file between source and preview",
+        group: "Editor",
+        when: "editorSurfaceOpen && markdownActive && (editorFocus || (!inputFocus && !terminalFocus && !composerFocus && !browserFocus))"
+    }
+    assert kct_default_condition("editor.toggle-markdown-preview") == command.when
+    assert !key_catalog_command_available(command, closed_context)
+    tabs.set_overlay(.Fullscreen)
+    let open_context = key_catalog_context_json(view, Vec.new<Project>(), Vec.new<Thread>(),
+        tabs, false, KeyCatalogFocus {})
+    assert key_catalog_command_available(command, open_context)
+}
+
+test "treats the focused split draft pane as draft context" {
+    let first = kct_project("project-1", "One", "/tmp/one")
+    let draft = kct_project("project-2", "Two", "/tmp/two")
+    let thread = kct_thread("thread-1", "project-1")
+    let draft_pane = "draft:project-2#test"
+    let view = QuickDraftView {
+        kind: "thread", panes: ["thread-1", draft_pane.clone()],
+        focused_pane_id: draft_pane.clone()
+    }
+    assert quick_draft_view_project_id(view, [thread.clone()]) == "project-2"
+    let context = key_catalog_context_json(view, [first, draft], [thread], FileTabs.new(), false, KeyCatalogFocus {})
+    assert protocol.key_catalog_when_eligible("hasProject", context)
+    assert protocol.key_catalog_when_eligible("draftView", context)
+    assert protocol.key_catalog_when_eligible("threadView", context)
+    let default_when = kct_default_condition("thread.star")
+    assert !default_when.is_empty()
+    let star = protocol.KeyCatalogCommand {
+        id: "thread.star", title: "Pin chat or favorite model",
+        description: "Toggle the pin on the current chat, or the favorite on the selected model",
+        group: "Thread", when: "(hasThread && (sidebarFocus || panelFocus)) || draftView"
+    }
+    assert default_when.contains(star.when)
+    assert protocol.key_catalog_when_eligible(default_when, context)
+    assert key_catalog_command_available(star, context)
+}
+
+test "labels context and section keys through the active catalog" {
+    let catalog = Catalog.source()
+    let labels = key_catalog_labels(catalog)
+    assert protocol.key_catalog_context_display(labels, "global") == "Global"
+    assert protocol.key_catalog_context_display(labels, "thread") == "Thread"
+    assert protocol.key_catalog_section_display(labels, "general") == "General"
+    let focus = KeyCatalogFocus { input: true, composer: true }
+    let context = key_catalog_context_json(
+        QuickDraftView { kind: "home" }, Vec.new<Project>(), Vec.new<Thread>(),
+        FileTabs.new(), true, focus)
+    assert protocol.key_catalog_when_eligible("inputFocus && composerFocus && terminalOpen && !hasProject", context)
+}

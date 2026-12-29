@@ -1,0 +1,230 @@
+namespace state
+
+/// The picture beside a call row. A mark names the action, not a drawing.
+@derive(Copy, Eq)
+pub enum CallMark {
+    View, Picture, Search, Folder, Git, Check, Package, Command, Edit, Delete, Web, Server
+    Skill, Agent, Clock, Create, Plan, Download, File, Tool
+}
+
+/// A row title. With a `path` the row keeps `prefix` whole and shortens the
+/// path from its start, so the end of a long path stays readable.
+@derive(Eq)
+pub struct CallTitle {
+    pub mark: CallMark = .Tool
+    pub text: str = ""
+    pub prefix: str = ""
+    pub path: str = ""
+    pub file: bool = false
+}
+
+pub fn CallTitle.spoken(title: CallTitle) -> str {
+    if title.path.is_empty() { title.text.clone() } else { "${title.prefix}${title.path}" }
+}
+
+priv fn call_string(data: std.json.Cursor, key: str) -> str { data.str_or(key, "") ?? "" }
+
+priv fn call_first(data: std.json.Cursor, keys: Vec<str>) -> str {
+    for key in keys {
+        let value = call_string(data, key)
+        if !value.is_empty() { return move value }
+    }
+    ""
+}
+
+/// An agent's arguments, or an empty object when they are missing or plain text.
+priv fn call_arguments(payload: std.json.Cursor) -> std.json.Cursor {
+    if (payload.opt_field("args") ?? .None) is .Some(args) && (args.kind() ?? .Null) is .Object { return args }
+    std.json.Cursor.new("{}")
+}
+
+priv fn plain_title(mark: CallMark, move text: str) -> CallTitle { CallTitle { mark, text: move text } }
+
+priv fn valued_title(mark: CallMark, label: str, value: str) -> CallTitle {
+    plain_title(mark, if value.is_empty() { label.clone() } else { "$label: $value" })
+}
+
+priv fn target_title(mark: CallMark, label: str, target: str, file: bool) -> CallTitle {
+    if target.is_empty() { return plain_title(mark, label.clone()) }
+    CallTitle { mark, text: "$label: $target", prefix: "$label: ", path: target.clone(), file }
+}
+
+priv fn view_label(catalog: Catalog, args: std.json.Cursor) -> str {
+    let label = catalog.text("View").to_owned()
+    let range = protocol.call_lines(args)
+    if range.is_empty() { move label } else { "$label $range" }
+}
+
+priv fn summary_mark(category: protocol.Activity) -> CallMark {
+    match category {
+        .View => .View, .Search => .Search, .Edit => .Edit, .Command => .Command
+        .Mcp => .Server, .Plan => .Plan, .Tool | .Thought => .Tool
+    }
+}
+
+/// Agents that send a readable sentence still say what kind of call it is.
+priv fn sentence_mark(title: str) -> CallMark {
+    if protocol.persisted_category(title) is .Some(category) { return summary_mark(category) }
+    let text = std.text.lower(protocol.trim_js(title))
+    let rules: Vec<(CallMark, Vec<str>)> = [
+        (.View, ["viewing", "reading", "read "]), (.Folder, ["finding files", "listing"])
+        (.Search, ["searching for", "grep", "searching"]), (.Download, ["downloading", "download "])
+        (.Web, ["web search", "fetch"]), (.Edit, ["editing", "writing", "patching"])
+        (.Create, ["creating", "adding file"]), (.Delete, ["deleting", "removing"])
+        (.Command, ["running", "executing", "shell"])
+    ]
+    for (mark, prefixes) in rules {
+        for prefix in prefixes { if text.starts_with(prefix) { return mark } }
+    }
+    .Tool
+}
+
+priv fn call_skill(payload: std.json.Cursor, args: std.json.Cursor) -> str {
+    for value in [call_first(args, call_path_keys()), call_string(payload, "title"), call_string(payload, "name")] {
+        let skill = protocol.skill_from_path(value)
+        if !skill.is_empty() { return move skill }
+    }
+    ""
+}
+
+priv fn call_path_keys() -> Vec<str> {
+    ["file_path", "filePath", "path", "relative_path", "relativePath", "notebook_path", "notebookPath"]
+}
+
+priv fn skill_title(catalog: Catalog, payload: std.json.Cursor, args: std.json.Cursor, name: str) -> Option<CallTitle> {
+    let low = std.text.lower(protocol.trim_js(name))
+    let named = protocol.trim_js(name) == "Skill" || low == "loaded skill" || low == "using skill" ||
+        low.starts_with("loaded skill ") || low.starts_with("using skill ") ||
+        low.starts_with("loaded skill:") || low.starts_with("using skill:")
+    let declared = call_string(args, "skill")
+    let found = call_skill(payload, args)
+    if !named && declared.is_empty() && found.is_empty() { return .None }
+    let skill = if !declared.is_empty() { move declared } else {
+        let other = call_string(args, "name")
+        if other.is_empty() { move found } else { move other }
+    }
+    if skill.is_empty() { return .Some(plain_title(.Skill, name.clone())) }
+    .Some(plain_title(.Skill, catalog.text("Skill: {skill}").to_owned().replace("{skill}", skill)))
+}
+
+priv fn plan_title(catalog: Catalog, name: str, title: str) -> CallTitle {
+    let label = match protocol.trim_js(name) {
+        "plan_handoff" => "Plan handoff", "plan_review" => "Plan review"
+        "EnterPlanMode" | "enter_plan_mode" => return plain_title(.Plan, catalog.text("Enter plan mode").to_owned())
+        _ => return plain_title(.Plan, catalog.text("Exit plan mode").to_owned())
+    }
+    let own = protocol.trim_js(title)
+    let low = std.text.lower(own)
+    if !own.is_empty() && low != std.text.lower(protocol.trim_js(name)) && low != std.text.lower(label) {
+        return plain_title(.Plan, move own)
+    }
+    plain_title(.Plan, catalog.text(label).to_owned())
+}
+
+priv fn delay_label(seconds: i64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    let minutes = (seconds + 30) / 60
+    if minutes < 60 { return "${minutes}m" }
+    let rest = minutes % 60
+    if rest == 0 { "${minutes / 60}h" } else { "${minutes / 60}h${rest}m" }
+}
+
+priv fn wakeup_title(catalog: Catalog, args: std.json.Cursor) -> CallTitle {
+    let reason = call_string(args, "reason")
+    let text = if protocol.call_delay(args) is .Some(seconds) {
+        let interval = delay_label(seconds)
+        let pattern = if reason.is_empty() { "Wake up in {interval}" } else { "Wake up in {interval}: {reason}" }
+        catalog.text(pattern).to_owned().replace("{interval}", interval).replace("{reason}", reason)
+    } else if !reason.is_empty() {
+        catalog.text("Wake up: {reason}").to_owned().replace("{reason}", reason)
+    } else { catalog.text("Wake up").to_owned() }
+    plain_title(.Clock, move text)
+}
+
+priv fn grep_title(args: std.json.Cursor) -> CallTitle {
+    let pattern = call_string(args, "pattern")
+    if pattern.is_empty() { return plain_title(.Search, "Grep") }
+    let scope = call_first(args, ["path", "glob"])
+    if scope.is_empty() { return plain_title(.Search, "Grep: \"$pattern\"") }
+    let prefix = "Grep: \"$pattern\" in "
+    CallTitle { mark: .Search, text: "$prefix$scope", prefix: move prefix, path: move scope }
+}
+
+priv fn words_title(catalog: Catalog, args: std.json.Cursor, mark: CallMark, label: str, keys: Vec<str>) -> Option<CallTitle> {
+    .Some(valued_title(mark, catalog.text(label).to_owned(), call_first(args, keys)))
+}
+
+/// Tools that only carry a raw name are titled from their arguments.
+priv fn named_title(catalog: Catalog, name: str, args: std.json.Cursor) -> Option<CallTitle> {
+    match name {
+        "Read" | "NotebookRead" => .Some(target_title(.View, view_label(catalog, args),
+            call_first(args, ["file_path", "notebook_path"]), true))
+        "Grep" => .Some(grep_title(args))
+        "Glob" => .Some(target_title(.Folder, "Glob", call_string(args, "pattern"), false))
+        "LS" | "List" => .Some(target_title(.Folder, catalog.text("List").to_owned(), call_string(args, "path"), false))
+        "Task" | "Agent" => .Some(plain_title(.Agent, agent_title(catalog, AgentCall {
+            task: call_string(args, "description"), role: agent_role(args)
+        })))
+        "BashOutput" => words_title(catalog, args, .Command, "Bash output", ["bash_id"])
+        "KillBash" | "KillShell" => words_title(catalog, args, .Command, "Kill bash", ["shell_id", "bash_id"])
+        "WebFetch" => .Some(target_title(.Web, catalog.text("Fetch").to_owned(), call_string(args, "url"), false))
+        "WebSearch" => words_title(catalog, args, .Web, "Web search", ["query"])
+        "ToolSearch" => words_title(catalog, args, .Search, "Tool search", ["query"])
+        "ScheduleWakeup" => .Some(wakeup_title(catalog, args))
+        "TaskCreate" => words_title(catalog, args, .Create, "Create task", ["description"])
+        "TaskList" => .Some(plain_title(.Folder, catalog.text("List tasks").to_owned()))
+        "TaskGet" => words_title(catalog, args, .View, "Get task", ["id"])
+        "TaskUpdate" => words_title(catalog, args, .Edit, "Update task", ["id"])
+        "TaskOutput" => words_title(catalog, args, .Command, "Task output", ["id"])
+        "TaskStop" => words_title(catalog, args, .Delete, "Stop task", ["id"])
+        "imageView" | "ImageView" | "ViewImage" | "Image" => .Some(target_title(.Picture,
+            catalog.text("Image").to_owned(), call_first(args, ["path", "file_path", "image_path", "source"]), true))
+        _ => .None
+    }
+}
+
+/// Title and mark of one tool call, in the reader's language.
+pub fn call_title(catalog: Catalog, kind: str, payload: std.json.Cursor) -> CallTitle {
+    let name = call_string(payload, "name")
+    let title = protocol.trim_js(call_string(payload, "title"))
+    let args = call_arguments(payload)
+    if protocol.server_call(name, call_string(payload, "serverId")) is .Some(call) {
+        return plain_title(.Server, call.label())
+    }
+    if kind == "mcp_tool_call" { return plain_title(.Server, if title.is_empty() { move name } else { move title }) }
+    if skill_title(catalog, payload, args, name) is .Some(skill) { return skill }
+    if protocol.persisted_category(name) is .Some(category) { return plain_title(summary_mark(category), move name) }
+    let helper = payload.bool_or("isSubAgent", false) ?? false
+    let crossagent = payload.bool_or("isCrossagent", false) ?? false
+    if name == "Workflow" { return plain_title(.Git, catalog.text("Workflow").to_owned()) }
+    if protocol.plan_name(name) && !helper && !crossagent && agent_role(args).is_empty() {
+        return plan_title(catalog, name, title)
+    }
+    if named_title(catalog, name, args) is .Some(own) { return picture_title(own, payload, args) }
+    if helper || crossagent {
+        let own = call_string(args, "description")
+        let role = agent_role(args)
+        let declared = call_string(payload, "subAgentType")
+        return plain_title(.Agent, agent_title(catalog, AgentCall {
+            task: if !title.is_empty() { move title } else if !own.is_empty() { move own } else { protocol.trim_js(name) }
+            role: if role.is_empty() { declared.clone() } else { move role }
+            crossagent, resumed: payload.bool_or("isSubAgentResume", false) ?? false
+            crew: crossagent && !protocol.trim_js(declared).is_empty()
+        }))
+    }
+    let found = open_title(catalog, payload, args, name, title)
+    picture_title(found, payload, args)
+}
+
+/// Looking at a picture is a different action from reading text.
+priv fn picture_title(move title: CallTitle, payload: std.json.Cursor, args: std.json.Cursor) -> CallTitle {
+    if title.mark != .View { return move title }
+    let paths: Vec<str> = []
+    let own = call_first(args, call_path_keys())
+    if !own.is_empty() { paths.push(move own) }
+    for place in call_places(payload) { paths.push(place.clone()) }
+    if paths.is_empty() { return move title }
+    for path in paths { if !chat_window_is_image_path(path, "") { return move title } }
+    title.mark = .Picture
+    move title
+}

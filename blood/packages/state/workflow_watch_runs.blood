@@ -1,0 +1,500 @@
+/// Ref-counted workflow manifest polling, shared per item, with per-viewer
+/// chat projection and bounded idle summary retention. Every request is a
+/// scoped Connection procedure call fenced by connection authority.
+namespace state
+
+pub const WORKFLOW_RUN_POLL_MS: u64 = 1500
+pub const WORKFLOW_RUN_ERROR_MS: u64 = 3000
+
+pub struct WorkflowRuns {
+    pub entries: Vec<WorkflowRunEntry> = []
+    pub revision: u64 = 0
+    priv pollers: Vec<WorkflowRunPoller> = []
+    priv subscriptions: Vec<WorkflowRunSubscription> = []
+    priv retired: Vec<WorkflowRunRetiredRead> = []
+    priv cache: WorkflowRunIdleCache = WorkflowRunIdleCache {}
+    priv owner: Option<CatalogAuthority> = .None
+    priv next_group: u64 = 0
+    priv next_sub: u64 = 0
+}
+
+priv struct WorkflowRunPoller {
+    item: str
+    group: u64
+    source: WorkflowRunSource
+    ref_count: u64
+    chat_count: u64
+    timer_set: bool = false
+    timer_due: u64 = 0
+    in_flight: bool = false
+    token: u64 = 0
+    refresh_requested: bool = false
+    owner: CatalogAuthority
+}
+
+priv struct WorkflowRunSubscription {
+    id: u64
+    item: str
+    group: u64
+    chats: bool
+}
+
+priv struct WorkflowRunRetiredRead {
+    token: u64
+    owner: CatalogAuthority
+}
+
+pub fn WorkflowRuns.new() -> WorkflowRuns { WorkflowRuns {} }
+
+priv fn wfr_has_authority(s: Connection) -> bool {
+    !s.host_id.is_empty() && !s.nonce.is_empty() && !s.endpoint.is_empty()
+}
+
+priv fn wfr_ready(s: Connection) -> bool {
+    wfr_has_authority(s) && s.phase == .Live && s.can_call("workflowGetRun")
+}
+
+priv fn wfr_same_authority(w: WorkflowRuns, s: Connection) -> bool {
+    let owner_opt = w.owner.clone()
+    let .Some(owner) = owner_opt else { return false }
+    CatalogAuthority.matches(owner, s)
+}
+
+priv fn wfr_drop_token(mut s: Connection, token: u64, owner: CatalogAuthority) {
+    if token != 0 && CatalogAuthority.matches(owner, s) {
+        let reply_opt = s.receipt(token)
+        if reply_opt is .None { s.release_read(token) }
+    }
+}
+
+priv fn wfr_clear(mut w: WorkflowRuns, mut s: Connection) {
+    for poller in w.pollers {
+        if poller.in_flight && poller.token != 0 {
+            wfr_drop_token(mut s, poller.token, poller.owner)
+        }
+    }
+    for retired in w.retired {
+        wfr_drop_token(mut s, retired.token, retired.owner)
+    }
+    let had_entries = !w.entries.is_empty()
+    w.pollers.clear()
+    w.subscriptions.clear()
+    w.retired.clear()
+    w.entries.clear()
+    w.cache.clear()
+    if had_entries { w.revision += 1 }
+}
+
+pub fn WorkflowRuns.clear(mut w: WorkflowRuns, mut s: Connection) {
+    wfr_clear(mut w, mut s)
+    w.owner = .None
+}
+
+/// Bind only a real connection authority. Same-authority recovery or baseline
+/// gaps retain pollers, subscribers, entries and idle cache; a changed
+/// host/client/endpoint/epoch or missing authority fences and clears them.
+priv fn wfr_bind(mut w: WorkflowRuns, mut s: Connection) -> bool {
+    if !wfr_has_authority(s) {
+        if w.owner.is_some() || !w.entries.is_empty() || !w.pollers.is_empty() ||
+            !w.subscriptions.is_empty() || !w.cache.entries.is_empty() {
+            wfr_clear(mut w, mut s)
+        }
+        w.owner = .None
+        return false
+    }
+    let owner = CatalogAuthority.capture(s)
+    let existing_opt = w.owner.clone()
+    if existing_opt is .Some(existing) {
+        if !CatalogAuthority.matches(existing, s) {
+            wfr_clear(mut w, mut s)
+            w.owner = .None
+        }
+    }
+    if !wfr_ready(s) { return false }
+    w.owner = .Some(owner)
+    true
+}
+
+priv fn wfr_poller_index(w: WorkflowRuns, item: str) -> Option<u64> {
+    w.pollers.find_index { poller => poller.item == item }
+}
+
+priv fn wfr_poller_index_group(w: WorkflowRuns, item: str, group: u64) -> Option<u64> {
+    w.pollers.find_index { poller => poller.item == item && poller.group == group }
+}
+
+priv fn wfr_entry_index(w: WorkflowRuns, item: str) -> Option<u64> {
+    w.entries.find_index { entry => entry.item == item }
+}
+
+pub fn WorkflowRuns.entry(w: WorkflowRuns, item: str) -> Option<WorkflowRunEntry> {
+    let index_opt = wfr_entry_index(w, item)
+    let .Some(index) = index_opt else { return .None }
+    .Some(w.entries[index].clone())
+}
+
+pub fn WorkflowRuns.deadline(w: WorkflowRuns) -> u64 {
+    let found = false
+    let due = 0u64
+    for poller in w.pollers {
+        if poller.timer_set && !poller.in_flight {
+            if !found || poller.timer_due < due {
+                found = true
+                due = poller.timer_due
+            }
+        }
+    }
+    if found { due } else { 0u64 }
+}
+
+pub fn WorkflowRuns.idle_estimated_bytes(w: WorkflowRuns) -> u64 {
+    w.cache.estimated_bytes
+}
+
+priv fn wfr_set_fresh(mut w: WorkflowRuns, item: str, manifest: str) {
+    let index_opt = wfr_entry_index(w, item)
+    if index_opt is .Some(index) {
+        w.entries[index] = WorkflowRunEntry {
+            item:item.clone(), manifest:manifest.clone(), run:.None, loading:true, error:.None
+        }
+    } else {
+        w.entries.push(WorkflowRunEntry {
+            item:item.clone(), manifest:manifest.clone(), run:.None, loading:true, error:.None
+        })
+    }
+    w.revision += 1
+}
+
+priv fn wfr_set_run(mut w: WorkflowRuns, item: str,
+    run: Option<protocol.WorkflowRun>, loading: bool) -> bool {
+    let index_opt = wfr_entry_index(w, item)
+    let .Some(index) = index_opt else { return false }
+    let previous = w.entries[index].clone()
+    let next = WorkflowRunEntry {
+        item:previous.item.clone(),
+        manifest:previous.manifest.clone(),
+        run:run.clone(),
+        loading:loading,
+        error:.None
+    }
+    if workflow_run_entry_equal(previous, next) { return false }
+    w.entries[index] = move next
+    w.revision += 1
+    true
+}
+
+priv fn wfr_mark_error(mut w: WorkflowRuns, item: str, message: str) -> bool {
+    let index_opt = wfr_entry_index(w, item)
+    let .Some(index) = index_opt else { return false }
+    if !w.entries[index].loading && w.entries[index].error == .Some(message.clone()) {
+        return false
+    }
+    w.entries[index].loading = false
+    w.entries[index].error = .Some(message.clone())
+    w.revision += 1
+    true
+}
+
+priv fn wfr_body(manifest: str, location: str, transcript: Option<str>,
+    include_chats: bool) -> str {
+    let body = "{\"manifestPath\":${std.json.encode(manifest)},\"location\":${location}"
+    if transcript is .Some(dir) && !dir.is_empty() {
+        body.push(",\"transcriptDir\":${std.json.encode(dir)}")
+    }
+    if include_chats { body.push(",\"includeAgentChats\":true") }
+    body.push("}")
+    move body
+}
+
+priv fn wfr_cancel_poller(mut w: WorkflowRuns, s: Connection, poller: WorkflowRunPoller) {
+    if poller.in_flight && poller.token != 0 &&
+        CatalogAuthority.matches(poller.owner, s) {
+        w.retired.push(WorkflowRunRetiredRead { token:poller.token, owner:poller.owner.clone() })
+    }
+}
+
+priv fn wfr_consume_retired(mut w: WorkflowRuns, mut s: Connection) {
+    let index = 0u64
+    while index < w.retired.len() {
+        let token = w.retired[index].token
+        let reply_opt = s.receipt(token)
+        let .Some(_) = reply_opt else {
+            index += 1
+            continue
+        }
+        let _ = w.retired.try_remove(index)
+    }
+}
+
+pub fn WorkflowRuns.subscribe(mut w: WorkflowRuns, mut s: Connection,
+    item: str, manifest: str, location: str,
+    transcript: Option<str>, include_chats: bool) -> Option<u64> {
+    let ready = wfr_bind(mut w, mut s)
+    if !ready && !wfr_same_authority(w, s) { return .None }
+    if item.is_empty() || manifest.trim_view().is_empty() { return .None }
+    let location_opt = protocol.workflow_watch_location_json(location)
+    let .Some(canonical) = location_opt else { return .None }
+    let source = WorkflowRunSource {
+        manifest:manifest.clone(), transcript:transcript.clone(), location:canonical
+    }
+    let owner = CatalogAuthority.capture(s)
+    let current = s.clock()
+    let poller_index_opt = wfr_poller_index(w, item)
+    if poller_index_opt is .Some(poller_index) {
+        if workflow_run_source_equal(w.pollers[poller_index].source, source) {
+            let needs_chats = include_chats && w.pollers[poller_index].chat_count == 0
+            w.pollers[poller_index].ref_count += 1
+            if include_chats { w.pollers[poller_index].chat_count += 1 }
+            if needs_chats {
+                if w.pollers[poller_index].in_flight {
+                    w.pollers[poller_index].refresh_requested = true
+                } else {
+                    w.pollers[poller_index].timer_set = true
+                    w.pollers[poller_index].timer_due = current
+                }
+            }
+            let group = w.pollers[poller_index].group
+            w.next_sub += 1
+            let sub_id = w.next_sub
+            w.subscriptions.push(WorkflowRunSubscription {
+                id:sub_id, item:item.clone(), group, chats:include_chats
+            })
+            return .Some(sub_id)
+        }
+        if !ready { return .None }
+        let removed = w.pollers.try_remove(poller_index)
+        let .Some(previous) = removed else { return .None }
+        wfr_cancel_poller(mut w, s, previous)
+        let ref_count = previous.ref_count + 1
+        let extra_chats = if include_chats { 1u64 } else { 0u64 }
+        let chat_count = previous.chat_count + extra_chats
+        let group = previous.group
+        w.pollers.push(WorkflowRunPoller {
+            item:item.clone(), group, source:source.clone(),
+            ref_count, chat_count, timer_set:true, timer_due:current, owner:owner.clone()
+        })
+        let cached = w.cache.take(item)
+        let keep_warm = false
+        if wfr_entry_index(w, item) is .Some(_) {
+            if cached is .Some(cached_source) {
+                if workflow_run_source_equal(cached_source, source) { keep_warm = true }
+            }
+        }
+        if !keep_warm { wfr_set_fresh(mut w, item, manifest) }
+        w.next_sub += 1
+        let sub_id = w.next_sub
+        w.subscriptions.push(WorkflowRunSubscription {
+            id:sub_id, item:item.clone(), group, chats:include_chats
+        })
+        return .Some(sub_id)
+    }
+    if !ready { return .None }
+    w.next_group += 1
+    let group = w.next_group
+    let initial_chats = if include_chats { 1u64 } else { 0u64 }
+    w.pollers.push(WorkflowRunPoller {
+        item:item.clone(), group, source:source.clone(),
+        ref_count:1, chat_count:initial_chats, timer_set:true, timer_due:current,
+        owner:owner.clone()
+    })
+    let cached = w.cache.take(item)
+    let keep_warm = false
+    if wfr_entry_index(w, item) is .Some(_) {
+        if cached is .Some(cached_source) {
+            if workflow_run_source_equal(cached_source, source) { keep_warm = true }
+        }
+    }
+    if !keep_warm { wfr_set_fresh(mut w, item, manifest) }
+    w.next_sub += 1
+    let sub_id = w.next_sub
+    w.subscriptions.push(WorkflowRunSubscription {
+        id:sub_id, item:item.clone(), group, chats:include_chats
+    })
+    .Some(sub_id)
+}
+
+priv fn wfr_retain_idle_summary(mut w: WorkflowRuns, item: str, source: WorkflowRunSource) {
+    let index_opt = wfr_entry_index(w, item)
+    let .Some(index) = index_opt else { return }
+    let previous = w.entries[index].clone()
+    let next_run:Option<protocol.WorkflowRun> = if previous.run is .Some(run) { .Some(run.without_agent_chats()) } else { .None }
+    let next = WorkflowRunEntry {
+        item:previous.item.clone(),
+        manifest:previous.manifest.clone(),
+        run:next_run,
+        loading:previous.loading,
+        error:previous.error.clone()
+    }
+    let changed = !workflow_run_entry_equal(previous, next)
+    let evicted: Vec<str> = if next.run.is_some() {
+        w.cache.retain(item, source, next)
+    } else {
+        let list: Vec<str> = [item.clone()]
+        move list
+    }
+    if !changed && evicted.is_empty() { return }
+    if changed { w.entries[index] = move next }
+    for id in evicted {
+        let evicted_index_opt = wfr_entry_index(w, id)
+        if evicted_index_opt is .Some(evicted_index) {
+            let _ = w.entries.try_remove(evicted_index)
+        }
+    }
+    w.revision += 1
+}
+
+pub fn WorkflowRuns.release(mut w: WorkflowRuns, mut s: Connection, sub_id: u64) {
+    let sub_index_opt = w.subscriptions.find_index { sub => sub.id == sub_id }
+    let .Some(sub_index) = sub_index_opt else { return }
+    let removed_sub = w.subscriptions.try_remove(sub_index)
+    let .Some(sub) = removed_sub else { return }
+    let poller_index_opt = wfr_poller_index_group(w, sub.item, sub.group)
+    let .Some(poller_index) = poller_index_opt else { return }
+    if w.pollers[poller_index].ref_count == 0 { return }
+    w.pollers[poller_index].ref_count -= 1
+    if sub.chats && w.pollers[poller_index].chat_count > 0 {
+        w.pollers[poller_index].chat_count -= 1
+    }
+    if w.pollers[poller_index].ref_count == 0 {
+        let removed_poller = w.pollers.try_remove(poller_index)
+        let .Some(poller) = removed_poller else { return }
+        wfr_cancel_poller(mut w, s, poller)
+        wfr_retain_idle_summary(mut w, poller.item, poller.source)
+        return
+    }
+    if sub.chats && w.pollers[poller_index].chat_count == 0 {
+        let entry_index_opt = wfr_entry_index(w, sub.item)
+        if entry_index_opt is .Some(entry_index) {
+            let previous = w.entries[entry_index].clone()
+            let next_run:Option<protocol.WorkflowRun> = if previous.run is .Some(run) {
+                .Some(run.without_agent_chats())
+            } else { .None }
+            let next = WorkflowRunEntry {
+                item:previous.item.clone(),
+                manifest:previous.manifest.clone(),
+                run:next_run,
+                loading:previous.loading,
+                error:previous.error.clone()
+            }
+            if !workflow_run_entry_equal(previous, next) {
+                w.entries[entry_index] = move next
+                w.revision += 1
+            }
+        }
+    }
+}
+
+pub fn WorkflowRuns.tick(mut w: WorkflowRuns, mut s: Connection) {
+    if !wfr_bind(mut w, mut s) {
+        if wfr_same_authority(w, s) {
+            let now = s.clock()
+            for index in 0..w.pollers.len() {
+                if !w.pollers[index].in_flight && w.pollers[index].timer_set &&
+                    w.pollers[index].timer_due <= now {
+                    w.pollers[index].timer_due = now.saturating_add(WORKFLOW_RUN_ERROR_MS)
+                }
+            }
+        }
+        return
+    }
+    let now = s.clock()
+    let index = 0u64
+    while index < w.pollers.len() {
+        if !w.pollers[index].in_flight && w.pollers[index].timer_set &&
+            now >= w.pollers[index].timer_due {
+            w.pollers[index].timer_set = false
+            w.pollers[index].timer_due = 0
+            w.pollers[index].refresh_requested = false
+            let manifest = w.pollers[index].source.manifest.clone()
+            let location = w.pollers[index].source.location.clone()
+            let transcript = w.pollers[index].source.transcript.clone()
+            let include_chats = w.pollers[index].chat_count > 0
+            let body = wfr_body(manifest, location, transcript, include_chats)
+            let ticket: Option<u64> = try s.call("workflowGetRun", body)
+            let .Some(token) = ticket else {
+                let item = w.pollers[index].item.clone()
+                let _ = wfr_mark_error(mut w, item, "request_failed")
+                if index < w.pollers.len() {
+                    w.pollers[index].timer_set = true
+                    w.pollers[index].timer_due = now.saturating_add(WORKFLOW_RUN_ERROR_MS)
+                }
+                index += 1
+                continue
+            }
+            w.pollers[index].in_flight = true
+            w.pollers[index].token = token
+        }
+        index += 1
+    }
+}
+
+pub fn WorkflowRuns.update(mut w: WorkflowRuns, mut s: Connection) {
+    let ready = wfr_bind(mut w, mut s)
+    if !ready && !wfr_same_authority(w, s) { return }
+    wfr_consume_retired(mut w, mut s)
+    let index = 0u64
+    while index < w.pollers.len() {
+        if !w.pollers[index].in_flight || w.pollers[index].token == 0 {
+            index += 1
+            continue
+        }
+        let token = w.pollers[index].token
+        let reply_opt = s.receipt(token)
+        let .Some(reply) = reply_opt else {
+            index += 1
+            continue
+        }
+        w.pollers[index].in_flight = false
+        w.pollers[index].token = 0
+        let item = w.pollers[index].item.clone()
+        let chats_open = w.pollers[index].chat_count > 0
+        let refresh = w.pollers[index].refresh_requested
+        w.pollers[index].refresh_requested = false
+        let has_delay = false
+        let delay = 0u64
+        if reply.ok() && !reply.discarded {
+            let parsed = protocol.workflow_watch_reply(reply.data)
+            if parsed.valid && parsed.missing {
+                let _ = wfr_set_run(mut w, item, .None, false)
+                has_delay = true
+                delay = WORKFLOW_RUN_POLL_MS
+            } else if parsed.valid && parsed.run is .Some(run) {
+                let live_now = run.live(s.wall_ms)
+                let stored = if chats_open { run } else { run.without_agent_chats() }
+                let _ = wfr_set_run(mut w, item, .Some(stored), false)
+                if live_now {
+                    has_delay = true
+                    delay = WORKFLOW_RUN_POLL_MS
+                }
+            } else {
+                let _ = wfr_mark_error(mut w, item, "invalid-response")
+                has_delay = true
+                delay = WORKFLOW_RUN_ERROR_MS
+            }
+        } else {
+            let message = if reply.explanation().is_empty() {
+                if reply.error.is_empty() { "request_failed" } else { reply.error.clone() }
+            } else {
+                reply.explanation().to_owned()
+            }
+            let _ = wfr_mark_error(mut w, item, message)
+            has_delay = true
+            delay = WORKFLOW_RUN_ERROR_MS
+        }
+        if refresh {
+            has_delay = true
+            delay = 0
+        }
+        if index < w.pollers.len() {
+            if has_delay {
+                let wait = if !ready && delay == 0 { WORKFLOW_RUN_ERROR_MS } else { delay }
+                w.pollers[index].timer_set = true
+                w.pollers[index].timer_due = s.clock().saturating_add(wait)
+            } else {
+                w.pollers[index].timer_set = false
+                w.pollers[index].timer_due = 0
+            }
+        }
+        index += 1
+    }
+}

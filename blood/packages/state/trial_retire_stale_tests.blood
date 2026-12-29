@@ -1,0 +1,169 @@
+namespace state
+
+test "trial retire cleaned merge winner is projected through confirmed replace" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let record = trial_retire_test_record("/repo/one", "/repo/two")
+    record.crown = .Some(protocol.ExperimentCrown {
+        source: .User, thread_id: "thread-2", created_at: "2026-07-13T00:00:00.000Z"
+    })
+    let ex = trial_retire_test_experiments(c, record)
+    let t = TrialRetirement.new()
+    let op = t.cleanup_after_merge(mut c, ex, "experiment-1", "thread-2", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_take_prepare(mut t, mut c, true)
+    let _ = trial_retire_test_take_prepare(mut t, mut c, true)
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let (body, _path, command) = trial_retire_test_exchange(mut c, "experiment-command", 200,
+        "{\"ok\":true,\"revision\":\"rev-2\"}")
+    assert !command.is_empty() && command.contains("trial-retire")
+    let parsed = std.json.Cursor.new(body)
+    assert parsed.field("kind")?.as_str()? == "replace"
+    let planned = parsed.field("record")?
+    assert planned.field("status")?.as_str()? == "decided"
+    assert planned.field("winnerThreadId")?.as_str()? == "thread-2"
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success && out.cleanup_complete && out.record_confirmed
+    let .Some(index) = ex.find_index("experiment-1") else { assert false; return }
+    assert ex.records[index].status == .Decided && ex.records[index].winner_thread_id == "thread-2"
+    assert ex.records[index].candidates.all { candidate => candidate.worktree_state == .Removed && candidate.worktree_path.is_empty() }
+}
+
+test "trial retire accepts a caller-supplied failed-launch record and keeps the projection truthful" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let record = trial_retire_test_record("/repo/one", "/repo/two")
+    let ex = trial_retire_test_empty_experiments(c)
+    let t = TrialRetirement.new()
+    let op = t.discard_record(mut c, ex, record, 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_take_prepare(mut t, mut c, true)
+    let _ = trial_retire_test_take_prepare(mut t, mut c, true)
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let (body, _path, _command) = trial_retire_test_exchange(mut c, "experiment-command", 200,
+        "{\"ok\":true,\"revision\":\"rev-2\"}")
+    assert std.json.Cursor.new(body).field("kind")?.as_str()? == "remove"
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success && out.removal_confirmed && ex.record("experiment-1").is_none()
+}
+
+test "trial retire retires pending cleanup on connection epoch change and ignores late replies" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("/repo/one", "/repo/two"))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    let .Some(old_close) = c.take() else { assert false; return }
+    assert old_close.operation == "thread-close"
+    c.epoch += 1
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.finished && !out.success && out.error_code == "stale-authority"
+    assert !c.accept(old_close, 200, "{\"ok\":true}", "")
+    assert !t.pending_intents() && t.take_intent(mut c).is_none()
+    assert c.workspace.threads.len() == 2 && c.workspace.threads[0].worktree == "/repo/one"
+}
+
+test "trial retire drops stale host intents and refuses late intent acknowledgements" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("/repo/one", "/repo/two"))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let .Some(intent) = t.take_intent(mut c) else { assert false; return }
+    assert intent.kind == .PrepareWorktree
+    c.epoch += 1
+    assert !t.complete_intent(mut c, intent.id, true, "")
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.finished && !out.success && out.error_code == "stale-authority"
+    assert t.take_intent(mut c).is_none() && !t.busy()
+    assert ex.record("experiment-1").is_some()
+    assert c.workspace.threads.len() == 2 && c.workspace.threads[0].worktree == "/repo/one"
+}
+
+test "trial retire refuses without effects when the experiment command scope is missing" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_decided(trial_retire_test_record("/repo/one", "/repo/two")))
+    let t = TrialRetirement.new()
+    c.scopes = protocol.scope_bit("session:read")
+    let op = t.retry_cleanup(mut c, ex, "experiment-1", 1783900860000i64)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.finished && !out.success && out.error_code == "permission"
+    assert c.take().is_none() && !t.pending_intents() && !t.busy()
+    let .Some(index) = ex.find_index("experiment-1") else { assert false; return }
+    assert ex.records[index].candidates.all { candidate => candidate.worktree_state == .Owned }
+}
+
+test "trial retire retry cleanup accepts a caller-supplied record target" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let record = trial_retire_test_decided(trial_retire_test_record("/repo/one", "/repo/two"))
+    let ex = trial_retire_test_empty_experiments(c)
+    let t = TrialRetirement.new()
+    let op = t.retry_cleanup_record(mut c, ex, record, 1783900860000i64)
+    assert trial_retire_test_close(mut c, "thread-1", true)
+    assert trial_retire_test_close(mut c, "thread-2", true)
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_list(mut c, trial_retire_test_worktrees_both())
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-1")
+    let _ = trial_retire_test_owner(mut c, "experiment-1:thread-2")
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_take_prepare(mut t, mut c, true)
+    let _ = trial_retire_test_take_prepare(mut t, mut c, true)
+    t.update(mut c, mut ex)
+    let remove = trial_retire_test_take_remove(mut t, mut c)
+    assert t.complete_intent(mut c, remove.id, true, trial_retire_test_removal_both(true, true))
+    t.update(mut c, mut ex)
+    let _ = trial_retire_test_exchange(mut c, "experiment-command", 200, "{\"ok\":true,\"revision\":\"rev-2\"}")
+    t.update(mut c, mut ex)
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.success && out.cleanup_complete && out.record_confirmed
+    let .Some(index) = ex.find_index("experiment-1") else { assert false; return }
+    assert ex.records[index].candidates.all { candidate => candidate.worktree_state == .Removed && candidate.worktree_path.is_empty() }
+}
+
+test "trial retire cancels pending cleanup and retracts unsent runtime stops" {
+    let c = provide { std.sys.Host } { trial_retire_test_connection()? }
+    trial_retire_test_workspace(mut c, "/repo/one", "/repo/two")
+    let ex = trial_retire_test_experiments(c, trial_retire_test_record("/repo/one", "/repo/two"))
+    let t = TrialRetirement.new()
+    let op = t.discard(mut c, ex, "experiment-1", 1783900860000i64)
+    assert t.cancel(mut c, "experiment-1")
+    let .Some(out) = t.outcome(op) else { assert false; return }
+    assert out.finished && !out.success && out.error_code == "cancelled"
+    assert !t.busy() && c.take().is_none() && !t.pending_intents()
+    assert ex.record("experiment-1").is_some()
+    assert c.workspace.threads.len() == 2 && c.workspace.threads[0].worktree == "/repo/one"
+}

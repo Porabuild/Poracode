@@ -1,0 +1,575 @@
+namespace state
+
+/// Pure public-feedback dialog and memory-only draft store. Every network,
+/// timeout, upload and external-link action crosses the boundary as a bounded
+/// FeedbackEffect. No file bytes, local paths, profile data or grant tokens
+/// are serialized into effects. Grant tokens remain inside the in-memory
+/// delivery and are only returned to the active uploader by request id.
+pub const FEEDBACK_UNAVAILABLE_MESSAGE: str = "Feedback is temporarily unavailable. Please try again later."
+pub const FEEDBACK_LOAD_FAILED_MESSAGE: str = "Feedback could not load. Please try again later."
+pub const FEEDBACK_CHOOSE_FILES_MESSAGE: str = "Choose up to 5 supported files, 10 MB each."
+pub const FEEDBACK_PREPARING_MESSAGE: str = "Preparing your report…"
+pub const FEEDBACK_FINISHING_MESSAGE: str = "Finishing your report on GitHub…"
+pub const FEEDBACK_PENDING_MESSAGE: str = "Still processing. Send again to check the same report."
+pub const FEEDBACK_EXPIRED_MESSAGE: str = "This submission has expired. Your draft is kept."
+pub const FEEDBACK_UNCONFIRMED_MESSAGE: str = "The report could not be confirmed yet. Please retry."
+pub const FEEDBACK_FAILED_MESSAGE: str = "Feedback could not be sent. Your draft is kept."
+
+@derive(Copy, Eq)
+pub enum FeedbackConfigStatus { Unchecked, Loading, Enabled, Disabled, Failed }
+
+@derive(Copy, Eq)
+pub enum FeedbackPending { None, Prepare, Resume, Complete, Upload }
+
+@derive(Copy, Eq)
+pub enum FeedbackEffectKind { FetchConfig, Request, Upload }
+
+/// One bounded platform effect. FetchConfig and Request carry the exact API URL
+/// and JSON body with credentials omitted; Upload carries only validated grant
+/// and attachment indices plus the opaque file handle, never bytes or a URL.
+pub struct FeedbackEffect {
+    pub kind: FeedbackEffectKind = .FetchConfig
+    pub request_id: u64 = 0
+    pub url: str = ""
+    pub method: str = ""
+    pub credentials: str = ""
+    pub content_type: str = ""
+    pub body: str = ""
+    pub timeout_ms: u64 = 0
+    pub deadline_ms: u64 = 0
+    pub delivery_generation: u64 = 0
+    pub grant_index: u64 = 0
+    pub attachment_index: u64 = 0
+    pub attachment_handle: u64 = 0
+}
+
+pub struct FeedbackDeliveryState {
+    pub open: bool = false
+    pub kind: str = "bug"
+    pub title: str = ""
+    pub details: str = ""
+    pub files: Vec<protocol.FeedbackFile> = []
+    pub delivery: Option<protocol.FeedbackDelivery> = .None
+    pub diagnostics: str = ""
+    pub enabled: bool = false
+    pub config: FeedbackConfigStatus = .Unchecked
+    pub config_pending: bool = false
+    pub config_request_id: u64 = 0
+    pub config_deadline: u64 = 0
+    pub busy: bool = false
+    pub message: str = ""
+    pub url: str = ""
+    pub progress: str = ""
+    pub progress_upload: u64 = 0
+    pub pending: FeedbackPending = .None
+    pub request_id: u64 = 0
+    pub deadline_ms: u64 = 0
+    pub next_request_id: u64 = 0
+    pub delivery_generation: u64 = 0
+    pub upload_index: u64 = 0
+    pub effects: Vec<FeedbackEffect> = []
+}
+
+pub fn feedback_delivery_new() -> FeedbackDeliveryState {
+    FeedbackDeliveryState {}
+}
+
+pub fn feedback_delivery_take_effects(mut s: FeedbackDeliveryState) -> Vec<FeedbackEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+pub fn feedback_upload_message(index: u64) -> str {
+    "Uploading attachment ${index}…"
+}
+
+pub fn feedback_delivery_details_label(s: FeedbackDeliveryState) -> str {
+    protocol.feedback_details_label(s.kind)
+}
+
+pub fn feedback_delivery_can_close(s: FeedbackDeliveryState) -> bool {
+    !s.busy
+}
+
+pub fn feedback_delivery_can_send(s: FeedbackDeliveryState) -> bool {
+    if !s.open || !s.enabled || s.busy || !s.url.is_empty() { return false }
+    if !protocol.feedback_kind_valid(s.kind) || !protocol.feedback_title_valid(s.title) ||
+        !protocol.feedback_details_valid(s.details) { return false }
+    protocol.feedback_files_valid(s.files)
+}
+
+/// Opening the dialog is the only trigger for the config fetch. It omits
+/// credentials, times out after ten seconds and never reads local state.
+pub fn feedback_delivery_open(mut s: FeedbackDeliveryState, app_version: str, platform: str, now_ms: u64) {
+    s.open = true
+    s.diagnostics = protocol.feedback_diagnostics(app_version, platform)
+    if !s.busy {
+        s.message = ""
+        s.url = ""
+        s.progress = ""
+        s.progress_upload = 0
+    }
+    s.enabled = false
+    s.config = .Loading
+    s.config_pending = true
+    s.next_request_id += 1
+    s.config_request_id = s.next_request_id
+    s.config_deadline = now_ms.saturating_add(protocol.FEEDBACK_CONFIG_TIMEOUT_MS)
+    s.effects.push(FeedbackEffect {
+        kind: .FetchConfig,
+        request_id: s.config_request_id,
+        url: protocol.FEEDBACK_URL.clone(),
+        method: "GET",
+        credentials: "omit",
+        timeout_ms: protocol.FEEDBACK_CONFIG_TIMEOUT_MS,
+        deadline_ms: s.config_deadline
+    })
+}
+
+/// Closing is refused while a delivery is busy. A stored receipt keeps the
+/// whole draft (including the receipt) for the next open; a free draft resets.
+pub fn feedback_delivery_close(mut s: FeedbackDeliveryState) -> bool {
+    if s.busy { return false }
+    s.open = false
+    s.enabled = false
+    s.config = .Unchecked
+    s.config_pending = false
+    s.config_request_id = 0
+    s.config_deadline = 0
+    s.pending = .None
+    s.request_id = 0
+    s.deadline_ms = 0
+    s.message = ""
+    s.url = ""
+    s.progress = ""
+    s.progress_upload = 0
+    if s.delivery.is_none() {
+        fd_reset_draft(mut s)
+    }
+    true
+}
+
+pub fn feedback_delivery_config_reply(mut s: FeedbackDeliveryState, request_id: u64, status: u64,
+    body: str) -> bool {
+    if !s.config_pending || request_id == 0 || request_id != s.config_request_id { return false }
+    s.config_pending = false
+    s.config_request_id = 0
+    s.config_deadline = 0
+    let parsed = protocol.feedback_config_reply(status, body)
+    if parsed is .Some(flag) {
+        if flag {
+            s.enabled = true
+            s.config = .Enabled
+        } else {
+            s.enabled = false
+            s.config = .Disabled
+            s.message = FEEDBACK_UNAVAILABLE_MESSAGE.clone()
+        }
+    } else {
+        s.enabled = false
+        s.config = .Failed
+        s.message = FEEDBACK_LOAD_FAILED_MESSAGE.clone()
+    }
+    true
+}
+
+/// Expire timed-out config or submission waits. Late replies are ignored
+/// because their read id is cleared before the next request id is minted.
+pub fn feedback_delivery_tick(mut s: FeedbackDeliveryState, now_ms: u64) {
+    if s.config_pending && s.config_deadline != 0 && now_ms >= s.config_deadline {
+        s.config_pending = false
+        s.config_request_id = 0
+        s.config_deadline = 0
+        s.enabled = false
+        s.config = .Failed
+        s.message = FEEDBACK_LOAD_FAILED_MESSAGE.clone()
+    }
+    if s.busy && s.deadline_ms != 0 && now_ms >= s.deadline_ms {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+    }
+}
+
+pub fn feedback_delivery_set_kind(mut s: FeedbackDeliveryState, kind: str) -> bool {
+    if s.busy || s.delivery.is_some() || !protocol.feedback_kind_valid(kind) || s.kind == kind {
+        return false
+    }
+    s.kind = kind.clone()
+    true
+}
+
+pub fn feedback_delivery_set_title(mut s: FeedbackDeliveryState, title: str) -> bool {
+    if s.busy || s.delivery.is_some() ||
+        protocol.utf16_len(title) > protocol.FEEDBACK_TITLE_MAX || s.title == title {
+        return false
+    }
+    s.title = title.clone()
+    true
+}
+
+pub fn feedback_delivery_set_details(mut s: FeedbackDeliveryState, details: str) -> bool {
+    if s.busy || s.delivery.is_some() ||
+        protocol.utf16_len(details) > protocol.FEEDBACK_DETAILS_MAX || s.details == details {
+        return false
+    }
+    s.details = details.clone()
+    true
+}
+
+/// Atomically adds selected file metadata. Only nonzero opaque handles,
+/// basenames and sizes are accepted; the whole batch is rejected on any rule.
+pub fn feedback_delivery_add_files(mut s: FeedbackDeliveryState,
+    selected: Vec<protocol.FeedbackFile>) -> bool {
+    if s.busy || s.delivery.is_some() { return false }
+    if selected.is_empty() {
+        if s.enabled { s.message = "" }
+        return false
+    }
+    if s.files.len() + selected.len() > protocol.FEEDBACK_MAX_FILES {
+        s.message = FEEDBACK_CHOOSE_FILES_MESSAGE.clone()
+        return false
+    }
+    let next: Vec<protocol.FeedbackFile> = []
+    for existing in s.files {
+        next.push(existing.clone())
+    }
+    for item in selected {
+        if item.handle == 0 {
+            s.message = FEEDBACK_CHOOSE_FILES_MESSAGE.clone()
+            return false
+        }
+        next.push(item.clone())
+    }
+    if !protocol.feedback_files_valid(next) {
+        s.message = FEEDBACK_CHOOSE_FILES_MESSAGE.clone()
+        return false
+    }
+    s.files = move next
+    if s.enabled { s.message = "" }
+    true
+}
+
+pub fn feedback_delivery_remove_file(mut s: FeedbackDeliveryState, index: u64) -> bool {
+    if s.busy || s.delivery.is_some() || index >= s.files.len() { return false }
+    let kept: Vec<protocol.FeedbackFile> = []
+    for i in 0..s.files.len() {
+        if i != index { kept.push(s.files[i].clone()) }
+    }
+    s.files = move kept
+    true
+}
+
+/// Start a new submission (prepare) or retry the stored receipt (resume).
+/// Busy, disabled config, invalid fields and locked deliveries never emit.
+pub fn feedback_delivery_send(mut s: FeedbackDeliveryState, now_ms: u64) -> bool {
+    if !feedback_delivery_can_send(s) { return false }
+    let stored = s.delivery.clone()
+    if stored is .Some(delivery) {
+        if !protocol.feedback_delivery_valid(delivery, s.files.len()) {
+            s.delivery = .None
+            s.delivery_generation += 1
+            s.message = FEEDBACK_EXPIRED_MESSAGE.clone()
+            return false
+        }
+        let body_opt = protocol.feedback_resume_json(delivery.receipt)
+        let .Some(body) = body_opt else {
+            s.delivery = .None
+            s.delivery_generation += 1
+            s.message = FEEDBACK_EXPIRED_MESSAGE.clone()
+            return false
+        }
+        s.busy = true
+        s.progress = ""
+        s.progress_upload = 0
+        s.delivery_generation += 1
+        let deadline = now_ms.saturating_add(protocol.FEEDBACK_REQUEST_TIMEOUT_MS)
+        let request_id = fd_begin_request(mut s, .Resume, deadline)
+        s.effects.push(FeedbackEffect {
+            kind: .Request,
+            request_id,
+            url: protocol.FEEDBACK_URL.clone(),
+            method: "POST",
+            credentials: "omit",
+            content_type: "application/json",
+            body: move body,
+            timeout_ms: protocol.FEEDBACK_REQUEST_TIMEOUT_MS,
+            deadline_ms: deadline
+        })
+        return true
+    }
+    let draft = protocol.FeedbackDraft {
+        kind: s.kind.clone(),
+        title: s.title.clone(),
+        details: s.details.clone(),
+        diagnostics: s.diagnostics.clone()
+    }
+    let body_opt = protocol.feedback_prepare_json(draft, s.files)
+    let .Some(body) = body_opt else { return false }
+    s.busy = true
+    s.progress = "prepare"
+    s.progress_upload = 0
+    s.message = FEEDBACK_PREPARING_MESSAGE.clone()
+    s.delivery_generation += 1
+    let deadline = now_ms.saturating_add(protocol.FEEDBACK_REQUEST_TIMEOUT_MS)
+    let request_id = fd_begin_request(mut s, .Prepare, deadline)
+    s.effects.push(FeedbackEffect {
+        kind: .Request,
+        request_id,
+        url: protocol.FEEDBACK_URL.clone(),
+        method: "POST",
+        credentials: "omit",
+        content_type: "application/json",
+        body: move body,
+        timeout_ms: protocol.FEEDBACK_REQUEST_TIMEOUT_MS,
+        deadline_ms: deadline
+    })
+    true
+}
+
+/// Apply a platform reply for the active prepare/resume/complete request.
+/// Stale request ids, wrong phases, malformed bodies and wrong receipts fail
+/// closed and can never advance or overwrite a replacement request.
+pub fn feedback_delivery_reply(mut s: FeedbackDeliveryState, request_id: u64, status: u64,
+    body: str, now_ms: u64) -> bool {
+    if !s.busy || request_id == 0 || request_id != s.request_id { return false }
+    let kind = s.pending
+    if !(kind == .Prepare || kind == .Resume || kind == .Complete) { return false }
+    s.pending = .None
+    s.request_id = 0
+    s.deadline_ms = 0
+    if status == 410 {
+        if protocol.feedback_reply_is_object(body) {
+            fd_fail(mut s, FEEDBACK_EXPIRED_MESSAGE.clone(), true)
+        } else {
+            fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        }
+        return true
+    }
+    if status < 200 || status >= 300 {
+        let detail = protocol.feedback_error_message(body) ?? ""
+        let shown = if detail.is_empty() { FEEDBACK_FAILED_MESSAGE.clone() } else { detail }
+        fd_fail(mut s, shown, false)
+        return true
+    }
+    if kind == .Prepare {
+        let parsed = protocol.feedback_parse_prepare_reply(body, s.files.len())
+        let .Some(delivery) = parsed else {
+            fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+            return true
+        }
+        s.delivery = .Some(move delivery)
+        s.delivery_generation += 1
+        fd_advance(mut s, now_ms)
+        return true
+    }
+    if kind == .Resume {
+        let expected = if s.delivery is .Some(current) { current.receipt.clone() } else { "" }
+        let reply = protocol.feedback_resume_reply(body, expected, s.files.len())
+        if reply.kind == .Url {
+            fd_succeed(mut s, reply.url)
+        } else if reply.kind == .Pending {
+            fd_pending_reply(mut s)
+        } else if reply.kind == .Delivery {
+            s.delivery = .Some(reply.delivery.clone())
+            s.delivery_generation += 1
+            fd_advance(mut s, now_ms)
+        } else if reply.kind == .Expired {
+            fd_fail(mut s, FEEDBACK_EXPIRED_MESSAGE.clone(), true)
+        } else {
+            fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        }
+        return true
+    }
+    let reply = protocol.feedback_complete_reply(body)
+    if reply.kind == .Url {
+        fd_succeed(mut s, reply.url)
+    } else if reply.kind == .Pending {
+        fd_pending_reply(mut s)
+    } else {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+    }
+    true
+}
+
+/// The active upload grant is returned from memory only for its exact request
+/// id and validated indices. Effects and persisted state never carry the token.
+pub fn feedback_delivery_upload_grant(s: FeedbackDeliveryState, request_id: u64) -> Option<protocol.FeedbackGrant> {
+    if !s.busy || s.pending != .Upload || request_id == 0 || request_id != s.request_id {
+        return .None
+    }
+    if s.delivery is .Some(delivery) {
+        let index = s.upload_index
+        if index >= delivery.grants.len() || index >= s.files.len() ||
+            delivery.uploaded.contains(index) {
+            return .None
+        }
+        return .Some(delivery.grants[index].clone())
+    }
+    return .None
+}
+
+/// Complete the active upload by request id. Success records the index and
+/// advances to the next unuploaded grant or to complete; failure keeps the
+/// draft and receipt for a resume retry.
+pub fn feedback_delivery_upload_done(mut s: FeedbackDeliveryState, request_id: u64, ok: bool,
+    message: str, now_ms: u64) -> bool {
+    if !s.busy || s.pending != .Upload || request_id == 0 || request_id != s.request_id {
+        return false
+    }
+    let index = s.upload_index
+    s.pending = .None
+    s.request_id = 0
+    s.deadline_ms = 0
+    if !ok {
+        let shown = fd_error_text(message, FEEDBACK_FAILED_MESSAGE)
+        fd_fail(mut s, shown, false)
+        return true
+    }
+    let stored = s.delivery.clone()
+    let .Some(delivery) = stored else {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        return true
+    }
+    if index >= delivery.grants.len() || index >= s.files.len() ||
+        delivery.uploaded.len() >= s.files.len() {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        return true
+    }
+    if !delivery.uploaded.contains(index) {
+        delivery.uploaded.push(index)
+    }
+    s.delivery = .Some(move delivery)
+    s.upload_index = 0
+    fd_advance(mut s, now_ms)
+    true
+}
+
+priv fn fd_reset_draft(mut s: FeedbackDeliveryState) {
+    s.kind = "bug"
+    s.title = ""
+    s.details = ""
+    s.files = []
+    s.delivery = .None
+    s.delivery_generation += 1
+}
+
+priv fn fd_error_text(message: str, fallback: str) -> str {
+    let n = protocol.utf16_len(message)
+    if n == 0 || n > protocol.FEEDBACK_ERROR_MESSAGE_MAX {
+        fallback.clone()
+    } else {
+        message.clone()
+    }
+}
+
+priv fn fd_begin_request(mut s: FeedbackDeliveryState, kind: FeedbackPending, deadline_ms: u64) -> u64 {
+    s.next_request_id += 1
+    s.request_id = s.next_request_id
+    s.pending = kind
+    s.deadline_ms = deadline_ms
+    s.request_id
+}
+
+priv fn fd_fail(mut s: FeedbackDeliveryState, message: str, expired: bool) {
+    s.busy = false
+    s.pending = .None
+    s.request_id = 0
+    s.deadline_ms = 0
+    s.upload_index = 0
+    s.progress = ""
+    s.progress_upload = 0
+    s.message = message.clone()
+    if expired {
+        if s.delivery.is_some() {
+            s.delivery = .None
+            s.delivery_generation += 1
+        }
+    }
+}
+
+priv fn fd_pending_reply(mut s: FeedbackDeliveryState) {
+    s.busy = false
+    s.pending = .None
+    s.request_id = 0
+    s.deadline_ms = 0
+    s.upload_index = 0
+    s.progress = ""
+    s.progress_upload = 0
+    s.message = FEEDBACK_PENDING_MESSAGE.clone()
+}
+
+priv fn fd_succeed(mut s: FeedbackDeliveryState, url: str) {
+    s.kind = "bug"
+    s.title = ""
+    s.details = ""
+    s.files = []
+    s.delivery = .None
+    s.delivery_generation += 1
+    s.url = url.clone()
+    s.busy = false
+    s.pending = .None
+    s.request_id = 0
+    s.deadline_ms = 0
+    s.upload_index = 0
+    s.progress = ""
+    s.progress_upload = 0
+    s.message = ""
+}
+
+priv fn fd_advance(mut s: FeedbackDeliveryState, now_ms: u64) {
+    let stored = s.delivery.clone()
+    let .Some(delivery) = stored else {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        return
+    }
+    if !protocol.feedback_delivery_valid(delivery, s.files.len()) {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        return
+    }
+    let next_index: Option<u64> = .None
+    for i in 0..delivery.grants.len() {
+        if !delivery.uploaded.contains(i) {
+            next_index = .Some(i)
+            break
+        }
+    }
+    if next_index is .Some(index) {
+        if index >= s.files.len() {
+            fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+            return
+        }
+        s.upload_index = index
+        s.progress = "upload"
+        s.progress_upload = index + 1
+        s.message = feedback_upload_message(index + 1)
+        let request_id = fd_begin_request(mut s, .Upload, 0)
+        s.effects.push(FeedbackEffect {
+            kind: .Upload,
+            request_id,
+            delivery_generation: s.delivery_generation,
+            grant_index: index,
+            attachment_index: index,
+            attachment_handle: s.files[index].handle
+        })
+        return
+    }
+    let complete_opt = protocol.feedback_complete_json(delivery.receipt)
+    let .Some(body) = complete_opt else {
+        fd_fail(mut s, FEEDBACK_UNCONFIRMED_MESSAGE.clone(), false)
+        return
+    }
+    let deadline = now_ms.saturating_add(protocol.FEEDBACK_REQUEST_TIMEOUT_MS)
+    s.progress = "complete"
+    s.progress_upload = 0
+    s.message = FEEDBACK_FINISHING_MESSAGE.clone()
+    let request_id = fd_begin_request(mut s, .Complete, deadline)
+    s.effects.push(FeedbackEffect {
+        kind: .Request,
+        request_id,
+        url: protocol.FEEDBACK_URL.clone(),
+        method: "POST",
+        credentials: "omit",
+        content_type: "application/json",
+        body: move body,
+        timeout_ms: protocol.FEEDBACK_REQUEST_TIMEOUT_MS,
+        deadline_ms: deadline
+    })
+}

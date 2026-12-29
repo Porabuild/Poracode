@@ -1,0 +1,68 @@
+namespace state
+
+test "waits until ICE gathering completes" {
+    let ice = CallMediaIce.new()
+    let done = false
+    assert ice.begin(0, false, false) == .Pending
+    assert ice.pending() && !done
+    assert ice.complete() == .Complete
+    assert !ice.pending() && ice.outcome == .Complete
+    assert ice.complete() == .Complete
+    assert ice.tick(20000) == .Complete
+}
+
+test "cancels gathering when media is released" {
+    let ice = CallMediaIce.new()
+    assert ice.begin(100, false, false) == .Pending
+    assert ice.cancel() == .Cancelled
+    assert !ice.pending() && ice.outcome == .Cancelled
+    assert ice.complete() == .Cancelled
+    assert ice.tick(100000) == .Cancelled
+    let before = CallMediaIce.new()
+    assert before.begin(0, false, true) == .Cancelled
+    assert before.cancel() == .Cancelled
+    let complete_first = CallMediaIce.new()
+    assert complete_first.begin(0, false, false) == .Pending
+    assert complete_first.complete() == .Complete
+    assert complete_first.cancel() == .Complete
+    let complete_early = CallMediaIce.new()
+    assert complete_early.begin(0, true, false) == .Complete
+    let abort_wins = CallMediaIce.new()
+    assert abort_wins.begin(0, true, true) == .Cancelled
+}
+
+test "times out an incomplete candidate set" {
+    let ice = CallMediaIce.new()
+    assert ice.begin(0, false, false) == .Pending
+    assert ice.tick(7999) == .Pending
+    assert ice.tick(8000) == .Timeout
+    assert !ice.pending()
+    assert ice.complete() == .Timeout
+    assert ice.cancel() == .Timeout
+    assert ice.tick(9000) == .Timeout
+}
+
+test "ICE gathering settles exactly once across boundaries and late events" {
+    for base in [0u64, 17, 500000] {
+        let ice = CallMediaIce.new()
+        assert ice.begin(base, false, false) == .Pending
+        assert ice.pending()
+        assert ice.tick(base) == .Pending
+        assert ice.tick(base + 7999) == .Pending
+        assert ice.tick(base + 8000) == .Timeout
+        assert ice.outcome == .Timeout && !ice.pending()
+        assert ice.complete() == .Timeout && ice.cancel() == .Timeout
+        let finish = CallMediaIce.new()
+        assert finish.begin(base, false, false) == .Pending
+        assert finish.complete() == .Complete
+        assert finish.cancel() == .Complete && finish.tick(base + 8000) == .Complete
+        let abort = CallMediaIce.new()
+        assert abort.begin(base, false, false) == .Pending
+        assert abort.cancel() == .Cancelled
+        assert abort.complete() == .Cancelled && abort.tick(base + 8000) == .Cancelled
+        let ready = CallMediaIce.new()
+        assert ready.begin(base, true, false) == .Complete
+        let blocked = CallMediaIce.new()
+        assert blocked.begin(base, false, true) == .Cancelled
+    }
+}

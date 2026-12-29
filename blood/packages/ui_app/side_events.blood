@@ -1,0 +1,268 @@
+/// What the controls of the desktop conversation list do.
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum SidePart { Row, Files, Terminal, Git, Sync, Finish, Remove, Pulls }
+
+/// The caption of a list control, shown after a short wait.
+@derive(Copy)
+pub struct SideTip {
+    pub owner: ui.Id = ui.Id.none()
+    pub anchor: ui.Rect = ui.Rect.zero()
+    pub visible: bool = false
+    pub slot: SideSlot = SideSlot { index: 0 }
+    pub part: SidePart = .Row
+    serial: u64 = 0
+}
+
+@derive(Copy)
+pub enum SideTipEvent {
+    Enter { owner: ui.Id, anchor: ui.Rect, slot: SideSlot, part: SidePart }
+    Leave { owner: ui.Id }
+    Show { serial: u64 }
+}
+
+@derive(Copy)
+pub enum SideEvent {
+    /// `row` is the row itself, which takes the focus back afterwards.
+    Press { slot: SideSlot, part: SidePart, row: ui.Id }
+    Menu { slot: SideSlot, anchor: ui.Rect, row: ui.Id }
+    Tip { event: SideTipEvent }
+    /// How the list is ordered and laid out, from the sidebar header.
+    Options { button: ui.Id }
+    /// Which projects are listed.
+    Filter { button: ui.Id }
+    AskClearDone
+    ClearDone
+    KeepDone
+}
+
+/// The checkout the Git and Files panels show when it is not the open
+/// conversation's own.
+pub struct PanelScope {
+    pub project: str
+    pub worktree: str
+}
+
+/// Where the project shown by the Git and Files panels is in the workspace.
+pub fn Model.panel_project(s: Model) -> Option<u64> {
+    if s.panel_scope is .Some(scope) {
+        return s.connection.workspace.projects.find_index { row => row.id == scope.project }
+    }
+    s.project_index()
+}
+
+/// Panels opened from the thread itself follow that thread again. True when
+/// they had been showing another checkout.
+fn Model.release_panel_scope(mut s: Model) -> bool {
+    if s.panel_scope.is_none() { return false }
+    s.panel_scope = .None
+    true
+}
+
+/// Which checkout a row's own controls act on.
+priv fn side_worktree(row: SideRow) -> str { row.worktree.clone() }
+
+fn Model.side_panel_active(s: Model, row: SideRow, files: bool) -> bool {
+    s.git.visible && s.git.files == files && s.git.repo.project == row.project && s.git.repo.worktree == row.worktree
+}
+
+fn Model.side_terminal_active(s: Model, row: SideRow) -> bool {
+    let dev = s.terminal_hub.tabs.dev
+    dev.is_open && dev.source == .Project && s.side_scope(dev.active_project_id, dev.active_worktree_path, row)
+}
+
+priv fn Model.side_scope(s: Model, project: Option<str>, worktree: Option<str>, row: SideRow) -> bool {
+    let owned = if project is .Some(id) { id == row.project } else { false }
+    if !owned { return false }
+    if worktree is .Some(path) { path == row.worktree } else { row.worktree.is_empty() }
+}
+
+/// Whether a row's checkout has shells, and whether one of them is busy.
+fn Model.side_terminals(s: Model, row: SideRow) -> (bool, bool) {
+    let dev = s.terminal_hub.tabs.dev
+    let any = false
+    for tab in dev.tabs {
+        if !s.side_scope(tab.project_id, tab.worktree_path, row) { continue }
+        any = true
+        if dev.running_tabs.contains(tab.id) || dev.tab_activity.contains(tab.id) { return (true, true) }
+    }
+    (any, false)
+}
+
+fn Model.open_side_panel(mut s: Model, project: str, worktree: str, files: bool) {
+    if s.git.visible && s.git.files == files && s.git.repo.project == project && s.git.repo.worktree == worktree {
+        s.repository_action(.Hide)
+        return
+    }
+    let own = s.page == .Conversation && s.selected_project == project
+    let path = if own { s.thread_worktree().to_owned() } else { "" }
+    s.panel_scope = if own && path == worktree { .None } else {
+        .Some(PanelScope { project: project.clone(), worktree: worktree.clone() })
+    }
+    if files {
+        if !s.git.visible { s.repository_action(.Toggle) } else { s.refresh_repository() }
+        s.repository_action(.ChangeTab(true))
+        return
+    }
+    if s.git.visible && !s.git.files { s.refresh_repository(); return }
+    s.repository_action(.OpenReview)
+}
+
+fn Model.open_side_terminal(mut s: Model, project: str, worktree: str) {
+    s.terminal_hub.bind(s.connection)
+    let projects = terminal_hub_projects(s)
+    let env = terminal_hub_env(s)
+    let path: Option<str> = if worktree.is_empty() { .None } else { .Some(worktree.clone()) }
+    let _ = state.terminal_tabs_open_project_terminal(mut s.terminal_hub.tabs.dev,
+        mut s.terminal_hub.panel, env, projects, project, path, .Toggle, .None)
+    s.terminal_hub.menu_tab = ""
+    s.terminal_hub_refresh()
+}
+
+fn Model.side_event(mut s: Model, event: SideEvent, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .Press { slot, part, row } => {
+            let .Some(found) = s.side_at(slot) else { return }
+            s.side_press(found, part, row, mut cmds)
+        }
+        .Menu { slot, anchor, row } => {
+            let .Some(found) = s.side_at(slot) else { return }
+            let target: MenuTarget = match found.kind {
+                .Thread => .Thread { id: found.id.clone() }
+                .Project => .Project { id: found.id.clone() }
+                .Worktree => .Worktree { project: found.project.clone(), path: found.worktree.clone() }
+                .Group | .Experiment => .Group { id: found.id.clone() }
+                _ => return
+            }
+            s.context_menu_event(.Open { target: move target, anchor, origin: row }, mut cmds)
+        }
+        .Tip(tip) => s.side_tip_event(tip, mut cmds)
+        .Options { button } => s.context_menu_event(.Open { target: .List, anchor: s.side.hot_rect, origin: button }, mut cmds)
+        .Filter { button } => s.context_menu_event(.Open { target: .Filter, anchor: s.side.hot_rect, origin: button }, mut cmds)
+        .AskClearDone => {
+            if s.connection.phase != .Live || !s.connection.permits("thread-command") { return }
+            s.side.confirm_done = true
+            s.side.done_anchor = s.side.hot_rect
+        }
+        .KeepDone => s.side.confirm_done = false
+        .ClearDone => s.clear_done()
+    }
+}
+
+priv fn Model.side_press(mut s: Model, row: SideRow, part: SidePart, id: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    match part {
+        .Row => match row.kind {
+            .Thread => cmds.send(.Thread(row.thread))
+            .Project => {
+                if row.disabled { return }
+                s.side.collapsed_projects.insert(row.project.clone(), !row.collapsed)
+                s.side_changed()
+            }
+            .Worktree | .Group | .Experiment | .Done => {
+                let _ = state.sidebar_rows_ui_toggle_collapsed(mut s.mobile_ui, row.scope)
+                s.side_changed()
+            }
+            .More => {
+                let flat = row.scope == state.SIDEBAR_ROWS_FLAT_ID || row.scope == state.SIDEBAR_ROWS_FLAT_DONE_SCOPE
+                let page = if flat { state.SIDEBAR_ROWS_FLAT_PAGE_SIZE } else { state.SIDEBAR_ROWS_PAGE_SIZE }
+                let _ = state.sidebar_rows_ui_reveal_more(mut s.mobile_ui, row.scope, page)
+                s.side_changed()
+            }
+            .New => {
+                s.news.fresh_visit()
+                s.close_navigation()
+                s.draft(row.project)
+            }
+        }
+        .Files => s.open_side_panel(row.project, side_worktree(row), true)
+        .Git => s.open_side_panel(row.project, side_worktree(row), false)
+        .Terminal => s.open_side_terminal(row.project, side_worktree(row))
+        .Sync => {
+            let .Some(at) = s.connection.workspace.projects.find_index { project => project.id == row.project } else { return }
+            let project = s.connection.workspace.projects[at].clone()
+            let _ = s.row_sync.begin(mut s.connection, project, side_worktree(row), row.git)
+        }
+        .Finish => s.thread_menu_choice(row.id, "mark-done", ui.Rect.zero(), id, mut cmds)
+        .Remove => {
+            // The confirmation opens beside the button that asked for it.
+            let hot = s.side.hot_rect
+            let anchor = ui.Rect.new(hot.x + hot.w, hot.y + hot.h / 2.0, 1.0, 1.0)
+            match row.kind {
+                .Thread => s.thread_menu_choice(row.id, if s.removes_by_archiving() { "archive" } else { "delete" }, anchor, id, mut cmds)
+                .Worktree => s.request_group_removal(.Worktree { project: row.project.clone(), path: row.worktree.clone() }, row.members, row.title, anchor, id)
+                .Group | .Experiment => {
+                    if s.removes_by_archiving() { s.archive_side_group(row.members) }
+                    else { s.request_group_removal(.Group { id: row.id.clone() }, row.members, row.title, anchor, id) }
+                }
+                _ => ()
+            }
+        }
+        .Pulls => {
+            if row.pulls.count == 1 { let _ = gh_ui_open_external(mut s, row.pulls.url); return }
+            s.context_menu_event(.Open { target: .Pulls { thread: row.id.clone() }, anchor: s.side.hot_rect, origin: id }, mut cmds)
+        }
+    }
+}
+
+fn Model.archive_side_group(mut s: Model, members: Vec<str>) {
+    let ids: Vec<str> = []
+    for id in members { if s.ordinary_thread(id) { ids.push(id.clone()) } }
+    if ids.is_empty() { return }
+    let now = protocol.iso_from_ms(s.connection.wall_ms)
+    s.prepare_thread_commands()
+    if state.command_lifecycle_archive_threads(mut s.connection, mut s.thread_commands, ids, now) {
+        for id in ids { s.leave_removed_thread(id) }
+    }
+    s.reconcile_thread_commands()
+}
+
+/// Everything under Done goes, except candidates an experiment still needs.
+priv fn Model.clear_done(mut s: Model) {
+    s.side.confirm_done = false
+    let .Some(header) = s.done_header() else { return }
+    let ids: Vec<str> = []
+    for id in header.members { if s.ordinary_thread(id) { ids.push(id.clone()) } }
+    if ids.is_empty() { return }
+    if s.removes_by_archiving() { s.archive_side_group(ids); return }
+    let now = protocol.iso_from_ms(s.connection.wall_ms)
+    s.prepare_thread_commands()
+    if state.command_lifecycle_delete_threads_and_owned_worktrees(mut s.connection, mut s.thread_commands, ids, now) {
+        for id in ids { s.leave_removed_thread(id) }
+    }
+    s.reconcile_thread_commands()
+}
+
+/// The Done header a question is about: the flat list's own, or the project's.
+fn Model.done_header(s: Model) -> Option<SideRow> {
+    if s.side.header is .Some(row) { return .Some(row.clone()) }
+    .None
+}
+
+priv fn Model.side_tip_event(mut s: Model, event: SideTipEvent, mut cmds: ui.Cmds<Msg>) {
+    match event {
+        .Enter { owner, anchor, slot, part } => {
+            let serial = s.side.tip.serial + 1
+            s.side.tip = SideTip { owner, anchor, slot, part, serial }
+            cmds.after(std.time.Duration { ns: 300000000 }, .Side(.Tip(.Show { serial })))
+        }
+        .Leave { owner } => if s.side.tip.owner == owner { s.side.tip = SideTip { serial: s.side.tip.serial + 1 } }
+        .Show { serial } => if s.side.tip.serial == serial && !s.side.tip.owner.is_none() { s.side.tip.visible = true }
+    }
+}
+
+/// After a frame: what is under the pointer, and where captions belong.
+fn Model.track_side_list(mut s: Model, scene: ui.Scene<Msg>) {
+    s.side.focused = if scene.focus_visible() { scene.focused() } else { ui.Id.none() }
+    let hot = if scene.hovered().is_none() { scene.focused() } else { scene.hovered() }
+    if !hot.is_none() && scene.rect_of(hot) is .Some(rect) {
+        s.side.hot = hot
+        s.side.hot_rect = rect
+    }
+    let list = ui.Id.root().child("surface").child("workspace").child("sidebar").child("list")
+    if scene.rect_of(list) is .Some(rect) { s.side.room = rect.h }
+    if s.side.tip.owner.is_none() { return }
+    if !scene.pressed().is_none() { s.side.tip = SideTip { serial: s.side.tip.serial + 1 }; return }
+    if scene.rect_of(s.side.tip.owner) is .Some(rect) { s.side.tip.anchor = rect }
+    else { s.side.tip = SideTip { serial: s.side.tip.serial + 1 } }
+}

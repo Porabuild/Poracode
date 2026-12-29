@@ -1,0 +1,406 @@
+namespace state
+
+// Local desktop blueprint dispatch for judging, cancellation and candidate
+// snapshot proof. the desktop shell takes one typed request, forwards only the
+// validated `call-supervisor` body to the authenticated local host, and hands
+// the reply back to `complete_desktop`. Late replies from a retired
+// connection authority or an untracked generation are ignored.
+
+priv fn jrd_drop_generation_effects(mut j: JudgeReview, generation: u64) {
+    j.queue.retain { request => request.generation != generation }
+    j.inflight.retain { request => request.generation != generation }
+}
+
+priv fn jrd_error_message_checked(text: str) -> Option<str> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { return .None }
+    if row.get_field("error")? is .Some(err) {
+        if err.kind()? is .Str {
+            let value = err.as_str()?
+            if !value.is_empty() { return .Some(value) }
+        }
+        if err.kind()? is .Object {
+            if err.get_field("message")? is .Some(msg) && msg.kind()? is .Str {
+                let value = msg.as_str()?
+                if !value.is_empty() { return .Some(value) }
+            }
+            if err.get_field("code")? is .Some(code) && code.kind()? is .Str {
+                let value = code.as_str()?
+                if !value.is_empty() { return .Some(value) }
+            }
+        }
+    }
+    if row.get_field("message")? is .Some(msg) && msg.kind()? is .Str {
+        let value = msg.as_str()?
+        if !value.is_empty() { return .Some(value) }
+    }
+    if row.get_field("code")? is .Some(code) && code.kind()? is .Str {
+        let value = code.as_str()?
+        if !value.is_empty() { return .Some(value) }
+    }
+    .None
+}
+
+priv fn jrd_error_text(data: str) -> str {
+    let trimmed = protocol.trim_js(data)
+    if trimmed.is_empty() { return "" }
+    let result = jrd_error_message_checked(trimmed) catch { std.json.Bad { .. } => return trimmed }
+    if result is .Some(message) {
+        if !message.is_empty() { return message }
+    }
+    trimmed
+}
+
+priv fn jrd_is_cancel(message: str) -> bool {
+    let lower = std.text.lower(message)
+    if lower.contains("abort") || lower.contains("cancelled") || lower.contains("canceled") { return true }
+    false
+}
+
+/// Take one typed effect for the desktop shell. Stale-authority requests are
+/// dropped (and fail the owning operation) rather than crossing the host
+/// boundary after a host/epoch/client/endpoint change.
+pub fn judge_review_take_desktop_request(mut j: JudgeReview, mut c: Connection) -> Option<JudgeReviewDesktopRequest> {
+    if j.inflight.len() >= 8 { return .None }
+    while !j.queue.is_empty() {
+        let .Some(request) = j.queue.try_remove(0) else { return .None }
+        let authority_ok = CatalogAuthority.matches(request.owner, c) && c.phase == .Live &&
+            (request.kind == .CancelJudge || c.experiment_authority())
+        if !authority_ok {
+            if j.active && request.generation == j.generation && request.experiment_id == j.experiment_id {
+                jrj_release_readers(mut j, mut c)
+                jrd_drop_generation_effects(mut j, request.generation)
+                if j.cancelled {
+                    jrj_finish_cancelled(mut j)
+                } else {
+                    jrj_fail(mut j, .Stale, "Connection changed during experiment judging.")
+                }
+            }
+            if j.snapshot.active && request.generation == j.snapshot.generation {
+                j.snapshot.active = false
+                j.snapshot.status = .Stale
+                j.snapshot.error = "Connection changed while verifying the candidate snapshot."
+                jrd_drop_generation_effects(mut j, request.generation)
+            }
+            continue
+        }
+        j.inflight.push(request.clone())
+        return .Some(request)
+    }
+    .None
+}
+
+priv fn jrd_begin_crown(mut j: JudgeReview, mut c: Connection, mut experiments: Experiments,
+    result: protocol.JudgeReviewJudgeResult, now_ms: i64) -> bool {
+    let .Some(index) = experiments.find_index(j.experiment_id) else {
+        jrj_fail(mut j, .NotFound, "The experiment no longer exists on the host.")
+        return true
+    }
+    if !Experiments.ready(experiments, c) {
+        jrj_fail(mut j, .Unavailable, "The experiment state could not be verified.")
+        return true
+    }
+    if Experiments.busy(experiments) {
+        jrj_fail(mut j, .Busy, "Another operation for this experiment is still running.")
+        return true
+    }
+    let stamp_ms = if now_ms > 0 { now_ms } else { c.wall_ms }
+    let created_at = protocol.iso_from_ms(stamp_ms)
+    let crown = protocol.ExperimentCrown {
+        source: .Ai,
+        thread_id: result.winner_thread_id.clone(),
+        created_at: created_at.clone(),
+        rationale: result.rationale.clone(),
+        assessments: result.assessments.clone(),
+        comparison_mode: .Some(j.mode),
+        model_label: j.judge_label.clone(),
+        snapshot_hash: if j.mode == .Changes { result.hash.clone() } else { "" }
+    }
+    let updated = experiments.records[index].clone()
+    updated.crown = .Some(crown.clone())
+    updated.updated_at = created_at.clone()
+    let body = protocol.replace_body(experiments.revision, updated.encode(), "")
+    let command_id = c.identity("experiment")
+    let issued: Option<u64> = try c.request_json("experiment-command", Command {
+        path: exp_path(j.experiment_id), body: body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = issued else {
+        jrj_fail(mut j, .Refused, "The desktop's own server refused the change.")
+        return true
+    }
+    j.crown_pending = .Some(JudgeReviewCrownPending {
+        token, command_id, body, starting_revision: experiments.revision.clone(),
+        record: updated, crown, retries: 0, uncertain: false
+    })
+    j.phase = .CommittingCrown
+    true
+}
+
+priv fn jrd_poll_crown(mut j: JudgeReview, mut c: Connection, mut experiments: Experiments) -> bool {
+    let .Some(pending) = j.crown_pending.clone() else { return false }
+    if pending.token == 0 { return false }
+    let .Some(reply) = c.receipt(pending.token) else { return false }
+    j.crown_pending = .None
+    if reply.ok() {
+        let parsed: Option<str> = try protocol.experiment_command_result(reply.data)
+        let .Some(revision) = parsed else {
+            jrj_fail(mut j, .Invalid, "The experiment state could not be verified.")
+            return true
+        }
+        if revision.is_empty() {
+            jrj_fail(mut j, .Invalid, "The experiment state could not be verified.")
+            return true
+        }
+        if experiments.find_index(j.experiment_id) is .None {
+            jrj_fail(mut j, .NotFound, "The experiment no longer exists on the host.")
+            return true
+        }
+        experiments.revision = revision
+        experiments.install(pending.record)
+        experiments.local += 1
+        experiments.revision_seq += 1
+        experiments.error = ""
+        experiments.code = ""
+        j.crown = .Some(pending.crown.clone())
+        j.winner = .Some(JudgeReviewWinner {
+            thread_id: pending.crown.thread_id.clone(),
+            rationale: pending.crown.rationale.clone(),
+            assessments: pending.crown.assessments.clone()
+        })
+        j.succeeded = true
+        j.completed = true
+        j.active = false
+        j.phase = .Done
+        j.error_kind = .None
+        j.error = ""
+        j.error_thread_id = ""
+        j.progress.push(JudgeReviewProgress {
+            kind: .Winner,
+            thread_id: pending.crown.thread_id.clone(),
+            mode: j.mode,
+            rationale: pending.crown.rationale.clone(),
+            assessments: pending.crown.assessments.clone()
+        })
+        return true
+    }
+    let code = reply.code
+    let error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+    if code == 409 && error == "experiment_revision_conflict" {
+        jrj_fail(mut j, .Conflict, "The experiment changed on the host while it was being saved. Reload and try again.")
+        experiments.refresh(mut c)
+        return true
+    }
+    if exp_is_uncertain(code, error) {
+        if pending.retries < 2 {
+            let retry: Option<u64> = try c.request_json("experiment-command", Command {
+                path: exp_path(j.experiment_id), body: pending.body.clone(), id: pending.command_id.clone()
+            })
+            let .Some(token) = retry else {
+                jrj_fail(mut j, .Uncertain, "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again.")
+                return true
+            }
+            j.crown_pending = .Some(JudgeReviewCrownPending {
+                token, command_id: pending.command_id.clone(), body: pending.body.clone(),
+                starting_revision: pending.starting_revision.clone(), record: pending.record.clone(),
+                crown: pending.crown.clone(), retries: pending.retries + 1, uncertain: true
+            })
+            return true
+        }
+        jrj_fail(mut j, .Uncertain, "Couldn't confirm the experiment change with the host. It may still have been applied — reload the experiment before trying again.")
+        experiments.refresh(mut c)
+        return true
+    }
+    let kind = if error == "experiment_not_found" {
+        JudgeReviewErrorKind.NotFound
+    } else if error == "experiments_unavailable" || error == "experiments_desktop_local" {
+        JudgeReviewErrorKind.Unsupported
+    } else {
+        JudgeReviewErrorKind.Refused
+    }
+    let message = if error == "experiment_not_found" {
+        "The experiment no longer exists on the host."
+    } else if error == "experiments_too_large" {
+        "The experiment state is too large to load or change safely."
+    } else if error == "experiments_unavailable" || error == "experiments_desktop_local" {
+        "Experiments are unavailable on this host. The change was not saved."
+    } else {
+        "The desktop's own server refused the change."
+    }
+    jrj_fail(mut j, kind, message)
+    true
+}
+
+priv fn jrd_check_snapshot_authority(mut j: JudgeReview, mut c: Connection) -> bool {
+    if !j.snapshot.active { return false }
+    let ok = CatalogAuthority.matches(j.snapshot.owner, c) && c.phase == .Live && c.experiment_authority()
+    if ok { return false }
+    j.snapshot.active = false
+    j.snapshot.status = .Stale
+    j.snapshot.error = "Connection changed while verifying the candidate snapshot."
+    jrd_drop_generation_effects(mut j, j.snapshot.generation)
+    true
+}
+
+/// Complete one typed local-desktop effect. Returns false when the request is
+/// unknown or its authority/generation is stale; stale replies never mutate
+/// the active projection.
+pub fn judge_review_complete_desktop(mut j: JudgeReview, mut c: Connection, mut experiments: Experiments,
+    id: u64, ok: bool, data: str, now_ms: i64) -> bool {
+    let found: Option<u64> = .None
+    for i in 0..j.inflight.len() {
+        if j.inflight[i].id == id { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return false }
+    let request = j.inflight[index].clone()
+    let _ = j.inflight.try_remove(index)
+    if !CatalogAuthority.matches(request.owner, c) || c.phase != .Live { return false }
+    if request.kind != .CancelJudge && !c.experiment_authority() { return false }
+    if request.kind == .CancelJudge { return true }
+    if request.kind == .CaptureSnapshot {
+        if !j.snapshot.active || request.generation != j.snapshot.generation ||
+            request.experiment_id != j.snapshot.experiment_id { return false }
+        if !ok {
+            j.snapshot.active = false
+            j.snapshot.status = .Unavailable
+            let message = jrd_error_text(data)
+            j.snapshot.error = if message.is_empty() { "The candidate snapshot could not be verified." } else { message }
+            return true
+        }
+        let parsed = protocol.judge_review_snapshot_result(data)
+        let .Some(result) = parsed else {
+            j.snapshot.active = false
+            j.snapshot.status = .Unavailable
+            j.snapshot.error = "The candidate snapshot response was invalid."
+            return true
+        }
+        if experiments.revision != j.snapshot.experiment_revision ||
+            experiments.revision_seq != j.snapshot.experiment_seq {
+            j.snapshot.active = false
+            j.snapshot.status = .Stale
+            j.snapshot.error = "The experiment changed while its candidate snapshot was being verified."
+            return true
+        }
+        let .Some(index) = experiments.find_index(j.snapshot.experiment_id.clone()) else {
+            j.snapshot.active = false
+            j.snapshot.status = .Stale
+            j.snapshot.error = "The experiment changed while its candidate snapshot was being verified."
+            return true
+        }
+        if experiments.records[index].crown is .Some(crown) {
+            if crown.source != .Ai || crown.snapshot_hash != j.snapshot.expected_hash {
+                j.snapshot.active = false
+                j.snapshot.status = .Stale
+                j.snapshot.error = "The experiment changed while its candidate snapshot was being verified."
+                return true
+            }
+        } else {
+            j.snapshot.active = false
+            j.snapshot.status = .Stale
+            j.snapshot.error = "The experiment changed while its candidate snapshot was being verified."
+            return true
+        }
+        j.snapshot.actual_hash = result.hash.clone()
+        j.snapshot.active = false
+        j.snapshot.status = if result.hash == j.snapshot.expected_hash { .Matching } else { .Changed }
+        j.snapshot.error = ""
+        return true
+    }
+    if !j.active || j.phase != .WaitingDesktop || request.generation != j.generation { return false }
+    if j.cancelled {
+        jrj_finish_cancelled(mut j)
+        return true
+    }
+    if !ok {
+        let message = jrd_error_text(data)
+        if jrd_is_cancel(message) {
+            jrj_finish_cancelled(mut j)
+            return true
+        }
+        jrj_fail(mut j, .Host, if message.is_empty() { "Unable to compare candidates." } else { message })
+        return true
+    }
+    let parsed = protocol.judge_review_judge_result(data)
+    let .Some(result) = parsed else {
+        jrj_fail(mut j, .Invalid, "Experiment judge returned an invalid response.")
+        return true
+    }
+    let .Some(experiment) = j.experiment.clone() else {
+        jrj_fail(mut j, .Invalid, "Experiment judge returned an invalid response.")
+        return true
+    }
+    if protocol.trim_js(result.rationale).is_empty() ||
+        experiment.candidate_index(result.winner_thread_id) is .None ||
+        result.assessments.len() == 1 {
+        jrj_fail(mut j, .Invalid, "Experiment judge returned an invalid response.")
+        return true
+    }
+    for i in 0..result.assessments.len() {
+        if experiment.candidate_index(result.assessments[i].thread_id.clone()) is .None {
+            jrj_fail(mut j, .Invalid, "Experiment judge returned an invalid response.")
+            return true
+        }
+    }
+    jrd_begin_crown(mut j, mut c, mut experiments, result, now_ms)
+}
+
+/// Start a fresh candidate snapshot verification for an AI winner that carries
+/// a recorded snapshot hash. Emits one typed captureExperimentSnapshot effect.
+pub fn judge_review_check_snapshot(mut j: JudgeReview, mut c: Connection, experiments: Experiments,
+    experiment_id: str) -> bool {
+    if j.active || j.snapshot.active { return false }
+    if jrj_authority_error(c) != .None {
+        j.snapshot = JudgeReviewSnapshotState {
+            experiment_id: experiment_id.clone(), status: .Unavailable, error: "The desktop's own server could not be verified."
+        }
+        return false
+    }
+    if !Experiments.ready(experiments, c) {
+        j.snapshot = JudgeReviewSnapshotState {
+            experiment_id: experiment_id.clone(), status: .Unavailable, error: "The experiment state could not be verified."
+        }
+        return false
+    }
+    let .Some(index) = experiments.find_index(experiment_id) else {
+        j.snapshot = JudgeReviewSnapshotState {
+            experiment_id: experiment_id.clone(), status: .Unavailable, error: "The experiment no longer exists on the host."
+        }
+        return false
+    }
+    let record = experiments.records[index].clone()
+    if !judge_review_snapshot_check_required(record) {
+        j.snapshot = JudgeReviewSnapshotState { experiment_id: experiment_id.clone(), status: .None }
+        return false
+    }
+    let .Some(crown) = record.crown.clone() else {
+        j.snapshot = JudgeReviewSnapshotState { experiment_id: experiment_id.clone(), status: .None }
+        return false
+    }
+    let .Some(project_location) = jrj_project_location(c, record.project_id) else {
+        j.snapshot = JudgeReviewSnapshotState {
+            experiment_id: experiment_id.clone(), status: .Unavailable, error: "The experiment project is unavailable."
+        }
+        return false
+    }
+    let built = protocol.judge_review_capture_payload(record, project_location)
+    let .Some(payload) = built else {
+        j.snapshot = JudgeReviewSnapshotState {
+            experiment_id: experiment_id.clone(), status: .Unavailable, error: "The candidate snapshot request could not be prepared."
+        }
+        return false
+    }
+    j.generation += 1
+    let generation = j.generation
+    j.snapshot = JudgeReviewSnapshotState {
+        active: true, experiment_id: experiment_id.clone(), expected_hash: crown.snapshot_hash.clone(),
+        status: .Pending, owner: CatalogAuthority.capture(c),
+        experiment_revision: experiments.revision.clone(), experiment_seq: experiments.revision_seq,
+        generation
+    }
+    if !jrj_queue_effect(mut j, c, .CaptureSnapshot, experiment_id.clone(), payload, generation) {
+        j.snapshot = JudgeReviewSnapshotState {
+            experiment_id: experiment_id.clone(), status: .Unavailable, error: "The candidate snapshot request could not be prepared."
+        }
+        return false
+    }
+    true
+}

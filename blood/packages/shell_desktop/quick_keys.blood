@@ -128,6 +128,9 @@ priv fn quick_keys_register(mut sh:ui.Window,keys:ui_app.ShortcutMap)->QuickKeys
     move registry
 }
 
+/// Give every key back while a new one is being recorded.
+priv fn quick_keys_pause(mut registry:QuickKeys,change:(bool,u32,QuickKey)->bool) {registry.release(change)}
+
 priv fn quick_keys_release(mut sh:ui.Window,mut registry:QuickKeys) needs {ui.WindowHost} {
     registry.release {_add,id,_key=>sh.unregister_hotkey(id)}
 }

@@ -1,0 +1,776 @@
+namespace state
+
+priv const GC_T_SRC: str = "data:image/png;base64,eA=="
+priv const GC_T_OVERSIZED_UNITS: u64 = 8_388_608
+
+priv struct GcTestValue {
+    query: GalleryCacheQuery
+    result: GalleryItemsCollection
+}
+
+priv fn gc_t_revision(authority_token: u64) -> GalleryCacheRevision {
+    GalleryCacheRevision {
+        structural_version: 1,
+        remote_revision: "connection-1",
+        locale: "en",
+        image_authority: .Object(authority_token),
+        owner_key: "host-a",
+        epoch: 7,
+    }
+}
+
+priv fn gc_t_result(scope_thread: str, src: str) -> GalleryItemsCollection {
+    let images: Vec<GalleryItemsImage> = []
+    images.push(GalleryItemsImage { src: src.clone() })
+    GalleryItemsCollection {
+        images: images,
+        pending_remote_refs: [],
+        pending_remote_paths: [],
+        ready_remote_refs: [],
+        ready_remote_paths: [],
+        scope: GalleryItemsScope {
+            thread_id: scope_thread.clone(),
+            owner_key: "host-a",
+            epoch: 7,
+        },
+    }
+}
+
+priv fn gc_t_input() -> GcTestValue {
+    gc_t_input_variant("thread", 101, 202, 1)
+}
+
+priv fn gc_t_input_variant(
+    thread_id: str,
+    item_ids: u64,
+    items: u64,
+    authority_token: u64,
+) -> GcTestValue {
+    let query = GalleryCacheQuery {
+        thread_id: thread_id.clone(),
+        inputs: GalleryCacheInputIds { item_ids: item_ids, items: items },
+        resolver_key: "roots",
+        revision: gc_t_revision(authority_token),
+    }
+    GcTestValue { query: query, result: gc_t_result(thread_id, GC_T_SRC) }
+}
+
+priv fn gc_t_query_for(value: GcTestValue, thread_id: str) -> GalleryCacheQuery {
+    let query = value.query.clone()
+    query.thread_id = thread_id.clone()
+    query
+}
+
+/// The collection a given thread owns. Admission rejects any other scope.
+priv fn gc_t_scoped(result: GalleryItemsCollection, thread_id: str) -> GalleryItemsCollection {
+    let scoped = result.clone()
+    scoped.scope.thread_id = thread_id.clone()
+    scoped
+}
+
+priv fn gc_t_store(
+    mut cache: GalleryCache,
+    query: GalleryCacheQuery,
+    result: GalleryItemsCollection,
+) -> GalleryCacheWrite {
+    gallery_cache_write(mut cache, query, gc_t_scoped(result, query.thread_id))
+}
+
+priv fn gc_t_put_with(
+    mut cache: GalleryCache,
+    value: GcTestValue,
+    thread_id: str,
+    resolver_key: str,
+) -> GalleryCacheWrite {
+    let query = gc_t_query_for(value, thread_id)
+    query.resolver_key = resolver_key.clone()
+    gc_t_store(mut cache, query, value.result)
+}
+
+priv fn gc_t_get_with(
+    mut cache: GalleryCache,
+    value: GcTestValue,
+    thread_id: str,
+    resolver_key: str,
+) -> GalleryCacheRead {
+    let query = gc_t_query_for(value, thread_id)
+    query.resolver_key = resolver_key.clone()
+    gallery_cache_read(mut cache, query)
+}
+
+priv fn gc_t_opt_str_equal(a: Option<str>, b: Option<str>) -> bool {
+    if a is .None { return b is .None }
+    if a is .Some(left) && b is .Some(right) { return left == right }
+    false
+}
+
+priv fn gc_t_ref_equal(a: protocol.ImageRef, b: protocol.ImageRef) -> bool {
+    a.thread == b.thread && a.item == b.item && a.path == b.path && a.mime == b.mime &&
+        a.bytes == b.bytes && a.width == b.width && a.height == b.height &&
+        a.preview == b.preview
+}
+
+priv fn gc_t_refs_equal(a: [protocol.ImageRef], b: [protocol.ImageRef]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !gc_t_ref_equal(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn gc_t_resource_equal(
+    a: Option<GalleryItemsResource>,
+    b: Option<GalleryItemsResource>,
+) -> bool {
+    if a is .None { return b is .None }
+    if a is .Some(left) && b is .Some(right) {
+        if left.key != right.key || left.preview_variant != right.preview_variant ||
+            left.path != right.path { return false }
+        if left.reference is .None { return right.reference is .None }
+        if left.reference is .Some(lref) && right.reference is .Some(rref) {
+            return gc_t_ref_equal(lref, rref)
+        }
+        return false
+    }
+    false
+}
+
+priv fn gc_t_collection_equal(a: GalleryItemsCollection, b: GalleryItemsCollection) -> bool {
+    if a.images.len() != b.images.len() { return false }
+    for i in 0..a.images.len() {
+        let left = a.images[i]
+        let right = b.images[i]
+        if left.src != right.src || left.alt != right.alt ||
+            left.file_name != right.file_name || left.mime != right.mime ||
+            !gc_t_opt_str_equal(left.preview_src, right.preview_src) ||
+            !gc_t_opt_str_equal(left.strip_preview_src, right.strip_preview_src) ||
+            !gc_t_opt_str_equal(left.source_url, right.source_url) ||
+            !gc_t_resource_equal(left.resource, right.resource) ||
+            left.origin.kind != right.origin.kind ||
+            left.origin.item_id != right.origin.item_id ||
+            left.origin.item_kind != right.origin.item_kind ||
+            left.origin.block_index != right.origin.block_index {
+            return false
+        }
+    }
+    if !gc_t_refs_equal(a.pending_remote_refs, b.pending_remote_refs) { return false }
+    if !gc_t_refs_equal(a.ready_remote_refs, b.ready_remote_refs) { return false }
+    if a.pending_remote_paths != b.pending_remote_paths { return false }
+    if a.ready_remote_paths != b.ready_remote_paths { return false }
+    a.scope.thread_id == b.scope.thread_id && a.scope.owner_key == b.scope.owner_key &&
+        a.scope.epoch == b.scope.epoch
+}
+
+priv fn gc_t_write_hit(write: GalleryCacheWrite, read: GalleryCacheRead) -> bool {
+    if !read.found || read.entry_id != write.entry_id { return false }
+    if write.kind == .Owned {
+        if write.result is .Some(expected) {
+            if read.result is .Some(actual) {
+                return read.kind == .Owned && gc_t_collection_equal(expected, actual)
+            }
+        }
+        return false
+    }
+    if write.kind == .Borrowed {
+        return read.kind == .Borrowed && read.result.is_none() &&
+            write.borrowed_handle != 0 && read.borrowed_handle == write.borrowed_handle
+    }
+    false
+}
+
+priv fn gc_t_write_result_equal(
+    write: GalleryCacheWrite,
+    expected: GalleryItemsCollection,
+) -> bool {
+    if write.kind != .Owned { return false }
+    if write.result is .Some(value) { return gc_t_collection_equal(value, expected) }
+    false
+}
+
+priv fn gc_t_read_result_equal(
+    read: GalleryCacheRead,
+    expected: GalleryItemsCollection,
+) -> bool {
+    if !read.found || read.kind != .Owned { return false }
+    if read.result is .Some(value) { return gc_t_collection_equal(value, expected) }
+    false
+}
+
+priv fn gc_t_is_borrowed_read(read: GalleryCacheRead) -> bool {
+    read.found && read.kind == .Borrowed && read.result.is_none() && read.borrowed_handle != 0
+}
+
+test "does not inspect or strongly snapshot mutable history inputs" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    let history: Vec<Item> = []
+    history.push(Item {
+        id: "item",
+        kind: "assistant_message",
+        status: "completed",
+        payload: "{\"content\":[{\"kind\":\"text\",\"text\":\"before\"}]}",
+    })
+    let admitted = gallery_cache_write(mut cache, value.query, value.result)
+    assert admitted.kind == .Owned && admitted.cached
+    assert gc_t_write_result_equal(admitted, value.result)
+    let stats = gallery_cache_stats(cache)
+    assert stats.entries == 1 && stats.borrowed_entries == 0 && stats.estimated_bytes < 8192
+    history[0].payload = "{\"content\":[{\"kind\":\"text\",\"text\":\"after and much longer\"}]}"
+    value.result.images[0].src = "changed-after-admission"
+    let hit = gallery_cache_read(mut cache, value.query)
+    assert hit.found && hit.kind == .Owned
+    if hit.result is .Some(cached) {
+        assert cached.images.len() == 1 && cached.images[0].src == GC_T_SRC
+    } else {
+        assert false
+    }
+    let changed = value.query.clone()
+    changed.inputs.items += 1
+    assert !gallery_cache_read(mut cache, changed).found
+}
+
+test "copies revision scalars (borrowed: false and true)" {
+    for overflow in [false, true] {
+        let cache = gallery_cache_new()
+        let value = gc_t_input()
+        if overflow {
+            value.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+        }
+        let original_revision = gallery_cache_revision_copy(value.query.revision)
+        let write = gallery_cache_write(mut cache, value.query, value.result)
+        if overflow {
+            assert write.kind == .Borrowed
+        } else {
+            assert write.kind == .Owned
+        }
+        value.query.revision.locale = "fr"
+        assert !gallery_cache_read(mut cache, value.query).found
+        let original_query = gallery_cache_query_new(
+            value.query.thread_id,
+            value.query.inputs,
+            value.query.resolver_key,
+            original_revision,
+        )
+        assert gc_t_write_hit(write, gallery_cache_read(mut cache, original_query))
+    }
+}
+
+test "misses a cleared weak input or authority handle without forced GC" {
+    for overflow in [false, true] {
+        for kind in ["ids", "items", "authority"] {
+            let cache = gallery_cache_new()
+            let value = gc_t_input()
+            if overflow {
+                value.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+            }
+            let write = gallery_cache_write(mut cache, value.query, value.result)
+            assert write.cached
+            let .Some(handles) = gallery_cache_entry_handles(cache, value.query.thread_id) else {
+                assert false
+                return
+            }
+            let released = if kind == "ids" {
+                gallery_cache_release_weak(mut cache, handles.item_ids)
+            } else if kind == "items" {
+                gallery_cache_release_weak(mut cache, handles.items)
+            } else {
+                gallery_cache_release_weak(mut cache, handles.authority)
+            }
+            assert released
+            assert !gallery_cache_read(mut cache, value.query).found
+        }
+    }
+}
+
+test "never matches lost authority to absent (borrowed: false and true)" {
+    for overflow in [false, true] {
+        let cache = gallery_cache_new()
+        let value = gc_t_input()
+        if overflow {
+            value.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+        }
+        let write = gallery_cache_write(mut cache, value.query, value.result)
+        assert write.cached
+        let .Some(handles) = gallery_cache_entry_handles(cache, value.query.thread_id) else {
+            assert false
+            return
+        }
+        assert gallery_cache_release_weak(mut cache, handles.authority)
+        let absent = value.query.clone()
+        absent.revision.image_authority = .Undefined
+        assert !gallery_cache_read(mut cache, absent).found
+        let null_authority = value.query.clone()
+        null_authority.revision.image_authority = .Null
+        assert !gallery_cache_read(mut cache, null_authority).found
+        assert !gallery_cache_read(mut cache, value.query).found
+    }
+}
+
+test "returns original uncached output and retires the predecessor when WeakRef is absent" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    let seeded = gallery_cache_write(mut cache, value.query, value.result)
+    assert seeded.kind == .Owned && seeded.cached
+    gallery_cache_set_weak_identity(mut cache, false)
+    let uncached = gallery_cache_write(mut cache, value.query, value.result)
+    assert uncached.kind == .Uncached && !uncached.cached
+    assert uncached.result.is_none() && uncached.entry_id == 0 && uncached.estimated_bytes == 0
+    assert uncached.borrowed_handle == 0 && gallery_cache_stats(cache).entries == 0
+    assert !gallery_cache_read(mut cache, value.query).found
+    assert value.result.images[0].src == GC_T_SRC
+}
+
+test "retires invalid predecessors and weakly shares validated overflow unchanged" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    assert gallery_cache_write(mut cache, value.query, value.result).kind == .Owned
+    let invalid = gc_t_input_variant("thread", 203, 304, 2)
+    let many: Vec<GalleryItemsImage> = []
+    for _index in 0..(GALLERY_CACHE_MAX_RECORDS + 4) {
+        many.push(GalleryItemsImage { src: "x" })
+    }
+    invalid.result.images = move many
+    let refused = gallery_cache_write(mut cache, invalid.query, invalid.result)
+    assert refused.kind == .Refused && !refused.cached && refused.result.is_none()
+    assert gallery_cache_stats(cache).entries == 0
+    assert !gallery_cache_read(mut cache, value.query).found
+    assert gallery_cache_write(mut cache, value.query, value.result).kind == .Owned
+    let oversized = gc_t_input_variant("thread", 305, 406, 3)
+    oversized.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+    let weak = gallery_cache_write(mut cache, oversized.query, oversized.result)
+    assert weak.kind == .Borrowed && weak.cached && weak.result.is_none()
+    assert weak.borrowed_handle != 0
+    assert !gallery_cache_read(mut cache, value.query).found
+    let hit = gallery_cache_read(mut cache, oversized.query)
+    assert gc_t_write_hit(weak, hit)
+    let stats = gallery_cache_stats(cache)
+    assert stats.borrowed_entries == 1 && stats.estimated_bytes < 4096
+    assert oversized.result.images[0].src.len() == GC_T_OVERSIZED_UNITS
+}
+
+test "misses a lost borrowed result without refreshing its LRU, then rebuilds" {
+    let cache = gallery_cache_with_options(GalleryCacheOptions { entry_max_bytes: 2048 })
+    let value = gc_t_input()
+    value.result.images[0].src = std.text.repeat("x", 4096)
+    for index in 0..200 {
+        let write = gc_t_store(mut cache, gc_t_query_for(value, "weak-$index"), value.result)
+        assert write.kind == .Borrowed && write.cached
+    }
+    assert gallery_cache_stats(cache).borrowed_entries == 200
+    let .Some(handles) = gallery_cache_entry_handles(cache, "weak-0") else {
+        assert false
+        return
+    }
+    assert gallery_cache_release_weak(mut cache, handles.result)
+    assert !gallery_cache_read(mut cache, gc_t_query_for(value, "weak-0")).found
+    assert gc_t_is_borrowed_read(gallery_cache_read(mut cache, gc_t_query_for(value, "weak-1")))
+    let write200 = gc_t_store(mut cache, gc_t_query_for(value, "weak-200"), value.result)
+    assert write200.kind == .Borrowed && write200.cached
+    assert !gallery_cache_read(mut cache, gc_t_query_for(value, "weak-0")).found
+    assert gc_t_is_borrowed_read(gallery_cache_read(mut cache, gc_t_query_for(value, "weak-2")))
+    let rebuilt = gc_t_store(mut cache, gc_t_query_for(value, "weak-0"), value.result)
+    assert rebuilt.kind == .Borrowed && rebuilt.cached
+    assert gc_t_write_hit(rebuilt, gallery_cache_read(mut cache, gc_t_query_for(value, "weak-0")))
+    assert value.result.images[0].src.len() == 4096
+}
+
+test "charges borrowed metadata to aggregate eviction and releases replacement/forget/reset" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    value.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+    let roots = std.text.repeat("r", 5_242_880)
+    for index in 0..3 {
+        let write = gc_t_put_with(mut cache, value, "metadata-$index", roots)
+        assert write.kind == .Borrowed && write.cached
+    }
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-0", roots))
+    let put3 = gc_t_put_with(mut cache, value, "metadata-3", roots)
+    assert put3.kind == .Borrowed && put3.cached
+    assert !gc_t_get_with(mut cache, value, "metadata-1", roots).found
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-0", roots))
+    let replacement = gc_t_input_variant("thread", 303, 404, 2)
+    assert gc_t_store(
+        mut cache, gc_t_query_for(replacement, "metadata-0"), replacement.result,
+    ).kind == .Owned
+    let put4 = gc_t_put_with(mut cache, value, "metadata-4", roots)
+    assert put4.kind == .Borrowed && put4.cached
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-2", roots))
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-3", roots))
+    gallery_cache_forget(mut cache, "metadata-3")
+    let put5 = gc_t_put_with(mut cache, value, "metadata-5", roots)
+    assert put5.kind == .Borrowed && put5.cached
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-2", roots))
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-4", roots))
+    assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "metadata-5", roots))
+    gallery_cache_clear(mut cache)
+    let cleared = gallery_cache_stats(cache)
+    assert cleared.entries == 0 && cleared.estimated_bytes == 0 && cleared.live_weak_handles == 0
+    for index in 0..3 {
+        let write = gc_t_put_with(mut cache, value, "fresh-$index", roots)
+        assert write.kind == .Borrowed && write.cached
+    }
+    for index in 0..3 {
+        assert gc_t_is_borrowed_read(gc_t_get_with(mut cache, value, "fresh-$index", roots))
+    }
+}
+
+test "retains the exact aggregate byte boundary then evicts the oldest (borrowed: false and true)" {
+    for overflow in [false, true] {
+        let cache = gallery_cache_new()
+        let value = gc_t_input_variant("bound-0", 101, 202, 1)
+        let resolver_key = "roots"
+        if overflow {
+            value.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+        } else {
+            value.result.images[0].src = ""
+        }
+        let .Some(base) = gallery_cache_admit_snapshot(
+            "bound-0", resolver_key, value.query.revision, value.result,
+        ) else {
+            assert false
+            return
+        }
+        let remaining = GALLERY_CACHE_ENTRY_MAX_BYTES - base.estimated_bytes
+        assert remaining % 2 == 0
+        let units = remaining / 2
+        let full_key = "roots"
+        if overflow {
+            full_key.push(std.text.repeat("r", units))
+        } else {
+            value.result.images[0].src = std.text.repeat("x", units)
+        }
+        let .Some(full) = gallery_cache_admit_snapshot(
+            "bound-0", full_key, value.query.revision, value.result,
+        ) else {
+            assert false
+            return
+        }
+        if overflow {
+            assert full.kind == .Borrowed
+        } else {
+            assert full.kind == .Owned
+        }
+        assert full.estimated_bytes == GALLERY_CACHE_ENTRY_MAX_BYTES
+        let q0 = gc_t_query_for(value, "bound-0")
+        q0.resolver_key = full_key.clone()
+        let first = gc_t_store(mut cache, q0, value.result)
+        let q1 = gc_t_query_for(value, "bound-1")
+        q1.resolver_key = full_key.clone()
+        let second = gc_t_store(mut cache, q1, value.result)
+        assert gc_t_write_hit(first, gallery_cache_read(mut cache, q0))
+        assert gc_t_write_hit(second, gallery_cache_read(mut cache, q1))
+        let tiny = gc_t_input_variant("tiny", 303, 404, 2)
+        let latest = gallery_cache_write(mut cache, tiny.query, tiny.result)
+        assert !gallery_cache_read(mut cache, q0).found
+        assert gc_t_write_hit(second, gallery_cache_read(mut cache, q1))
+        assert gc_t_write_hit(latest, gallery_cache_read(mut cache, tiny.query))
+    }
+}
+
+test "enforces aggregate logical bytes and refreshes only hits" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    value.result.images[0].src = std.text.repeat("x", 5_242_880)
+    for index in 0..3 {
+        let write = gc_t_store(mut cache, gc_t_query_for(value, "large-$index"), value.result)
+        assert write.kind == .Owned && write.cached
+    }
+    let recent = gallery_cache_read(mut cache, gc_t_query_for(value, "large-0"))
+    assert gc_t_read_result_equal(recent, gc_t_scoped(value.result, "large-0"))
+    let write3 = gc_t_store(mut cache, gc_t_query_for(value, "large-3"), value.result)
+    assert write3.kind == .Owned && write3.cached
+    assert !gallery_cache_read(mut cache, gc_t_query_for(value, "large-1")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-0")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-2")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-3")).found
+}
+
+test "releases aggregate charge on replacement, forget and reset" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    value.result.images[0].src = std.text.repeat("x", 5_242_880)
+    for index in 0..3 {
+        let write = gc_t_store(mut cache, gc_t_query_for(value, "large-$index"), value.result)
+        assert write.cached
+    }
+    let replacement = gc_t_input_variant("thread", 303, 404, 2)
+    assert gc_t_store(
+        mut cache, gc_t_query_for(replacement, "large-0"), replacement.result,
+    ).kind == .Owned
+    let write3 = gc_t_store(mut cache, gc_t_query_for(value, "large-3"), value.result)
+    assert write3.kind == .Owned && write3.cached
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-1")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-2")).found
+    gallery_cache_forget(mut cache, "large-1")
+    let write4 = gc_t_store(mut cache, gc_t_query_for(value, "large-4"), value.result)
+    assert write4.kind == .Owned && write4.cached
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-2")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-3")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "large-4")).found
+    gallery_cache_clear(mut cache)
+    for index in 0..3 {
+        let write = gc_t_store(mut cache, gc_t_query_for(value, "fresh-$index"), value.result)
+        assert write.kind == .Owned && write.cached
+    }
+    for index in 0..3 {
+        assert gallery_cache_read(mut cache, gc_t_query_for(value, "fresh-$index")).found
+    }
+}
+
+test "shares the exact collection only for matching input identities and resolver roots" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    let admitted = gallery_cache_write(mut cache, value.query, value.result)
+    assert admitted.kind == .Owned && admitted.cached
+    assert gc_t_write_result_equal(admitted, value.result)
+    let hit = gallery_cache_read(mut cache, value.query)
+    assert hit.found && hit.entry_id == admitted.entry_id
+    assert gc_t_read_result_equal(hit, value.result)
+    let original_result = value.result.clone()
+    value.result.images[0].src = "changed-after-write"
+    assert gc_t_read_result_equal(gallery_cache_read(mut cache, value.query), original_result)
+    value.result.images[0].src = GC_T_SRC
+    let changed_ids = value.query.clone()
+    changed_ids.inputs.item_ids += 1
+    assert !gallery_cache_read(mut cache, changed_ids).found
+    let changed_items = value.query.clone()
+    changed_items.inputs.items += 1
+    assert !gallery_cache_read(mut cache, changed_items).found
+    let changed_roots = value.query.clone()
+    changed_roots.resolver_key = "new-roots"
+    assert !gallery_cache_read(mut cache, changed_roots).found
+    let final_hit = gallery_cache_read(mut cache, value.query)
+    assert final_hit.found && final_hit.entry_id == admitted.entry_id
+    assert gc_t_read_result_equal(final_hit, value.result)
+}
+
+test "refuses a collection with changed freshness" {
+    for change in [
+        "structural", "remote", "locale",
+        "authority-object", "authority-null", "authority-undefined",
+    ] {
+        for overflow in [false, true] {
+            let cache = gallery_cache_new()
+            let value = gc_t_input()
+            if overflow {
+                value.result.images[0].src = std.text.repeat("x", GC_T_OVERSIZED_UNITS)
+            }
+            let write = gallery_cache_write(mut cache, value.query, value.result)
+            if overflow {
+                assert write.kind == .Borrowed
+            } else {
+                assert write.kind == .Owned
+            }
+            let changed = value.query.clone()
+            if change == "structural" {
+                changed.revision.structural_version = 2
+            } else if change == "remote" {
+                changed.revision.remote_revision = "connection-2"
+            } else if change == "locale" {
+                changed.revision.locale = "fr"
+            } else if change == "authority-object" {
+                changed.revision.image_authority = .Object(2)
+            } else if change == "authority-null" {
+                changed.revision.image_authority = .Null
+            } else {
+                changed.revision.image_authority = .Undefined
+            }
+            assert !gallery_cache_read(mut cache, changed).found
+            assert gc_t_write_hit(write, gallery_cache_read(mut cache, value.query))
+        }
+    }
+}
+
+test "holds exactly 200 owners and refreshes successful hits without clearing survivors" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    for index in 0..200 {
+        let write = gc_t_store(mut cache, gc_t_query_for(value, "thread-$index"), value.result)
+        assert write.kind == .Owned && write.cached
+    }
+    assert gallery_cache_stats(cache).entries == 200
+    let hit0 = gallery_cache_read(mut cache, gc_t_query_for(value, "thread-0"))
+    assert gc_t_read_result_equal(hit0, gc_t_scoped(value.result, "thread-0"))
+    let write200 = gc_t_store(mut cache, gc_t_query_for(value, "thread-200"), value.result)
+    assert write200.kind == .Owned && write200.cached
+    assert !gallery_cache_read(mut cache, gc_t_query_for(value, "thread-1")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "thread-0")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "thread-199")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "thread-200")).found
+    let owners = 0u64
+    for index in 0..=200 {
+        if gallery_cache_read(mut cache, gc_t_query_for(value, "thread-$index")).found {
+            owners += 1
+        }
+    }
+    assert owners == 200
+}
+
+test "does not refresh a stale miss" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    for index in 0..200 {
+        let write = gc_t_store(mut cache, gc_t_query_for(value, "thread-$index"), value.result)
+        assert write.cached
+    }
+    let stale = gc_t_query_for(value, "thread-0")
+    stale.inputs.item_ids += 1
+    assert !gallery_cache_read(mut cache, stale).found
+    let write200 = gc_t_store(mut cache, gc_t_query_for(value, "thread-200"), value.result)
+    assert write200.cached
+    assert !gallery_cache_read(mut cache, gc_t_query_for(value, "thread-0")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(value, "thread-1")).found
+}
+
+test "retires the predecessor before replacement and counts the owner once" {
+    let cache = gallery_cache_new()
+    let before = gc_t_input()
+    for index in 0..200 {
+        let write = gc_t_store(mut cache, gc_t_query_for(before, "thread-$index"), before.result)
+        assert write.cached
+    }
+    let replacement = gc_t_input_variant("thread", 909, 808, 2)
+    let empty: Vec<GalleryItemsImage> = []
+    replacement.result.images = move empty
+    let replaced = gc_t_store(mut cache, gc_t_query_for(replacement, "thread-0"), replacement.result)
+    assert replaced.kind == .Owned && replaced.cached
+    assert gallery_cache_stats(cache).entries == 200
+    assert !gallery_cache_read(mut cache, gc_t_query_for(before, "thread-0")).found
+    assert gallery_cache_read(mut cache, gc_t_query_for(before, "thread-1")).found
+    let write200 = gc_t_store(mut cache, gc_t_query_for(before, "thread-200"), before.result)
+    assert write200.cached
+    assert !gallery_cache_read(mut cache, gc_t_query_for(before, "thread-2")).found
+    assert gc_t_read_result_equal(
+        gallery_cache_read(mut cache, gc_t_query_for(replacement, "thread-0")),
+        gc_t_scoped(replacement.result, "thread-0"),
+    )
+    assert gallery_cache_read(mut cache, gc_t_query_for(before, "thread-1")).found
+}
+
+test "forgets exact owners, permits later recomputation and clears document-local state" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    assert gallery_cache_write(mut cache, value.query, value.result).cached
+    let other_query = gc_t_query_for(value, "thread-other")
+    assert gc_t_store(mut cache, other_query, value.result).cached
+    gallery_cache_forget(mut cache, "thread")
+    gallery_cache_forget(mut cache, "thread")
+    assert !gallery_cache_read(mut cache, value.query).found
+    assert gallery_cache_read(mut cache, other_query).found
+    assert gallery_cache_write(mut cache, value.query, value.result).cached
+    assert gallery_cache_read(mut cache, value.query).found
+    gallery_cache_clear(mut cache)
+    assert !gallery_cache_read(mut cache, value.query).found
+    assert !gallery_cache_read(mut cache, other_query).found
+    let stats = gallery_cache_stats(cache)
+    assert stats.entries == 0 && stats.estimated_bytes == 0 && stats.live_weak_handles == 0
+}
+
+test "retires a warm pre-upgrade collection format without serving its old shape" {
+    let formats: Vec<Option<u64>> = []
+    formats.push(.None)
+    formats.push(.Some(1))
+    formats.push(.Some(2))
+    for format in formats {
+        let cache = gallery_cache_new()
+        let value = gc_t_input_variant("pre-upgrade", 101, 202, 1)
+        let seeded = gallery_cache_write(mut cache, value.query, value.result)
+        assert seeded.cached
+        let slot_opt: Option<u64> = .None
+        for i in 0..cache.entries.len() {
+            if cache.entries[i].thread_id == "pre-upgrade" { slot_opt = .Some(i) }
+        }
+        let .Some(slot) = slot_opt else {
+            assert false
+            return
+        }
+        cache.entries[slot].format_version = format
+        let old_images = value.result.images.clone()
+        cache.entries[slot].owned = .Some(GalleryItemsCollection {
+            images: old_images,
+            pending_remote_refs: [],
+            pending_remote_paths: value.result.pending_remote_paths.clone(),
+            ready_remote_refs: [],
+            ready_remote_paths: [],
+            scope: GalleryItemsScope {
+                thread_id: "pre-upgrade",
+                owner_key: "host-a",
+                epoch: 7,
+            },
+        })
+        assert !gallery_cache_read(mut cache, value.query).found
+        assert gallery_cache_stats(cache).entries == 0
+        assert gallery_cache_write(mut cache, value.query, value.result).kind == .Owned
+        assert gc_t_read_result_equal(gallery_cache_read(mut cache, value.query), value.result)
+    }
+}
+
+test "distinguishes undefined and null authority from a live object" {
+    let cache = gallery_cache_new()
+    let undefined_value = gc_t_input_variant("undefined-thread", 1, 2, 1)
+    undefined_value.query.revision.image_authority = .Undefined
+    assert gallery_cache_write(mut cache, undefined_value.query, undefined_value.result).cached
+    let null_query = undefined_value.query.clone()
+    null_query.revision.image_authority = .Null
+    assert !gallery_cache_read(mut cache, null_query).found
+    assert gallery_cache_read(mut cache, undefined_value.query).found
+    let null_value = gc_t_input_variant("null-thread", 1, 2, 1)
+    null_value.query.revision.image_authority = .Null
+    assert gallery_cache_write(mut cache, null_value.query, null_value.result).cached
+    let undefined_again = null_value.query.clone()
+    undefined_again.revision.image_authority = .Undefined
+    assert !gallery_cache_read(mut cache, undefined_again).found
+    assert gallery_cache_read(mut cache, null_value.query).found
+    let object_value = gc_t_input_variant("object-thread", 1, 2, 5)
+    assert gallery_cache_write(mut cache, object_value.query, object_value.result).cached
+    let other_object = object_value.query.clone()
+    other_object.revision.image_authority = .Object(6)
+    assert !gallery_cache_read(mut cache, other_object).found
+    assert gallery_cache_read(mut cache, object_value.query).found
+}
+
+test "rejects owner epoch and policy mismatches and retires host-scoped entries" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    assert gallery_cache_write(mut cache, value.query, value.result).cached
+    let other_owner = value.query.clone()
+    other_owner.revision.owner_key = "host-b"
+    assert !gallery_cache_read(mut cache, other_owner).found
+    let other_epoch = value.query.clone()
+    other_epoch.revision.epoch = 8
+    assert !gallery_cache_read(mut cache, other_epoch).found
+    let other_policy = value.query.clone()
+    other_policy.resolver_key = "roots:policy"
+    assert !gallery_cache_read(mut cache, other_policy).found
+    // Refuse a stale-owner collection instead of caching it under the new owner.
+    let mismatched = value.query.clone()
+    mismatched.revision.owner_key = "host-b"
+    let refused = gallery_cache_write(mut cache, mismatched, value.result)
+    assert refused.kind == .Refused
+    assert gallery_cache_stats(cache).entries == 0
+    let owner_a = gc_t_input_variant("a-1", 1, 2, 1)
+    let owner_a_second = gc_t_query_for(owner_a, "a-2")
+    assert gallery_cache_write(mut cache, owner_a.query, owner_a.result).cached
+    assert gc_t_store(mut cache, owner_a_second, owner_a.result).cached
+    let owner_b = gc_t_input_variant("b-1", 3, 4, 2)
+    owner_b.query.revision.owner_key = "host-b"
+    owner_b.result.scope.owner_key = "host-b"
+    assert gallery_cache_write(mut cache, owner_b.query, owner_b.result).cached
+    assert gallery_cache_stats(cache).entries == 3
+    gallery_cache_forget_owner(mut cache, "host-a")
+    assert !gallery_cache_read(mut cache, owner_a.query).found
+    assert !gallery_cache_read(mut cache, owner_a_second).found
+    assert gallery_cache_read(mut cache, owner_b.query).found
+    assert gallery_cache_stats(cache).entries == 1
+}
+
+test "rejects a collection scoped to a different thread than its query" {
+    let cache = gallery_cache_new()
+    let value = gc_t_input()
+    let other = value.query.clone()
+    other.thread_id = "other-thread"
+    let refused = gallery_cache_write(mut cache, other, value.result)
+    assert refused.kind == .Refused && !refused.cached
+    assert gallery_cache_stats(cache).entries == 0
+    assert gallery_cache_write(mut cache, value.query, value.result).cached
+}

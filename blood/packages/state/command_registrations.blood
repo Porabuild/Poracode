@@ -1,0 +1,96 @@
+/// The one table where a provider declares its composer-local commands.
+/// Mirrors the reference providers' `registerGuiSlashCommands` calls; the
+/// shared palette reads options and never compares a provider name.
+namespace state
+
+/// `runtime` limits the entry to one runtime label. `session` appends the live
+/// session's reported commands. `omit` removes standard commands the provider
+/// has no equivalent for, together with their local actions.
+pub struct LocalCommands {
+    pub kind: str
+    pub runtime: str = ""
+    pub session: bool = false
+    pub extras: Vec<(str, str)> = []
+    pub omit: Vec<str> = []
+}
+
+/// Provider slash-command declarations loaded from packaged build metadata.
+pub struct CommandRegistrations {
+    pub entries: Vec<LocalCommands> = []
+}
+
+pub fn CommandRegistrations.new() -> CommandRegistrations { CommandRegistrations {} }
+
+priv fn parse_local_commands(item: std.json.Cursor) -> LocalCommands fails { std.json.Bad, protocol.Rejection } {
+    let kind = item.field("kind")?.as_str()?
+    if kind.is_empty() { fail .Invalid }
+    let runtime = item.str_or("runtime", "")?
+    let session = item.bool_or("session", false)?
+    let extras: Vec<(str, str)> = []
+    if item.opt_field("extras")? is .Some(found_extras) {
+        let list = found_extras
+        while list.next_elem()? is .Some(entry) {
+            let name = entry.field("name")?.as_str()?
+            let description = entry.field("description")?.as_str()?
+            if name.is_empty() { fail .Invalid }
+            extras.push((move name, move description))
+        }
+    }
+    let omit: Vec<str> = []
+    if item.opt_field("omit")? is .Some(found_omit) {
+        let list = found_omit
+        while list.next_elem()? is .Some(entry) {
+            let name = entry.as_str()?
+            if name.is_empty() { fail .Invalid }
+            omit.push(move name)
+        }
+    }
+    LocalCommands { kind: move kind, runtime: move runtime, session, extras: move extras, omit: move omit }
+}
+
+pub fn CommandRegistrations.parse(raw: str) -> CommandRegistrations fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if root.field("version")?.as_u64()? != 1u64 { fail .Invalid }
+    let list = root.field("providers")?
+    let entries: Vec<LocalCommands> = []
+    while list.next_elem()? is .Some(item) {
+        if entries.len() >= 128u64 { fail .Invalid }
+        entries.push(parse_local_commands(item)?)
+    }
+    CommandRegistrations { entries: move entries }
+}
+
+/// Exact kinds win over the base kind of an instance-scoped profile.
+priv fn local_commands_for(registrations: CommandRegistrations, kind: str) -> Option<LocalCommands> {
+    let base = protocol.choice_index_base_kind(kind)
+    let fallback: Option<LocalCommands> = .None
+    for row in registrations.entries {
+        if row.kind == kind { return .Some(row.clone()) }
+        if row.kind == base { fallback = .Some(row.clone()) }
+    }
+    fallback
+}
+
+pub fn command_registration(registrations: CommandRegistrations, kind: str, runtime: str, has_effort: bool, has_fast: bool,
+    catalog: Catalog) -> Option<protocol.CommandPaletteRegistration> {
+    let .Some(entry) = local_commands_for(registrations, kind) else { return .None }
+    if !entry.runtime.is_empty() && entry.runtime != runtime { return .None }
+    let rows: Vec<(str, str)> = [
+        ("model", "Open the model picker"), ("crew", "Open the crew roster")
+        ("plan", "Switch this chat to plan mode"), ("agent", "Switch this chat to agent mode")
+    ]
+    for extra in entry.extras { rows.push((extra.0.clone(), extra.1.clone())) }
+    if has_effort { rows.push(("effort", "Open the effort picker")) }
+    if has_fast { rows.push(("fast", "Toggle Fast mode")) }
+    let result = protocol.CommandPaletteRegistration { include_session_commands: entry.session }
+    for row in rows {
+        if entry.omit.contains(row.0) { continue }
+        let description = catalog.text(row.1).to_owned()
+        result.commands.push(protocol.command_palette_gui_command(row.0, description))
+    }
+    for action in move protocol.command_palette_standard_local_actions() {
+        if entry.omit.contains(action.id) { continue }
+        result.actions.push(action)
+    }
+    .Some(result)
+}

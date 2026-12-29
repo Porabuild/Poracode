@@ -1,0 +1,64 @@
+namespace protocol
+
+priv fn wfw_protocol_run(agent_json: str, unphased_json: str, extra: str) -> str {
+    let count = (if agent_json.is_empty() {0u64} else {1u64})+(if unphased_json.is_empty() {0u64} else {1u64})
+    "{\"runId\":\"run\",\"status\":\"running\",\"agentCount\":$count${extra},\"phases\":[{\"title\":\"Phase\",\"agents\":[${agent_json}]}],\"unphasedAgents\":[${unphased_json}]}"
+}
+
+test "workflow watch reply accepts null and run payloads and rejects malformed results" {
+    let missing = workflow_watch_reply("{\"run\":null}")
+    assert missing.valid && missing.missing && missing.run.is_none()
+    let present = workflow_watch_reply("{\"run\":{\"runId\":\"run\",\"status\":\"running\",\"agentCount\":0,\"phases\":[],\"unphasedAgents\":[]}}")
+    assert present.valid && !present.missing
+    let .Some(run) = present.run else { assert false; return }
+    assert run.id == "run" && run.status == "running"
+    assert !workflow_watch_reply("[]").valid
+    assert !workflow_watch_reply("{}").valid
+    assert !workflow_watch_reply("{\"run\":\"bad\"}").valid
+    assert !workflow_watch_reply("{\"run\":").valid
+}
+
+test "workflow watch location canonicalizes valid hosts and rejects malformed locations" {
+    let windows = workflow_watch_location_json("{\"kind\":\"windows\",\"path\":\"C:/repo\",\"remoteServerId\":\"host\",\"extra\":1}")
+    let .Some(wiret) = windows else { assert false; return }
+    let row = std.json.Cursor.new(wiret)
+    assert row.field("kind")?.as_str()? == "windows"
+    assert row.field("path")?.as_str()? == "C:/repo"
+    assert row.field("remoteServerId")?.as_str()? == "host"
+    assert row.get_field("extra")?.is_none()
+    let wsl = workflow_watch_location_json("{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/repo\",\"uncPath\":\"\\\\\\\\wsl\\\\Ubuntu\\\\repo\"}")
+    let .Some(wsl_wire) = wsl else { assert false; return }
+    let wsl_row = std.json.Cursor.new(wsl_wire)
+    assert wsl_row.field("kind")?.as_str()? == "wsl"
+    assert wsl_row.field("linuxPath")?.as_str()? == "/repo"
+    assert wsl_row.field("uncPath")?.as_str()? == "\\\\wsl\\Ubuntu\\repo"
+    assert workflow_watch_location_json("{\"kind\":\"bogus\",\"path\":\"/repo\"}").is_none()
+    assert workflow_watch_location_json("{\"kind\":\"posix\",\"path\":\"\"}").is_none()
+    assert workflow_watch_location_json("{\"kind\":\"windows\"}").is_none()
+    assert workflow_watch_location_json("not json").is_none()
+}
+
+test "workflow watch activity requires a timestamp field and chat stripping preserves the source run" {
+    let bare: WorkflowRun = std.json.decode(wfw_protocol_run("{\"agentId\":\"a\",\"label\":\"A\"}", "{\"agentId\":\"b\",\"label\":\"B\"}", ",\"durationMs\":108000000"))?
+    assert !bare.has_activity_timestamp()
+    let started: WorkflowRun = std.json.decode(wfw_protocol_run("{\"agentId\":\"a\",\"label\":\"A\"}", "{\"agentId\":\"b\",\"label\":\"B\"}", ",\"startTime\":1000"))?
+    assert started.has_activity_timestamp()
+    for field in ["queuedAt", "startedAt", "lastProgressAt"] {
+        let agent = "{\"agentId\":\"a\",\"label\":\"A\",\"${field}\":1000}"
+        let phased: WorkflowRun = std.json.decode(wfw_protocol_run(agent, "", ""))?
+        let unphased: WorkflowRun = std.json.decode(wfw_protocol_run("", agent, ""))?
+        assert phased.has_activity_timestamp() && unphased.has_activity_timestamp()
+    }
+    let full: WorkflowRun = std.json.decode(wfw_protocol_run(
+        "{\"agentId\":\"a\",\"label\":\"A\",\"tokens\":20,\"chat\":[{\"role\":\"tool\",\"text\":\"evidence\"}]}",
+        "{\"agentId\":\"b\",\"label\":\"B\",\"resultPreview\":\"kept\",\"chat\":[{\"role\":\"assistant\",\"text\":\"more\"}]}",
+        ""
+    ))?
+    let stripped = full.without_agent_chats()
+    assert stripped.phases[0].agents[0].chat.is_empty()
+    assert stripped.unphased[0].chat.is_empty()
+    assert stripped.phases[0].agents[0].id == "a" && stripped.phases[0].agents[0].tokens == .Some(20)
+    assert stripped.unphased[0].result == "kept"
+    assert full.phases[0].agents[0].chat.len() == 1 && full.unphased[0].chat.len() == 1
+    assert full.phases[0].agents[0].chat[0].text == "evidence"
+}

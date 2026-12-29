@@ -1,0 +1,48 @@
+namespace protocol
+
+test "usage format login descriptor rules derive API key and base-only browser capabilities" {
+    let api_key = LoginSessionUsageDescriptor { id: "fixture-key", needs_login: true, mechanism_api_key: true }
+    let fallback = LoginSessionUsageDescriptor { id: "fixture-fallback", needs_login: true, browser_login: true, api_key_fallback: true }
+    let browser = LoginSessionUsageDescriptor { id: "fixture-browser", browser_login: true }
+    let balance = LoginSessionUsageDescriptor { id: "fixture-balance", needs_login: true, browser_login: true, browser_balance: true }
+    let oauth = LoginSessionUsageDescriptor { id: "fixture-oauth" }
+    let no_login = LoginSessionUsageDescriptor { id: "fixture-no-login", mechanism_api_key: true }
+    assert usage_format_supports_api_key("fixture-key", api_key)
+    assert usage_format_supports_api_key("fixture-key:work", api_key)
+    assert usage_format_supports_api_key("fixture-fallback", fallback)
+    assert usage_format_supports_api_key("fixture-fallback:work", fallback)
+    assert !usage_format_supports_api_key("fixture-oauth", oauth)
+    assert !usage_format_supports_api_key("fixture-no-login", no_login)
+    assert !usage_format_supports_api_key("fixture-other", api_key)
+    assert !usage_format_supports_api_key("", api_key)
+    assert usage_format_supports_browser_login("fixture-browser", browser)
+    assert !usage_format_supports_browser_login("fixture-browser:work", browser)
+    assert usage_format_supports_browser_login("fixture-fallback", fallback)
+    assert !usage_format_supports_browser_login("fixture-oauth", oauth)
+    assert !usage_format_supports_browser_login("fixture-browser", oauth)
+    assert !usage_format_supports_browser_login("", browser)
+    assert usage_format_supports_browser_balance("fixture-balance", balance)
+    assert !usage_format_supports_browser_balance("fixture-balance:work", balance)
+    assert !usage_format_supports_browser_balance("fixture-browser", browser)
+    assert !usage_format_supports_browser_balance("fixture-balance", browser)
+    assert !usage_format_supports_browser_balance("", balance)
+}
+
+test "usage format descriptor session flags stay off unless declared" {
+    let plain_a = LoginSessionUsageDescriptor { id: "fixture-a" }
+    let plain_b = LoginSessionUsageDescriptor { id: "fixture-b" }
+    let needs = LoginSessionUsageDescriptor { id: "fixture-c", needs_browser_session: true }
+    let details = LoginSessionUsageDescriptor { id: "fixture-d", browser_session_for_details: true }
+    assert !usage_format_needs_browser_session("fixture-a", plain_a)
+    assert !usage_format_needs_browser_session("fixture-a:work", plain_a)
+    assert !usage_format_needs_browser_session("fixture-b", plain_b)
+    assert usage_format_needs_browser_session("fixture-c", needs)
+    assert usage_format_needs_browser_session("fixture-c:work", needs)
+    assert !usage_format_needs_browser_session("fixture-c", plain_a)
+    assert !usage_format_needs_browser_session("", needs)
+    assert usage_format_browser_session_adds_details("fixture-d", details)
+    assert usage_format_browser_session_adds_details("fixture-d:work", details)
+    assert !usage_format_browser_session_adds_details("fixture-a", plain_a)
+    assert !usage_format_browser_session_adds_details("fixture-d", plain_a)
+    assert !usage_format_browser_session_adds_details("", details)
+}

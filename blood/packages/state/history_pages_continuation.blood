@@ -1,0 +1,388 @@
+/// Shared canonical continuation over `bounded_reads`, `Connection` receipts,
+/// generation fencing, bounded 16-read batches, blocked-stitch finding,
+/// unlocated control alignment and host hydration into `ChatWindowStore`.
+namespace state
+
+pub fn history_pages_runtime_page_cursor(state: HistoryPagesState, thread_id: str) -> Option<u64> {
+    let boundary = history_pages_boundary(state, thread_id)
+    if boundary.scan is .Some(scan) { return .Some(scan.before_position) }
+    if boundary.needs_rebase { return .Some(protocol.HISTORY_MAX_SAFE_INTEGER) }
+    match boundary.position {
+        .At(value) => .Some(value),
+        .Unknown => .None,
+        .Exhausted => .None
+    }
+}
+
+fn history_pages_pending_load_index(state: HistoryPagesState, thread_id: str) -> Option<u64> {
+    for i in 0..state.pending_loads.len() {
+        if state.pending_loads[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+fn history_pages_pending_align_index(state: HistoryPagesState, thread_id: str) -> Option<u64> {
+    for i in 0..state.pending_aligns.len() {
+        if state.pending_aligns[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+fn history_pages_pending_hydration_index(state: HistoryPagesState, thread_id: str) -> Option<u64> {
+    for i in 0..state.pending_hydrations.len() {
+        if state.pending_hydrations[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+fn history_pages_first_ordinary_id(boundary: HistoryPagesBoundary,
+    store: ChatWindowStore, thread_id: str) -> Option<str> {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return .None }
+    for i in 0..thread.item_ids.len() {
+        let id = thread.item_ids[i].clone()
+        if history_pages_sparse_has(boundary.sparse_control_ids.view_of(), id) { continue }
+        let .Some(item) = thread.items.get_view(id.clone()) else { continue }
+        if history_pages_anchor(item) { return .Some(id) }
+    }
+    .None
+}
+
+fn history_pages_load_item_exists(store: ChatWindowStore, thread_id: str, item_id: str) -> bool {
+    let .Some(thread) = store.threads.get_view(thread_id) else { return false }
+    thread.items.contains(item_id)
+}
+
+fn history_pages_load_is_current(state: HistoryPagesState, store: ChatWindowStore,
+    index: u64) -> bool {
+    if index >= state.pending_loads.len() { return false }
+    let pending = state.pending_loads[index].clone()
+    if !pending.active { return false }
+    let boundary = history_pages_boundary(state, pending.thread_id)
+    if boundary.generation != pending.generation || !boundary.hydrated { return false }
+    if !pending.initial_tail_id.is_empty() &&
+        !history_pages_load_item_exists(store, pending.thread_id, pending.initial_tail_id) {
+        return false
+    }
+    true
+}
+
+pub fn history_pages_cancel_pending_load(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut c: Connection, thread_id: str) {
+    let index_opt = history_pages_pending_load_index(state, thread_id)
+    let .Some(index) = index_opt else { return }
+    let pending = state.pending_loads[index].clone()
+    let _ = state.pending_loads.try_remove(index)
+    if pending.token != 0 {
+        let _ = bounded_reads_cancel_pending(mut bstore, mut c, pending.token)
+    }
+    state.last_load_outcomes.insert(thread_id.clone(), .Cancelled)
+    if history_pages_pending_load_index(state, thread_id).is_none() {
+        history_pages_set_paging(mut state, thread_id, false)
+    }
+}
+
+fn history_pages_finish_load(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, thread_id: str, index: u64,
+    outcome: HistoryPagesLoadOutcome) -> HistoryPagesLoadOutcome {
+    if index < state.pending_loads.len() {
+        let pending = state.pending_loads[index].clone()
+        if pending.token != 0 {
+            let _ = bounded_reads_cancel_pending(mut bstore, mut c, pending.token)
+        }
+        let _ = state.pending_loads.try_remove(index)
+    }
+    state.last_load_outcomes.insert(thread_id.clone(), outcome)
+    if history_pages_pending_load_index(state, thread_id).is_none() {
+        history_pages_set_paging(mut state, thread_id, false)
+    }
+    outcome
+}
+
+fn history_pages_issue_load_page(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, thread_id: str, index: u64, before_position: u64) -> bool {
+    let token_opt = bounded_reads_begin_items_page(mut bstore, mut c, thread_id,
+        .Some(before_position), HISTORY_PAGES_PAGE_SCAN_SIZE,
+        .Some(HISTORY_PAGES_TIMELINE_ENTRIES))
+    let .Some(token) = token_opt else { return false }
+    state.pending_loads[index].token = token
+    state.pending_loads[index].before_position = before_position
+    true
+}
+
+fn history_pages_begin_load_batch(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, mut store: ChatWindowStore, thread_id: str,
+    index: u64) -> HistoryPagesLoadOutcome {
+    let boundary0 = history_pages_boundary(state, thread_id)
+    let first_opt = history_pages_first_ordinary_id(boundary0, store, thread_id)
+    let first_id = if first_opt is .Some(value) { value.clone() } else { "" }
+    let boundary = history_pages_boundary(state, thread_id)
+    if boundary.scan is .Some(scan) && scan.boundary_item_id != first_id {
+        boundary.scan = .None
+        history_pages_boundary_put(mut state, thread_id, boundary)
+    }
+    let source_id = if first_opt is .Some(_) {
+        let .Some(thread) = store.threads.get_cloned(thread_id) else {
+            return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+        }
+        let .Some(item) = thread.items.get_cloned(first_id.clone()) else {
+            return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+        }
+        history_pages_source_start(boundary, item)
+    } else { "" }
+    let scan_opt = boundary.scan
+    let cursor_opt = history_pages_runtime_page_cursor(state, thread_id)
+    let .Some(before_position) = cursor_opt else {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Exhausted)
+    }
+    let finding = if scan_opt is .Some(scan) { scan.finding_boundary }
+        else { boundary.needs_rebase && !source_id.is_empty() }
+    state.pending_loads[index].before_position = before_position
+    state.pending_loads[index].finding_boundary = finding
+    state.pending_loads[index].source_id = source_id
+    state.pending_loads[index].boundary_item_id = first_id
+    state.pending_loads[index].batch_reads = 0u64
+    state.pending_loads[index].token = 0u64
+    state.pending_loads[index].yielded = false
+    state.pending_loads[index].page_ready = false
+    state.pending_loads[index].ready_items = []
+    state.pending_loads[index].ready_page_ids = []
+    state.pending_loads[index].ready_next_cursor = .None
+    if !history_pages_issue_load_page(mut state, mut bstore, mut c, thread_id, index, before_position) {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+    }
+    .Pending
+}
+
+pub fn history_pages_load_result(state: HistoryPagesState, thread_id: str) -> HistoryPagesLoadOutcome {
+    state.last_load_outcomes.get_cloned(thread_id) ?? .Idle
+}
+
+pub fn history_pages_load_start(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread_id: str,
+    hold_before_prepend: bool) -> HistoryPagesLoadOutcome {
+    if history_pages_pending_load_index(state, thread_id) is .Some(_) { return .Pending }
+    let boundary = history_pages_boundary(state, thread_id)
+    if boundary.unlocated_control.is_some() { return .Failed }
+    if history_pages_runtime_page_cursor(state, thread_id).is_none() { return .Exhausted }
+    let tail_id = ""
+    if store.threads.get_view(thread_id) is .Some(thread) {
+        if !thread.item_ids.is_empty() {
+            tail_id = thread.item_ids[thread.item_ids.len() - 1].clone()
+        }
+    }
+    state.pending_loads.push(HistoryPagesPendingLoad {
+        thread_id: thread_id.clone(),
+        generation: boundary.generation,
+        owner: CatalogAuthority.capture(c),
+        origin: c.origin.clone(),
+        active: true,
+        initial_tail_id: tail_id,
+        hold_before_prepend
+    })
+    let index = state.pending_loads.len() - 1
+    state.last_load_outcomes.insert(thread_id.clone(), .Pending)
+    history_pages_set_paging(mut state, thread_id, true)
+    history_pages_begin_load_batch(mut state, mut bstore, mut c, mut store, thread_id, index)
+}
+
+pub fn history_pages_load_continue(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, mut store: ChatWindowStore, thread_id: str) -> HistoryPagesLoadOutcome {
+    let index_opt = history_pages_pending_load_index(state, thread_id)
+    let .Some(index) = index_opt else {
+        return state.last_load_outcomes.get_cloned(thread_id) ?? .Idle
+    }
+    if !state.pending_loads[index].yielded { return .Pending }
+    state.pending_loads[index].yielded = false
+    history_pages_begin_load_batch(mut state, mut bstore, mut c, mut store, thread_id, index)
+}
+
+fn history_pages_install_load_page(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, mut store: ChatWindowStore, thread_id: str,
+    index: u64) -> HistoryPagesLoadOutcome {
+    let ready_items = state.pending_loads[index].ready_items.clone()
+    let ready_page_ids = state.pending_loads[index].ready_page_ids.clone()
+    let ready_next = state.pending_loads[index].ready_next_cursor
+    let boundary0 = history_pages_boundary(state, thread_id)
+    let boundary = boundary0
+    let existing_thread = store.threads.get_cloned(thread_id)
+    let existing_map = if existing_thread is .Some(thread) {
+        thread.items.clone()
+    } else { Map.new<str, ChatWindowItem>() }
+    let added_visible: Vec<ChatWindowItem> = []
+    for item in ready_items.view_of() {
+        if item.item_type == "goal" || item.item_type == "plan" { continue }
+        if existing_map.contains(item.id.clone()) { continue }
+        added_visible.push(item.clone())
+    }
+    let original_sparse: Vec<str> = []
+    for id in boundary.sparse_control_ids.view_of() { original_sparse.push(id.clone()) }
+    let next_sparse = original_sparse.clone()
+    for id in ready_page_ids.view_of() {
+        next_sparse = history_pages_sparse_remove(next_sparse.view_of(), id)
+    }
+    boundary.sparse_control_ids = next_sparse
+    boundary.needs_rebase = false
+    boundary.scan = .None
+    boundary.position = if ready_next is .Some(value) { .At(value) } else { .Exhausted }
+    history_pages_boundary_put(mut state, thread_id, boundary)
+    let _ = history_pages_prepend_items(mut store, thread_id, ready_items, original_sparse.view_of())
+    history_pages_observe_goal_era(mut boundary, store, thread_id)
+    history_pages_boundary_put(mut state, thread_id, boundary)
+    history_pages_mark_paged(mut state, thread_id, added_visible.view_of())
+    let _ = history_pages_evict_oversized_inactive(mut state, mut bstore,
+        mut store, mut c, [thread_id.clone()])
+    if added_visible.len() > 0u64 {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Loaded)
+    }
+    if ready_next is .None {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Exhausted)
+    }
+    state.pending_loads[index].token = 0u64
+    state.pending_loads[index].page_ready = false
+    state.pending_loads[index].ready_items = []
+    state.pending_loads[index].ready_page_ids = []
+    history_pages_begin_load_batch(mut state, mut bstore, mut c, mut store, thread_id, index)
+}
+
+pub fn history_pages_load_finish(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, mut store: ChatWindowStore, thread_id: str) -> HistoryPagesLoadOutcome {
+    let index_opt = history_pages_pending_load_index(state, thread_id)
+    let .Some(index) = index_opt else {
+        return state.last_load_outcomes.get_cloned(thread_id) ?? .Idle
+    }
+    if !state.pending_loads[index].page_ready { return .Pending }
+    if !history_pages_load_is_current(state, store, index) {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Cancelled)
+    }
+    history_pages_install_load_page(mut state, mut bstore, mut c, mut store, thread_id, index)
+}
+
+pub fn history_pages_load_step(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread_id: str) -> HistoryPagesLoadOutcome {
+    let index_opt = history_pages_pending_load_index(state, thread_id)
+    let .Some(index) = index_opt else {
+        return state.last_load_outcomes.get_cloned(thread_id) ?? .Idle
+    }
+    if state.pending_loads[index].yielded { return .Progress }
+    if state.pending_loads[index].page_ready {
+        if state.pending_loads[index].hold_before_prepend { return .Ready }
+        return history_pages_load_finish(mut state, mut bstore, mut c, mut store, thread_id)
+    }
+    if !history_pages_load_is_current(state, store, index) {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Cancelled)
+    }
+    let token = state.pending_loads[index].token
+    if token == 0u64 {
+        return history_pages_begin_load_batch(mut state, mut bstore, mut c, mut store, thread_id, index)
+    }
+    let outcome = bounded_reads_apply_items_page(mut bstore, mut c, token)
+    if outcome.status == .Pending { return .Pending }
+    if outcome.status != .Loaded {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+    }
+    if !history_pages_load_is_current(state, store, index) {
+        return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Cancelled)
+    }
+    state.pending_loads[index].token = 0u64
+    let page_next = outcome.next_cursor
+    let before_position = state.pending_loads[index].before_position
+    if page_next is .Some(next) {
+        if next >= before_position || next > protocol.HISTORY_MAX_SAFE_INTEGER {
+            return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+        }
+    }
+    let page_items: Vec<Item> = outcome.items.clone()
+    let finding = state.pending_loads[index].finding_boundary
+    let filtered_items: Vec<Item> = []
+    if finding {
+        let source_id = state.pending_loads[index].source_id.clone()
+        let found_index: Option<u64> = for i in 0..page_items.len() {
+            if page_items[i].id == source_id { break Option.Some(i) }
+        } else { .None }
+        if found_index is .Some(at) {
+            for i in 0..at { filtered_items.push(page_items[i].clone()) }
+            state.pending_loads[index].finding_boundary = false
+        } else if page_next is .None {
+            let boundary = history_pages_boundary(state, thread_id)
+            boundary.scan = .None
+            history_pages_boundary_put(mut state, thread_id, boundary)
+            return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Exhausted)
+        } else {
+            let next = page_next ?? 0u64
+            let boundary = history_pages_boundary(state, thread_id)
+            boundary.scan = .Some(HistoryPagesScan {
+                before_position: next,
+                boundary_item_id: state.pending_loads[index].boundary_item_id.clone(),
+                finding_boundary: true
+            })
+            history_pages_boundary_put(mut state, thread_id, boundary)
+            state.pending_loads[index].batch_reads += 1u64
+            if state.pending_loads[index].batch_reads >= HISTORY_PAGES_MAX_WINDOW_PAGE_READS {
+                state.pending_loads[index].yielded = true
+                return .Progress
+            }
+            if !history_pages_issue_load_page(mut state, mut bstore, mut c, thread_id, index, next) {
+                return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+            }
+            return .Pending
+        }
+    } else {
+        for i in 0..page_items.len() { filtered_items.push(page_items[i].clone()) }
+    }
+    if filtered_items.is_empty() && page_next is .Some(next) {
+        let boundary = history_pages_boundary(state, thread_id)
+        boundary.scan = .Some(HistoryPagesScan {
+            before_position: next,
+            boundary_item_id: state.pending_loads[index].boundary_item_id.clone(),
+            finding_boundary: false
+        })
+        history_pages_boundary_put(mut state, thread_id, boundary)
+        state.pending_loads[index].batch_reads += 1u64
+        if state.pending_loads[index].batch_reads >= HISTORY_PAGES_MAX_WINDOW_PAGE_READS {
+            state.pending_loads[index].yielded = true
+            return .Progress
+        }
+        if !history_pages_issue_load_page(mut state, mut bstore, mut c, thread_id, index, next) {
+            return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+        }
+        return .Pending
+    }
+    let boundary = history_pages_boundary(state, thread_id)
+    let compacted = history_pages_compact_items_with_sources(filtered_items, boundary.summary_sources)
+    if compacted.items.len() == 0u64 && page_next is .Some(next) {
+        let boundary_scan = history_pages_boundary(state, thread_id)
+        boundary_scan.scan = .Some(HistoryPagesScan {
+            before_position: next,
+            boundary_item_id: state.pending_loads[index].boundary_item_id.clone(),
+            finding_boundary: false
+        })
+        history_pages_boundary_put(mut state, thread_id, boundary_scan)
+        state.pending_loads[index].batch_reads += 1u64
+        if state.pending_loads[index].batch_reads >= HISTORY_PAGES_MAX_WINDOW_PAGE_READS {
+            state.pending_loads[index].yielded = true
+            return .Progress
+        }
+        if !history_pages_issue_load_page(mut state, mut bstore, mut c, thread_id, index, next) {
+            return history_pages_finish_load(mut state, mut bstore, mut c, thread_id, index, .Failed)
+        }
+        return .Pending
+    }
+    let chat_items: Vec<ChatWindowItem> = []
+    for i in 0..compacted.items.len() {
+        let item = transcript_images_chat_window_item(compacted.items[i].clone())
+        item.details_deferred = compacted.items[i].details_deferred
+        chat_items.push(move item)
+    }
+    let boundary2 = history_pages_boundary(state, thread_id)
+    boundary2.summary_sources = compacted.summary_sources
+    history_pages_boundary_put(mut state, thread_id, boundary2)
+    let page_ids: Vec<str> = []
+    for i in 0..filtered_items.len() { page_ids.push(filtered_items[i].id.clone()) }
+    state.pending_loads[index].ready_items = chat_items
+    state.pending_loads[index].ready_page_ids = page_ids
+    state.pending_loads[index].ready_next_cursor = page_next
+    state.pending_loads[index].ready_before_position = before_position
+    state.pending_loads[index].page_ready = true
+    if state.pending_loads[index].hold_before_prepend { return .Ready }
+    history_pages_install_load_page(mut state, mut bstore, mut c, mut store, thread_id, index)
+}

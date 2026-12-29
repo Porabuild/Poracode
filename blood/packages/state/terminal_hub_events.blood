@@ -11,12 +11,14 @@ struct RoutedTerminalOutput {
     events:Vec<TerminalFeedEffect>=[]
     overflow:bool=false
     activity:bool=false
+    reset:bool=false
     exited:bool=false
     exit_code:Option<i64> = .None
+    last_title:str=""
 }
 
 pub fn TerminalFeed.has_tab_activity(f:TerminalFeed) -> bool {
-    f.routed.activity || f.routed.exited || f.routed.overflow || !f.routed.events.is_empty()
+    f.routed.activity || f.routed.reset || f.routed.exited || f.routed.overflow || !f.routed.events.is_empty()
 }
 
 fn TerminalFeed.bind_run(mut f:TerminalFeed,token:u64) {
@@ -32,7 +34,7 @@ fn TerminalFeed.route_effect(mut f:TerminalFeed,event:TerminalFeedEffect) {
         .Output(data)=>{f.routed.activity=true;bytes=data.len()}
         .Snapshot(snapshot)=>{if !snapshot.authority {return};bytes=snapshot.data.len()}
         .Exited(code)=>{f.routed.exited=true;f.routed.exit_code=code;return}
-        .Reset | .GenerationBoundary {..}=>{}
+        .Reset | .GenerationBoundary {..}=>{f.routed.reset=true}
         _=>return
     }
     if f.routed.run==0 || f.routed.overflow {return}
@@ -118,6 +120,54 @@ priv fn TerminalHub.deliver(mut h:TerminalHub,id:str,row:RoutedTerminalOutput,no
     }
 }
 
+pub fn TerminalHub.sync_titles(mut h:TerminalHub,mut c:Connection) {
+    if !h.owns(c) {return}
+    for feed in mut c.terminals {
+        let title=feed.tape.grid.title()
+        if title.is_empty() || title==feed.routed.last_title {continue}
+        feed.routed.last_title=title.clone()
+        if !terminal_tabs_global_update_tab_title(mut h.tabs.global,feed.id,title) {
+            let _=terminal_tabs_dev_update_tab_title(mut h.tabs.dev,feed.id,title)
+        }
+    }
+}
+
+pub fn TerminalHub.remove_project(mut h:TerminalHub,mut c:Connection,project_id:str) -> Vec<str> {
+    let removed=terminal_tabs_dev_remove_tabs_for_project(mut h.tabs.dev,mut h.tabs.launches,project_id)
+    let effects:Vec<TerminalTabsEffect>=[]
+    for shell_id in removed {
+        terminal_tabs_launches_clear_eager(mut h.tabs.launches,shell_id)
+        let _=terminal_tabs_actions_dispose_shell(mut h.tabs.actions,shell_id)
+        terminal_tabs_actions_clear_output(mut h.tabs.actions,shell_id)
+        effects.push(TerminalTabsEffect.CloseShell(shell_id.clone()))
+    }
+    if h.tabs.dev.source==.Project && h.tabs.dev.active_project_id==.Some(project_id.clone()) {
+        terminal_tabs_dev_close_panel(mut h.tabs.dev)
+    }
+    h.dispatch(mut c,effects)
+    move removed
+}
+
+pub fn TerminalHub.reconcile_projects(mut h:TerminalHub,mut c:Connection) {
+    if !h.owns(c) || c.phase!=.Live || c.awaiting_baseline() {return}
+    // Connection updates reach this often. Rebuild the list only when it changed.
+    let same=h.known_projects.len()==c.workspace.projects.len()
+    for i in 0..h.known_projects.len() {
+        if !same || h.known_projects[i]!=c.workspace.projects[i].id {same=false;break}
+    }
+    if same {return}
+    let missing:Vec<str>=[]
+    for known in h.known_projects {
+        if !(c.workspace.projects.any {p=>p.id==known}) {missing.push(known.clone())}
+    }
+    for pid in missing {
+        let _=h.remove_project(mut c,pid)
+    }
+    let next:Vec<str>=[]
+    for p in c.workspace.projects {next.push(p.id.clone())}
+    h.known_projects=move next
+}
+
 pub fn TerminalHub.reconcile_feeds(mut h:TerminalHub,mut c:Connection,env:PaneFocusActionEnv) {
     if !h.owns(c) {return}
     let effects:Vec<TerminalTabsEffect>=[]
@@ -126,10 +176,12 @@ pub fn TerminalHub.reconcile_feeds(mut h:TerminalHub,mut c:Connection,env:PaneFo
     for feed in mut c.terminals {
         if !feed.has_tab_activity() {continue}
         let token=feed.routed.run
+        let last_title=feed.routed.last_title.clone()
         let row=std.mem.replace(mut feed.routed,RoutedTerminalOutput {
-            run:token,epoch:feed.connection_epoch,watch:feed.watch_serial
+            run:token,epoch:feed.connection_epoch,watch:feed.watch_serial,last_title
         })
         if row.epoch!=epoch || row.watch!=feed.watch_serial {continue}
+        if row.reset {h.note_reset(feed.id)}
         if row.activity && (h.tabs.dev.tabs.any {tab=>tab.id==feed.id || tab.split_id is .Some(split) && split==feed.id}) {
             terminal_tabs_dev_note_shell_output(mut h.tabs.dev,feed.id,now)
         }

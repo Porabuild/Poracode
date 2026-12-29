@@ -1,0 +1,162 @@
+/// Pure policy for one tab's agent vision feed: slow reads take screenshots,
+/// live reads subscribe to paced screencast frames, settle and periodically
+/// confirm still pictures, skip cursor-hidden frames, release on idle and never
+/// retain a picture across a released or replaced feed. The host adapter owns
+/// the actual CDP capture, screencast subscription and timer effects.
+namespace state
+
+pub const VISION_FEED_MAX_SIZE: u64 = 960
+pub const VISION_FEED_STREAM_GAP_MS: u64 = 500
+pub const VISION_FEED_IDLE_RELEASE_MS: u64 = 3000
+pub const VISION_FEED_SETTLE_MS: u64 = 250
+pub const VISION_FEED_CONFIRM_MS: u64 = 2000
+
+pub struct VisionFeedRead {
+    pub pending: bool = false
+    pub capture_id: u64 = 0
+    pub viewport_only: bool = false
+    pub image: Option<str> = .None
+    pub subscribe_id: u64 = 0
+    pub release_id: u64 = 0
+}
+
+@derive(Copy)
+priv struct VisionFeedPending {
+    id: u64 = 0
+    live: bool = false
+    subscription: u64 = 0
+}
+
+pub struct VisionFeed {
+    priv image: Option<str> = .None
+    priv last_frame_at: Option<u64> = .None
+    priv unconfirmed: bool = false
+    priv last_capture_at: u64 = 0
+    priv last_read_at: Option<u64> = .None
+    priv subscription: u64 = 0
+    priv next_subscription: u64 = 0
+    priv release_due_ms: Option<u64> = .None
+    priv next_capture: u64 = 0
+    priv pending: Vec<VisionFeedPending> = []
+}
+
+pub fn VisionFeed.new() -> VisionFeed { VisionFeed {} }
+
+priv fn vision_feed_capture_due(f: VisionFeed, now_ms: u64) -> bool {
+    if f.unconfirmed {
+        if f.last_frame_at is .Some(frame_at) {
+            return now_ms >= frame_at + VISION_FEED_SETTLE_MS
+        }
+        return true
+    }
+    now_ms >= f.last_capture_at + VISION_FEED_CONFIRM_MS
+}
+
+priv fn vision_feed_release_state(mut f: VisionFeed) {
+    f.release_due_ms = .None
+    f.subscription = 0
+    f.image = .None
+    f.last_frame_at = .None
+    f.unconfirmed = false
+}
+
+pub fn vision_feed_release(mut f: VisionFeed) -> u64 {
+    let released = f.subscription
+    vision_feed_release_state(mut f)
+    released
+}
+
+/// Read the current frame state for one tab. Returns an immediate image or
+/// starts a capture and/or screencast subscription the host port must perform.
+priv fn vision_feed_read(mut f: VisionFeed, cursor_hidden: bool, attached: bool,
+    now_ms: u64) -> VisionFeedRead {
+    let result = VisionFeedRead {}
+    if cursor_hidden { return result }
+    let streaming = if f.last_read_at is .Some(previous) {
+        now_ms >= previous && now_ms - previous < VISION_FEED_STREAM_GAP_MS
+    } else {
+        false
+    }
+    f.last_read_at = .Some(now_ms)
+    if !attached {
+        let released = f.subscription
+        vision_feed_release_state(mut f)
+        result.release_id = released
+    }
+    if streaming {
+        // Keep the screencast alive while reads continue; stop it after idle.
+        f.release_due_ms = .Some(now_ms + VISION_FEED_IDLE_RELEASE_MS)
+        if f.subscription == 0 {
+            f.next_subscription += 1
+            f.subscription = f.next_subscription
+            result.subscribe_id = f.subscription
+        }
+    }
+    let live = f.last_frame_at is .Some(_)
+    if live && !vision_feed_capture_due(f, now_ms) {
+        result.image = f.image.clone()
+        return result
+    }
+    f.last_capture_at = now_ms
+    f.unconfirmed = false
+    f.next_capture += 1
+    let capture_id = f.next_capture
+    f.pending.push(VisionFeedPending {
+        id: capture_id, live: live, subscription: f.subscription
+    })
+    result.pending = true
+    result.capture_id = capture_id
+    result.viewport_only = live
+    result
+}
+
+/// Complete one pending capture. A capture that outlived its feed returns its
+/// captured value without retaining it; a hidden cursor returns null and a
+/// frame pushed during the capture wins over the older captured picture.
+pub fn vision_feed_capture_complete(mut f: VisionFeed, capture_id: u64, captured: Option<str>,
+    cursor_hidden: bool) -> Option<str> {
+    let found = 0u64
+    let exists = for i in 0..f.pending.len() {
+        if f.pending[i].id == capture_id {
+            found = i
+            break true
+        }
+    } else { false }
+    if !exists { return captured.clone() }
+    let .Some(entry) = f.pending.try_remove(found) else { return captured.clone() }
+    if cursor_hidden { return .None }
+    if entry.subscription == 0 || f.subscription != entry.subscription {
+        return captured.clone()
+    }
+    if captured is .Some(value) && !f.unconfirmed {
+        f.image = .Some(value.clone())
+    }
+    if entry.live || f.last_frame_at is .Some(_) { f.image.clone() } else { captured.clone() }
+}
+
+/// Accept one pushed screencast frame for the current subscription. A hidden
+/// cursor still marks the frame unconfirmed so the next visible read confirms.
+pub fn vision_feed_push_frame(mut f: VisionFeed, subscription_id: u64, cursor_hidden: bool,
+    data: str, now_ms: u64) {
+    if subscription_id == 0 || f.subscription != subscription_id { return }
+    f.unconfirmed = true
+    if cursor_hidden { return }
+    f.image = .Some("data:image/jpeg;base64,$data")
+    f.last_frame_at = .Some(now_ms)
+}
+
+/// A screencast that ended or detached invalidates the current subscription;
+/// later reads resubscribe and never trust the released picture.
+pub fn vision_feed_ended(mut f: VisionFeed, subscription_id: u64) {
+    if subscription_id == 0 || f.subscription != subscription_id { return }
+    vision_feed_release_state(mut f)
+}
+
+/// Fire the idle release timer when due. Returns the subscription id the host
+/// port must unsubscribe (zero when nothing was released).
+pub fn vision_feed_advance(mut f: VisionFeed, now_ms: u64) -> u64 {
+    if f.release_due_ms is .Some(due) && now_ms >= due {
+        return vision_feed_release(mut f)
+    }
+    return 0
+}

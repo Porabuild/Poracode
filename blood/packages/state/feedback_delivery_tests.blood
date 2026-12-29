@@ -1,0 +1,452 @@
+namespace state
+
+priv fn fd_t_file(handle: u64, name: str, size: u64) -> protocol.FeedbackFile {
+    protocol.FeedbackFile { handle: handle, name: name.clone(), size: size }
+}
+
+priv fn fd_t_open_enabled(now_ms: u64) -> FeedbackDeliveryState {
+    let s = feedback_delivery_new()
+    feedback_delivery_open(mut s, "2.0.0", "win32", now_ms)
+    let effects = feedback_delivery_take_effects(mut s)
+    assert effects.len() == 1 && effects[0].kind == .FetchConfig
+    assert feedback_delivery_config_reply(mut s, effects[0].request_id, 200, "{\"enabled\":true}")
+    assert s.enabled && s.config == .Enabled
+    move s
+}
+
+test "feedback delivery opens voluntarily fetches config with omitted credentials and gates sending" {
+    let s = feedback_delivery_new()
+    assert feedback_delivery_take_effects(mut s).is_empty()
+    assert !s.open && s.config == .Unchecked && !s.enabled
+    assert !feedback_delivery_can_send(s)
+    feedback_delivery_open(mut s, "2.0.0", "win32", 5000)
+    assert s.open && s.config == .Loading && !s.enabled
+    assert s.diagnostics == "Poracode 2.0.0; win32"
+    let effects = feedback_delivery_take_effects(mut s)
+    assert effects.len() == 1
+    let cfg = effects[0].clone()
+    assert cfg.kind == .FetchConfig && cfg.url == "https://poracode.com/api/feedback"
+    assert cfg.method == "GET" && cfg.credentials == "omit" && cfg.content_type.is_empty()
+    assert cfg.body.is_empty() && cfg.timeout_ms == 10000 && cfg.deadline_ms == 15000
+    assert cfg.request_id == 1 && cfg.attachment_handle == 0
+    assert !feedback_delivery_config_reply(mut s, 2, 200, "{\"enabled\":true}")
+    assert s.config == .Loading && !s.enabled
+    assert feedback_delivery_config_reply(mut s, cfg.request_id, 200, "{\"enabled\":false}")
+    assert s.config == .Disabled && !s.enabled && s.message == FEEDBACK_UNAVAILABLE_MESSAGE
+    assert !feedback_delivery_can_send(s)
+    assert feedback_delivery_add_files(mut s, [fd_t_file(1, "screenshot.png", 5)])
+    assert s.files.len() == 1 && s.message == FEEDBACK_UNAVAILABLE_MESSAGE
+    assert feedback_delivery_remove_file(mut s, 0) && s.files.is_empty()
+    assert s.message == FEEDBACK_UNAVAILABLE_MESSAGE
+    feedback_delivery_open(mut s, "2.0.0", "win32", 6000)
+    let again = feedback_delivery_take_effects(mut s)
+    assert again.len() == 1 && again[0].request_id == 2 && again[0].deadline_ms == 16000
+    assert !feedback_delivery_config_reply(mut s, 1, 200, "{\"enabled\":true}")
+    assert !s.enabled
+    assert feedback_delivery_config_reply(mut s, 2, 500, "{\"enabled\":true}")
+    assert s.config == .Failed && !s.enabled && s.message == FEEDBACK_LOAD_FAILED_MESSAGE
+    feedback_delivery_open(mut s, "2.0.0", "win32", 7000)
+    let third = feedback_delivery_take_effects(mut s)
+    assert third.len() == 1 && third[0].request_id == 3 && third[0].deadline_ms == 17000
+    feedback_delivery_tick(mut s, 16999)
+    assert s.config_pending && s.config == .Loading
+    feedback_delivery_tick(mut s, 17000)
+    assert !s.config_pending && s.config == .Failed && !s.enabled
+    assert s.message == FEEDBACK_LOAD_FAILED_MESSAGE
+    assert !feedback_delivery_config_reply(mut s, third[0].request_id, 200, "{\"enabled\":true}")
+    assert !s.enabled
+    feedback_delivery_open(mut s, "2.0.0", "win32", 8000)
+    let fourth = feedback_delivery_take_effects(mut s)
+    assert fourth.len() == 1 && fourth[0].request_id == 4
+    assert feedback_delivery_config_reply(mut s, fourth[0].request_id, 200, "{\"enabled\":true}")
+    assert s.config == .Enabled && s.enabled && s.message.is_empty()
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_can_send(s)
+    assert feedback_delivery_set_title(mut s, "1234") && !feedback_delivery_can_send(s)
+    assert feedback_delivery_set_title(mut s, "Changes stay stale") && feedback_delivery_can_send(s)
+}
+
+test "feedback delivery edits bug and idea fields and enforces attachment limits" {
+    let s = fd_t_open_enabled(1000)
+    assert s.kind == "bug" && feedback_delivery_details_label(s) == "What happened?"
+    assert feedback_delivery_set_kind(mut s, "idea")
+    assert s.kind == "idea" && feedback_delivery_details_label(s) == "What would you like to see?"
+    assert !feedback_delivery_set_kind(mut s, "question") && s.kind == "idea"
+    assert feedback_delivery_set_kind(mut s, "bug")
+    let long_title = ""
+    let i = 0u64
+    while i < 161 {
+        long_title.push("a")
+        i += 1
+    }
+    assert !feedback_delivery_set_title(mut s, long_title) && s.title.is_empty()
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    // Typing the first character is allowed. Only submission requires
+    // twenty trimmed characters, as in FeedbackDialog.
+    assert feedback_delivery_set_details(mut s,"too short") && s.details=="too short"
+    assert !feedback_delivery_can_send(s) && !feedback_delivery_send(mut s,1900)
+    assert !s.busy && s.details=="too short"
+    assert feedback_delivery_set_details(mut s,"  1234567890123456789  ")
+    assert !feedback_delivery_can_send(s)
+    assert feedback_delivery_set_details(mut s,"12345678901234567890")
+    assert feedback_delivery_can_send(s)
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(0, "screenshot.png", 5)])
+    assert s.files.is_empty() && s.message == FEEDBACK_CHOOSE_FILES_MESSAGE
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(1, "notes.txt", 5)])
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(1, "../screenshot.png", 5)])
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(1, "dir\\a.png", 5)])
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(1, "screenshot.png", 0)])
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(1, "screenshot.png", 10000001)])
+    assert s.files.is_empty() && s.message == FEEDBACK_CHOOSE_FILES_MESSAGE
+    assert feedback_delivery_add_files(mut s, [fd_t_file(1, "screenshot.png", 5),
+        fd_t_file(2, "clip.WEBM", 10000000)])
+    assert s.files.len() == 2 && s.message.is_empty()
+    assert feedback_delivery_add_files(mut s, [fd_t_file(3, "a.jpg", 1), fd_t_file(4, "b.jpeg", 1),
+        fd_t_file(5, "c.gif", 1)])
+    assert s.files.len() == 5
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(6, "d.png", 1)])
+    assert s.files.len() == 5 && s.message == FEEDBACK_CHOOSE_FILES_MESSAGE
+    assert feedback_delivery_remove_file(mut s, 1)
+    assert s.files.len() == 4 && s.files[1].handle == 3
+    assert !feedback_delivery_remove_file(mut s, 9) && s.files.len() == 4
+    assert feedback_delivery_add_files(mut s, [fd_t_file(6, "d.png", 1)])
+    assert s.files.len() == 5 && s.message.is_empty() && feedback_delivery_can_send(s)
+    let title_before = s.title.clone()
+    let details_before = s.details.clone()
+    assert feedback_delivery_send(mut s, 2000)
+    assert s.busy && s.pending == .Prepare
+    assert !feedback_delivery_set_title(mut s, "A newer title") && s.title == title_before
+    assert !feedback_delivery_set_kind(mut s, "idea") && s.kind == "bug"
+    assert !feedback_delivery_set_details(mut s, "A newer description that is long enough") &&
+        s.details == details_before
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(7, "e.png", 1)]) && s.files.len() == 5
+    assert !feedback_delivery_remove_file(mut s, 0) && s.files.len() == 5
+    let effects = feedback_delivery_take_effects(mut s)
+    assert effects.len() == 1 && effects[0].kind == .Request
+    assert effects[0].body.contains("Poracode 2.0.0; win32")
+}
+
+test "feedback delivery uploads chosen handles with validated grant indices and completes" {
+    let s = fd_t_open_enabled(1000)
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_add_files(mut s, [fd_t_file(11, "screenshot.png", 5),
+        fd_t_file(22, "clip.mp4", 9)])
+    assert feedback_delivery_send(mut s, 2000)
+    assert s.busy && s.pending == .Prepare && s.progress == "prepare" && s.progress_upload == 0
+    assert s.message == FEEDBACK_PREPARING_MESSAGE
+    let prep_effects = feedback_delivery_take_effects(mut s)
+    assert prep_effects.len() == 1
+    let prep = prep_effects[0].clone()
+    assert prep.kind == .Request && prep.method == "POST"
+    assert prep.url == "https://poracode.com/api/feedback" && prep.credentials == "omit"
+    assert prep.content_type == "application/json" && prep.timeout_ms == 150000 && prep.deadline_ms == 152000
+    assert prep.body == "{\"version\":1,\"kind\":\"bug\",\"title\":\"Changes stay stale\",\"details\":\"Previous branch files remain after switching branches.\",\"diagnostics\":\"Poracode 2.0.0; win32\",\"files\":[{\"name\":\"screenshot.png\",\"size\":5},{\"name\":\"clip.mp4\",\"size\":9}]}"
+    assert !prep.body.contains("token") && !prep.body.contains("handle")
+    assert !prep.body.contains("lastModified") && !prep.body.contains("path")
+    let receipt = "12345678-1234-1234-1234-123456789012"
+    let prepare_reply = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"secret-0"},{"path":"feedback:v1:r/1","type":"video/mp4","token":"secret-1"}]}"#
+    assert feedback_delivery_reply(mut s, prep.request_id, 200, prepare_reply, 3000)
+    assert s.busy && s.pending == .Upload && s.progress == "upload" && s.progress_upload == 1
+    assert s.message == "Uploading attachment 1…"
+    let upload1_effects = feedback_delivery_take_effects(mut s)
+    assert upload1_effects.len() == 1
+    let upload1 = upload1_effects[0].clone()
+    assert upload1.kind == .Upload && upload1.grant_index == 0 && upload1.attachment_index == 0
+    assert upload1.attachment_handle == 11 && upload1.url.is_empty() && upload1.body.is_empty()
+    assert upload1.credentials.is_empty() && upload1.deadline_ms == 0
+    let stored = s.delivery.clone() ?? protocol.FeedbackDelivery {}
+    assert stored.receipt == receipt && stored.grants.len() == 2 && stored.uploaded.is_empty()
+    assert stored.grants[0].path == "feedback:v1:r/0" && stored.grants[0].token == "secret-0"
+    let grant1 = feedback_delivery_upload_grant(s, upload1.request_id) ?? protocol.FeedbackGrant {}
+    assert grant1.path == "feedback:v1:r/0" && grant1.content_type == "image/png"
+    assert grant1.token == "secret-0"
+    assert feedback_delivery_upload_grant(s, upload1.request_id + 100).is_none()
+    assert !feedback_delivery_upload_done(mut s, upload1.request_id + 100, true, "", 3100)
+    assert s.pending == .Upload && s.progress_upload == 1
+    assert feedback_delivery_upload_done(mut s, upload1.request_id, true, "", 3200)
+    assert s.busy && s.pending == .Upload && s.progress_upload == 2
+    assert s.message == "Uploading attachment 2…"
+    assert feedback_delivery_upload_grant(s, upload1.request_id).is_none()
+    let upload2_effects = feedback_delivery_take_effects(mut s)
+    assert upload2_effects.len() == 1
+    let upload2 = upload2_effects[0].clone()
+    assert upload2.kind == .Upload && upload2.grant_index == 1 && upload2.attachment_index == 1
+    assert upload2.attachment_handle == 22 && upload2.url.is_empty() && upload2.body.is_empty()
+    let stored2 = s.delivery.clone() ?? protocol.FeedbackDelivery {}
+    assert stored2.uploaded == [0]
+    assert feedback_delivery_upload_done(mut s, upload2.request_id, true, "", 3300)
+    assert s.busy && s.pending == .Complete && s.progress == "complete" && s.progress_upload == 0
+    assert s.message == FEEDBACK_FINISHING_MESSAGE
+    let complete_effects = feedback_delivery_take_effects(mut s)
+    assert complete_effects.len() == 1
+    let complete = complete_effects[0].clone()
+    assert complete.kind == .Request && complete.method == "POST" && complete.credentials == "omit"
+    assert complete.body == "{\"action\":\"complete\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert complete.deadline_ms == 153300
+    assert feedback_delivery_reply(mut s, complete.request_id, 200,
+        "{\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}", 4000)
+    assert s.url == "https://github.com/Porabuild/Poracode/issues/42" && !s.busy && s.pending == .None
+    assert s.kind == "bug" && s.title.is_empty() && s.details.is_empty() && s.files.is_empty()
+    assert s.delivery.is_none() && s.message.is_empty() && !feedback_delivery_can_send(s)
+    assert !feedback_delivery_reply(mut s, complete.request_id, 200,
+        "{\"url\":\"https://github.com/Porabuild/Poracode/issues/99\"}", 5000)
+    assert s.url == "https://github.com/Porabuild/Poracode/issues/42"
+}
+
+test "feedback delivery retains the draft on service failure and resumes the same receipt after reopening" {
+    let s = feedback_delivery_new()
+    feedback_delivery_open(mut s, "2.0.0", "win32", 1000)
+    let cfg1 = feedback_delivery_take_effects(mut s)
+    assert cfg1.len() == 1
+    assert feedback_delivery_config_reply(mut s, cfg1[0].request_id, 200, "{\"enabled\":true}")
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_send(mut s, 2000)
+    let send1 = feedback_delivery_take_effects(mut s)
+    assert send1.len() == 1 && send1[0].kind == .Request
+    let prepare_body = send1[0].body.clone()
+    assert prepare_body.contains("\"diagnostics\":\"Poracode 2.0.0; win32\"")
+    assert !prepare_body.contains("token")
+    let prep_reply = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[]}"#
+    assert feedback_delivery_reply(mut s, send1[0].request_id, 200, prep_reply, 3000)
+    assert s.busy && s.pending == .Complete
+    let complete1 = feedback_delivery_take_effects(mut s)
+    assert complete1.len() == 1 && complete1[0].kind == .Request
+    assert complete1[0].body == "{\"action\":\"complete\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert feedback_delivery_reply(mut s, complete1[0].request_id, 502, "{\"error\":\"Retry delivery\"}", 4000)
+    assert !s.busy && s.pending == .None && s.message == "Retry delivery"
+    assert s.title == "Changes stay stale"
+    assert s.details == "Previous branch files remain after switching branches."
+    assert s.delivery.is_some() && feedback_delivery_can_send(s)
+    assert feedback_delivery_can_close(s) && feedback_delivery_close(mut s)
+    assert !s.open && s.message.is_empty() && s.url.is_empty()
+    assert s.title == "Changes stay stale"
+    assert s.details == "Previous branch files remain after switching branches."
+    assert s.delivery.is_some() && !feedback_delivery_can_send(s)
+    feedback_delivery_open(mut s, "2.0.0", "win32", 5000)
+    let cfg2 = feedback_delivery_take_effects(mut s)
+    assert cfg2.len() == 1 && cfg2[0].kind == .FetchConfig && cfg2[0].request_id == 4
+    assert !feedback_delivery_can_send(s)
+    assert feedback_delivery_config_reply(mut s, cfg2[0].request_id, 200, "{\"enabled\":true}")
+    assert feedback_delivery_can_send(s)
+    assert feedback_delivery_send(mut s, 6000)
+    let resume = feedback_delivery_take_effects(mut s)
+    assert resume.len() == 1 && resume[0].kind == .Request
+    assert resume[0].body == "{\"action\":\"resume\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    let resume_reply = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[],"uploaded":[]}"#
+    assert feedback_delivery_reply(mut s, resume[0].request_id, 200, resume_reply, 7000)
+    assert s.busy && s.pending == .Complete
+    let complete2 = feedback_delivery_take_effects(mut s)
+    assert complete2.len() == 1 && complete2[0].kind == .Request
+    assert complete2[0].body == "{\"action\":\"complete\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert feedback_delivery_reply(mut s, complete2[0].request_id, 200,
+        "{\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}", 8000)
+    assert s.url == "https://github.com/Porabuild/Poracode/issues/42"
+    assert s.title.is_empty() && s.details.is_empty() && s.files.is_empty()
+    assert s.delivery.is_none() && !s.busy
+}
+
+test "feedback delivery expires the stored receipt while preserving the draft for a new send" {
+    let s = feedback_delivery_new()
+    feedback_delivery_open(mut s, "2.0.0", "win32", 1000)
+    let cfg = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_config_reply(mut s, cfg[0].request_id, 200, "{\"enabled\":true}")
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_send(mut s, 2000)
+    let prep = feedback_delivery_take_effects(mut s)
+    let prep_reply = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[]}"#
+    assert feedback_delivery_reply(mut s, prep[0].request_id, 200, prep_reply, 3000)
+    let complete1 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, complete1[0].request_id, 502, "{\"error\":\"Retry delivery\"}", 4000)
+    assert s.delivery.is_some()
+    assert feedback_delivery_send(mut s, 5000)
+    let resume = feedback_delivery_take_effects(mut s)
+    assert resume.len() == 1
+    assert resume[0].body == "{\"action\":\"resume\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert feedback_delivery_reply(mut s, resume[0].request_id, 410, "{\"error\":\"Expired\"}", 6000)
+    assert s.message == FEEDBACK_EXPIRED_MESSAGE && s.delivery.is_none()
+    assert !s.busy && s.pending == .None
+    assert s.title == "Changes stay stale"
+    assert s.details == "Previous branch files remain after switching branches."
+    assert feedback_delivery_can_send(s)
+    assert !feedback_delivery_reply(mut s, resume[0].request_id, 200,
+        "{\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}", 6500)
+    assert s.url.is_empty() && s.delivery.is_none()
+    assert feedback_delivery_send(mut s, 7000)
+    let fresh = feedback_delivery_take_effects(mut s)
+    assert fresh.len() == 1 && fresh[0].kind == .Request
+    assert fresh[0].body.contains("\"version\":1")
+    assert fresh[0].body.contains("\"title\":\"Changes stay stale\"")
+    assert !fresh[0].body.contains("resume")
+    assert !fresh[0].body.contains("12345678-1234-1234-1234-123456789012")
+}
+
+test "feedback delivery fails closed on malformed replies and inconsistent grant windows" {
+    let s = fd_t_open_enabled(1000)
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_add_files(mut s, [fd_t_file(1, "a.png", 5), fd_t_file(2, "b.webm", 6)])
+    assert feedback_delivery_send(mut s, 2000)
+    let p1 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, p1[0].request_id, 200,
+        "{\"receipt\":\"bad\",\"grants\":[]}", 2500)
+    assert s.message == FEEDBACK_UNCONFIRMED_MESSAGE && !s.busy && s.delivery.is_none()
+    assert s.title == "Changes stay stale" && s.files.len() == 2
+    assert feedback_delivery_send(mut s, 3000)
+    let p2 = feedback_delivery_take_effects(mut s)
+    let one_grant = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"secret-0"}]}"#
+    assert feedback_delivery_reply(mut s, p2[0].request_id, 200, one_grant, 3500)
+    assert s.message == FEEDBACK_UNCONFIRMED_MESSAGE && s.delivery.is_none() && !s.busy
+    assert feedback_delivery_send(mut s, 4000)
+    let p3 = feedback_delivery_take_effects(mut s)
+    let two_grants = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"secret-0"},{"path":"feedback:v1:r/1","type":"video/webm","token":"secret-1"}]}"#
+    assert feedback_delivery_reply(mut s, p3[0].request_id, 200, two_grants, 4500)
+    let u1 = feedback_delivery_take_effects(mut s)
+    assert u1.len() == 1 && u1[0].kind == .Upload && u1[0].grant_index == 0
+    assert feedback_delivery_upload_done(mut s, u1[0].request_id, false, "upload timed out", 4600)
+    assert s.message == "upload timed out" && s.delivery.is_some() && !s.busy
+    assert s.files.len() == 2
+    let stored = s.delivery.clone() ?? protocol.FeedbackDelivery {}
+    assert stored.uploaded.is_empty() && stored.grants.len() == 2
+    assert feedback_delivery_send(mut s, 5000)
+    let resume1 = feedback_delivery_take_effects(mut s)
+    assert resume1.len() == 1
+    assert resume1[0].body == "{\"action\":\"resume\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    let duplicate = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"secret-1"}],"uploaded":[0,0]}"#
+    assert feedback_delivery_reply(mut s, resume1[0].request_id, 200, duplicate, 5500)
+    assert s.message == FEEDBACK_UNCONFIRMED_MESSAGE && s.delivery.is_some() && !s.busy
+    assert feedback_delivery_send(mut s, 6000)
+    let resume2 = feedback_delivery_take_effects(mut s)
+    let mismatch = r#"{"receipt":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"secret-0"},{"path":"feedback:v1:r/1","type":"video/webm","token":"secret-1"}],"uploaded":[]}"#
+    assert feedback_delivery_reply(mut s, resume2[0].request_id, 200, mismatch, 6500)
+    assert s.message == FEEDBACK_UNCONFIRMED_MESSAGE && s.delivery.is_some() && !s.busy
+    assert feedback_delivery_send(mut s, 7000)
+    let resume3 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, resume3[0].request_id, 410, "not json", 7500)
+    assert s.message == FEEDBACK_UNCONFIRMED_MESSAGE && s.delivery.is_some() && !s.busy
+    assert feedback_delivery_send(mut s, 8000)
+    let resume4 = feedback_delivery_take_effects(mut s)
+    let resumed = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":"secret-1b"}],"uploaded":[0]}"#
+    assert feedback_delivery_reply(mut s, resume4[0].request_id, 200, resumed, 8500)
+    let u2 = feedback_delivery_take_effects(mut s)
+    assert u2.len() == 1 && u2[0].kind == .Upload && u2[0].grant_index == 1
+    assert u2[0].attachment_index == 1 && u2[0].attachment_handle == 2
+    let grant_uploading = feedback_delivery_upload_grant(s, u2[0].request_id) ?? protocol.FeedbackGrant {}
+    assert grant_uploading.token == "secret-1b" && grant_uploading.path == "feedback:v1:r/1"
+    assert feedback_delivery_upload_done(mut s, u2[0].request_id, true, "", 8600)
+    let complete1 = feedback_delivery_take_effects(mut s)
+    assert complete1.len() == 1 && complete1[0].kind == .Request
+    assert complete1[0].body == "{\"action\":\"complete\",\"receipt\":\"12345678-1234-1234-1234-123456789012\"}"
+    assert feedback_delivery_reply(mut s, complete1[0].request_id, 200, "{\"pending\":true}", 9000)
+    assert s.message == FEEDBACK_PENDING_MESSAGE && s.delivery.is_some() && !s.busy
+    assert feedback_delivery_send(mut s, 9500)
+    let resume5 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, resume5[0].request_id, 200, "{\"pending\":true}", 9600)
+    assert s.message == FEEDBACK_PENDING_MESSAGE && s.delivery.is_some() && !s.busy
+    assert feedback_delivery_send(mut s, 9700)
+    let resume6 = feedback_delivery_take_effects(mut s)
+    let resumed_all = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":""},{"path":"feedback:v1:r/1","type":"video/webm","token":""}],"uploaded":[0,1]}"#
+    assert feedback_delivery_reply(mut s, resume6[0].request_id, 200, resumed_all, 9750)
+    let complete2 = feedback_delivery_take_effects(mut s)
+    assert complete2.len() == 1 && complete2[0].kind == .Request
+    assert feedback_delivery_reply(mut s, complete2[0].request_id, 200,
+        "{\"url\":\"https://evil.test/issues/1\"}", 9800)
+    assert s.message == FEEDBACK_UNCONFIRMED_MESSAGE && s.delivery.is_some() && !s.busy
+    assert feedback_delivery_send(mut s, 9900)
+    let resume7 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, resume7[0].request_id, 200, resumed_all, 9950)
+    let complete3 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, complete3[0].request_id, 200,
+        "{\"pending\":true,\"url\":\"https://evil.test/issues/1\"}", 10000)
+    assert s.message == FEEDBACK_PENDING_MESSAGE && s.delivery.is_some()
+    assert feedback_delivery_send(mut s, 10100)
+    let resume8 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_reply(mut s, resume8[0].request_id, 200, "{}", 10200)
+    assert s.message == FEEDBACK_EXPIRED_MESSAGE && s.delivery.is_none()
+    assert s.title == "Changes stay stale" && s.files.len() == 2
+}
+
+test "feedback delivery fences request deadlines and late replies" {
+    let s = feedback_delivery_new()
+    feedback_delivery_open(mut s, "2.0.0", "win32", 1000)
+    let cfg = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_config_reply(mut s, cfg[0].request_id, 200, "{\"enabled\":true}")
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_send(mut s, 2000)
+    let prep = feedback_delivery_take_effects(mut s)
+    assert prep.len() == 1 && prep[0].deadline_ms == 152000
+    assert !feedback_delivery_can_close(s) && !feedback_delivery_close(mut s)
+    assert s.open && s.busy
+    assert !feedback_delivery_send(mut s, 2100)
+    assert feedback_delivery_take_effects(mut s).is_empty()
+    feedback_delivery_tick(mut s, 151999)
+    assert s.busy && s.pending == .Prepare
+    feedback_delivery_tick(mut s, 152000)
+    assert !s.busy && s.pending == .None && s.message == FEEDBACK_UNCONFIRMED_MESSAGE
+    assert s.title == "Changes stay stale"
+    let prep_reply = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[]}"#
+    assert !feedback_delivery_reply(mut s, prep[0].request_id, 200, prep_reply, 152500)
+    assert s.delivery.is_none() && feedback_delivery_take_effects(mut s).is_empty()
+    assert feedback_delivery_send(mut s, 160000)
+    let prep2 = feedback_delivery_take_effects(mut s)
+    assert prep2.len() == 1 && prep2[0].request_id != prep[0].request_id
+    assert prep2[0].deadline_ms == 310000
+    assert feedback_delivery_reply(mut s, prep2[0].request_id, 200, prep_reply, 160100)
+    let complete = feedback_delivery_take_effects(mut s)
+    assert complete.len() == 1 && complete[0].kind == .Request
+    assert complete[0].deadline_ms == 310100
+    feedback_delivery_tick(mut s, 310099)
+    assert s.busy && s.pending == .Complete
+    feedback_delivery_tick(mut s, 310100)
+    assert !s.busy && s.message == FEEDBACK_UNCONFIRMED_MESSAGE && s.delivery.is_some()
+    assert !feedback_delivery_reply(mut s, complete[0].request_id, 200,
+        "{\"url\":\"https://github.com/Porabuild/Poracode/issues/42\"}", 311000)
+    assert s.url.is_empty() && s.delivery.is_some()
+}
+
+test "feedback delivery close resets a free draft and retains a delivered draft" {
+    let s = fd_t_open_enabled(1000)
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_add_files(mut s, [fd_t_file(1, "screenshot.png", 5)])
+    assert feedback_delivery_close(mut s)
+    assert !s.open && s.kind == "bug" && s.title.is_empty() && s.details.is_empty()
+    assert s.files.is_empty() && s.delivery.is_none()
+    feedback_delivery_open(mut s, "2.0.0", "win32", 2000)
+    let cfg = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_config_reply(mut s, cfg[0].request_id, 200, "{\"enabled\":true}")
+    assert feedback_delivery_set_kind(mut s, "idea")
+    assert feedback_delivery_set_title(mut s, "Changes stay stale")
+    assert feedback_delivery_set_details(mut s, "Previous branch files remain after switching branches.")
+    assert feedback_delivery_add_files(mut s, [fd_t_file(1, "screenshot.png", 5)])
+    assert feedback_delivery_send(mut s, 3000)
+    let prep = feedback_delivery_take_effects(mut s)
+    let prep_reply = r#"{"receipt":"12345678-1234-1234-1234-123456789012","grants":[{"path":"feedback:v1:r/0","type":"image/png","token":"secret-0"}]}"#
+    assert feedback_delivery_reply(mut s, prep[0].request_id, 200, prep_reply, 3500)
+    let upload = feedback_delivery_take_effects(mut s)
+    assert upload.len() == 1 && upload[0].kind == .Upload
+    assert feedback_delivery_upload_done(mut s, upload[0].request_id, true, "", 3800)
+    let complete = feedback_delivery_take_effects(mut s)
+    assert complete.len() == 1 && complete[0].kind == .Request
+    assert feedback_delivery_reply(mut s, complete[0].request_id, 502, "{\"error\":\"Retry delivery\"}", 4000)
+    assert s.delivery.is_some()
+    assert feedback_delivery_close(mut s)
+    assert !s.open && !s.enabled && s.message.is_empty() && s.url.is_empty()
+    assert s.kind == "idea" && s.title == "Changes stay stale"
+    assert s.details == "Previous branch files remain after switching branches."
+    assert s.files.len() == 1 && s.delivery.is_some()
+    feedback_delivery_open(mut s, "2.0.0", "win32", 5000)
+    let cfg2 = feedback_delivery_take_effects(mut s)
+    assert feedback_delivery_config_reply(mut s, cfg2[0].request_id, 200, "{\"enabled\":true}")
+    assert !feedback_delivery_set_title(mut s, "Another title")
+    assert !feedback_delivery_set_kind(mut s, "bug")
+    assert !feedback_delivery_add_files(mut s, [fd_t_file(2, "b.png", 1)])
+    assert !feedback_delivery_remove_file(mut s, 0)
+    assert s.title == "Changes stay stale" && s.kind == "idea" && s.files.len() == 1
+    assert feedback_delivery_can_send(s)
+}

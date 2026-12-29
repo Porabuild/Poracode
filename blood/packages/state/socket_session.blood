@@ -1,0 +1,421 @@
+namespace state
+
+pub fn SocketEventSession.new() -> SocketEventSession { SocketEventSession {} }
+
+pub fn SocketEventSession.is_open(s: SocketEventSession) -> bool {
+    s.socket != 0 && s.activated
+}
+
+pub fn SocketEventSession.has_live_socket(s: SocketEventSession) -> bool {
+    s.socket != 0 && s.activated && s.can_send
+}
+
+/// A live connection requires both the runtime's online status and an open,
+/// send-capable socket for the current endpoint.
+pub fn SocketEventSession.is_live_connection(s: SocketEventSession) -> bool {
+    s.status == .Online && s.has_live_socket()
+}
+
+pub fn SocketEventSession.reconnect_token(s: SocketEventSession) -> u64 { s.reconnect_seq }
+
+priv fn SocketEventSession.detach_socket(mut s: SocketEventSession) -> u64 {
+    let old = s.socket
+    s.socket = 0
+    s.activated = false
+    s.can_send = false
+    s.connect_armed = false
+    s.connect_deadline_ms = 0
+    s.health.reset()
+    s.health_interval_active = false
+    old
+}
+
+pub fn SocketEventSession.cancel_reconnect_timer(mut s: SocketEventSession) {
+    s.reconnect_armed = false
+    s.reconnect_deadline_ms = 0
+    s.reconnect_delay_ms = 0
+    s.reconnect_seq += 1
+}
+
+priv fn SocketEventSession.schedule_reconnect(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    minimum_delay_ms: u64,
+) -> u64 {
+    if s.disposed || s.retired { return 0 }
+    if s.status == .Online { s.status = .Connecting }
+    let ladder = s.retry.next_ceiling_ms()
+    let delay = std.num.max(ladder, minimum_delay_ms)
+    s.reconnect_armed = true
+    s.reconnect_deadline_ms = now_ms + delay
+    s.reconnect_delay_ms = delay
+    s.reconnect_seq += 1
+    delay
+}
+
+/// Start a fresh socket attempt for this session. The integration fetches a
+/// ticket and socket after this returns true, then calls `socket_created` or
+/// `attempt_failed`.
+pub fn SocketEventSession.begin_attempt(mut s: SocketEventSession) -> bool {
+    if s.disposed || s.retired || s.attempting || s.socket != 0 { return false }
+    s.attempting = true
+    true
+}
+
+/// User-requested reconnect replaces any pending backoff, closes an existing
+/// socket and shows "connecting" even when the host was offline.
+pub fn SocketEventSession.explicit_reconnect(mut s: SocketEventSession) -> u64 {
+    if s.disposed || s.retired { return 0 }
+    let old = s.detach_socket()
+    s.cancel_reconnect_timer()
+    s.status = .Connecting
+    s.attempting = true
+    old
+}
+
+/// A new stream whose first socket attempt must wait one base interval on the
+/// reconnect ladder (used when the initial refresh already failed offline).
+pub fn SocketEventSession.defer_initial_connect(mut s: SocketEventSession, now_ms: u64) -> u64 {
+    if s.disposed || s.retired || s.socket != 0 || s.attempting { return 0 }
+    s.schedule_reconnect(now_ms, SOCKET_RECONNECT_BASE_MS)
+}
+
+priv fn SocketEventSession.activate_inner(
+    mut s: SocketEventSession,
+    detecting: bool,
+) -> SocketActivationRefresh {
+    let previous = s.status
+    s.connect_armed = false
+    s.connect_deadline_ms = 0
+    s.activated = true
+    s.health.reset()
+    s.health_interval_active = true
+    s.status = .Online
+    socket_epochs_activation_refresh(socket_stream_status_name(previous), detecting)
+}
+
+/// The host's validated readiness frame arrived for the current open socket.
+/// Only this proof resets the reconnect ladder and failure counters.
+pub fn SocketEventSession.protocol_ready(mut s: SocketEventSession) -> bool {
+    if s.disposed || s.retired || s.socket == 0 || !s.activated { return false }
+    s.retry.ready()
+    s.failure.on_ready()
+    true
+}
+
+/// Record the socket obtained for the current attempt. An already-open socket
+/// activates immediately; otherwise the 15000 ms connect deadline is armed.
+pub fn SocketEventSession.socket_created(
+    mut s: SocketEventSession,
+    serial: u64,
+    now_ms: u64,
+    open_now: bool,
+    can_send: bool,
+    detecting: bool,
+) -> Option<SocketActivationRefresh> {
+    if s.disposed || s.retired || serial == 0 || s.socket != 0 || !s.attempting {
+        return .None
+    }
+    s.attempting = false
+    s.socket = serial
+    s.can_send = can_send
+    s.health.reset()
+    s.health_interval_active = false
+    s.connect_armed = false
+    s.connect_deadline_ms = 0
+    if open_now { return .Some(s.activate_inner(detecting)) }
+    s.connect_armed = true
+    s.connect_deadline_ms = now_ms + SOCKET_CONNECT_TIMEOUT_MS
+    .None
+}
+
+/// Later onopen for the current socket. Stale or repeated opens are ignored.
+pub fn SocketEventSession.socket_activated(
+    mut s: SocketEventSession,
+    serial: u64,
+    detecting: bool,
+) -> Option<SocketActivationRefresh> {
+    if s.disposed || s.retired || serial == 0 || serial != s.socket || s.activated {
+        return .None
+    }
+    .Some(s.activate_inner(detecting))
+}
+
+/// A handshake that never opened closes: the attempt failed before the host
+/// proved reachable, so the host is offline and the ladder retries.
+pub fn SocketEventSession.connect_timeout_fired(
+    mut s: SocketEventSession,
+    serial: u64,
+    now_ms: u64,
+) -> u64 {
+    if s.disposed || s.retired || serial == 0 || serial != s.socket ||
+        s.activated || !s.connect_armed || now_ms < s.connect_deadline_ms {
+        return 0
+    }
+    let old = s.detach_socket()
+    let _ = s.failure.transport_failure(true)
+    s.status = .Offline
+    let _ = s.schedule_reconnect(now_ms, 0)
+    old
+}
+
+/// Close from the transport. Authorization closes reconnect on the routine
+/// base interval (or the slower authorization interval); an opened socket
+/// schedules the normal ladder, while a pre-open close reports offline.
+pub fn SocketEventSession.socket_closed(
+    mut s: SocketEventSession,
+    serial: u64,
+    now_ms: u64,
+    code: u64,
+    reason: str,
+) -> bool {
+    if s.disposed || serial == 0 || serial != s.socket { return false }
+    let was_activated = s.activated
+    let _ = s.detach_socket()
+    s.attempting = false
+    if protocol.socket_epochs_unauthorized_close(code, reason) {
+        s.status = .Connecting
+        let minimum = if reason == protocol.SOCKET_SESSION_EXPIRED_REASON {
+            SOCKET_RECONNECT_BASE_MS
+        } else {
+            SOCKET_UNAUTHORIZED_RECONNECT_MS
+        }
+        let _ = s.schedule_reconnect(now_ms, minimum)
+        return true
+    }
+    if !was_activated {
+        let _ = s.failure.transport_failure(true)
+        s.status = .Offline
+    }
+    let _ = s.schedule_reconnect(now_ms, 0)
+    true
+}
+
+/// Reconnect timer fired. Only the latest armed token, at or after its
+/// deadline, starts an attempt. Late callbacks from replaced timers are ignored.
+pub fn SocketEventSession.reconnect_timer_fired(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    token: u64,
+) -> bool {
+    if s.disposed || s.retired || !s.reconnect_armed || token != s.reconnect_seq ||
+        now_ms < s.reconnect_deadline_ms {
+        return false
+    }
+    s.reconnect_armed = false
+    s.reconnect_deadline_ms = 0
+    s.reconnect_delay_ms = 0
+    s.reconnect_seq += 1
+    if s.attempting || s.socket != 0 { return false }
+    s.attempting = true
+    true
+}
+
+/// Evidence an HTTP request answered (a request or snapshot success) while the
+/// stream is down: nudge the ladder once within its spaced floor, or promote a
+/// non-stream failure to online. A down stream never flips online from HTTP.
+pub fn SocketEventSession.evidence_success(mut s: SocketEventSession, now_ms: u64) -> bool {
+    if s.disposed || s.retired { return false }
+    if s.status == .Offline && !s.is_open() {
+        let _ = s.nudge(now_ms)
+        return false
+    }
+    if s.status == .Offline || s.status == .Error {
+        s.status = .Online
+        return true
+    }
+    s.status == .Online
+}
+
+/// Nudge the next socket attempt now without waiting out backoff. Spaced by a
+/// floor growing with consecutive failures, suppressed while a held-grant
+/// authorization slowdown owns the cadence, and never while a socket is live
+/// or an attempt is already running.
+pub fn SocketEventSession.nudge(mut s: SocketEventSession, now_ms: u64) -> bool {
+    if s.disposed || s.retired || s.attempting || s.socket != 0 { return false }
+    if s.failure.unauthorized_attempts >= SOCKET_UNAUTHORIZED_SLOWDOWN_ATTEMPTS {
+        return false
+    }
+    let floor = socket_evidence_retry_floor_ms(s.failure.failed_attempts)
+    if s.nudge_seen &&
+        (now_ms < s.nudge_last_ms || now_ms - s.nudge_last_ms < floor) {
+        return false
+    }
+    s.nudge_seen = true
+    s.nudge_last_ms = now_ms
+    s.cancel_reconnect_timer()
+    s.attempting = true
+    true
+}
+
+/// Ticket or transport failure for the current attempt. Refusals retire when no
+/// grant remains or the protocol version mismatched; held-grant 401s stay
+/// offline and use the normal ladder before slowing; transport failures on a
+/// ladder retry hand off to the optional transport rebuild instead of parking
+/// the old dead endpoint.
+pub fn SocketEventSession.attempt_failed(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    kind: SocketAttemptFailure,
+    grant_held: bool,
+    recover_transport: bool,
+    is_initial: bool,
+) -> SocketAttemptAction {
+    if s.disposed { return .Fenced }
+    if s.retired { return .Retired }
+    s.attempting = false
+    if kind == .VersionMismatch {
+        s.status = .Error
+        s.retired = true
+        s.cancel_reconnect_timer()
+        let _ = s.detach_socket()
+        return .Retired
+    }
+    if kind == .Unauthorized {
+        let outcome = s.failure.unauthorized(grant_held)
+        if outcome.action == .Retire {
+            s.status = .Error
+            s.retired = true
+            s.cancel_reconnect_timer()
+            let _ = s.detach_socket()
+            return .Retired
+        }
+        s.status = .Offline
+        let _ = s.schedule_reconnect(now_ms, s.failure.unauthorized_delay_ms())
+        return .RetryScheduled
+    }
+    let transport = kind == .Transport
+    let _ = s.failure.transport_failure(transport)
+    s.status = if transport { .Offline } else { .Error }
+    if !is_initial && transport && recover_transport {
+        return .RecoverTransport
+    }
+    let _ = s.schedule_reconnect(now_ms, 0)
+    .RetryScheduled
+}
+
+/// The transport rebuild after `.RecoverTransport` failed without replacing
+/// this session. A disposed/replaced session is fenced out.
+pub fn SocketEventSession.recovery_failed(mut s: SocketEventSession, now_ms: u64) -> bool {
+    if s.disposed || s.retired || s.attempting || s.socket != 0 || s.reconnect_armed {
+        return false
+    }
+    let _ = s.schedule_reconnect(now_ms, 0)
+    true
+}
+
+pub fn SocketEventSession.defer_transport_failure(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    probe_id: str,
+) -> SocketTransportVerdict {
+    if s.disposed || s.retired || !s.has_live_socket() {
+        return SocketTransportVerdict {}
+    }
+    let ping = s.probe_ping(now_ms, probe_id, false, SOCKET_HEALTH_TIMEOUT_MS)
+    SocketTransportVerdict { deferred: true, ping: ping }
+}
+
+pub fn SocketEventSession.probe_resume(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    probe_id: str,
+) -> Option<SocketPing> {
+    s.probe_ping(now_ms, probe_id, true, SOCKET_RESUME_HEALTH_TIMEOUT_MS)
+}
+
+pub fn SocketEventSession.probe_health(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    probe_id: str,
+    force: bool,
+    timeout_ms: u64,
+) -> Option<SocketPing> {
+    s.probe_ping(now_ms, probe_id, force, timeout_ms)
+}
+
+priv fn SocketEventSession.probe_ping(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    probe_id: str,
+    force: bool,
+    timeout_ms: u64,
+) -> Option<SocketPing> {
+    if s.disposed || s.retired || !s.has_live_socket() { return .None }
+    let armed = s.health.probe(now_ms, probe_id, force, timeout_ms)
+    let .Some(arm) = armed else { return .None }
+    let id = arm.id.clone()
+    let body = protocol.socket_epochs_ping(id, now_ms)
+    .Some(SocketPing {
+        id: id, body: move body, deadline_ms: arm.deadline_ms, timeout_ms: arm.timeout_ms
+    })
+}
+
+/// Periodic health ping while the socket is open and send-capable.
+pub fn SocketEventSession.health_interval_tick(
+    mut s: SocketEventSession,
+    now_ms: u64,
+    probe_id: str,
+) -> Option<SocketPing> {
+    s.probe_ping(now_ms, probe_id, false, SOCKET_HEALTH_TIMEOUT_MS)
+}
+
+pub fn SocketEventSession.note_socket_activity(
+    mut s: SocketEventSession,
+    serial: u64,
+    now_ms: u64,
+) -> bool {
+    if s.disposed || serial == 0 || serial != s.socket { return false }
+    s.health.note_activity(now_ms)
+    true
+}
+
+/// Correlated pong from the current socket. A stale socket or a pong for
+/// another probe id is rejected; any frame still counts as liveness evidence.
+pub fn SocketEventSession.socket_pong(
+    mut s: SocketEventSession,
+    serial: u64,
+    id: str,
+    now_ms: u64,
+) -> bool {
+    if s.disposed || serial == 0 || serial != s.socket || !s.activated { return false }
+    s.health.note_activity(now_ms)
+    s.health.accept_pong(id)
+}
+
+/// Pong deadline fired for a specific socket and probe. A late or mismatched
+/// timer is ignored; a stalled loop or activity extends the window; a dead
+/// socket is closed and reconnects through the ladder.
+pub fn SocketEventSession.health_timeout_fired(
+    mut s: SocketEventSession,
+    serial: u64,
+    now_ms: u64,
+    id: str,
+) -> SocketHealthStep {
+    if s.disposed || serial == 0 || serial != s.socket || !s.activated {
+        return SocketHealthStep { outcome: .Ignored }
+    }
+    let step = s.health.expire(now_ms, id)
+    if step.outcome == .Dead {
+        let old = s.detach_socket()
+        let _ = s.schedule_reconnect(now_ms, 0)
+        return SocketHealthStep {
+            outcome: .Dead, timeout_ms: step.timeout_ms, close_socket: old
+        }
+    }
+    step
+}
+
+/// Manual stream close/removal: cancel every timer, retire the socket handle and
+/// fence all later callbacks without scheduling a reconnect.
+pub fn SocketEventSession.close_stream(mut s: SocketEventSession) -> u64 {
+    let old = s.detach_socket()
+    s.cancel_reconnect_timer()
+    s.attempting = false
+    s.disposed = true
+    old
+}
+
+pub fn SocketEventSession.dispose(mut s: SocketEventSession) {
+    let _ = s.close_stream()
+}

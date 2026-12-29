@@ -4,7 +4,9 @@ priv fn compact_surface(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, widt
     let p = s.pullreq
     let _ = height
     v.col("compact", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-        if p.selected {
+        if p.selected && s.pr_ask_open() {
+            pr_ask_compact_page(s, mut v, t, width)
+        } else if p.selected {
             compact_detail(s, mut v, t, width)
         } else {
             compact_header(s, mut v, t, false)
@@ -95,7 +97,7 @@ priv fn detail_header(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width:
             hero.text(mut v,"where",where_text,t,hero.Text {size:12.0,muted:true,width:.Fixed(std.f32.min(location,room-540.0))})
         }
         if p.loading_detail && p.details.is_none() {
-            hero.spinner(mut v,"loading-label",s.catalog.text("Loading"),t,.Default,16.0)
+            pixel_loader(s, mut v, "loading-label", 16.0, t.muted, s.catalog.text("Loading"))
         }
         if p.pr is .Some(pr) && !pr.url.is_empty() && (!tight || room>=430.0) {
             v.row("links",ui.Box {w:.Hug,align:.Center}) {mut v=>

@@ -1,0 +1,362 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum Surface { Desktop, Browser, ChatSidebar }
+
+pub enum Msg {
+    DismissNotice {id:u64}
+    OpenNotice {id:u64}
+    HoldButton {owner:ui.Id}
+    LockedDialog
+    QueryField {field:QueryField,edit:SearchChange}
+    CommitArea {owner:ui.Id}
+    ScriptEdit {id:ui.Id,change:ui.FieldChange}
+    AreaSize {owner:ui.Id,kind:ui.DragKind,y:f32,initial:f32}
+    Runtime {event:RequestEvent}
+    News {event:NewsAction}
+    Notify {allow:bool}
+    Quick {action:QuickAction}
+    QuickMove {x:f32,y:f32}
+    EditLink { value: str }
+    Connect
+    RetryOwner {epoch:u64}
+    CancelRetry {epoch:u64}
+    Manual
+    PanelMore {event:PanelMenuEvent}
+    ResizePanel {event:poradrag.SplitEvent}
+    Ports {event:PortsAction}
+    Git { event: GitMessage }
+    ReviewNote {action:NoteAction}
+    Files { action: FileMessage }
+    Fork { action: ForkAction }
+    Shortcut { index: u64 }
+    Shortcuts { action: ShortcutSettingsAction }
+    StarThread
+    Feedback { action: FeedbackAction }
+    SpeechSetup { action: SpeechSetupAction }
+    Pins {event:SidebarEdit}
+    SidebarLink {index:u64,generation:u64}
+    Overflow {skip:u64}
+    ToggleFiles
+    CycleOption { menu: Menu }
+    Palette { event: PaletteEvent }
+    RecallPrompt { direction: state.PromptRecallDirection }
+    Mention { event: MentionEvent }
+    ToggleTerminal
+    ProjectContext {kind:ProjectContextAction,anchor:ui.Rect}
+    ContextMenu(MenuEvent)
+    Side(SideEvent)
+    /// Ctrl+Tab: the next or previous recently viewed conversation.
+    RecentChat(bool)
+    GroupRemoval(GroupRemovalEvent)
+    ThreadRename(ThreadRenameEvent)
+    ThreadRemoval(ThreadRemovalEvent)
+    Docks {action:DockAction}
+    ToolRail {action:ToolRailAction}
+    Notes {action:ProjectNotesAction}
+    Devices {action:DeviceAction}
+    Vision {action:VisionAction}
+    DismissThreadCommand
+    ToggleDone {epoch:u64,selection:u64,done:bool}
+    Browser {event:BrowserEvent}
+    TerminalHub {action:TerminalHubAction}
+    NewTerminal
+    CloseTerminal
+    TerminalInput { data: str }
+    ScrollTerminal { delta: i64 }
+    Edit { generation: u64, change: ui.FieldChange }
+    Submit
+    Interrupt
+    OpenComposer
+    Voice { action: VoiceAction }
+    Media { event:MediaAction }
+    CloseComposer
+    Transcript { action: TranscriptAction }
+    AnswerHover {target:ui.Id,enter:bool}
+    JumpToEnd
+    RetryOlder
+    Prompt {action:PromptAction}
+    ExpandGroup { index: u64, revision: u64 }
+    AllSegments { index: u64, revision: u64 }
+    ExpandSegment { index: u64, revision: u64, part: u64 }
+    ExpandTool { position: u64, revision: u64 }
+    ToolRows { position: u64, revision: u64, row: Option<u64> }
+    Options { action:OptionsAction }
+    Releases { action:ReleaseAction }
+    Workflow { event:WorkflowAction }
+    GitHubActions { event:GitHubActionsAction }
+    ProjectOptions { event: ProjectOptionsAction }
+    PullRequests { event: PullRequestsAction }
+    ReviewNavigate {tab:protocol.PrTab,focus:ui.Id}
+    Automations { event:AutomationsAction }
+    Meter { action:MeterAction }
+    UsageRail {event:UsageRailAction}
+    UsageHint {event:UsageHint}
+    ContextHint {event:UsageHint}
+    RailHint {event:RailHint}
+    ContextToggle {revision:u64}
+    ExpandError
+    ExpandAuth
+    AlertAction {action:state.ThreadAlertAction}
+    AlertAuth {action:ThreadAlertAuthAction}
+    Login {event:LoginEvent}
+    AlertHover {event:AlertHover}
+    WorktreeTip { anchor: ui.Rect, show: bool }
+    Checkout(CheckoutMsg)
+    Show { menu: Menu }
+    Search { filter: str }
+    Choose { slot: state.Slot }
+    ChatMode { chat: bool, revision:u64 }
+    PresentationTab
+    DismissSelectionError
+    Permission {slot:state.RuntimeKey,index:u64}
+    Sandbox {slot:state.RuntimeKey,index:u64}
+    PermissionPair {slot:state.RuntimeKey,expected:state.PermissionPair}
+    Effort { target:state.RuntimeKey,index:u64 }
+    Mode { target:state.RuntimeKey,index:u64 }
+    Retry
+    ProjectChoice {index:u64,revision:u64}
+    NewThread
+    AddProject
+    OpenFolder
+    ProjectForm {action:ProjectFormAction}
+    ProjectFolder {action:TreePrefsAction}
+    Dismiss
+    Home
+    Sidebar
+    ExpandRail
+    Navigate { menu: SidebarMenu }
+    MoreThreads
+    FindThread { query: str }
+    Project { index: u64 }
+    Thread { index: u64 }
+    Settings
+    Appearance {action:AppearanceAction}
+    ThreadPrefs { action:ThreadPrefsAction }
+    NotificationPrefs { action:NotificationPrefsAction }
+    ExcludePrefs {action:ExcludePrefsAction}
+    TreePrefs { action:TreePrefsAction }
+    ArchivePrefs { action:ArchivePrefsAction }
+    TerminalPrefs {action:TerminalPrefsAction}
+    Profile { event:ProfileAction }
+    SkillPage {event:SkillPageAction}
+    MemoryPage {event:MemoryPageAction}
+    ServerPage {event:ServerPageAction}
+    CrewMenu {event:CrewMenuEvent}
+    CrewPage {action:CrewPageAction}
+    HelperModels {event:HelperModelsAction}
+    ProfileTab { group:ProfileGroup, nav:hero.Navigation }
+    ProfileBreakdown {event:hero.PickerEvent}
+    GitPrefs { event:GitPrefsAction }
+    UsagePrefs { action:UsagePrefsAction }
+    Workspaces { action:WorkspacesAction }
+    Overview { generation:u64,group:u64,row:u64,draft:bool }
+    PendingQueue { action: PendingQueueAction }
+    Find { action: FindAction }
+    ImageViewer { action: ImageViewerAction }
+    SideChat { action: SideChatAction }
+    PrAsk { action: PrAskAction }
+    Mobile { event: MobileEvent }
+}
+
+pub struct Model {
+    pub panel_menu:PanelMenu=PanelMenu {}
+    pub panel_split:state.PanelSplit=state.PanelSplit.new()
+    pub indicator_clock:IndicatorClock=IndicatorClock {}
+    pub pixel_scale:f32=2.0
+    pub artwork: Artwork = Artwork {}
+    pub command_registrations: state.CommandRegistrations = state.CommandRegistrations.new()
+    pub file_marks:Option<poraicons.Atlas> = .None
+    pub metrics: GlyphTable = GlyphTable {}
+    pub catalog: state.Catalog = state.Catalog.source()
+    pub theme: hero.theme.Theme
+    pub code_wrap: bool = false
+    pub coarse_pointer: bool = false
+    pub hover_capable:bool=false
+    pub hovered_answer:ui.Id=ui.Id.none()
+    pub workspace_phone:bool=false
+    pub chat_width:str = "standard"
+    pub usage_remaining:bool = false
+    pub chat_size: f32 = 13.0
+    pub keys: ShortcutMap
+    pub key_store: state.KeyCatalogStore = state.KeyCatalogStore.new()
+    pub shortcut_settings: ShortcutSettingsState = ShortcutSettingsState {}
+    pub feedback: state.FeedbackDeliveryState = state.feedback_delivery_new()
+    pub feedback_ui: FeedbackDialogUi = FeedbackDialogUi {}
+    pub speech_setup: state.SpeechSetupController = state.SpeechSetupController.new()
+    pub speech_setup_ui: SpeechSetupUi = SpeechSetupUi {}
+    pub managed: bool = false
+    pub surface: Surface
+    pub page: Page = .Start
+    pub deferred_thread:Option<state.ThreadActivation> = .None
+    pub notices:state.Notices=state.Notices.new()
+    pub notification_link:state.NotificationTarget=state.NotificationTarget.new()
+    pub fork: state.Fork = state.Fork {}
+    pub revert:state.CheckpointRevert=state.CheckpointRevert.new()
+    pub prompts:PromptUi=PromptUi.new()
+    pub unsent:UnsentDrafts=UnsentDrafts.new()
+    pub explorer: Explorer = Explorer {}
+    pub selection: TranscriptSelection = TranscriptSelection {}
+    pub git: GitPanel = GitPanel {}
+    pub project_context:ProjectContext=ProjectContext {}
+    pub context_menu:ContextMenu=ContextMenu {}
+    pub side:SideList=SideList.new()
+    pub row_sync:state.RowSync=state.RowSync.new()
+    pub hold:Hold=Hold {}
+    pub recent:state.RecentThreads=state.RecentThreads.new()
+    pub projects:state.WorkspacePickerActions=state.WorkspacePickerActions {}
+    pub group_removal:GroupRemoval=GroupRemoval {}
+    pub panel_scope:Option<PanelScope> = .None
+    pub menu_focus:ui.Id=ui.Id.none()
+    pub thread_rename:ThreadRename=ThreadRename {}
+    pub thread_removal:ThreadRemoval=ThreadRemoval {}
+    pub thread_docks:state.ThreadDocks=state.ThreadDocks.new()
+    pub tool_menu_anchor:ui.Rect=ui.Rect.zero()
+    pub status_anchor:ui.Rect=ui.Rect.zero()
+    pub status_label:str=""
+    pub status_accessible:str=""
+    pub status_detail:str=""
+    pub status_tone:str="idle"
+    pub project_caption:str=""
+    pub bubbles:ComposerBubbles=ComposerBubbles {}
+    pub checkout:DraftCheckout=DraftCheckout {}
+    pub thread_commands:state.CommandLifecycle=state.command_lifecycle_new("")
+    pub command_origin:str=""
+    pub trials:state.Experiments=state.Experiments.new()
+    pub command_feedback:str=""
+    pub notes:ProjectNotesUi=ProjectNotesUi {}
+    pub devices:DevicesUi=devices_ui_new()
+    pub vision:AgentVisionUi=vision_ui_new()
+    pub browser:state.BrowserPane=state.BrowserPane.new()
+    pub browser_image:BrowserTexture=BrowserTexture {}
+    pub device_picture:LivePicture=LivePicture {}
+    pub vision_picture:LivePicture=LivePicture {}
+    pub ports:state.Ports=state.Ports.new()
+    pub navigation: Navigation = Navigation {}
+    pub sidebar: bool = true
+    pub title: str = "Home"
+    pub prefs:state.Preferences = state.Preferences {}
+    pub appearance:state.Appearance=state.Appearance {}
+    pub thread_prefs:state.ThreadPrefs=state.ThreadPrefs {}
+    pub notification_prefs_ui:NotificationPrefsUi=NotificationPrefsUi.new()
+    pub exclude_prefs:state.ExcludePrefs=state.ExcludePrefs {}
+    pub tree_prefs:state.TreePrefs=state.TreePrefs.new()
+    pub tree_ui:TreeUi=TreeUi.new()
+    pub archive_machines:Vec<state.ArchiveMachine> = []
+    pub archive_ui:ArchiveUi = ArchiveUi {}
+    pub archive_actions:state.ArchiveActions = state.ArchiveActions {}
+    pub appearance_ui:AppearanceUi
+    pub terminal_prefs:state.TerminalPrefs=state.TerminalPrefs {}
+    pub terminal_ui:TerminalUi=TerminalUi.new()
+    pub usage_prefs:state.UsagePrefs=state.UsagePrefs.new()
+    pub usage_prefs_ui:UsagePrefsUi=UsagePrefsUi.new()
+    pub profile:Profile = Profile {}
+    pub import_source_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub import_destination_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub wsls:state.WslSources=state.WslSources.new()
+    pub skill_page:state.SkillPage=state.SkillPage.new()
+    pub skill_ui:SkillUi=SkillUi {}
+    pub memory_page:MemoryPage=MemoryPage {}
+    pub server_page:state.ServerPage=state.ServerPage {}
+    pub crew_page:CrewPage=CrewPage {}
+    pub helper_models:state.HelperModelsState=state.HelperModelsState.new()
+    pub platform:str="linux"
+    pub remote_session:bool=false
+    pub native_material:bool=false
+    pub form:state.SettingsForm = state.SettingsForm {}
+    pub project_options:state.ProjectOptions = state.ProjectOptions.new()
+    pub script_buffers:Vec<ScriptBuffer>=[]
+    pub links:state.SidebarLinks=state.SidebarLinks {}
+    pub pin_selector:PinSelector=PinSelector {}
+    pub directory:state.Directory = state.Directory {}
+    pub git_prefs_ui:GitPrefsUi = GitPrefsUi {}
+    pub return_page:Page = .Start
+    pub releases:state.Releases = state.Releases {}
+    pub requests:state.RuntimeRequests=state.RuntimeRequests {}
+    pub request_ui:RequestUi=RequestUi {}
+    pub news:state.News=state.News {}
+    pub meter: Meter = Meter {}
+    pub context_window:state.ContextWindow=state.ContextWindow.new()
+    pub context_hover:UsageHover=UsageHover {}
+    rail_caption:RailCaption=RailCaption {}
+    pub usage_rail:state.UsageRail=state.UsageRail.new()
+    pub usage_press:UsagePress=UsagePress {}
+    pub area_sizes:Vec<AreaSize>=[]
+    pub usage_hint:UsageHover=UsageHover {}
+    pub audio:state.AudioSettings=state.AudioSettings {}
+    pub push:state.WebPush=state.WebPush.new()
+    pub voice:state.Voice=state.Voice {}
+    pub mic_settings_requested:bool=false
+    pub voice_unavailable:str=""
+    pub media:state.Media=state.Media {}
+    pub additions:state.ToolMenu=state.ToolMenu {}
+    pub servers:state.ComposerServers=state.ComposerServers.new()
+    pub pictures:Map<u32,Texture> = Map.new()
+    pub voice_job:state.VoiceJob=state.VoiceJob.new()
+    pub workflow:state.Workflow = state.Workflow.new()
+    pub pullreq:state.PullRequests=state.PullRequests.new()
+    pub pr_activity:state.PrActivityState=state.PrActivityState.new()
+    pub pr_events:state.ReviewEventList=state.ReviewEventList.new()
+    pub automations:Automations = Automations {}
+    pub device_zone:str="UTC"
+    pub gh_title:str=""
+    pub gh_actions:state.GhActions = state.GhActions.new()
+    pub phases:WorkflowTabs = WorkflowTabs {}
+    pub error_expanded: bool = false
+    pub alerts:state.ThreadAlerts=state.ThreadAlerts.new()
+    pub alert_hint:AlertHint=AlertHint {}
+    pub add_project: bool = false
+    pub quick:state.QuickPanel=state.QuickPanel.new()
+    pub quick_requested:bool=false
+    pub quick_motion:Option<(f32,f32)> = .None
+    pub quick_hotkeys:u32=0
+    pub quick_drawing:bool=false
+    pub composer: Composer = Composer {}
+    pub palette: state.ComposerPalette = state.ComposerPalette.new()
+    pub palette_reveal: bool = false
+    pub mentions: state.ComposerMentions = state.ComposerMentions.new()
+    pub mention_reveal: bool = false
+    mention_seen: MentionSeen = MentionSeen {}
+    pub recall: state.PromptRecall = state.PromptRecall.new()
+    pub pending_ui: PendingQueueUi = PendingQueueUi {}
+    pub find: FindUi = FindUi {}
+    pub transcript: TranscriptView = TranscriptView {}
+    transcript_sending: bool = false
+    pub older: state.OlderHistory = state.OlderHistory.new()
+    pub image_viewer: ImageViewerUi = ImageViewerUi {}
+    pub side_chat: SideChatUi = SideChatUi {}
+    pub pr_ask: PrAskUi = PrAskUi {}
+    pub selected_project: str = ""
+    pub preferences: str = ""
+    pub terminal_open: bool = false
+    pub terminal_hub: state.TerminalHub = state.TerminalHub.new()
+    pub login_terminal: state.LoginTerminal = state.LoginTerminal.new()
+    pub clone_tabs:Vec<hero.Item>=[]
+    pub project_form:state.ProjectForm=state.ProjectForm.new()
+    pub project_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+    pub setup_read:state.ProjectSetup=state.ProjectSetup {}
+    pub link: str = ""
+    pub manual: bool = false
+    pub invalid: bool = false
+    pub overview:state.HomeOverview=state.HomeOverview {}
+    pub workspaces: state.Workspaces = state.Workspaces.new()
+    pub workspaces_ui: WorkspacesUi = WorkspacesUi {}
+    pub connection: state.Connection = state.Connection.new()
+    pub mobile_inputs:MobileListInputs=MobileListInputs {}
+    pub mobile_ui: state.SidebarRowsUiState = state.sidebar_rows_ui_state()
+    pub mobile_sort: state.SidebarRowsSortMode = .Updated
+    pub mobile_home: state.MobileHomeModel = state.MobileHomeModel {}
+    pub mobile_more: state.MobileMoreModel = state.MobileMoreModel {}
+    pub mobile_pages: state.MobilePages = state.mobile_pages_new()
+    pub mobile_history: state.MobileHistoryState = state.mobile_history_state()
+    pub history_generation:u64=0
+    pub history_writes:Vec<HistoryWrite> = []
+    pub history_link:bool=false
+    pub history_applying:bool=false
+    pub mobile_compact: bool = false
+    pub mobile_new_thread: state.MobileNewThreadModel = state.MobileNewThreadModel {}
+    pub mobile_new_thread_inline: bool = false
+    pub mobile_new_thread_menu: bool = false
+    pub mobile_new_thread_drag: state.MobileNewThreadDrag = state.MobileNewThreadDrag {}
+    pub mobile_notes_picker: bool = false
+}

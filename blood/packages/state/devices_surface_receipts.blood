@@ -1,0 +1,305 @@
+namespace state
+
+fn ds_poll_inventory(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    let pending = std.mem.replace(mut w.inventory_pending, .None)
+    if pending is .Some(item) {
+        let found = c.receipt(item.token)
+        if found is .None {
+            w.inventory_pending = .Some(item)
+        } else if found is .Some(reply) {
+            ds_handle_inventory(mut w, mut c, item, reply, now_ms)
+        }
+    }
+}
+
+fn ds_poll_create_duo(mut w: DevicesSurfaceWorkspace, mut c: Connection) {
+    if w.create_duo_token == 0 { return }
+    let found = c.receipt(w.create_duo_token)
+    if found is .None { return }
+    let token = w.create_duo_token
+    w.create_duo_token = 0
+    let op = w.create_duo_op
+    w.create_duo_op = 0
+    let authority = w.create_duo_authority.clone()
+    let _ = token
+    let .Some(reply) = found else { return }
+    let current = w.mounted && op == w.operation_seq &&
+        devices_surface_authority_matches(authority, c)
+    if current {
+        if reply.ok() {
+            let parsed = protocol.devices_surface_inventory(reply.data) catch { std.json.Bad { .. } => .None }
+            if parsed is .Some(value) {
+                w.inventory = .Some(value)
+                w.revision += 1
+            } else {
+                devices_surface_workspace_report(
+                    mut w, 502, "invalid-response", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+                )
+            }
+        } else {
+            ds_report_receipt(mut w, reply)
+        }
+        ds_perform_finish(mut w, op)
+    }
+}
+
+priv fn ds_handle_inventory(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    item: DevicesSurfaceInventoryPending,
+    reply: Receipt,
+    now_ms: u64,
+) {
+    let _ = now_ms
+    let authority_ok = devices_surface_authority_matches(item.authority, c)
+    if authority_ok {
+        if reply.ok() {
+            let parsed = protocol.devices_surface_inventory(reply.data) catch { std.json.Bad { .. } => .None }
+            if parsed is .Some(value) {
+                w.inventory = .Some(value)
+                w.live_available = protocol.devices_surface_supports_workspace(w.capabilities) &&
+                    protocol.devices_surface_supports_live_preview(w.capabilities)
+                w.revision += 1
+            } else {
+                devices_surface_workspace_report(
+                    mut w, 502, "invalid-response", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+                )
+            }
+        } else {
+            ds_report_receipt(mut w, reply)
+        }
+    }
+    if item.after_start && item.op == w.operation_seq && w.operation_active {
+        if item.start_ok && !item.pending_access.is_empty() {
+            w.pending_open = .Some(DevicesSurfacePendingOpen {
+                device_id: item.device_id.clone(), access: item.pending_access.clone(),
+            })
+        }
+        ds_perform_finish(mut w, item.op)
+    } else if item.op != 0 && item.op == w.operation_seq {
+        ds_perform_finish(mut w, item.op)
+    }
+}
+
+fn ds_poll_attach(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    let pending = std.mem.replace(mut w.attach_pending, .None)
+    if pending is .Some(item) {
+        let found = c.receipt(item.token)
+        if found is .None {
+            w.attach_pending = .Some(item)
+        } else if found is .Some(reply) {
+            ds_handle_attach(mut w, mut c, item, reply, now_ms)
+        }
+    }
+}
+
+priv fn ds_handle_attach(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    item: DevicesSurfaceAttachPending,
+    reply: Receipt,
+    now_ms: u64,
+) {
+    let _ = now_ms
+    let authority_ok = devices_surface_authority_matches(item.authority, c)
+    let current = w.mounted && item.op == w.operation_seq && authority_ok
+    if !reply.ok() {
+        if current {
+            ds_report_receipt(mut w, reply)
+            ds_perform_finish(mut w, item.op)
+        }
+        return
+    }
+    let parsed = protocol.devices_surface_session(reply.data) catch { std.json.Bad { .. } => .None }
+    if parsed is .None {
+        if current {
+            devices_surface_workspace_report(
+                mut w, 502, "invalid-response", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+            )
+            ds_perform_finish(mut w, item.op)
+        }
+        return
+    }
+    let .Some(session) = parsed else { return }
+    if !current {
+        let _ = ds_release_session(mut w, mut c, item.authority.clone(), session.id);
+        return
+    }
+    if item.start {
+        w.start_temp = .Some(DevicesSurfaceTempSession {
+            session_id: session.id.clone(), authority: item.authority.clone(), op: item.op,
+        })
+        let path = protocol.devices_surface_action_path(item.authority.host_thread, session.id) ?? ""
+        let body = "{\"kind\":\"start\"}"
+        let token: Option<u64> = if path.is_empty() { .None } else {
+            devices_surface_request(mut c, "device-action", Command { path, body })
+        }
+        if token is .Some(value) {
+            w.action_pending = .Some(DevicesSurfaceActionPending {
+                token: value, authority: item.authority.clone(), op: item.op, kind: "start",
+                session_id: session.id.clone(), device_id: item.device_id.clone(),
+                pending_access: item.pending_access.clone(),
+            })
+            w.revision += 1
+        } else {
+            devices_surface_workspace_report(
+                mut w, 0, "invalid-device-action", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+            )
+            let temp = std.mem.replace(mut w.start_temp, .None)
+            if temp is .Some(value) {
+                let _ = ds_release_session(mut w, mut c, value.authority.clone(), value.session_id);
+            }
+            let _ = ds_refresh_operation(
+                mut w, mut c, item.op, true, false, item.device_id.clone(),
+                item.pending_access.clone(), item.authority.clone(),
+            );
+        }
+    } else {
+        w.session = .Some(session.clone())
+        w.session_authority = item.authority.clone()
+        w.snapshot_mode = false
+        w.frame = .None
+        w.inspection = .None
+        w.copied_inspection = false
+        w.control_state = .None
+        w.frame_due_ms = 0
+        w.pose_due_ms = 0
+        w.live_stall_ms = 0
+        w.live_client_status = "idle"
+        w.revision += 1
+        ds_perform_finish(mut w, item.op)
+    }
+}
+
+fn ds_poll_action(mut w: DevicesSurfaceWorkspace, mut c: Connection, now_ms: u64) {
+    let pending = std.mem.replace(mut w.action_pending, .None)
+    if pending is .Some(item) {
+        let found = c.receipt(item.token)
+        if found is .None {
+            w.action_pending = .Some(item)
+        } else if found is .Some(reply) {
+            ds_handle_action(mut w, mut c, item, reply, now_ms)
+        }
+    }
+}
+
+priv fn ds_handle_action(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    item: DevicesSurfaceActionPending,
+    reply: Receipt,
+    now_ms: u64,
+) {
+    let authority_ok = devices_surface_authority_matches(item.authority, c)
+    let current = w.mounted && item.op == w.operation_seq && authority_ok
+    if item.kind == "start" {
+        let temp = std.mem.replace(mut w.start_temp, .None)
+        if current {
+            if temp is .Some(value) {
+                if value.op == item.op && value.session_id == item.session_id {
+                    let _ = ds_release_session(mut w, mut c, value.authority.clone(), value.session_id);
+                } else {
+                    w.start_temp = .Some(value)
+                }
+            }
+            if !reply.ok() { ds_report_receipt(mut w, reply) }
+            let ok = reply.ok()
+            let _ = ds_refresh_operation(
+                mut w, mut c, item.op, true, ok, item.device_id.clone(),
+                item.pending_access.clone(), item.authority.clone(),
+            );
+        } else if temp is .Some(value) {
+            if value.op == item.op && value.session_id == item.session_id {
+                let _ = ds_release_session(mut w, mut c, value.authority.clone(), value.session_id);
+            } else {
+                w.start_temp = .Some(value)
+            }
+        }
+        return
+    }
+    if !current { return }
+    if item.kind == "control" || item.kind == "control_read" {
+        if !reply.ok() {
+            ds_report_receipt(mut w, reply)
+            ds_perform_finish(mut w, item.op)
+            return
+        }
+        let parsed = protocol.devices_surface_action_result(reply.data) catch { std.json.Bad { .. } => .None }
+        if parsed is .None {
+            devices_surface_workspace_report(
+                mut w, 502, "invalid-response", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+            )
+            ds_perform_finish(mut w, item.op)
+            return
+        }
+        let .Some(result) = parsed else { return }
+        if item.power_off {
+            let same_session = match w.session {
+                .Some(session) => session.id == item.session_id
+                .None => false
+            }
+            if same_session {
+                let _ = ds_detach_current(mut w, mut c);
+                let _ = ds_refresh_operation(
+                    mut w, mut c, item.op, false, false, "", "", item.authority.clone(),
+                );
+            } else {
+                ds_perform_finish(mut w, item.op)
+            }
+            return
+        }
+        if item.kind == "control" && item.follow_read {
+            let path = protocol.devices_surface_action_path(item.authority.host_thread, item.session_id) ?? ""
+            let body = protocol.devices_surface_action_json(.Control { version: 1, control: .Read }) ?? ""
+            let token: Option<u64> = if path.is_empty() || body.is_empty() { .None } else {
+                devices_surface_request(mut c, "device-action", Command { path, body })
+            }
+            if token is .Some(value) {
+                w.action_pending = .Some(DevicesSurfaceActionPending {
+                    token: value, authority: item.authority.clone(), op: item.op, kind: "control_read",
+                    session_id: item.session_id.clone(), fold: item.fold, power_off: false,
+                })
+                w.revision += 1
+            } else {
+                devices_surface_workspace_report(
+                    mut w, 0, "invalid-device-action", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+                )
+                ds_perform_finish(mut w, item.op)
+            }
+            return
+        }
+        let same_session = match w.session {
+            .Some(session) => session.id == item.session_id
+            .None => false
+        }
+        if !same_session {
+            ds_perform_finish(mut w, item.op)
+            return
+        }
+        if result.controls is .Some(controls) {
+            w.control_state = .Some(controls.clone())
+            w.revision += 1
+        }
+        if item.fold && !devices_surface_workspace_wants_live(w) {
+            w.frame = .None
+            w.revision += 1
+        }
+        ds_perform_finish(mut w, item.op)
+        return
+    }
+    // Input and text actions report failures and clear the draft only when
+    // the submitted action is still the current operation.
+    if !reply.ok() {
+        ds_report_receipt(mut w, reply)
+        ds_perform_finish(mut w, item.op)
+        return
+    }
+    if item.kind == "text" {
+        if w.text == item.submitted_text {
+            w.text = ""
+            w.revision += 1
+        }
+    }
+    ds_perform_finish(mut w, item.op)
+    let _ = now_ms
+}

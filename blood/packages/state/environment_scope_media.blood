@@ -1,0 +1,114 @@
+/// Portable media-ticket custody for environment child clients. The host and
+/// transport adapters issue/renew tickets and stream bytes; this state owns
+/// the paired child/parent ticket custody, release intents, replacement fences
+/// and disposal invalidation without HTTP, crypto or persistence code.
+namespace state
+
+pub struct EnvironmentScopeMediaOpen {
+    pub child_ticket: str = ""
+    pub parent_ticket: str = ""
+    pub source_url: str = ""
+}
+
+pub fn environment_scope_media_open(
+    mut sessions: EnvironmentScopeSessions, child_id: u64, ticket: EnvironmentScopeMediaOpen,
+) -> bool {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return false }
+    if !sessions.children[index].active || sessions.children[index].disposed { return false }
+    if ticket.child_ticket.is_empty() || ticket.parent_ticket.is_empty() ||
+        ticket.source_url.is_empty() { return false }
+    if !protocol.header_value(ticket.child_ticket) ||
+        !protocol.header_value(ticket.parent_ticket) { return false }
+    sessions.children[index].media_sources.push(EnvironmentScopeMediaSource {
+        child_ticket: ticket.child_ticket.clone(), parent_ticket: ticket.parent_ticket.clone(),
+        url: ticket.source_url.clone(), released: false
+    })
+    true
+}
+
+priv fn environment_scope_media_release_index(
+    mut sessions: EnvironmentScopeSessions, child_index: u64, source_index: u64,
+) -> bool {
+    if child_index >= sessions.children.len() { return false }
+    if source_index >= sessions.children[child_index].media_sources.len() { return false }
+    if sessions.children[child_index].media_sources[source_index].released { return false }
+    let child_ticket = sessions.children[child_index].media_sources[source_index].child_ticket.clone()
+    let parent_ticket = sessions.children[child_index].media_sources[source_index].parent_ticket.clone()
+    let child_endpoint = sessions.children[child_index].endpoint.clone()
+    let environment_id = sessions.children[child_index].environment_id.clone()
+    let connection_key = sessions.children[child_index].connection_key.clone()
+    let parent_ref = sessions.children[child_index].parent_ref.clone()
+    let parent_endpoint = environment_scope_parent_endpoint(sessions, parent_ref)
+    sessions.children[child_index].media_sources[source_index].released = true
+    let child_url = "${child_endpoint}api/files/media-release"
+    sessions.children[child_index].media_released.push(EnvironmentScopeMediaRelease {
+        kind: "child", endpoint: child_url, ticket: child_ticket, connection_key: connection_key.clone()
+    })
+    if parent_endpoint is .Some(value) {
+        let base = if value.ends_with("/") { value.clone() } else { "${value}/" }
+        let parent_url = "${base}api/environments/${environment_id}/media-release"
+        sessions.children[child_index].media_released.push(EnvironmentScopeMediaRelease {
+            kind: "parent", endpoint: parent_url, ticket: parent_ticket, connection_key: connection_key
+        })
+    }
+    true
+}
+
+/// Releases every live media ticket owned by one child session. Called on
+/// explicit disposal and on a genuine rebuild, which retires the old issuer.
+pub fn environment_scope_release_child_media(
+    mut sessions: EnvironmentScopeSessions, child_index: u64,
+) {
+    if child_index >= sessions.children.len() { return }
+    let count = sessions.children[child_index].media_sources.len()
+    let i = 0u64
+    while i < count {
+        let _ = environment_scope_media_release_index(mut sessions, child_index, i)
+        i += 1
+    }
+}
+
+pub fn environment_scope_media_release(
+    mut sessions: EnvironmentScopeSessions, child_id: u64, ticket: str,
+) -> bool {
+    let .Some(child_index) = environment_scope_child_index_by_id(sessions, child_id) else { return false }
+    let count = sessions.children[child_index].media_sources.len()
+    let i = 0u64
+    while i < count {
+        if sessions.children[child_index].media_sources[i].child_ticket == ticket {
+            return environment_scope_media_release_index(mut sessions, child_index, i)
+        }
+        i += 1
+    }
+    false
+}
+
+/// Admission check for a facade renewal: only a live, unreleased ticket owned
+/// by this exact issuer may be renewed. Host ticket expiry and HTTP status
+/// mapping stay in the real media adapter.
+pub fn environment_scope_media_renewal_allowed(
+    sessions: EnvironmentScopeSessions, child_id: u64, ticket: str,
+) -> bool {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return false }
+    if !sessions.children[index].active || sessions.children[index].disposed { return false }
+    let count = sessions.children[index].media_sources.len()
+    let i = 0u64
+    while i < count {
+        if sessions.children[index].media_sources[i].child_ticket == ticket {
+            return !sessions.children[index].media_sources[i].released
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn environment_scope_media_source_url(
+    sessions: EnvironmentScopeSessions, child_id: u64, ticket: str,
+) -> str {
+    let .Some(index) = environment_scope_child_index_by_id(sessions, child_id) else { return "" }
+    let sources = sessions.children[index].media_sources.clone()
+    for source in sources {
+        if source.child_ticket == ticket { return source.url.clone() }
+    }
+    ""
+}

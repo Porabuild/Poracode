@@ -1,0 +1,636 @@
+namespace state
+
+test "streams the package, commits, archives the original and continues on the new host" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, false, false, "  carry on  ", "", "", "", ""))
+    assert protocol.thread_transfer_valid_id(m.transfer_id)
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert plan_req.operation == "thread-transfer-command" && tt_test_body_kind(plan_req) == "plan"
+    let plan_row = std.json.Cursor.new(plan_req.body)
+    assert plan_row.field("projectId")?.as_str()? == "project-b"
+    let identities = plan_row.field("repoIdentities")?
+    assert identities.next_elem()? is .None
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert export_req.operation == "thread-transfer-command" && tt_test_body_kind(export_req) == "export"
+    let export_row = std.json.Cursor.new(export_req.body)
+    assert export_row.field("threadId")?.as_str()? == "host-thread-1"
+    let haves = export_row.field("haves")?
+    assert haves.next_elem()? is .Some(have) && have.as_str()? == std.text.repeat("b", 40)
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert read_req.operation == "thread-transfer-command" && tt_test_body_kind(read_req) == "read"
+    let read_row = std.json.Cursor.new(read_req.body)
+    assert read_row.field("offset")?.as_u64()? == 0
+    assert read_row.field("length")?.as_u64()? == protocol.THREAD_TRANSFER_CHUNK_MAX_BYTES
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert upload1.kind == .UploadChunk && upload1.offset == 0 && upload1.total == 6
+    assert upload1.sha256 == sha && upload1.data.len() == 4 && upload1.data[0] == 97 && upload1.data[3] == 100
+    assert upload1.path == "/api/thread-transfers/${m.transfer_id}/package?offset=0&total=6&sha256=$sha"
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert tt_test_body_kind(read2) == "read"
+    assert std.json.Cursor.new(read2.body).field("offset")?.as_u64()? == 4
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert upload2.kind == .UploadChunk && upload2.offset == 4 && upload2.data.len() == 2
+    assert upload2.data[0] == 101 && upload2.data[1] == 102
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    assert commit_req.operation == "thread-transfer-command" && tt_test_body_kind(commit_req) == "commit"
+    let commit_row = std.json.Cursor.new(commit_req.body)
+    assert commit_row.field("projectId")?.as_str()? == "project-b"
+    assert commit_row.field("byteLength")?.as_u64()? == 6
+    assert commit_row.field("sha256")?.as_str()? == sha
+    assert commit_row.get_field("agent")?.is_none()
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert release_req.operation == "thread-transfer-command" && tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_describe) = source.take() else { assert false; return }
+    assert tt_test_body_kind(finish_describe) == "describe"
+    assert source.accept(finish_describe, 200, tt_test_describe(true, ""), "")
+    m.step(mut source, mut target, 0)
+    let .Some(archive) = m.take_command() else { assert false; return }
+    assert archive.kind == .ArchiveSource && archive.thread_id == "thread-1"
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert adopt.kind == .AdoptThread && adopt.raw.contains("\"id\":\"moved-1\"") && adopt.branch == "feature"
+    assert !adopt.branch_renamed && adopt.target_label == "Server"
+    assert m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    let .Some(open) = m.take_command() else { assert false; return }
+    assert open.kind == .OpenThread && open.thread_id == "view:moved-1" && !open.reopen_runtime
+    let .Some(submit) = m.take_command() else { assert false; return }
+    assert submit.kind == .SubmitPrompt && submit.thread_id == "view:moved-1"
+    assert submit.prompt == "carry on" && !submit.automatic_prompt
+    assert m.note_continue_result(submit.id, true)
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Done
+    let outcome = m.outcome.clone() ?? ThreadTransferMoveOutcome {}
+    assert outcome.thread_id == "view:moved-1" && outcome.target_label == "Server"
+    assert outcome.branch == "feature" && !outcome.continue_failed && outcome.adopted && outcome.source_archived
+    let phases = tt_test_progress_phases(m.take_progress())
+    assert phases == ["packaging", "transferring", "transferring", "restoring", "finishing"]
+    assert source.take().is_none() && target.take().is_none()
+    assert source.jobs.is_empty() && target.jobs.is_empty() && source.retained == 0 && target.retained == 0
+}
+
+test "asks again with the same commit when the first answer was lost" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit1) = target.take() else { assert false; return }
+    let first_body = commit1.body.clone()
+    assert target.accept(commit1, 0, "", "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit2) = target.take() else { assert false; return }
+    assert tt_test_body_kind(commit2) == "commit" && commit2.body == first_body
+    assert target.accept(commit2, 200, tt_test_commit("moved-1", "project-b", "feature", false, true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_describe) = source.take() else { assert false; return }
+    assert source.accept(finish_describe, 200, tt_test_describe(false, ""), "")
+    m.step(mut source, mut target, 0)
+    let .Some(archive) = m.take_command() else { assert false; return }
+    assert archive.kind == .ArchiveSource
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert adopt.kind == .AdoptThread && m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    let .Some(open) = m.take_command() else { assert false; return }
+    assert open.kind == .OpenThread
+    let .Some(focus) = m.take_command() else { assert false; return }
+    assert focus.kind == .FocusComposer
+    assert m.stage == .Done && m.outcome is .Some(outcome) && outcome.replayed
+}
+
+test "uses the host's transfer identities without changing panes or archiving from the client" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, true, true, "", "", "", "fixture-transfer", "moved-1"))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert upload1.transfer_id == "fixture-transfer" && m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    let commit_row = std.json.Cursor.new(commit_req.body)
+    assert commit_row.field("transferId")?.as_str()? == "fixture-transfer"
+    assert commit_row.field("threadId")?.as_str()? == "moved-1"
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert source.take().is_none()
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert adopt.kind == .AdoptThread && adopt.thread_id == "moved-1"
+    assert m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    assert m.take_command().is_none() && m.stage == .Done
+    let outcome = m.outcome.clone() ?? ThreadTransferMoveOutcome {}
+    assert outcome.thread_id == "view:moved-1" && !outcome.source_archived && outcome.adopted
+    assert source.take().is_none() && target.take().is_none()
+}
+
+test "refuses another upload when the target pairing changes" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    target.nonce = "replacement-target"
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Failed && m.error_code == "unavailable" && m.error == THREAD_TRANSFER_MSG_UNAVAILABLE
+    assert target.take().is_none()
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    assert source.take().is_none() && m.outcome.is_none() && m.source_archived == false
+    assert source.jobs.is_empty() && target.jobs.is_empty()
+}
+
+test "stops a working agent, waits for it to settle, then resumes on the new host" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(true, false, false, "",
+        "fixture-agent-b", "{\"model\":\"model-b\"}", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(describe1) = source.take() else { assert false; return }
+    assert tt_test_body_kind(describe1) == "describe"
+    assert source.accept(describe1, 200, tt_test_describe(false, "busy"), "")
+    m.step(mut source, mut target, 0)
+    let .Some(interrupt) = source.take() else { assert false; return }
+    assert interrupt.operation == "thread-interrupt" && interrupt.method == "POST"
+    assert interrupt.path == "/api/threads/host-thread-1/interrupt" && interrupt.body == "{}"
+    assert source.accept(interrupt, 200, "{\"ok\":true}", "")
+    m.step(mut source, mut target, 0)
+    let .Some(describe2) = source.take() else { assert false; return }
+    assert tt_test_body_kind(describe2) == "describe"
+    assert source.accept(describe2, 200, tt_test_describe(false, ""), "")
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    let commit_row = std.json.Cursor.new(commit_req.body)
+    assert commit_row.field("agent")?.field("kind")?.as_str()? == "fixture-agent-b"
+    assert commit_row.field("agent")?.field("config")?.field("model")?.as_str()? == "model-b"
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_describe) = source.take() else { assert false; return }
+    assert tt_test_body_kind(finish_describe) == "describe"
+    assert source.accept(finish_describe, 200, tt_test_describe(false, ""), "")
+    m.step(mut source, mut target, 0)
+    let .Some(archive) = m.take_command() else { assert false; return }
+    assert archive.kind == .ArchiveSource
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    let .Some(open) = m.take_command() else { assert false; return }
+    assert open.kind == .OpenThread
+    let .Some(submit) = m.take_command() else { assert false; return }
+    assert submit.kind == .SubmitPrompt && submit.thread_id == "view:moved-1"
+    assert submit.prompt == "Continue where you left off." && submit.automatic_prompt
+    assert m.note_continue_result(submit.id, true)
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Done && m.outcome is .Some(outcome) && outcome.source_archived
+    let phases = tt_test_progress_phases(m.take_progress())
+    assert phases[0] == "stopping"
+    assert phases.contains("packaging") && phases.contains("restoring") && phases.contains("finishing")
+    assert source.take().is_none() && target.take().is_none()
+}
+
+test "keeps the source open when the host reports it busy after the commit" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_describe) = source.take() else { assert false; return }
+    assert source.accept(finish_describe, 200, tt_test_describe(false, "busy"), "")
+    m.step(mut source, mut target, 0)
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert adopt.kind == .AdoptThread
+    assert m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    let .Some(open) = m.take_command() else { assert false; return }
+    assert open.kind == .OpenThread
+    let .Some(focus) = m.take_command() else { assert false; return }
+    assert focus.kind == .FocusComposer
+    assert m.stage == .Done
+    let outcome = m.outcome.clone() ?? ThreadTransferMoveOutcome {}
+    assert outcome.thread_id == "view:moved-1" && !outcome.source_archived
+    assert m.take_command().is_none()
+}
+
+test "keeps the source open when the settling describe fails" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_describe) = source.take() else { assert false; return }
+    assert source.accept(finish_describe, 500, "{\"error\":{\"code\":\"source_gone\",\"message\":\"source host gone\"}}", "")
+    m.step(mut source, mut target, 0)
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert adopt.kind == .AdoptThread
+    assert m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    let .Some(open) = m.take_command() else { assert false; return }
+    assert open.kind == .OpenThread
+    let .Some(focus) = m.take_command() else { assert false; return }
+    assert focus.kind == .FocusComposer
+    assert m.stage == .Done && m.outcome is .Some(outcome) && outcome.thread_id == "view:moved-1" &&
+        !outcome.source_archived && m.take_command().is_none()
+}
+
+test "does not interrupt a run that already settled and sends no follow-up" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(true, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(describe1) = source.take() else { assert false; return }
+    assert tt_test_body_kind(describe1) == "describe"
+    assert source.accept(describe1, 200, tt_test_describe(false, ""), "")
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 32)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 32)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(finish_describe) = source.take() else { assert false; return }
+    assert tt_test_body_kind(finish_describe) == "describe"
+    assert source.accept(finish_describe, 200, tt_test_describe(false, ""), "")
+    m.step(mut source, mut target, 32)
+    let .Some(archive) = m.take_command() else { assert false; return }
+    assert archive.kind == .ArchiveSource && archive.thread_id == "thread-1"
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 32)
+    let .Some(open) = m.take_command() else { assert false; return }
+    assert open.kind == .OpenThread
+    let .Some(focus) = m.take_command() else { assert false; return }
+    assert focus.kind == .FocusComposer
+    assert m.stage == .Done && m.take_command().is_none()
+    assert source.take().is_none() && target.take().is_none()
+}
+
+test "gives up when a stopped run never settles and sends nothing" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(true, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(describe1) = source.take() else { assert false; return }
+    assert tt_test_body_kind(describe1) == "describe"
+    assert source.accept(describe1, 200, tt_test_describe(false, "busy"), "")
+    m.step(mut source, mut target, 0)
+    let .Some(interrupt) = source.take() else { assert false; return }
+    assert interrupt.operation == "thread-interrupt"
+    assert source.accept(interrupt, 200, "{\"ok\":true}", "")
+    let now = 0u64
+    let attempts = 0u64
+    while attempts < 300 {
+        m.step(mut source, mut target, now)
+        if m.stage == .Failed { break }
+        if source.take() is .Some(request) {
+            if request.operation != "thread-transfer-command" || tt_test_body_kind(request) != "describe" {
+                assert false
+                return
+            }
+            assert source.accept(request, 200, tt_test_describe(false, "busy"), "")
+        }
+        now += 250
+        attempts += 1
+    }
+    assert attempts < 300 && m.stage == .Failed
+    assert m.error.contains("did not stop in time") && !m.interrupted
+    assert source.take().is_none() && target.take().is_none()
+    assert m.take_command().is_none() && m.outcome.is_none()
+}
+
+test "reports a stopped run when the move fails after the interrupt" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(true, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(describe1) = source.take() else { assert false; return }
+    assert source.accept(describe1, 200, tt_test_describe(false, "busy"), "")
+    m.step(mut source, mut target, 0)
+    let .Some(interrupt) = source.take() else { assert false; return }
+    assert source.accept(interrupt, 200, "{\"ok\":true}", "")
+    m.step(mut source, mut target, 0)
+    let .Some(describe2) = source.take() else { assert false; return }
+    assert source.accept(describe2, 200, tt_test_describe(false, ""), "")
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(export_req) == "export"
+    assert source.accept(export_req, 500, "{\"error\":{\"code\":\"packaging_failed\",\"message\":\"packaging exploded\"}}", "")
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Failed
+    assert m.error.contains("The agent was stopped here, but the move didn't finish:")
+    assert m.error.contains("packaging exploded")
+    assert source.take().is_none() && target.take().is_none()
+    assert m.take_command().is_none() && m.outcome.is_none()
+}
+
+test "refuses unrelated history before sending anything and cleans up both sides" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, false, false, "", "", "", "", ""))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(0, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Failed
+    assert m.error == "The selected project on Server doesn't share history with this repository."
+    let .Some(abort_req) = target.take() else { assert false; return }
+    assert tt_test_body_kind(abort_req) == "abort"
+    assert target.accept(abort_req, 200, "{\"kind\":\"abort\",\"ok\":true}", "")
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    assert source.take().is_none() && target.take().is_none()
+    assert m.take_command().is_none() && m.outcome.is_none()
+    assert source.jobs.is_empty() && target.jobs.is_empty() && source.retained == 0 && target.retained == 0
+}
+
+test "thread transfer move reports a continuation failure without losing the moved thread" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, true, true, "carry on", "", "", "fixture-transfer", "moved-1"))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    assert target.accept(commit_req, 200, tt_test_commit("moved-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    let .Some(adopt) = m.take_command() else { assert false; return }
+    assert adopt.kind == .AdoptThread && m.note_adopted(adopt.id, "view:moved-1")
+    m.step(mut source, mut target, 0)
+    let .Some(submit) = m.take_command() else { assert false; return }
+    assert submit.kind == .SubmitPrompt && submit.prompt == "carry on"
+    assert m.note_continue_result(submit.id, false)
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Done
+    let outcome = m.outcome.clone() ?? ThreadTransferMoveOutcome {}
+    assert outcome.thread_id == "view:moved-1" && outcome.continue_failed && outcome.adopted
+    assert source.take().is_none() && target.take().is_none() && m.take_command().is_none()
+}
+
+test "thread transfer move rejects a mismatched broker confirmation without navigation" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, true, true, "", "", "", "fixture-transfer", "moved-1"))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit_req) = target.take() else { assert false; return }
+    assert target.accept(commit_req, 200, tt_test_commit("different-1", "project-b", "feature", false, false), "")
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Failed && m.error_code == "mismatch"
+    assert m.error == "The destination confirmed a different thread or project."
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert source.accept(release_req, 200, "{\"kind\":\"release\",\"ok\":true}", "")
+    assert target.take().is_none() && m.take_command().is_none() && m.outcome.is_none()
+}
+
+test "thread transfer move cleans up ambiguous commits and rejects mismatched confirmations" {
+    let source = provide { std.sys.Host } { tt_test_conn("source-host", "source-device", "http://source.test", 1)? }
+    let target = provide { std.sys.Host } { tt_test_conn("target-host", "target-device", "http://target.test", 2)? }
+    let sha = std.text.repeat("f", 64)
+    let m = ThreadTransferMoveState {}
+    assert m.begin(mut source, mut target, tt_test_move_input(false, true, true, "", "", "", "fixture-transfer", "moved-1"))
+    m.step(mut source, mut target, 0)
+    let .Some(plan_req) = target.take() else { assert false; return }
+    assert target.accept(plan_req, 200, tt_test_plan("project-b", "Bee", true), "")
+    m.step(mut source, mut target, 0)
+    let .Some(export_req) = source.take() else { assert false; return }
+    assert source.accept(export_req, 200, tt_test_export(1, 6, sha), "")
+    m.step(mut source, mut target, 0)
+    let .Some(read_req) = source.take() else { assert false; return }
+    assert source.accept(read_req, 200, tt_test_read(0, 4), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload1) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload1.id, true, 4, "")
+    m.step(mut source, mut target, 0)
+    let .Some(read2) = source.take() else { assert false; return }
+    assert source.accept(read2, 200, tt_test_read(4, 2), "")
+    m.step(mut source, mut target, 0)
+    let .Some(upload2) = m.take_command() else { assert false; return }
+    assert m.note_upload_result(upload2.id, true, 6, "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit1) = target.take() else { assert false; return }
+    assert target.accept(commit1, 0, "", "")
+    m.step(mut source, mut target, 0)
+    let .Some(commit2) = target.take() else { assert false; return }
+    assert target.accept(commit2, 400, "{\"error\":{\"code\":\"rejected\",\"message\":\"commit rejected\"}}", "")
+    m.step(mut source, mut target, 0)
+    assert m.stage == .Failed && m.error.contains("commit rejected")
+    let .Some(release_req) = source.take() else { assert false; return }
+    assert tt_test_body_kind(release_req) == "release"
+    assert target.take().is_none()
+    assert m.take_command().is_none() && m.outcome.is_none()
+}

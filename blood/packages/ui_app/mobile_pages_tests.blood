@@ -70,7 +70,7 @@ test "compact Projects bottom controls identify the active remote" {
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.click("surface/navigate/place/panel/more-fixed/projects/action")
+    assert h.click("surface/navigate/place/panel/more/more-fixed/projects/action")
     h.redraw()
     assert h.model.mobile_pages.page == .Projects
     let action = "surface/workspace/body/mobile-page/bottom/center/action"
@@ -88,7 +88,7 @@ test "compact Browser header identifies the active connection" {
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.click("surface/navigate/place/panel/more-fixed/browser/action")
+    assert h.click("surface/navigate/place/panel/more/more-fixed/browser/action")
     h.redraw()
     assert h.model.mobile_pages.page == .Browser
     let action = "surface/workspace/body/mobile-page/header/actions/connections/action"
@@ -113,7 +113,7 @@ test "compact Terminal opens as a dedicated page and closes through Back" {
     h.redraw()
     let _ = h.settle(300)
     h.redraw()
-    assert h.click("surface/navigate/place/panel/more-fixed/terminal/action")
+    assert h.click("surface/navigate/place/panel/more/more-fixed/terminal/action")
     h.redraw()
     assert h.model.mobile_pages.page == .Terminal
     assert h.speak("surface/workspace/body/mobile-page/header/title").contains("Terminal")

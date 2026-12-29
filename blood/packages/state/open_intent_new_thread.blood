@@ -1,0 +1,42 @@
+/// New-thread draft placement over the existing sidebar UI state. Page mode
+/// replaces an open draft and discards unsent content through the shared
+/// sidebar_rows discard contract; panel mode appends a draft pane beside the
+/// visible panes without discarding their drafts. No draft dispatch or
+/// composition lives here.
+namespace state
+
+/// Deterministic draft pane id for a caller-supplied visit suffix.
+pub fn open_intent_draft_pane_id(project_id: str, suffix: str) -> str {
+    "draft:$project_id#$suffix"
+}
+
+/// Open a new thread draft for the resolved target in the requested placement.
+/// An empty target opens Home. Returns whether a draft view was opened.
+pub fn open_intent_new_thread_open(
+    mut ui: SidebarRowsUiState,
+    target_project_id: str,
+    mode: str,
+    draft_pane_id: str,
+) -> bool {
+    if target_project_id.is_empty() {
+        ui.view = .Home
+        return false
+    }
+    if mode == "panel" {
+        let current = ui.view.clone()
+        match current {
+            .Thread { panes, focused } => {
+                if !panes.is_empty() {
+                    let next = panes.clone()
+                    next.push(draft_pane_id.clone())
+                    ui.view = .Thread { panes: move next, focused: focused.clone() }
+                    ui.last_draft_project = target_project_id.clone()
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    sidebar_rows_ui_open_new_thread(mut ui, target_project_id)
+    true
+}

@@ -1,0 +1,496 @@
+/// Bounded preview socket state machines. Platform socket factories and
+/// event binding are adapter-owned; this module owns byte/packet budgets,
+/// geometry epochs, AVCC validation, credit timing and cancellation.
+namespace state
+
+/// One outbound socket payload: text control JSON or raw binary media.
+pub enum DevicesSurfaceSocketPayload {
+    Text { text: str }
+    Binary { bytes: Vec<u8> }
+}
+
+@derive(Copy)
+priv struct DevicesSurfaceCredit {
+    bytes: u64 = 0
+    packets: u64 = 0
+}
+
+/// Outcome of one downstream input/media socket message.
+@derive(Copy, Eq)
+pub struct DevicesSurfaceInputMessage {
+    pub forward: bool = false
+    pub geometry: bool = false
+    pub closed: bool = false
+    pub error: bool = false
+}
+
+/// Bounded typed input socket state with geometry epochs and media credit.
+pub struct DevicesSurfaceInputSocket {
+    pub url: str = ""
+    pub control: bool = false
+    pub factory_pending: bool = true
+    pub open: bool = false
+    pub granted: bool = false
+    pub closed: bool = false
+    pub aborted: bool = false
+    pub epoch: Option<str> = .None
+    pub pending_reset: bool = false
+    pub retained_bytes: u64 = 0
+    pub retained_packets: u64 = 0
+    pub deadline_ms: u64 = 0
+    pub timer_active: bool = false
+    pub sent: Vec<str> = []
+    pub close_requests: u64 = 0
+    priv pending_credits: Vec<DevicesSurfaceCredit> = []
+}
+
+/// Create an input socket awaiting its platform factory result.
+pub fn devices_surface_input_socket_begin(url: str, control: bool) -> DevicesSurfaceInputSocket {
+    DevicesSurfaceInputSocket { url: url.clone(), control }
+}
+
+priv fn ds_input_close(mut s: DevicesSurfaceInputSocket) {
+    if s.closed { return }
+    s.closed = true
+    s.open = false
+    s.timer_active = false
+    s.close_requests += 1
+}
+
+priv fn ds_input_grant(mut s: DevicesSurfaceInputSocket) -> bool {
+    if s.granted || s.closed || !s.open { return false }
+    s.granted = true
+    s.timer_active = false
+    let credit = protocol.devices_surface_credit_json(
+        protocol.DEVICE_PREVIEW_MAX_BUFFER_BYTES,
+        protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS,
+    ) ?? ""
+    if !credit.is_empty() { s.sent.push(credit) }
+    true
+}
+
+/// Resolve the platform socket factory. A late result after cancellation is
+/// closed once and never receives a media grant.
+pub fn devices_surface_input_socket_factory_resolved(
+    mut s: DevicesSurfaceInputSocket,
+    socket_open: bool,
+    now_ms: u64,
+) -> bool {
+    s.factory_pending = false
+    if s.aborted || s.closed {
+        ds_input_close(mut s)
+        return false
+    }
+    s.open = socket_open
+    s.timer_active = true
+    s.deadline_ms = now_ms + protocol.DEVICE_PREVIEW_HANDSHAKE_TIMEOUT_MS
+    if socket_open { return ds_input_grant(mut s) }
+    true
+}
+
+/// Handle the platform socket's open event.
+pub fn devices_surface_input_socket_connected(
+    mut s: DevicesSurfaceInputSocket,
+    now_ms: u64,
+) -> bool {
+    let _ = now_ms
+    if s.closed || s.aborted || s.factory_pending || s.open { return false }
+    s.open = true
+    ds_input_grant(mut s)
+}
+
+/// Close an unopened handshake once its deadline passes.
+pub fn devices_surface_input_socket_tick(
+    mut s: DevicesSurfaceInputSocket,
+    now_ms: u64,
+) -> bool {
+    if s.closed || s.granted || !s.timer_active { return false }
+    if now_ms < s.deadline_ms { return false }
+    ds_input_close(mut s)
+    true
+}
+
+/// Cancel the connection; abort behaves like the operation signal.
+pub fn devices_surface_input_socket_abort(mut s: DevicesSurfaceInputSocket) -> bool {
+    if s.aborted { return false }
+    s.aborted = true
+    if !s.factory_pending { ds_input_close(mut s) }
+    true
+}
+
+/// Send typed input through the epoch-framed envelope. View grants keep the
+/// reset-video control but drop all other input; malformed text closes.
+pub fn devices_surface_input_socket_send(
+    mut s: DevicesSurfaceInputSocket,
+    payload: DevicesSurfaceSocketPayload,
+) -> bool {
+    if s.aborted || s.closed || !s.open { return false }
+    match payload {
+        .Text { text } => {
+            let kind = protocol.devices_surface_packet_kind(text)
+            if kind is .Malformed {
+                ds_input_close(mut s)
+                return false
+            }
+            let reset = kind is .Reset
+            if !s.control && !reset { return false }
+            let epoch_opt = s.epoch.clone()
+            let .Some(epoch) = epoch_opt else {
+                if reset { s.pending_reset = true }
+                return false
+            }
+            if text.len() > protocol.DEVICE_PREVIEW_MAX_INPUT_CHUNK_BYTES {
+                ds_input_close(mut s)
+                return false
+            }
+            let envelope: Option<str> = protocol.devices_surface_input_text_envelope(epoch, text)
+            let .Some(frame) = envelope else {
+                ds_input_close(mut s)
+                return false
+            }
+            s.sent.push(frame)
+            true
+        }
+        .Binary { bytes } => {
+            if !s.control { return false }
+            let epoch_opt = s.epoch.clone()
+            let .Some(epoch) = epoch_opt else { return false }
+            if bytes.len() > protocol.DEVICE_PREVIEW_MAX_INPUT_CHUNK_BYTES {
+                ds_input_close(mut s)
+                return false
+            }
+            let envelope: Option<str> = protocol.devices_surface_input_binary_envelope(epoch, bytes)
+            let .Some(frame) = envelope else {
+                ds_input_close(mut s)
+                return false
+            }
+            s.sent.push(frame)
+            true
+        }
+    }
+}
+
+/// Process one downstream message. Returns whether it may continue to the
+/// decoder and whether the socket/geometry state changed.
+pub fn devices_surface_input_socket_message(
+    mut s: DevicesSurfaceInputSocket,
+    payload: DevicesSurfaceSocketPayload,
+) -> DevicesSurfaceInputMessage {
+    if s.aborted {
+        ds_input_close(mut s)
+        return DevicesSurfaceInputMessage { closed: true }
+    }
+    if s.closed { return DevicesSurfaceInputMessage { closed: true } }
+    match payload {
+        .Text { text } => {
+            if text.len() < protocol.DEVICE_PREVIEW_MAX_GEOMETRY_TEXT {
+                let kind = protocol.devices_surface_text_kind(text)
+                if kind is .Malformed || kind is .InvalidGeometry {
+                    ds_input_close(mut s)
+                    return DevicesSurfaceInputMessage { closed: true, error: true }
+                }
+                if kind is .Geometry {
+                    let epoch_opt = protocol.devices_surface_geometry_epoch(text)
+                    let .Some(epoch) = epoch_opt else {
+                        ds_input_close(mut s)
+                        return DevicesSurfaceInputMessage { closed: true, error: true }
+                    }
+                    s.epoch = .Some(epoch.clone())
+                    if s.pending_reset {
+                        s.pending_reset = false
+                        let reset: Option<str> = protocol.devices_surface_input_text_envelope(
+                            epoch, "{\"type\":\"reset-video\",\"ack\":false}",
+                        )
+                        if reset is .Some(frame) { s.sent.push(frame.clone()) }
+                    }
+                    return DevicesSurfaceInputMessage { geometry: true }
+                }
+            }
+            let bytes = text.len()
+            return ds_input_admit(mut s, bytes)
+        }
+        .Binary { bytes } => {
+            let count = bytes.len()
+            ds_input_admit(mut s, count)
+        }
+    }
+}
+
+priv fn ds_input_admit(
+    mut s: DevicesSurfaceInputSocket,
+    bytes: u64,
+) -> DevicesSurfaceInputMessage {
+    if bytes < 1 || bytes > protocol.DEVICE_PREVIEW_MAX_PACKET_BYTES ||
+        s.retained_bytes + bytes > protocol.DEVICE_PREVIEW_MAX_BUFFER_BYTES ||
+        s.retained_packets >= protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS {
+        ds_input_close(mut s)
+        return DevicesSurfaceInputMessage { closed: true, error: true }
+    }
+    s.retained_bytes += bytes
+    s.retained_packets += 1
+    s.pending_credits.push(DevicesSurfaceCredit { bytes, packets: 1 })
+    DevicesSurfaceInputMessage { forward: true }
+}
+
+/// Complete the post-dispatch microtask: release retained quota and return
+/// bounded credit only while the socket is still open.
+pub fn devices_surface_input_socket_flush_credit(mut s: DevicesSurfaceInputSocket) -> bool {
+    let .Some(credit) = s.pending_credits.try_remove(0) else { return false }
+    s.retained_bytes -= credit.bytes
+    s.retained_packets -= credit.packets
+    if s.aborted || s.closed || !s.open { return false }
+    let frame: Option<str> = protocol.devices_surface_credit_json(credit.bytes, credit.packets)
+    if frame is .Some(value) {
+        s.sent.push(value)
+        return true
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub enum DevicesSurfaceVideoPhase { AwaitFactory, Connecting, Ready, Ended }
+
+/// Outcome of one reader read operation or pending read resolution.
+pub enum DevicesSurfaceVideoRead {
+    Chunk { bytes: Vec<u8> }
+    Pending
+    Done
+    Failed { code: str, aborted: bool }
+}
+
+/// Bounded zero-prefetch video response state. Frames stay in exact upstream
+/// byte chunks; credit is returned only when a reader consumes one.
+pub struct DevicesSurfaceVideoStream {
+    pub url: str = ""
+    pub phase: DevicesSurfaceVideoPhase = .AwaitFactory
+    pub factory_pending: bool = true
+    pub socket_acquired: bool = false
+    pub socket_closed: bool = false
+    pub opened: bool = false
+    pub granted: bool = false
+    pub ended: bool = false
+    pub failed: bool = false
+    pub aborted: bool = false
+    pub cancelled: bool = false
+    pub failure_aborted: bool = false
+    pub error_code: str = ""
+    pub open_rejected: bool = false
+    pub open_error_aborted: bool = false
+    pub open_error_code: str = ""
+    pub response_ready: bool = false
+    pub status: u64 = 200
+    pub content_type: str = "application/octet-stream"
+    pub cache_control: str = "no-store"
+    pub sent: Vec<str> = []
+    pub close_requests: u64 = 0
+    pub retained_bytes: u64 = 0
+    pub queue: Vec<Vec<u8>> = []
+    pub guard: protocol.DevicesSurfaceAvccGuard
+    pub timer_active: bool = false
+    pub deadline_ms: u64 = 0
+    pub waiting: bool = false
+    priv waiting_result: Option<DevicesSurfaceVideoRead> = .None
+}
+
+/// Create a video stream awaiting the platform socket factory result.
+pub fn devices_surface_video_begin(url: str, now_ms: u64) -> DevicesSurfaceVideoStream {
+    let _ = now_ms
+    DevicesSurfaceVideoStream {
+        url: url.clone(),
+        guard: protocol.devices_surface_avcc_new(),
+    }
+}
+
+priv fn ds_video_close_socket(mut v: DevicesSurfaceVideoStream) {
+    if !v.socket_acquired || v.socket_closed { return }
+    v.socket_closed = true
+    v.close_requests += 1
+}
+
+priv fn ds_video_finish(
+    mut v: DevicesSurfaceVideoStream,
+    aborted: bool,
+    code: str,
+) {
+    if v.ended { return }
+    v.ended = true
+    v.phase = .Ended
+    v.failed = true
+    v.aborted = aborted
+    v.failure_aborted = aborted
+    v.error_code = code.clone()
+    v.timer_active = false
+    v.queue.clear()
+    v.retained_bytes = 0
+    if !v.response_ready {
+        v.open_rejected = true
+        v.open_error_aborted = aborted
+        v.open_error_code = code.clone()
+    }
+    ds_video_close_socket(mut v)
+    if v.waiting {
+        v.waiting_result = .Some(DevicesSurfaceVideoRead.Failed { code: code.clone(), aborted })
+        v.waiting = false
+    }
+}
+
+priv fn ds_video_open(mut v: DevicesSurfaceVideoStream, now_ms: u64) -> bool {
+    let _ = now_ms
+    if v.ended || v.opened { return false }
+    v.timer_active = false
+    v.opened = true
+    v.granted = true
+    v.phase = .Ready
+    let credit = protocol.devices_surface_credit_json(
+        protocol.DEVICE_PREVIEW_MAX_BUFFER_BYTES,
+        protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS,
+    ) ?? ""
+    if !credit.is_empty() { v.sent.push(credit) }
+    v.response_ready = true
+    true
+}
+
+/// Resolve the platform socket factory. Late results after cancellation are
+/// closed once without resolving the response.
+pub fn devices_surface_video_factory_resolved(
+    mut v: DevicesSurfaceVideoStream,
+    socket_open: bool,
+    now_ms: u64,
+) -> bool {
+    v.factory_pending = false
+    v.socket_acquired = true
+    if v.ended || v.aborted {
+        ds_video_close_socket(mut v)
+        return false
+    }
+    v.phase = .Connecting
+    if socket_open { return ds_video_open(mut v, now_ms) }
+    v.timer_active = true
+    v.deadline_ms = now_ms + protocol.DEVICE_PREVIEW_HANDSHAKE_TIMEOUT_MS
+    true
+}
+
+/// Handle the platform socket's open event.
+pub fn devices_surface_video_connected(mut v: DevicesSurfaceVideoStream, now_ms: u64) -> bool {
+    if v.ended || v.factory_pending || v.opened { return false }
+    ds_video_open(mut v, now_ms)
+}
+
+/// Fail the handshake once its deadline passes.
+pub fn devices_surface_video_tick(mut v: DevicesSurfaceVideoStream, now_ms: u64) -> bool {
+    if v.ended || !v.timer_active || now_ms < v.deadline_ms { return false }
+    ds_video_finish(mut v, false, "device_preview_unavailable")
+    true
+}
+
+/// Abort the stream or a held reader with an AbortError.
+pub fn devices_surface_video_abort(mut v: DevicesSurfaceVideoStream) -> bool {
+    if v.ended { return false }
+    ds_video_finish(mut v, true, "AbortError")
+    true
+}
+
+/// Cancel the response body reader: close the socket without an error.
+pub fn devices_surface_video_cancel(mut v: DevicesSurfaceVideoStream) -> bool {
+    if v.ended { return false }
+    v.ended = true
+    v.cancelled = true
+    v.phase = .Ended
+    v.timer_active = false
+    v.queue.clear()
+    v.retained_bytes = 0
+    ds_video_close_socket(mut v)
+    if v.waiting {
+        v.waiting_result = .Some(.Done)
+        v.waiting = false
+    }
+    true
+}
+
+/// Socket error event.
+pub fn devices_surface_video_socket_error(mut v: DevicesSurfaceVideoStream) -> bool {
+    if v.ended { return false }
+    ds_video_finish(mut v, false, "device_preview_unavailable")
+    true
+}
+
+/// Socket close event outside an explicit cancel/abort.
+pub fn devices_surface_video_socket_close(mut v: DevicesSurfaceVideoStream) -> bool {
+    if v.ended { return false }
+    ds_video_finish(mut v, false, "device_preview_unavailable")
+    true
+}
+
+/// Admit one upstream media packet. Refuses text, oversized frames, stalled
+/// byte/packet retention and malformed AVCC envelopes.
+pub fn devices_surface_video_message(
+    mut v: DevicesSurfaceVideoStream,
+    payload: DevicesSurfaceSocketPayload,
+) -> bool {
+    if v.ended { return false }
+    match payload {
+        .Text { .. } => {
+            ds_video_finish(mut v, false, "device_preview_unavailable")
+            false
+        }
+        .Binary { bytes } => {
+            if bytes.len() < 1 ||
+                bytes.len() > protocol.DEVICE_PREVIEW_MAX_PACKET_BYTES ||
+                v.retained_bytes + bytes.len() > protocol.DEVICE_PREVIEW_MAX_BUFFER_BYTES ||
+                v.queue.len() >= protocol.DEVICE_PREVIEW_MAX_QUEUED_PACKETS {
+                ds_video_finish(mut v, false, "device_preview_unavailable")
+                return false
+            }
+            let guard = v.guard
+            let valid = protocol.devices_surface_avcc_push(mut guard, bytes)
+            v.guard = guard
+            if !valid {
+                ds_video_finish(mut v, false, "device_preview_unavailable")
+                return false
+            }
+            v.retained_bytes += bytes.len()
+            v.queue.push(bytes.clone())
+            if v.waiting {
+                let .Some(packet) = v.queue.try_remove(0) else { return true }
+                v.retained_bytes -= packet.len()
+                if v.opened && !v.ended {
+                    let credit: Option<str> = protocol.devices_surface_credit_json(packet.len(), 1)
+                    if credit is .Some(frame) { v.sent.push(frame.clone()) }
+                }
+                v.waiting_result = .Some(DevicesSurfaceVideoRead.Chunk { bytes: packet })
+                v.waiting = false
+            }
+            true
+        }
+    }
+}
+
+/// Read one exact queued packet or become pending; failure/cancel resolve
+/// immediately with the terminal outcome.
+pub fn devices_surface_video_read(mut v: DevicesSurfaceVideoStream) -> DevicesSurfaceVideoRead {
+    if v.queue.len() > 0 {
+        let .Some(packet) = v.queue.try_remove(0) else { return .Done }
+        v.retained_bytes -= packet.len()
+        if v.opened && !v.ended {
+            let credit: Option<str> = protocol.devices_surface_credit_json(packet.len(), 1)
+            if credit is .Some(frame) { v.sent.push(frame.clone()) }
+        }
+        return .Chunk { bytes: packet }
+    }
+    if v.waiting_result is .Some(_) { return devices_surface_video_take_waiting(mut v) }
+    if v.ended {
+        if v.cancelled { return .Done }
+        return .Failed { code: v.error_code.clone(), aborted: v.failure_aborted }
+    }
+    v.waiting = true
+    .Pending
+}
+
+/// Resolve a previously pending read after push, abort, failure or cancel.
+pub fn devices_surface_video_take_waiting(mut v: DevicesSurfaceVideoStream) -> DevicesSurfaceVideoRead {
+    let slot: Option<DevicesSurfaceVideoRead> = std.mem.replace(mut v.waiting_result, .None)
+    match slot {
+        .Some(value) => value
+        .None => .Pending
+    }
+}

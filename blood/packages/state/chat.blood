@@ -22,9 +22,85 @@ pub struct Draft {
     pub thinking: Option<bool> = .None
 }
 
+priv const AUX_FOLLOW_LIMIT: u64 = 4
+
+priv fn Connection.interest_ids_json(s: Connection, primary: str) -> str {
+    let out = "["
+    let count = 0u64
+    if !primary.is_empty() {
+        out.push(std.json.encode(primary))
+        count += 1
+    }
+    for tid in s.aux_threads {
+        if tid.is_empty() || tid == primary { continue }
+        if count >= protocol.INTAKE_FLOW_ITEM_INTERESTS_MAX { break }
+        if count > 0 { out.push(",") }
+        out.push(std.json.encode(tid))
+        count += 1
+    }
+    out.push("]")
+    move out
+}
+
 pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection } {
-    let ids = if id.is_empty() { "[]" } else { "[${std.json.encode(id)}]" }
+    let ids = s.interest_ids_json(id)
     s.send_frame("{\"type\":\"thread-item-interests\",\"threadIds\":$ids}")?
+    s.aux_interests_dirty = false
+}
+
+pub fn Connection.aux_following(s: Connection, id: str) -> bool {
+    !id.is_empty() && s.aux_threads.contains(id)
+}
+
+pub fn Connection.follow_aux(mut s: Connection, id: str) -> bool {
+    if id.is_empty() { return false }
+    if s.aux_threads.contains(id) { return true }
+    if s.aux_threads.len() >= AUX_FOLLOW_LIMIT {
+        if s.aux_threads.try_remove(0) is .Some(evicted) {
+            s.aux_events.retain { batch => batch.thread != evicted }
+            s.aux_overflow.retain { item => item != evicted }
+        }
+    }
+    s.aux_threads.push(id.clone())
+    if s.phase == .Live && s.socket != 0 && s.permits("thread-history") {
+        let primary = s.timeline.thread.clone()
+        // A list the host never got is asked for again on the next frame.
+        s.follow(primary) catch {
+            protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => {
+                s.aux_threads.retain { item => item != id }
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn Connection.unfollow_aux(mut s: Connection, id: str) {
+    if id.is_empty() || !s.aux_threads.contains(id) { return }
+    s.aux_threads.retain { item => item != id }
+    s.aux_events.retain { batch => batch.thread != id }
+    s.aux_overflow.retain { item => item != id }
+    if s.phase == .Live && s.socket != 0 && s.permits("thread-history") {
+        let primary = s.timeline.thread.clone()
+        // Retry on the next frame if the host could not take the updated list yet.
+        if (try s.follow(primary)).is_err() { s.aux_interests_dirty = true }
+    }
+}
+
+pub fn Connection.drain_aux_events(mut s: Connection, id: str) -> Vec<AuxEventBatch> {
+    if id.is_empty() || s.aux_events.is_empty() { return [] }
+    let matched: Vec<AuxEventBatch> = []
+    for batch in s.aux_events {
+        if batch.thread == id { matched.push(batch.clone()) }
+    }
+    if !matched.is_empty() { s.aux_events.retain { batch => batch.thread != id } }
+    move matched
+}
+
+pub fn Connection.take_aux_overflow(mut s: Connection, id: str) -> bool {
+    if id.is_empty() || !s.aux_overflow.contains(id) { return false }
+    s.aux_overflow.retain { item => item != id }
+    true
 }
 
 fn history_path(s:Connection,id:str) -> str {
@@ -40,7 +116,11 @@ pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejec
     s.history_read = s.next_id
     s.history_opened=s.opened_requests
     s.history_prompt_changed=false
-    if s.timeline.thread != id { s.timeline = Timeline.new(id, s.nonce) }
+    if s.timeline.thread != id {
+        s.progress.park(s.timeline.thread,s.task_sequence)
+        s.timeline = Timeline.new(id, s.nonce)
+        s.task_sequence=s.progress.cut_for(id)
+    }
     s.timeline.loading = true
     s.backlog.begin(id)
 }
@@ -48,6 +128,8 @@ pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejec
 pub fn Connection.select_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
     if s.phase != .Live || !s.permits("thread-history") { fail .Scopes }
     if id.is_empty() {
+        s.progress.park(s.timeline.thread,s.task_sequence)
+        s.task_sequence=0
         s.timeline = Timeline.new("", s.nonce)
         s.history_read = 0
         s.backlog.clear()
@@ -81,7 +163,8 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
         s.backlog.retried_cut = floor
         return
     }
-    let suffix = s.backlog.commit(next.thread, next.seq)
+    let history_seq = next.seq
+    let suffix = s.backlog.commit(next.thread, history_seq)
     if suffix.stale { fail .Stale }
     if suffix.lost {
         // An evicted suffix cannot be declared converged. The read cut
@@ -94,11 +177,21 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
         }
         return
     }
+    let raw=if next.tasks.is_empty() || next.tasks=="null" {"[]"} else {next.tasks.clone()}
+    let active=protocol.task_list_payload(raw)?
+    let wall=std.num.max(0i64,s.wall_ms).to_u64()
     for batch in suffix.frames {
         next.batch(std.json.Cursor.new(batch.events))?
         next.seq = batch.seq
     }
     s.restore_requests(next)?
+    // Buffered task transitions have already been applied by the socket.
+    // Compare the snapshot's own cut, not the replayed suffix sequence, so a
+    // stale page cannot resurrect the live list that just changed or drained.
+    if history_seq>=s.task_sequence {
+        task_progress_apply_snapshot(mut s.progress,next.thread,active,wall)
+        s.task_sequence=history_seq
+    }
     next.project_tools(s.tools)
     s.timeline = move next
     s.refresh_control()

@@ -1,0 +1,333 @@
+namespace ui_app
+
+priv fn devices_pick_and_apply(
+    mut s: Model,
+    field: str,
+    event: hero.PickerEvent,
+    mut cmds: ui.Cmds<Msg>,
+) {
+    match field {
+        "appearance" => {
+            let state = std.mem.replace(mut s.devices.appearance, devices_empty_picker())
+            let picked = picker_key(mut state, event, mut cmds)
+            s.devices.appearance = state
+            if picked is .Some(key) { devices_apply(mut s, .Appearance { value: key }) }
+        }
+        "text_size" => {
+            let state = std.mem.replace(mut s.devices.text_size, devices_empty_picker())
+            let picked = picker_key(mut state, event, mut cmds)
+            s.devices.text_size = state
+            if picked is .Some(key) { devices_apply(mut s, .TextSize { value: key }) }
+        }
+        "orientation" => {
+            let state = std.mem.replace(mut s.devices.orientation, devices_empty_picker())
+            let picked = picker_key(mut state, event, mut cmds)
+            s.devices.orientation = state
+            if picked is .Some(key) { devices_apply(mut s, .Orientation { value: key }) }
+        }
+        "reduce_motion" => {
+            let state = std.mem.replace(mut s.devices.reduce_motion, devices_empty_picker())
+            let picked = picker_key(mut state, event, mut cmds)
+            s.devices.reduce_motion = state
+            if picked is .Some(key) { devices_apply(mut s, .ReduceMotion { enabled: key == "true" }) }
+        }
+        "network" => {
+            let state = std.mem.replace(mut s.devices.network, devices_empty_picker())
+            let picked = picker_key(mut state, event, mut cmds)
+            s.devices.network = state
+            if picked is .Some(key) { devices_apply(mut s, .Network { enabled: key == "true" }) }
+        }
+        "permission" => {
+            let state = std.mem.replace(mut s.devices.permission, devices_empty_picker())
+            let picked = picker_key(mut state, event, mut cmds)
+            s.devices.permission = state
+            if picked is .Some(key) { s.devices.tools_permission = key }
+        }
+        _ => {}
+    }
+}
+
+pub fn Model.device_action(mut s: Model, action: DeviceAction, mut cmds: ui.Cmds<Msg>) {
+    if action is .Open { s.open_devices(); return }
+    if action is .Close { s.close_devices(); return }
+    if !s.devices.open || !s.devices.mounted { return }
+    if !(action is .MenuOpen) && !(action is .MenuClose) && !(action is .Pick { .. }) {
+        s.devices.menu_open = false
+    }
+    let now = s.connection.clock()
+    match action {
+        .Refresh => {
+            let _ = state.devices_surface_workspace_refresh(mut s.devices.workspace, mut s.connection)
+        }
+        .MenuOpen => {
+            s.devices.menu_open = !s.devices.menu_open
+        }
+        .MenuClose => { s.devices.menu_open = false }
+        .OpenView { id } => {
+            s.devices.row_menu_id = ""
+            let _ = state.devices_surface_workspace_row_action(
+                mut s.devices.workspace, mut s.connection, id,
+                protocol.DevicesSurfaceListAction.OpenView, now,
+            )
+        }
+        .OpenControl { id } => {
+            s.devices.row_menu_id = ""
+            let _ = state.devices_surface_workspace_row_action(
+                mut s.devices.workspace, mut s.connection, id,
+                protocol.DevicesSurfaceListAction.OpenControl, now,
+            )
+        }
+        .StartDevice { id } => {
+            s.devices.row_menu_id = ""
+            let _ = state.devices_surface_workspace_row_action(
+                mut s.devices.workspace, mut s.connection, id,
+                protocol.DevicesSurfaceListAction.Start, now,
+            )
+        }
+        .RowMenu { id } => {
+            if s.devices.row_menu_id == id { s.devices.row_menu_id = "" }
+            else { s.devices.row_menu_id = id.clone() }
+        }
+        .RowMenuClose => { s.devices.row_menu_id = "" }
+        .CreateDuo => {
+            let _ = state.devices_surface_workspace_create_duo(mut s.devices.workspace, mut s.connection)
+        }
+        .Detach => {
+            let _ = state.devices_surface_workspace_detach(mut s.devices.workspace, mut s.connection)
+            s.devices.tools_open = false
+            s.devices.menu_open = false
+        }
+        .Screenshot => {
+            if state.devices_surface_workspace_capture(mut s.devices.workspace, mut s.connection) {
+                s.devices.capture_requested = true
+            }
+        }
+        .Inspect => {
+            let _ = state.devices_surface_workspace_inspect(mut s.devices.workspace, mut s.connection)
+        }
+        .CopyInspection => {
+            let text = match s.devices.workspace.inspection {
+                .Some(tree) => tree.text.clone()
+                .None => ""
+            }
+            if !text.is_empty() {
+                state.devices_surface_workspace_copy_inspection(mut s.devices.workspace)
+                s.selection.offer("device-inspection", .None, text)
+            }
+        }
+        .CloseInspection => {
+            state.devices_surface_workspace_close_inspection(mut s.devices.workspace)
+        }
+        .SendKey { key } => {
+            let _ = state.devices_surface_workspace_send_action(
+                mut s.devices.workspace, mut s.connection, .Key { key: key.clone() },
+            )
+        }
+        .Recents => {
+            if state.devices_surface_workspace_can_live_recents(s.devices.workspace) {
+                s.devices.live_press = "recents"
+            }
+        }
+        .Text { value } => {
+            if state.devices_surface_workspace_can_input(s.devices.workspace) {
+                let _ = state.devices_surface_workspace_set_text(mut s.devices.workspace, value)
+            }
+        }
+        .SubmitText => {
+            let _ = state.devices_surface_workspace_submit_text(
+                mut s.devices.workspace, mut s.connection,
+            )
+        }
+        .ToggleTextInput => {
+            state.devices_surface_workspace_toggle_text_input(mut s.devices.workspace)
+        }
+        .ToggleFramed => {
+            state.devices_surface_workspace_toggle_framed(mut s.devices.workspace)
+        }
+        .ToggleDepth => {
+            state.devices_surface_workspace_toggle_depth(mut s.devices.workspace)
+        }
+        .Orbit { key } => {
+            let _ = state.devices_surface_workspace_orbit_key(mut s.devices.workspace, key)
+        }
+        .OrbitDrag { event } => {
+            if s.devices.workspace.depth {
+                let base_x = s.devices.workspace.orbit_x
+                let base_y = s.devices.workspace.orbit_y
+                let dx = event.x - event.start_x
+                let dy = event.y - event.start_y
+                let next_x = std.f64.clamp(base_x - dy.to_f64() / 4.0, -30.0, 30.0)
+                let next_y = std.f64.clamp(base_y + dx.to_f64() / 4.0, -40.0, 40.0)
+                if next_x != base_x || next_y != base_y {
+                    s.devices.workspace.orbit_x = next_x
+                    s.devices.workspace.orbit_y = next_y
+                    s.devices.workspace.revision += 1
+                }
+            }
+        }
+        .ToggleLive => {
+            let _ = state.devices_surface_workspace_toggle_live(
+                mut s.devices.workspace, mut s.connection, now,
+            )
+        }
+        .RetryLive => {
+            let _ = state.devices_surface_workspace_retry_live(
+                mut s.devices.workspace, mut s.connection, now,
+            )
+        }
+        .UseSnapshots => {
+            let _ = state.devices_surface_workspace_use_snapshots(
+                mut s.devices.workspace, mut s.connection, now,
+            )
+        }
+        .OpenTools => {
+            if s.devices.workspace.session is .Some(session) && session.device.controls is .Some(_) {
+                s.devices.tools_open = true
+                s.devices.menu_open = false
+                state.devices_surface_workspace_open_tools(mut s.devices.workspace)
+                s.devices.tools_url = ""
+                s.devices.tools_app = ""
+                s.devices.tools_permission = "camera"
+                s.devices.tools_lat = ""
+                s.devices.tools_lon = ""
+                devices_tools_sync_pickers(mut s, true)
+                if session.access == "control" {
+                    devices_apply(mut s, .Read)
+                }
+            }
+        }
+        .CloseTools => {
+            s.devices.tools_open = false
+            state.devices_surface_workspace_close_tools(mut s.devices.workspace)
+        }
+        .ToolsUrl { value } => { s.devices.tools_url = value.clone() }
+        .ToolsApp { value } => { s.devices.tools_app = value.clone() }
+        .ToolsLat { value } => { s.devices.tools_lat = value.clone() }
+        .ToolsLon { value } => { s.devices.tools_lon = value.clone() }
+        .SubmitUrl => {
+            let url = s.devices.tools_url.clone()
+            if protocol.devices_surface_control_json(.OpenUrl { url: url.clone() }) is .Some(_) {
+                devices_apply(mut s, .OpenUrl { url })
+            }
+        }
+        .SubmitLaunch => {
+            let application_id = s.devices.tools_app.clone()
+            if protocol.devices_surface_control_json(.LaunchApp { application_id: application_id.clone() }) is .Some(_) {
+                devices_apply(mut s, .LaunchApp { application_id })
+            }
+        }
+        .SubmitPermission { decision } => {
+            let application_id = s.devices.tools_app.clone()
+            let permission = s.devices.tools_permission.clone()
+            let control = protocol.DeviceControl.Permission {
+                application_id, permission, decision: decision.clone(),
+            }
+            if protocol.devices_surface_control_json(control) is .Some(_) {
+                devices_apply(mut s, control)
+            }
+        }
+        .SubmitLocation => {
+            let lat_text = s.devices.tools_lat.trim()
+            let lon_text = s.devices.tools_lon.trim()
+            if lat_text.is_empty() || lon_text.is_empty() { return }
+            let latitude = std.num.parse_f64(lat_text) ?? 999.0
+            let longitude = std.num.parse_f64(lon_text) ?? 999.0
+            let control = protocol.DeviceControl.Location { latitude, longitude }
+            if protocol.devices_surface_control_json(control) is .Some(_) {
+                devices_apply(mut s, control)
+            }
+        }
+        .Pick { field, event } => {
+            devices_pick_and_apply(mut s, field, event, mut cmds)
+        }
+        .FoldAngle { value } => {
+            if state.devices_surface_workspace_can_fold(s.devices.workspace) {
+                let angle = std.f32.clamp(std.f32.round(value), 0.0, 180.0).to_u64()
+                state.devices_surface_workspace_set_drag_angle(mut s.devices.workspace, .Some(angle))
+                s.devices.drag_due_ms = now + 180
+                s.devices.revision += 1
+            }
+        }
+        .FoldPreset { angle } => {
+            if state.devices_surface_workspace_can_fold(s.devices.workspace) {
+                devices_apply(mut s, .Fold { angle })
+            }
+        }
+        .PowerOffOpen => {
+            if state.devices_surface_workspace_request_power_off(
+                mut s.devices.workspace, mut s.connection,
+            ) {
+                s.devices.menu_open = false
+            }
+        }
+        .PowerOffConfirm => {
+            let _ = state.devices_surface_workspace_confirm_power_off(
+                mut s.devices.workspace, mut s.connection,
+            )
+            s.devices.cache_dirty = true
+        }
+        .PowerOffCancel => {
+            state.devices_surface_workspace_dismiss_power_off(mut s.devices.workspace)
+        }
+        .MoveWindow => {
+            if s.devices.workspace.session is .Some(_) && !s.devices.workspace.detached {
+                s.devices.menu_open = false
+                s.devices.window_request = .Some("open")
+            }
+        }
+        .DockWindow => {
+            if state.devices_surface_workspace_dock(mut s.devices.workspace) {
+                let generation = state.devices_surface_workspace_take_window_close(mut s.devices.workspace)
+                if generation != 0 { s.devices.window_request = .Some("close") }
+            }
+        }
+        .WindowOpened { opened } => {
+            let _ = state.devices_surface_workspace_window_opened(mut s.devices.workspace, opened)
+            if !opened { s.devices.menu_open = false }
+        }
+        .WindowClosed => {
+            let _ = state.devices_surface_workspace_window_closed(mut s.devices.workspace)
+        }
+        .SurfaceDown { x, y } => {
+            let frame_id = match s.devices.workspace.frame {
+                .Some(frame) => frame.id.clone()
+                .None => ""
+            }
+            if !frame_id.is_empty() && state.devices_surface_workspace_can_input(s.devices.workspace) {
+                s.devices.gesture_down(x, y, frame_id, now)
+            }
+        }
+        .SurfaceMove { x, y } => {
+            s.devices.gesture_move(x, y)
+        }
+        .SurfaceUp { x, y } => {
+            if state.devices_surface_workspace_can_input(s.devices.workspace) {
+                let sent = s.devices.gesture_up(x, y, now)
+                if sent is .Some(gesture) {
+                    if gesture.swipe {
+                        let _ = state.devices_surface_workspace_send_action(
+                            mut s.devices.workspace, mut s.connection, .Swipe {
+                                frame_id: gesture.frame_id, x: gesture.start_x, y: gesture.start_y,
+                                end_x: gesture.end_x, end_y: gesture.end_y, duration_ms: gesture.duration_ms,
+                            },
+                        )
+                    } else {
+                        let _ = state.devices_surface_workspace_send_action(
+                            mut s.devices.workspace, mut s.connection, .Tap {
+                                frame_id: gesture.frame_id, x: gesture.end_x, y: gesture.end_y,
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        .SurfaceCancel => {
+            s.devices.gesture_clear()
+            state.devices_surface_workspace_set_gesture(mut s.devices.workspace, false)
+        }
+        .Open | .Close => {}
+    }
+    s.devices.cache_dirty = true
+    s.devices.revision += 1
+    s.devices_cache()
+}

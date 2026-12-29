@@ -1,0 +1,202 @@
+namespace state
+
+/// Start one explicit AI judging run. Refuses before queuing any local desktop
+/// effect when the local desktop experiment authority, project, candidate
+/// activity, experiment revision state or eligible one-shot judge is absent.
+pub fn judge_review_start(mut j: JudgeReview, mut c: Connection, experiments: Experiments,
+    experiment_id: str, selection: Option<JudgeReviewSelection>) -> bool {
+    if j.active || j.snapshot.active {
+        j.error_kind = .Busy
+        j.error = "Another operation for this experiment is still running."
+        return false
+    }
+    jrj_reset_run(mut j)
+    j.experiment_id = experiment_id.clone()
+    let authority = jrj_authority_error(c)
+    if authority != .None {
+        let message = if authority == .Offline {
+            "The desktop's own server is not connected. The experiment change was not saved."
+        } else if authority == .Unsupported {
+            "Experiments are unavailable on this host. The change was not saved."
+        } else {
+            "The desktop's own server could not be verified."
+        }
+        jrj_fail(mut j, authority, message)
+        return false
+    }
+    if !Experiments.ready(experiments, c) {
+        jrj_fail(mut j, .Unavailable, "The experiment state could not be verified.")
+        return false
+    }
+    if Experiments.busy(experiments) {
+        jrj_fail(mut j, .Busy, "Another operation for this experiment is still running.")
+        return false
+    }
+    let .Some(index) = experiments.find_index(experiment_id) else {
+        jrj_fail(mut j, .NotFound, "The experiment no longer exists on the host.")
+        return false
+    }
+    let record = experiments.records[index].clone()
+    let .Some(project_location) = jrj_project_location(c, record.project_id) else {
+        jrj_fail(mut j, .Refused, "The experiment project is unavailable.")
+        return false
+    }
+    for i in 0..record.candidates.len() {
+        if c.candidate_active(record.candidates[i].thread_id.clone()) {
+            jrj_fail(mut j, .Busy, "Wait for every candidate to finish before comparing them.")
+            return false
+        }
+    }
+
+    let has_selection = false
+    let sel_agent = ""
+    let sel_model = ""
+    let sel_effort: Option<str> = .None
+    let sel_fast: Option<bool> = .None
+    let sel_mode: Option<protocol.ExperimentJudgeMode> = .None
+    if selection is .Some(sel) {
+        has_selection = true
+        sel_agent = sel.agent_kind.clone()
+        sel_model = sel.model.clone()
+        sel_effort = sel.effort.clone()
+        sel_fast = sel.fast
+        sel_mode = sel.mode
+    }
+    let agents = c.judge_agents(project_location)
+    if agents.is_empty() {
+        jrj_fail(mut j, .Unavailable, "None of these agents can run the AI comparison.")
+        return false
+    }
+    let chosen: Option<u64> = .None
+    if has_selection {
+        for i in 0..agents.len() {
+            let provider = agents[i]
+            if c.providers[provider].kind == sel_agent {
+                chosen = .Some(provider)
+                break
+            }
+        }
+    } else {
+        for i in 0..agents.len() {
+            let provider = agents[i]
+            let kind = c.providers[provider].kind.clone()
+            let offered = for ci in 0..record.candidates.len() {
+                if record.candidates[ci].agent_kind == kind { break true }
+            } else { false }
+            if offered {
+                chosen = .Some(provider)
+                break
+            }
+        }
+        if chosen is .None { chosen = .Some(agents[0]) }
+    }
+    let .Some(provider_index) = chosen else {
+        jrj_fail(mut j, .Unavailable, "None of these agents can run the AI comparison.")
+        return false
+    }
+    let judge = c.providers[provider_index].clone()
+    let thread_model = ""
+    let thread_effort: Option<str> = .None
+    let thread_fast: Option<bool> = .None
+    for ti in 0..c.workspace.threads.len() {
+        let thread = c.workspace.threads[ti].clone()
+        if thread.provider != judge.kind { continue }
+        if record.candidate_index(thread.id) is .None { continue }
+        thread_model = jrj_config_text(thread.config, "model") ?? ""
+        thread_effort = jrj_config_text(thread.config, "effort")
+        thread_fast = jrj_config_bool(thread.config, "fast")
+        break
+    }
+    let judge_model = if has_selection { sel_model.clone() } else { thread_model }
+    let judge_effort = if has_selection && sel_effort is .Some(_) { sel_effort } else { thread_effort }
+    let judge_fast = if has_selection && sel_fast is .Some(_) { sel_fast } else { thread_fast }
+    let mode = match sel_mode {
+        .Some(value) => value
+        .None => protocol.ExperimentJudgeMode.Changes
+    }
+    let judge_label = if judge_model.is_empty() {
+        judge.name.clone()
+    } else {
+        "${judge.name} · ${judge_model}"
+    }
+    let wire_selection = jrj_selection_wire(judge_model, judge_effort, judge_fast)
+
+    j.mode = mode
+    j.owner = CatalogAuthority.capture(c)
+    j.experiment_revision = experiments.revision.clone()
+    j.experiment_seq = experiments.revision_seq
+    j.judge_agent_kind = judge.kind.clone()
+    j.judge_label = judge_label.clone()
+    j.judge_model = judge_model.clone()
+    j.judge_effort = judge_effort
+    j.judge_fast = judge_fast
+    j.experiment = .Some(record.clone())
+    j.project_location = project_location.clone()
+    j.captured_slots.clear()
+    j.response_slots.clear()
+    j.captured_next = 0
+    j.response_next = 0
+    for i in 0..record.candidates.len() {
+        j.candidate_order.push(record.candidates[i].thread_id.clone())
+        j.captured_slots.push(.None)
+        j.response_slots.push(.None)
+    }
+    j.progress.push(JudgeReviewProgress { kind: .Capturing, mode })
+
+    if mode == .Responses {
+        let placeholders: Vec<protocol.JudgeReviewResponseValue> = []
+        for i in 0..record.candidates.len() {
+            placeholders.push(protocol.JudgeReviewResponseValue {
+                thread_id: record.candidates[i].thread_id.clone(), response: ""
+            })
+        }
+        let checked = protocol.judge_review_judge_payload(record, project_location,
+            judge.kind, wire_selection, mode, .Some(placeholders))
+        if checked is .None {
+            jrj_fail(mut j, .Invalid, "The judge request could not be prepared.")
+            return false
+        }
+        let readers: Vec<JudgeReviewRead> = []
+        for i in 0..record.candidates.len() {
+            let thread_id = record.candidates[i].thread_id.clone()
+            let reader = JudgeReviewRead.new(thread_id)
+            let started = judge_review_read_start(mut reader, mut c)
+            if !started {
+                for pi in 0..readers.len() {
+                    let old = readers[pi].clone()
+                    judge_review_read_cancel(mut old, mut c)
+                }
+                let kind = if reader.error_kind == .Permission { JudgeReviewErrorKind.Permission } else { JudgeReviewErrorKind.Stale }
+                let message = if reader.error.is_empty() { "The candidate response read failed." } else { reader.error.clone() }
+                jrj_fail(mut j, kind, message)
+                j.error_thread_id = thread_id.clone()
+                return false
+            }
+            readers.push(reader)
+        }
+        j.responses = move readers
+        j.active = true
+        j.phase = .ReadingResponses
+        j.completed = false
+        j.succeeded = false
+        return true
+    }
+
+    let built = protocol.judge_review_judge_payload(record, project_location,
+        judge.kind, wire_selection, mode, .None)
+    let .Some(payload) = built else {
+        jrj_fail(mut j, .Invalid, "The judge request could not be prepared.")
+        return false
+    }
+    let generation = j.generation
+    if !jrj_queue_effect(mut j, c, .JudgeSnapshot, experiment_id.clone(), payload.clone(), generation) {
+        jrj_fail(mut j, .Invalid, "The judge request could not be prepared.")
+        return false
+    }
+    j.judge_payload = payload
+    j.active = true
+    j.phase = .WaitingDesktop
+    j.completed = false
+    j.succeeded = false
+    true
+}

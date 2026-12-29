@@ -1,0 +1,134 @@
+namespace state
+
+pub fn TrialLaunch.after_failed_plans(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    if l.prepared_indices.len() < 2 || !l.failed_cleanup_complete {
+        if !l.prepared_indices.is_empty() {
+            l.start_cleanup(.PreparedRollback)
+            return
+        }
+        l.cleanup_complete = l.failed_cleanup_complete
+        l.mark_all_rows_error()
+        if !l.cleanup_complete {
+            l.send_partial_cleanup(mut c, mut experiments)
+        } else {
+            l.send_remove_command(mut c, mut experiments)
+        }
+        return
+    }
+    for idx in l.failed_indices.clone() {
+        let thread_id = if l.plan is .Some(plan) { plan.candidates[idx].thread_id.clone() } else { "" }
+        if l.row_index(thread_id) is .Some(ri) {
+            let row = l.rows[ri].clone()
+            protocol.trial_launch_row_error(mut row, l.input.now)
+            l.rows[ri] = row
+        }
+    }
+    l.queued_prepared = true
+    l.maybe_send_prepared(mut c, mut experiments)
+}
+
+pub fn TrialLaunch.mark_all_rows_error(mut l: TrialLaunch) {
+    for i in 0..l.rows.len() {
+        let row = l.rows[i].clone()
+        protocol.trial_launch_row_error(mut row, l.input.now)
+        l.rows[i] = row
+    }
+}
+
+pub fn TrialLaunch.row_index(l: TrialLaunch, thread_id: str) -> Option<u64> {
+    for i in 0..l.rows.len() {
+        if l.rows[i].id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn TrialLaunch.cleanup_rows_json(l: TrialLaunch) -> str {
+    let .Some(plan) = l.plan.clone() else { return "[]" }
+    let rows: Vec<str> = []
+    for i in 0..plan.candidates.len() {
+        let thread_id = plan.candidates[i].thread_id.clone()
+        if l.cleaned_ids.contains(thread_id.clone()) {
+            rows.push(protocol.trial_launch_removed_row_json(thread_id))
+        } else if l.prepared_indices.contains(i) {
+            let path = l.candidate_paths[i].clone()
+            if !path.is_empty() {
+                rows.push(protocol.trial_launch_worktree_row_json(thread_id, path, plan.candidates[i].worktree_branch.clone()))
+            }
+        }
+    }
+    protocol.trial_launch_rows_json(rows)
+}
+
+pub fn TrialLaunch.maybe_send_prepared(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    if !l.queued_prepared { return }
+    if l.pending_command is .Some(_) { return }
+    let .Some(plan) = l.plan.clone() else { l.queued_prepared = false; return }
+    let .Some(ri) = experiments.find_index(l.experiment_id) else { l.queued_prepared = false; return }
+    let record = experiments.records[ri].clone()
+    let candidates: Vec<protocol.ExperimentCandidate> = []
+    for i in 0..plan.candidates.len() {
+        if l.prepared_indices.contains(i) {
+            candidates.push(protocol.trial_launch_candidate_record(plan.candidates[i], l.candidate_paths[i], .Owned))
+        } else {
+            candidates.push(protocol.trial_launch_candidate_record(plan.candidates[i], "", .Removed))
+        }
+    }
+    record.candidates = candidates
+    record.updated_at = l.input.now.clone()
+    let rows_json = l.cleanup_rows_json()
+    let body = protocol.replace_body(experiments.revision, record.encode(), rows_json)
+    let path = "/api/experiments/${protocol.encode_param(l.experiment_id)}/command"
+    let command_id = c.identity("experiment")
+    l.phase = .PreparedCommit
+    l.queued_prepared = false
+    let _ = l.send_command(mut c, mut experiments, .Prepared, command_id, path, body, .Some(record), "")
+}
+
+pub fn TrialLaunch.send_partial_cleanup(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    if l.pending_command is .Some(_) {
+        l.queued_partial = true
+        return
+    }
+    let .Some(plan) = l.plan.clone() else { return }
+    let .Some(ri) = experiments.find_index(l.experiment_id) else { return }
+    let record = experiments.records[ri].clone()
+    let candidates: Vec<protocol.ExperimentCandidate> = []
+    for i in 0..plan.candidates.len() {
+        let thread_id = plan.candidates[i].thread_id.clone()
+        if l.cleaned_ids.contains(thread_id) {
+            candidates.push(protocol.trial_launch_candidate_record(plan.candidates[i], "", .Removed))
+        } else if l.prepared_indices.contains(i) {
+            candidates.push(protocol.trial_launch_candidate_record(plan.candidates[i], l.candidate_paths[i], .Owned))
+        } else {
+            candidates.push(protocol.trial_launch_candidate_record(plan.candidates[i], "", .Pending))
+        }
+    }
+    record.candidates = candidates
+    record.updated_at = l.input.now.clone()
+    let rows_json = l.cleanup_rows_json()
+    let body = protocol.replace_body(experiments.revision, record.encode(), rows_json)
+    let path = "/api/experiments/${protocol.encode_param(l.experiment_id)}/command"
+    let command_id = c.identity("experiment")
+    l.queued_partial = false
+    l.phase = .CleanupCommit
+    let _ = l.send_command(mut c, mut experiments, .PartialCleanup, command_id, path, body, .Some(record), "")
+}
+
+pub fn TrialLaunch.send_remove_command(mut l: TrialLaunch, mut c: Connection, mut experiments: Experiments) {
+    if l.pending_command is .Some(_) {
+        l.queued_remove = true
+        return
+    }
+    let built: Option<str> = try protocol.remove_body(experiments.revision, "delete")
+    let .Some(body) = built else {
+        l.command_terminal(mut c, mut experiments, .Remove, false, "The desktop's own server refused the change.")
+        return
+    }
+    let path = "/api/experiments/${protocol.encode_param(l.experiment_id)}/command"
+    let command_id = c.identity("experiment")
+    l.queued_remove = false
+    l.phase = .Removal
+    let _ = l.send_command(mut c, mut experiments, .Remove, command_id, path, body, .None, "")
+}
+
+// ── Launch stage ───────────────────────────────────────────────────────────

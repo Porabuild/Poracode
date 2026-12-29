@@ -1,0 +1,335 @@
+namespace protocol
+
+priv fn mbs_conversation_item_text_checked(item: MentionBridgeRuntimeItem) -> str fails { std.json.Bad } {
+    let has_assistant = item.kind == "assistant_message"
+    let assistant_opt: Option<str> = if has_assistant { .Some(mbs_assistant_display_checked(item)?) } else { .None }
+    let streamed = trim_js(mbs_streams_joined(item.streams))
+    if !streamed.is_empty() && assistant_opt is .None { return move streamed }
+    if !mbs_payload_valid(item.payload) {
+        match assistant_opt {
+            .Some(value) => return trim_js(value),
+            .None => return ""
+        }
+    }
+    let root = std.json.Cursor.new(item.payload)
+    let payload_text = ""
+    let walk = root.field("content")?
+    while walk.next_elem()? is .Some(block) {
+        if !(block.kind()? is .Object) { continue }
+        payload_text.push(mbs_conversation_block_text(block, has_assistant)?)
+    }
+    let payload_trimmed = trim_js(payload_text)
+    let out = ""
+    if assistant_opt is .Some(value) {
+        let trimmed = trim_js(value)
+        if !trimmed.is_empty() { out.push(trimmed) }
+    }
+    if !payload_trimmed.is_empty() {
+        if !out.is_empty() { out.push("\n") }
+        out.push(payload_trimmed)
+    }
+    move out
+}
+
+/// Display text for one persisted runtime item, matching local conversation
+/// reads: live stream during streaming, completed authoritative payload when
+/// marked, otherwise the stream then payload content blocks.
+pub fn mention_bridge_conversation_item_text(item: MentionBridgeRuntimeItem) -> str {
+    let text: Option<str> = try mbs_conversation_item_text_checked(item)
+    text ?? ""
+}
+
+/// Project one conversation item with UTF-16-bounded text. An overlong text is
+/// truncated to `max_chars` plus an ellipsis marker; empty text is omitted.
+pub fn mention_bridge_project_conversation_item(item: MentionBridgeRuntimeItem,
+    max_chars: u64) -> MentionBridgeConversationProjection {
+    let text = mention_bridge_conversation_item_text(item)
+    let projection = MentionBridgeConversationProjection {
+        item_id: item.id.clone(),
+        role: if item.kind == "user_message" { "user" } else { "assistant" },
+        kind: item.kind.clone(),
+        state: item.state.clone()
+    }
+    if !text.is_empty() {
+        projection.has_text = true
+        if utf16_len(text) > max_chars {
+            projection.text = "${side_chat_slice_head(text, max_chars)}…"
+            projection.truncated = true
+        } else {
+            projection.text = move text
+        }
+    }
+    move projection
+}
+
+// ---- snapshot transcript rows ----
+
+priv fn mbs_truncate_head(text: str, maximum: u64) -> str {
+    if utf16_len(text) <= maximum { return text.clone() }
+    "${side_chat_slice_head(text, maximum)}\n[message truncated]"
+}
+
+priv fn mbs_truncate_tail(text: str, maximum: u64) -> str {
+    if utf16_len(text) <= maximum { return text.clone() }
+    "[message truncated]\n${side_chat_slice_tail(text, maximum)}"
+}
+
+priv fn mbs_transcript_block_text(block: std.json.Cursor, include_text: bool) -> str fails { std.json.Bad } {
+    if !(block.kind()? is .Object) { return "" }
+    let .Some(kind_value) = block.get_field("kind")? else { return "" }
+    if !(kind_value.kind()? is .Str) { return "" }
+    let kind = kind_value.as_str()?
+    if include_text && kind == "text" {
+        let .Some(text) = block.get_field("text")? else { return "" }
+        if text.kind()? is .Str { return text.as_str()? }
+    }
+    if kind == "file" {
+        if block.get_field("path")? is .Some(path) {
+            if path.kind()? is .Str { return "@${path.as_str()?}" }
+        }
+    } else if kind == "mcp" {
+        if block.get_field("name")? is .Some(name) {
+            if name.kind()? is .Str { return "@${name.as_str()?}" }
+        }
+    } else if kind == "thread" {
+        let .Some(title) = block.get_field("title")? else { return "" }
+        if !(title.kind()? is .Str) { return "" }
+        let .Some(thread_id) = block.get_field("threadId")? else { return "" }
+        if !(thread_id.kind()? is .Str) { return "" }
+        let label = title.as_str()?
+        if label.is_empty() { label = thread_id.as_str()? }
+        return "@$label"
+    } else if kind == "image" {
+        if block.get_field("path")? is .Some(path) {
+            if path.kind()? is .Str { return "@${path.as_str()?}" }
+        }
+        if block.get_field("name")? is .Some(name) {
+            if name.kind()? is .Str { return "[image: ${name.as_str()?}]" }
+        }
+        return "[image]"
+    }
+    ""
+}
+
+priv fn mbs_payload_blocks_text_checked(payload: str, include_text: bool) -> str
+    fails { std.json.Bad } {
+    if payload.is_empty() { return "" }
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return "" }
+    let .Some(content) = root.get_field("content")? else { return "" }
+    if !(content.kind()? is .Array) { return "" }
+    let parts: Vec<str> = []
+    let walk = root.field("content")?
+    while walk.next_elem()? is .Some(block) {
+        let part = mbs_transcript_block_text(block, include_text)?
+        if !part.is_empty() { parts.push(move part) }
+    }
+    std.text.join(parts, "\n")
+}
+
+priv fn mbs_payload_blocks_text(payload: str, include_text: bool) -> str {
+    let text: Option<str> = try mbs_payload_blocks_text_checked(payload, include_text)
+    text ?? ""
+}
+
+priv fn mbs_payload_string_checked(payload: str, key: str) -> str fails { std.json.Bad } {
+    if payload.is_empty() { return "" }
+    let root = std.json.Cursor.new(payload)
+    if !(root.kind()? is .Object) { return "" }
+    let .Some(value) = root.get_field(key)? else { return "" }
+    if value.kind()? is .Str { return value.as_str()? }
+    ""
+}
+
+priv fn mbs_payload_string(payload: str, key: str) -> str {
+    let text: Option<str> = try mbs_payload_string_checked(payload, key)
+    text ?? ""
+}
+
+priv fn mbs_format_row_checked(item: MentionBridgeRuntimeItem, max_message_chars: u64)
+    -> Option<MbsTranscriptRow> fails { std.json.Bad } {
+    if item.kind == "user_message" {
+        let text = mbs_payload_blocks_text_checked(item.payload, true)?
+        if text.is_empty() { return .None }
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "User:\n${mbs_truncate_head(text, max_message_chars)}",
+            is_user_message: true
+        })
+    }
+    if item.kind == "assistant_message" {
+        let display = mbs_assistant_display_checked(item)?
+        let references = mbs_payload_blocks_text_checked(item.payload, false)?
+        let parts: Vec<str> = []
+        if !display.is_empty() { parts.push(display) }
+        if !references.is_empty() { parts.push(references) }
+        let text = std.text.join(parts, "\n")
+        if text.is_empty() { return .None }
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "Assistant:\n${mbs_truncate_tail(text, max_message_chars)}",
+            is_user_message: false
+        })
+    }
+    if item.kind == "plan" {
+        if item.payload.is_empty() { return .None }
+        let root = std.json.Cursor.new(item.payload)
+        if !(root.kind()? is .Object) { return .None }
+        let .Some(steps) = root.get_field("steps")? else { return .None }
+        if !(steps.kind()? is .Array) { return .None }
+        let lines: Vec<str> = []
+        let walk = root.field("steps")?
+        while walk.next_elem()? is .Some(step) {
+            if !(step.kind()? is .Object) { continue }
+            let .Some(raw_step) = step.get_field("step")? else { continue }
+            if !(raw_step.kind()? is .Str) { continue }
+            let status = "pending"
+            if step.get_field("status")? is .Some(value) {
+                if value.kind()? is .Str { status = value.as_str()? }
+            }
+            lines.push("- [$status] ${raw_step.as_str()?}")
+        }
+        if lines.is_empty() { return .None }
+        let joined = std.text.join(lines, "\n")
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "Plan:\n${mbs_truncate_tail(joined, max_message_chars)}"
+        })
+    }
+    if item.kind == "goal" {
+        let objective = mbs_payload_string_checked(item.payload, "objective")?
+        if objective.is_empty() { return .None }
+        let status_value = mbs_payload_string_checked(item.payload, "status")?
+        let status = if status_value.is_empty() { "" } else { " ($status_value)" }
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "Goal$status:\n${mbs_truncate_head(objective, max_message_chars)}"
+        })
+    }
+    if item.kind == "error" {
+        let message = mbs_payload_string_checked(item.payload, "message")?
+        if message.is_empty() { return .None }
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "Error:\n${mbs_truncate_head(message, max_message_chars)}"
+        })
+    }
+    if item.kind == "provider_handoff" {
+        let from = mbs_payload_string_checked(item.payload, "fromAgentKind")?
+        let to = mbs_payload_string_checked(item.payload, "toAgentKind")?
+        if from.is_empty() || to.is_empty() { return .None }
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "[Thread switched provider: $from → $to]"
+        })
+    }
+    if item.kind == "model_switch" {
+        let from = mbs_payload_string_checked(item.payload, "fromModel")?
+        let to = mbs_payload_string_checked(item.payload, "toModel")?
+        if from.is_empty() || to.is_empty() { return .None }
+        return .Some(MbsTranscriptRow {
+            tier: "conversation",
+            text: "[Thread switched model: $from → $to]"
+        })
+    }
+    if item.kind == "command_execution" {
+        let command = mbs_payload_string_checked(item.payload, "command")?
+        if command.is_empty() { return .None }
+        return .Some(MbsTranscriptRow {
+            tier: "activity",
+            text: mbs_truncate_head("Command: $command", MENTION_BRIDGE_HANDOFF_ACTIVITY_MAX_CHARS)
+        })
+    }
+    if item.kind == "file_change" {
+        let path = mbs_payload_string_checked(item.payload, "path")?
+        if path.is_empty() { return .None }
+        let kind = mbs_payload_string_checked(item.payload, "changeKind")?
+        let label = if kind.is_empty() { "change" } else { kind }
+        return .Some(MbsTranscriptRow {
+            tier: "activity",
+            text: mbs_truncate_head("File $label: $path", MENTION_BRIDGE_HANDOFF_ACTIVITY_MAX_CHARS)
+        })
+    }
+    .None
+}
+
+priv fn mbs_format_row(item: MentionBridgeRuntimeItem, max_message_chars: u64)
+    -> Option<MbsTranscriptRow> {
+    let row: Option<Option<MbsTranscriptRow>> = try mbs_format_row_checked(item, max_message_chars)
+    match row {
+        .Some(value) => value,
+        .None => .None
+    }
+}
+
+priv fn mbs_join_rows(rows: Vec<MbsTranscriptRow>, kept: Vec<u8>) -> str {
+    let parts: Vec<str> = []
+    let has_previous = false
+    let previous = 0u64
+    for position in 0..rows.len() {
+        if kept[position] == 0 { continue }
+        if !has_previous {
+            if position > 0 { parts.push("[earlier turns omitted]") }
+        } else if position > previous + 1 {
+            parts.push("[turns omitted]")
+        }
+        parts.push(rows[position].text.clone())
+        has_previous = true
+        previous = position
+    }
+    std.text.join(parts, "\n\n")
+}
+
+/// Format top-level runtime items into a budget-bounded plain-text transcript.
+/// The first user message is kept first, then conversation rows newest-first,
+/// then activity rows newest-first; gaps are marked explicitly.
+pub fn mention_bridge_format_transcript(items: Vec<MentionBridgeRuntimeItem>,
+    max_chars: u64) -> Option<str> {
+    let top: Vec<MentionBridgeRuntimeItem> = []
+    for item in items {
+        if !item.parent_item_id.is_empty() { continue }
+        top.push(item.clone())
+    }
+    if top.is_empty() { return .None }
+    let message_budget = std.num.min(MENTION_BRIDGE_HANDOFF_MESSAGE_MAX_CHARS,
+        if max_chars > 100 { max_chars - 100 } else { 0 })
+    let rows: Vec<MbsTranscriptRow> = []
+    for item in top {
+        let formatted = mbs_format_row(item, message_budget)
+        if formatted is .Some(row) {
+            if !trim_js(row.text).is_empty() { rows.push(row.clone()) }
+        }
+    }
+    if rows.is_empty() { return .None }
+    let kept: Vec<u8> = []
+    for _ in 0..rows.len() { kept.push(0u8) }
+    // Match selectRows: a row costs text + ROW_SEPARATOR + (ROW_SEPARATOR +
+    // leading gap marker), so reserve 2 + 2 + marker bytes on every row.
+    let allowance = 4u64 + utf16_len("[earlier turns omitted]")
+    let used = 0u64
+    for i in 0..rows.len() {
+        if rows[i].is_user_message {
+            let cost = utf16_len(rows[i].text) + allowance
+            if used + cost <= max_chars {
+                kept[i] = 1
+                used += cost
+            }
+            break
+        }
+    }
+    let tiers = ["conversation", "activity"]
+    for tier in tiers {
+        let position = rows.len()
+        while position > 0 {
+            position -= 1
+            if rows[position].tier != tier || kept[position] != 0 { continue }
+            let cost = utf16_len(rows[position].text) + allowance
+            if used + cost > max_chars { break }
+            kept[position] = 1
+            used += cost
+        }
+    }
+    let transcript = mbs_join_rows(rows, kept)
+    if trim_js(transcript).is_empty() { return .None }
+    .Some(move transcript)
+}

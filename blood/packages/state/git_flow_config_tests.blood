@@ -1,0 +1,319 @@
+namespace state
+
+priv fn gfc_loc() -> str {
+    "{\"kind\":\"posix\",\"path\":\"/shared/checkout\"}"
+}
+
+priv fn gfc_defaults() -> std.OrderedMap<str, GitFlowTaskDefaults> {
+    std.OrderedMap.new<str, GitFlowTaskDefaults>()
+}
+
+priv fn gfc_agent_spec(
+    kind: str,
+    model_id: str,
+    installed: bool,
+    auth: str,
+    one_shot: bool,
+    rank: Option<u64>,
+) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    let models = if model_id.is_empty() { "[]" }
+        else { "[{\"id\":${std.json.encode(model_id)},\"label\":\"Model\"}]" }
+    let caps = "{\"models\":$models,\"efforts\":[\"high\"],\"modelEfforts\":{},\"defaultEffort\":\"high\",\"supportsOneShot\":${std.json.encode(one_shot)},\"presentationMode\":\"terminal\""
+    if rank is .Some(value) { caps.push(",\"utilityRank\":$value") }
+    caps.push("}")
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":\"Fixture\",\"installed\":${std.json.encode(installed)},\"authState\":${std.json.encode(auth)},\"capabilities\":$caps}"
+    agent(std.json.Cursor.new(raw))?
+}
+
+priv fn gfc_agent(kind: str, model_id: str) -> Agent fails { std.json.Bad, protocol.Rejection } {
+    gfc_agent_spec(kind, model_id, true, "authenticated", true, .None)?
+}
+
+priv fn gfc_binding(model: str, owner: str) -> str {
+    "{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":${std.json.encode(owner)},\"presentationMode\":\"terminal\"},\"model\":${std.json.encode(model)},\"inertValues\":{\"fast\":false}}"
+}
+
+priv fn gfc_with_binding(actual: str, model: str, with_binding: bool, owner: str) -> str {
+    if !with_binding { return actual.clone() }
+    let base = actual[0..actual.len() - 1].clone()
+    "$base,\"selectionBinding\":${gfc_binding(model, owner)}}"
+}
+
+priv fn gfc_conflict_settings(native_sel: str, wsl_sel: str, wsl_model: str) -> str {
+    let body = "{\"conflictResolverProvider\":\"auto\",\"conflictResolverModel\":\"stale\",\"conflictResolverEffort\":\"stale\",\"conflictResolverFast\":true,\"conflictResolverPresentationMode\":\"terminal\",\"wslConflictResolverProvider\":\"auto\",\"wslConflictResolverModel\":${std.json.encode(wsl_model)},\"wslConflictResolverEffort\":\"\",\"wslConflictResolverFast\":false,\"wslConflictResolverPresentationMode\":\"terminal\""
+    if !native_sel.is_empty() { body.push(",\"conflictResolverSelection\":$native_sel") }
+    if !wsl_sel.is_empty() { body.push(",\"wslConflictResolverSelection\":$wsl_sel") }
+    body.push("}")
+    move body
+}
+
+priv fn gfc_commit_settings(selection: str) -> str {
+    let body = "{\"commitGenProvider\":\"auto\",\"commitGenModel\":\"stale\",\"commitGenEffort\":\"stale\",\"commitGenFast\":true,\"gitTextLanguage\":\"\",\"wslCommitGenProvider\":\"auto\",\"wslCommitGenModel\":\"stale-wsl\",\"wslCommitGenEffort\":\"stale\",\"wslCommitGenFast\":true"
+    if !selection.is_empty() { body.push(",\"commitGenSelection\":$selection") }
+    body.push("}")
+    move body
+}
+
+priv fn gfc_wsl_commit_settings(native_selection: str, wsl_selection: str) -> str {
+    let body = "{\"commitGenProvider\":\"auto\",\"commitGenModel\":\"stale\",\"commitGenEffort\":\"stale\",\"commitGenFast\":true,\"wslCommitGenProvider\":\"auto\",\"wslCommitGenModel\":\"stale-wsl\",\"wslCommitGenEffort\":\"stale\",\"wslCommitGenFast\":true"
+    if !native_selection.is_empty() { body.push(",\"commitGenSelection\":$native_selection") }
+    if !wsl_selection.is_empty() { body.push(",\"wslCommitGenSelection\":$wsl_selection") }
+    body.push("}")
+    move body
+}
+
+priv fn gfc_selection_raw(payload: str) -> str {
+    let parsed: Option<str> = try {
+        let row = std.json.Cursor.new(payload)
+        let value = row.field("selection")?
+        .Some(std.text.from_utf8_slice(value.raw()?) ?? "")
+    } catch { std.json.Bad { .. } => .None }
+    parsed ?? ""
+}
+
+test "git-flow conflict resolver: canonical settings project one launch config for both dispatch paths without binding" {
+    let agents: Vec<Agent> = []
+    agents.push(gfc_agent("fixture-native", "default")?)
+    let defaults = gfc_defaults()
+    let cases: Vec<(str, str, str)> = [
+        ("{\"model\":\"uncatalogued\"}",
+         "{\"model\":\"uncatalogued\",\"approvalPolicy\":\"bypassPermissions\"}", "uncatalogued")
+        ("{\"model\":\"uncatalogued\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\"}",
+         "{\"model\":\"uncatalogued\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\",\"approvalPolicy\":\"bypassPermissions\"}",
+         "uncatalogued")
+        ("{\"model\":\"uncatalogued\",\"effort\":\"custom\",\"fast\":true,\"thinking\":true,\"contextSize\":\"large\"}",
+         "{\"model\":\"uncatalogued\",\"effort\":\"custom\",\"fast\":true,\"thinking\":true,\"contextSize\":\"large\",\"approvalPolicy\":\"bypassPermissions\"}",
+         "uncatalogued")
+        ("{\"model\":\"\"}", "{\"model\":\"default\",\"approvalPolicy\":\"bypassPermissions\"}", "")
+    ]
+    for i in 0..cases.len() {
+        let (actual, expected_config, binding_model) = cases[i]
+        let canonical = if binding_model.is_empty() {
+            actual.clone()
+        } else {
+            gfc_with_binding(actual, binding_model, true, "fixture-native")
+        }
+        let settings = gfc_conflict_settings(canonical, "", "")
+        assert git_flow_conflict_can_resolve(agents, settings, "posix", defaults)
+        // External resolver-thread callback path.
+        let external_launch = git_flow_conflict_launch(agents, settings, "posix", ["file.ts"], "", "", defaults)
+        assert external_launch is .Some(_)
+        let .Some(external) = external_launch else { assert false; return }
+        assert external.agent_kind == "fixture-native"
+        assert external.config_json() == expected_config
+        assert external.presentation_mode == "terminal"
+        assert external.prompt.contains("Files:\n- file.ts")
+        assert !external.config_json().contains("selectionBinding")
+        assert !external.config_json().contains("selection")
+        assert external.existing_worktree_path is .None && external.worktree_branch is .None
+        // Direct thread-store launch path resolves the same typed input.
+        let direct_launch = git_flow_conflict_launch(agents, settings, "posix", ["file.ts"], "", "", defaults)
+        let .Some(direct) = direct_launch else { assert false; return }
+        assert direct.config_json() == expected_config && direct.agent_kind == "fixture-native"
+        assert direct.config_json() == external.config_json()
+        // A canonical model-empty tuple still resolves the advertised default.
+        if binding_model.is_empty() {
+            assert std.json.Cursor.new(direct.config_json()).field("model")?.as_str()? == "default"
+        }
+    }
+    let none: Vec<Agent> = []
+    assert !git_flow_conflict_can_resolve(none, gfc_conflict_settings("", "", ""), "posix", defaults)
+    assert git_flow_conflict_launch(agents, gfc_conflict_settings("", "", ""), "posix", [], "", "", defaults) is .None
+    let with_worktree = git_flow_conflict_launch(agents, gfc_conflict_settings("", "", ""), "posix", ["dir/a.ts"], "/wt", "feature", defaults)
+    let .Some(wt) = with_worktree else { assert false; return }
+    assert wt.existing_worktree_path == .Some("/wt") && wt.worktree_branch == .Some("feature")
+    assert wt.prompt.contains("- dir/a.ts")
+}
+
+test "git-flow conflict resolver: WSL unset fallback preserves canonical and legacy provenance" {
+    let agents: Vec<Agent> = []
+    agents.push(gfc_agent("fixture-wsl", "default")?)
+    let defaults = gfc_defaults()
+    let modes = ["legacy", "native-canonical", "wsl-canonical", "wsl-legacy"]
+    for mode in modes {
+        let settings = if mode == "legacy" {
+            gfc_conflict_settings("", "", "")
+        } else if mode == "native-canonical" {
+            gfc_conflict_settings("{\"model\":\"native-exact\"}", "", "")
+        } else if mode == "wsl-canonical" {
+            gfc_conflict_settings("", "{\"model\":\"wsl-exact\",\"fast\":false}", "")
+        } else {
+            gfc_conflict_settings("", "", "stale-wsl")
+        }
+        let expected = if mode == "native-canonical" {
+            "{\"model\":\"native-exact\",\"approvalPolicy\":\"bypassPermissions\"}"
+        } else if mode == "wsl-canonical" {
+            "{\"model\":\"wsl-exact\",\"fast\":false,\"approvalPolicy\":\"bypassPermissions\"}"
+        } else {
+            "{\"model\":\"default\",\"effort\":\"high\",\"approvalPolicy\":\"bypassPermissions\"}"
+        }
+        let read = git_flow_read_conflict_settings("wsl", settings)
+        if mode == "native-canonical" {
+            assert read.canonical && read.selection.model == "native-exact" && read.provider == "auto"
+        } else if mode == "wsl-canonical" {
+            assert read.canonical && read.selection.model == "wsl-exact" && read.selection.fast == .Some(false)
+        } else if mode == "wsl-legacy" {
+            assert !read.canonical && read.selection.model == "stale-wsl" && read.provider == "auto"
+        } else {
+            assert !read.canonical && read.selection.model == "stale" && read.provider == "auto"
+        }
+        let launch = git_flow_conflict_launch(agents, settings, "wsl", ["file.ts"], "", "", defaults)
+        let .Some(input) = launch else { assert false; return }
+        assert input.agent_kind == "fixture-wsl"
+        assert input.config_json() == expected
+    }
+}
+
+test "git-flow config: canonical utility selection travels verbatim through commit and summary payloads" {
+    let agent = gfc_agent("fixture-a", "default-a")?
+    let locals = [
+        "{\"model\":\"uncatalogued\"}",
+        "{\"model\":\"uncatalogued\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"\"}",
+        "{\"model\":\"uncatalogued\",\"effort\":\"custom\",\"fast\":true,\"thinking\":true,\"contextSize\":\"large\"}",
+        "{\"model\":\"\"}"
+    ]
+    for i in 0..locals.len() {
+        let actual = locals[i]
+        let has_binding = actual != "{\"model\":\"\"}"
+        let canonical = gfc_with_binding(actual, "uncatalogued", has_binding, "fixture-a")
+        let settings = git_flow_commit_gen_settings(gfc_commit_settings(canonical), false)
+        let selection = git_flow_commit_selection(agent, settings, .None)
+        let expected_selection = if has_binding {
+            canonical.clone()
+        } else {
+            "{\"model\":\"default-a\"}"
+        }
+        let commit_payload = git_flow_generate_commit_message_payload(gfc_loc(), "fixture-a", selection, "")
+        assert gfc_selection_raw(commit_payload) == expected_selection
+        assert std.json.Cursor.new(commit_payload).field("agentKind")?.as_str()? == "fixture-a"
+        assert !commit_payload.contains("\"language\"")
+        let summary_payload = git_flow_generate_pr_summary_payload(GitFlowPrSummaryPayloadInput {
+            location_json: gfc_loc(), agent_kind: "fixture-a", branch: "feature/pipeline"
+            base_branch: "master", selection: selection.clone(), language: "German"
+        })
+        assert gfc_selection_raw(summary_payload) == expected_selection
+        assert std.json.Cursor.new(summary_payload).field("agentKind")?.as_str()? == "fixture-a"
+        assert std.json.Cursor.new(summary_payload).field("branch")?.as_str()? == "feature/pipeline"
+        assert std.json.Cursor.new(summary_payload).field("baseBranch")?.as_str()? == "master"
+        assert std.json.Cursor.new(summary_payload).field("language")?.as_str()? == "German"
+        let parsed = git_flow_selection_parse(canonical)
+        assert parsed is .Some(_)
+        let .Some(binding_selection) = parsed else { assert false; return }
+        if has_binding {
+            assert binding_selection.selection_binding is .Some(_)
+            assert binding_selection.selection_binding is .Some(_)
+        } else {
+            assert binding_selection.selection_binding is .None
+        }
+    }
+}
+
+test "git-flow config: canonical selection requires the closed schema and valid binding" {
+    assert git_flow_selection_parse("{\"model\":\"x\",\"extra\":true}") is .None
+    assert git_flow_selection_parse("{\"model\":\"x\",\"selectionBinding\":{}}") is .None
+    assert git_flow_selection_parse("{\"model\":\"x\",\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture\",\"presentationMode\":\"terminal\"},\"model\":\"x\",\"inertValues\":{}}}") is .None
+    assert git_flow_selection_parse("{\"model\":\"x\",\"selectionBinding\":{\"version\":2,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture\",\"presentationMode\":\"terminal\"},\"model\":\"x\",\"inertValues\":{\"fast\":false}}}") is .None
+    let valid = git_flow_selection_parse("{\"model\":\"x\",\"selectionBinding\":{\"version\":1,\"kind\":\"family-member\",\"owner\":{\"agentKind\":\"fixture\",\"presentationMode\":\"terminal\"},\"model\":\"x\",\"inertValues\":{\"fast\":false}}}")
+    assert valid is .Some(_)
+
+    let agent = gfc_agent("fixture-a", "default-a")?
+    let settings_json = gfc_commit_settings("{\"model\":\"ghost\",\"extra\":true}")
+    let settings = git_flow_commit_gen_settings(settings_json, false)
+    assert settings.canonical is .None
+    let selection = git_flow_commit_selection(agent, settings, .None)
+    assert selection.model == "default-a" && selection.effort == .Some("high") && selection.fast == .Some(false)
+}
+
+test "git-flow config: WSL generation settings use canonical tuple when present and scalar fallback otherwise" {
+    let agent = gfc_agent("fixture-wsl", "default-wsl")?
+    let actual = "{\"model\":\"wsl-exact\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"large\"}"
+    for modern in [true, false] {
+        let wsl_selection = if modern { actual } else { "" }
+        let settings_json = gfc_wsl_commit_settings("{\"model\":\"wrong-native\"}", wsl_selection)
+        let settings = git_flow_commit_gen_settings(settings_json, true)
+        assert settings.provider == "auto" && settings.legacy.model == "stale-wsl"
+        let selection = git_flow_commit_selection(agent, settings, .None)
+        let expected = if modern { actual }
+            else { "{\"model\":\"default-wsl\",\"effort\":\"high\",\"fast\":false}" }
+        let commit_payload = git_flow_generate_commit_message_payload(gfc_loc(), "fixture-wsl", selection, "")
+        assert gfc_selection_raw(commit_payload) == expected
+        assert std.json.Cursor.new(commit_payload).field("agentKind")?.as_str()? == "fixture-wsl"
+        let summary_payload = git_flow_generate_pr_summary_payload(GitFlowPrSummaryPayloadInput {
+            location_json: gfc_loc(), agent_kind: "fixture-wsl", branch: "feature/pipeline"
+            base_branch: "master", selection: selection.clone(), language: ""
+        })
+        assert gfc_selection_raw(summary_payload) == expected
+        assert std.json.Cursor.new(summary_payload).field("agentKind")?.as_str()? == "fixture-wsl"
+    }
+}
+
+test "git-flow config: fallback candidates resolve selection independently per host descriptor" {
+    let a = gfc_agent("fixture-a", "default-a")?
+    let b = gfc_agent("fixture-b", "default-b")?
+    let cases: Vec<(str, str, str)> = [
+        ("", "{\"model\":\"default-a\",\"effort\":\"high\",\"fast\":false}",
+         "{\"model\":\"default-b\",\"effort\":\"high\",\"fast\":false}")
+        ("{\"model\":\"\"}", "{\"model\":\"default-a\"}", "{\"model\":\"default-b\"}")
+        ("{\"model\":\"exact\",\"fast\":false}", "{\"model\":\"exact\",\"fast\":false}",
+         "{\"model\":\"exact\",\"fast\":false}")
+    ]
+    for i in 0..cases.len() {
+        let (selection_json, expected_a, expected_b) = cases[i]
+        let settings = git_flow_commit_gen_settings(gfc_commit_settings(selection_json), false)
+        let sel_a = git_flow_commit_selection(a, settings, .None)
+        let sel_b = git_flow_commit_selection(b, settings, .None)
+        assert sel_a.json() == expected_a
+        assert sel_b.json() == expected_b
+    }
+}
+
+test "git-flow config: host descriptors filter one-shot candidates and honour utility rank and defaults" {
+    let a = gfc_agent_spec("fixture-a", "default-a", true, "authenticated", true, .Some(30))?
+    let b = gfc_agent_spec("fixture-b", "default-b", true, "authenticated", true, .Some(10))?
+    let no_shot = gfc_agent_spec("fixture-interactive", "default-c", true, "authenticated", false, .Some(1))?
+    let no_auth = gfc_agent_spec("fixture-anon", "default-d", true, "missing", true, .Some(2))?
+    let absent = gfc_agent_spec("fixture-absent", "default-e", false, "authenticated", true, .Some(3))?
+    let empty = gfc_agent_spec("fixture-empty", "", true, "authenticated", true, .Some(4))?
+    let all: Vec<Agent> = []
+    all.push(a.clone())
+    all.push(b.clone())
+    all.push(no_shot.clone())
+    all.push(no_auth.clone())
+    all.push(absent.clone())
+    all.push(empty.clone())
+    let defaults = gfc_defaults()
+    let picked = git_flow_commit_candidates(all, "auto", defaults)
+    assert picked.len() == 2 && picked[0].kind == "fixture-b" && picked[1].kind == "fixture-a"
+    let fixed = git_flow_commit_candidates(all, "fixture-a", defaults)
+    assert fixed.len() == 1 && fixed[0].kind == "fixture-a"
+    assert git_flow_conflict_candidates(all, "auto", defaults).len() == 3
+
+    let prefs = std.OrderedMap.new<str, GitFlowTaskDefaults>()
+    prefs.insert("fixture-a", GitFlowTaskDefaults { model: "missing", effort: "" })
+    prefs.insert("fixture-b", GitFlowTaskDefaults { model: "default-b", effort: "" })
+    let preferred = git_flow_commit_candidates(all, "auto", prefs)
+    assert preferred.len() == 1 && preferred[0].kind == "fixture-b"
+    assert git_flow_can_generate_message(all, gfc_commit_settings(""), false, defaults)
+    let only_bad: Vec<Agent> = []
+    only_bad.push(no_shot.clone())
+    assert !git_flow_can_generate_message(only_bad, gfc_commit_settings(""), false, defaults)
+    assert git_flow_agent_utility_rank(picked[0].clone()) == .Some(10u64)
+}
+
+test "git-flow conflict resolver: capability bypass permissions and presentation modes shape the launch" {
+    let raw = "{\"kind\":\"fixture-custom\",\"label\":\"Custom\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":[{\"id\":\"default\",\"label\":\"Default\"}],\"efforts\":[\"high\"],\"modelEfforts\":{},\"defaultEffort\":\"high\",\"supportsOneShot\":true,\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\",\"gui\"],\"bypassPermissions\":{\"approvalPolicy\":\"allow-all\",\"sandboxMode\":\"workspace\"}}}"
+    let agents: Vec<Agent> = []
+    agents.push(agent(std.json.Cursor.new(raw))?)
+    let settings = gfc_conflict_settings("{\"model\":\"native-exact\"}", "", "").replace("\"conflictResolverPresentationMode\":\"terminal\"", "\"conflictResolverPresentationMode\":\"gui\"")
+    let launch = git_flow_conflict_launch(agents, settings, "posix", ["file.ts"], "", "", gfc_defaults())
+    let .Some(input) = launch else { assert false; return }
+    assert input.agent_kind == "fixture-custom" && input.presentation_mode == "gui"
+    assert input.config_json() == "{\"model\":\"native-exact\",\"approvalPolicy\":\"allow-all\",\"sandboxMode\":\"workspace\"}"
+    let raw_terminal = "{\"kind\":\"fixture-custom\",\"label\":\"Custom\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":[{\"id\":\"default\",\"label\":\"Default\"}],\"efforts\":[\"high\"],\"modelEfforts\":{},\"defaultEffort\":\"high\",\"supportsOneShot\":true,\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\"]}}"
+    let terminal_agents: Vec<Agent> = []
+    terminal_agents.push(agent(std.json.Cursor.new(raw_terminal))?)
+    let fallback = git_flow_conflict_launch(terminal_agents, settings, "posix", ["file.ts"], "", "", gfc_defaults())
+    let .Some(second) = fallback else { assert false; return }
+    assert second.presentation_mode == "terminal"
+    assert second.config_json() == "{\"model\":\"native-exact\",\"approvalPolicy\":\"bypassPermissions\"}"
+}

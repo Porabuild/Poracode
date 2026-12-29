@@ -32,6 +32,7 @@ pub struct InputStatusThread {
     pub updated_at: str = ""
     pub archived: bool = false
     pub done: bool = false
+    pub done_at: Option<str> = .None
     pub starred: bool = false
     pub remote_server_id: str = ""
     pub remote_id: str = ""
@@ -64,6 +65,16 @@ pub struct InputStatusSnapshot {
     pub completed_turns: Vec<protocol.InputStatusCompletedTurn> = []
     pub context_usage: Option<str> = .None
     pub background_tasks: Option<Vec<str>> = .None
+}
+
+/// Snapshot arbitration options mirror the shared remote apply contract:
+/// server authority, the last live sequence applied for the same authority,
+/// and whether live frames are held behind the read rather than applied.
+@derive(Copy)
+pub struct InputStatusSnapshotOptions {
+    pub from_server: bool = true
+    pub last_seen_event_seq: Option<u64> = .None
+    pub runtime_frames_held: bool = false
 }
 
 pub struct InputStatusRuntimeSnapshot {
@@ -148,6 +159,8 @@ pub struct InputStatusApplyResult {
     pub rejected_stale_provider: bool = false
     pub rolled_back: bool = false
     pub reconcile_requested: bool = false
+    pub metadata_stale: bool = false
+    pub transcript_stale: bool = false
 }
 
 pub struct InputStatusPendingInput {
@@ -348,6 +361,7 @@ pub fn input_status_thread_from_state(row: Thread) -> InputStatusThread fails { 
     if input_status_json_string(root, "activeTurnStartedAt")? is .Some(value) { result.active_turn_started_at = .Some(value) }
     if input_status_json_string(root, "lastTurnStartedAt")? is .Some(value) { result.last_turn_started_at = .Some(value) }
     if input_status_json_string(root, "lastTurnEndedAt")? is .Some(value) { result.last_turn_ended_at = .Some(value) }
+    if input_status_json_string(root, "doneAt")? is .Some(value) { result.done_at = .Some(value) }
     if input_status_json_string(root, "errorMessage")? is .Some(value) { result.error_message = .Some(value) }
     if input_status_json_string(root, "threadStatusSource")? is .Some(value) { result.thread_status_source = .Some(value) }
     if input_status_json_option_text(root, "interruptedTurn")? is .Some(value) { result.interrupted_turn = value }
@@ -401,6 +415,10 @@ pub fn input_status_thread_to_state(projected: InputStatusThread, base: Thread) 
         .Some(value) => std.json.encode(value)
         .None => "null"
     }
+    let done_at = match projected.done_at {
+        .Some(value) => std.json.encode(value)
+        .None => "null"
+    }
     let agent_instance = if projected.agent_instance_id.is_empty() {
         "null"
     } else { std.json.encode(projected.agent_instance_id) }
@@ -410,7 +428,7 @@ pub fn input_status_thread_to_state(projected: InputStatusThread, base: Thread) 
     let session_options = if projected.has_session_config_options {
         ""
     } else { ",\"sessionConfigOptions\":null" }
-    let patch = "{\"status\":${std.json.encode(projected.status)},\"attention\":${std.json.encode(projected.attention)},\"updatedAt\":${std.json.encode(projected.updated_at)},\"agentKind\":${std.json.encode(projected.provider)},\"agentInstanceId\":$agent_instance,\"config\":$config_json,\"presentationMode\":${std.json.encode(projected.presentation)},\"canResumeWithConfig\":${std.json.encode(projected.can_resume_with_config)},\"sessionRef\":$session,\"activeTurnStartedAt\":$active,\"lastTurnStartedAt\":$last_start,\"lastTurnEndedAt\":$last_end,\"interruptedTurn\":$interrupted,\"errorMessage\":$error,\"threadStatusSource\":$status_source,\"done\":${std.json.encode(projected.done)},\"archived\":${std.json.encode(projected.archived)},\"starred\":${std.json.encode(projected.starred)}$session_options}"
+    let patch = "{\"status\":${std.json.encode(projected.status)},\"attention\":${std.json.encode(projected.attention)},\"updatedAt\":${std.json.encode(projected.updated_at)},\"agentKind\":${std.json.encode(projected.provider)},\"agentInstanceId\":$agent_instance,\"config\":$config_json,\"presentationMode\":${std.json.encode(projected.presentation)},\"canResumeWithConfig\":${std.json.encode(projected.can_resume_with_config)},\"sessionRef\":$session,\"activeTurnStartedAt\":$active,\"lastTurnStartedAt\":$last_start,\"lastTurnEndedAt\":$last_end,\"interruptedTurn\":$interrupted,\"errorMessage\":$error,\"threadStatusSource\":$status_source,\"done\":${std.json.encode(projected.done)},\"doneAt\":$done_at,\"archived\":${std.json.encode(projected.archived)},\"starred\":${std.json.encode(projected.starred)}$session_options}"
     let raw = if base.raw.is_empty() { "" } else {
         merge(base.raw, patch) ?? base.raw.clone()
     }
@@ -425,6 +443,7 @@ pub fn input_status_thread_to_state(projected: InputStatusThread, base: Thread) 
         provider: projected.provider.clone(), directories: base.directories.clone(),
         worktree: base.worktree.clone(), config: projected.config.clone(),
         error: error_text, last_ended:projected.last_turn_ended_at.clone() ?? "",
+        turn_started: projected.active_turn_started_at.clone() ?? "", last_started: projected.last_turn_started_at.clone() ?? "",
         done: projected.done, archived: projected.archived, starred: projected.starred,
         age: base.age.clone(), search: base.search.clone(), project_name: base.project_name.clone(),
         presentation: projected.presentation.clone(), status: projected.status.clone(),
@@ -446,7 +465,8 @@ pub fn input_status_thread_equal(a: InputStatusThread, b: InputStatusThread) -> 
         a.agent_instance_id == b.agent_instance_id &&
         input_status_config_equal(a.config, b.config) && a.presentation == b.presentation &&
         a.status == b.status && a.attention == b.attention && a.updated_at == b.updated_at &&
-        a.archived == b.archived && a.done == b.done && a.starred == b.starred &&
+        a.archived == b.archived && a.done == b.done && a.done_at == b.done_at &&
+        a.starred == b.starred &&
         a.remote_server_id == b.remote_server_id && a.remote_id == b.remote_id &&
         a.can_resume_with_config == b.can_resume_with_config && a.session_ref == b.session_ref &&
         a.active_turn_started_at == b.active_turn_started_at &&
@@ -512,6 +532,21 @@ pub fn input_status_turn_timing(
 priv fn input_status_time_ms(value: str) -> Option<i64> {
     let parsed = std.time.parse_rfc3339(value) catch { std.Malformed { .. } => return .None }
     .Some(parsed.ns / 1000000)
+}
+
+/// Merge a live or host session reference. When the native session id and
+/// opaque execution identity both agree, keep the stored reference (and its
+/// discovery time); a changed id or execution identity adopts the incoming one.
+pub fn input_status_merge_session_ref(
+    existing: Option<InputStatusSessionRef>, incoming: Option<InputStatusSessionRef>,
+) -> Option<InputStatusSessionRef> {
+    let .Some(next) = incoming else { return existing.clone() }
+    let .Some(current) = existing else { return incoming.clone() }
+    if current.provider_session_id == next.provider_session_id &&
+        current.execution_identity == next.execution_identity {
+        return existing.clone()
+    }
+    incoming.clone()
 }
 
 /// Keep the local admission time when a host row confirms the same live turn.

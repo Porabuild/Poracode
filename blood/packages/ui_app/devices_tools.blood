@@ -1,0 +1,184 @@
+namespace ui_app
+
+priv fn devices_tools_select(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, field: str,
+    label: str, picker: hero.PickerState, width: f32, busy: bool) {
+    v.col(key, ui.Box { gap: 4.0, w: .Fixed(width) }) { mut v =>
+        hero.label(mut v, "caption", s.catalog.text(label), false, hero.theme.Theme { font_sm: 12.0, foreground: t.muted, ..t })
+        let owner = v.scope_id().child("select")
+        app_select(s,mut v, "select", s.catalog.text(label), picker, settings_field(t, false), hero.Picker {
+            width, rows: 5, disabled: busy,
+        }) { move event =>
+            .Devices(.Pick { field: field.clone(), event: picker_event(owner, picker, move event) })
+        }
+    }
+}
+
+priv fn devices_tools_modal(s: Model, mut v: ui.View<Msg>) {
+    if !s.devices.tools_open { return }
+    let session = match s.devices.workspace.session {
+        .Some(value) => value
+        .None => return
+    }
+    let controls = match session.device.controls {
+        .Some(value) => value
+        .None => return
+    }
+    let t = s.theme
+    let busy = s.devices.workspace.busy || session.access != "control"
+    let field_theme = dialog_input_theme(s, t)
+    let supports_open_url = controls.actions.contains("openUrl")
+    let supports_launch = controls.actions.contains("launchApp")
+    let supports_permission = controls.actions.contains("permission")
+    let supports_appearance = controls.actions.contains("appearance")
+    let supports_text_size = controls.actions.contains("textSize")
+    let supports_orientation = controls.actions.contains("orientation")
+    let supports_reduce = controls.actions.contains("reduceMotion")
+    let supports_network = controls.actions.contains("network")
+    let supports_location = controls.actions.contains("location")
+    if compact(s.surface, v.width()) {
+        compact_layer(s, mut v, "device-tools", s.catalog.text("Device settings"), t,
+            hero.Panel { height: 620.0, width: 448.0, padding: 16.0, gap: 12.0, dismiss_outside: true },
+            false, Msg.Devices(.CloseTools)) { mut v =>
+            devices_tools_fields(s, mut v, t, field_theme, busy, supports_open_url, supports_launch,
+                supports_permission, supports_appearance, supports_text_size, supports_orientation,
+                supports_reduce, supports_network, supports_location)
+        }
+    } else {
+        modal(s, mut v, "device-tools", s.catalog.text("Device settings"), t,
+            hero.Panel { height: 620.0, width: 448.0, padding: 16.0, gap: 12.0, dismiss_outside: true },
+            Msg.Devices(.CloseTools)) { mut v =>
+            devices_tools_fields(s, mut v, t, field_theme, busy, supports_open_url, supports_launch,
+                supports_permission, supports_appearance, supports_text_size, supports_orientation,
+                supports_reduce, supports_network, supports_location)
+        }
+    }
+}
+
+priv fn devices_tools_fields(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, field_theme: hero.theme.Theme,
+    busy: bool, supports_open_url: bool, supports_launch: bool,
+    supports_permission: bool, supports_appearance: bool, supports_text_size: bool,
+    supports_orientation: bool, supports_reduce: bool, supports_network: bool, supports_location: bool) {
+    let phone = compact(s.surface, v.width())
+    let two_col = !phone
+    let col_w: f32 = if two_col { 196.0 } else { std.f32.max(120.0, v.width() - 64.0) }
+    let url_valid = protocol.devices_surface_control_json(.OpenUrl { url: s.devices.tools_url.clone() }) is .Some(_)
+    let app_valid = protocol.devices_surface_control_json(.LaunchApp { application_id: s.devices.tools_app.clone() }) is .Some(_)
+    let lat_text = s.devices.tools_lat.trim()
+    let lon_text = s.devices.tools_lon.trim()
+    let loc_valid = !lat_text.is_empty() && !lon_text.is_empty() &&
+        (std.num.parse_f64(lat_text) ?? 999.0) >= -90.0 &&
+        (std.num.parse_f64(lat_text) ?? 999.0) <= 90.0 &&
+        (std.num.parse_f64(lon_text) ?? 999.0) >= -180.0 &&
+        (std.num.parse_f64(lon_text) ?? 999.0) <= 180.0
+    v.scroll("form", ui.Box { max_h: 500.0, gap: 10.0 }) { mut v =>
+        if supports_open_url {
+            v.row("url-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                app_input(s,mut v, "url", s.catalog.text("URL or deep link"), s.devices.tools_url, field_theme,
+                    hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsUrl { value: move value }) }
+                input_enter(mut v, "url", .Devices(.SubmitUrl))
+                app_button(s,mut v, "open", s.catalog.text("Open link"), t, hero.Button {
+                    variant: .Primary, size: .Sm, disabled: busy || !url_valid,
+                }, .Devices(.SubmitUrl))
+            }
+        }
+        if supports_launch || supports_permission {
+            v.col("app-block", ui.Box { gap: 6.0 }) { mut v =>
+                v.row("app-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    app_input(s,mut v, "app", s.catalog.text("App package ID"), s.devices.tools_app, field_theme,
+                        hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsApp { value: move value }) }
+                    input_enter(mut v, "app", .Devices(.SubmitLaunch))
+                    if supports_launch {
+                        app_button(s,mut v, "launch", s.catalog.text("Launch"), t, hero.Button {
+                            variant: .Primary, size: .Sm, disabled: busy || !app_valid,
+                        }, .Devices(.SubmitLaunch))
+                    }
+                }
+                if supports_permission {
+                    v.row("permission-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        v.col("permission-field", ui.Box { gap: 4.0, w: .Fill }) { mut v =>
+                            hero.label(mut v, "caption", s.catalog.text("Permission"), false,
+                                hero.theme.Theme { font_sm: 12.0, foreground: t.muted, ..t })
+                            let owner = v.scope_id().child("select")
+                            app_select(s,mut v, "select", s.catalog.text("Permission"), s.devices.permission,
+                                settings_field(t, false), hero.Picker { width: col_w, rows: 5, disabled: busy }) { move event =>
+                                .Devices(.Pick { field: "permission", event: picker_event(owner, s.devices.permission, move event) })
+                            }
+                        }
+                        app_button(s,mut v, "grant", s.catalog.text("Grant"), t, hero.Button {
+                            variant: .Secondary, size: .Sm, disabled: busy || !app_valid,
+                        }, .Devices(.SubmitPermission { decision: "grant" }))
+                        app_button(s,mut v, "revoke", s.catalog.text("Revoke"), t, hero.Button {
+                            variant: .Secondary, size: .Sm, disabled: busy || !app_valid,
+                        }, .Devices(.SubmitPermission { decision: "revoke" }))
+                    }
+                }
+            }
+        }
+        if supports_appearance || supports_text_size || supports_orientation || supports_reduce || supports_network {
+            if two_col {
+                v.row("selects-row1", ui.Box { gap: 8.0 }) { mut v =>
+                    if supports_appearance {
+                        devices_tools_select(s, mut v, t, "appearance", "appearance", "Device appearance",
+                            s.devices.appearance, col_w, busy)
+                    }
+                    if supports_text_size {
+                        devices_tools_select(s, mut v, t, "text-size", "text_size", "Device text size",
+                            s.devices.text_size, col_w, busy)
+                    }
+                }
+                v.row("selects-row2", ui.Box { gap: 8.0 }) { mut v =>
+                    if supports_orientation {
+                        devices_tools_select(s, mut v, t, "orientation", "orientation", "Device orientation",
+                            s.devices.orientation, col_w, busy)
+                    }
+                    if supports_reduce {
+                        devices_tools_select(s, mut v, t, "reduce-motion", "reduce_motion", "Reduce motion",
+                            s.devices.reduce_motion, col_w, busy)
+                    }
+                }
+                if supports_network {
+                    v.row("selects-row3", ui.Box { gap: 8.0 }) { mut v =>
+                        devices_tools_select(s, mut v, t, "network", "network", "Device network",
+                            s.devices.network, col_w, busy)
+                    }
+                }
+            } else {
+                v.col("selects", ui.Box { gap: 8.0 }) { mut v =>
+                    if supports_appearance {
+                        devices_tools_select(s, mut v, t, "appearance", "appearance", "Device appearance",
+                            s.devices.appearance, col_w, busy)
+                    }
+                    if supports_text_size {
+                        devices_tools_select(s, mut v, t, "text-size", "text_size", "Device text size",
+                            s.devices.text_size, col_w, busy)
+                    }
+                    if supports_orientation {
+                        devices_tools_select(s, mut v, t, "orientation", "orientation", "Device orientation",
+                            s.devices.orientation, col_w, busy)
+                    }
+                    if supports_reduce {
+                        devices_tools_select(s, mut v, t, "reduce-motion", "reduce_motion", "Reduce motion",
+                            s.devices.reduce_motion, col_w, busy)
+                    }
+                    if supports_network {
+                        devices_tools_select(s, mut v, t, "network", "network", "Device network",
+                            s.devices.network, col_w, busy)
+                    }
+                }
+            }
+        }
+        if supports_location {
+            v.row("location", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                app_input(s,mut v, "latitude", s.catalog.text("Latitude"), s.devices.tools_lat, field_theme,
+                    hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsLat { value: move value }) }
+                app_input(s,mut v, "longitude", s.catalog.text("Longitude"), s.devices.tools_lon, field_theme,
+                    hero.Input { size: .Sm, disabled: busy }) { move value => .Devices(.ToolsLon { value: move value }) }
+                app_button(s,mut v, "set-location", s.catalog.text("Set location"), t, hero.Button {
+                    variant: .Primary, size: .Sm, disabled: busy || !loc_valid,
+                }, .Devices(.SubmitLocation))
+            }
+        }
+        hero.text(mut v, "note", s.catalog.text("Changes affect the selected emulator. App permissions depend on its Android version and the permissions requested by the app."),
+            t, hero.Text { size: 12.0, muted: true, width: .Fill, line_height: 18.0 })
+    }
+}

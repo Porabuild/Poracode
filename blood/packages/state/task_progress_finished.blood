@@ -1,0 +1,239 @@
+namespace state
+
+priv fn task_progress_unique_finished_id(existing: [protocol.FinishedTask],
+    task: protocol.Task, finished_at: f64) -> str {
+    let stamp = if task.started_at is .Some(value) {
+        protocol.task_progress_number_text(value)
+    } else {
+        protocol.task_progress_number_text(finished_at)
+    }
+    let base = "${task.task_id}:$stamp"
+    let used = for entry in existing {
+        if entry.id == base { break true }
+    } else { false }
+    if !used { return base }
+    let suffix = 2u64
+    let taken = true
+    while taken {
+        taken = false
+        let candidate = "${base}#${suffix}"
+        for entry in existing {
+            if entry.id == candidate { taken = true; break }
+        }
+        if taken { suffix += 1 }
+    }
+    "${base}#${suffix}"
+}
+
+priv fn task_progress_build_finished(existing: [protocol.FinishedTask], task: protocol.Task,
+    status: str, finished_at: f64) -> protocol.FinishedTask {
+    let category: Option<str> = .None
+    if task.category is .Some(value) && protocol.task_category_valid(value) {
+        category = .Some(value.clone())
+    }
+    let command: Option<str> = .None
+    if task.command is .Some(value) {
+        command = .Some(protocol.task_progress_truncate_utf16(value, protocol.TASK_PROGRESS_MAX_COMMAND_UTF16))
+    }
+    let progress: Option<str> = .None
+    if task.progress is .Some(value) {
+        progress = .Some(protocol.task_progress_truncate_utf16(value, protocol.TASK_PROGRESS_MAX_PROGRESS_UTF16))
+    }
+    protocol.FinishedTask {
+        id: task_progress_unique_finished_id(existing, task, finished_at)
+        task_id: task.task_id.clone()
+        kind: task.kind.clone()
+        category
+        description: protocol.task_progress_truncate_utf16(task.description, protocol.TASK_PROGRESS_MAX_DESCRIPTION_UTF16)
+        command
+        started_at: task.started_at
+        finished_at
+        last_progress_at: task.last_progress_at
+        progress
+        status:status.clone()
+    }
+}
+
+pub fn task_progress_prune_finished(rows: Vec<TaskProgressFinished>) -> Vec<TaskProgressFinished> {
+    let kept: Vec<TaskProgressFinished> = []
+    for row in rows {
+        if !row.entries.is_empty() { kept.push(row.clone()) }
+    }
+    if kept.len() > protocol.TASK_PROGRESS_MAX_FINISHED_THREADS {
+        kept.sort_by { left, right =>
+            let left_at = if left.entries.len() > 0 { left.entries[0].finished_at } else { 0.0 }
+            let right_at = if right.entries.len() > 0 { right.entries[0].finished_at } else { 0.0 }
+            if left_at > right_at { .Less } else if left_at < right_at { .Greater } else { .Equal }
+        }
+        kept.truncate(protocol.TASK_PROGRESS_MAX_FINISHED_THREADS)
+    }
+    move kept
+}
+
+priv fn task_progress_prune_threads(mut s: TaskProgress) {
+    s.finished = task_progress_prune_finished(s.finished)
+}
+
+priv fn task_progress_finish_one(mut s: TaskProgress, thread: str, task: protocol.Task,
+    exited: bool, finished_at: f64) -> protocol.FinishedTask {
+    let stopped = task_progress_consume_stop_requested(mut s, thread, task) || exited
+    let status = if stopped { "stopped" } else { "completed" }
+    let existing = task_progress_finished_for_thread(s, thread)
+    let finished = task_progress_build_finished(existing, task, status, finished_at)
+    if task_progress_consume_live_output(mut s, thread, task) is .Some(output) {
+        let key = task_progress_finished_output_key(thread, finished.id)
+        task_progress_set_bounded_output(mut s.finished_outputs, TaskProgressCachedOutput {
+            thread: thread.clone(), key, output:output.clone()
+        }, TASK_PROGRESS_MAX_CACHED_OUTPUTS)
+    }
+    if task_progress_finished_index(s, thread) is .Some(index) {
+        let old = s.finished[index].entries.clone()
+        let next: Vec<protocol.FinishedTask> = []
+        next.push(finished.clone())
+        for entry in old { next.push(entry.clone()) }
+        if next.len() > protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD {
+            next.truncate(protocol.TASK_PROGRESS_MAX_FINISHED_PER_THREAD)
+        }
+        s.finished[index].entries = move next
+    } else {
+        let next: Vec<protocol.FinishedTask> = []
+        next.push(finished.clone())
+        s.finished.push(TaskProgressFinished { thread: thread.clone(), entries: move next })
+    }
+    task_progress_prune_threads(mut s)
+    move finished
+}
+
+pub fn task_progress_collect_removed(previous: [protocol.Task], next: [protocol.Task]) -> Vec<TaskProgressEndedEntry> {
+    let removed: Vec<TaskProgressEndedEntry> = []
+    for prev in previous {
+        let kept = for candidate in next {
+            if protocol.task_same_run(prev, candidate) { break true }
+        } else { false }
+        if !kept {
+            removed.push(TaskProgressEndedEntry {
+                task: prev.clone(), ended_by: "completed"
+            })
+        }
+    }
+    move removed
+}
+
+pub fn task_progress_record_finished(mut s: TaskProgress, thread: str,
+    entries: [TaskProgressEndedEntry], finished_at: f64) {
+    if entries.is_empty() { return }
+    if s.hydrating { s.dirty_while_hydrating = true }
+    for entry in entries {
+        let exited = entry.ended_by == "exited"
+        let _ = task_progress_finish_one(mut s, thread, entry.task, exited, finished_at)
+    }
+}
+
+priv fn task_progress_remove_outputs_for_thread(mut rows: Vec<TaskProgressCachedOutput>, thread: str) {
+    rows.retain { row => row.thread != thread }
+}
+
+priv fn task_progress_remove_outputs_for_prefix(mut rows: Vec<TaskProgressCachedOutput>, prefix: str) {
+    rows.retain { row => !row.thread.starts_with(prefix) }
+}
+
+priv fn task_progress_record_removed_id(mut s: TaskProgress, thread: str, id: str) {
+    for i in 0..s.removed_ids_while_hydrating.len() {
+        if s.removed_ids_while_hydrating[i].thread == thread {
+            if !s.removed_ids_while_hydrating[i].ids.contains(id.clone()) {
+                s.removed_ids_while_hydrating[i].ids.push(id.clone())
+            }
+            return
+        }
+    }
+    let ids: Vec<str> = []
+    ids.push(id.clone())
+    s.removed_ids_while_hydrating.push(TaskProgressRemovedIds { thread: thread.clone(), ids })
+}
+
+priv fn task_progress_clear_removed_ids(mut s: TaskProgress, thread: str) {
+    s.removed_ids_while_hydrating.retain { row => row.thread != thread }
+}
+
+pub fn task_progress_remove_finished(mut s: TaskProgress, thread: str, id: str) {
+    if s.hydrating {
+        task_progress_record_removed_id(mut s, thread, id)
+        s.dirty_while_hydrating = true
+    }
+    let out_key = task_progress_finished_output_key(thread, id)
+    if (s.finished_outputs.find_index { row => row.thread == thread && row.key == out_key }) is .Some(index) {
+        let _ = s.finished_outputs.try_remove(index)
+    }
+    let .Some(idx) = task_progress_finished_index(s, thread) else { return }
+    let existing = s.finished[idx].entries.clone()
+    let next: Vec<protocol.FinishedTask> = []
+    for entry in existing { if entry.id != id { next.push(entry.clone()) } }
+    if next.len() == s.finished[idx].entries.len() { return }
+    if next.is_empty() {
+        let _ = s.finished.try_remove(idx)
+        task_progress_remove_dismissal(mut s.dismissed_finished, thread)
+    } else {
+        s.finished[idx].entries = move next
+    }
+}
+
+pub fn task_progress_clear_finished(mut s: TaskProgress, thread: str) {
+    if s.hydrating {
+        if !s.cleared_threads_while_hydrating.contains(thread.clone()) {
+            s.cleared_threads_while_hydrating.push(thread.clone())
+        }
+        task_progress_clear_removed_ids(mut s, thread)
+        s.dirty_while_hydrating = true
+    }
+    task_progress_remove_outputs_for_thread(mut s.finished_outputs, thread)
+    if task_progress_finished_index(s, thread) is .Some(index) {
+        let _ = s.finished.try_remove(index)
+    }
+    task_progress_remove_dismissal(mut s.dismissed_finished, thread)
+}
+
+pub fn task_progress_clear_thread(mut s: TaskProgress, thread: str) {
+    if s.hydrating {
+        if !s.cleared_threads_while_hydrating.contains(thread.clone()) {
+            s.cleared_threads_while_hydrating.push(thread.clone())
+        }
+        task_progress_clear_removed_ids(mut s, thread)
+        s.dirty_while_hydrating = true
+    }
+    let _ = s.parked.remove(thread.clone())
+    task_progress_remove_active(mut s, thread)
+    task_progress_remove_outputs_for_thread(mut s.live_outputs, thread)
+    task_progress_remove_outputs_for_thread(mut s.finished_outputs, thread)
+    s.stop_marks.retain { row => row.thread != thread }
+    s.stop_attempts.retain { row => row.thread != thread }
+    s.output_rows.retain { row => row.thread != thread }
+    if task_progress_finished_index(s, thread) is .Some(index) {
+        let _ = s.finished.try_remove(index)
+    }
+    task_progress_remove_dismissal(mut s.dismissed_tasks, thread)
+    task_progress_remove_dismissal(mut s.dismissed_finished, thread)
+}
+
+pub fn task_progress_clear_threads_with_prefix(mut s: TaskProgress, prefix: str) {
+    if prefix.is_empty() { return }
+    if s.hydrating {
+        if !s.cleared_prefixes_while_hydrating.contains(prefix.clone()) {
+            s.cleared_prefixes_while_hydrating.push(prefix.clone())
+        }
+        s.dirty_while_hydrating = true
+    }
+    let parked_keys: Vec<str> = []
+    for key in s.parked.keys_view() {
+        if key.starts_with(prefix) { parked_keys.push(key.clone()) }
+    }
+    for key in parked_keys { let _ = s.parked.remove(key) }
+    s.active.retain { row => !row.thread.starts_with(prefix) }
+    task_progress_remove_outputs_for_prefix(mut s.live_outputs, prefix)
+    task_progress_remove_outputs_for_prefix(mut s.finished_outputs, prefix)
+    s.stop_marks.retain { row => !row.thread.starts_with(prefix) }
+    s.stop_attempts.retain { row => !row.thread.starts_with(prefix) }
+    s.output_rows.retain { row => !row.thread.starts_with(prefix) }
+    s.finished.retain { row => !row.thread.starts_with(prefix) }
+    s.dismissed_tasks.retain { row => !row.thread.starts_with(prefix) }
+    s.dismissed_finished.retain { row => !row.thread.starts_with(prefix) }
+}

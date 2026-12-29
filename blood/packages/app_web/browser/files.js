@@ -1,4 +1,4 @@
-import { browserSlot, placeSurfaceImage } from "./surface-image.js";
+import { firstPictureSlot, placeSurfaceImage } from "./surface-image.js";
 
 // File bytes stay in a per-window registry. A selected host never sees
 // paths or handles and cannot issue a browser File or synthetic picker.
@@ -41,7 +41,7 @@ export function selectedFiles(port, redraw) {
   function stage(grant, picked) {
     if (closed || !grant) return;
     for (const blob of picked) {
-      if (!(blob instanceof File) || next >= browserSlot) continue;
+      if (!(blob instanceof File) || next >= firstPictureSlot) continue;
       const handle = next++;
       const mime = blob.type.toLowerCase();
       const ok = port.stageFile(grant, { handle, name: blob.name, mime, size: blob.size });

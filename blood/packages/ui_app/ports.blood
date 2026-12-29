@@ -31,6 +31,7 @@ pub fn Model.port_action(mut s:Model,event:PortsAction) {
         .Show(small)=>{
             if !s.ports_available() || (s.ports.owns(s.connection) && s.ports.local==ports_managed(s)) {return}
             let local=ports_managed(s)
+            s.close_thread_tool_panel()
             s.close_navigation()
             s.clear_usage_hint()
             s.usage_rail.open=false

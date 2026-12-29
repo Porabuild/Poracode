@@ -102,6 +102,12 @@ pub struct GitPanel {
 }
 
 pub fn Model.git_key(s: Model) -> view str from { s } {
+    if s.panel_scope is .Some(scope) { return scope.worktree }
+    s.thread_worktree()
+}
+
+/// The worktree of the open conversation.
+fn Model.thread_worktree(s: Model) -> view str from { s } {
     if s.page == .Conversation {
         for thread in s.connection.workspace.threads {
             if thread.id == s.connection.timeline.thread { return thread.worktree }
@@ -126,7 +132,7 @@ pub fn Model.refresh_repository(mut s: Model) {
     }
     s.git.generation_available=s.connection.commit_agent().is_some()
     if s.connection.phase != .Live { return }
-    let .Some(index) = s.project_index() else { return }
+    let .Some(index) = s.panel_project() else { return }
     let project = s.connection.workspace.projects[index]
     let tree = s.git_key().to_owned()
     if s.quick_drawing && !state.quick_draft_should_refresh_git(project) {
@@ -218,6 +224,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if !s.explorer.session.active() {s.connection.watch_editor("","")}
         }
         .OpenReview=>{
+            s.close_thread_tool_panel()
             s.git.end_note()
             s.git.origin=composer_id(s.composer.current.key).to_owned()
             let mode=std.json.Cursor.new(s.prefs.local).str_or("gitReviewMode","panel")??"panel"
@@ -231,6 +238,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if s.git.visible {s.refresh_repository()}
         }
         .Toggle => {
+            s.close_thread_tool_panel()
             s.git.end_note()
             s.git.origin=composer_id(s.composer.current.key).to_owned()
             s.close_navigation()

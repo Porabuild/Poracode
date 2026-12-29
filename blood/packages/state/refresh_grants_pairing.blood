@@ -1,0 +1,178 @@
+namespace state
+
+pub fn refresh_grants_pairing_begin(mut g: RefreshGrants, connection_id: str, endpoint: str,
+    pair:protocol.Tokens) -> u64 {
+    let access_token=pair.access
+    let refresh_token=pair.refresh
+    if connection_id.is_empty() || endpoint.is_empty() || access_token.is_empty() ||
+        !protocol.header_value(connection_id) || !protocol.header_value(access_token) ||
+        (!refresh_token.is_empty() && !protocol.header_value(refresh_token)) ||
+        protocol.cleartext_lan(endpoint) { return 0 }
+    refresh_prune_terminal_pairings(mut g)
+    if g.pairings.len() >= REFRESH_FLOW_LIMIT { return 0 }
+    let subject = protocol.connection_refresh_subject(connection_id)
+    let key = protocol.refresh_subject_vault_key(subject)
+    let owner = acquire_refresh_ownership(mut g, subject)
+    let authority = refresh_authority(g, key)
+    let revision = refresh_revision(g, key)
+    let flow_id = refresh_next_id(mut g)
+    let effect_id = refresh_next_id(mut g)
+    g.pairings.push(RefreshPairingFlow {
+        id: flow_id, connection_id: connection_id.clone(), endpoint: endpoint.clone(),
+        key: key.clone(), owner: owner, authority: authority, revision: revision,
+        access_token: access_token.clone(), refresh_token: refresh_token.clone(),
+        pending: effect_id, status: .Reading
+    })
+    g.effects.push(RefreshGrantEffect {
+        id: effect_id, kind: .ReadRefreshSlot, key: key, connection_id: connection_id.clone(), owner: owner
+    })
+    flow_id
+}
+
+pub fn refresh_grants_pairing_read_reply(mut g: RefreshGrants, effect_id: u64,
+    status: RefreshSlotReadStatus, present: bool, digest: str) -> RefreshPairingPhase {
+    let .Some(index) = g.pairings.find_index { flow => flow.pending == effect_id && flow.status == .Reading } else {
+        return .Inert
+    }
+    let owner = g.pairings[index].owner
+    let key = g.pairings[index].key.clone()
+    let authority = g.pairings[index].authority
+    let revision = g.pairings[index].revision
+    if !refresh_owns_key(g, key, owner) || refresh_revoked(g, key) ||
+        refresh_authority(g, key) != authority || refresh_revision(g, key) != revision {
+        refresh_pairing_inert(mut g, index)
+        return .Inert
+    }
+    if status == .Failed {
+        refresh_pairing_set_error(mut g, index, "credentials-unconfirmed")
+        return .Error
+    }
+    let expected = if status == .Ok && present {
+        refresh_slot_marker(true, digest)
+    } else {
+        refresh_slot_marker(false, "")
+    }
+    let access = g.pairings[index].access_token.clone()
+    let refresh = g.pairings[index].refresh_token.clone()
+    let connection_id = g.pairings[index].connection_id.clone()
+    let flow_id = g.pairings[index].id
+    let job = refresh_start_commit(mut g,RefreshJob {
+        key:key.clone(),token:move refresh,expected:move expected,bearer_key:move connection_id,
+        bearer:move access,owner,flow:flow_id,supersede:true
+    })
+    let .Some(job_id) = job else {
+        let code = if g.jobs.len() >= REFRESH_JOB_LIMIT { "queue-full" } else { "credentials-unconfirmed" }
+        refresh_pairing_set_error(mut g, index, code)
+        return .Error
+    }
+    g.pairings[index].access_token = ""
+    g.pairings[index].refresh_token = ""
+    g.pairings[index].pending = job_id
+    g.pairings[index].status = .Committing
+    .Committing
+}
+
+priv fn refresh_pairing_inert(mut g: RefreshGrants, index: u64) {
+    g.pairings[index].status = .Inert
+    g.pairings[index].pending = 0
+    g.pairings[index].published = false
+    g.pairings[index].access_token = ""
+    g.pairings[index].refresh_token = ""
+}
+
+priv fn refresh_pairing_set_error(mut g: RefreshGrants, index: u64, code: str) {
+    g.pairings[index].status = .Error
+    g.pairings[index].pending = 0
+    g.pairings[index].published = false
+    g.pairings[index].access_token = ""
+    g.pairings[index].refresh_token = ""
+    g.pairings[index].error = code.clone()
+}
+
+priv fn refresh_pairing_commit_done(mut g: RefreshGrants, job_id: u64, flow_id: u64,
+    owner: u64, effective: RefreshWriteOutcome) {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return }
+    if g.pairings[index].status != .Committing || g.pairings[index].pending != job_id { return }
+    let key = g.pairings[index].key.clone()
+    let authority = g.pairings[index].authority
+    let live = refresh_owns_key(g, key, owner) && !refresh_revoked(g, key) &&
+        refresh_authority(g, key) == authority
+    if !live {
+        refresh_pairing_inert(mut g, index)
+        return
+    }
+    if effective != .Committed {
+        refresh_pairing_set_error(mut g, index, "credentials-unconfirmed")
+        return
+    }
+    let effect_id = refresh_next_id(mut g)
+    let endpoint = g.pairings[index].endpoint.clone()
+    let connection_id = g.pairings[index].connection_id.clone()
+    g.pairings[index].status = .Persisting
+    g.pairings[index].pending = effect_id
+    g.pairings[index].error = ""
+    g.pairings[index].access_token = ""
+    g.pairings[index].refresh_token = ""
+    g.effects.push(RefreshGrantEffect {
+        id: effect_id, kind: .PersistMetadata, key: key, connection_id: connection_id,
+        endpoint: endpoint, owner: owner
+    })
+}
+
+pub fn refresh_grants_pairing_metadata_reply(mut g: RefreshGrants, effect_id: u64,
+    durable: bool) -> RefreshPairingPhase {
+    let .Some(index) = g.pairings.find_index { flow => flow.pending == effect_id && flow.status == .Persisting } else {
+        return .Inert
+    }
+    let owner = g.pairings[index].owner
+    let key = g.pairings[index].key.clone()
+    let authority = g.pairings[index].authority
+    let live = refresh_owns_key(g, key, owner) && !refresh_revoked(g, key) &&
+        refresh_authority(g, key) == authority
+    g.pairings[index].pending = 0
+    if !live {
+        refresh_pairing_inert(mut g, index)
+        return .Inert
+    }
+    if durable {
+        g.pairings[index].status = .Online
+        g.pairings[index].published = true
+        g.pairings[index].error = ""
+        g.pairings[index].access_token = ""
+        g.pairings[index].refresh_token = ""
+        return .Online
+    }
+    refresh_pairing_set_error(mut g, index, "metadata-unconfirmed")
+    .Error
+}
+
+pub fn refresh_pairing_status(g: RefreshGrants, flow_id: u64) -> RefreshPairingPhase {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return .Idle }
+    g.pairings[index].status
+}
+
+pub fn refresh_pairing_published(g: RefreshGrants, flow_id: u64) -> bool {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return false }
+    g.pairings[index].published
+}
+
+pub fn refresh_pairing_error(g: RefreshGrants, flow_id: u64) -> str {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return "" }
+    g.pairings[index].error.clone()
+}
+
+pub fn refresh_pairing_pending(g: RefreshGrants, flow_id: u64) -> u64 {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return 0 }
+    g.pairings[index].pending
+}
+
+pub fn refresh_pairing_owner(g: RefreshGrants, flow_id: u64) -> u64 {
+    let found = g.pairings.find_index { flow => flow.id == flow_id }
+    let .Some(index) = found else { return 0 }
+    g.pairings[index].owner
+}

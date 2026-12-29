@@ -98,6 +98,8 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
     if d.active=="usage" {usage_prefs_content(s,mut v,width);return}
     if d.active=="notifications" {notification_prefs_content(s,mut v,width);return}
     if d.active=="workspaces" {workspaces_content(s,mut v,width);return}
+    if d.active=="shortcuts" {shortcut_settings_content(s,mut v,width);return}
+    if d.active=="audio" {speech_setup_audio_content(s,mut v,width);return}
     for i in 0..s.form.rows.len() {
         let field=s.form.rows[i].field
         if field=="newsLineEnabled" || field=="newsLineActivity" {continue}
@@ -108,15 +110,6 @@ pub fn settings_content(s:Model,mut v:ui.View<Msg>,width:f32) {
         news_preferences(s,mut v)
     }
     if d.active=="changelog" { release_history(s,mut v);return }
-    if d.active=="shortcuts" {
-        for i in 0..s.keys.file.len() {
-            let key=s.keys.file[i]
-            v.row_ix(i,ui.Box {align:.Center,gap:6.0}) {mut v=>
-                hero.text(mut v,"command",key.command,t,hero.Text { width:.Fill,size:13.0 })
-                hero.text(mut v,"key",key.key,t,hero.Text { size:12.0,face:ui.FACE_MONO,muted:true })
-            }
-        }
-    }
     if d.active=="agentsGeneral" {
         for i in 0..d.pages.len() {
             let row=d.pages[i]

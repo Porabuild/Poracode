@@ -1,0 +1,202 @@
+namespace state
+
+test "collects and caches real thread gallery output with owner policy and live bypass" {
+    let cache = gallery_cache_new()
+    let scope = GalleryItemsScope { thread_id: "gallery-thread", owner_key: "host-a", epoch: 4 }
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_assistant_item("a1", [], "![Shot](/tmp/shot.png)"))
+    let resolvers = GalleryItemsResolvers { scope: scope.clone() }
+    let inputs = GalleryCacheInputIds { item_ids: 1, items: 1 }
+    let revision = gallery_cache_revision_for_scope(scope, 1, "conn", "en", .Object(3))
+    let query = gallery_cache_query_for_resolvers("gallery-thread", inputs, revision, resolvers)
+    let first = gallery_cache_fetch(mut cache, query, items, resolvers, .None)?
+    assert first.kind == .ComputedOwned && first.entry_id != 0
+    assert first.collection.images.len() == 1
+    assert first.collection.images[0].src == "poracode-local://local/tmp/shot.png?rev=a1"
+    assert first.collection.scope.thread_id == "gallery-thread" &&
+        first.collection.scope.owner_key == "host-a"
+    assert gallery_cache_stats(cache).entries == 1
+    let second = gallery_cache_fetch(mut cache, query, items, resolvers, .None)?
+    assert second.kind == .HitOwned && second.entry_id == first.entry_id
+    assert gc_t_collection_equal(second.collection, first.collection)
+    items.push(gallery_items_test_assistant_item("a2", [], "![Shot 2](/tmp/second.png)"))
+    let inputs2 = GalleryCacheInputIds { item_ids: 2, items: 2 }
+    let query2 = gallery_cache_query_for_resolvers("gallery-thread", inputs2, revision, resolvers)
+    let third = gallery_cache_fetch(mut cache, query2, items, resolvers, .None)?
+    assert third.kind == .ComputedOwned && third.entry_id != first.entry_id
+    assert third.collection.images.len() == 2
+    assert gallery_cache_stats(cache).entries == 1
+    let fourth = gallery_cache_fetch(mut cache, query2, items, resolvers, .None)?
+    assert fourth.kind == .HitOwned && fourth.entry_id == third.entry_id
+    assert fourth.collection.images.len() == 2
+    let live_resolvers = GalleryItemsResolvers { scope: scope.clone(), lightbox_readiness: true }
+    let live_query = gallery_cache_query_for_resolvers("gallery-thread", inputs2, revision, live_resolvers)
+    let before = gallery_cache_stats(cache).entries
+    let live = gallery_cache_fetch(mut cache, live_query, items, live_resolvers, .None)?
+    assert live.kind == .Live && live.collection.images.len() == 2
+    assert gallery_cache_stats(cache).entries == before
+    let wrong_owner_revision = GalleryCacheRevision {
+        structural_version: 1,
+        remote_revision: "conn",
+        locale: "en",
+        image_authority: .Object(3),
+        owner_key: "host-b",
+        epoch: 4,
+    }
+    let wrong_owner_query = gallery_cache_query_for_resolvers(
+        "gallery-thread",
+        GalleryCacheInputIds { item_ids: 3, items: 3 },
+        wrong_owner_revision,
+        resolvers,
+    )
+    let refused = gallery_cache_fetch(mut cache, wrong_owner_query, items, resolvers, .None)?
+    assert refused.kind == .ComputedUncached
+    assert gallery_cache_stats(cache).entries == before
+    let policy_resolvers = GalleryItemsResolvers { scope: scope.clone(), project_root: "/other" }
+    let policy_query = gallery_cache_query_for_resolvers(
+        "gallery-thread",
+        GalleryCacheInputIds { item_ids: 3, items: 3 },
+        revision,
+        policy_resolvers,
+    )
+    assert policy_query.resolver_key != query.resolver_key
+    let policy = gallery_cache_fetch(mut cache, policy_query, items, policy_resolvers, .None)?
+    assert policy.kind == .ComputedOwned && policy.entry_id != third.entry_id
+    assert gallery_cache_stats(cache).entries == before
+    let stale_policy = gallery_cache_fetch(mut cache, query, items, policy_resolvers, .None)?
+    assert stale_policy.kind == .ComputedUncached
+    assert gallery_cache_stats(cache).entries == before
+    let thread = ChatWindowThreadRuntime {
+        thread_id: "gallery-thread",
+        item_ids_identity: 7,
+        structural_version: 1,
+    }
+    let conversation_inputs = gallery_cache_conversation_inputs(thread, 9)
+    assert conversation_inputs.item_ids == 7 && conversation_inputs.items == 9
+    gallery_cache_invalidate_conversation(mut cache, thread)
+    assert gallery_cache_stats(cache).entries == 0
+}
+
+test "fetches transcript gallery cache through transcript state structural revision" {
+    let cache = gallery_cache_new()
+    let scope = GalleryItemsScope { thread_id: "t-transcript", owner_key: "local", epoch: 2 }
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_assistant_item("a1", [], "![Shot](/tmp/shot.png)"))
+    let resolvers = GalleryItemsResolvers { scope: scope.clone() }
+    let state = TranscriptImagesThreadState {
+        thread_id: "t-transcript",
+        items: items,
+        structural_version: 1,
+        project_root: "",
+        extra_roots: [],
+    }
+    let revision = gallery_cache_revision_for_scope(scope, 1, "", "en", .Object(2))
+    let inputs = GalleryCacheInputIds { item_ids: 1, items: 1 }
+    let query = gallery_cache_query_for_resolvers("t-transcript", inputs, revision, resolvers)
+    let first = gallery_cache_fetch_transcript(mut cache, query, state, resolvers, .None)?
+    assert first.kind == .ComputedOwned && first.collection.images.len() == 1
+    let second = gallery_cache_fetch_transcript(mut cache, query, state, resolvers, .None)?
+    assert second.kind == .HitOwned && second.entry_id == first.entry_id
+    assert gc_t_collection_equal(second.collection, first.collection)
+    let state2 = TranscriptImagesThreadState {
+        thread_id: "t-transcript",
+        items: state.items.clone(),
+        structural_version: 2,
+        project_root: "",
+        extra_roots: [],
+    }
+    let revision2 = gallery_cache_revision_copy(revision)
+    revision2.structural_version = 2
+    let query2 = gallery_cache_query_for_resolvers("t-transcript", inputs, revision2, resolvers)
+    let third = gallery_cache_fetch_transcript(mut cache, query2, state2, resolvers, .None)?
+    assert third.kind == .ComputedOwned && third.entry_id != first.entry_id
+    assert gallery_cache_stats(cache).entries == 1
+    let mismatched = gallery_cache_fetch_transcript(mut cache, query2, state, resolvers, .None)?
+    assert mismatched.kind == .ComputedUncached
+    assert gallery_cache_stats(cache).entries == 1
+    gallery_cache_invalidate_transcript(mut cache, state2)
+    assert gallery_cache_stats(cache).entries == 0
+}
+
+test "recomputes borrowed transcript gallery after its result handle is released" {
+    let scope = GalleryItemsScope { thread_id: "t-borrowed", owner_key: "local", epoch: 2 }
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_assistant_item("a1", [], "![Shot](/tmp/shot.png)"))
+    let resolvers = GalleryItemsResolvers { scope: scope.clone() }
+    let state = TranscriptImagesThreadState {
+        thread_id: "t-borrowed",
+        items: items,
+        structural_version: 1,
+        project_root: "",
+        extra_roots: [],
+    }
+    let revision = gallery_cache_revision_for_scope(scope, 1, "", "en", .Object(2))
+    let inputs = GalleryCacheInputIds { item_ids: 1, items: 1 }
+    let query = gallery_cache_query_for_resolvers("t-borrowed", inputs, revision, resolvers)
+    let probe = transcript_images_collect_thread_gallery(state.items, resolvers)?
+    let .Some(base) = gallery_cache_admit_snapshot(
+        "t-borrowed", query.resolver_key, revision, probe,
+    ) else {
+        assert false
+        return
+    }
+    assert base.kind == .Owned && base.estimated_bytes > 64
+    let cache = gallery_cache_with_options(GalleryCacheOptions {
+        entry_max_bytes: base.estimated_bytes - 1,
+    })
+    let first = gallery_cache_fetch_transcript(mut cache, query, state, resolvers, .None)?
+    assert first.kind == .ComputedBorrowed && first.borrowed_handle != 0
+    assert first.collection.images.len() == 1
+    assert gallery_cache_stats(cache).borrowed_entries == 1
+    let held = GalleryCacheHeldBorrowed {
+        handle: first.borrowed_handle,
+        collection: first.collection.clone(),
+    }
+    let second = gallery_cache_fetch_transcript(
+        mut cache, query, state, resolvers, .Some(held.clone()),
+    )?
+    assert second.kind == .HitBorrowed && second.borrowed_handle == held.handle
+    assert second.entry_id == first.entry_id && second.collection.images.is_empty()
+    assert held.collection.images.len() == 1
+    assert gallery_cache_release_weak(mut cache, held.handle)
+    let third = gallery_cache_fetch_transcript(
+        mut cache, query, state, resolvers, .Some(held.clone()),
+    )?
+    assert third.kind == .ComputedBorrowed && third.borrowed_handle != held.handle
+    assert third.collection.images.len() == 1
+    assert gallery_cache_stats(cache).borrowed_entries == 1
+}
+
+test "projects conversation item identity changes into gallery cache queries" {
+    let cache = gallery_cache_new()
+    let thread = ChatWindowThreadRuntime {
+        thread_id: "conversation-thread",
+        item_ids_identity: 1,
+        structural_version: 1,
+    }
+    let scope = GalleryItemsScope {
+        thread_id: "conversation-thread",
+        owner_key: "local",
+        epoch: 1,
+    }
+    let items: Vec<Item> = []
+    items.push(gallery_items_test_assistant_item("a1", [], "![Shot](/tmp/shot.png)"))
+    let resolvers = GalleryItemsResolvers { scope: scope.clone() }
+    let revision = gallery_cache_revision_for_scope(scope, 1, "", "en", .Null)
+    let inputs = gallery_cache_conversation_inputs(thread, 1)
+    let query = gallery_cache_query_for_resolvers("conversation-thread", inputs, revision, resolvers)
+    let first = gallery_cache_fetch(mut cache, query, items, resolvers, .None)?
+    assert first.kind == .ComputedOwned
+    chat_window_thread_append(mut thread, ChatWindowItem { id: "m1" })
+    assert thread.item_ids_identity == 2
+    let next_inputs = gallery_cache_conversation_inputs(thread, 2)
+    let next_query = gallery_cache_query_for_resolvers(
+        "conversation-thread", next_inputs, revision, resolvers,
+    )
+    let look = gallery_cache_read(mut cache, next_query)
+    assert !look.found
+    let second = gallery_cache_fetch(mut cache, next_query, items, resolvers, .None)?
+    assert second.kind == .ComputedOwned && second.entry_id != first.entry_id
+    gallery_cache_invalidate_conversation(mut cache, thread)
+    assert gallery_cache_stats(cache).entries == 0
+}

@@ -1,0 +1,308 @@
+/// Bounded Git cache restoration, age-preserving v2 migration, quota recovery
+/// plans and oldest-first pressure relief. Storage access stays in the browser
+/// adapter; this module computes deterministic load/persist/clear/relieve plans.
+namespace state
+
+priv fn gc_state_field_keys(state: GitCacheState, field: GitCacheField) -> Vec<str> {
+    match field {
+        .Statuses => state.statuses.keys()
+        .Worktrees => state.worktrees.keys()
+        .Branches => state.branches.keys()
+        .GhAvailable => state.gh_available.keys()
+        .WorktreeStatuses => state.worktree_statuses.keys()
+        .PrData => state.pr_data.keys()
+        .WorktreeSourceInfo => state.worktree_source_info.keys()
+    }
+}
+
+priv fn gc_state_field_value(state: GitCacheState, field: GitCacheField, key: str) -> Option<GitCacheValue> {
+    match field {
+        .Statuses => if state.statuses.get_view(key) is .Some(value) {
+            .Some(.Status { value: value.to_owned() })
+        } else { .None }
+        .Worktrees => if state.worktrees.get_view(key) is .Some(value) {
+            .Some(.Worktrees { value: value.to_owned() })
+        } else { .None }
+        .Branches => if state.branches.get_view(key) is .Some(value) {
+            .Some(.Branches { value: value.to_owned() })
+        } else { .None }
+        .GhAvailable => if state.gh_available.get_view(key) is .Some(value) {
+            .Some(.GhAvailable { value: value.to_owned() })
+        } else { .None }
+        .WorktreeStatuses => if state.worktree_statuses.get_view(key) is .Some(value) {
+            .Some(.Status { value: value.to_owned() })
+        } else { .None }
+        .PrData => if state.pr_data.get_view(key) is .Some(value) {
+            .Some(.Pr { value: value.to_owned() })
+        } else { .None }
+        .WorktreeSourceInfo => if state.worktree_source_info.get_view(key) is .Some(value) {
+            .Some(.Source { value: value.to_owned() })
+        } else { .None }
+    }
+}
+
+priv fn gc_state_field_contains(state: GitCacheState, field: GitCacheField, key: str) -> bool {
+    match field {
+        .Statuses => state.statuses.contains(key)
+        .Worktrees => state.worktrees.contains(key)
+        .Branches => state.branches.contains(key)
+        .GhAvailable => state.gh_available.contains(key)
+        .WorktreeStatuses => state.worktree_statuses.contains(key)
+        .PrData => state.pr_data.contains(key)
+        .WorktreeSourceInfo => state.worktree_source_info.contains(key)
+    }
+}
+
+pub fn git_cache_value_equal(field: GitCacheField, a: GitCacheValue, b: GitCacheValue) -> bool {
+    let _ = field
+    match a {
+        .Status { value: left } => match b {
+            .Status { value: right } => git_cache_status_equal(left, right)
+            _ => false
+        }
+        .Worktrees { value: left } => match b {
+            .Worktrees { value: right } => git_cache_worktrees_equal(left, right)
+            _ => false
+        }
+        .Branches { value: left } => match b {
+            .Branches { value: right } => git_cache_branches_equal(left, right)
+            _ => false
+        }
+        .GhAvailable { value: left } => match b {
+            .GhAvailable { value: right } => left == right
+            _ => false
+        }
+        .Pr { value: left } => match b {
+            .Pr { value: right } => git_cache_slot_equal(left, right)
+            _ => false
+        }
+        .Source { value: left } => match b {
+            .Source { value: right } => git_cache_source_info_equal(left, right)
+            _ => false
+        }
+    }
+}
+
+priv fn gc_state_field_equal(a: GitCacheState, b: GitCacheState, field: GitCacheField) -> bool {
+    let left_keys = gc_state_field_keys(a, field)
+    let right_keys = gc_state_field_keys(b, field)
+    if left_keys.len() != right_keys.len() { return false }
+    for key in left_keys {
+        let .Some(left_value) = gc_state_field_value(a, field, key) else { return false }
+        let .Some(right_value) = gc_state_field_value(b, field, key) else { return false }
+        if !git_cache_value_equal(field, left_value, right_value) { return false }
+    }
+    true
+}
+
+priv fn gc_value_into_state(mut state: GitCacheState, entry: GitCacheEntry) {
+    let .Some(value) = entry.value else { return }
+    let key = entry.key.clone()
+    match value.clone() {
+        .Status { value: status } => {
+            if entry.field == .WorktreeStatuses {
+                let _ = state.worktree_statuses.insert(key, status)
+            } else {
+                let _ = state.statuses.insert(key, status)
+            }
+        }
+        .Worktrees { value: trees } => { let _ = state.worktrees.insert(key, trees) }
+        .Branches { value: branches } => { let _ = state.branches.insert(key, branches) }
+        .GhAvailable { value: available } => { let _ = state.gh_available.insert(key, available) }
+        .Pr { value: slot } => { let _ = state.pr_data.insert(key, slot) }
+        .Source { value: info } => { let _ = state.worktree_source_info.insert(key, info) }
+    }
+}
+
+pub fn git_cache_load(items: Vec<GitCacheItem>, now_ms: u64) -> GitCacheLoad {
+    let cache = GitCache {}
+    let state = GitCacheState {}
+    let removals: Vec<str> = []
+    let migration: Option<GitCacheMigrationPlan> = .None
+    let legacy_item: Option<GitCacheItem> = .None
+    let updated_at = 0u64
+    for item in items {
+        let key = item.key.clone()
+        if key == GIT_CACHE_LEGACY_KEY { legacy_item = .Some(item.clone()); continue }
+        if !key.starts_with(GIT_CACHE_PREFIX) { continue }
+        if key == GIT_CACHE_UPDATED_KEY {
+            match git_cache_updated_parse(item.raw) {
+                .Malformed => removals.push(key.clone())
+                .Future => { let _ = cache.future_keys.insert(key.clone()) }
+                .Current { ts } => { if ts > updated_at { updated_at = ts } }
+            }
+            continue
+        }
+        let suffix = key[GIT_CACHE_PREFIX.len()..key.len()].clone()
+        let separator = suffix.find(":") ?? suffix.len()
+        if separator >= suffix.len() { continue }
+        let field_name = suffix[0..separator].clone()
+        let .Some(field) = git_cache_field_parse(field_name) else { continue }
+        let entry_key = suffix[separator + 1u64..suffix.len()].clone()
+        match git_cache_record_parse(item.raw) {
+            .Malformed => removals.push(key.clone())
+            .Future => { let _ = cache.future_keys.insert(key.clone()) }
+            .Current { ts, value_raw } => {
+                let .Some(decoded) = git_cache_decode_value(field, value_raw) else {
+                    removals.push(key.clone())
+                    continue
+                }
+                let entry = GitCacheEntry {
+                    storage_key: key.clone(), field, key: entry_key, ts,
+                    value: .Some(decoded), raw: item.raw.clone(), stored: true
+                }
+                let _ = cache.entries.insert(key.clone(), entry)
+            }
+        }
+    }
+    if legacy_item is .Some(item) {
+        match git_cache_legacy_parse(item.raw, now_ms) {
+            .Preserve => ()
+            .Remove => removals.push(GIT_CACHE_LEGACY_KEY.clone())
+            .Migrate { ts } => {
+                let writes = git_cache_legacy_migrate(mut cache, item.raw, ts)
+                migration = .Some(GitCacheMigrationPlan {
+                    legacy_key: GIT_CACHE_LEGACY_KEY, legacy_raw: item.raw.clone(), writes
+                })
+            }
+        }
+    }
+    for key in cache.entries.keys() {
+        if cache.entries.get_view(key) is .Some(entry) {
+            if entry.ts > updated_at { updated_at = entry.ts }
+        }
+    }
+    if now_ms > updated_at && now_ms - updated_at > GIT_CACHE_TTL_MS {
+        let cleared = GitCache {}
+        cleared.future_keys = cache.future_keys.clone()
+        if legacy_item is .Some(item) {
+            if !git_cache_legacy_preserve_on_clear(item.raw) { removals.push(GIT_CACHE_LEGACY_KEY.clone()) }
+        }
+        if !cache.future_keys.contains(GIT_CACHE_UPDATED_KEY) { removals.push(GIT_CACHE_UPDATED_KEY.clone()) }
+        for key in cache.entries.keys() { removals.push(key.clone()) }
+        return GitCacheLoad { cache: cleared, state: GitCacheState {}, removals, migration: .None }
+    }
+    for key in cache.entries.keys() {
+        if cache.entries.get_view(key) is .Some(entry) {
+            gc_value_into_state(mut state, entry.to_owned())
+        }
+    }
+    cache.previous = state.clone()
+    GitCacheLoad { cache, state, removals, migration }
+}
+
+pub fn git_cache_migration_succeeded(mut cache: GitCache) {
+    let keys = cache.entries.keys()
+    for key in keys {
+        if cache.entries.get_view(key) is .Some(entry) {
+            if !entry.stored {
+                let next = entry.to_owned()
+                next.stored = true
+                let _ = cache.entries.insert(key.clone(), next)
+            }
+        }
+    }
+    cache.migration_failed = false
+}
+
+pub fn git_cache_migration_failed(mut cache: GitCache) {
+    cache.migration_failed = true
+}
+
+pub fn git_cache_persist_plan(cache: GitCache, state: GitCacheState, now_ms: u64) -> GitCachePersistPlan {
+    let next = cache.clone()
+    let removals: Vec<str> = []
+    let writes: Vec<GitCacheWrite> = []
+    if cache.migration_failed {
+        return GitCachePersistPlan { cache: next, removals: [], writes: [] }
+    }
+    let pending: Vec<GitCacheEntry> = []
+    let any_field_changed = false
+    for field in git_cache_fields() {
+        if gc_state_field_equal(cache.previous, state, field) { continue }
+        any_field_changed = true
+        for key in gc_state_field_keys(state, field) {
+            let .Some(value) = gc_state_field_value(state, field, key) else { continue }
+            let storage_key = git_cache_storage_key(field, key)
+            if cache.future_keys.contains(storage_key.clone()) { continue }
+            let same = match gc_state_field_value(cache.previous, field, key) {
+                .Some(previous_value) => git_cache_value_equal(field, previous_value, value),
+                .None => false
+            }
+            if same { continue }
+            let persisted = git_cache_value_persistable(value)
+            let raw = git_cache_record_json(now_ms, git_cache_encode_value(persisted, false))
+            pending.push(GitCacheEntry {
+                storage_key: storage_key.clone(), field, key: key.clone(), ts: now_ms,
+                value: .Some(persisted), raw: raw.clone(), stored: true
+            })
+            writes.push(GitCacheWrite { key: storage_key, raw })
+        }
+    }
+    for storage_key in cache.entries.keys() {
+        let .Some(entry) = cache.entries.get_view(storage_key) else { continue }
+        if !gc_state_field_contains(state, entry.field, entry.key.clone()) {
+            removals.push(storage_key.clone())
+            let _ = next.entries.remove(storage_key.clone())
+        }
+    }
+    for entry in pending.clone() {
+        let _ = next.entries.insert(entry.storage_key.clone(), entry.clone())
+    }
+    if writes.is_empty() && any_field_changed && !cache.future_keys.contains(GIT_CACHE_UPDATED_KEY) {
+        writes.push(GitCacheWrite { key: GIT_CACHE_UPDATED_KEY, raw: git_cache_updated_json(now_ms) })
+    }
+    next.previous = state.clone()
+    GitCachePersistPlan { cache: next, removals, writes }
+}
+
+pub fn git_cache_clear_plan(cache: GitCache, legacy_raw: Option<str>) -> GitCacheClearPlan {
+    let next = cache.clone()
+    let removals: Vec<str> = []
+    if legacy_raw is .Some(raw) {
+        if !git_cache_legacy_preserve_on_clear(raw) { removals.push(GIT_CACHE_LEGACY_KEY.clone()) }
+    }
+    if !cache.future_keys.contains(GIT_CACHE_UPDATED_KEY) { removals.push(GIT_CACHE_UPDATED_KEY.clone()) }
+    for key in cache.entries.keys() { removals.push(key.clone()) }
+    next.entries.clear()
+    next.previous = GitCacheState {}
+    next.migration_failed = false
+    GitCacheClearPlan { cache: next, removals }
+}
+
+priv struct GitCacheAgeRow {
+    key: str = ""
+    ts: u64 = 0
+    order: u64 = 0
+}
+
+priv fn gc_age_compare(left: GitCacheAgeRow, right: GitCacheAgeRow) -> std.Ordering {
+    if left.ts < right.ts { return .Less }
+    if left.ts > right.ts { return .Greater }
+    left.order.cmp(right.order)
+}
+
+pub fn git_cache_relieve_plan(cache: GitCache, min_bytes: u64) -> GitCacheRelievePlan {
+    let next = cache.clone()
+    let removals: Vec<str> = []
+    let freed = 0u64
+    let rows: Vec<GitCacheAgeRow> = []
+    let order = 0u64
+    for key in cache.entries.keys() {
+        let .Some(entry) = cache.entries.get_view(key) else { continue }
+        rows.push(GitCacheAgeRow { key: key.clone(), ts: entry.ts, order })
+        order += 1
+    }
+    rows.sort_by { left, right => gc_age_compare(left, right) }
+    for row in rows {
+        if freed >= min_bytes { break }
+        let .Some(entry_view) = next.entries.get_view(row.key.clone()) else { continue }
+        let entry = entry_view.to_owned()
+        removals.push(row.key.clone())
+        if entry.stored {
+            freed += (protocol.utf16_len(row.key) + protocol.utf16_len(entry.raw)) * 2u64
+        }
+        let _ = next.entries.remove(row.key.clone())
+    }
+    GitCacheRelievePlan { cache: next, removals, freed }
+}

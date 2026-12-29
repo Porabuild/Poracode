@@ -1,0 +1,52 @@
+namespace protocol
+
+/// Canonical message for one host speech-setup error code. Builds without a
+/// built-in transcription engine point at the host's Audio settings and never
+/// offer a built-in backend.
+pub fn speech_setup_error_message(code: SpeechSetupErrorCode, extension: bool) -> str {
+    match code {
+        .Unavailable => if extension {
+            "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode."
+        } else {
+            "Hex is unavailable on this host. Install a compatible Hex executable and restart Poracode, or choose the built-in backend."
+        }
+        .Busy => "Hex is busy with another voice request. Try again shortly."
+        .InvalidRequest => "The voice request is invalid or has expired. Please try again."
+        .NotReady => if extension {
+            "Prepare the default Hex model in Poracode's Audio settings on the host, then try again."
+        } else {
+            "Prepare the selected Hex model in Audio settings before recording."
+        }
+        .Failed => if extension {
+            "Hex could not process this request. Check the Hex model in Poracode's Audio settings on the host."
+        } else {
+            "Hex could not process this request. Check the model and language in Audio settings."
+        }
+        .Cancelled => "Voice transcription cancelled."
+        .Timeout => "Hex timed out. Please try again."
+        .Disconnected => "The connected Poracode host is unavailable. Reconnect and try again."
+        .Incompatible => "The Hex engine is incompatible with this host or Poracode version."
+        .Unsupported => "Managed Hex installation is not available on this host."
+        .DownloadFailed => "The Hex engine download failed. Check your connection and try again."
+        .Integrity => "The downloaded Hex engine failed its integrity or signature check."
+        .PermissionDenied => "Poracode does not have permission to install or run the Hex engine."
+    }
+}
+
+/// Upper-bound download size in decimal megabytes. Zero and absent sizes use
+/// the reference UI's truthy-size rule and report no size.
+pub fn speech_setup_size_mb(bytes: Option<u64>) -> Option<u64> {
+    let .Some(value) = bytes else { return .None }
+    if value == 0 { return .None }
+    let whole = value / 1000000
+    if value % 1000000 == 0 { .Some(whole) } else { .Some(whole + 1) }
+}
+
+/// Clamp and round a host progress percentage to the 0..100 value exposed to
+/// the progress track (JavaScript Math.round semantics for non-negative input).
+pub fn speech_setup_progress_percent(progress: Option<f64>) -> Option<u64> {
+    let .Some(raw) = progress else { return .None }
+    if !std.f64.is_finite(raw) { return .None }
+    let clamped = std.f64.clamp(raw, 0.0, 100.0)
+    .Some(std.f64.floor(clamped + 0.5).to_u64())
+}

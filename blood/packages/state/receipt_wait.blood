@@ -1,0 +1,288 @@
+/// Client submission receipt wait state machine. Watches one durable
+/// submission id by observing the immutable DraftDeliveryOutbox notification
+/// counter and explicit storage read results. Emits typed boundary effects
+/// (subscribe, read, unsubscribe), exposes the exact next timer deadline and
+/// ignores stale, retired or late replies. No timers, storage or UI calls
+/// occur here.
+namespace state
+
+/// Lifecycle of one receipt wait.
+@derive(Copy, Eq)
+pub enum ReceiptWaitStatus {
+    Waiting
+    Accepted
+    Failed
+    Uncertain
+    Cancelled
+}
+
+/// Typed boundary effect kinds emitted for the shell adapter.
+@derive(Copy, Eq)
+pub enum ReceiptWaitEffectKind {
+    Subscribe
+    ReadSubmission
+    Unsubscribe
+}
+
+/// One boundary action for the shell adapter. `submission_id` and both tokens
+/// preserve the wait identity across notifications, retries and replacement
+/// waits.
+pub struct ReceiptWaitEffect {
+    pub kind: ReceiptWaitEffectKind = .Subscribe
+    pub submission_id: str = ""
+    pub subscription_token: u64 = 0
+    pub read_token: u64 = 0
+}
+
+/// Settled outcome of one receipt wait. `failure` reuses the released draft
+/// delivery failure shape; `cause` preserves a rejected storage read message.
+pub struct ReceiptWaitResult {
+    pub status: ReceiptWaitStatus = .Waiting
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+    pub cause: str = ""
+}
+
+/// One submission receipt wait. All times are logical milliseconds supplied by
+/// the shell; the shell schedules a single timer at
+/// `receipt_wait_next_deadline_ms` and reports timer-driven time with
+/// `receipt_wait_tick`.
+pub struct ReceiptWait {
+    pub submission_id: str = ""
+    pub timeout_ms: u64 = 0
+    pub status: ReceiptWaitStatus = .Waiting
+    pub started_ms: u64 = 0
+    pub deadline_ms: u64 = 0
+    pub next_fallback_ms: u64 = 0
+    pub subscription_token: u64 = 0
+    pub subscribed: bool = false
+    pub read_token: u64 = 0
+    pub reading: bool = false
+    pub refresh_pending: bool = false
+    pub next_token: u64 = 0
+    pub observed_notifications: u64 = 0
+    pub reads_started: u64 = 0
+    pub failure: DraftDeliveryFailure = DraftDeliveryFailure {}
+    pub cause: str = ""
+    pub effects: Vec<ReceiptWaitEffect> = []
+}
+
+priv fn receipt_wait_mint_token(mut wait: ReceiptWait) -> u64 {
+    wait.next_token += 1
+    wait.next_token
+}
+
+priv fn receipt_wait_emit(mut wait: ReceiptWait, kind: ReceiptWaitEffectKind, read_token: u64) {
+    let id = wait.submission_id.clone()
+    let subscription_token = wait.subscription_token
+    wait.effects.push(ReceiptWaitEffect {
+        kind: kind,
+        submission_id: id,
+        subscription_token: subscription_token,
+        read_token: read_token
+    })
+}
+
+priv fn receipt_wait_request_read(mut wait: ReceiptWait) {
+    if wait.status != .Waiting { return }
+    if wait.reading {
+        wait.refresh_pending = true
+        return
+    }
+    let token = receipt_wait_mint_token(mut wait)
+    wait.read_token = token
+    wait.reading = true
+    wait.reads_started += 1
+    receipt_wait_emit(mut wait, .ReadSubmission, token)
+}
+
+priv fn receipt_wait_finish(mut wait: ReceiptWait, status: ReceiptWaitStatus,
+    failure: DraftDeliveryFailure, cause: str) {
+    wait.status = status
+    wait.failure = failure.clone()
+    wait.cause = cause.clone()
+    wait.reading = false
+    wait.read_token = 0
+    wait.refresh_pending = false
+    wait.deadline_ms = 0
+    wait.next_fallback_ms = 0
+    if wait.subscribed {
+        wait.subscribed = false
+        receipt_wait_emit(mut wait, .Unsubscribe, 0)
+    }
+}
+
+priv fn receipt_wait_settle_uncertain(mut wait: ReceiptWait, cause: str) {
+    let failure = draft_delivery_failure_uncertain()
+    receipt_wait_finish(mut wait, .Uncertain, failure, cause)
+}
+
+/// Begin waiting for one submission receipt. The outbox notification counter
+/// is captured as the observation baseline without mutating the outbox.
+/// Subscribing precedes the initial read so a notification racing that read is
+/// never lost.
+pub fn receipt_wait_begin(submission_id: str, timeout_ms: u64, now_ms: u64,
+    outbox: DraftDeliveryOutbox) -> ReceiptWait {
+    let wait = ReceiptWait {
+        submission_id: submission_id.clone(),
+        timeout_ms: timeout_ms,
+        status: .Waiting,
+        started_ms: now_ms,
+        deadline_ms: now_ms.saturating_add(timeout_ms),
+        next_fallback_ms: now_ms.saturating_add(protocol.RECEIPT_WAIT_FALLBACK_INTERVAL_MS),
+        observed_notifications: outbox.notifications,
+        subscribed: true
+    }
+    let token = receipt_wait_mint_token(mut wait)
+    wait.subscription_token = token
+    receipt_wait_emit(mut wait, .Subscribe, 0)
+    receipt_wait_request_read(mut wait)
+    move wait
+}
+
+/// Drain queued boundary effects for the shell adapter.
+pub fn receipt_wait_take_effects(mut wait: ReceiptWait) -> Vec<ReceiptWaitEffect> {
+    let out: Vec<ReceiptWaitEffect> = std.mem.replace(mut wait.effects, [])
+    move out
+}
+
+/// A client-draft subscription callback fired. Only the active subscription
+/// identity can request a recheck; notifications during an in-flight read
+/// coalesce into one queued recheck.
+pub fn receipt_wait_notify(mut wait: ReceiptWait, subscription_token: u64) -> bool {
+    if wait.status != .Waiting || !wait.subscribed ||
+        subscription_token != wait.subscription_token {
+        return false
+    }
+    receipt_wait_request_read(mut wait)
+    true
+}
+
+/// Observe the immutable outbox notification counter. Any changed counter
+/// schedules one recheck through the same coalescing read path. The outbox is
+/// never mutated and record state remains owned by the outbox.
+pub fn receipt_wait_observe(mut wait: ReceiptWait, outbox: DraftDeliveryOutbox) -> bool {
+    if wait.status != .Waiting { return false }
+    if outbox.notifications == wait.observed_notifications { return false }
+    wait.observed_notifications = outbox.notifications
+    receipt_wait_request_read(mut wait)
+    true
+}
+
+/// Complete one successful durable subscription read. A stale token, a
+/// finished wait or a misbound record is ignored or treated as unknown
+/// delivery; only the matching submission identity may settle accepted,
+/// failed or uncertain.
+pub fn receipt_wait_complete_read(mut wait: ReceiptWait, read_token: u64,
+    record: Option<DraftDeliveryRecord>) -> bool {
+    if wait.status != .Waiting || !wait.reading || read_token == 0 ||
+        read_token != wait.read_token {
+        return false
+    }
+    wait.reading = false
+    wait.read_token = 0
+    let .Some(stored) = record else {
+        receipt_wait_settle_uncertain(mut wait, "")
+        return true
+    }
+    if stored.id != wait.submission_id ||
+        stored.format_version != protocol.DRAFT_DELIVERY_FORMAT_VERSION {
+        receipt_wait_settle_uncertain(mut wait, "")
+        return true
+    }
+    if stored.state == "accepted" {
+        receipt_wait_finish(mut wait, .Accepted, DraftDeliveryFailure {}, "")
+        return true
+    }
+    if stored.state == "failed" {
+        // Reference waitForClientSubmission rejects failed receipts with a
+        // plain Error carrying only the localized message; unlike the 409
+        // uncertain path it exposes no machine code, status or cause.
+        let failure = DraftDeliveryFailure {
+            message: DRAFT_DELIVERY_MSG_LAUNCH_FAILED.clone()
+        }
+        receipt_wait_finish(mut wait, .Failed, failure, "")
+        return true
+    }
+    if stored.state == "uncertain" {
+        receipt_wait_settle_uncertain(mut wait, "")
+        return true
+    }
+    if wait.refresh_pending {
+        wait.refresh_pending = false
+        receipt_wait_request_read(mut wait)
+    }
+    true
+}
+
+/// Complete one successful read directly through the immutable outbox lookup.
+/// Missing and retired records remain missing, settling as unknown delivery.
+pub fn receipt_wait_complete_outbox_read(mut wait: ReceiptWait, read_token: u64,
+    outbox: DraftDeliveryOutbox) -> bool {
+    let id = wait.submission_id.clone()
+    let record = outbox.read(id)
+    receipt_wait_complete_read(mut wait, read_token, record)
+}
+
+/// Complete one rejected durable read. Delivery is unknown because the host
+/// may still have applied the command; `cause` preserves the read failure
+/// text. A stale token is ignored.
+pub fn receipt_wait_fail_read(mut wait: ReceiptWait, read_token: u64, cause: str) -> bool {
+    if wait.status != .Waiting || !wait.reading || read_token == 0 ||
+        read_token != wait.read_token {
+        return false
+    }
+    wait.reading = false
+    wait.read_token = 0
+    receipt_wait_settle_uncertain(mut wait, cause)
+    true
+}
+
+/// Advance logical time to the shell timer due time. The receipt deadline wins
+/// over a fallback poll at the same instant, matching timer registration order.
+/// A late timer triggers one coalesced recheck and preserves the fallback
+/// cadence.
+pub fn receipt_wait_tick(mut wait: ReceiptWait, now_ms: u64) -> bool {
+    if wait.status != .Waiting { return false }
+    if now_ms >= wait.deadline_ms {
+        receipt_wait_settle_uncertain(mut wait, "")
+        return true
+    }
+    if now_ms < wait.next_fallback_ms { return false }
+    let interval = protocol.RECEIPT_WAIT_FALLBACK_INTERVAL_MS
+    let due = wait.next_fallback_ms
+    let missed = (now_ms - due) / interval + 1
+    wait.next_fallback_ms = due.saturating_add(missed.saturating_mul(interval))
+    receipt_wait_request_read(mut wait)
+    true
+}
+
+/// Absolute time of the next timer the shell must run, or None once settled.
+/// One timer is enough: the shell calls `receipt_wait_tick` at this time and
+/// reschedules from the returned deadline, with no idle polling.
+pub fn receipt_wait_next_deadline_ms(wait: ReceiptWait) -> Option<u64> {
+    if wait.status != .Waiting { return .None }
+    if wait.deadline_ms <= wait.next_fallback_ms {
+        .Some(wait.deadline_ms)
+    } else {
+        .Some(wait.next_fallback_ms)
+    }
+}
+
+/// Stop waiting when the caller discards the operation. Releases the
+/// subscription and timers; late notifications and read completions are
+/// ignored.
+pub fn receipt_wait_cancel(mut wait: ReceiptWait) -> bool {
+    if wait.status != .Waiting { return false }
+    receipt_wait_finish(mut wait, .Cancelled, DraftDeliveryFailure {}, "")
+    true
+}
+
+/// Settled outcome once the wait leaves `.Waiting`, otherwise None.
+pub fn receipt_wait_result(wait: ReceiptWait) -> Option<ReceiptWaitResult> {
+    if wait.status == .Waiting { return .None }
+    .Some(ReceiptWaitResult {
+        status: wait.status,
+        failure: wait.failure.clone(),
+        cause: wait.cause.clone()
+    })
+}

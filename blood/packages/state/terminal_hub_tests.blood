@@ -236,3 +236,108 @@ test "legacy live output arms the terminal tab deadline and quiet time retires i
     assert hub.next_wakeup()==0 && !terminal_tabs_dev_is_streaming(hub.tabs.dev,id)
     assert c.take().is_none()
 }
+
+test "terminal hub removes project tabs, forgets launch marks on project removal and host reset, and syncs normalized titles" {
+    let c = th_live()
+    c.workspace.projects = [
+        project(std.json.Cursor.new(r#"{"id":"p1","name":"First","location":{"kind":"posix","path":"/p1"}}"#))?,
+        project(std.json.Cursor.new(r#"{"id":"p2","name":"Second","location":{"kind":"posix","path":"/p2"}}"#))?
+    ]
+    let hub = TerminalHub.new()
+    hub.bind(c)
+    hub.reconcile_projects(mut c)
+    let first = terminal_tabs_dev_add_tab(mut hub.tabs.dev, "p1", "Dev", .None, .None)
+    let second = terminal_tabs_dev_add_tab(mut hub.tabs.dev, "p1", "Dev", .None, .None)
+    let split = terminal_tabs_dev_split_tab(mut hub.tabs.dev, second.id)
+    let other = terminal_tabs_dev_add_tab(mut hub.tabs.dev, "p2", "Other", .None, .None)
+    let _ = terminal_tabs_launches_begin(mut hub.tabs.launches, first.id)
+    let _ = terminal_tabs_launches_begin(mut hub.tabs.launches, second.id)
+    let _ = terminal_tabs_launches_begin(mut hub.tabs.launches, split)
+    let _ = terminal_tabs_launches_begin(mut hub.tabs.launches, other.id)
+    // Remove p1 from workspace: reconcile_projects forgets p1's tabs & split marks while keeping p2.
+    let _ = c.workspace.projects.try_remove(0)
+    hub.reconcile_projects(mut c)
+    assert !terminal_tabs_launches_was_launched(hub.tabs.launches, first.id)
+    assert !terminal_tabs_launches_was_launched(hub.tabs.launches, second.id)
+    assert !terminal_tabs_launches_was_launched(hub.tabs.launches, split)
+    assert terminal_tabs_launches_was_launched(hub.tabs.launches, other.id)
+    assert hub.tabs.dev.tabs.len() == 1 && hub.tabs.dev.tabs[0].id == other.id
+    let closes = 0u64
+    while c.take() is .Some(req) {
+        assert req.operation == "terminal-close"
+        closes += 1
+        assert c.accept(req, 200, r#"{"ok":true}"#, "")
+    }
+    assert closes == 3
+    // Global and dev OSC titles normalize identically through sync_titles.
+    let g1 = terminal_tabs_global_add_tab(mut hub.tabs.global)
+    let g2 = terminal_tabs_global_add_tab(mut hub.tabs.global)
+    let feed1 = TerminalFeed.open(g1.id)
+    let _ = feed1.tape.apply(protocol.TerminalFrame {
+        id: g1.id.clone(), watch: "", generation: "g", version: 0, baseline: false,
+        start: 0, end: 36, data: "\x1b]0;C:\\Windows\\System32\\pwsh.exe\x07", running: true
+    })
+    let feed2 = TerminalFeed.open(g2.id)
+    let _ = feed2.tape.apply(protocol.TerminalFrame {
+        id: g2.id.clone(), watch: "", generation: "g", version: 0, baseline: false,
+        start: 0, end: 13, data: "\x1b]0;wsl.exe\x07", running: true
+    })
+    let feed_other = TerminalFeed.open("shell:unrelated")
+    let _ = feed_other.tape.apply(protocol.TerminalFrame {
+        id: "shell:unrelated", watch: "", generation: "g", version: 0, baseline: false,
+        start: 0, end: 11, data: "\x1b]0;Other\x07", running: true
+    })
+    let feed_dev = TerminalFeed.open(other.id)
+    let _ = feed_dev.tape.apply(protocol.TerminalFrame {
+        id: other.id.clone(), watch: "", generation: "g", version: 0, baseline: false,
+        start: 0, end: 18, data: "\x1b]0;/usr/bin/zsh\x07", running: true
+    })
+    c.terminals = [move feed1, move feed2, move feed_other, move feed_dev]
+    hub.sync_titles(mut c)
+    assert hub.tabs.global.tabs[0].title == "pwsh"
+    assert hub.tabs.global.tabs[1].title == "~"
+    assert hub.tabs.dev.tabs[0].title == "zsh"
+    // Host reset calls terminal_tabs_dev_reset and forgets every remaining tab & split mark.
+    let other_split = terminal_tabs_dev_split_tab(mut hub.tabs.dev, other.id)
+    let _ = terminal_tabs_launches_begin(mut hub.tabs.launches, other_split)
+    c.host_id = "host-b"
+    hub.bind(c)
+    assert hub.tabs.dev.tabs.is_empty()
+    assert !terminal_tabs_launches_was_launched(hub.tabs.launches, other.id)
+    assert !terminal_tabs_launches_was_launched(hub.tabs.launches, other_split)
+}
+
+test "a Run action types its command when the first snapshot already holds the prompt" {
+    let c = provide { std.sys.Host } { selection_connection()? }
+    c.scopes = protocol.ALL_SCOPES
+    c.descriptor = .Some(protocol.Environment {
+        id: "host-a", label: "Host", mode: "desktop", version: "1", platform: "darwin"
+        scopes: [], terminal_input: true, terminal_sync: 1, tool_presentation: ""
+    })
+    while c.take() is .Some(_) {}
+    c.workspace.projects = [project(std.json.Cursor.new(r#"{"id":"p1","name":"First","location":{"kind":"posix","path":"/p1"},"scripts":{"actions":[{"id":"dev","name":"Dev","command":"bun run dev"}]}}"#))?]
+    let hub = TerminalHub.new()
+    hub.bind(c)
+    let projects: Vec<TerminalTabsProject> = []
+    for row in c.workspace.projects { projects.push(terminal_tabs_project_from_state(row)) }
+    let effects: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_run_project_action(mut hub.tabs.dev, mut hub.tabs.actions, mut hub.tabs.launches,
+        mut hub.panel, PaneFocusActionEnv {}, projects, "p1", "dev", .None,
+        TerminalTabsActionSettings { auto_show_terminal_panel: true, settings_hydrated: true }, mut effects)
+    hub.dispatch(mut c, effects)
+    let .Some(start) = c.take() else { assert false; return }
+    assert start.operation == "terminal-start"
+    let id = std.json.Cursor.new(start.body).field("shellId")?.as_str()?
+    assert c.accept(start, 200, r#"{"ok":true}"#, "")
+    hub.settle_starts(mut c)
+    let .Some(watch) = c.take() else { assert false; return }
+    assert watch.body.contains("terminal-watch")
+    let prompt = "\x1b]133;B\x07$$ "
+    let .Some(at) = c.terminals.find_index { feed => feed.id == id } else { assert false; return }
+    let key = c.terminals[at].watch_id.clone()
+    c.terminal_message("{\"type\":\"terminal-watch-result\",\"id\":${std.json.encode(id)},\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(key)},\"result\":{\"status\":\"ready\",\"generation\":\"g\",\"fromCursor\":0,\"toCursor\":${protocol.utf16_len(prompt)},\"data\":${std.json.encode(prompt)},\"processState\":\"running\",\"terminalSize\":{\"cols\":80,\"rows\":24}}}}")?
+    hub.reconcile_feeds(mut c, PaneFocusActionEnv {})
+    let typed = ""
+    while c.take() is .Some(sent) { if sent.operation == "terminal-input" || sent.operation == "terminal-write" { typed = sent.body.clone() } }
+    assert typed.contains("bun run dev")
+}

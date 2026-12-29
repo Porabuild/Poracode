@@ -1,0 +1,491 @@
+namespace state
+
+priv fn esm_parent_key() -> str { "conn-parent" }
+priv fn esm_env_id() -> str { "11111111-1111-4111-8111-111111111111" }
+priv fn esm_parent_ref() -> protocol.EnvironmentScopeParentRef {
+    protocol.environment_scope_connection_ref(esm_parent_key())
+}
+priv fn esm_bucket_key() -> str {
+    protocol.environment_scope_parent_cache_key(esm_parent_ref())
+}
+priv fn esm_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    if !c.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1u64
+    c.host_id = "parent-desktop"
+    c.nonce = "parent-device"
+    c.endpoint = "http://127.0.0.1:49153/"
+    c.grant.access = "parent-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.wall_ms = 2000000000000i64
+    move c
+}
+priv fn esm_state() -> EnvironmentScopeSessions {
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, EnvironmentScopeServer {
+        connection_id: esm_parent_key(), desktop_id: "parent-desktop", label: "Parent",
+        endpoint: "http://127.0.0.1:49153/", access_token: "parent-access",
+        scopes: protocol.scope_bit("session:read"), transport_kind: "direct"
+    })
+    s
+}
+priv fn esm_environment_record() -> EnvironmentScopeServer {
+    EnvironmentScopeServer {
+        connection_id: "conn-child", desktop_id: "child-1", label: "Child",
+        endpoint: "http://127.0.0.1:49153/api/environments/${esm_env_id()}/proxy/",
+        access_token: "old-child-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: esm_env_id(),
+        child_desktop_id: "child-1", parent_connection_id: .Some(esm_parent_key())
+    }
+}
+priv fn esm_projection_json(revision: u64, state: str, label: str, target: str) -> str {
+    let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "{\"environmentId\":\"${esm_env_id()}\",\"revision\":$revision,\"label\":${std.json.encode(label)},\"target\":${std.json.encode(target)},\"trust\":{\"state\":\"unknown\"},\"runtime\":{\"hash\":\"$hash\"},\"credential\":\"none\",\"legacyConnectionIds\":[],\"desired\":\"enabled\",\"createdAt\":1,\"updatedAt\":1,\"state\":\"$state\"}"
+}
+priv fn esm_list(revision: u64, state: str, label: str) -> str {
+    "{\"environments\":[${esm_projection_json(revision, state, label, "user@host")}]}"
+}
+priv fn esm_result(revision: u64, state: str, label: str) -> str {
+    "{\"environment\":${esm_projection_json(revision, state, label, "user@host")}}"
+}
+priv fn esm_refresh_ready(
+    mut s: EnvironmentScopeSessions, mut management: EnvironmentScopeManagement,
+    mut c: Connection, revision: u64, state: str, label: str,
+) -> u64 {
+    let action_id = environment_scope_refresh_environments(
+        mut s, mut management, mut c, esm_parent_ref())
+    if action_id == 0 { return 0 }
+    let request_opt = c.take()
+    let .Some(request) = request_opt else { return 0 }
+    if !c.accept(request, 200, esm_list(revision, state, label), "") { return 0 }
+    environment_scope_consume(mut s, mut management, mut c)
+    action_id
+}
+
+test "loads the parent's environments into the reactive bucket" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let action_id = environment_scope_refresh_environments(
+        mut s, mut management, mut c, esm_parent_ref())
+    assert action_id != 0
+    let request_opt = c.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert request.operation == "environment-list" && request.method == "GET"
+    assert request.path == "/api/environments"
+    assert c.accept(request, 200, esm_list(3, "disconnected", "Build box"), "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let bucket_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.status == "ready" && bucket.environments.len() == 1
+    assert bucket.environments[0].revision == 3
+    let action_opt = environment_scope_action(management, action_id)
+    let .Some(action) = action_opt else { assert false; return }
+    assert action.ok && action.done && !action.active && action.error.is_empty()
+}
+
+test "uses the cached CAS revision for an update" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let refresh_id = esm_refresh_ready(mut s, mut management, mut c, 7, "disconnected", "Build box")
+    assert refresh_id != 0
+    let patch = r#"{"label":"Renamed"}"#
+    let update_id = environment_scope_update_environment(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id(), patch)
+    assert update_id != 0
+    let request_opt = c.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert request.operation == "environment-update" && request.method == "POST"
+    assert request.path == "/api/environments/${esm_env_id()}"
+    assert request.body == "{\"expectedRevision\":7,\"patch\":{\"label\":\"Renamed\"}}"
+    assert c.accept(request, 200, esm_result(8, "disconnected", "Renamed"), "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let bucket_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.environments.len() == 1 && bucket.environments[0].revision == 8
+    assert bucket.environments[0].label == "Renamed"
+}
+
+test "fetches the projection first when no revision is cached" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let delete_id = environment_scope_delete_environment(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert delete_id != 0
+    let get_opt = c.take()
+    let .Some(get_request) = get_opt else { assert false; return }
+    assert get_request.operation == "environment-get" && get_request.method == "GET"
+    assert get_request.path == "/api/environments/${esm_env_id()}"
+    assert c.accept(get_request, 200, esm_result(5, "disconnected", "Build box"), "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let delete_opt = c.take()
+    let .Some(delete_request) = delete_opt else { assert false; return }
+    assert delete_request.operation == "environment-delete" &&
+        delete_request.method == "POST"
+    assert delete_request.path == "/api/environments/${esm_env_id()}/delete"
+    assert delete_request.body == "{\"expectedRevision\":5}"
+    assert c.accept(delete_request, 200, "{\"ok\":true}", "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let bucket_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.environments.is_empty()
+    let action_opt = environment_scope_action(management, delete_id)
+    let .Some(action) = action_opt else { assert false; return }
+    assert action.ok && action.done
+}
+
+test "coalesces concurrent identical actions (inflight guard)" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let first = environment_scope_connect_environment(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    let second = environment_scope_connect_environment(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert first != 0 && first == second
+    let action_opt = environment_scope_action(management, first)
+    let .Some(action) = action_opt else { assert false; return }
+    assert action.joins == 2
+    let request_opt = c.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert request.operation == "environment-connect" &&
+        request.path == "/api/environments/${esm_env_id()}/connect"
+    assert c.take().is_none()
+    assert c.accept(request, 200, esm_result(2, "connected", "Build box"), "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let bucket_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.environments.len() == 1 && bucket.environments[0].state == "connected"
+}
+
+test "surfaces a revision conflict as a localized retryable error" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let refresh_id = esm_refresh_ready(mut s, mut management, mut c, 1, "disconnected", "Build box")
+    assert refresh_id != 0
+    let patch = r#"{"label":"x"}"#
+    let update_id = environment_scope_update_environment(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id(), patch)
+    assert update_id != 0
+    let request_opt = c.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert c.accept(request, 409,
+        r#"{"error":{"code":"environment_revision_conflict","message":"stale"}}"#, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let action_opt = environment_scope_action(management, update_id)
+    let .Some(action) = action_opt else { assert false; return }
+    assert !action.ok && action.done && action.retryable
+    assert action.error == "The environment changed on the host. Refresh and try again."
+    let bucket_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.environments.len() == 1 && bucket.environments[0].revision == 1
+}
+
+test "retires the previous authority generation after a successful environment re-pair" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, EnvironmentScopeServer {
+        connection_id: esm_parent_key(), desktop_id: "parent-desktop", label: "Parent",
+        endpoint: "http://127.0.0.1:49153/", access_token: "parent-access",
+        scopes: protocol.scope_bit("session:read"), transport_kind: "direct"
+    })
+    let existing = esm_environment_record()
+    environment_scope_put_server(mut s, existing)
+    let management = environment_scope_management_new()
+    let previous_generation = environment_scope_generation(management, "conn-child")
+    assert previous_generation == 0
+    let action_id = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert action_id != 0
+    let pair_opt = c.take()
+    let .Some(pair_request) = pair_opt else { assert false; return }
+    assert pair_request.operation == "environment-pairing" &&
+        pair_request.path == "/api/environments/${esm_env_id()}/pairing"
+    let pairing_body = "{\"pairing\":{\"environmentId\":\"${esm_env_id()}\",\"endpoint\":\"/api/environments/${esm_env_id()}/proxy/\",\"pairingCredential\":\"pair-new\",\"childDesktopId\":\"child-1\"}}"
+    assert c.accept(pair_request, 200, pairing_body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let pending_opt = environment_scope_action(management, action_id)
+    let .Some(pending) = pending_opt else { assert false; return }
+    assert pending.phase == "pair_exchange" && management.pairing_clients.len() == 1
+    assert !management.pairing_clients[0].disposed
+    let scopes: Vec<str> = ["session:read"]
+    let replied = environment_scope_pairing_exchange_reply(
+        mut s, mut management, mut c, action_id, true, "new-child-access",
+        "new-child-refresh", scopes, "Child", "", "")
+    assert replied
+    let done_opt = environment_scope_action(management, action_id)
+    let .Some(done) = done_opt else { assert false; return }
+    assert done.ok && done.done && done.result_connection_id == "conn-child"
+    assert environment_scope_generation(management, "conn-child") == previous_generation + 1
+    let intents = environment_scope_take_intents(mut management)
+    assert intents.len() == 1 && intents[0].kind == "reconnect" &&
+        intents[0].connection_id == "conn-child" &&
+        intents[0].generation == previous_generation + 1
+    assert management.pairing_clients[0].disposed &&
+        management.pairing_clients[0].dispose_count == 1 && management.pairing_clients.len() == 1
+    let subject_opt = protocol.environment_scope_grant_subject(esm_parent_ref(), esm_env_id())
+    let .Some(subject) = subject_opt else { assert false; return }
+    assert !owns_refresh_subject(s.grants, subject, done.pair_grant_owner)
+    let paired_token = refresh_token_for(s.grants, subject)
+    assert paired_token is .Some(value) && value == "new-child-refresh"
+    let grant_effects = take_refresh_grant_effects(mut s.grants)
+    assert grant_effects.len() == 1 && grant_effects[0].kind == .WriteGrant &&
+        grant_effects[0].key == "environmentRefresh.conn-parent.${esm_env_id()}" &&
+        grant_effects[0].token == "new-child-refresh"
+    let record_opt = environment_scope_find_server(s, "conn-child")
+    let .Some(record) = record_opt else { assert false; return }
+    assert record.access_token == "new-child-access" && record.desktop_id == "child-1"
+    assert record.child_desktop_id == "child-1" && record.environment_id == esm_env_id()
+    assert record.transport_kind == "environment"
+    assert record.endpoint == "http://127.0.0.1:49153/api/environments/${esm_env_id()}/proxy/"
+    assert record.label == "Child"
+    let stored_parent = record.parent_connection_id
+    assert stored_parent is .Some(parent_key) && parent_key == "conn-parent"
+}
+
+test "refuses to repoint an environment whose child identity changed" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = EnvironmentScopeSessions {}
+    environment_scope_put_server(mut s, EnvironmentScopeServer {
+        connection_id: esm_parent_key(), desktop_id: "parent-desktop", label: "Parent",
+        endpoint: "http://127.0.0.1:49153/", access_token: "parent-access",
+        scopes: protocol.scope_bit("session:read"), transport_kind: "direct"
+    })
+    environment_scope_put_server(mut s, EnvironmentScopeServer {
+        connection_id: "conn-child", desktop_id: "old-child", label: "Child",
+        endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+        access_token: "child-access", scopes: protocol.scope_bit("session:read"),
+        transport_kind: "environment", environment_id: esm_env_id(),
+        child_desktop_id: "old-child", parent_connection_id: .Some(esm_parent_key())
+    })
+    let management = environment_scope_management_new()
+    let action_id = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert action_id != 0
+    let pair_opt = c.take()
+    let .Some(pair_request) = pair_opt else { assert false; return }
+    let pairing_body = "{\"pairing\":{\"environmentId\":\"${esm_env_id()}\",\"endpoint\":\"/api/environments/${esm_env_id()}/proxy/\",\"pairingCredential\":\"pair-1\",\"childDesktopId\":\"new-child\"}}"
+    assert c.accept(pair_request, 200, pairing_body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let action_opt = environment_scope_action(management, action_id)
+    let .Some(action) = action_opt else { assert false; return }
+    assert !action.ok && action.done && action.phase == "pair_request"
+    assert action.error ==
+        "This environment's host identity changed. Re-pair it explicitly from the host."
+    assert management.pairing_clients.is_empty() && management.intents.is_empty()
+    assert environment_scope_generation(management, "conn-child") == 0
+    let record_opt = environment_scope_find_server(s, "conn-child")
+    let .Some(record) = record_opt else { assert false; return }
+    assert record.child_desktop_id == "old-child" && record.access_token == "child-access"
+}
+
+test "management rejects revoked scopes and changed epochs without dispatching or committing" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    c.scopes = protocol.scope_bit("session:read")
+    let denied = environment_scope_connect_environment(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert denied != 0
+    let denied_opt = environment_scope_action(management, denied)
+    let .Some(denied_action) = denied_opt else { assert false; return }
+    assert !denied_action.ok && denied_action.done
+    assert denied_action.error == environment_scope_change_permission_error()
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    let refresh_id = environment_scope_refresh_environments(
+        mut s, mut management, mut c, esm_parent_ref())
+    assert refresh_id != 0
+    let old_opt = c.take()
+    let .Some(old_request) = old_opt else { assert false; return }
+    assert old_request.operation == "environment-list"
+    // A real epoch transition retires the transport, including its
+    // outstanding HTTP owner. Never mutate the counter behind that owner.
+    c.disconnect()
+    let next_epoch=c.epoch
+    c=provide {std.sys.Host} {esm_connection()?}
+    c.epoch=next_epoch
+    environment_scope_consume(mut s, mut management, mut c)
+    let stale_opt = environment_scope_action(management, refresh_id)
+    let .Some(stale) = stale_opt else { assert false; return }
+    assert !stale.ok && stale.done && stale.retryable
+    assert stale.error == "Connection changed. Retry the action."
+    let bucket_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.status == "error"
+    assert !c.accept(old_request, 200, esm_list(1, "disconnected", "Build box"), "")
+    let retry_id = environment_scope_refresh_environments(
+        mut s, mut management, mut c, esm_parent_ref())
+    assert retry_id != 0 && retry_id != refresh_id
+    let fresh_opt = c.take()
+    let .Some(fresh_request) = fresh_opt else { assert false; return }
+    assert fresh_request.epoch == c.epoch
+    assert c.accept(fresh_request, 200, esm_list(1, "disconnected", "Build box"), "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let ready_opt = environment_scope_bucket(management, esm_bucket_key())
+    let .Some(ready) = ready_opt else { assert false; return }
+    assert ready.status == "ready" && ready.environments.len() == 1
+}
+
+test "pairing rejects non-canonical targets and disposes the client after a failed exchange" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let first = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert first != 0
+    let first_opt = c.take()
+    let .Some(first_request) = first_opt else { assert false; return }
+    let wrong_body = "{\"pairing\":{\"environmentId\":\"${esm_env_id()}\",\"endpoint\":\"https://evil.example/proxy/\",\"pairingCredential\":\"pair-1\",\"childDesktopId\":\"child-1\"}}"
+    assert c.accept(first_request, 200, wrong_body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let failed_opt = environment_scope_action(management, first)
+    let .Some(failed) = failed_opt else { assert false; return }
+    assert !failed.ok && failed.done
+    assert failed.error == environment_scope_invalid_pairing_error()
+    assert management.pairing_clients.is_empty() && management.intents.is_empty()
+    let second = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert second != 0 && second != first
+    let pair_opt = c.take()
+    let .Some(pair_request) = pair_opt else { assert false; return }
+    let good_body = "{\"pairing\":{\"environmentId\":\"${esm_env_id()}\",\"endpoint\":\"/api/environments/${esm_env_id()}/proxy/\",\"pairingCredential\":\"pair-1\",\"childDesktopId\":\"child-1\"}}"
+    assert c.accept(pair_request, 200, good_body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let pending_opt = environment_scope_action(management, second)
+    let .Some(pending) = pending_opt else { assert false; return }
+    assert pending.phase == "pair_exchange" && management.pairing_clients.len() == 1
+    let empty_scopes: Vec<str> = []
+    let replied = environment_scope_pairing_exchange_reply(
+        mut s, mut management, mut c, second, false, "", "", empty_scopes, "", "token rejected", "")
+    assert !replied
+    let final_opt = environment_scope_action(management, second)
+    let .Some(final_action) = final_opt else { assert false; return }
+    assert !final_action.ok && final_action.done && final_action.error == "token rejected"
+    assert management.pairing_clients[0].disposed && management.intents.is_empty()
+    assert environment_scope_find_server(s, "conn-child").is_none()
+}
+
+test "pairing exchange preserves an existing grant on omitted refresh and rejects invalid rotation" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let subject_opt = protocol.environment_scope_grant_subject(esm_parent_ref(), esm_env_id())
+    let .Some(subject) = subject_opt else { assert false; return }
+    remember_refresh_token(mut s.grants, subject, "existing-grant")
+    let first = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert first != 0
+    let first_pair_opt = c.take()
+    let .Some(first_pair) = first_pair_opt else { assert false; return }
+    let body = "{\"pairing\":{\"environmentId\":\"${esm_env_id()}\",\"endpoint\":\"/api/environments/${esm_env_id()}/proxy/\",\"pairingCredential\":\"pair-1\",\"childDesktopId\":\"child-1\"}}"
+    assert c.accept(first_pair, 200, body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let scopes: Vec<str> = ["session:read"]
+    let replied = environment_scope_pairing_exchange_reply(
+        mut s, mut management, mut c, first, true, "first-access", "", scopes, "Child", "", "conn-first")
+    assert replied
+    let retained = refresh_token_for(s.grants, subject)
+    assert retained is .Some(value) && value == "existing-grant"
+    assert take_refresh_grant_effects(mut s.grants).is_empty()
+    let second = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert second != 0 && second != first
+    let second_pair_opt = c.take()
+    let .Some(second_pair) = second_pair_opt else { assert false; return }
+    assert c.accept(second_pair, 200, body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let bad = environment_scope_pairing_exchange_reply(
+        mut s, mut management, mut c, second, true, "second-access", "bad token", scopes, "Child", "", "")
+    assert !bad
+    let still = refresh_token_for(s.grants, subject)
+    assert still is .Some(value) && value == "existing-grant"
+    assert take_refresh_grant_effects(mut s.grants).is_empty()
+    let record_opt = environment_scope_find_server(s, "conn-first")
+    let .Some(record) = record_opt else { assert false; return }
+    assert record.access_token == "first-access"
+    let bad_action_opt = environment_scope_action(management, second)
+    let .Some(bad_action) = bad_action_opt else { assert false; return }
+    assert !bad_action.ok && bad_action.done &&
+        bad_action.error == environment_scope_host_rejected_error()
+}
+
+test "pairing exchange cleans up a stale client and grant owner on connection change" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = esm_state()
+    let management = environment_scope_management_new()
+    let action = environment_scope_pair_environment_device(
+        mut s, mut management, mut c, esm_parent_ref(), esm_env_id())
+    assert action != 0
+    let pair_opt = c.take()
+    let .Some(pair_request) = pair_opt else { assert false; return }
+    let body = "{\"pairing\":{\"environmentId\":\"${esm_env_id()}\",\"endpoint\":\"/api/environments/${esm_env_id()}/proxy/\",\"pairingCredential\":\"pair-1\",\"childDesktopId\":\"child-1\"}}"
+    assert c.accept(pair_request, 200, body, "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let pending_opt = environment_scope_action(management, action)
+    let .Some(pending) = pending_opt else { assert false; return }
+    assert pending.phase == "pair_exchange" && management.pairing_clients.len() == 1
+    let subject_opt = protocol.environment_scope_grant_subject(esm_parent_ref(), esm_env_id())
+    let .Some(subject) = subject_opt else { assert false; return }
+    assert owns_refresh_subject(s.grants, subject, pending.pair_grant_owner)
+    c.disconnect()
+    environment_scope_consume(mut s, mut management, mut c)
+    let stale_opt = environment_scope_action(management, action)
+    let .Some(stale) = stale_opt else { assert false; return }
+    assert !stale.ok && stale.done && stale.retryable &&
+        stale.error == "Connection changed. Retry the action."
+    assert !stale.pair_has_client && stale.pair_credential.is_empty()
+    assert management.pairing_clients[0].disposed &&
+        management.pairing_clients[0].dispose_count == 1
+    assert !owns_refresh_subject(s.grants, subject, pending.pair_grant_owner)
+    assert environment_scope_find_server(s, "conn-first").is_none()
+    let fresh_c = provide { std.sys.Host } { esm_connection()? }
+    let retry = environment_scope_pair_environment_device(
+        mut s, mut management, mut fresh_c, esm_parent_ref(), esm_env_id())
+    assert retry != 0 && retry != action
+    assert fresh_c.take().is_some()
+}
+
+
+test "managed parent actions require this desktop's published active authority" {
+    let c = provide { std.sys.Host } { esm_connection()? }
+    let s = EnvironmentScopeSessions {}
+    let management = environment_scope_management_new()
+    let ref = protocol.environment_scope_managed_ref("managed-host")
+    let denied = environment_scope_refresh_environments(
+        mut s, mut management, mut c, ref)
+    assert denied != 0
+    let denied_opt = environment_scope_action(management, denied)
+    let .Some(denied_action) = denied_opt else { assert false; return }
+    assert !denied_action.ok && denied_action.done
+    assert denied_action.error == environment_scope_not_connected_error()
+    assert c.take().is_none()
+    environment_scope_publish_managed_parent(
+        mut s, "managed-host", "http://127.0.0.1:49154/", "parent-access", .None)
+    let mismatched = environment_scope_refresh_environments(
+        mut s, mut management, mut c, ref)
+    assert mismatched != 0
+    let mismatched_opt = environment_scope_action(management, mismatched)
+    let .Some(mismatched_action) = mismatched_opt else { assert false; return }
+    assert !mismatched_action.ok && mismatched_action.done
+    assert c.take().is_none()
+    environment_scope_publish_managed_parent(
+        mut s, "managed-host", "http://127.0.0.1:49153/", "parent-access", .None)
+    let allowed = environment_scope_refresh_environments(
+        mut s, mut management, mut c, ref)
+    assert allowed != 0 && allowed != mismatched
+    let request_opt = c.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert request.operation == "environment-list"
+    assert c.accept(request, 200, esm_list(1, "disconnected", "Build box"), "")
+    environment_scope_consume(mut s, mut management, mut c)
+    let bucket_opt = environment_scope_bucket(
+        management, protocol.environment_scope_parent_cache_key(ref))
+    let .Some(bucket) = bucket_opt else { assert false; return }
+    assert bucket.status == "ready" && bucket.environments.len() == 1
+}

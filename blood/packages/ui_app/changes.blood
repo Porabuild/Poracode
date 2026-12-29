@@ -1,8 +1,17 @@
 namespace ui_app
 
 pub fn panel_width(s: Model, width: f32, sidebar: f32) -> f32 {
-    if !s.git.visible && !s.ports.open {return 0.0}
     let body = width - sidebar
+    if s.devices.open || s.notes.open {
+        if compact(s.surface,width) {return body}
+        if body-520.0<540.0 {return 0.0}
+        return 520.0
+    }
+    if !s.thread_docks.panel.is_empty() || s.side_chat_open() {
+        if body-480.0<360.0 {return 0.0}
+        return 480.0
+    }
+    if !s.git.visible && !s.ports.open {return 0.0}
     if (s.git.maximized && !s.explorer.session.active()) || compact(s.surface, width) { return body }
     if body - 480.0 < 540.0 { return 0.0 }
     480.0
@@ -72,7 +81,7 @@ priv fn file_group(s: Model, mut v: ui.View<Msg>, staged: bool, files: Vec<proto
 }
 
 pub fn repo_title(s: Model) -> view str from { s } {
-    if s.project_index() is .Some(i) { return s.connection.workspace.projects[i].name }
+    if s.panel_project() is .Some(i) { return s.connection.workspace.projects[i].name }
     s.catalog.text("Git")
 }
 

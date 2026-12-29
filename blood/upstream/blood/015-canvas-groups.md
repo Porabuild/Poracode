@@ -20,7 +20,7 @@ Introduce a bounded, isolated opacity group with explicit start and end records,
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — Resolve uniform icon backgrounds once until the canvas supports isolated groups.
+- [`packages/ui_app/button_controls.blood`](../../packages/ui_app/button_controls.blood) — Resolve uniform icon backgrounds once until the canvas supports isolated groups.
 
 <!-- /sites -->
 

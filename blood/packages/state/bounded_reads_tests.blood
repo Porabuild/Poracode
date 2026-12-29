@@ -1021,3 +1021,401 @@ test "bounded read cleanup cannot release a replacement client's identical endpo
     assert !fresh.timeline.loading && current.tails.is_empty() && current.views.is_empty()
     assert current.pending_opens.is_empty()
 }
+
+test "bounded reads: settles requests open before the read and keeps one opened while in flight" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    c.timeline = Timeline.new(view, c.nonce)
+    c.runtime_batch(view, 43u64,
+        "[{\"type\":\"request.opened\",\"threadId\":\"thread\",\"requestId\":\"before-read\",\"requestType\":\"tool_user_input\",\"payload\":{\"summary\":\"before\"}}]")?
+    assert c.requests.len() == 1u64 && c.requests[0].request == "before-read"
+    let opened = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    assert opened.state == .Pending && opened.open
+    let .Some(request) = c.take() else { assert false; return }
+    c.runtime_batch(view, 44u64,
+        "[{\"type\":\"request.opened\",\"threadId\":\"thread\",\"requestId\":\"during-read\",\"requestType\":\"tool_user_input\",\"payload\":{\"summary\":\"during\"}}]")?
+    assert c.timeline.loading && c.requests.len() == 2u64
+    assert c.accept(request, 200,
+        br_snapshot(view, "idle", 45u64, .None, [], [], true, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Installed && result.open && result.authoritative
+    assert c.requests.len() == 1u64 && c.requests[0].request == "during-read"
+    assert c.receipts_idle() && !c.timeline.loading
+}
+
+test "bounded reads: drops a recorded continuation when an older host's legacy read installs a new baseline" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    let first = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request1) = c.take() else { assert false; return }
+    assert c.accept(request1, 200,
+        br_snapshot(view, "idle", 5u64, .Some(80u64), br_page_items(80u64, 85u64), [], true,
+            .Some("ct1.eyJpIjo0NTB9")), "")
+    let installed = bounded_reads_open_update(mut store, mut c, first.token)
+    assert installed.state == .Installed && bounded_reads_read_tail(mut store, c, view).is_some()
+    let second = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request2) = c.take() else { assert false; return }
+    let legacy = br_snapshot(view, "idle", 6u64, .None, br_page_items(80u64, 85u64), [], false, .None)
+    assert c.accept(request2, 200, legacy, "")
+    let result = bounded_reads_open_update(mut store, mut c, second.token)
+    assert result.state == .Installed && result.authoritative
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    assert bounded_reads_begin_older_turns(mut store, mut c, view).is_none()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "bounded reads: switching threads after opening rejects the old reply without disturbing the new open" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let old_view = "old-thread"
+    let new_view = "new-thread"
+    let first = bounded_reads_open_begin(mut store, mut c, old_view, old_view, BoundedOpenOptions {})
+    let .Some(old_request) = c.take() else { assert false; return }
+    let second = bounded_reads_open_begin(mut store, mut c, new_view, new_view, BoundedOpenOptions {})
+    assert second.state == .Pending && c.timeline.thread == new_view && c.timeline.loading
+    assert c.accept(old_request, 200,
+        br_snapshot(old_view, "idle", 1u64, .None, br_page_items(0u64, 2u64), [], true, .None), "")
+    let old_result = bounded_reads_open_update(mut store, mut c, first.token)
+    assert old_result.state == .Stale && !old_result.open
+    assert c.timeline.thread == new_view && c.timeline.loading
+    assert c.timeline.items.is_empty() && store.pending_opens.len() == 1u64
+    let .Some(new_request) = c.take() else { assert false; return }
+    assert c.accept(new_request, 200,
+        br_snapshot(new_view, "idle", 2u64, .None, br_page_items(10u64, 11u64), [], true, .None), "")
+    let new_result = bounded_reads_open_update(mut store, mut c, second.token)
+    assert new_result.state == .Installed && new_result.authoritative
+    assert br_item_by_id(c, "row-10").is_some() && br_item_by_id(c, "row-0").is_none()
+    assert c.receipts_idle()
+}
+
+test "bounded reads: refuses a snapshot served for a different thread identity" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    let opened = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_snapshot("another-thread", "idle", 5u64, .Some(80u64), br_page_items(80u64, 85u64),
+            [], true, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Failed && !result.open
+    assert result.error_code == "thread-identity"
+    assert result.error == "History response has a different thread identity."
+    assert c.timeline.items.is_empty()
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    let .Some(state_view) = bounded_reads_view(store, view) else { assert false; return }
+    assert state_view.baseline_seq.is_none() && state_view.load_error == "failed"
+    assert c.receipts_idle() && !c.timeline.loading
+}
+
+test "bounded reads: preserves observed-live rows and refuses stale or emptied inactive snapshots" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    c.timeline = Timeline.new(view, c.nonce)
+    c.runtime_batch(view, 1u64,
+        "[{\"type\":\"item.started\",\"threadId\":\"thread\",\"itemId\":\"live\",\"itemType\":\"assistant_message\"}]")?
+    let opened = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    let first_base = br_snapshot(view, "working", 5u64, .Some(80u64),
+        [br_test_item("live", "first reply")], [], true, .None)
+    let first_snapshot = first_base.replace("\"contextUsage\":null",
+        "\"contextUsage\":{\"usedTokens\":9000}")
+    assert c.accept(request, 200, first_snapshot, "")
+    let installed = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert installed.state == .Installed && installed.authoritative
+    let .Some(row) = br_item_by_id(c, "live") else { assert false; return }
+    assert row.observed_live && br_item_text(row, "assistant_text") == "first reply"
+    assert c.timeline.context.contains("9000")
+    let .Some(before) = bounded_reads_view(store, view) else { assert false; return }
+    c.runtime_batch(view, 12u64,
+        "[{\"type\":\"content.delta\",\"threadId\":\"thread\",\"itemId\":\"live\",\"stream\":\"assistant_text\",\"delta\":\" live-12\"}]")?
+    assert c.timeline.seq == 12u64
+    let stale_open = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(stale_request) = c.take() else { assert false; return }
+    let stale_base = br_snapshot(view, "idle", 11u64, .Some(90u64),
+        [br_test_item("live", "stale"), br_test_item("extra", "extra")], [], true, .None)
+    let stale_snapshot = stale_base.replace("\"contextUsage\":null",
+        "\"contextUsage\":{\"usedTokens\":100}")
+    assert c.accept(stale_request, 200, stale_snapshot, "")
+    let stale_result = bounded_reads_open_update(mut store, mut c, stale_open.token)
+    assert stale_result.state == .Declined && stale_result.open && !stale_result.authoritative
+    assert stale_result.stale
+    assert br_item_by_id(c, "extra").is_none()
+    let .Some(live_row) = br_item_by_id(c, "live") else { assert false; return }
+    assert br_item_text(live_row, "assistant_text") == "first reply live-12"
+    assert c.timeline.context.contains("9000") && c.timeline.seq == 12u64
+    let .Some(after_stale) = bounded_reads_view(store, view) else { assert false; return }
+    assert after_stale.generation == before.generation && after_stale.baseline_seq == before.baseline_seq
+    let empty_open = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(empty_request) = c.take() else { assert false; return }
+    assert c.accept(empty_request, 200,
+        br_snapshot(view, "idle", 13u64, .None, [], [], true, .None), "")
+    let empty_result = bounded_reads_open_update(mut store, mut c, empty_open.token)
+    assert empty_result.state == .Declined && !empty_result.stale
+    let .Some(kept) = br_item_by_id(c, "live") else { assert false; return }
+    assert kept.observed_live && br_item_text(kept, "assistant_text") == "first reply live-12"
+    assert c.timeline.context.contains("9000")
+    assert c.receipts_idle()
+}
+
+test "bounded reads: installs a held-frame baseline past its snapshot but declines an applied newer frame" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    c.timeline = Timeline.new(view, c.nonce)
+    let opened = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    c.runtime_batch(view, 9u64,
+        "[{\"type\":\"item.started\",\"threadId\":\"thread\",\"itemId\":\"held\",\"itemType\":\"assistant_message\"}]")?
+    assert c.timeline.loading && c.backlog.sequences() == [9u64]
+    assert c.accept(request, 200,
+        br_snapshot(view, "idle", 5u64, .None, [br_test_item("base", "base")], [], true, .None), "")
+    let result = bounded_reads_open_update_with(mut store, mut c, opened.token,
+        BoundedOpenArbitration { last_seen_event_seq: .Some(9u64), runtime_frames_held: true })
+    assert result.state == .Installed && result.open && result.authoritative
+    assert c.timeline.seq == 9u64
+    assert br_item_by_id(c, "base").is_some() && br_item_by_id(c, "held").is_some()
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.baseline_seq == .Some(9u64) && view_state.load_error.is_empty()
+    assert c.receipts_idle()
+
+    let applied = provide { std.sys.Host } { br_connection()? }
+    let applied_store = BoundedHistoryStore {}
+    applied.timeline = Timeline.new(view, applied.nonce)
+    applied.runtime_batch(view, 9u64,
+        "[{\"type\":\"item.started\",\"threadId\":\"thread\",\"itemId\":\"live\",\"itemType\":\"assistant_message\"}]")?
+    assert applied.timeline.seq == 9u64
+    let stale_open = bounded_reads_open_begin(mut applied_store, mut applied, view, view,
+        BoundedOpenOptions {})
+    let .Some(stale_request) = applied.take() else { assert false; return }
+    assert applied.accept(stale_request, 200,
+        br_snapshot(view, "idle", 5u64, .None, [br_test_item("base", "base")], [], true, .None), "")
+    let declined = bounded_reads_open_update(mut applied_store, mut applied, stale_open.token)
+    assert declined.state == .Declined && declined.open && !declined.authoritative && declined.stale
+    assert br_item_by_id(applied, "base").is_none() && br_item_by_id(applied, "live").is_some()
+    assert applied.timeline.seq == 9u64
+    let .Some(applied_view) = bounded_reads_view(applied_store, view) else { assert false; return }
+    assert applied_view.baseline_seq.is_none()
+    assert applied.receipts_idle()
+}
+
+test "bounded reads: reports the host's missing thread as absent without a failed load" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    let opened = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 404, br_error_body("thread_not_found"), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Absent && !result.open
+    assert result.error_code == "thread_not_found" && result.http_status == 404u64
+    assert !result.retryable && result.retry_at_ms.is_none()
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.load_error == "absent" && view_state.load_error != "failed"
+    assert !view_state.hydrated && view_state.baseline_seq.is_none()
+    assert c.timeline.items.is_empty() && c.receipts_idle() && !c.timeline.loading
+}
+
+test "bounded reads: waits for a launching thread's host row before loading history" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let view = "launching-thread"
+    let row = thread(std.json.Cursor.new(br_thread_json(view, "launching")))?
+    c.workspace.threads.push(move row)
+    let started = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, view, true)
+    assert started.outcome == .Pending && started.status == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 404, br_error_body("thread_not_found"), "")
+    let awaiting = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, view, BoundedOpenArbitration {})
+    assert awaiting.status == .AwaitingHost && awaiting.outcome == .Idle
+    assert awaiting.error_code == "thread_not_found" && awaiting.retryable
+    assert !store.threads.contains(view) && state.pending_hydrations.is_empty()
+    let .Some(view_state) = bounded_reads_view(bstore, view) else { assert false; return }
+    assert view_state.load_error == "awaiting-host" && !view_state.hydrated
+    assert c.receipts_idle()
+    c.workspace.threads = []
+    let retry = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, view, true)
+    assert retry.outcome == .Pending && retry.status == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200,
+        br_snapshot(view, "idle", 2u64, .Some(80u64), br_page_items(80u64, 82u64),
+            [], true, .None), "")
+    let installed = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, view, BoundedOpenArbitration {})
+    assert installed.outcome == .Installed && installed.status == .Installed
+    assert store.threads.contains(view) && c.receipts_idle()
+}
+
+test "bounded reads: distinguishes a disconnected host from a connected unanswered read with retry backoff" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = "thread"
+    let opened = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 0u64, "", "")
+    let failed = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert failed.state == .Failed && !failed.open && failed.retryable
+    assert failed.http_status == 0u64 && failed.retry_at_ms == .Some(250u64)
+    assert bounded_reads_open_retry_due(store, view) == .Some(250u64)
+    assert bounded_history_retry_delay_ms(0u64) == .Some(250u64)
+    assert bounded_history_retry_delay_ms(1u64) == .Some(500u64)
+    assert bounded_history_retry_delay_ms(2u64).is_none()
+    assert bounded_history_retryable(503u64, "persistence_busy")
+    assert !bounded_history_retryable(404u64, "thread_not_found")
+    c.advance(250u64)
+    let second = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 0u64, "", "")
+    let failed2 = bounded_reads_open_update(mut store, mut c, second.token)
+    assert failed2.state == .Failed && failed2.retryable
+    assert failed2.retry_at_ms == .Some(750u64)
+    let third = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request3) = c.take() else { assert false; return }
+    assert c.accept(request3, 0u64, "", "")
+    let failed3 = bounded_reads_open_update(mut store, mut c, third.token)
+    assert failed3.state == .Failed && failed3.retry_at_ms.is_none()
+    let offline_open = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    let .Some(request4) = c.take() else { assert false; return }
+    c.phase = .Disconnected
+    assert c.accept(request4, 0u64, "", "")
+    let offline = bounded_reads_open_update(mut store, mut c, offline_open.token)
+    assert offline.state == .Offline && !offline.open && offline.retryable
+    assert offline.retry_at_ms.is_none()
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.load_error == "offline" && view_state.load_error != "failed"
+    let blocked = bounded_reads_open_begin(mut store, mut c, view, view, BoundedOpenOptions {})
+    assert blocked.state == .Offline && !blocked.open && c.take().is_none()
+}
+
+test "bounded reads: live-watermark hook updates projected pending opens and resets across epochs" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "rt-1", BoundedOpenOptions {})
+    assert opened.state == .Pending
+    bounded_reads_note_live_event(mut store, c, "rt-2", 4u64)
+    let .Some(unchanged) = bounded_reads_view(store, view) else { assert false; return }
+    assert unchanged.applied_seq.is_none()
+    bounded_reads_note_live_event(mut store, c, "rt-1", 5u64)
+    let .Some(noted) = bounded_reads_view(store, view) else { assert false; return }
+    assert noted.applied_seq == .Some(5u64) && noted.applied_origin == "epoch-1"
+    bounded_reads_note_applied_seq_for_origin(mut store, view, "epoch-2", 2u64)
+    let .Some(reset) = bounded_reads_view(store, view) else { assert false; return }
+    assert reset.applied_seq == .Some(2u64) && reset.applied_origin == "epoch-2"
+    bounded_reads_dispose(mut store, mut c)
+}
+
+test "history pages: waits for an offline host before hydrating a restored pane once" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "restored-pane"
+    c.phase = .Disconnected
+    let offline = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id, false)
+    assert offline.status == .Offline && offline.outcome == .Idle
+    assert state.pending_hydrations.is_empty() && c.take().is_none()
+    assert !store.threads.contains(id)
+    c.phase = .Live
+    let pending = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id, false)
+    assert pending.status == .Pending && pending.outcome == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_snapshot(id, "idle", 2u64, .Some(80u64), br_page_items(80u64, 82u64),
+            [], true, .None), "")
+    let installed = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, id, BoundedOpenArbitration {})
+    assert installed.status == .Installed && installed.outcome == .Installed
+    assert store.threads.contains(id)
+    let cached = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id, false)
+    assert cached.status == .Cached && cached.outcome == .Cached
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "history pages: probes bounded history without requiring a connected socket" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "socketless-probe"
+    c.socket = 0u64
+    let started = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id, false)
+    assert started.status == .Pending && started.outcome == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history"
+    assert request.path.contains("projection=details-v1") &&
+        request.path.contains("deferBodies=file_change")
+    assert c.accept(request, 200,
+        br_snapshot(id, "idle", 1u64, .None, [br_test_item("row", "probe")], [], true, .None), "")
+    let installed = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, id, BoundedOpenArbitration {})
+    assert installed.status == .Installed && store.threads.contains(id)
+    assert c.receipts_idle()
+}
+
+test "history pages: hydrate distinguishes connected unanswered failures from an offline host" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "hydrate-failure"
+    let started = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id, false)
+    assert started.status == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 0u64, "", "")
+    let failed = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, id, BoundedOpenArbitration {})
+    assert failed.status == .Failed && failed.outcome == .Failed
+    assert failed.retryable && failed.retry_at_ms == .Some(250u64)
+    assert failed.http_status == 0u64
+    let .Some(view_state) = bounded_reads_view(bstore, id) else { assert false; return }
+    assert view_state.load_error == "failed"
+    let id2 = "hydrate-offline"
+    let started2 = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id2, false)
+    assert started2.status == .Pending
+    let .Some(request2) = c.take() else { assert false; return }
+    c.phase = .Disconnected
+    assert c.accept(request2, 0u64, "", "")
+    let offline = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, id2, BoundedOpenArbitration {})
+    assert offline.status == .Offline && offline.outcome == .Idle
+    assert offline.retryable && offline.retry_at_ms.is_none()
+    assert !store.threads.contains(id2) && state.pending_hydrations.is_empty()
+    let .Some(view2) = bounded_reads_view(bstore, id2) else { assert false; return }
+    assert view2.load_error == "offline" && view2.load_error != "failed"
+}
+
+test "history pages: reports an authoritative not-found thread as absent" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let state = HistoryPagesState {}
+    let bstore = BoundedHistoryStore {}
+    let store = ChatWindowStore {}
+    let id = "missing-thread"
+    let started = history_pages_hydrate_start_detailed(mut state, mut bstore, mut store,
+        mut c, id, false)
+    assert started.status == .Pending
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 404, br_error_body("thread_not_found"), "")
+    let absent = history_pages_hydrate_step_detailed(mut state, mut bstore, mut store,
+        mut c, id, BoundedOpenArbitration {})
+    assert absent.status == .Absent && absent.outcome == .Idle
+    assert absent.error_code == "thread_not_found" && !absent.retryable
+    assert !store.threads.contains(id) && state.pending_hydrations.is_empty()
+    let .Some(view_state) = bounded_reads_view(bstore, id) else { assert false; return }
+    assert view_state.load_error == "absent" && view_state.load_error != "failed"
+    assert c.receipts_idle()
+}

@@ -1,0 +1,343 @@
+namespace state
+
+/// Refresh inventory explicitly through the current host authority.
+pub fn devices_surface_workspace_refresh(mut w: DevicesSurfaceWorkspace, mut c: Connection) -> bool {
+    if !w.mounted { return false }
+    let op = ds_perform_begin(mut w)
+    let authority = devices_surface_authority(c, w.host_thread)
+    ds_refresh_operation(mut w, mut c, op, false, false, "", "", authority)
+}
+
+/// Create a foldable device when the host runtime advertises one and no
+/// existing device is present. The response inventory replaces the list.
+pub fn devices_surface_workspace_create_duo(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if !w.mounted || w.busy || !devices_surface_workspace_can_create_duo(w) { return false }
+    let op = ds_perform_begin(mut w)
+    let authority = devices_surface_authority(c, w.host_thread)
+    let token = devices_surface_request(mut c, "device-create-duo", Command {})
+    if token is .Some(value) {
+        w.create_duo_token = value
+        w.create_duo_op = op
+        w.create_duo_authority = authority
+        true
+    } else {
+        devices_surface_workspace_report(
+            mut w, 0, "invalid-device-duo", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+        false
+    }
+}
+
+/// Open a device by id with explicit access. Stopped devices boot through a
+/// temporary control lease and open after the running poll observes them.
+pub fn devices_surface_workspace_open_device(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    device_id: str,
+    access: str,
+    now_ms: u64,
+) -> bool {
+    let _ = now_ms
+    if !w.mounted || w.busy || (access != "view" && access != "control") { return false }
+    let .Some(inventory) = w.inventory else { return false }
+    let target: Option<protocol.DeviceTarget> = .None
+    for entry in inventory.devices {
+        if entry.id == device_id { target = .Some(entry.clone()); break }
+    }
+    let .Some(device) = target else { return false }
+    if device.state == "running" {
+        return ds_begin_attach(mut w, mut c, device, access, false, access, .None);
+    }
+    ds_begin_attach(mut w, mut c, device, "control", true, access, .None)
+}
+
+/// Handle a device row action (open view, open control, or start only).
+pub fn devices_surface_workspace_row_action(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    device_id: str,
+    action: protocol.DevicesSurfaceListAction,
+    now_ms: u64,
+) -> bool {
+    let _ = now_ms;
+    if !w.mounted || w.busy { return false }
+    let .Some(inventory) = w.inventory else { return false }
+    let target: Option<protocol.DeviceTarget> = .None
+    for entry in inventory.devices {
+        if entry.id == device_id { target = .Some(entry.clone()); break }
+    }
+    let .Some(device) = target else { return false }
+    match action {
+        .Start => {
+            if device.state == "running" { return false }
+            ds_begin_attach(mut w, mut c, device, "control", true, "", .None)
+        }
+        .OpenView | .OpenControl => {
+            let access = if action == .OpenControl { "control" } else { "view" }
+            if device.state == "running" {
+                ds_begin_attach(mut w, mut c, device, access, false, access, .None)
+            } else {
+                ds_begin_attach(mut w, mut c, device, "control", true, access, .None)
+            }
+        }
+    }
+}
+
+priv fn ds_begin_attach(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    device: protocol.DeviceTarget,
+    body_access: str,
+    start: bool,
+    pending_access: str,
+    authority_override: Option<DevicesSurfaceAuthority>,
+) -> bool {
+    if !w.mounted { return false }
+    let .Some(inventory) = w.inventory else { return false }
+    let op = ds_perform_begin(mut w)
+    let authority: DevicesSurfaceAuthority = match authority_override {
+        .Some(value) => value.clone(),
+        .None => devices_surface_authority(c, w.host_thread),
+    }
+    // Detach any current lease first; its release is tracked independently.
+    let _ = ds_detach_current(mut w, mut c);
+    let body = protocol.devices_surface_attach_body_for(
+        inventory.generation, device.id, if start { .Start } else if body_access == "control" { .OpenControl } else { .OpenView },
+    ) ?? ""
+    let path = protocol.devices_surface_attach_path(authority.host_thread) ?? ""
+    let _ = pending_access
+    if body.is_empty() || path.is_empty() {
+        devices_surface_workspace_report(
+            mut w, 0, "invalid-device-attach", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+        return false
+    }
+    let token = devices_surface_request(mut c, "device-attach", Command { path, body })
+    if token is .Some(value) {
+        w.attach_pending = .Some(DevicesSurfaceAttachPending {
+            token: value, authority, op, start,
+            device_id: device.id.clone(), pending_access: pending_access.clone(),
+        })
+        w.revision += 1
+        true
+    } else {
+        devices_surface_workspace_report(
+            mut w, 0, "invalid-device-attach", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+        false
+    }
+}
+
+/// Detach the current lease and clear frame, inspection and control state.
+/// A user detach invalidates any superseded operation and busy indicator.
+pub fn devices_surface_workspace_detach(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if !w.mounted { return false }
+    w.operation_seq += 1
+    w.operation_active = false
+    w.busy = false
+    w.folding_angle = .None
+    let _ = ds_detach_current(mut w, mut c);
+    w.revision += 1
+    true
+}
+
+/// Capture a screenshot through the current lease (view-only permitted).
+pub fn devices_surface_workspace_capture(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if !w.mounted || w.busy { return false }
+    let .Some(session) = w.session else { return false }
+    let op = ds_perform_begin(mut w)
+    let authority = w.session_authority.clone()
+    let issued = ds_issue_frame(mut w, mut c, authority, session.id.clone(), op);
+    if !issued { ds_perform_finish(mut w, op) }
+    issued
+}
+
+fn ds_issue_frame(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    authority: DevicesSurfaceAuthority,
+    session_id: str,
+    op: u64,
+) -> bool {
+    if !devices_surface_authority_matches(authority, c) { return false }
+    let path = protocol.devices_surface_frame_path(authority.host_thread, session_id) ?? ""
+    if path.is_empty() { return false }
+    let token = devices_surface_request(mut c, "device-frame", Command { path })
+    if token is .Some(value) {
+        w.frame_token = value
+        w.frame_authority = authority.clone()
+        w.frame_session_id = session_id.clone()
+        w.frame_op = op
+        w.revision += 1
+        return true
+    }
+    false
+}
+
+/// Inspect the accessibility tree (view-only permitted when advertised).
+pub fn devices_surface_workspace_inspect(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if !w.mounted || w.busy { return false }
+    let .Some(session) = w.session else { return false }
+    if !session.device.accessibility { return false }
+    let op = ds_perform_begin(mut w)
+    let pending = std.mem.replace(mut w.inspect_pending, .None)
+    if pending is .Some(value) {
+        w.stale.push(DevicesSurfaceStaleReceipt {
+            token: value.token, authority: value.authority.clone(), kind: "inspect",
+            session_id: value.session_id.clone(), op: value.op,
+        })
+    }
+    let authority = w.session_authority.clone()
+    let path = protocol.devices_surface_inspect_path(authority.host_thread, session.id) ?? ""
+    let token: Option<u64> = if path.is_empty() { .None } else {
+        devices_surface_request(mut c, "device-inspect", Command { path })
+    }
+    if token is .Some(value) {
+        w.inspect_pending = .Some(DevicesSurfaceInspectPending {
+            token: value, authority, op, session_id: session.id.clone(),
+        })
+        w.revision += 1
+        true
+    } else {
+        devices_surface_workspace_report(
+            mut w, 0, "invalid-device-inspect", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+        false
+    }
+}
+
+/// Copy the current inspection tree into the caller's clipboard and mark it.
+pub fn devices_surface_workspace_copy_inspection(mut w: DevicesSurfaceWorkspace) {
+    if w.inspection.is_some() {
+        w.copied_inspection = true
+        w.revision += 1
+    }
+}
+
+/// Close the inspector panel.
+pub fn devices_surface_workspace_close_inspection(mut w: DevicesSurfaceWorkspace) {
+    if w.inspection.is_none() { return }
+    w.inspection = .None
+    w.copied_inspection = false
+    w.revision += 1
+}
+
+/// Send one typed input/lifecycle action (tap, swipe, key, text, start, fold).
+pub fn devices_surface_workspace_send_action(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    action: protocol.DeviceHumanAction,
+) -> bool {
+    if !w.mounted || w.busy {
+        return false
+    }
+    let .Some(session) = w.session else { return false }
+    let is_text = match action { .Text { .. } => true, _ => false }
+    let is_input = match action {
+        .Tap { .. } | .Swipe { .. } | .Text { .. } | .Key { .. } => true,
+        _ => false,
+    }
+    if is_input && !devices_surface_workspace_can_input(w) { return false }
+    if !is_input {
+        // Only control sessions may send lifecycle/fold agent-style actions.
+        if session.access != "control" { return false }
+    }
+    let op = ds_perform_begin(mut w)
+    let body = protocol.devices_surface_action_json(action) ?? ""
+    let authority = w.session_authority.clone()
+    let path = protocol.devices_surface_action_path(authority.host_thread, session.id) ?? ""
+    let token: Option<u64> = if body.is_empty() || path.is_empty() { .None } else {
+        devices_surface_request(mut c, "device-action", Command { path, body })
+    }
+    if token is .Some(value) {
+        let pending = DevicesSurfaceActionPending {
+            token: value, authority, op, kind: if is_text { "text" } else { "input" },
+            session_id: session.id.clone(),
+        }
+        if is_text {
+            if action is .Text { text } { pending.submitted_text = text.clone() }
+        }
+        w.action_pending = .Some(pending)
+        w.revision += 1
+        true
+    } else {
+        devices_surface_workspace_report(
+            mut w, 0, "invalid-device-action", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+        false
+    }
+}
+
+/// Submit the current text draft; duplicate pending submissions are refused.
+pub fn devices_surface_workspace_submit_text(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if w.text.is_empty() || !devices_surface_workspace_can_input(w) { return false }
+    let text = w.text.clone()
+    devices_surface_workspace_send_action(
+        mut w, mut c, .Text { text },
+    )
+}
+
+/// Send one settings control admitted by the advertised boot capabilities.
+pub fn devices_surface_workspace_apply_control(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    control: protocol.DeviceControl,
+) -> bool {
+    if !w.mounted || !w.visible || w.busy { return false }
+    let .Some(session) = w.session else { return false }
+    if session.access != "control" { return false }
+    let admission = protocol.devices_surface_admit_control(session.device, control)
+    if !admission.admitted { return false }
+    if admission.requires_confirmation && !w.confirm_power_off { return false }
+    let op = ds_perform_begin(mut w)
+    w.confirm_power_off = false
+    let fold = match control { .Fold { .. } => true, _ => false }
+    let power_off = match control { .PowerOff => true, _ => false }
+    let read_action = match control { .Read => true, _ => false }
+    if fold {
+        let angle = match control { .Fold { angle } => angle, _ => 0 }
+        w.folding_angle = .Some(angle)
+    }
+    let authority = w.session_authority.clone()
+    let body = protocol.devices_surface_action_json(.Control { version: 1, control: control.clone() }) ?? ""
+    let path = protocol.devices_surface_action_path(authority.host_thread, session.id) ?? ""
+    let token: Option<u64> = if body.is_empty() || path.is_empty() { .None } else {
+        devices_surface_request(mut c, "device-action", Command { path, body })
+    }
+    if token is .Some(value) {
+        let follow_read = !power_off && !read_action &&
+            session.device.controls is .Some(caps) && caps.actions.contains("read")
+        w.action_pending = .Some(DevicesSurfaceActionPending {
+            token: value, authority, op, kind: "control", session_id: session.id.clone(),
+            control: .Some(control.clone()), fold, power_off, follow_read,
+        })
+        w.revision += 1
+        true
+    } else {
+        devices_surface_workspace_report(
+            mut w, 0, "invalid-device-control", DEVICES_SURFACE_MSG_OPERATION_FAILED,
+        )
+        ds_perform_finish(mut w, op)
+        false
+    }
+}

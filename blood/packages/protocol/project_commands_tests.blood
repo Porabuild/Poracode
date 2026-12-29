@@ -1,0 +1,56 @@
+namespace protocol
+
+test "project command result declaration requires bounded mode and an explicit command id" {
+    let complete = project_command_result_declaration(.Complete, "cmd-1")
+    assert complete is .None
+    let missing = project_command_result_declaration(.Bounded, "")
+    assert missing is .None
+    let .Some(declaration) = project_command_result_declaration(.Bounded, "cmd-1") else {
+        assert false
+        return
+    }
+    assert declaration.header == SESSION_IMPORT_PROJECT_RESULT_HEADER
+    assert declaration.header == "x-poracode-project-command-result"
+    assert declaration.value == SESSION_IMPORT_PROJECT_RESULT_BOUNDED
+    assert declaration.value == "bounded-v1"
+}
+
+test "project command reply enforces bounded receipt modes without duplicating response validation" {
+    let complete = r#"{"projects":[{"id":"p1","name":"One","location":{"kind":"posix","path":"/r/one"},"createdAt":"2026-01-01T00:00:00.000Z"}],"project":{"id":"p1"},"created":true}"#
+    let parsed = project_command_reply(complete, .Complete)?
+    assert !parsed.bounded && parsed.projects_present && parsed.has_project
+    assert parsed.created is .Some(created_true) && created_true
+    assert std.json.Cursor.new(parsed.projects_raw).kind()? is .Array
+    let refused: Option<ProjectCommandReply> = try project_command_reply(complete, .Bounded)
+    assert refused is .None
+
+    let bounded = r#"{"ok":true,"project":{"id":"p1"},"created":false}"#
+    let accepted = project_command_reply(bounded, .Bounded)?
+    assert accepted.bounded && !accepted.projects_present && accepted.has_project
+    assert accepted.created is .Some(created_false) && !created_false
+    let row = std.json.Cursor.new(accepted.project_raw)
+    assert row.field("id")?.as_str()? == "p1"
+    let union_ok = project_command_reply(bounded, .Complete)?
+    assert union_ok.bounded && !union_ok.projects_present
+
+    let empty: Option<ProjectCommandReply> = try project_command_reply("{}", .Complete)
+    assert empty is .None
+    let bad_project: Option<ProjectCommandReply> = try project_command_reply(
+        r#"{"ok":true,"project":42}"#, .Bounded)
+    assert bad_project is .None
+}
+
+test "project command capability negotiates exact advertised capability versions" {
+    let base = r#"{"protocolVersion":17,"hostMode":"desktop","desktopId":"d1","label":"Server One","appVersion":"1.0","platform":"linux","auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"scopes":["session:read","projects:manage"]},"endpoints":{"httpBaseUrl":"https://d1.example.test/","wsBaseUrl":"wss://d1.example.test/"}}"#
+    let supported = base.replace("\"endpoints\"", "\"capabilities\":{\"projectCommandResults\":{\"versions\":[1]}},\"endpoints\"")
+    let parsed = environment(supported)?
+    assert parsed.project_command_results
+    let mixed = base.replace("\"endpoints\"", "\"capabilities\":{\"projectCommandResults\":{\"versions\":[2,1]}},\"endpoints\"")
+    assert environment(mixed)?.project_command_results
+    let future = base.replace("\"endpoints\"", "\"capabilities\":{\"projectCommandResults\":{\"versions\":[2]}},\"endpoints\"")
+    assert !environment(future)?.project_command_results
+    let wrongly_typed = base.replace("\"endpoints\"", "\"capabilities\":{\"projectCommandResults\":{\"versions\":[\"1\"]}},\"endpoints\"")
+    assert !environment(wrongly_typed)?.project_command_results
+    let legacy = environment(base)?
+    assert !legacy.project_command_results
+}

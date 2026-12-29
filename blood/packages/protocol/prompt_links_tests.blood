@@ -1,0 +1,54 @@
+namespace protocol
+
+priv fn skill_link(name: str, token: str) -> PromptSegment {
+    PromptSegment { kind: "skill", name: name.clone(), invocation: token.clone(), provider: "Local", scope: "global" }
+}
+
+test "a picked skill splits the prompt into a typed segment and its text" {
+    let parts = link_prompt_segments("$$review check the diff", [skill_link("review", "$$review")])
+    assert parts.len() == 2 && parts[0].kind == "skill" && parts[0].name == "review"
+    assert parts[1].kind == "text" && parts[1].content == " check the diff"
+    assert flatten_segments(parts) == "$$review check the diff"
+}
+
+test "references resolve longest first and only as whole tokens" {
+    let links = [PromptSegment { kind: "file", path: "src/a" }, PromptSegment { kind: "file", path: "src/a b.ts" }]
+    let parts = link_prompt_segments("see @src/a b.ts, then (@src/a). not @src/ab or x@src/a", links)
+    assert parts.len() == 5
+    assert parts[0].content == "see " && parts[1].path == "src/a b.ts"
+    assert parts[2].content == ", then (" && parts[3].path == "src/a"
+    assert parts[4].content == "). not @src/ab or x@src/a"
+}
+
+test "a reference followed by a file extension stays text" {
+    let parts = link_prompt_segments("open @src/a.ts now", [PromptSegment { kind: "file", path: "src/a" }])
+    assert parts.len() == 1 && parts[0].kind == "text" && parts[0].content == "open @src/a.ts now"
+}
+
+test "unicode text around a reference is preserved exactly" {
+    let link = PromptSegment { kind: "thread", thread_id: "t1", title: "Café 🌸" }
+    let text = "дивись @Café 🌸 🌍"
+    let parts = link_prompt_segments(text, [link])
+    assert parts.len() == 3 && parts[1].thread_id == "t1"
+    let whole = ""
+    for part in parts { whole.push(inline_prompt_text(part)) }
+    assert whole == text
+}
+
+test "an incomplete reference never becomes a typed segment" {
+    let broken = PromptSegment { kind: "skill", name: "review", invocation: "$$review" }
+    let parts = link_prompt_segments("$$review", [broken])
+    assert parts.len() == 1 && parts[0].kind == "text"
+}
+
+test "wire segments keep files, linked text and review notes in order" {
+    let .Some(note) = review_note("a.ts", 4, "new", false, "Rename") else { assert false; return }
+    let link = skill_link("review", "/review")
+    let raw = prompt_segments("/review now", [AttachedFile { path: "/tmp/x.png", mime: "image/png" }], [link.clone(), note.clone()])?
+    let parts = parse_prompt_segments(raw)?
+    assert parts.len() == 4
+    assert parts[0].kind == "attachment" && parts[1].kind == "skill" && parts[1].invocation == "/review"
+    assert parts[2].content == " now\n\n" && parts[3].kind == "diff_comment"
+    assert review_prompt("/review now", [link.clone()]) == "/review now"
+    assert review_prompt("/review now", [link, note.clone()]) == review_prompt("/review now", [note])
+}

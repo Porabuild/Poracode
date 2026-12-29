@@ -1,0 +1,138 @@
+/// The app's loading mark: nine cells that light up in a repeating pattern.
+/// One pattern is picked per session. Reduced motion shows a still cross-fade
+/// endpoint and asks for no frames.
+namespace ui_app
+
+/// Cells lit in each frame, as bits 0..8 in reading order.
+@budget(max_heap_allocs: 0)
+priv fn pixel_frame(pattern: u64, frame: u64) -> u64 {
+    match pattern {
+        0 => 0x49u64 << frame
+        1 => 0x124u64 >> frame
+        2 => 0x7u64 << (frame * 3)
+        3 => 0x1c0u64 >> (frame * 3)
+        4 => match frame { 0 => 0x1, 1 => 0xa, 2 => 0x54, 3 => 0xa0, _ => 0x100 }
+        5 => match frame { 0 => 0x100, 1 => 0xa0, 2 => 0x54, 3 => 0xa, _ => 0x1 }
+        6 => match frame { 0 => 0x4, 1 => 0x22, 2 => 0x111, 3 => 0x88, _ => 0x40 }
+        7 => match frame { 0 => 0x40, 1 => 0x88, 2 => 0x111, 3 => 0x22, _ => 0x4 }
+        8 => pixel_walk(0x36785210u64, frame)
+        9 => if frame == 8 { 0x100 } else { pixel_walk(0x76345210u64, frame) }
+        10 => if frame == 8 { 0x10 } else { pixel_walk(0x36785210u64, frame) }
+        11 => if frame == 0 { 0x155 } else { 0xaa }
+        12 => match frame { 0 => 0x10, 2 => 0x145, _ => 0xaa }
+        13 => pixel_walk(0x6820u64, frame)
+        14 => match frame { 0 => 0xc9, 1 => 0x27, 2 => 0x126, _ => 0x1c8 }
+        15 => match frame { 0 => 0x10, 2 => 0x1ff, _ => 0xba }
+        _ => match frame { 0 => 0x21, 1 => 0x84, 2 => 0x42, 3 => 0x110, _ => 0x8 }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pixel_walk(order: u64, frame: u64) -> u64 { 1u64 << ((order >> (frame * 4)) & 15) }
+
+pub const PIXEL_PATTERNS: u64 = 17
+
+@budget(max_heap_allocs: 0)
+priv fn pixel_frames(pattern: u64) -> u64 {
+    match pattern {
+        0 | 1 | 2 | 3 => 3
+        4 | 5 | 6 | 7 => 5
+        8 => 8
+        9 | 10 => 9
+        11 => 2
+        12 | 13 | 14 | 15 => 4
+        _ => 5
+    }
+}
+
+/// Frames that flash whole groups of cells run slower.
+@budget(max_heap_allocs: 0)
+priv fn pixel_frame_ns(pattern: u64) -> u64 {
+    if pattern == 11 || pattern == 15 || pattern >= 16 { 216000000 } else { 160000000 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pixel_level(pattern: u64, cell: u64, frame: u64) -> f32 {
+    let count = pixel_frames(pattern)
+    for back in 0..count {
+        if (pixel_frame(pattern, (frame + count - back) % count) >> cell) & 1 == 1 {
+            return if back == 0 { 1.0 } else if back == 1 { 0.45 } else if back == 2 { 0.08 } else { 0.0 }
+        }
+    }
+    0.0
+}
+
+/// Opacity of one cell. Lit cells trail off over the two frames that follow.
+@budget(max_heap_allocs: 0)
+pub fn pixel_opacity(pattern: u64, cell: u64, ns: u64) -> f32 {
+    let step = pixel_frame_ns(pattern)
+    let count = pixel_frames(pattern)
+    let at = ns % (step * count)
+    let frame = at / step
+    let from = pixel_level(pattern, cell, frame)
+    let to = pixel_level(pattern, cell, (frame + 1) % count)
+    from + (to - from) * ((at % step).to_f32() / step.to_f32())
+}
+
+/// Strokes per cell: a wide glow, a near glow and the cell itself.
+const PIXEL_LAYERS: u64 = 3
+const PIXEL_STROKES: u64 = 28
+
+@budget(max_heap_allocs: 0)
+priv fn pixel_glow(layer: u64) -> f32 { if layer == 0 { 0.08 } else if layer == 1 { 0.2 } else { 1.0 } }
+
+@budget(max_heap_allocs: 0)
+priv fn paint_pixels(mut ctx: ui.canvas.Ctx, side: f32, tint: hero.core.RgbaColor, moving: bool) {
+    let cell = side * 0.266667
+    let step = side * 0.366667
+    let drift: ui.canvas.Drift = if moving { .Breathe { period_ns: 1000000000, low: 1.0 } } else { .Still }
+    // Carries the undimmed ink. Every animated cell is scaled from it, so a
+    // cell that faded out completely can light up again.
+    if moving {
+        ctx.line(ui.canvas.Pt.new(side * 0.5, side * 0.5), ui.canvas.Pt.new(side * 0.5 + 0.05, side * 0.5),
+            ui.canvas.StrokeStyle { width: 0.02, ink: hero.ink(tint) })
+    }
+    for i in 0..9u64 {
+        let x = (i % 3).to_f32() * step
+        let y = (i / 3).to_f32() * step + cell * 0.5
+        let level: f32 = if moving || i == 4 { 1.0 } else { 0.45 }
+        for layer in 0..PIXEL_LAYERS {
+            let ink = hero.ink(hero.core.with_alpha(tint, tint.a * level * pixel_glow(layer)))
+            if layer == 2 {
+                ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + cell, y), ui.canvas.StrokeStyle { width: cell, ink, drift })
+            } else {
+                let spread = side * (if layer == 0 { 0.64 } else { 0.2667 })
+                ctx.line(ui.canvas.Pt.new(x + cell * 0.5, y), ui.canvas.Pt.new(x + cell * 0.5 + 0.05, y),
+                    ui.canvas.StrokeStyle { width: cell + spread, ink, caps: ui.CAP_ROUND, drift })
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn refresh_pixels(mut d: ui.engine.Decl, from: u64, pattern: u64, ns: u64) {
+    let body = d.strokes[from]
+    for i in 0..9u64 {
+        let level = pixel_opacity(pattern, i, ns)
+        for layer in 0..PIXEL_LAYERS {
+            d.strokes[from + 1 + i * PIXEL_LAYERS + layer].ink = ui.canvas.scale_alpha(body, level * pixel_glow(layer)).ink
+        }
+    }
+}
+
+/// A label makes it a named status. Without one, nearby text says it.
+fn pixel_loader(s: Model, mut v: ui.View<Msg>, key: str, side: f32, tint: hero.core.RgbaColor, label: str = "") {
+    pixel_mark(mut v, s.indicator_clock, key, side, tint, label)
+}
+
+fn pixel_mark(mut v: ui.View<Msg>, clock: IndicatorClock, key: str, side: f32, tint: hero.core.RgbaColor, label: str = "") {
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        if indicator_continuous(v) {
+            v.canvas("pixel-motion", ui.Size { w: side, h: side }) { mut ctx, _ => paint_pixels(mut ctx, side, tint, true) }
+            initialize_indicator(mut v, clock)
+        } else {
+            v.canvas_static("pixels", ui.Size { w: side, h: side }) { mut ctx => paint_pixels(mut ctx, side, tint, false) }
+        }
+    }
+    if !label.is_empty() { v.describe(ui.READ_ONLY, label) }
+}

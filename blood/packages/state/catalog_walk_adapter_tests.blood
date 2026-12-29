@@ -281,3 +281,77 @@ test "flat ordering needs its own host declaration before a command or optimisti
     assert catalog_walk_send_command(mut c,dispatch).is_none()
     assert c.queue.is_empty()
 }
+
+test "adapter keeps hidden pending project rows out of the app mirror while paging membership" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    a.walk.set_hidden_project_rows("key", [catalog_walk_test_project("p-hidden")])
+    assert a.install_shell(mut c, "key", cwt_shell(1, [], ["p-keep"], "", "", true), 0)
+    assert a.walk.app_project_ids("key") == ["p-keep"]
+    assert a.walk.runtime_project_ids("key").contains("p-hidden")
+    a.tick(mut c, 0)
+    let .Some(thread_inv) = c.take() else { assert false; return }
+    assert thread_inv.operation == "thread-list"
+    assert c.accept(thread_inv, 200, cwt_page_threads([], "", ""), "")
+    let .Some(project_inv) = c.take() else { assert false; return }
+    assert project_inv.operation == "project-list" && project_inv.path.contains("mode=inventory")
+    let next = cwt_inventory_cursor(false, "p-keep", "p-keep")
+    assert c.accept(project_inv, 200, cwt_page_projects(["p-keep"], next, "p-keep"), "")
+    a.poll(mut c)
+    let .Some(project_page2) = c.take() else { assert false; return }
+    assert project_page2.operation == "project-list" && project_page2.path.contains("cursor=")
+    assert c.accept(project_page2, 200, cwt_page_projects([], "", ""), "")
+    a.poll(mut c)
+    let .Some(membership) = c.take() else { assert false; return }
+    assert membership.operation == "catalog-membership" && membership.method == "POST"
+    assert membership.body == "{\"projectIds\":[\"p-hidden\"]}"
+    assert c.accept(membership, 200, "{\"existingThreadIds\":[],\"existingProjectIds\":[]}", "")
+    a.poll(mut c)
+    assert a.walk.runtime_project_ids("key") == ["p-keep"]
+    assert a.walk.app_project_ids("key") == ["p-keep"]
+    assert a.walk.removals.len() == 1 && a.walk.removals[0].kind == .Projects
+    assert a.walk.removals[0].ids == ["p-hidden"]
+    assert a.walk.hidden_project_rows("key").is_empty()
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "releasing a connection cancels its walk jobs before releasing receipts" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = cwa_adapter(c)
+    let shell_id = a.request_shell("key") ?? 0
+    assert shell_id != 0
+    a.poll(mut c)
+    let .Some(shell) = c.take() else { assert false; return }
+    assert a.jobs.len() == 1 && a.walk.has_job(shell_id)
+    a.release_connection(mut c, "key")
+    assert a.jobs.is_empty() && !a.walk.has_job(shell_id)
+    assert c.accept(shell, 200, cwt_shell(1, ["ghost"], [], "", "", true), "")
+    a.poll(mut c)
+    assert a.walk.runtime_thread_ids("key").is_empty() && c.receipts_idle()
+}
+
+test "adapter resync clears applied guards and releases stale thread receipts" {
+    let c = provide { std.sys.Host } { cwa_connection()? }
+    let a = CatalogWalkAdapter.new(c, "key")
+    a.walk.configure_consumer("paired", ["key"], true)
+    assert a.install_shell(mut c, "key", cwt_shell(10, ["t-0"], [], cwt_paint_cursor(1, "t-0"), "", true), 0)
+    let .Some(stale_req) = c.take() else { assert false; return }
+    assert a.jobs.len() == 1
+    a.walk.note_thread_live("key", cwt_thread_value("t-0", "working", "2026-02-01T00:00:00.000Z"), 20, true)
+    a.reset_resync(mut c, "key")
+    // The old receipt is released; accepting its late reply paints nothing and reports no error.
+    let _ = c.accept(stale_req, 200, cwt_page_threads(["ghost"], "", ""), "")
+    let .Some(fresh_req) = c.take() else { assert false; return }
+    assert fresh_req.operation == "thread-list" && fresh_req.path.contains("mode=page")
+    assert c.accept(fresh_req, 200, cwt_page_threads(["t-0"], "", ""), "")
+    let .Some(project_req) = c.take() else { assert false; return }
+    assert project_req.operation == "project-list" && project_req.path.contains("mode=page")
+    assert c.accept(project_req, 200, cwt_page_projects([], "", ""), "")
+    a.poll(mut c)
+    let .Some(ci) = a.walk.connection_index("key") else { assert false; return }
+    assert a.walk.runtime_thread_ids("key") == ["t-0"]
+    assert a.walk.connections[ci].runtime_threads[0].status == "idle"
+    assert a.walk.connections[ci].app_threads[0].status == "idle"
+    assert a.walk.errors.is_empty()
+    assert a.jobs.is_empty() && c.jobs.is_empty() && c.retained == 0
+}

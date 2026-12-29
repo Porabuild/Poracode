@@ -1,32 +1,17 @@
 namespace ui_app
 
+/// Open a conversation the reader picked from a list or with a shortcut.
+fn Model.open_chat(mut s: Model, at: u64) {
+    s.close_navigation()
+    let _ = state.mobile_pages_close(mut s.mobile_pages)
+    s.conversation(at)
+    s.terminal_hub_sync_scope()
+}
+
 pub fn Model.close_navigation(mut s: Model) {
     s.navigation.menu = .Closed
     s.navigation.expanded_overlay = false
     s.navigation.query = ""
-}
-
-priv fn filter_body(s: Model, mut v: ui.View<Msg>) {
-    let t = page_theme(s)
-    v.row("status", ui.Box { gap: 6.0 }) { mut v =>
-        let entry = ActionStyle { center: true }
-        action(mut v, "active", s.catalog.text("Active"), s.catalog.text("Active"), t,
-            ActionStyle { active: !s.navigation.done, ..entry }, .DoneFilter(false))
-        action(mut v, "done", s.catalog.text("Done"), s.catalog.text("Done"), t,
-            ActionStyle { active: s.navigation.done, ..entry }, .DoneFilter(true))
-    }
-    let h = std.f32.min(v.height() * 0.6, 344.0)
-    v.scroll("projects", ui.Box { max_h: h, gap: 2.0 }) { mut v =>
-        action(mut v, "all", s.catalog.text("All projects"), s.catalog.text("All projects"), t,
-            ActionStyle { active: s.navigation.filter.is_empty(), icon: .Some(.ListFilter) }, .AllProjects)
-        for i in 0..s.connection.workspace.projects.len() {
-            let item = s.connection.workspace.projects[i]
-            v.row_ix(i, ui.Box {}) { mut v =>
-                action(mut v, "option", item.name, item.name, t,
-                    ActionStyle { active: item.id == s.navigation.filter, icon: .Some(.Folder) }, .FilterProject(i))
-            }
-        }
-    }
 }
 
 priv fn mobile_more_row(mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, label: str,
@@ -37,7 +22,7 @@ priv fn mobile_more_row(mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, labe
     }, move message)
 }
 
-priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, size: f32) {
+priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let more = s.mobile_more
     v.col("more-fixed", ui.Box { gap: 2.0 }) { mut v =>
         if more.profile {
@@ -73,7 +58,7 @@ priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, siz
                 more.terminal_enabled, .Mobile(.Open { page: .Terminal }))
         }
     }
-    v.scroll("links", ui.Box { max_h: std.f32.max(80.0, size - 310.0) }) { mut v =>
+    v.col("links", ui.Box {}) { mut v =>
         sidebar_actions(s, mut v, .Phone, 0, std.u64.MAX)
     }
     v.col("more-tail", ui.Box { gap: 2.0 }) { mut v =>
@@ -84,6 +69,8 @@ priv fn mobile_more_body(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, siz
             ActionStyle { icon: .Some(.GitBranch), height: 44.0, size: 14.0 }, .Git(.Toggle))
         action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
             ActionStyle { icon: .Some(.Settings), height: 44.0, size: 14.0 }, .Settings)
+        action(mut v, "feedback", s.catalog.text("Send feedback"), s.catalog.text("Send feedback"), t,
+            ActionStyle { icon: .Some(.Bug), height: 44.0, size: 14.0 }, .Feedback(.Open))
     }
 }
 
@@ -100,7 +87,6 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
     let menu = s.navigation.menu
     let (label, icon) = match menu {
         .Search => ("Search", hero.theme.IconName.Search)
-        .Filter => ("Filter threads", hero.theme.IconName.ListFilter)
         .More | .Overflow => ("More", hero.theme.IconName.Ellipsis)
         .Closed => return
     }
@@ -110,7 +96,8 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         compact_layer(s, mut v, "navigate", s.catalog.text("More"), t,
             hero.Panel { header_icon: .Some(.Ellipsis), height: sheet, gap: 6.0, padding: 10.0, dismiss_outside: true },
             true, Msg.Dismiss) { mut v =>
-            mobile_more_body(s, mut v, t, sheet)
+            // The rows can outgrow a short phone, so the whole list scrolls.
+            v.scroll("more", ui.Box { h: .Fill, gap: 6.0 }) { mut v => mobile_more_body(s, mut v, t) }
         }
         return
     }
@@ -127,7 +114,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
                 }
                 thread_rows(s,mut v,false)
             }
-        } else if menu == .Filter { filter_body(s, mut v) }
+        }
         else if menu == .Overflow {
             v.scroll("links",ui.Box {max_h:size}) {mut v=>
                 sidebar_actions(s,mut v,.Sidebar,s.navigation.skip,std.u64.MAX)
@@ -162,7 +149,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
         v.spacer("start", .Fill, .Hug)
         brand_control(s,mut v,t,false,.Home)
         v.spacer("end", .Fill, .Hug)
-        circle(mut v, "filter", s.catalog.text("Filter threads"), .ListFilter, t, .Navigate(.Filter))
+        utility_circle(mut v, "filter", s.catalog.text("Filter threads"), .ListFilter, hero.theme.Theme { foreground: t.muted, ..t.clone() }, utility_glass(t), s.filtering(), .Side(.Filter { button: filter_button(true) }))
     }
     v.scroll("threads", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(m.page_inset, 12.0) }) { mut v =>
         let page=s.mobile_home

@@ -1,0 +1,123 @@
+namespace state
+
+test "speech setup prepare polls preparation progress without sending audio" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let job = SpeechSetupPrepareJob.new()
+    assert job.state == .Idle && !job.running()
+    assert job.start(mut c, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    let prepared = speech_setup_test_reply(mut c, "prepare", speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID))?
+    let row = std.json.Cursor.new(prepared)
+    assert row.field("model")?.as_str()? == "sample_model" && row.field("language")?.as_str()? == "en"
+    assert row.field("id")?.as_str()? == SPEECH_SETUP_TEST_ID
+    assert job.state == .Sending && job.running()
+    assert job.update(mut c)
+    assert job.state == .Waiting
+    let waited = speech_setup_test_reply(mut c, "wait", speech_setup_test_job_done(SPEECH_SETUP_TEST_ID))?
+    assert std.json.Cursor.new(waited).field("id")?.as_str()? == SPEECH_SETUP_TEST_ID
+    assert job.update(mut c)
+    assert job.state == .Done && !job.running()
+    assert job.transcript.is_empty() && job.error_code.is_none()
+    let cancellation = speech_setup_test_reply(mut c, "cancel", r#"{"kind":"cancelled"}"#)?
+    assert std.json.Cursor.new(cancellation).field("id")?.as_str()? == SPEECH_SETUP_TEST_ID
+    assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+    let events = job.take_progress()
+    assert events.len() == 3
+    assert events[0].phase == .Preparing && events[1].phase == .Preparing && events[2].phase == .Done
+    assert job.progress.is_empty() && !job.update(mut c)
+}
+
+test "speech setup prepare follows the legacy status cadence and reports progress once per reply" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let job = SpeechSetupPrepareJob.new()
+    assert job.start(mut c, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    let legacy = "{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_ID\",\"phase\":\"preparing\",\"progress\":10}}"
+    let _ = speech_setup_test_reply(mut c, "prepare", legacy)?
+    assert job.update(mut c)
+    assert job.state == .Polling && !job.supports_wait
+    assert c.take().is_none()
+    c.advance(399)
+    assert !job.update(mut c) && c.take().is_none()
+    c.advance(400)
+    assert job.update(mut c)
+    let status = "{\"kind\":\"job\",\"job\":{\"id\":\"$SPEECH_SETUP_TEST_ID\",\"phase\":\"done\",\"transcript\":\"ready words\"}}"
+    let _ = speech_setup_test_reply(mut c, "status", status)?
+    assert job.update(mut c)
+    assert job.state == .Done && job.transcript == "ready words"
+    let _ = speech_setup_test_reply(mut c, "cancel", r#"{"kind":"cancelled"}"#)?
+    let events = job.take_progress()
+    assert events.len() == 3 && events[0].phase == .Preparing && events[1].phase == .Preparing
+    assert events[2].phase == .Done && events[2].progress.is_none()
+    assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+}
+
+test "speech setup prepare cancel discards the pending reply and cleans up once" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let job = SpeechSetupPrepareJob.new()
+    assert job.start(mut c, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    let _ = speech_setup_test_reply(mut c, "prepare", speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID))?
+    assert job.update(mut c)
+    assert job.state == .Waiting
+    assert job.cancel(mut c)
+    assert job.state == .Cancelled && job.error_code == .Some(.Cancelled)
+    assert !job.running() && !job.cancel(mut c)
+    c.advance(1000)
+    assert !job.update(mut c)
+    let _ = speech_setup_test_reply(mut c, "wait", speech_setup_test_job_done(SPEECH_SETUP_TEST_ID))?
+    let _ = speech_setup_test_reply(mut c, "cancel", r#"{"kind":"cancelled"}"#)?
+    assert c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+    let events = job.take_progress()
+    assert events.len() == 2 && events[0].phase == .Preparing && events[1].phase == .Preparing
+}
+
+test "speech setup prepare deadline fails as timeout and authority changes drop late replies" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let job = SpeechSetupPrepareJob.new()
+    assert job.start(mut c, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    assert job.deadline_ms == protocol.SPEECH_SETUP_PREPARE_TIMEOUT_MS
+    let _ = speech_setup_test_reply(mut c, "prepare", speech_setup_test_job_preparing(SPEECH_SETUP_TEST_ID))?
+    assert job.update(mut c)
+    c.advance(protocol.SPEECH_SETUP_PREPARE_TIMEOUT_MS)
+    assert job.update(mut c)
+    assert job.state == .Failed && job.error_code == .Some(.Timeout)
+    let _ = speech_setup_test_reply(mut c, "wait", speech_setup_test_job_done(SPEECH_SETUP_TEST_ID))?
+    let _ = speech_setup_test_reply(mut c, "cancel", r#"{"kind":"cancelled"}"#)?
+    assert job.update(mut c) == false && c.jobs.is_empty() && c.retained == 0 && c.take().is_none()
+    assert job.take_progress().len() == 2
+
+    let a = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let b = provide { std.sys.Host } { speech_setup_test_connection()? }
+    b.host_id = "host-b"
+    b.endpoint = "https://host.test/tunnels/b"
+    b.nonce = "device-b"
+    b.epoch = 2
+    let switched = SpeechSetupPrepareJob.new()
+    assert switched.start(mut a, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    assert switched.update(mut b)
+    assert switched.state == .Failed && switched.error_code == .Some(.Disconnected)
+    assert switched.progress.is_empty() && b.take().is_none()
+    assert a.jobs.len() == 1 && !a.jobs[0].discarded
+}
+
+test "speech setup prepare surfaces host errors and refuses invalid or unscoped starts" {
+    let c = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let refusals = SpeechSetupPrepareJob.new()
+    assert !refusals.start(mut c, "not-a-uuid", "sample_model", "en")
+    assert refusals.state == .Failed && refusals.error_code == .Some(.InvalidRequest)
+    assert c.take().is_none()
+    let denied = SpeechSetupPrepareJob.new()
+    c.scopes = protocol.scope_bit("session:read")
+    assert !denied.start(mut c, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    assert denied.state == .Failed && denied.error_code == .Some(.Failed)
+    assert c.take().is_none()
+
+    let scoped = provide { std.sys.Host } { speech_setup_test_connection()? }
+    let refused = SpeechSetupPrepareJob.new()
+    assert refused.start(mut scoped, SPEECH_SETUP_TEST_ID, "sample_model", "en")
+    let _ = speech_setup_test_reply(mut scoped, "prepare", speech_setup_test_error("not_ready"))?
+    assert refused.update(mut scoped)
+    assert refused.state == .Failed && refused.error_code == .Some(.NotReady)
+    assert refused.progress.is_empty()
+    let _ = speech_setup_test_reply(mut scoped, "cancel", r#"{"kind":"cancelled"}"#)?
+    assert scoped.jobs.is_empty() && scoped.retained == 0 && scoped.take().is_none()
+    assert protocol.speech_setup_error_message(.NotReady, false).contains("Audio settings")
+}

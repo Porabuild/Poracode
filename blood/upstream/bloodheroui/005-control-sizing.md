@@ -37,10 +37,10 @@ Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [th
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — app_button ties the root and actual child to measured CSS heights and inset.
+- [`packages/ui_app/button_controls.blood`](../../packages/ui_app/button_controls.blood) — app_button ties the root and actual child to measured CSS heights and inset.
 - [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — app_switch measures the thumb inset and track separately from its keyboard and pointer owner.
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — field_material applies measured input pitch and padding without replacing the edit owner.
 - [`packages/ui_app/dialog_controls.blood`](../../packages/ui_app/dialog_controls.blood) — control_height adjusts both wrapper and interactive child minimum heights.
+- [`packages/ui_app/field_controls.blood`](../../packages/ui_app/field_controls.blood) — field_material applies measured input pitch and padding without replacing the edit owner.
 
 <!-- /sites -->
 

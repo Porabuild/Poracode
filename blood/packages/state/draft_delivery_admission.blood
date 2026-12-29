@@ -1,0 +1,340 @@
+namespace state
+
+fn dd_previews_all_done(op: DraftDeliveryPreserveOp) -> bool {
+    for preview in op.previews {
+        if preview.stage != "done" { return false }
+    }
+    true
+}
+
+fn dd_admission_probes_done(op: DraftDeliveryPreserveOp) -> bool {
+    for probe in op.admission_probes {
+        if !probe.done { return false }
+    }
+    true
+}
+
+priv fn dd_imports_done(op: DraftDeliveryPreserveOp) -> bool {
+    for entry in op.imports {
+        if !entry.done { return false }
+    }
+    true
+}
+
+fn dd_preserve_fail(mut d: DraftDelivery, index: u64, failure: DraftDeliveryFailure) {
+    d.preserves[index].done = true
+    d.preserves[index].ok = false
+    d.preserves[index].stage = "done"
+    d.preserves[index].failure = failure.clone()
+}
+
+fn dd_preserve_finish(mut d: DraftDelivery, index: u64) {
+    let submission = DraftDeliverySubmission {
+        id: d.preserves[index].id.clone(),
+        checkpoint: d.preserves[index].checkpoint.clone(),
+        segments: d.preserves[index].segments.clone(),
+        target: d.preserves[index].target.clone()
+    }
+    d.preserves[index].submission = .Some(submission)
+    d.preserves[index].done = true
+    d.preserves[index].ok = true
+    d.preserves[index].stage = "done"
+}
+
+pub fn draft_delivery_preserve_begin(mut d: DraftDelivery, input: DraftDeliveryPreserveInput) -> u64 {
+    d.next_op += 1
+    let op_id = d.next_op
+    let submission_id = if input.submission_id.is_empty() {
+        d.next_submission += 1
+        "submission-${d.next_submission}"
+    } else {
+        input.submission_id.clone()
+    }
+    let captured = draft_delivery_target_ref(d.world, input.target)
+    let checkpoint = d.drafts.save(input.kind, input.owner_id, input.content)
+    let target_json = protocol.draft_delivery_target_json(
+        input.target.remote_server_id, input.target.id)
+    let content_json = protocol.draft_delivery_content_json(checkpoint.content)
+    let fingerprint = protocol.draft_delivery_fingerprint(protocol.DraftDeliveryFingerprintInput {
+        content_json: content_json, target_json: target_json.clone(), owner_id: input.target.id.clone(),
+        intent: input.intent.clone(), configuration_json: input.configuration_json.clone()
+    })
+    let op = DraftDeliveryPreserveOp {
+        op: op_id,
+        id: submission_id,
+        kind: input.kind.clone(),
+        owner_id: input.owner_id.clone(),
+        target: captured,
+        checkpoint: checkpoint.clone(),
+        input_segments: input.segments.clone(),
+        intent: input.intent.clone(),
+        configuration_json: input.configuration_json.clone(),
+        target_json: target_json,
+        fingerprint: fingerprint
+    }
+    d.preserves.push(op)
+    let index = d.preserves.len() - 1
+    let captured_now = d.preserves[index].target.clone()
+    if !draft_delivery_target_ref_current(d.world, captured_now, true) {
+        dd_preserve_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+        return op_id
+    }
+    let attachments = d.preserves[index].checkpoint.content.attachments.clone()
+    let captured_target = d.preserves[index].target.clone()
+    let imports: Vec<DraftDeliveryPreserveImport> = []
+    let pending_intents: Vec<DraftDeliveryIntent> = []
+    let legacy_failure: Option<DraftDeliveryFailure> = .None
+    for attachment in attachments {
+        let has_mime = !attachment.mime_type.is_empty()
+        let source_present = protocol.draft_delivery_source_present(attachment.source)
+        let source_remote = if attachment.source.has_remote_server_id ||
+            !attachment.source.remote_server_id.is_empty() {
+            attachment.source.remote_server_id.clone()
+        } else { "" }
+        let source_path = if source_present && source_remote.is_empty() &&
+            (attachment.source.has_path || !attachment.source.path.is_empty()) {
+            attachment.source.path.clone()
+        } else { "" }
+        let entry = DraftDeliveryPreserveImport {
+            path: attachment.path.clone(),
+            source_path: source_path,
+            mime_type: attachment.mime_type.clone(),
+            has_mime: has_mime,
+            imported_path: attachment.path.clone(),
+            imported_mime: attachment.mime_type.clone(),
+            imported_has_mime: has_mime,
+            name: attachment.name.clone()
+        }
+        if protocol.draft_delivery_is_client_asset(attachment.path) {
+            let token = dd_next_token(mut d)
+            entry.probe_token = token
+            entry.probe_pending = true
+            pending_intents.push(DraftDeliveryIntent {
+                token: token, op: op_id, kind: .ProbeAsset, purpose: "import",
+                path: attachment.path.clone()
+            })
+        } else if !source_present {
+            entry.done = true
+        } else {
+            let source_owner: Option<DraftDeliveryOwner> = if source_remote.is_empty() {
+                d.world.managed_owner()
+            } else {
+                let owner = d.world.host_owner(source_remote)
+                if owner is .None {
+                    legacy_failure = .Some(draft_delivery_failure_remote_server_not_found())
+                }
+                owner
+            }
+            if legacy_failure is .None {
+                let same_host = false
+                let fetch_transport = ""
+                let source_owner_key = ""
+                let source_owner_kind = ""
+                let source_connection_key = ""
+                let source_bridge_key = ""
+                if source_owner is .Some(owner) {
+                    if captured_target.owner_kind == owner.kind &&
+                        captured_target.connection_key == owner.connection_key {
+                        same_host = true
+                    } else {
+                        fetch_transport = "owner"
+                        source_owner_key = owner.key.clone()
+                        source_owner_kind = owner.kind.clone()
+                        source_connection_key = owner.connection_key.clone()
+                    }
+                } else if captured_target.remote_server_id.is_empty() {
+                    same_host = true
+                } else if !d.world.bridge_key.is_empty() {
+                    fetch_transport = "bridge"
+                    source_bridge_key = d.world.bridge_key.clone()
+                } else {
+                    fetch_transport = "device"
+                }
+                if same_host {
+                    entry.done = true
+                } else if !attachment.is_image {
+                    legacy_failure = .Some(draft_delivery_failure_reattach())
+                } else {
+                    let stage_name = if attachment.name.is_empty() {
+                        protocol.draft_delivery_file_name_from_path(attachment.path)
+                    } else { attachment.name.clone() }
+                    let stage_mime = if attachment.has_mime || !attachment.mime_type.is_empty() {
+                        attachment.mime_type.clone()
+                    } else {
+                        let inferred = protocol.draft_delivery_mime_for_path(attachment.name)
+                        if inferred.is_empty() { "image/png" } else { inferred }
+                    }
+                    let encoded = protocol.encode_param(stage_name)
+                    let staged_path = "poracode-draft-asset:staged-${op_id}-${imports.len()}/$encoded"
+                    entry.imported_path = staged_path
+                    entry.name = stage_name.clone()
+                    entry.stage_mime = stage_mime.clone()
+                    let token = dd_next_token(mut d)
+                    entry.fetch_token = token
+                    entry.fetch_pending = true
+                    pending_intents.push(DraftDeliveryIntent {
+                        token: token, op: op_id, kind: .FetchLegacyImage, purpose: "import",
+                        path: attachment.path.clone(), name: stage_name, mime_type: stage_mime,
+                        transport: fetch_transport, owner_key: source_owner_key,
+                        owner_kind: source_owner_kind, connection_key: source_connection_key,
+                        bridge_key: source_bridge_key
+                    })
+                }
+            }
+        }
+        imports.push(entry)
+    }
+    d.preserves[index].imports = imports
+    for intent in move pending_intents { d.intents.push(move intent) }
+    if legacy_failure is .Some(failure) {
+        dd_preserve_fail(mut d, index, failure)
+        return op_id
+    }
+    if dd_imports_done(d.preserves[index]) {
+        dd_preserve_advance(mut d, index)
+    }
+    op_id
+}
+
+fn dd_preserve_advance(mut d: DraftDelivery, index: u64) {
+    if index >= d.preserves.len() || d.preserves[index].done { return }
+    if d.preserves[index].stage != "importing" { return }
+    if !dd_imports_done(d.preserves[index]) { return }
+    let captured = d.preserves[index].target.clone()
+    if !draft_delivery_target_ref_current(d.world, captured, true) {
+        dd_preserve_fail(mut d, index, draft_delivery_failure_remote_server_not_found())
+        return
+    }
+    let checkpoint = d.preserves[index].checkpoint.clone()
+    let imports = d.preserves[index].imports.clone()
+    let input_segments = d.preserves[index].input_segments.clone()
+    let new_segments: Vec<protocol.PromptSegment> = []
+    for segment in input_segments {
+        if segment.kind == "attachment" {
+            let replacement: Option<DraftDeliveryPreserveImport> = .None
+            for entry in imports {
+                if entry.path == segment.path { replacement = .Some(entry.clone()) }
+            }
+            if replacement is .Some(entry) {
+                let mime = if entry.imported_has_mime { entry.imported_mime.clone() } else { "" }
+                new_segments.push(protocol.draft_delivery_staged_segment(entry.imported_path, mime))
+                continue
+            }
+        }
+        new_segments.push(segment.clone())
+    }
+    let recovery_segments: Vec<protocol.PromptSegment> = []
+    for segment in checkpoint.content.segments.clone() {
+        if segment.kind == "attachment" {
+            let replacement: Option<DraftDeliveryPreserveImport> = .None
+            for entry in imports {
+                if entry.path == segment.path { replacement = .Some(entry.clone()) }
+            }
+            if replacement is .Some(entry) {
+                let mime = if entry.imported_has_mime { entry.imported_mime.clone() } else { "" }
+                recovery_segments.push(protocol.draft_delivery_staged_segment(entry.imported_path, mime))
+                continue
+            }
+        }
+        recovery_segments.push(segment.clone())
+    }
+    let recovery_attachments: Vec<protocol.DraftDeliveryAttachment> = []
+    for i in 0..checkpoint.content.attachments.len() {
+        let attachment = checkpoint.content.attachments[i].clone()
+        if i < imports.len() {
+            attachment.path = imports[i].imported_path.clone()
+        }
+        recovery_attachments.push(attachment)
+    }
+    let recovery = protocol.DraftDeliveryContent {
+        segments: recovery_segments,
+        attachments: recovery_attachments
+    }
+    let assets = protocol.draft_delivery_segment_asset_paths(new_segments)
+    d.preserves[index].segments = new_segments
+    d.preserves[index].recovery_content = recovery
+    d.preserves[index].assets = assets.clone()
+    let draft_id = d.preserves[index].checkpoint.draft_id.clone()
+    let revision = d.preserves[index].checkpoint.revision
+    let target_json = d.preserves[index].target_json.clone()
+    if d.outbox.has_pending_revision(draft_id, revision, target_json) {
+        dd_preserve_fail(mut d, index, draft_delivery_failure_already_pending())
+        return
+    }
+    if assets.is_empty() {
+        dd_preserve_admit(mut d, index)
+        return
+    }
+    let op_id = d.preserves[index].op
+    let probes: Vec<DraftDeliveryPreserveProbe> = []
+    let probe_assets = assets.clone()
+    d.preserves[index].admission_probes = probes
+    d.preserves[index].stage = "admitting"
+    for asset in move probe_assets {
+        let token = dd_next_token(mut d)
+        d.preserves[index].admission_probes.push(DraftDeliveryPreserveProbe {
+            path: asset.clone(), token: token, pending: true
+        })
+        d.intents.push(DraftDeliveryIntent {
+            token: token, op: op_id, kind: .ProbeAsset, purpose: "admit", path: asset
+        })
+    }
+}
+
+fn dd_preserve_admit(mut d: DraftDelivery, index: u64) {
+    if index >= d.preserves.len() || d.preserves[index].done { return }
+    let op_id = d.preserves[index].op
+    let id = d.preserves[index].id.clone()
+    let kind = d.preserves[index].kind.clone()
+    let owner_id = d.preserves[index].owner_id.clone()
+    let checkpoint = d.preserves[index].checkpoint.clone()
+    let segments = d.preserves[index].segments.clone()
+    let intent = d.preserves[index].intent.clone()
+    let configuration_json = d.preserves[index].configuration_json.clone()
+    let target_json = d.preserves[index].target_json.clone()
+    let fingerprint = d.preserves[index].fingerprint.clone()
+    let recovery_content = d.preserves[index].recovery_content.clone()
+    let assets = d.preserves[index].assets.clone()
+    let record = DraftDeliveryRecord {
+        id: id, draft_id: checkpoint.draft_id.clone(),
+        scope: protocol.draft_delivery_scope_json(kind, owner_id),
+        revision: checkpoint.revision, target: target_json, fingerprint: fingerprint,
+        state: "prepared",
+        content: DraftDeliveryEnvelope {
+            checkpoint: checkpoint, segments: segments.clone(), intent: intent,
+            configuration_json: configuration_json, recovery_content: recovery_content
+        },
+        assets: assets
+    }
+    match d.outbox.admit(record) {
+        .Admitted => ()
+        .AlreadyPending => {
+            dd_preserve_fail(mut d, index, draft_delivery_failure_already_pending())
+            return
+        }
+        _ => {
+            dd_preserve_fail(mut d, index, draft_delivery_failure_persistence())
+            return
+        }
+    }
+    let previews: Vec<DraftDeliveryPreviewWarm> = []
+    let seen: Vec<str> = []
+    d.preserves[index].previews = previews
+    d.preserves[index].stage = "warming"
+    for segment in segments {
+        if !protocol.draft_delivery_is_image_segment(segment) { continue }
+        if seen.contains(segment.path) { continue }
+        seen.push(segment.path.clone())
+        if dd_has_preview(d, segment.path) { continue }
+        let token = dd_next_token(mut d)
+        d.preserves[index].previews.push(DraftDeliveryPreviewWarm {
+            path: segment.path.clone(), stage: "read", read_token: token
+        })
+        d.intents.push(DraftDeliveryIntent {
+            token: token, op: op_id, kind: .ReadAsset, purpose: "preview", path: segment.path.clone()
+        })
+    }
+    if d.preserves[index].previews.is_empty() {
+        dd_preserve_finish(mut d, index)
+    }
+}

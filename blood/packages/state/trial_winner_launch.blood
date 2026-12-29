@@ -1,0 +1,260 @@
+namespace state
+
+priv fn tw_issue_status(mut w: TrialWinner, mut c: Connection, phase: TrialWinnerPhase) -> bool {
+    let payload = protocol.trial_winner_location_payload(w.worktree_location)
+    let issued = tw_issue(mut c, "getGitStatus", payload)
+    if !issued.ok {
+        tw_fail_issue(mut w, mut c, issued)
+        return false
+    }
+    w.token = issued.token
+    w.phase = phase
+    true
+}
+
+priv fn tw_issue_push(mut w: TrialWinner, mut c: Connection) -> bool {
+    let .Some(candidate) = w.candidate.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment candidate is unavailable.")
+        return false
+    }
+    let payload = protocol.trial_winner_git_push_payload(
+        w.worktree_location, candidate.worktree_branch, true)
+    let issued = tw_issue(mut c, "gitPush", payload)
+    if !issued.ok {
+        tw_fail_issue(mut w, mut c, issued)
+        return false
+    }
+    w.token = issued.token
+    w.phase = .Pushing
+    true
+}
+
+priv fn tw_queue_snapshot(mut w: TrialWinner, mut c: Connection, experiments: Experiments) -> bool {
+    let .Some(record) = w.experiment.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment could not be verified.")
+        return false
+    }
+    let payload_opt = protocol.judge_review_capture_payload(record, w.project_location)
+    let .Some(payload) = payload_opt else {
+        tw_fail(mut w, mut c, .Invalid, "The candidate snapshot request could not be prepared.")
+        return false
+    }
+    let body_opt = protocol.judge_review_supervisor_body(protocol.JUDGE_REVIEW_CAPTURE_PROCEDURE, payload)
+    let .Some(body) = body_opt else {
+        tw_fail(mut w, mut c, .Invalid, "The candidate snapshot request could not be prepared.")
+        return false
+    }
+    w.snapshot_revision = experiments.revision.clone()
+    w.snapshot_seq = experiments.revision_seq
+    if record.crown is .Some(crown) { w.snapshot_crown_json = crown.encode() } else { w.snapshot_crown_json = "" }
+    let .Some(candidate) = w.candidate.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment candidate is unavailable.")
+        return false
+    }
+    let id = w.next_intent_id
+    w.next_intent_id += 1
+    w.queued.push(TrialWinnerIntent {
+        id, kind: .Snapshot, experiment_id: w.experiment_id.clone(),
+        thread_id: candidate.thread_id.clone(), project_id: w.project_id.clone(),
+        project_location: w.project_location.clone(), worktree_path: w.worktree_path.clone(),
+        branch: candidate.worktree_branch.clone(), operation: protocol.JUDGE_REVIEW_CAPTURE_PROCEDURE,
+        payload, body, owner: w.owner.clone(), generation: w.generation
+    })
+    w.phase = .WaitingSnapshot
+    true
+}
+
+priv fn tw_advance_after_commit(mut w: TrialWinner, mut c: Connection, experiments: Experiments) -> bool {
+    if w.kind == .Merge {
+        return tw_queue_snapshot(mut w, mut c, experiments)
+    }
+    tw_issue_push(mut w, mut c)
+}
+
+priv fn tw_issue_create_pr(mut w: TrialWinner, mut c: Connection, title: str, body: str) -> bool {
+    let .Some(candidate) = w.candidate.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment candidate is unavailable.")
+        return false
+    }
+    let .Some(experiment) = w.experiment.clone() else {
+        tw_fail(mut w, mut c, .Invalid, "The experiment could not be verified.")
+        return false
+    }
+    let final_title = if title.is_empty() { candidate.worktree_branch.clone() } else { title.clone() }
+    let payload = protocol.trial_winner_create_pr_payload(protocol.TrialWinnerCreatePrRequest {
+        location: w.project_location.clone(), branch: candidate.worktree_branch.clone(),
+        base_branch: experiment.base_branch.clone(), title: final_title.clone(), body: body.clone(),
+        is_draft: false
+    })
+    let issued = tw_issue(mut c, "ghCreatePr", payload)
+    if !issued.ok {
+        tw_fail_issue(mut w, mut c, issued)
+        return false
+    }
+    w.token = issued.token
+    w.phase = .CreatingPr
+    true
+}
+
+priv fn tw_begin_command(mut w: TrialWinner, mut c: Connection, kind: str, body: str,
+    record: Option<protocol.Experiment>, revision: str) -> bool {
+    let path = protocol.trial_winner_command_path(w.experiment_id)
+    let command_id = c.identity("trial-winner")
+    let issued: Option<u64> = try c.request_json("experiment-command", Command {
+        path: path.clone(), body: body.clone(), id: command_id.clone()
+    })
+    let .Some(token) = issued else {
+        tw_fail(mut w, mut c, .Permission, "The desktop's own server refused the change.")
+        return false
+    }
+    w.pending_command = .Some(TrialWinnerPendingCommand {
+        token, command_id, body: body.clone(), kind: kind.clone(), experiment_id: w.experiment_id.clone(),
+        starting_revision: revision.clone(), record: record.clone(), retries: 0, uncertain_seen: false
+    })
+    w.token = 0
+    w.phase = if kind == "decided" { .CommittingDecision } else { .Releasing }
+    true
+}
+
+/// Start merging the crowned experiment winner. All preconditions are checked
+/// before the first host call; the returned true means the operation is in
+/// flight and `trial_winner_update` must drive its receipts.
+pub fn trial_winner_merge_start(mut w: TrialWinner, mut c: Connection, experiments: Experiments,
+    experiment_id: str) -> bool {
+    if w.active { return false }
+    tw_start_cleanup(mut w, mut c)
+    w.kind = .Merge
+    w.experiment_id = experiment_id.clone()
+    let authority = trial_winner_authority_error(c)
+    if authority != .None {
+        let message = if authority == .Authority { "The desktop's own server could not be verified." } else { trial_winner_authority_message(authority) }
+        tw_fail(mut w, mut c, authority, message)
+        return false
+    }
+    if !Experiments.ready(experiments, c) {
+        tw_fail(mut w, mut c, .Unavailable, "The experiment state could not be verified.")
+        return false
+    }
+    if Experiments.busy(experiments) {
+        tw_fail(mut w, mut c, .Busy, "Another operation for this experiment is still running.")
+        return false
+    }
+    let .Some(index) = experiments.find_index(experiment_id) else {
+        tw_fail(mut w, mut c, .NotFound, "The experiment no longer exists on the host.")
+        return false
+    }
+    let record = experiments.records[index].clone()
+    let .Some(crown) = record.crown.clone() else {
+        tw_fail(mut w, mut c, .NoWinner, "The experiment has no selected winner.")
+        return false
+    }
+    let .Some(candidate_index) = record.candidate_index(crown.thread_id) else {
+        tw_fail(mut w, mut c, .NoWinner, "The experiment winner is no longer available.")
+        return false
+    }
+    let candidate = record.candidates[candidate_index].clone()
+    let .Some(project_location) = trial_winner_project_location(c, record.project_id) else {
+        tw_fail(mut w, mut c, .Refused, "The experiment project is unavailable.")
+        return false
+    }
+    if trial_winner_has_active(c, record) {
+        tw_fail(mut w, mut c, .Active, "Wait for every candidate to finish before merging a winner.")
+        return false
+    }
+    w.owner = CatalogAuthority.capture(c)
+    w.experiment = .Some(record.clone())
+    w.candidate = .Some(candidate.clone())
+    w.candidate_thread_ids = []
+    for i in 0..record.candidates.len() {
+        w.candidate_thread_ids.push(record.candidates[i].thread_id.clone())
+    }
+    w.project_id = record.project_id.clone()
+    w.project_location = project_location
+    w.winner_thread_id = candidate.thread_id.clone()
+    w.requires_snapshot_hash = crown.source == .Ai && !crown.snapshot_hash.is_empty()
+    w.snapshot_expected_hash = crown.snapshot_hash.clone()
+    w.active = true
+    w.completed = false
+    w.succeeded = false
+    w.cleaned_thread_ids.clear()
+    w.cleanup_complete = false
+    w.error_kind = .None
+    w.error = ""
+    let payload = protocol.trial_winner_location_payload(w.project_location)
+    let issued = tw_issue(mut c, "gitListWorktrees", payload)
+    if !issued.ok {
+        tw_fail_issue(mut w, mut c, issued)
+        return false
+    }
+    w.token = issued.token
+    w.phase = .ListingWorktrees
+    true
+}
+
+/// Start opening a pull request for one experiment candidate. Preconditions
+/// and the candidate thread's actual selection controls are resolved before
+/// any host write.
+pub fn trial_winner_pr_start(mut w: TrialWinner, mut c: Connection, experiments: Experiments,
+    experiment_id: str, thread_id: str, language: str) -> bool {
+    if w.active { return false }
+    tw_start_cleanup(mut w, mut c)
+    w.kind = .CreatePr
+    w.experiment_id = experiment_id.clone()
+    w.thread_id = thread_id.clone()
+    w.language = language.clone()
+    let authority = trial_winner_authority_error(c)
+    if authority != .None {
+        let message = if authority == .Authority { "The desktop's own server could not be verified." } else { trial_winner_authority_message(authority) }
+        tw_fail(mut w, mut c, authority, message)
+        return false
+    }
+    if !Experiments.ready(experiments, c) {
+        tw_fail(mut w, mut c, .Unavailable, "The experiment state could not be verified.")
+        return false
+    }
+    if Experiments.busy(experiments) {
+        tw_fail(mut w, mut c, .Busy, "Another operation for this experiment is still running.")
+        return false
+    }
+    let .Some(index) = experiments.find_index(experiment_id) else {
+        tw_fail(mut w, mut c, .NotFound, "The experiment no longer exists on the host.")
+        return false
+    }
+    let record = experiments.records[index].clone()
+    let .Some(candidate_index) = record.candidate_index(thread_id) else {
+        tw_fail(mut w, mut c, .NotFound, "The experiment candidate is no longer available.")
+        return false
+    }
+    let candidate = record.candidates[candidate_index].clone()
+    let .Some(project_location) = trial_winner_project_location(c, record.project_id) else {
+        tw_fail(mut w, mut c, .Refused, "The experiment project is unavailable.")
+        return false
+    }
+    if trial_winner_has_active(c, record) {
+        tw_fail(mut w, mut c, .Active, "Wait for every candidate to finish before opening a pull request.")
+        return false
+    }
+    w.owner = CatalogAuthority.capture(c)
+    w.experiment = .Some(record.clone())
+    w.candidate = .Some(candidate)
+    w.candidate_thread_ids = []
+    for i in 0..record.candidates.len() {
+        w.candidate_thread_ids.push(record.candidates[i].thread_id.clone())
+    }
+    w.project_id = record.project_id.clone()
+    w.project_location = project_location
+    w.active = true
+    w.completed = false
+    w.succeeded = false
+    w.error_kind = .None
+    w.error = ""
+    let payload = protocol.trial_winner_location_payload(w.project_location)
+    let issued = tw_issue(mut c, "gitListWorktrees", payload)
+    if !issued.ok {
+        tw_fail_issue(mut w, mut c, issued)
+        return false
+    }
+    w.token = issued.token
+    w.phase = .ListingWorktrees
+    true
+}

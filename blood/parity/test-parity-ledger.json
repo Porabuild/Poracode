@@ -3249,8 +3249,8 @@
         "17": ["handoff-outcome-handoffTranscript-2-covered"],
         "18": ["handoff-outcome-handoffTranscript-2-covered"]
       },
-      "verifiedCases": 18,
-      "status": "verified"
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/moveThreadRepositoriesActions.test.ts",
@@ -3648,9 +3648,12 @@
         "opens a project terminal on the dedicated compact page",
         "closes the compact page when the visible terminal action is toggled"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-tabs"],
+        "2": ["reviewed-pty-tabs"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/terminalActions.test.ts",
@@ -3676,9 +3679,17 @@
         "shows the scope's panel on its first tab without adding a second one",
         "adds and activates a new tab when the scope already has one"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-tabs"],
+        "2": ["reviewed-pty-tabs"],
+        "3": ["reviewed-pty-tabs"],
+        "4": ["reviewed-pty-tabs"],
+        "5": ["reviewed-pty-tabs"],
+        "8": ["reviewed-pty-tabs"],
+        "9": ["reviewed-pty-tabs"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/terminalTabActions.test.ts",
@@ -3706,9 +3717,24 @@
         "reports whether it hid the panel",
         "uses the position the caller passes over the saved setting"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-tabs"],
+        "2": ["reviewed-pty-tabs"],
+        "3": ["reviewed-pty-tabs"],
+        "4": ["reviewed-pty-tabs"],
+        "7": ["reviewed-pty-tabs"],
+        "9": ["reviewed-pty-tabs"],
+        "13": ["reviewed-pty-tabs"],
+        "14": ["reviewed-pty-tabs"],
+        "15": ["reviewed-pty-tabs"],
+        "16": ["reviewed-pty-tabs"],
+        "17": ["reviewed-pty-tabs"],
+        "18": ["reviewed-pty-tabs"],
+        "19": ["reviewed-pty-tabs"],
+        "20": ["reviewed-pty-tabs"]
+      },
+      "verifiedCases": 14,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadActions.test.ts",
@@ -4080,9 +4106,12 @@
         "preserves an authoritative host pending-steer update arriving during or after the call",
         "keeps a pre-existing host-staged steer intact and rethrows when the request fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-turn-queue"],
+        "3": ["reviewed-turn-queue"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/threadRuntimeActions.resume.test.ts",
@@ -4210,9 +4239,17 @@
         "moves the active workspace off a deleted one",
         "refuses to delete the last workspace"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-workspace-rows"],
+        "3": ["reviewed-workspace-rows"],
+        "4": ["reviewed-workspace-rows"],
+        "5": ["reviewed-workspace-rows"],
+        "6": ["reviewed-workspace-rows"],
+        "7": ["reviewed-workspace-rows"],
+        "8": ["reviewed-workspace-rows"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/worktreeActions.test.ts",
@@ -5826,8 +5863,8 @@
         "22": ["choice-index-buildItems-5-covered"],
         "23": ["choice-index-buildItems-5-covered"]
       },
-      "verifiedCases": 23,
-      "status": "verified"
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/crewPickerItems.test.ts",
@@ -5845,8 +5882,8 @@
         "3": ["choice-index-crewPickerItems-6-covered"],
         "4": ["choice-index-crewPickerItems-6-covered"]
       },
-      "verifiedCases": 4,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/modelShortcutLabel.test.ts",
@@ -5900,8 +5937,8 @@
         "21": ["choice-index-modelShortcutLabel-8-covered"],
         "22": ["choice-index-modelShortcutLabel-8-covered"]
       },
-      "verifiedCases": 22,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus.test.tsx",
@@ -6108,8 +6145,8 @@
         "25": ["edit-actions-editContextMenu-1-covered"],
         "26": ["edit-actions-editContextMenu-1-covered"]
       },
-      "verifiedCases": 26,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/effortLabel.test.ts",
@@ -7874,8 +7911,8 @@
       "mapped": {
         "1": ["find-index-editorfindbridge-1"]
       },
-      "verifiedCases": 1,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/find/findController.test.ts",
@@ -11120,9 +11157,12 @@
         "lifts the card above the visible scroll-to-bottom button",
         "shows a real failure at once even while a connecting status was hidden"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-delivery"],
+        "3": ["reviewed-pty-delivery"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/terminal/TerminalLinkProvider.test.ts",
@@ -12128,8 +12168,8 @@
         "19": ["chat-window-chatPathUtils-2-covered"],
         "20": ["chat-window-chatPathUtils-2-covered"]
       },
-      "verifiedCases": 20,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/chatScrollGeometry.test.ts",
@@ -12393,8 +12433,8 @@
         "1": ["row-window-absolutescrollby-1"],
         "2": ["row-window-absolutescrollby-1"]
       },
-      "verifiedCases": 2,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/checkpointRevertIdentity.test.ts",
@@ -12805,8 +12845,8 @@
         "13": ["prose-policy-ItemMarkdown-23-covered"],
         "14": ["prose-policy-ItemMarkdown-23-covered"]
       },
-      "verifiedCases": 15,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.chromium.test.tsx",
@@ -13586,8 +13626,8 @@
         "10": ["transcript-images-chatImageClass-16-covered"],
         "11": ["transcript-images-chatImageClass-16-covered"]
       },
-      "verifiedCases": 11,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/chatLinkLabel.test.ts",
@@ -13623,8 +13663,8 @@
         "12": ["prose-policy-chatLinkLabel-7-covered"],
         "13": ["prose-policy-chatLinkLabel-8-covered"]
       },
-      "verifiedCases": 13,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/chatMathRendering.test.tsx",
@@ -13984,8 +14024,8 @@
         "28": ["transcript-images-imageViewSource-4-covered"],
         "29": ["transcript-images-imageViewSource-4-covered"]
       },
-      "verifiedCases": 29,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/imageViewportPriority.test.tsx",
@@ -14032,8 +14072,8 @@
         "11": ["prose-policy-languageDetect-26-covered"],
         "12": ["prose-policy-languageDetect-26-covered"]
       },
-      "verifiedCases": 12,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/longPlainText.test.ts",
@@ -14119,7 +14159,7 @@
         "37": ["text-window-longPlainText-37-covered"],
         "38": ["text-window-longPlainText-38-integration"]
       },
-      "verifiedCases": 37,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -14213,8 +14253,8 @@
         "12": ["prose-policy-ordinaryPlainProse-18-covered"],
         "13": ["prose-policy-ordinaryPlainProse-19-covered"]
       },
-      "verifiedCases": 13,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/parseProjectPathRef.test.ts",
@@ -15175,8 +15215,8 @@
         "12": ["row-window-virtualrowlayout-1"],
         "13": ["row-window-virtualrowlayout-1"]
       },
-      "verifiedCases": 13,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptAnchorScrollTop.test.ts",
@@ -15192,8 +15232,8 @@
         "2": ["row-window-promptanchorscrolltop-1"],
         "3": ["row-window-promptanchorscrolltop-1"]
       },
-      "verifiedCases": 3,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/promptRailTarget.test.ts",
@@ -15875,18 +15915,26 @@
         "keeps opacity-0 during launching (spinner overlay is shown instead)",
         "does not hide visibility on reset"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-panel"],
+        "2": ["reviewed-pty-panel"],
+        "3": ["reviewed-pty-panel"],
+        "4": ["reviewed-pty-panel"],
+        "5": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/TerminalThreadContent.test.tsx",
       "domain": "src/renderer/components/thread",
       "digest": "22152ee9d496ff0dfd4ed9a20dbf2e39abd01b54861f45d31cb115d99e214074",
       "cases": ["shows a host warning outside the composer until it is dismissed"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ThreadAgentUpdateDock.test.tsx",
@@ -16753,9 +16801,14 @@
         "reorders the rows at once, then lets the host event replace the local view",
         "snaps back and reports the error when reordering fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-turn-queue"],
+        "3": ["reviewed-turn-queue"],
+        "4": ["reviewed-turn-queue"],
+        "5": ["reviewed-turn-queue"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadFollowUpQueue.test.tsx",
@@ -16779,9 +16832,13 @@
         "restores the row and reports the error when removal fails",
         "opens the editor before the pause request settles and closes it if pausing fails"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-turn-queue"],
+        "2": ["reviewed-turn-queue"],
+        "4": ["reviewed-turn-queue"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ThreadGoalDock.test.tsx",
@@ -17601,8 +17658,8 @@
         "12": ["command-search-agentDiscoveryGroups-1-covered"],
         "13": ["command-search-agentDiscoveryGroups-1-covered"]
       },
-      "verifiedCases": 13,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/agentDiscoverySignIn.test.ts",
@@ -18002,8 +18059,8 @@
         "13": ["command-search-promptHistory-3-covered"],
         "14": ["command-search-promptHistory-3-covered"]
       },
-      "verifiedCases": 14,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/revertedPrompt.test.ts",
@@ -18438,8 +18495,8 @@
         "15": ["transcript-images-threadImageAuthority-9-covered"],
         "16": ["transcript-images-threadImageAuthority-10-covered"]
       },
-      "verifiedCases": 16,
-      "status": "verified"
+      "verifiedCases": 0,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/threadImageReadiness.test.ts",
@@ -18619,9 +18676,14 @@
         "shows a steer immediately when it has already waited five seconds",
         "clamps forward clock skew so a future stagedAt still reveals after five seconds"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-turn-queue"],
+        "2": ["reviewed-turn-queue"],
+        "3": ["reviewed-turn-queue"],
+        "4": ["reviewed-turn-queue"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/useDiscoveryCardMotion.test.tsx",
@@ -19853,9 +19915,12 @@
         "suppresses L2 CLI browser notifications in PWA when notifyL2Cli is off",
         "requests browser notification permission before showing the notification"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "13": ["reviewed-delivery-policy"],
+        "14": ["reviewed-delivery-policy"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/pwa/bootScreen.test.ts",
@@ -20015,9 +20080,11 @@
         "3": ["pwa-target-policy"],
         "4": ["pwa-target-policy"],
         "8": ["pwa-target-policy"],
-        "11": ["pwa-target-policy"]
+        "11": ["pwa-target-policy"],
+        "5": ["reviewed-delivery-policy"],
+        "6": ["reviewed-delivery-policy"]
       },
-      "verifiedCases": 6,
+      "verifiedCases": 8,
       "status": "partial"
     },
     {
@@ -20292,7 +20359,7 @@
         "53": ["procedure-access-remoteProcedureRouter-10-covered"],
         "54": ["procedure-access-remoteProcedureRouter-11-covered"]
       },
-      "verifiedCases": 42,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -21085,7 +21152,7 @@
         "41": ["metadata-ops-browserMetadataCache-3-integration"],
         "42": ["metadata-ops-browserMetadataCache-3-integration"]
       },
-      "verifiedCases": 38,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -21112,7 +21179,7 @@
         "4": ["metadata-ops-browserMetadataCacheProjection-4-integration"],
         "5": ["metadata-ops-browserMetadataCacheProjection-4-integration"]
       },
-      "verifiedCases": 4,
+      "verifiedCases": 0,
       "status": "partial"
     },
     {
@@ -21553,9 +21620,15 @@
         "switches back to project terminals on an explicit project open",
         "does not cycle hidden project tabs while the global terminal is selected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "10": ["reviewed-pty-tabs"],
+        "11": ["reviewed-pty-tabs"],
+        "13": ["reviewed-pty-tabs"],
+        "14": ["reviewed-pty-tabs"],
+        "17": ["reviewed-pty-tabs"]
+      },
+      "verifiedCases": 5,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/draftSelectionPersistence.test.ts",
@@ -22081,9 +22154,18 @@
         "waits for a pending spawn before closing a removed tab",
         "still cleans up a removed tab after its pending start rejects"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-pty-tabs"],
+        "3": ["reviewed-pty-tabs"],
+        "4": ["reviewed-pty-tabs"],
+        "5": ["reviewed-pty-tabs"],
+        "8": ["reviewed-pty-tabs"],
+        "9": ["reviewed-pty-tabs"],
+        "10": ["reviewed-pty-tabs"],
+        "11": ["reviewed-pty-tabs"]
+      },
+      "verifiedCases": 8,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/historyResumeRegistry.test.ts",
@@ -25045,9 +25127,12 @@
         "waits for socket open before activating the feed and rejects closing-socket writes",
         "negotiates terminalInput capability when advertised by the host"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-delivery"],
+        "7": ["reviewed-pty-delivery"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/tokenRotation.test.ts",
@@ -26200,9 +26285,20 @@
         "restores the host queue and rethrows when the command rejects",
         "ignores an earlier snapshot that resolves after a local edit was acknowledged"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-turn-queue"],
+        "2": ["reviewed-turn-queue"],
+        "3": ["reviewed-turn-queue"],
+        "4": ["reviewed-turn-queue"],
+        "5": ["reviewed-turn-queue"],
+        "6": ["reviewed-turn-queue"],
+        "7": ["reviewed-turn-queue"],
+        "8": ["reviewed-turn-queue"],
+        "9": ["reviewed-turn-queue"],
+        "10": ["reviewed-turn-queue"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadGalleryCache.test.ts",
@@ -26559,9 +26655,13 @@
         "shows every group on compact web and restores desktop filtering after resize",
         "filters projects and Home threads in compact layout when a workspace is selected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-workspace-rows"],
+        "2": ["reviewed-workspace-rows"],
+        "4": ["reviewed-workspace-rows"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/workspaceStore.test.ts",
@@ -26583,9 +26683,23 @@
         "aligns activeWorkspaceId when selecting a specific compact workspace without losing it on All",
         "keeps the update when the persist write is rejected"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-workspace-rows"],
+        "2": ["reviewed-workspace-rows"],
+        "3": ["reviewed-workspace-rows"],
+        "4": ["reviewed-workspace-rows"],
+        "5": ["reviewed-workspace-rows"],
+        "6": ["reviewed-workspace-rows"],
+        "7": ["reviewed-workspace-rows"],
+        "8": ["reviewed-workspace-rows"],
+        "9": ["reviewed-workspace-rows"],
+        "10": ["reviewed-workspace-rows"],
+        "11": ["reviewed-workspace-rows"],
+        "12": ["reviewed-workspace-rows"],
+        "13": ["reviewed-workspace-rows"]
+      },
+      "verifiedCases": 13,
+      "status": "partial"
     },
     {
       "source": "src/renderer/streamdownStyles.test.ts",
@@ -28723,9 +28837,14 @@
         "preserves a project panel when the last hidden home shell exits",
         "requests focus after startup while respecting other inputs (%s)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-panel"],
+        "2": ["reviewed-pty-panel"],
+        "3": ["reviewed-pty-panel"],
+        "4": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/HomeView.test.tsx",
@@ -29191,9 +29310,11 @@
         "drops the lifted padding when the keyboard closes without blurring the field",
         "derives effectiveGitContext from activeContext when filesPanelContext moves to another worktree"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["reviewed-scoped-shell"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.test.tsx",
@@ -29479,9 +29600,19 @@
         "can force the right layout for an embedded host without changing saved settings",
         "uses the compact terminal layout without closing unrelated desktop panels"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-pty-panel"],
+        "3": ["reviewed-pty-panel"],
+        "4": ["reviewed-pty-panel"],
+        "5": ["reviewed-pty-panel"],
+        "6": ["reviewed-pty-panel"],
+        "7": ["reviewed-pty-panel"],
+        "8": ["reviewed-pty-panel"],
+        "9": ["reviewed-pty-panel"],
+        "10": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 9,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx",
@@ -29497,9 +29628,13 @@
         "announces whether an action-owned tab is idle or running",
         "localizes the complete accessible action-tab status"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-panel"],
+        "6": ["reviewed-pty-panel"],
+        "7": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.test.tsx",
@@ -29512,9 +29647,13 @@
         "toggles focus on the active terminal textarea via the keyboard button",
         "targets the matching data-terminal-id textarea across multi-tab surfaces and prevents focus steal on pointerDown"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-panel"],
+        "2": ["reviewed-pty-panel"],
+        "3": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.test.tsx",
@@ -29526,9 +29665,13 @@
         "renders selectable pill tabs outside HeroUI tablines alongside a pinned Open terminal button",
         "supports roving ArrowRight, ArrowLeft, End, and Home keyboard navigation on tabs"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["reviewed-pty-panel"],
+        "3": ["reviewed-pty-panel"],
+        "4": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/TerminalSurfaces.test.tsx",
@@ -29561,9 +29704,12 @@
         "moves selection and focus with the vertical arrows and wraps",
         "uses left/right for horizontal lists and ignores the other axis"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-pty-panel"],
+        "2": ["reviewed-pty-panel"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/GitReviewPanelContent.test.tsx",
@@ -30254,9 +30400,12 @@
         "switches directly to the other workspace when there are exactly two",
         "opens the workspace picker when there are more than two"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["reviewed-workspace-rows"],
+        "4": ["reviewed-workspace-rows"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.test.tsx",

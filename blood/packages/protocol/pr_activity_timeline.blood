@@ -1,0 +1,292 @@
+namespace protocol
+
+// ---- Timeline policy ----
+
+/// Whether the client knows how to phrase a lifecycle event kind.
+pub fn pr_activity_known_timeline_kind(kind: str) -> bool {
+    match kind {
+        "opened" | "closed" | "reopened" | "merged" | "ready" | "draft" |
+        "labeled" | "unlabeled" | "review-requested" | "review-request-removed" |
+        "force-pushed" | "base-changed" | "renamed" | "queued" | "dequeued" | "system" => true
+        _ => false
+    }
+}
+
+/// Events whose phrasing needs a payload are dropped rather than shown empty.
+pub fn pr_activity_event_presentable(event: PrActivityTimelineEvent) -> bool {
+    match event.kind {
+        "labeled" | "unlabeled" => event.label.is_some()
+        "review-requested" | "review-request-removed" => event.reviewer.is_some()
+        "system" => !trim_js(event.text).is_empty()
+        _ => true
+    }
+}
+
+/// Parse an ISO timestamp into epoch milliseconds; invalid values return None.
+pub fn pr_activity_parse_time(value: str) -> Option<i64> {
+    if value.is_empty() { return .None }
+    let parsed = std.time.parse_rfc3339(value) catch { std.Malformed { .. } => {
+        if value.len() == 10 {
+            let date = std.time.parse_date(value) catch { std.Malformed { .. } => return .None }
+            return .Some(std.time.days_from_civil(date).saturating_mul(86400000))
+        }
+        return .None
+    } }
+    .Some(parsed.ns / 1000000)
+}
+
+/// Build timeline source arrays from base details without activity extras.
+pub fn pr_activity_timeline_from_details(details: Details) -> PrActivityTimelineSource {
+    pr_activity_timeline_from_detailed(details, PrActivityDetailExtras {})
+}
+
+/// Build timeline source arrays from details plus activity extras.
+pub fn pr_activity_timeline_from_detailed(details: Details, extras: PrActivityDetailExtras) -> PrActivityTimelineSource {
+    let timeline: Vec<PrActivityTimelineEvent> = []
+    if extras.timeline_present {
+        for event in extras.timeline { timeline.push(event.clone()) }
+    } else {
+        for event in details.events {
+            timeline.push(PrActivityTimelineEvent {
+                id: event.id.clone(), kind: event.kind.clone(), created_at: event.created_at.clone()
+                actor: event.actor.clone(), label: event.label.clone(), reviewer: .None
+                text: event.text.clone(), from_ref: event.from_ref.clone(), to_ref: event.to_ref.clone()
+            })
+        }
+    }
+    PrActivityTimelineSource {
+        created_at: details.created_at.clone(), author: details.author.clone()
+        merged_at: details.merged_at.clone(), merged_by: extras.merged_by.clone()
+        timeline: move timeline, commits: details.commits.clone(), reviews: details.reviews.clone()
+        comments: details.comments.clone(), threads: details.threads.clone()
+    }
+}
+
+/// Merge lifecycle events, commits, reviews, comments and review threads into
+/// one chronological list. Ties keep source order; entries without a valid date
+/// sort last in source order. Unknown kinds and empty drive-by reviews are
+/// skipped.
+pub fn pr_activity_build_timeline(source: Option<PrActivityTimelineSource>) -> Vec<PrActivityTimelineEntry> {
+    let .Some(detail) = source else { return [] }
+    let events: Vec<PrActivityTimelineEvent> = []
+    for event in detail.timeline {
+        if !pr_activity_known_timeline_kind(event.kind) { continue }
+        if !pr_activity_event_presentable(event) { continue }
+        events.push(event.clone())
+    }
+    if !detail.created_at.is_empty() {
+        let has_opened = events.any { event => event.kind == "opened" }
+        if !has_opened {
+            events.push(PrActivityTimelineEvent {
+                id: "synthetic-opened", kind: "opened", created_at: detail.created_at.clone()
+                actor: detail.author.clone()
+            })
+        }
+    }
+    if !detail.merged_at.is_empty() {
+        let has_merged = events.any { event => event.kind == "merged" }
+        if !has_merged {
+            events.push(PrActivityTimelineEvent {
+                id: "synthetic-merged", kind: "merged", created_at: detail.merged_at.clone()
+                actor: detail.merged_by.clone()
+            })
+        }
+    }
+    let entries: Vec<PrActivityTimelineEntry> = []
+    let seen = Set.new<str>()
+    // Opened events lead the event source order; other events keep their order.
+    for pass in 0..2u64 {
+        for event in events {
+            let opened = event.kind == "opened"
+            if pass == 0 && !opened { continue }
+            if pass == 1 && opened { continue }
+            let id = "event:${event.id}"
+            if !seen.insert(id.clone()) {continue}
+            let at = event.created_at.clone()
+            let (valid, time) = match pr_activity_parse_time(at) {
+                .Some(value) => (true, value)
+                .None => (false, 0i64)
+            }
+            entries.push(.Event { id, at, time, valid_time: valid, event: event.clone() })
+        }
+    }
+    for commit in detail.commits {
+        let id = "commit:${commit.oid}"
+        if !seen.insert(id.clone()) {continue}
+        let at = commit.authored_date.clone()
+        let (valid, time) = match pr_activity_parse_time(at) {
+            .Some(value) => (true, value)
+            .None => (false, 0i64)
+        }
+        entries.push(.Commit { id, at, time, valid_time: valid, commit: commit.clone() })
+    }
+    for review in detail.reviews {
+        if review.state == "PENDING" { continue }
+        if review.body.is_empty() && review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" {
+            continue
+        }
+        let id = "review:${review.id}"
+        if !seen.insert(id.clone()) {continue}
+        let at = review.submitted_at.clone()
+        let (valid, time) = match pr_activity_parse_time(at) {
+            .Some(value) => (true, value)
+            .None => (false, 0i64)
+        }
+        entries.push(.Review { id, at, time, valid_time: valid, review: review.clone() })
+    }
+    for comment in detail.comments {
+        let id = "comment:${comment.id}"
+        if !seen.insert(id.clone()) {continue}
+        let at = comment.created_at.clone()
+        let (valid, time) = match pr_activity_parse_time(at) {
+            .Some(value) => (true, value)
+            .None => (false, 0i64)
+        }
+        entries.push(.Comment { id, at, time, valid_time: valid, comment: comment.clone() })
+    }
+    for thread in detail.threads {
+        if thread.comments.len() == 0 { continue }
+        let id = "thread:${thread.id}"
+        if !seen.insert(id.clone()) {continue}
+        let first = thread.comments[0].clone()
+        let at = first.created_at.clone()
+        let (valid, time) = match pr_activity_parse_time(at) {
+            .Some(value) => (true, value)
+            .None => (false, 0i64)
+        }
+        entries.push(.Thread { id, at, time, valid_time: valid, thread: thread.clone(), first })
+    }
+    // Blood's key sort preserves source order for ties. Unknown
+    // dates follow every valid instant and keep their input ordering.
+    entries.sort_by_key {entry=>if entry.valid_time() {entry.time()} else {std.i64.MAX}}
+    move entries
+}
+
+/// Filter timeline entries by all/events/commits/reviews.
+pub fn pr_activity_filter_timeline(entries: [PrActivityTimelineEntry], filter: str) -> Vec<PrActivityTimelineEntry> {
+    let out: Vec<PrActivityTimelineEntry> = []
+    for entry in entries {
+        let keep = match filter {
+            "events" => entry.type_name() == "event"
+            "commits" => entry.type_name() == "commit"
+            "reviews" => entry.type_name() == "review" || entry.type_name() == "comment" || entry.type_name() == "thread"
+            _ => true
+        }
+        if keep { out.push(entry.clone()) }
+    }
+    move out
+}
+
+/// Newest first reverses dated entries only; entries without a date stay last
+/// in their current order.
+pub fn pr_activity_order_timeline(entries: [PrActivityTimelineEntry], order: str) -> Vec<PrActivityTimelineEntry> {
+    let out: Vec<PrActivityTimelineEntry> = []
+    if order != "newest" {
+        for entry in entries { out.push(entry.clone()) }
+        return move out
+    }
+    let dated: Vec<PrActivityTimelineEntry> = []
+    let undated: Vec<PrActivityTimelineEntry> = []
+    for entry in entries {
+        if entry.valid_time() { dated.push(entry.clone()) } else { undated.push(entry.clone()) }
+    }
+    dated.reverse()
+    for entry in undated { dated.push(entry.clone()) }
+    move dated
+}
+
+/// Empty-state copy for the timeline (no activity vs filtered empty).
+pub fn pr_activity_timeline_empty_message(has_any: bool) -> str {
+    if has_any { "Nothing matches this filter." } else { "No activity yet." }
+}
+
+// ---- Visible label helpers ----
+
+/// The actor shown in an event sentence; events without an actor read as
+/// "Someone".
+pub fn pr_activity_event_actor(event: PrActivityTimelineEvent) -> str {
+    if event.actor is .Some(author) { return author.login.clone() }
+    "Someone"
+}
+
+priv fn pa_is_hex_ref(value: str) -> bool {
+    if value.len() < 40 || value.len() > 64 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let hex = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+        if !hex { return false }
+    }
+    true
+}
+
+pub fn pa_short_ref(value: str) -> str {
+    if value.is_empty() { return "" }
+    if pa_is_hex_ref(value) { return value[0..7].clone() }
+    value.clone()
+}
+
+/// The sentence for one lifecycle event using plain text; empty when a payload
+/// required by the kind is missing or the kind is unknown.
+pub fn pr_activity_event_phrase(event: PrActivityTimelineEvent) -> str {
+    let actor = pr_activity_event_actor(event)
+    match event.kind {
+        "opened" => "${actor} opened this"
+        "closed" => "${actor} closed this"
+        "reopened" => "${actor} reopened this"
+        "merged" => "${actor} merged this"
+        "queued" => "${actor} added this to the merge queue"
+        "dequeued" => {
+            let text = event.text.replace("-", " ").replace("_", " ")
+            if event.text.is_empty() { "${actor} removed this from the merge queue" }
+            else { "${actor} removed this from the merge queue ($text)" }
+        }
+        "ready" => "${actor} marked this as ready for review"
+        "draft" => "${actor} marked this as a draft"
+        "labeled" => if event.label is .Some(label) { "${actor} labeled ${label.name}" } else { "" }
+        "unlabeled" => if event.label is .Some(label) { "${actor} removed the label ${label.name}" } else { "" }
+        "review-requested" => if event.reviewer is .Some(reviewer) {
+            let name = if reviewer.name.is_empty() { reviewer.login.clone() } else { reviewer.name.clone() }
+            "${actor} requested review from $name"
+        } else { "" }
+        "review-request-removed" => if event.reviewer is .Some(reviewer) {
+            let name = if reviewer.name.is_empty() { reviewer.login.clone() } else { reviewer.name.clone() }
+            "${actor} removed the review request for $name"
+        } else { "" }
+        "force-pushed" => {
+            let from = pa_short_ref(event.from_ref)
+            let to = pa_short_ref(event.to_ref)
+            if !from.is_empty() && !to.is_empty() { "${actor} force-pushed $from → $to" }
+            else { "${actor} force-pushed" }
+        }
+        "base-changed" => {
+            if !event.from_ref.is_empty() && !event.to_ref.is_empty() {
+                "${actor} changed the base branch from ${event.from_ref} to ${event.to_ref}"
+            } else { "${actor} changed the base branch" }
+        }
+        "renamed" => {
+            if !event.from_ref.is_empty() && !event.to_ref.is_empty() {
+                "${actor} renamed this from “${event.from_ref}” to “${event.to_ref}”"
+            } else { "${actor} renamed this" }
+        }
+        "system" => event.text.clone()
+        _ => ""
+    }
+}
+
+/// The first few non-empty lines of a markdown body as a short plain-text
+/// excerpt for compact timeline rows.
+pub fn pr_activity_timeline_excerpt(body: str) -> str {
+    let lines = body.split("\n")
+    let kept: Vec<str> = []
+    for line in lines {
+        let clean = trim_js(line.trim_end())
+        if !clean.is_empty() && kept.len() < 3 { kept.push(clean) }
+    }
+    let joined = std.text.join(kept, "\n")
+    if joined.len() > 320 {
+        let cut = joined.floor_char_boundary(320)
+        let head = joined[0..cut].trim_end()
+        return "${head}…"
+    }
+    move joined
+}

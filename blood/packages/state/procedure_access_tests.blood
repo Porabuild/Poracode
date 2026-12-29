@@ -1033,7 +1033,7 @@ test "procedure router retries a failed remote shell close through the shell end
     assert c.accept(first_req, 500, "{\"code\":\"offline\",\"message\":\"offline\"}", "")
     let failed = procedure_access_complete(mut state, mut c, first.token)
     assert failed.status == .Rejected && failed.code == 500
-    assert procedure_access_terminal_owner(state.router.clone(), "shell-1").is_some()
+    assert procedure_access_terminal_owner(state.router, "shell-1").is_some()
     assert procedure_access_pending_count(state) == 0 && c.receipts_idle()
     let second = procedure_access_dispatch(mut state, mut c, .None, "closeThread",
         "{\"threadId\":\"shell-1\"}", false, ProcedureAccessOptions {})
@@ -1202,7 +1202,7 @@ test "procedure router clears managed ownership when the managed start fails" {
     assert managed.accept(req, 500, "{\"code\":\"host_error\",\"message\":\"start refused\"}", "")
     let failed = procedure_access_complete(mut state, mut managed, started.token)
     assert failed.status == .Rejected
-    assert procedure_access_terminal_owner(state.router.clone(), "shell-failed").is_none()
+    assert procedure_access_terminal_owner(state.router, "shell-failed").is_none()
     assert procedure_access_pending_count(state) == 0 && managed.receipts_idle()
     let later = procedure_access_dispatch(mut state, mut persisted, .None, "writeTerminal",
         "{\"threadId\":\"shell-failed\",\"data\":\"x\"}", false, ProcedureAccessOptions {})
@@ -1368,7 +1368,7 @@ test "procedure router classifies generated and adapter procedures without overl
         assert protocol.procedure(name).is_none()
         let spec = protocol.procedure_access_adapter(name.clone())
         let .Some(entry) = spec else { assert false; return }
-        assert entry.route.is_empty() || protocol.route(entry.route.clone()).is_some()
+        assert entry.route.is_empty() || protocol.route(entry.route).is_some()
     }
     let count = 0u64
     while procedures.next_elem()? is .Some(row) {

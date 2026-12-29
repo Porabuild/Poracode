@@ -1,0 +1,276 @@
+namespace state
+
+/// Connection-bound older-history index walk over the canonical
+/// `thread-history-items` route. Every page uses `Connection.request_json`,
+/// the shared strict `bounded_reads_items_page` parser and protocol cursor
+/// builder; the captured CatalogAuthority, server origin, live phase, route
+/// scope and entry/walk ownership fence every reply and cancel stale reads.
+@derive(Copy, Eq)
+pub enum HistoryIndexLoadState { Idle, Pending, Complete, Failed, Cancelled }
+
+pub struct HistoryIndexWalk {
+    pub thread_id: str = ""
+    pub walk_id: u64 = 0
+    pub generation: u64 = 0
+    pub authority: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub origin: str = ""
+    pub before: u64 = 0
+    pub token: u64 = 0
+    pub active: bool = true
+    pub chunks: Vec<Vec<Item>> = []
+    pub seen_ids: Vec<str> = []
+    pub accumulated_count: u64 = 0
+    pub in_loop_published: bool = false
+    pub next_threshold: u64 = 0
+    pub page_count: u64 = 0
+}
+
+priv fn hi_walk_slot(state: HistoryIndexState, thread_id: str) -> Option<u64> {
+    for i in 0..state.walks.len() {
+        if state.walks[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hi_remove_walk(mut state: HistoryIndexState, thread_id: str, walk_id: u64) {
+    if hi_walk_slot(state, thread_id) is .Some(slot) {
+        if state.walks[slot].walk_id == walk_id {
+            let _ = state.walks.try_remove(slot)
+        }
+    }
+}
+
+priv fn hi_cancel_walk(mut state: HistoryIndexState, mut c: Connection, thread_id: str,
+    walk: HistoryIndexWalk) {
+    if walk.token != 0 && c.issued_to(walk.token, walk.authority) {
+        let _ = c.retract(walk.token)
+    }
+    hi_remove_walk(mut state, thread_id, walk.walk_id)
+}
+
+priv fn hi_build_accumulated(walk: HistoryIndexWalk) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for page in 0..walk.chunks.len() {
+        let index = walk.chunks.len() - 1 - page
+        for item in 0..walk.chunks[index].len() {
+            out.push(walk.chunks[index][item].clone())
+        }
+    }
+    move out
+}
+
+priv fn hi_walk_request_page(mut c: Connection, thread_id: str, before: u64) -> Option<u64> {
+    let path_opt: Option<str> = try protocol.bounded_items_path(thread_id,
+        .Some(before), HISTORY_INDEX_PAGE_LIMIT,
+        protocol.HistoryReadOptions { compact_details: false, notices: true },
+        .Some(HISTORY_INDEX_TARGET_ENTRIES))
+    let .Some(path) = path_opt else { return .None }
+    let token_opt: Option<u64> = try c.request_json("thread-history-items", Command { path: move path })
+    token_opt
+}
+
+priv fn hi_previous_items(state: HistoryIndexState, thread_id: str, generation: u64) -> Vec<Item> {
+    let .Some(entry) = history_index_entry(state, thread_id) else { return [] }
+    if entry.generation != generation { return [] }
+    entry.items.clone()
+}
+
+priv fn hi_fail_walk(mut state: HistoryIndexState, thread_id: str, walk: HistoryIndexWalk) {
+    let items = hi_build_accumulated(walk)
+    history_index_publish(mut state, thread_id, .Failed, items, walk.generation, walk.walk_id)
+    hi_remove_walk(mut state, thread_id, walk.walk_id)
+}
+
+/// Start (or join) the index walk for one thread. Unknown cursor positions are
+/// a no-op with only the boundary registered; an exhausted cursor completes
+/// with no read. Failed or superseded entries retry from scratch.
+pub fn history_index_load_start(mut state: HistoryIndexState, mut c: Connection,
+    thread_id: str, live_ids: Vec<str>) -> HistoryIndexLoadState {
+    if thread_id.is_empty() { return .Idle }
+    let boundary = history_index_boundary_ensure(mut state, thread_id)
+    let generation = boundary.generation
+    if hi_walk_slot(state, thread_id) is .Some(slot) {
+        let walk = state.walks[slot].clone()
+        if walk.active && walk.generation == generation { return .Pending }
+        hi_cancel_walk(mut state, mut c, thread_id, walk)
+    }
+    let existing_complete = match history_index_entry(state, thread_id) {
+        .Some(entry) => entry.generation == generation && entry.status == .Complete,
+        .None => false
+    }
+    if existing_complete { return .Complete }
+    let cursor = history_index_page_cursor(state, thread_id)
+    if cursor == .Unknown { return .Idle }
+    if cursor == .Exhausted {
+        history_index_publish(mut state, thread_id, .Complete, [], generation, 0u64)
+        return .Complete
+    }
+    let .At(before) = cursor else { return .Idle }
+    let walk_id = history_index_allocate_walk(mut state)
+    let previous = hi_previous_items(state, thread_id, generation)
+    history_index_publish(mut state, thread_id, .Loading, previous, generation, walk_id)
+    let authority = CatalogAuthority.capture(c)
+    if !CatalogAuthority.matches(authority, c) || c.host_id.is_empty() ||
+        c.phase != .Live || !c.permits("thread-history-items") || c.contract.is_none() {
+        history_index_publish(mut state, thread_id, .Failed, [], generation, walk_id)
+        return .Failed
+    }
+    let token_opt = hi_walk_request_page(mut c, thread_id, before)
+    let .Some(token) = token_opt else {
+        history_index_publish(mut state, thread_id, .Failed, [], generation, walk_id)
+        return .Failed
+    }
+    let walk = HistoryIndexWalk {
+        thread_id: thread_id.clone(), walk_id, generation, authority,
+        origin: c.origin.clone(), before, token, active: true, seen_ids: live_ids.clone()
+    }
+    state.walks.push(walk)
+    .Pending
+}
+
+pub fn history_index_ensure_loaded(mut state: HistoryIndexState, mut c: Connection,
+    thread_id: str, live_ids: Vec<str>) {
+    let _ = history_index_load_start(mut state, mut c, thread_id, live_ids)
+}
+
+/// Consume one completed page and issue the next one. One call handles at most
+/// one page, so callers never block in an unbounded loop. Authority, epoch,
+/// origin, scope, phase or boundary changes cancel without attributing the page.
+pub fn history_index_load_step(mut state: HistoryIndexState, mut c: Connection,
+    thread_id: str) -> HistoryIndexLoadState {
+    let .Some(slot) = hi_walk_slot(state, thread_id) else { return .Idle }
+    let walk = state.walks[slot].clone()
+    if !walk.active {
+        let _ = state.walks.try_remove(slot)
+        return .Idle
+    }
+    let boundary_current = match history_index_boundary(state, thread_id) {
+        .Some(boundary) => boundary.generation == walk.generation,
+        .None => false
+    }
+    let authority_current = CatalogAuthority.matches(walk.authority, c) &&
+        walk.origin == c.origin && c.phase == .Live &&
+        c.permits("thread-history-items") && c.contract.is_some()
+    let entry_owned = match history_index_entry(state, thread_id) {
+        .Some(entry) => entry.walk == walk.walk_id && entry.generation == walk.generation,
+        .None => false
+    }
+    if !boundary_current || !authority_current || !entry_owned || walk.token == 0 {
+        hi_cancel_walk(mut state, mut c, thread_id, walk)
+        return .Cancelled
+    }
+    let .Some(reply) = c.receipt(walk.token) else {
+        if (c.jobs.any { job => job.token == walk.token }) { return .Pending }
+        hi_fail_walk(mut state, thread_id, walk)
+        return .Failed
+    }
+    if !reply.ok() {
+        hi_fail_walk(mut state, thread_id, walk)
+        return .Failed
+    }
+    let parsed = bounded_reads_items_page(reply.data, true)
+    let .Some(page) = parsed else {
+        hi_fail_walk(mut state, thread_id, walk)
+        return .Failed
+    }
+    if !page.bounded {
+        hi_fail_walk(mut state, thread_id, walk)
+        return .Failed
+    }
+    if page.next_cursor is .Some(next) {
+        if next >= walk.before {
+            hi_fail_walk(mut state, thread_id, walk)
+            return .Failed
+        }
+    }
+    let boundary_still_current = match history_index_boundary(state, thread_id) {
+        .Some(boundary) => boundary.generation == walk.generation,
+        .None => false
+    }
+    let entry_still_owned = match history_index_entry(state, thread_id) {
+        .Some(entry) => entry.walk == walk.walk_id && entry.generation == walk.generation,
+        .None => false
+    }
+    if !boundary_still_current || !entry_still_owned ||
+        !CatalogAuthority.matches(walk.authority, c) || walk.origin != c.origin ||
+        c.phase != .Live || !c.permits("thread-history-items") || c.contract.is_none() {
+        let current_slot = hi_walk_slot(state, thread_id)
+        if current_slot is .Some(found) {
+            let _ = state.walks.try_remove(found)
+        }
+        return .Cancelled
+    }
+
+    let processed = walk.clone()
+    processed.token = 0
+    processed.page_count += 1
+    let compacted = history_pages_compact_items(page.items)
+    let page_items = compacted.items.clone()
+    // Live-window summary source mappings stay on the history-pages boundary;
+    // index rows retain only the compacted ids/items, matching the reference.
+    let _ = compacted.summary_sources
+    let fresh: Vec<Item> = []
+    for i in 0..page_items.len() {
+        let item = page_items[i].clone()
+        if !history_index_is_item(item) { continue }
+        if processed.seen_ids.contains(item.id.clone()) { continue }
+        processed.seen_ids.push(item.id.clone())
+        fresh.push(item)
+    }
+    if !fresh.is_empty() {
+        processed.accumulated_count += fresh.len()
+        processed.chunks.push(fresh)
+    }
+    if !processed.in_loop_published || processed.accumulated_count >= processed.next_threshold {
+        let items = hi_build_accumulated(processed)
+        history_index_publish(mut state, thread_id, .Loading, items, processed.generation,
+            processed.walk_id)
+        processed.in_loop_published = true
+        processed.next_threshold = std.num.max(
+            processed.accumulated_count * 2,
+            processed.accumulated_count + HISTORY_INDEX_MIN_PUBLISH_GROWTH)
+    }
+    let next_cursor = page.next_cursor
+    match next_cursor {
+        .Some(next) => {
+            processed.before = next
+            let token_opt = hi_walk_request_page(mut c, thread_id, next)
+            let .Some(token) = token_opt else {
+                hi_fail_walk(mut state, thread_id, processed)
+                return .Failed
+            }
+            processed.token = token
+            state.walks[slot] = processed
+            .Pending
+        }
+        .None => {
+            let items = hi_build_accumulated(processed)
+            history_index_publish(mut state, thread_id, .Complete, items, processed.generation,
+                processed.walk_id)
+            hi_remove_walk(mut state, thread_id, processed.walk_id)
+            .Complete
+        }
+    }
+}
+
+/// Explicit cancellation stops the walk and releases only the receipt issued
+/// to this connection authority; a late reply can never publish.
+pub fn history_index_cancel(mut state: HistoryIndexState, mut c: Connection,
+    thread_id: str) -> bool {
+    let .Some(slot) = hi_walk_slot(state, thread_id) else { return false }
+    let walk = state.walks[slot].clone()
+    hi_cancel_walk(mut state, mut c, thread_id, walk)
+    true
+}
+
+/// Connection teardown: release every outstanding page receipt issued on this
+/// authority and drop all active walks.
+pub fn history_index_dispose(mut state: HistoryIndexState, mut c: Connection) {
+    let walks = std.mem.replace(mut state.walks, [])
+    for i in 0..walks.len() {
+        let walk = walks[i].clone()
+        if walk.token != 0 && c.issued_to(walk.token, walk.authority) {
+            let _ = c.retract(walk.token)
+        }
+    }
+}

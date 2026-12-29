@@ -1,0 +1,176 @@
+namespace protocol
+
+/// Shared identity values for an initial candidate thread row.
+pub struct TrialLaunchRowSeed {
+    pub project_id: str = ""
+    pub experiment_id: str = ""
+    pub title: str = ""
+    pub now: str = ""
+}
+
+/// Build the initial local row for one candidate thread.
+pub fn trial_launch_thread_row(candidate: TrialLaunchPlanCandidate, seed: TrialLaunchRowSeed) -> TrialLaunchThreadRow {
+    TrialLaunchThreadRow {
+        id: candidate.thread_id.clone(), project_id: seed.project_id.clone()
+        title: candidate.label.clone(), agent_kind: candidate.agent_kind.clone()
+        agent_instance_id: candidate.agent_instance_id.clone(), config_json: candidate.config_json.clone()
+        presentation_mode: candidate.presentation_mode.clone()
+        worktree_branch: candidate.worktree_branch.clone()
+        group_id: seed.experiment_id.clone(), group_name: seed.title.clone()
+        created_at: seed.now.clone(), updated_at: seed.now.clone()
+    }
+}
+
+/// Encode a local candidate row as the thread object consumed by the
+/// ordinary thread launch path.
+pub fn trial_launch_thread_json(row: TrialLaunchThreadRow) -> str {
+    let config = if trim_js(row.config_json).is_empty() { "{}" } else { row.config_json.clone() }
+    let out = "{\"id\":${std.json.encode(row.id)},\"projectId\":${std.json.encode(row.project_id)},\"title\":${std.json.encode(row.title)},\"agentKind\":${std.json.encode(row.agent_kind)}"
+    if !row.agent_instance_id.is_empty() {
+        out.push(",\"agentInstanceId\":${std.json.encode(row.agent_instance_id)}")
+    }
+    out.push(",\"config\":${config},\"status\":${std.json.encode(row.status)},\"attention\":${std.json.encode(row.attention)},\"canResumeWithConfig\":${std.json.encode(row.can_resume_with_config)},\"archived\":${std.json.encode(row.archived)},\"done\":${std.json.encode(row.done)},\"starred\":false,\"presentationMode\":${std.json.encode(row.presentation_mode)}")
+    if !row.worktree_path.is_empty() {
+        out.push(",\"worktreePath\":${std.json.encode(row.worktree_path)}")
+    }
+    if !row.worktree_branch.is_empty() {
+        out.push(",\"worktreeBranch\":${std.json.encode(row.worktree_branch)}")
+    }
+    if !row.group_id.is_empty() {
+        out.push(",\"groupId\":${std.json.encode(row.group_id)}")
+    }
+    if !row.group_name.is_empty() {
+        out.push(",\"groupName\":${std.json.encode(row.group_name)}")
+    }
+    if row.done && !row.done_at.is_empty() {
+        out.push(",\"doneAt\":${std.json.encode(row.done_at)}")
+    }
+    out.push(",\"createdAt\":${std.json.encode(row.created_at)},\"updatedAt\":${std.json.encode(row.updated_at)}}")
+    move out
+}
+
+/// Record the prepared worktree path and branch on a candidate row.
+pub fn trial_launch_row_set_worktree(mut row: TrialLaunchThreadRow, path: str, branch: str, now: str) {
+    row.worktree_path = path.clone()
+    row.worktree_branch = branch.clone()
+    row.updated_at = now.clone()
+}
+
+/// Detach a candidate row from its removed worktree.
+pub fn trial_launch_row_detach(mut row: TrialLaunchThreadRow, now: str) {
+    row.worktree_path = ""
+    row.worktree_branch = ""
+    row.status = "inactive"
+    row.attention = "none"
+    row.done = true
+    row.done_at = now.clone()
+    row.updated_at = now.clone()
+}
+
+/// Mark a candidate row failed after a definite refusal.
+pub fn trial_launch_row_error(mut row: TrialLaunchThreadRow, now: str) {
+    row.status = "error"
+    row.attention = "error"
+    row.can_resume_with_config = false
+    row.updated_at = now.clone()
+}
+
+/// Project a confirmed experiment group name onto a candidate row.
+pub fn trial_launch_row_set_group(mut row: TrialLaunchThreadRow, title: str, now: str) {
+    row.group_name = title.clone()
+    row.updated_at = now.clone()
+}
+
+/// Build the durable experiment candidate from a frozen plan candidate and
+/// the current worktree state/path.
+pub fn trial_launch_candidate_record(candidate: TrialLaunchPlanCandidate, path: str,
+    state: ExperimentWorktreeState) -> ExperimentCandidate {
+    ExperimentCandidate {
+        thread_id: candidate.thread_id.clone(), agent_kind: candidate.agent_kind.clone()
+        agent_label: candidate.agent_label.clone(), model: candidate.model.clone()
+        effort: candidate.effort.clone(), fast: candidate.fast, worktree_path: path.clone()
+        worktree_branch: candidate.worktree_branch.clone()
+        worktree_owner_token: candidate.owner_token.clone(), worktree_state: state
+    }
+}
+
+/// Build a complete launch plan from preflight-resolved inputs. Returns none
+/// when the derived record would violate the canonical experiment schema.
+pub fn trial_launch_plan(input: TrialLaunchInput, base_branch: str, base_commit: str,
+    segments_json: str) -> Option<TrialLaunchPlan> {
+    let prompt = trim_js(input.prompt)
+    let experiment_id = input.experiment_id.clone()
+    let project_id = input.project_id.clone()
+    if prompt.is_empty() || experiment_id.is_empty() || project_id.is_empty() ||
+        base_branch.is_empty() || !full_commit(base_commit) ||
+        input.candidates.len() < 2 || input.candidates.len() > MAX_EXPERIMENT_CANDIDATES { return .None }
+    let segments_text = trim_js(segments_json)
+    let include_segments = input.has_segments && !segments_text.is_empty() && segments_text != "[]"
+    let title_segments = if include_segments { segments_text.clone() } else { "[]" }
+    let title_source = if input.has_segments {
+        trial_launch_title_from_segments(prompt, title_segments)
+    } else { prompt.clone() }
+    let fallback = if input.fallback_title.is_empty() { "Experiment" } else { input.fallback_title.clone() }
+    let title = trial_launch_make_title(title_source, fallback)
+    if title.is_empty() { return .None }
+    let prompt_slug = trial_launch_prefix(trial_launch_sanitize_branch(title, "worktree"), 24)
+    let short_id = trial_launch_prefix(experiment_id, 6)
+    let planned_candidates: Vec<TrialLaunchPlanCandidate> = []
+    let rows: Vec<TrialLaunchThreadRow> = []
+    let record_candidates: Vec<ExperimentCandidate> = []
+    let thread_specs = ""
+    let row_seed = TrialLaunchRowSeed {
+        project_id: project_id.clone(), experiment_id: experiment_id.clone()
+        title: title.clone(), now: input.now.clone()
+    }
+    for i in 0..input.candidates.len() {
+        let source = input.candidates[i].clone()
+        if source.thread_id.is_empty() || source.agent_kind.is_empty() { return .None }
+        for j in 0..i {
+            if input.candidates[j].thread_id == source.thread_id { return .None }
+        }
+        let config_opt = trial_launch_config(source.config_json)
+        let .Some(config) = config_opt else { return .None }
+        let label = trial_launch_candidate_label(source)
+        let agent_slug = trial_launch_prefix(trial_launch_sanitize_branch(label, "worktree"), 16)
+        let branch = "poracode/experiment-${prompt_slug}-${agent_slug}-${short_id}-${i + 1}"
+        let owner = "${experiment_id}:${source.thread_id}"
+        let presentation = if source.presentation_mode.is_empty() { "terminal" } else { source.presentation_mode.clone() }
+        let candidate = TrialLaunchPlanCandidate {
+            thread_id: source.thread_id.clone(), agent_kind: source.agent_kind.clone()
+            agent_label: source.agent_label.clone(), agent_instance_id: source.agent_instance_id.clone()
+            config_json: source.config_json.clone(), model: config.model.clone(),
+            effort: config.effort.clone(), fast: config.fast, presentation_mode: presentation
+            label: label.clone(), worktree_branch: branch.clone(), owner_token: owner.clone()
+        }
+        let row = trial_launch_thread_row(candidate, row_seed)
+        rows.push(row)
+        let rc = trial_launch_candidate_record(candidate, "", .Pending)
+        record_candidates.push(rc)
+        if i > 0 { thread_specs.push(",") }
+        let spec = "{\"threadId\":${std.json.encode(candidate.thread_id)},\"projectId\":${std.json.encode(project_id)},\"title\":${std.json.encode(label)},\"agentKind\":${std.json.encode(candidate.agent_kind)}"
+        if !candidate.agent_instance_id.is_empty() {
+            spec.push(",\"agentInstanceId\":${std.json.encode(candidate.agent_instance_id)}")
+        }
+        spec.push(",\"config\":${candidate.config_json},\"presentationMode\":${std.json.encode(candidate.presentation_mode)},\"worktreeBranch\":${std.json.encode(branch)}}")
+        thread_specs.push(spec)
+        planned_candidates.push(candidate)
+    }
+    let record_json = "{\"id\":${std.json.encode(experiment_id)},\"projectId\":${std.json.encode(project_id)},\"title\":${std.json.encode(title)},\"prompt\":${std.json.encode(prompt)}"
+    if include_segments { record_json.push(",\"segments\":${segments_text}") }
+    record_json.push(",\"baseBranch\":${std.json.encode(base_branch)},\"baseCommit\":${std.json.encode(base_commit)},\"candidates\":[")
+    for i in 0..record_candidates.len() {
+        if i > 0 { record_json.push(",") }
+        record_json.push(record_candidates[i].encode())
+    }
+    record_json.push("],\"status\":\"running\",\"createdAt\":${std.json.encode(input.now)},\"updatedAt\":${std.json.encode(input.now)}}")
+    let parsed: Option<Experiment> = try experiment_record(std.json.Cursor.new(record_json))
+    let .Some(record) = parsed else { return .None }
+    let canonical = record.encode()
+    let threads = "[${thread_specs}]"
+    .Some(TrialLaunchPlan {
+        experiment_id, project_id, title, prompt, base_branch: base_branch.clone(), base_commit: base_commit.clone()
+        has_segments: include_segments, segments_json: segments_text, now: input.now.clone()
+        record, record_json: canonical, threads_json: threads, candidates: planned_candidates, rows
+    })
+}

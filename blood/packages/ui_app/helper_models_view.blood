@@ -360,7 +360,7 @@ pub fn helper_models_content(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
         if state.helper_models_settings_loading(s.connection) {
             v.row("loading", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                hero.spinner(mut v, "spinner", s.catalog.text("Loading"), t, .Default, 16.0)
+                pixel_loader(s, mut v, "spinner", 16.0, t.muted, s.catalog.text("Loading"))
             }
             return
         }

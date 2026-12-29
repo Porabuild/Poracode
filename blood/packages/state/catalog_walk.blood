@@ -19,6 +19,20 @@ pub struct CatalogWalkLegacy {
     pub generation: u64 = 0
 }
 
+/// Pending project removals hidden from the app mirror but retained as
+/// membership candidates until the host confirms absence or releases them.
+pub struct CatalogWalkHiddenProjects {
+    pub key: str = ""
+    pub rows: Vec<Project> = []
+}
+
+/// One generation-fenced recovery pass for a failed manual-order intent.
+@derive(Copy, Eq)
+pub struct CatalogWalkOrderRecovery {
+    pub generation: u64 = 0
+    pub fallback: bool = false
+}
+
 pub struct CatalogWalkRemoval {
     pub connection: str = ""
     pub kind: CatalogWalkKind = .Threads
@@ -124,6 +138,9 @@ pub struct CatalogWalkConnection {
     pub connection_seq: u64 = 0
     pub applied_thread_seq: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
     pub protected_thread_ids: Set<str> = Set.new<str>()
+    pub hidden_project_ids: Set<str> = Set.new<str>()
+    pub threads_recovery: Option<CatalogWalkOrderRecovery> = .None
+    pub projects_recovery: Option<CatalogWalkOrderRecovery> = .None
     pub last_preserve_ids: Vec<str> = []
     pub last_served_ids: Vec<str> = []
     pub last_commit_kind: CatalogWalkKind = .Threads
@@ -147,6 +164,7 @@ pub struct CatalogWalk {
     pub live: Vec<CatalogWalkLive> = []
     pub retired: Set<str> = Set.new<str>()
     pub legacy_keys: Vec<CatalogWalkLegacy> = []
+    pub hidden_projects: Vec<CatalogWalkHiddenProjects> = []
     pub requests: Vec<CatalogWalkRequest> = []
     pub jobs: Vec<CatalogWalkJob> = []
     pub removal_clock: u64 = 0

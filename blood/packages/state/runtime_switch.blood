@@ -1,0 +1,470 @@
+namespace state
+
+/// Per-thread sidecar fields owned by the provider-switch slice that are not
+/// carried by InputStatusState: the authoritative launch snapshot, custom
+/// launch MCP server names, per-thread structural version, and the queued
+/// launch automatic-prompt marker.
+pub struct RuntimeSwitchLaunchConfig {
+    pub thread_id: str = ""
+    pub config: str = ""
+}
+
+pub struct RuntimeSwitchMcpNames {
+    pub thread_id: str = ""
+    pub names: Vec<str> = []
+}
+
+pub struct RuntimeSwitchStructuralVersion {
+    pub thread_id: str = ""
+    pub version: u64 = 0
+}
+
+pub struct RuntimeSwitchState {
+    pub launch_configs: Vec<RuntimeSwitchLaunchConfig> = []
+    pub mcp_names: Vec<RuntimeSwitchMcpNames> = []
+    pub structural_versions: Vec<RuntimeSwitchStructuralVersion> = []
+    pub automatic_prompts: Vec<str> = []
+}
+
+@derive(Copy)
+pub struct RuntimeSwitchOutcome {
+    pub applied: bool = false
+    pub row_changed: bool = false
+    pub row_reused: bool = false
+    pub unknown_thread: bool = false
+    pub rejected_identity: bool = false
+    pub rejected_authority: bool = false
+    pub terminated_items: bool = false
+    pub cleared_background_tasks: bool = false
+    pub structural_version_bumped: bool = false
+    pub raw_updated: bool = false
+}
+
+pub fn RuntimeSwitchState.new() -> RuntimeSwitchState { RuntimeSwitchState {} }
+
+pub fn runtime_switch_set_launch_config(mut s: RuntimeSwitchState, thread_id: str, config: str) {
+    for i in 0..s.launch_configs.len() {
+        if s.launch_configs[i].thread_id == thread_id {
+            s.launch_configs[i].config = config.clone()
+            return
+        }
+    }
+    s.launch_configs.push(RuntimeSwitchLaunchConfig {
+        thread_id: thread_id.clone(), config: config.clone()
+    })
+}
+
+pub fn runtime_switch_launch_config(s: RuntimeSwitchState, thread_id: str) -> Option<str> {
+    for i in 0..s.launch_configs.len() {
+        if s.launch_configs[i].thread_id == thread_id {
+            return .Some(s.launch_configs[i].config.clone())
+        }
+    }
+    .None
+}
+
+pub fn runtime_switch_clear_launch_config(mut s: RuntimeSwitchState, thread_id: str) {
+    s.launch_configs.retain { row => row.thread_id != thread_id }
+}
+
+pub fn runtime_switch_set_mcp_server_names(mut s: RuntimeSwitchState, thread_id: str, names: Vec<str>) {
+    for i in 0..s.mcp_names.len() {
+        if s.mcp_names[i].thread_id == thread_id {
+            s.mcp_names[i].names = names.clone()
+            return
+        }
+    }
+    s.mcp_names.push(RuntimeSwitchMcpNames {
+        thread_id: thread_id.clone(), names: names.clone()
+    })
+}
+
+pub fn runtime_switch_mcp_server_names(s: RuntimeSwitchState, thread_id: str) -> Option<Vec<str>> {
+    for i in 0..s.mcp_names.len() {
+        if s.mcp_names[i].thread_id == thread_id {
+            return .Some(s.mcp_names[i].names.clone())
+        }
+    }
+    .None
+}
+
+pub fn runtime_switch_clear_mcp_server_names(mut s: RuntimeSwitchState, thread_id: str) {
+    s.mcp_names.retain { row => row.thread_id != thread_id }
+}
+
+pub fn runtime_switch_structural_version(s: RuntimeSwitchState, thread_id: str) -> u64 {
+    for i in 0..s.structural_versions.len() {
+        if s.structural_versions[i].thread_id == thread_id {
+            return s.structural_versions[i].version
+        }
+    }
+    0u64
+}
+
+pub fn runtime_switch_set_structural_version(mut s: RuntimeSwitchState, thread_id: str, version: u64) {
+    for i in 0..s.structural_versions.len() {
+        if s.structural_versions[i].thread_id == thread_id {
+            s.structural_versions[i].version = version
+            return
+        }
+    }
+    s.structural_versions.push(RuntimeSwitchStructuralVersion {
+        thread_id: thread_id.clone(), version
+    })
+}
+
+pub fn runtime_switch_bump_structural_version(mut s: RuntimeSwitchState, thread_id: str) -> u64 {
+    for i in 0..s.structural_versions.len() {
+        if s.structural_versions[i].thread_id == thread_id {
+            s.structural_versions[i].version += 1
+            return s.structural_versions[i].version
+        }
+    }
+    s.structural_versions.push(RuntimeSwitchStructuralVersion {
+        thread_id: thread_id.clone(), version: 1u64
+    })
+    1u64
+}
+
+pub fn runtime_switch_pending_launch_automatic(s: RuntimeSwitchState, thread_id: str) -> bool {
+    s.automatic_prompts.contains(thread_id.clone())
+}
+
+priv fn runtime_switch_mark_automatic_prompt(mut s: RuntimeSwitchState, thread_id: str) {
+    if s.automatic_prompts.contains(thread_id.clone()) { return }
+    s.automatic_prompts.push(thread_id.clone())
+}
+
+priv fn runtime_switch_clear_automatic_prompt(mut s: RuntimeSwitchState, thread_id: str) {
+    s.automatic_prompts.retain { id => id != thread_id }
+}
+
+pub fn runtime_switch_pending_launch_switch(
+    s: InputStatusState, thread_id: str,
+) -> Option<InputStatusProviderSwitch> {
+    for row in s.queued_launches {
+        if row.thread_id == thread_id { return row.provider_switch.clone() }
+    }
+    .None
+}
+
+/// Queue one launch through the existing InputStatus launch queue while also
+/// carrying and clearing the automatic-prompt marker beside it.
+pub fn runtime_switch_queue_launch(
+    mut status: InputStatusState,
+    mut extra: RuntimeSwitchState,
+    thread_id: str,
+    prompt: str,
+    user_message_item_id: str,
+    provider_switch: Option<InputStatusProviderSwitch>,
+    automatic_prompt: bool,
+) {
+    input_status_queue_thread_launch(
+        mut status, thread_id, prompt, user_message_item_id, provider_switch,
+    )
+    if automatic_prompt {
+        runtime_switch_mark_automatic_prompt(mut extra, thread_id)
+    } else {
+        runtime_switch_clear_automatic_prompt(mut extra, thread_id)
+    }
+}
+
+pub fn runtime_switch_consume_launch(
+    mut status: InputStatusState, mut extra: RuntimeSwitchState, thread_id: str,
+) {
+    let present = status.queued_launches.any { row => row.thread_id == thread_id }
+    if !present { return }
+    input_status_consume_thread_launch(mut status, thread_id)
+    runtime_switch_clear_automatic_prompt(mut extra, thread_id)
+}
+
+pub fn runtime_switch_connection_allowed(c: Connection) -> bool {
+    c.phase == .Live && !c.host_id.is_empty() && !c.endpoint.is_empty() &&
+        !c.nonce.is_empty() && c.permits("thread-start-existing")
+}
+
+pub fn runtime_switch_authorized(owner: HandoffOutcomeOwner, c: Connection) -> bool {
+    runtime_switch_connection_allowed(c) && handoff_outcome_owner_current(owner, c)
+}
+
+priv fn runtime_switch_stamp_ms(now_iso: str) -> f64 {
+    match protocol.parse_ms(now_iso) {
+        .Some(ms) => if ms < 0 { 0.0 } else { ms.to_f64() }
+        .None => 0.0
+    }
+}
+
+/// Rebuild the stored host row so provider-bound fields from the abandoned
+/// session cannot resurrect through a later row parse; slash commands and the
+/// previous session/config snapshot are removed rather than left stale.
+priv fn runtime_switch_clean_raw(row: InputStatusThread) -> str {
+    if row.raw.is_empty() { return "" }
+    let base = Thread {
+        id: row.id.clone(), project: row.project.clone(), title: row.title.clone(),
+        provider: row.provider.clone(), presentation: row.presentation.clone(),
+        status: row.status.clone(), attention: row.attention.clone(),
+        updated: row.updated_at.clone(), raw: row.raw.clone()
+    }
+    let exported = input_status_thread_to_state(row, base)
+    let cleaned = exported.raw.clone()
+    for key in [
+        "slashCommands", "sessionRef", "sessionConfigOptions", "errorMessage", "doneAt"
+    ] {
+        cleaned = protocol.model_choice_json_remove(cleaned, key)
+    }
+    if row.agent_instance_id.is_empty() {
+        cleaned = protocol.model_choice_json_remove(cleaned, "agentInstanceId")
+    }
+    move cleaned
+}
+
+priv fn runtime_switch_revert_status(
+    mut s: InputStatusState, thread_id: str, previous_status: str,
+) -> bool {
+    let .Some(index) = input_status_thread_index(s, thread_id) else { return false }
+    let previous = s.threads[index].clone()
+    let next = previous.clone()
+    next.status = previous_status.clone()
+    next.attention = "none"
+    next.active_turn_started_at = .None
+    if input_status_thread_equal(next, previous) { return false }
+    let _ = input_status_store_thread(mut s, next, true)
+    true
+}
+
+priv fn runtime_switch_interrupted_payload(
+    item: InputStatusRuntimeItem,
+    parsed: protocol.ChildRunToolPayload,
+    error_message: str,
+) -> str {
+    let patch = "{\"status\":\"error\""
+    if parsed.subagent_status == "running" || parsed.subagent_status == "paused" {
+        patch.push(",\"subAgentStatus\":\"failed\"")
+    }
+    let cross = child_run_is_crossagent_payload(parsed)
+    if cross && (parsed.crossagent_status.is_empty() || parsed.crossagent_status == "running") {
+        patch.push(",\"crossagentStatus\":\"failed\"")
+    }
+    if protocol.model_choice_json_get(item.payload, "result") is .None {
+        if cross {
+            patch.push(",\"result\":${std.json.encode(error_message)}")
+        } else {
+            patch.push(",\"result\":{\"error\":${std.json.encode(error_message)}}")
+        }
+    }
+    patch.push("}")
+    protocol.model_choice_json_overlay(item.payload, patch)
+}
+
+/// Force-finalize every running delegated-agent row for one thread, matching
+/// the provider-switch teardown path (including live-observed Crossagents).
+pub fn runtime_switch_terminate_items(
+    mut s: InputStatusState, thread_id: str, error_message: str,
+) -> bool {
+    let .Some(index) = input_status_runtime_index(s, thread_id) else { return false }
+    let changed = false
+    for i in 0..s.runtime[index].items.len() {
+        let item = s.runtime[index].items[i].clone()
+        if item.kind != "tool_call" { continue }
+        let parsed = protocol.child_run_parse_tool_payload(item.payload)
+        if !child_run_is_delegated_payload(parsed) { continue }
+        if item.state == "completed" && parsed.status != "running" { continue }
+        let payload = runtime_switch_interrupted_payload(item, parsed, error_message)
+        s.runtime[index].items[i].state = "completed"
+        s.runtime[index].items[i].payload = move payload
+        changed = true
+    }
+    if changed {
+        let ids = input_status_runtime_item_ids(s, thread_id)
+        input_status_push_effect(
+            mut s, .ReplaceRuntimeItems, thread_id, "", std.text.join(ids, ","),
+        )
+        s.revision += 1
+    }
+    changed
+}
+
+/// Apply one host-declared in-place provider switch to the portable thread
+/// state, task dock, sidecar thread fields and sub-agent overlay.
+pub fn runtime_switch_apply_event(
+    mut status: InputStatusState,
+    mut tasks: TaskProgress,
+    mut extra: RuntimeSwitchState,
+    mut pane: PaneFocusPanelState,
+    event: protocol.RuntimeSwitchEvent,
+    catalog: Catalog,
+    now_iso: str,
+) -> RuntimeSwitchOutcome {
+    let outcome = RuntimeSwitchOutcome {}
+    if !protocol.runtime_switch_event_valid(event) {
+        outcome.rejected_identity = true
+        return outcome
+    }
+    let .Some(current) = input_status_get_thread(status, event.thread_id) else {
+        outcome.unknown_thread = true
+        return outcome
+    }
+    if current.provider != event.provider_switch.from_agent_kind {
+        outcome.rejected_identity = true
+        return outcome
+    }
+    let had_input_tasks = input_status_runtime_background_tasks(status, current.id).is_some()
+    let spec = InputStatusProviderSwitchSpec {
+        provider: event.agent_kind.clone(),
+        agent_instance_id: event.agent_instance_id.clone(),
+        config: event.config.clone(),
+        presentation: event.presentation.clone()
+    }
+    let switch_result = input_status_apply_provider_switch(
+        mut status, current.id, spec, now_iso,
+    )
+    outcome.applied = true
+    outcome.row_changed = switch_result.row_changed
+    outcome.row_reused = switch_result.row_reused
+
+    if event.provider_switch.has_previous_status {
+        let reverted = runtime_switch_revert_status(
+            mut status, current.id, event.provider_switch.previous_status,
+        )
+        if reverted { outcome.row_changed = true }
+    }
+
+    if input_status_thread_index(status, current.id) is .Some(index) {
+        let row = status.threads[index].clone()
+        let cleaned = runtime_switch_clean_raw(row)
+        if cleaned != status.threads[index].raw {
+            status.threads[index].raw = move cleaned
+            outcome.raw_updated = true
+        }
+    }
+    if outcome.raw_updated && !outcome.row_changed {
+        status.revision += 1
+        input_status_push_effect(mut status, .UpdateThread, current.id, "", "")
+        outcome.row_changed = true
+    }
+
+    runtime_switch_clear_launch_config(mut extra, current.id)
+    runtime_switch_clear_mcp_server_names(mut extra, current.id)
+    if pane.sub_agent_panel_context is .Some(ctx) && ctx.thread_id == current.id {
+        let _ = pane_focus_set_sub_agent_panel_context(mut pane, .None)
+    }
+
+    let stamp = runtime_switch_stamp_ms(now_iso)
+    let had_active_tasks = task_progress_has_active(tasks, current.id)
+    task_progress_exit_thread(mut tasks, current.id, stamp)
+    outcome.cleared_background_tasks = had_input_tasks || had_active_tasks
+
+    let error_message = catalog.text("Interrupted: agent session ended before completion.").to_owned()
+    let settled = runtime_switch_terminate_items(mut status, current.id, error_message)
+    outcome.terminated_items = settled
+    if settled {
+        let _ = runtime_switch_bump_structural_version(mut extra, current.id)
+        outcome.structural_version_bumped = true
+    }
+    move outcome
+}
+
+/// Authorized application wrapper for a shell adapter that captured the
+/// connection owner when the host event arrived.
+pub fn runtime_switch_apply_authorized(
+    owner: HandoffOutcomeOwner,
+    c: Connection,
+    mut status: InputStatusState,
+    mut tasks: TaskProgress,
+    mut extra: RuntimeSwitchState,
+    mut pane: PaneFocusPanelState,
+    event: protocol.RuntimeSwitchEvent,
+    catalog: Catalog,
+    now_iso: str,
+) -> RuntimeSwitchOutcome {
+    let outcome = RuntimeSwitchOutcome {}
+    if !runtime_switch_authorized(owner, c) {
+        outcome.rejected_authority = true
+        return outcome
+    }
+    runtime_switch_apply_event(mut status, mut tasks, mut extra, mut pane, event, catalog, now_iso)
+}
+
+/// Connection.apply hook. Add this branch in state/events.blood:
+/// `"thread-provider-switch" => return s.runtime_switch_event(event, seq)?`.
+pub fn Connection.runtime_switch_event(
+    mut s: Connection, event: std.json.Cursor, seq: u64,
+) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let raw = std.text.from_utf8_slice(event.raw()?) ?? ""
+    let parsed = protocol.runtime_switch_event_parse(raw)?
+    if !protocol.runtime_switch_event_valid(parsed) { fail .Invalid }
+    if !runtime_switch_connection_allowed(s) { return true }
+    let .Some(index) = s.workspace.threads.find_index { row => row.id == parsed.thread_id } else {
+        return true
+    }
+    let current = s.workspace.threads[index].clone()
+    if current.provider != parsed.provider_switch.from_agent_kind { return true }
+    runtime_switch_apply_connection_row(mut s, index, parsed, seq)?
+    true
+}
+
+priv fn runtime_switch_apply_connection_row(
+    mut s: Connection, index: u64, event: protocol.RuntimeSwitchEvent, seq: u64,
+) fails { std.json.Bad } {
+    let base = s.workspace.threads[index].clone()
+    let projected = input_status_thread_from_state(base)?
+    let stamp = std.num.max(0i64, s.wall_ms)
+    let now_iso = protocol.iso_from_ms(stamp)
+    let spec = InputStatusProviderSwitchSpec {
+        provider: event.agent_kind.clone(),
+        agent_instance_id: event.agent_instance_id.clone(),
+        config: event.config.clone(),
+        presentation: event.presentation.clone()
+    }
+    let next = input_status_provider_switch_row(projected, spec, now_iso)
+    if event.provider_switch.has_previous_status {
+        next.status = event.provider_switch.previous_status.clone()
+        next.attention = "none"
+        next.active_turn_started_at = .None
+    }
+    let cleaned = runtime_switch_clean_raw(next)
+    let updated = input_status_thread_to_state(next, base)
+    updated.raw = move cleaned
+    s.workspace.threads[index] = updated
+    s.workspace.index_threads()
+
+    let id = event.thread_id.clone()
+    task_progress_exit_thread(mut s.progress, id, stamp.to_f64())
+    s.requests.retain { request => request.thread != id }
+    for i in 0..s.controls.len() {
+        if s.controls[i].thread != id { continue }
+        s.controls[i].steer = .None
+        s.controls[i].steer_seq = seq
+        s.controls[i].turn = ""
+        s.controls[i].outcome = ""
+        s.controls[i].turn_seq = seq
+        break
+    }
+    if s.timeline.thread == id {
+        s.timeline.requests.clear()
+        s.timeline.open_turn = ""
+        s.timeline.turn_state = ""
+        s.timeline.pending_steer = .None
+        s.timeline.context = ""
+        s.timeline.tasks = ""
+    }
+    s.thread_seq = seq
+}
+
+/// Connection.apply hook for thread-state stale completion handling. Call before
+/// mutating the workspace row in the existing `"thread-state"` branch; returns
+/// false when the event names a provider that does not own the thread now.
+pub fn Connection.runtime_switch_thread_state_current(
+    s: Connection, event: std.json.Cursor,
+) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let id = protocol.required(event, "threadId")?
+    let agent_kind: Option<str> = .None
+    if event.get_field("agentKind")? is .Some(value) {
+        if !(value.kind()? is .Null) {
+            agent_kind = .Some(value.as_str()?)
+        }
+    }
+    let .Some(kind) = agent_kind else { return true }
+    let .Some(index) = s.workspace.threads.find_index { row => row.id == id } else { return true }
+    s.workspace.threads[index].provider == kind
+}

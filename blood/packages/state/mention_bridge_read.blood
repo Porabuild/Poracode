@@ -1,0 +1,568 @@
+/// Scoped cross-host thread reads: bounded source registry and a real
+/// `Connection` receipt controller for `thread-history-conversation`.
+/// Every page re-verifies the source desktop identity, remains fenced to the
+/// registered receiving thread and reference, and never substitutes a cache.
+namespace state
+
+pub const MENTION_BRIDGE_READ_REGISTRY_LIMIT: u64 = 4096
+pub const MENTION_BRIDGE_READ_ROUTE: str = "thread-history-conversation"
+pub const MENTION_BRIDGE_READ_ABORT_CANCELLED: str = "cancelled"
+pub const MENTION_BRIDGE_READ_ABORT_TIMEOUT: str = "timeout"
+pub const MENTION_BRIDGE_READ_ABORT_REPLACED: str = "replaced"
+pub const MENTION_BRIDGE_READ_ABORT_STALE: str = "stale"
+
+pub const MENTION_BRIDGE_READ_MSG_INVALID: str = "Invalid cross-host thread reference."
+pub const MENTION_BRIDGE_READ_MSG_UNAVAILABLE: str = "The referenced thread's source is unavailable."
+pub const MENTION_BRIDGE_READ_MSG_NOT_CONNECTED: str = "The referenced thread's host is not connected."
+pub const MENTION_BRIDGE_READ_MSG_IDENTITY: str = "Source host identity does not match the paired host."
+pub const MENTION_BRIDGE_READ_MSG_TOO_OLD: str = "The referenced thread's host is too old for live reads."
+pub const MENTION_BRIDGE_READ_MSG_CANCELLED: str = "Cross-host thread read cancelled."
+pub const MENTION_BRIDGE_READ_MSG_TIMEOUT: str = "Cross-host thread read timed out."
+pub const MENTION_BRIDGE_READ_MSG_DISCONNECTED: str = "The referenced thread's host disconnected during the read."
+pub const MENTION_BRIDGE_READ_MSG_REFUSED: str = "The source host refused access to the thread."
+pub const MENTION_BRIDGE_READ_MSG_NOT_FOUND: str = "The referenced thread no longer exists on its host."
+pub const MENTION_BRIDGE_READ_MSG_INCOMPLETE: str = "The source host could not provide complete thread history."
+pub const MENTION_BRIDGE_READ_MSG_SOURCE_FAILED: str = "The source host could not read the thread."
+pub const MENTION_BRIDGE_READ_MSG_GENERIC: str = "The referenced thread could not be read from its host."
+pub const MENTION_BRIDGE_READ_MSG_INVALID_REQUEST: str = "Invalid cross-host thread request."
+
+/// Registered source for one (receiving thread, reference) pair.
+pub struct MentionBridgeReadSource {
+    pub host_id: str = ""
+    pub connected: bool = true
+    pub current: bool = true
+    pub supports_conversation: bool = true
+}
+
+/// One managed read-source registry entry.
+pub struct MentionBridgeReadRegistration {
+    pub receiving_thread_id: str = ""
+    pub reference: str = ""
+    pub source: MentionBridgeReadSource = MentionBridgeReadSource {}
+}
+
+/// Bounded managed source registry. Registration is keyed by the exact
+/// receiving thread id and canonical reference string.
+pub struct MentionBridgeReadRegistry {
+    pub entries: Vec<MentionBridgeReadRegistration> = []
+}
+
+/// One host read request matching the app cross-host request contract.
+pub struct MentionBridgeReadRequest {
+    pub version: u64 = 1
+    pub thread_id: str = ""
+    pub receiving_thread_id: str = ""
+    pub has_limit: bool = false
+    pub limit: u64 = 0
+    pub has_before: bool = false
+    pub before: u64 = 0
+    pub has_max_chars: bool = false
+    pub max_chars: u64 = 0
+}
+
+/// One projected page returned by a successful scoped read.
+pub struct MentionBridgeReadResult {
+    pub thread_id: str = ""
+    pub message_count: u64 = 0
+    pub has_next_cursor: bool = false
+    pub next_cursor: u64 = 0
+    pub items: Vec<protocol.MentionBridgeConversationProjection> = []
+}
+
+/// One-shot owner effect emitted when an in-flight source read must abort its
+/// transport. The adapter owns the AbortController keyed by the captured
+/// owner_token and connection generation; applying the effect once aborts that
+/// exact request so no late callback can settle the fenced read operation.
+@derive(Copy, Eq)
+pub enum MentionBridgeReadOwnerEffectKind {
+    AbortTransport
+}
+
+pub struct MentionBridgeReadOwnerEffect {
+    pub kind: MentionBridgeReadOwnerEffectKind = .AbortTransport
+    pub owner_token: u64 = 0
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub host: str = ""
+    pub endpoint: str = ""
+    pub reason: str = ""
+}
+
+/// One in-flight scoped source read operation.
+pub struct MentionBridgeReadOp {
+    pub active: bool = false
+    pub done: bool = false
+    pub ok: bool = false
+    pub token: u64 = 0
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub endpoint: str = ""
+    pub host: str = ""
+    pub reference: str = ""
+    pub receiving_thread_id: str = ""
+    pub source_host_id: str = ""
+    pub source_thread_id: str = ""
+    pub limit: u64 = 30
+    pub has_before: bool = false
+    pub before: u64 = 0
+    pub max_chars: u64 = 2000
+    pub caller_cancelled: bool = false
+    pub timed_out: bool = false
+    pub replaced: bool = false
+    pub code: str = "unavailable",
+    pub error: protocol.MentionBridgeError = protocol.MentionBridgeError {},
+    pub result: MentionBridgeReadResult = MentionBridgeReadResult {}
+    /// Transport owner currently able to receive a one-shot abort effect.
+    pub owner_token: u64 = 0
+    pub owner_active: bool = false
+    pub owner_effect: Option<MentionBridgeReadOwnerEffect> = .None
+}
+
+pub fn mention_bridge_read_registry_new() -> MentionBridgeReadRegistry {
+    MentionBridgeReadRegistry {}
+}
+
+/// Remember the exact source chosen for a managed mention. New keys evict the
+/// oldest registration once 4096 entries are held.
+pub fn mention_bridge_read_remember(mut registry: MentionBridgeReadRegistry,
+    reference: str, receiving_thread_id: str, source: MentionBridgeReadSource) {
+    if registry.entries.len() >= MENTION_BRIDGE_READ_REGISTRY_LIMIT {
+        let _ = registry.entries.try_remove(0)
+    }
+    for i in 0..registry.entries.len() {
+        if registry.entries[i].receiving_thread_id == receiving_thread_id &&
+            registry.entries[i].reference == reference {
+            registry.entries[i].source = source.clone()
+            return
+        }
+    }
+    registry.entries.push(MentionBridgeReadRegistration {
+        receiving_thread_id: receiving_thread_id.clone(),
+        reference: reference.clone(),
+        source: source.clone()
+    })
+}
+
+/// Remove one registered managed source.
+pub fn mention_bridge_read_forget(mut registry: MentionBridgeReadRegistry,
+    receiving_thread_id: str, reference: str) -> bool {
+    for i in 0..registry.entries.len() {
+        if registry.entries[i].receiving_thread_id == receiving_thread_id &&
+            registry.entries[i].reference == reference {
+            let _ = registry.entries.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+/// Look up the source bound to one receiving thread and reference.
+pub fn mention_bridge_read_lookup(registry: MentionBridgeReadRegistry,
+    receiving_thread_id: str, reference: str) -> Option<MentionBridgeReadSource> {
+    for entry in registry.entries {
+        if entry.receiving_thread_id == receiving_thread_id && entry.reference == reference {
+            return .Some(entry.source.clone())
+        }
+    }
+    .None
+}
+
+/// Update connectivity for one registered source generation.
+priv fn mention_bridge_read_set_connection(mut registry: MentionBridgeReadRegistry,
+    receiving_thread_id: str, reference: str, connected: bool, current: bool) {
+    for i in 0..registry.entries.len() {
+        if registry.entries[i].receiving_thread_id == receiving_thread_id &&
+            registry.entries[i].reference == reference {
+            registry.entries[i].source.connected = connected
+            registry.entries[i].source.current = current
+            return
+        }
+    }
+}
+
+priv fn mbr_read_clear_error(mut op: MentionBridgeReadOp) {
+    op.code = "unavailable"
+    op.error = protocol.MentionBridgeError {}
+}
+
+priv fn mbr_read_fail(mut op: MentionBridgeReadOp, code: str, message: str) {
+    op.active = false
+    op.done = true
+    op.ok = false
+    op.token = 0
+    op.code = code.clone()
+    op.error = protocol.MentionBridgeError {
+        message: message.clone(), msgid: message.clone(), remote: true
+    }
+}
+
+priv fn mbr_read_fail_remote(mut op: MentionBridgeReadOp, code: str, status: u64,
+    message: str, error_code: str) {
+    op.active = false
+    op.done = true
+    op.ok = false
+    op.token = 0
+    op.code = code.clone()
+    op.error = protocol.MentionBridgeError {
+        code: error_code.clone(), status, message: message.clone(), msgid: message.clone(),
+        remote: true
+    }
+}
+
+priv fn mbr_read_request_valid(request: MentionBridgeReadRequest) -> bool {
+    if request.version != 1 { return false }
+    if request.has_limit && (request.limit == 0 ||
+        request.limit > protocol.MENTION_BRIDGE_CONVERSATION_REQUEST_MAX_LIMIT) { return false }
+    if request.has_max_chars && (request.max_chars < protocol.MENTION_BRIDGE_MAX_CHARS_MIN ||
+        request.max_chars > protocol.MENTION_BRIDGE_MAX_CHARS_MAX) { return false }
+    true
+}
+
+priv fn mbr_read_prepare(mut op: MentionBridgeReadOp, request: MentionBridgeReadRequest)
+    -> Option<protocol.MentionBridgeThreadReference> {
+    op = MentionBridgeReadOp {
+        receiving_thread_id: request.receiving_thread_id.clone(),
+        reference: request.thread_id.clone()
+    }
+    if !mbr_read_request_valid(request) {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_INVALID_REQUEST.clone())
+        return .None
+    }
+    let parsed = protocol.mention_bridge_reference_parse(request.thread_id)
+    if parsed is .None {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_INVALID.clone())
+        return .None
+    }
+    let reference = parsed ?? protocol.MentionBridgeThreadReference {}
+    op.source_host_id = reference.source_host_id.clone()
+    op.source_thread_id = reference.source_thread_id.clone()
+    op.limit = if request.has_limit { request.limit } else { protocol.MENTION_BRIDGE_CONVERSATION_DEFAULT_LIMIT }
+    op.has_before = request.has_before
+    op.before = request.before
+    op.max_chars = if request.has_max_chars { request.max_chars } else { protocol.MENTION_BRIDGE_DEFAULT_MAX_CHARS }
+    .Some(move reference)
+}
+
+priv fn mbr_read_issue(mut op: MentionBridgeReadOp, mut c: Connection,
+    source: MentionBridgeReadSource, reference: protocol.MentionBridgeThreadReference) -> bool {
+    if !source.connected || !source.current {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_NOT_CONNECTED.clone())
+        return false
+    }
+    if source.host_id != reference.source_thread_id {
+        mbr_read_fail_remote(mut op, protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone(), 409,
+            protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH.clone(),
+            protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone())
+        return false
+    }
+    let has_descriptor = c.descriptor is .Some(_)
+    let descriptor_host = if c.descriptor is .Some(env) { env.id.clone() } else { "" }
+    if !has_descriptor || descriptor_host != reference.source_host_id {
+        mbr_read_fail_remote(mut op, protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone(), 409,
+            protocol.MENTION_BRIDGE_MSG_SOURCE_IDENTITY_MISMATCH.clone(),
+            protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone())
+        return false
+    }
+    if !source.supports_conversation {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_TOO_OLD.clone())
+        return false
+    }
+    if c.phase != .Live {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_NOT_CONNECTED.clone())
+        return false
+    }
+    if c.contract.is_none() {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_GENERIC.clone())
+        return false
+    }
+    if !c.permits(MENTION_BRIDGE_READ_ROUTE) {
+        mbr_read_fail_remote(mut op, "403", 403, MENTION_BRIDGE_READ_MSG_REFUSED.clone(),
+            "missing_scope")
+        return false
+    }
+    let path = protocol.mention_bridge_conversation_path(reference.source_thread_id,
+        op.limit, op.has_before, op.before)
+    if path is .None {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_INVALID_REQUEST.clone())
+        return false
+    }
+    let issued: Option<u64> = try c.request_json(MENTION_BRIDGE_READ_ROUTE,
+        Command { path: path ?? "" })
+    match issued {
+        .Some(token) => {
+            op.token = token
+            op.active = true
+            op.done = false
+            op.ok = false
+            op.epoch = c.epoch
+            op.nonce = c.nonce.clone()
+            op.endpoint = c.endpoint.clone()
+            op.host = c.host_id.clone()
+            op.owner_token = token
+            op.owner_active = true
+            op.owner_effect = .None
+            true
+        }
+        .None => {
+            mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_GENERIC.clone())
+            false
+        }
+    }
+}
+
+/// Start one scoped managed read after looking up the exact registered source.
+/// A malformed reference, unregistered receiving thread, disconnected source
+/// or identity mismatch fails before any request is queued.
+pub fn mention_bridge_read_begin_registered(mut op: MentionBridgeReadOp, mut c: Connection,
+    registry: MentionBridgeReadRegistry, request: MentionBridgeReadRequest) -> bool {
+    let parsed = mbr_read_prepare(mut op, request)
+    if parsed is .None { return false }
+    let reference = parsed ?? protocol.MentionBridgeThreadReference {}
+    if request.receiving_thread_id.is_empty() {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_UNAVAILABLE.clone())
+        return false
+    }
+    let source = mention_bridge_read_lookup(registry,
+        request.receiving_thread_id, request.thread_id)
+    if source is .None {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_UNAVAILABLE.clone())
+        return false
+    }
+    let bound = source ?? MentionBridgeReadSource {}
+    mbr_read_issue(mut op, mut c, bound, reference)
+}
+
+/// Start one scoped read directly from a known source, as the relay route does
+/// after receiving a fenced request frame. Host identity is rechecked on every
+/// call; no descriptor identity is cached across calls.
+pub fn mention_bridge_read_begin_from_source(mut op: MentionBridgeReadOp, mut c: Connection,
+    request: MentionBridgeReadRequest, source: MentionBridgeReadSource) -> bool {
+    let parsed = mbr_read_prepare(mut op, request)
+    if parsed is .None { return false }
+    let reference = parsed ?? protocol.MentionBridgeThreadReference {}
+    mbr_read_issue(mut op, mut c, source, reference)
+}
+
+/// Poll one in-flight scoped read. `source_connected` and `source_current`
+/// come from the owning source generation for this call. A completed page is
+/// projected only after the source is rechecked; a late reply after an epoch
+/// change is retired and never accepted.
+priv fn mention_bridge_read_poll(mut op: MentionBridgeReadOp, mut c: Connection,
+    source_connected: bool, source_current: bool) -> bool {
+    if !op.active || op.done { return false }
+    if c.nonce != op.nonce || c.endpoint != op.endpoint || c.host_id != op.host ||
+        c.epoch != op.epoch {
+        if c.nonce == op.nonce {
+            if c.epoch != op.epoch { c.retire_epoch(op.token, op.epoch) }
+            else { c.release_read(op.token) }
+        }
+        op.active = false
+        op.done = true
+        op.token = 0
+        mbr_read_abort_owner(mut op, MENTION_BRIDGE_READ_ABORT_STALE.clone())
+        if op.caller_cancelled {
+            op.code = "cancelled"
+            op.error = protocol.MentionBridgeError {
+                message: MENTION_BRIDGE_READ_MSG_CANCELLED.clone(),
+                msgid: MENTION_BRIDGE_READ_MSG_CANCELLED.clone(), remote: true
+            }
+        } else if op.timed_out {
+            op.code = "timeout"
+            op.error = protocol.MentionBridgeError {
+                message: MENTION_BRIDGE_READ_MSG_TIMEOUT.clone(),
+                msgid: MENTION_BRIDGE_READ_MSG_TIMEOUT.clone(), remote: true
+            }
+        } else {
+            mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_DISCONNECTED.clone())
+        }
+        return true
+    }
+    let received: Option<Receipt> = c.receipt(op.token)
+    let .Some(reply) = received else { return false }
+    op.token = 0
+    op.active = false
+    op.done = true
+    mbr_read_settle_owner(mut op)
+    if reply.ok() {
+        let parsed = protocol.mention_bridge_conversation_parse(reply.data,
+            op.limit, op.has_before, op.before)
+        if !parsed.ok {
+            mbr_read_fail_remote(mut op, "500", 500,
+                MENTION_BRIDGE_READ_MSG_SOURCE_FAILED.clone(), parsed.error.code.clone())
+            return true
+        }
+        if !source_connected || !source_current {
+            mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_DISCONNECTED.clone())
+            return true
+        }
+        let has_descriptor = c.descriptor is .Some(_)
+        let descriptor_host = if c.descriptor is .Some(env) { env.id.clone() } else { "" }
+        if !has_descriptor || descriptor_host != op.source_host_id {
+            mbr_read_fail_remote(mut op, protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone(), 409,
+                MENTION_BRIDGE_READ_MSG_IDENTITY.clone(),
+                protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone())
+            return true
+        }
+        let page = parsed.page.clone()
+        let result = MentionBridgeReadResult {
+            thread_id: op.reference.clone(),
+            has_next_cursor: page.has_next,
+            next_cursor: page.next_cursor
+        }
+        for i in 0..page.items.len() {
+            result.items.push(protocol.mention_bridge_project_conversation_item(
+                page.items[i].clone(), op.max_chars))
+        }
+        result.message_count = result.items.len()
+        op.result = move result
+        op.ok = true
+        return true
+    }
+    let status = reply.code
+    let error_code = if reply.error.is_empty() { reply.message.clone() } else { reply.error.clone() }
+    if status == 200 {
+        mbr_read_fail_remote(mut op, "500", 500, MENTION_BRIDGE_READ_MSG_SOURCE_FAILED.clone(),
+            protocol.MENTION_BRIDGE_ERROR_BOUNDED.clone())
+        return true
+    }
+    if error_code == protocol.MENTION_BRIDGE_ERROR_UNSUPPORTED_CONVERSATION {
+        mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_TOO_OLD.clone())
+        return true
+    }
+    if error_code == protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY {
+        mbr_read_fail_remote(mut op, protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone(), 409,
+            MENTION_BRIDGE_READ_MSG_IDENTITY.clone(),
+            protocol.MENTION_BRIDGE_ERROR_HOST_IDENTITY.clone())
+        return true
+    }
+    if status == 401 || status == 403 {
+        let code = if status == 401 { "401" } else { "403" }
+        mbr_read_fail_remote(mut op, code, status, MENTION_BRIDGE_READ_MSG_REFUSED.clone(),
+            error_code.clone())
+        return true
+    }
+    if status == 404 {
+        mbr_read_fail_remote(mut op, "404", 404, MENTION_BRIDGE_READ_MSG_NOT_FOUND.clone(),
+            error_code.clone())
+        return true
+    }
+    if status == 409 {
+        mbr_read_fail_remote(mut op, "409", 409, MENTION_BRIDGE_READ_MSG_INCOMPLETE.clone(),
+            error_code.clone())
+        return true
+    }
+    if status >= 500 {
+        mbr_read_fail_remote(mut op, "500", status, MENTION_BRIDGE_READ_MSG_SOURCE_FAILED.clone(),
+            error_code.clone())
+        return true
+    }
+    mbr_read_fail(mut op, "unavailable", MENTION_BRIDGE_READ_MSG_GENERIC.clone())
+    true
+}
+
+/// Poll a registered read using the registry's live connectivity flags.
+pub fn mention_bridge_read_poll_registered(mut op: MentionBridgeReadOp, mut c: Connection,
+    registry: MentionBridgeReadRegistry) -> bool {
+    let connected = false
+    let current = false
+    if mention_bridge_read_lookup(registry, op.receiving_thread_id,
+        op.reference) is .Some(source) {
+        connected = source.connected
+        current = source.current
+    }
+    mention_bridge_read_poll(mut op, mut c, connected, current)
+}
+
+/// Stop treating this operation as the owner of the live transport. Normal
+/// completion and failure both clear ownership without emitting an abort.
+priv fn mbr_read_settle_owner(mut op: MentionBridgeReadOp) {
+    op.owner_active = false
+    op.owner_token = 0
+}
+
+/// Claim the single abort effect for the current live owner. Ownership clears
+/// before the effect is observable, so repeated or reentrant cancel/timeout/
+/// replace calls can never emit a second effect or revive a settled read.
+priv fn mbr_read_abort_owner(mut op: MentionBridgeReadOp, reason: str) {
+    if !op.owner_active || op.owner_token == 0 { return }
+    let effect = MentionBridgeReadOwnerEffect {
+        kind: .AbortTransport,
+        owner_token: op.owner_token,
+        epoch: op.epoch,
+        nonce: op.nonce.clone(),
+        host: op.host.clone(),
+        endpoint: op.endpoint.clone(),
+        reason: reason.clone()
+    }
+    op.owner_active = false
+    op.owner_token = 0
+    op.owner_effect = .Some(move effect)
+}
+
+pub fn mention_bridge_read_owner_active(op: MentionBridgeReadOp) -> bool {
+    op.owner_active
+}
+
+/// Drain the one-shot transport abort effect for this read, if any. Repeated
+/// calls return None; normal completion leaves no effect.
+pub fn mention_bridge_read_take_owner_effect(mut op: MentionBridgeReadOp)
+    -> Option<MentionBridgeReadOwnerEffect> {
+    let out = std.mem.replace(mut op.owner_effect, .None)
+    move out
+}
+
+priv fn mbr_read_release(mut op: MentionBridgeReadOp, mut c: Connection, reason: str) {
+    let token = op.token
+    let same_nonce = c.nonce == op.nonce
+    let was_active = op.active
+    // Fence the operation before touching the connection or exposing the
+    // abort effect, so a synchronous abort callback that reenters poll/cancel
+    // sees a settled operation and can never consume a late receipt.
+    op.active = false
+    op.done = true
+    op.ok = false
+    op.token = 0
+    mbr_read_abort_owner(mut op, reason)
+    if was_active && token != 0 && same_nonce {
+        let _ = c.retract(token)
+    }
+}
+
+/// Cancel the source read. Queued work is retracted, an active request's
+/// receipt is released, and exactly one owner abort effect is queued for the
+/// adapter's transport signal. Cancellation wins over timeout.
+pub fn mention_bridge_read_cancel(mut op: MentionBridgeReadOp, mut c: Connection) {
+    if op.done { return }
+    op.caller_cancelled = true
+    mbr_read_release(mut op, mut c, MENTION_BRIDGE_READ_ABORT_CANCELLED.clone())
+    op.code = "cancelled"
+    op.error = protocol.MentionBridgeError {
+        message: MENTION_BRIDGE_READ_MSG_CANCELLED.clone(),
+        msgid: MENTION_BRIDGE_READ_MSG_CANCELLED.clone(), remote: true
+    }
+}
+
+/// Expire the source read at its deadline. The receipt is released, one owner
+/// abort effect is queued, and the failure maps to the timeout code.
+pub fn mention_bridge_read_timeout(mut op: MentionBridgeReadOp, mut c: Connection) {
+    if op.done { return }
+    op.timed_out = true
+    mbr_read_release(mut op, mut c, MENTION_BRIDGE_READ_ABORT_TIMEOUT.clone())
+    op.code = "timeout"
+    op.error = protocol.MentionBridgeError {
+        message: MENTION_BRIDGE_READ_MSG_TIMEOUT.clone(),
+        msgid: MENTION_BRIDGE_READ_MSG_TIMEOUT.clone(), remote: true
+    }
+}
+
+/// Abort when the registered source generation is replaced.
+pub fn mention_bridge_read_replace(mut op: MentionBridgeReadOp, mut c: Connection) {
+    if op.done { return }
+    op.replaced = true
+    mbr_read_release(mut op, mut c, MENTION_BRIDGE_READ_ABORT_REPLACED.clone())
+    op.code = "unavailable"
+    op.error = protocol.MentionBridgeError {
+        message: MENTION_BRIDGE_READ_MSG_DISCONNECTED.clone(),
+        msgid: MENTION_BRIDGE_READ_MSG_DISCONNECTED.clone(), remote: true
+    }
+}

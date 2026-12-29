@@ -1,0 +1,242 @@
+/// Shared auxiliary transcript loader and renderer for side chat and PR ask
+/// threads. Reads history through Connection receipts and typesets once per
+/// revision in reconcile so draw never parses JSON or clones payloads.
+namespace ui_app
+
+pub struct AuxTranscript {
+    pub thread_id: str = ""
+    pub host: str = ""
+    pub epoch: u64 = 0
+    pub client: str = ""
+    pub token: u64 = 0
+    pub timeline: state.Timeline = state.Timeline.new("", "")
+    pub loading: bool = false
+    pub loaded: bool = false
+    pub error: str = ""
+    pub observed_rev: u64 = 0
+    pub observed_status: str = ""
+    pub observed_ended: str = ""
+    pub thread_status: str = ""
+    pub typeset_revision: u64 = 0
+}
+
+pub fn AuxTranscript.bound(tr: AuxTranscript, c: state.Connection) -> bool {
+    tr.host == c.host_id && tr.epoch == c.epoch && tr.client == c.nonce
+}
+
+pub fn AuxTranscript.reset(mut tr: AuxTranscript, mut c: state.Connection) {
+    if tr.token != 0 && tr.bound(c) { let _ = c.retract(tr.token) }
+    if !tr.thread_id.is_empty() && tr.bound(c) { c.unfollow_aux(tr.thread_id) }
+    tr = AuxTranscript {}
+}
+
+pub fn AuxTranscript.load(mut tr: AuxTranscript, mut c: state.Connection) -> bool {
+    if tr.thread_id.is_empty() || c.phase != .Live || !c.permits("thread-history") { return false }
+    if tr.token != 0 && tr.bound(c) { let _ = c.retract(tr.token) }
+    tr.token = 0
+    let path = "/api/threads/${protocol.encode_param(tr.thread_id)}/history?runtimePage=1"
+    let issued: Option<u64> = try c.request_json("thread-history", state.Command { path: move path })
+    match issued {
+        .Some(ticket) => {
+            tr.token = ticket
+            tr.host = c.host_id.clone()
+            tr.epoch = c.epoch
+            tr.client = c.nonce.clone()
+            tr.loading = true
+            tr.error = ""
+            true
+        }
+        .None => {
+            tr.loading = false
+            tr.error = "Could not open this thread. Try again."
+            false
+        }
+    }
+}
+
+pub fn AuxTranscript.bind(mut tr: AuxTranscript, mut c: state.Connection, thread_id: str) {
+    if tr.thread_id == thread_id && tr.bound(c) && (tr.loaded || tr.loading) {
+        if !thread_id.is_empty() && !c.aux_following(thread_id) {
+            let _ = c.follow_aux(thread_id)
+        }
+        return
+    }
+    if tr.token != 0 && tr.bound(c) { let _ = c.retract(tr.token) }
+    let same_thread = tr.thread_id == thread_id && tr.bound(c)
+    if !same_thread {
+        if !tr.thread_id.is_empty() && tr.bound(c) { c.unfollow_aux(tr.thread_id) }
+        tr = AuxTranscript {
+            thread_id: thread_id.clone()
+            host: c.host_id.clone(), epoch: c.epoch, client: c.nonce.clone()
+            timeline: state.Timeline.new(thread_id, c.nonce)
+            observed_rev: c.revision
+        }
+    }
+    if !thread_id.is_empty() {
+        let _ = c.follow_aux(thread_id)
+        let _ = tr.load(mut c)
+    }
+}
+
+pub fn AuxTranscript.append_optimistic_user(mut tr: AuxTranscript, item_id: str, text: str, code_wrap: bool) {
+    if item_id.is_empty() || text.trim_view().is_empty() { return }
+    if tr.timeline.index(item_id).is_some() { return }
+    let payload = "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(text)}}],\"clientInputDelivery\":\"pending\"}"
+    let item = state.Item {
+        id: item_id.clone(), kind: "user_message", status: "completed", payload: move payload
+    }
+    item.present() catch { std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return }
+    item.typeset(code_wrap)
+    tr.timeline.append(move item) catch { protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return }
+    tr.typeset_revision = tr.timeline.revision
+}
+
+priv fn aux_history_thread_status(data: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(data).field("thread")?.str_or("status", "")?
+}
+
+priv fn aux_typeset(mut tr: AuxTranscript, catalog: state.Catalog, place: state.CallPlace, code_wrap: bool) {
+    if tr.typeset_revision == tr.timeline.revision { return }
+    tr.timeline.title_calls(catalog, place)
+    for item in mut tr.timeline.items {
+        item.typeset(code_wrap)
+        if !item.elapsed.is_empty() && item.worked_label.is_empty() {
+            item.worked_label = catalog.text("Worked for {elapsed}").to_owned().replace("{elapsed}", item.elapsed)
+        }
+    }
+    tr.typeset_revision = tr.timeline.revision
+}
+
+pub fn AuxTranscript.update(mut tr: AuxTranscript, mut c: state.Connection,
+    catalog: state.Catalog, place: state.CallPlace, code_wrap: bool) -> bool {
+    if tr.thread_id.is_empty() { return false }
+    if !tr.bound(c) {
+        tr.token = 0
+        tr.loading = false
+        if c.phase == .Live {
+            let tid = tr.thread_id.clone()
+            tr.bind(mut c, tid)
+            return true
+        }
+        return false
+    }
+    let changed = false
+    if tr.token != 0 {
+        let .Some(reply) = c.receipt(tr.token) else {
+            if c.phase == .Disconnected || c.phase == .Refused {
+                tr.token = 0
+                tr.loading = false
+                tr.error = "Could not open this thread. Try again."
+                return true
+            }
+            aux_typeset(mut tr, catalog, place, code_wrap)
+            return false
+        }
+        tr.token = 0
+        tr.loading = false
+        changed = true
+        if reply.ok() {
+            let parsed: Option<state.Timeline> = try state.history(reply.data, c.nonce)
+            if parsed is .Some(next) {
+                next.project_tools(c.tools)
+                tr.timeline = move next
+                tr.loaded = true
+                tr.error = ""
+                let status: Option<str> = try aux_history_thread_status(reply.data)
+                if status is .Some(value) && !value.is_empty() { tr.thread_status = move value }
+                tr.typeset_revision = 0
+                aux_typeset(mut tr, catalog, place, code_wrap)
+            } else {
+                tr.error = "Could not open this thread. Try again."
+            }
+        } else {
+            tr.error = "Could not open this thread. Try again."
+        }
+    }
+    if c.phase == .Live && !c.aux_following(tr.thread_id) {
+        let _ = c.follow_aux(tr.thread_id)
+    }
+    // While a load runs, live events and the overflow mark stay queued: the
+    // snapshot's cut then tells which of them are new, without another read.
+    if !tr.loading && c.take_aux_overflow(tr.thread_id) {
+        let _ = tr.load(mut c)
+        changed = true
+    }
+    let live: Vec<state.AuxEventBatch> = if tr.loading { [] } else { c.drain_aux_events(tr.thread_id) }
+    if !live.is_empty() {
+        let need_reload = false
+        for batch in live {
+            if batch.seq <= tr.timeline.cut || batch.seq <= tr.timeline.seq { continue }
+            for event in batch.events {
+                if event.kind == "runtime.truncated" && tr.timeline.index(event.item).is_none() {
+                    need_reload = true
+                    break
+                }
+            }
+            if need_reload { break }
+            for event in batch.events {
+                // An event that does not fit means this copy has drifted.
+                tr.timeline.apply(event) catch { std.json.Bad { .. } | protocol.Rejection.Version | protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => { need_reload = true; break } }
+            }
+            if need_reload { break }
+            tr.timeline.seq = batch.seq
+            tr.loaded = true
+            changed = true
+        }
+        if need_reload {
+            let _ = tr.load(mut c)
+            changed = true
+        } else if changed {
+            tr.timeline.project_tools(c.tools)
+        }
+    }
+    if tr.observed_rev != c.revision {
+        tr.observed_rev = c.revision
+        for row in c.workspace.threads {
+            if row.id != tr.thread_id { continue }
+            let moved = !tr.observed_status.is_empty() && (row.status != tr.observed_status || row.last_ended != tr.observed_ended)
+            tr.observed_status = row.status.clone()
+            tr.observed_ended = row.last_ended.clone()
+            if moved && !tr.loading && tr.loaded && row.status != "launching" {
+                let _ = tr.load(mut c)
+                changed = true
+            }
+            break
+        }
+    }
+    aux_typeset(mut tr, catalog, place, code_wrap)
+    changed
+}
+
+pub fn draw_aux_transcript(s: Model, mut v: ui.View<Msg>, tr: AuxTranscript, feed: u64, width: f32, move retry_msg: Msg) {
+    let t = page_theme(s)
+    let inner = std.f32.max(1.0, width - 16.0)
+    let context = TurnContext { active: s.feed_working(feed), can_fork: false }
+    v.scroll("transcript", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+        v.col("items", ui.Box { w: .Fixed(inner), gap: 2.0 }) { mut v =>
+            if tr.loading && tr.timeline.items.is_empty() {
+                utility_loader(s, mut v, "loading", s.catalog.text("Loading…"), t, false)
+            }
+            for i in 0..tr.timeline.items.len() {
+                let item = tr.timeline.items[i]
+                if item.prompt_record() || item.kind == "error" { continue }
+                let id = v.id_at("item", i)
+                v.col_at("item", i, ui.Box {}) { mut v =>
+                    block(s, mut v, feed + i, item, inner, context)
+                }
+                if (item.kind == "assistant_message" || item.kind == "user_message") && (s.surface == .Desktop || s.hover_capable) {
+                    hero.hover_target(mut v, s.hovered_answer == id) { event => match event {
+                        .Enter { .. } => .AnswerHover { target: id, enter: true }
+                        .Leave => .AnswerHover { target: id, enter: false }
+                    }}
+                }
+            }
+            if !tr.error.is_empty() {
+                v.col("error-box", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 12.0) }) { mut v =>
+                    hero.field_error(mut v, "error", s.catalog.text(tr.error), t)
+                    app_button(s, mut v, "retry", s.catalog.text("Retry"), t, hero.Button { size: .Sm, variant: .Secondary }, retry_msg.clone())
+                }
+            }
+        }
+    }
+}

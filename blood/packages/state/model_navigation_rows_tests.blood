@@ -1,0 +1,474 @@
+namespace state
+
+priv fn mnrt_catalog() -> Catalog { Catalog.source() }
+
+priv fn mnrt_caps_extra(models_json: str, extra: str) -> str {
+    "{\"models\":$models_json,\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"settingDefs\":[]$extra}"
+}
+
+priv fn mnrt_caps(models_json: str) -> str {
+    mnrt_caps_extra(models_json, "")
+}
+
+priv fn mnrt_provider(kind: str, label: str, caps: str) -> ModelChoiceProvider {
+    ModelChoiceProvider { kind: kind.clone(), label: label.clone(), capabilities: caps.clone() }
+}
+
+priv fn mnrt_input(search: str) -> ChoiceIndexMenuInput {
+    ChoiceIndexMenuInput { search: search.clone() }
+}
+
+priv fn mnrt_model_rows(items: Vec<ChoiceIndexItem>) -> Vec<ChoiceIndexItem> {
+    let out: Vec<ChoiceIndexItem> = []
+    for item in items {
+        if item.kind is .Model { out.push(item.clone()) }
+    }
+    move out
+}
+
+priv fn mnrt_model_ids(items: Vec<ChoiceIndexItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in mnrt_model_rows(items) { out.push(item.model_id.clone()) }
+    move out
+}
+
+priv fn mnrt_row_by_model(items: Vec<ChoiceIndexItem>, model_id: str) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.kind is .Model && item.model_id == model_id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn mnrt_row_by_id(items: Vec<ChoiceIndexItem>, id: str) -> Option<ChoiceIndexItem> {
+    for item in items {
+        if item.id == id { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn mnrt_plain_header_labels(items: Vec<ChoiceIndexItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        if item.kind is .HeaderPlain { out.push(item.label.clone()) }
+    }
+    move out
+}
+
+priv fn mnrt_small_models() -> str {
+    "[{\"id\":\"model-1\",\"label\":\"Model 1\"},{\"id\":\"model-2\",\"label\":\"Model 2\"},{\"id\":\"model-3\",\"label\":\"Model 3\"}]"
+}
+
+priv fn mnrt_many_models(count: u64) -> str {
+    let out = "["
+    for i in 0..count {
+        if i > 0 { out.push(",") }
+        let n = i + 1
+        out.push("{\"id\":\"model-$n\",\"label\":\"Model $n\"}")
+    }
+    out.push("]")
+    move out
+}
+
+priv fn mnrt_runtime_caps(label: str) -> str {
+    "{\"models\":[{\"id\":\"shared-model\",\"label\":\"Shared model\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[],\"runtimeLabel\":${std.json.encode(label)}}"
+}
+
+priv fn mnrt_runtime_descriptor(kind: str, label: str, cli_auth: str, sdk_auth: str) -> str {
+    let acp_caps = mnrt_runtime_caps("ACP")
+    let sdk_caps = mnrt_runtime_caps("SDK")
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":${std.json.encode(cli_auth)},\"capabilities\":{\"models\":[{\"id\":\"shared-model\",\"label\":\"Shared model\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\",\"gui\"],\"settingDefs\":[],\"presentationCapabilities\":{\"terminal\":{\"runtimeLabel\":\"CLI\",\"models\":[{\"id\":\"shared-model\",\"label\":\"Shared model\"}]}}},\"runtimeVariants\":{\"acp\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":${std.json.encode(cli_auth)},\"authUsesProviderLogin\":true,\"capabilities\":$acp_caps},\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":${std.json.encode(sdk_auth)},\"authUsesProviderLogin\":false,\"capabilities\":$sdk_caps}}}"
+}
+
+priv fn mnrt_runtime_spec() -> protocol.ModelChoiceProviderSpec {
+    protocol.ModelChoiceProviderSpec {
+        kind: "runtime-fixture",
+        offer_all_presentation_modes_in_picker: true,
+        group_picker_runtimes: true,
+        retired_picker_kinds: ["retired-fixture"],
+        legacy_gui_runtime_variant: "acp"
+    }
+}
+
+priv fn mnrt_assert_runtime_picks(kind: str, label: str, cli_auth: str, sdk_auth: str) {
+    let descriptor = mnrt_runtime_descriptor(kind, label, cli_auth, sdk_auth)
+    let retired = mnrt_runtime_descriptor("retired-fixture", "Retired Fixture", "authenticated", "authenticated")
+    let options = ModelChoiceMenuOptions {
+        include_alternate_presentations: true,
+        specs: [mnrt_runtime_spec()]
+    }
+    let input = ChoiceIndexMenuInput {
+        current_agent_kind: kind.clone(),
+        current_provider_key: "${kind}:gui:acp",
+        current_model: "shared-model"
+    }
+    let rows = model_navigation_rows_from_agents(
+        [descriptor, retired], options, [], input, mnrt_catalog()
+    )
+    let models = mnrt_model_rows(rows)
+    let sdk_present = sdk_auth == "authenticated"
+    assert models.len() == if sdk_present { 3u64 } else { 2u64 }
+    let header_count = 0u64
+    for row in rows.clone() {
+        if row.kind is .HeaderProvider {
+            assert row.label == label
+            header_count += 1
+        }
+        if row.kind is .Model {
+            assert row.label == "Shared model"
+            if row.runtime_label == "SDK" { assert sdk_present }
+        }
+    }
+    assert header_count == 1
+    let mut_found_retired = false
+    for row in rows.clone() {
+        if row.provider_kind == "retired-fixture" || row.label == "Retired Fixture" {
+            mut_found_retired = true
+        }
+    }
+    assert !mut_found_retired
+    let cli_row_opt: Option<ChoiceIndexItem> = .None
+    let acp_row_opt: Option<ChoiceIndexItem> = .None
+    let sdk_row_opt: Option<ChoiceIndexItem> = .None
+    for row in models.clone() {
+        if row.runtime_label == "CLI" { cli_row_opt = .Some(row.clone()) }
+        if row.runtime_label == "ACP" { acp_row_opt = .Some(row.clone()) }
+        if row.runtime_label == "SDK" { sdk_row_opt = .Some(row.clone()) }
+    }
+    let .Some(cli_row) = cli_row_opt else { assert false; return }
+    let .Some(acp_row) = acp_row_opt else { assert false; return }
+    let cli_pick = model_navigation_pick(cli_row, false)
+    assert cli_pick.kind is .Model && cli_pick.agent_kind == kind && cli_pick.model == "shared-model"
+    assert cli_pick.presentation_mode == .Some("terminal") && cli_pick.runtime_variant is .None
+    assert cli_pick.selection_intent == "exact" && cli_pick.close_menu
+    if sdk_present {
+        let .Some(sdk_row) = sdk_row_opt.clone() else { assert false; return }
+        let sdk_pick = model_navigation_pick(sdk_row, false)
+        assert sdk_pick.kind is .Model && sdk_pick.agent_kind == kind && sdk_pick.model == "shared-model"
+        assert sdk_pick.presentation_mode == .Some("gui") && sdk_pick.runtime_variant == .Some("sdk")
+        assert sdk_pick.selection_intent == "exact" && sdk_pick.close_menu
+    } else {
+        assert sdk_row_opt.is_none()
+    }
+    let acp_pick = model_navigation_pick(acp_row, false)
+    assert acp_pick.kind is .Model && acp_pick.agent_kind == kind && acp_pick.model == "shared-model"
+    assert acp_pick.presentation_mode == .Some("gui") && acp_pick.runtime_variant == .Some("acp")
+    assert acp_pick.selection_intent == "exact" && acp_pick.close_menu
+    let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+        agent_kind: kind.clone(),
+        model: "shared-model",
+        provider_key: "${kind}:gui:acp",
+        runtime_variant: "acp"
+    })
+    assert selected.contains(acp_row.id.clone())
+    assert !selected.contains(cli_row.id.clone())
+    if sdk_present {
+        let .Some(sdk_row) = sdk_row_opt.clone() else { assert false; return }
+        assert !selected.contains(sdk_row.id.clone())
+    }
+}
+
+test "groups explicit runtime picks for profile kinds with CLI authenticated and SDK authenticated" {
+    mnrt_assert_runtime_picks("runtime-fixture", "Runtime Fixture", "authenticated", "authenticated")
+    mnrt_assert_runtime_picks("runtime-fixture:work", "Runtime Fixture Work", "authenticated", "authenticated")
+}
+
+test "groups explicit runtime picks for profile kinds with CLI missing and SDK authenticated" {
+    mnrt_assert_runtime_picks("runtime-fixture", "Runtime Fixture", "missing", "authenticated")
+    mnrt_assert_runtime_picks("runtime-fixture:work", "Runtime Fixture Work", "missing", "authenticated")
+}
+
+test "groups explicit runtime picks for profile kinds with CLI authenticated and SDK missing" {
+    mnrt_assert_runtime_picks("runtime-fixture", "Runtime Fixture", "authenticated", "missing")
+    mnrt_assert_runtime_picks("runtime-fixture:work", "Runtime Fixture Work", "authenticated", "missing")
+}
+
+priv fn mnrt_sdk_missing_descriptor(kind: str, label: str) -> str {
+    let acp_caps = mnrt_runtime_caps("ACP")
+    let sdk_caps = mnrt_runtime_caps("SDK")
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(label)},\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":[{\"id\":\"model-1\",\"label\":\"Model 1\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]},\"runtimeVariants\":{\"acp\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"authenticated\",\"authUsesProviderLogin\":true,\"capabilities\":$acp_caps},\"sdk\":{\"presentationMode\":\"gui\",\"installed\":true,\"authState\":\"missing\",\"authUsesProviderLogin\":false,\"capabilities\":$sdk_caps}}}"
+}
+
+priv fn mnrt_base_descriptor() -> str {
+    "{\"kind\":\"base-fixture\",\"label\":\"Base Fixture\",\"installed\":true,\"authState\":\"authenticated\",\"capabilities\":{\"models\":[{\"id\":\"model-1\",\"label\":\"Model 1\"}],\"efforts\":[],\"modelEfforts\":{},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"terminal\",\"presentationMode\":\"terminal\",\"presentationModes\":[\"terminal\"],\"settingDefs\":[]}}"
+}
+
+priv fn mnrt_assert_saved_sdk_omitted(kind: str, label: str) {
+    let options = ModelChoiceMenuOptions {
+        include_runtime_variants: .Some(true),
+        specs: [protocol.ModelChoiceProviderSpec {
+            kind: "runtime-fixture",
+            group_picker_runtimes: true,
+            legacy_gui_runtime_variant: "acp"
+        }]
+    }
+    let favorite = protocol.ChoiceIndexRef {
+        agent_kind: kind.clone(), model_id: "sdk-favorite",
+        presentation_mode: .Some("gui"), runtime_variant: .Some("sdk")
+    }
+    let recent = protocol.ChoiceIndexRef {
+        agent_kind: kind.clone(), model_id: "sdk-recent",
+        presentation_mode: .Some("gui"), runtime_variant: .Some("sdk")
+    }
+    let input = ChoiceIndexMenuInput {
+        current_agent_kind: "base-fixture",
+        current_provider_key: "base-fixture:terminal",
+        current_model: "model-1",
+        favorites: [favorite],
+        recents: [recent]
+    }
+    let rows = model_navigation_rows_from_agents(
+        [mnrt_base_descriptor(), mnrt_sdk_missing_descriptor(kind, label)],
+        options, [], input, mnrt_catalog()
+    )
+    let models = mnrt_model_rows(rows)
+    assert models.len() == 2
+    let headers = mnrt_plain_header_labels(rows)
+    assert !headers.contains("Favorites") && !headers.contains("Recent")
+    for row in rows {
+        let sub = row.sub_provider_label ?? ""
+        let hay = "${row.label}\n${row.runtime_label}\n${sub}"
+        assert !hay.contains("SDK") && !hay.contains("Favorites") && !hay.contains("Recent")
+    }
+}
+
+test "omits saved SDK shortcuts while runtime-fixture needs a key" {
+    mnrt_assert_saved_sdk_omitted("runtime-fixture", "Runtime Fixture")
+}
+
+test "omits saved SDK shortcuts while runtime-fixture:work needs a key" {
+    mnrt_assert_saved_sdk_omitted("runtime-fixture:work", "Runtime Fixture Work")
+}
+
+test "filters long model lists by search" {
+    let provider = mnrt_provider("fixture", "Fixture", mnrt_caps(mnrt_many_models(500)))
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [], mnrt_input("model 500"), mnrt_catalog()
+    )
+    let models = mnrt_model_rows(rows)
+    assert models.len() == 1 && models[0].model_id == "model-500"
+    assert models[0].label == "Model 500"
+}
+
+test "aggregates favorites into a sticky section when multiple providers are visible" {
+    let alpha = mnrt_provider("alpha", "Alpha", mnrt_caps(mnrt_small_models()))
+    let beta = mnrt_provider("beta", "Beta", mnrt_caps(mnrt_small_models()))
+    let initial = model_navigation_rows_from_providers(
+        [alpha.clone(), beta.clone()], [], [], mnrt_input(""), mnrt_catalog()
+    )
+    assert !mnrt_plain_header_labels(initial).contains("Favorites")
+    let favorite = protocol.ChoiceIndexRef {
+        agent_kind: "alpha", model_id: "model-2", presentation_mode: .Some("gui")
+    }
+    let updated = model_navigation_rows_from_providers(
+        [alpha, beta], [], [],
+        ChoiceIndexMenuInput { favorites: [favorite] },
+        mnrt_catalog()
+    )
+    assert mnrt_plain_header_labels(updated).contains("Favorites")
+    let fav_row = mnrt_row_by_id(updated, "fav:alpha:model-2")
+    let .Some(row) = fav_row else { assert false; return }
+    assert row.model_id == "model-2" && row.is_favorite
+}
+
+test "keeps shortcut favorites and recents scoped to the current presentation mode" {
+    let favorites: Vec<protocol.ChoiceIndexRef> = [
+        protocol.ChoiceIndexRef { agent_kind: "fixture", model_id: "gui-fav", presentation_mode: .Some("gui") },
+        protocol.ChoiceIndexRef { agent_kind: "fixture", model_id: "terminal-fav", presentation_mode: .Some("terminal") }
+    ]
+    let recents: Vec<protocol.ChoiceIndexRef> = [
+        protocol.ChoiceIndexRef { agent_kind: "fixture", model_id: "gui-recent", presentation_mode: .Some("gui") },
+        protocol.ChoiceIndexRef { agent_kind: "fixture", model_id: "terminal-recent", presentation_mode: .Some("terminal") }
+    ]
+    let scoped_favorites = model_navigation_refs_for_presentation(favorites, .Some("gui"))
+    let scoped_recents = model_navigation_refs_for_presentation(recents, .Some("gui"))
+    assert scoped_favorites.len() == 1 && scoped_favorites[0].model_id == "gui-fav"
+    assert scoped_recents.len() == 1 && scoped_recents[0].model_id == "gui-recent"
+    assert model_navigation_refs_for_presentation(favorites, .None).len() == 2
+    let provider = mnrt_provider("fixture", "Fixture", mnrt_caps(mnrt_small_models()))
+    let other = mnrt_provider("other", "Other", mnrt_caps("[{\"id\":\"other-model\",\"label\":\"Other model\"}]"))
+    let rows = model_navigation_rows_from_providers(
+        [provider, other], [], [],
+        ChoiceIndexMenuInput {
+            favorites: scoped_favorites,
+            recents: scoped_recents
+        },
+        mnrt_catalog()
+    )
+    let labels: Vec<str> = []
+    for row in mnrt_model_rows(rows) { labels.push(row.label.clone()) }
+    assert labels.contains("Gui Fav") && labels.contains("Gui Recent")
+    assert !labels.contains("Terminal Fav") && !labels.contains("Terminal Recent")
+}
+
+test "keeps hidden models out of the favorites and recents sections" {
+    let provider = mnrt_provider(
+        "fixture", "Fixture",
+        mnrt_caps("[{\"id\":\"model-1\",\"label\":\"Model 1\"},{\"id\":\"model-3\",\"label\":\"Model 3\"}]")
+    )
+    let other = mnrt_provider("other", "Other", mnrt_caps("[{\"id\":\"model-1\",\"label\":\"Model 1\"}]"))
+    let rows = model_navigation_rows_from_providers(
+        [provider, other], [], [],
+        ChoiceIndexMenuInput {
+            favorites: [protocol.ChoiceIndexRef {
+                agent_kind: "fixture", model_id: "model-2", presentation_mode: .Some("gui")
+            }],
+            recents: [
+                protocol.ChoiceIndexRef { agent_kind: "fixture", model_id: "model-4[1m]", presentation_mode: .Some("gui") },
+                protocol.ChoiceIndexRef { agent_kind: "fixture", model_id: "model-3", presentation_mode: .Some("gui") }
+            ],
+            hidden_models: [ChoiceIndexHiddenModels {
+                key: "fixture", hidden: ["model-2", "model-4"]
+            }]
+        },
+        mnrt_catalog()
+    )
+    assert mnrt_plain_header_labels(rows).contains("Recent")
+    assert !mnrt_plain_header_labels(rows).contains("Favorites")
+    let model_3_count = 0u64
+    for row in rows.clone() {
+        if row.label == "Model 3" { model_3_count += 1 }
+        assert row.label != "Model 2" && !row.label.contains("Model 4")
+    }
+    assert model_3_count > 0
+}
+
+test "does not duplicate favorites into a separate section when only one provider is visible" {
+    let provider = mnrt_provider("fixture", "Fixture", mnrt_caps(mnrt_small_models()))
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [],
+        ChoiceIndexMenuInput {
+            favorites: [protocol.ChoiceIndexRef {
+                agent_kind: "fixture", model_id: "model-2", presentation_mode: .Some("gui")
+            }]
+        },
+        mnrt_catalog()
+    )
+    assert !mnrt_plain_header_labels(rows).contains("Favorites")
+    let models = mnrt_model_rows(rows)
+    assert models.len() == 3 && models[0].model_id == "model-2" && models[0].is_favorite
+}
+
+test "hoists the selected favorite to the top of the single-provider list when reopened" {
+    let provider = mnrt_provider("fixture", "Fixture", mnrt_caps(mnrt_many_models(500)))
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [],
+        ChoiceIndexMenuInput {
+            current_agent_kind: "fixture",
+            current_provider_key: "fixture",
+            current_model: "model-500",
+            favorites: [protocol.ChoiceIndexRef {
+                agent_kind: "fixture", model_id: "model-500", presentation_mode: .Some("gui")
+            }]
+        },
+        mnrt_catalog()
+    )
+    assert !mnrt_plain_header_labels(rows).contains("Favorites")
+    let models = mnrt_model_rows(rows)
+    assert models.len() == 500 && models[0].model_id == "model-500" && models[0].is_favorite
+    let selected = model_navigation_selected_keys(ModelNavigationCurrent {
+        agent_kind: "fixture", model: "model-500", provider_key: "fixture"
+    })
+    let active = model_navigation_initial_active(rows, selected, false)
+    let .Some(active_id) = active else { assert false; return }
+    assert active_id.contains("model-500")
+}
+
+test "shows each fast-capable model's saved Fast preference" {
+    let caps = mnrt_caps_extra(
+        "[{\"id\":\"model-1\",\"label\":\"Model 1\"},{\"id\":\"model-2\",\"label\":\"Model 2\"}]",
+        ",\"fastModels\":[\"model-1\",\"model-2\"]"
+    )
+    let provider = mnrt_provider("fixture", "Fixture", caps)
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [], mnrt_input(""), mnrt_catalog()
+    )
+    let row1 = mnrt_row_by_model(rows, "model-1")
+    let row2 = mnrt_row_by_model(rows, "model-2")
+    assert row1 is .Some(one) && one.supports_fast == .Some(true)
+    assert row2 is .Some(two) && two.supports_fast == .Some(true)
+    let settings = r#"{"providerModelPreferences":{"fixture":{"model-1":{"fast":false},"model-2":{"fast":true}}}}"#
+    let spec = protocol.ModelChoiceProviderSpec { kind: "fixture" }
+    assert !model_navigation_row_fast_enabled(ModelFastLookup { provider_kind: "fixture", model_id: "model-1", caps_json: caps.clone(), settings_json: settings.clone() }, spec)
+    assert model_navigation_row_fast_enabled(ModelFastLookup { provider_kind: "fixture", model_id: "model-2", caps_json: caps.clone(), settings_json: settings.clone() }, spec)
+}
+
+test "uses the model default when a saved preference omits Fast" {
+    let caps = mnrt_caps_extra(
+        "[{\"id\":\"model-1\",\"label\":\"Model 1\"}]",
+        ",\"fastModels\":[\"model-1\"]"
+    )
+    let settings = r#"{"providerConfigs":{"fixture":{"model":"model-1","fast":false}},"providerModelPreferences":{"fixture":{"model-1":{"effort":"high"}}}}"#
+    let spec = protocol.ModelChoiceProviderSpec { kind: "fixture", default_fast_enabled: true }
+    assert model_navigation_row_fast_enabled(ModelFastLookup { provider_kind: "fixture", model_id: "model-1", caps_json: caps.clone(), settings_json: settings.clone() }, spec)
+    let opt_out = protocol.ModelChoiceProviderSpec { default_fast_enabled: false, ..spec }
+    assert !model_navigation_row_fast_enabled(ModelFastLookup { provider_kind: "fixture", model_id: "model-1", caps_json: caps.clone(), settings_json: settings.clone() }, opt_out)
+}
+
+test "renders normalized model rate descriptions as muted row hints" {
+    let provider = mnrt_provider(
+        "fixture", "Fixture",
+        mnrt_caps("[{\"id\":\"rate-model\",\"label\":\"Rate Model\",\"description\":\"2x\"}]")
+    )
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [], mnrt_input(""), mnrt_catalog()
+    )
+    let row = mnrt_row_by_model(rows, "rate-model")
+    assert row is .Some(found) && found.context_description == .Some("2x")
+}
+
+test "ignores provider prose model descriptions" {
+    let provider = mnrt_provider(
+        "fixture", "Fixture",
+        mnrt_caps("[{\"id\":\"rate-model\",\"label\":\"Rate Model\",\"description\":\"2x generic token rate\"}]")
+    )
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [], mnrt_input(""), mnrt_catalog()
+    )
+    let row = mnrt_row_by_model(rows, "rate-model")
+    let .Some(found) = row else { assert false; return }
+    assert found.label == "Rate Model" && found.context_description.is_none()
+    assert found.tooltip_description == .Some("2x generic token rate")
+}
+
+test "keeps raw model descriptions available without rendering them in the row" {
+    let provider = mnrt_provider(
+        "fixture", "Fixture",
+        mnrt_caps("[{\"id\":\"rate-model\",\"label\":\"Rate Model\",\"description\":\"2x\",\"tooltipDescription\":\"2x generic token rate\"}]")
+    )
+    let rows = model_navigation_rows_from_providers(
+        [provider], [], [], mnrt_input(""), mnrt_catalog()
+    )
+    let row = mnrt_row_by_model(rows, "rate-model")
+    let .Some(found) = row else { assert false; return }
+    assert found.context_description == .Some("2x")
+    assert found.tooltip_description == .Some("2x generic token rate")
+    assert found.price_line.is_none()
+}
+
+priv fn mnrt_hidden_descriptor() -> str {
+    r#"{"kind":"fixture","label":"Fixture","installed":true,"authState":"authenticated","capabilities":{"models":[{"id":"visible-model","label":"Visible"},{"id":"hidden-model","label":"Formatted Label"}],"defaultHiddenModels":["hidden-model"],"efforts":[],"modelEfforts":{},"modes":["agent"],"approvalPolicies":[],"sandboxModes":[],"supportsResume":true,"supportsDirectInput":true,"liveInputMode":"server","presentationMode":"gui","presentationModes":["gui"],"settingDefs":[]}}"#
+}
+
+test "renders the formatted model label instead of raw id when the current draft model is in defaultHiddenModels" {
+    let options = ModelChoiceMenuOptions {
+        visible_selection: .Some(ModelChoiceVisibleSelection {
+            agent_kind: "fixture", model: "hidden-model", presentation_mode: .Some("gui")
+        })
+    }
+    let input = ChoiceIndexMenuInput {
+        current_agent_kind: "fixture",
+        current_provider_key: "fixture:gui",
+        current_model: "hidden-model"
+    }
+    let rows = model_navigation_rows_from_agents(
+        [mnrt_hidden_descriptor()], options, [], input, mnrt_catalog()
+    )
+    let row = mnrt_row_by_model(rows, "hidden-model")
+    assert row is .Some(found) && found.label == "Formatted Label"
+    let display = model_navigation_current_display(
+        "fixture", "hidden-model",
+        r#"{"models":[{"id":"visible-model","label":"Visible"},{"id":"hidden-model","label":"Formatted Label"}],"defaultHiddenModels":["hidden-model"],"presentationMode":"gui","presentationModes":["gui"],"efforts":[],"modes":["agent"]}"#,
+        protocol.ModelChoiceProviderSpec { kind: "fixture" }
+    )
+    assert display.name == "Formatted Label" && display.name != "hidden-model"
+}

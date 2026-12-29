@@ -1,0 +1,214 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum EmptyStateDensity { Compact, Default, Spacious }
+
+@derive(Copy)
+pub struct EmptyState {
+    pub icon: Option<hero.theme.IconName> = .None
+    pub icon_size: f32 = 0.0
+    pub framed: bool = false
+    /// Plain children keep the body ink and weight instead of a heading.
+    pub body: bool = false
+    pub density: EmptyStateDensity = .Default
+    /// Backdrop under the dashed framed border; defaults to the page content canvas.
+    pub ground: Option<hero.core.RgbaColor> = .None
+}
+
+/// Count actual word and grapheme advances for a framed canvas. Preserve
+/// explicit blank lines, and never split an extended cluster to fit a row.
+fn wrapped_label_lines(s:Model,mut v:ui.View<Msg>,text:str,face:ui.Font,available:f32) -> u64 {
+    if text.is_empty() {return 0}
+    let limit=std.f32.max(1.0,available)
+    let line=0.0f32
+    let spaces=0.0f32
+    let count=1u64
+    let i=0u64
+    while i<text.len() {
+        let byte=text.byte(i)
+        if byte==10 || byte==13 {
+            count+=1
+            line=0.0
+            spaces=0.0
+            i+=1
+            if byte==13 && i<text.len() && text.byte(i)==10 {i+=1}
+            continue
+        }
+        if byte==32 || byte==9 {
+            if line>0.0 {spaces=advance(s,mut v," ",face)}
+            i+=1
+            continue
+        }
+        let first=i
+        while i<text.len() && text.byte(i)!=32 && text.byte(i)!=9 && text.byte(i)!=10 && text.byte(i)!=13 {i+=1}
+        let width=advance(s,mut v,text[first..i],face)
+        if line>0.0 && line+spaces+width>limit {
+            count+=1
+            line=0.0
+            spaces=0.0
+        }
+        if width<=limit {line+=spaces+width}
+        else {
+            let at=first
+            while at<i {
+                let end=std.text.next_grapheme(text,at)
+                let part=advance(s,mut v,text[at..end],face)
+                if line>0.0 && line+part>limit {count+=1;line=0.0}
+                line+=part
+                at=end
+            }
+        }
+        spaces=0.0
+    }
+    count
+}
+
+/// Keep a continuous dash phase around all four corners. A sliced,
+/// extended stroke retains its start phase in both GPU and Canvas painters.
+/// Eight strokes cover a frame of any length, including at Retina scale.
+@budget(max_heap_allocs:0)
+priv fn empty_dashed_border(mut ctx:ui.canvas.Ctx,w:f32,h:f32,tint:hero.core.RgbaColor,
+    radius:f32,thickness:f32) {
+    if !w.is_finite() || !h.is_finite() || thickness<=0.0 || w<=thickness || h<=thickness {return}
+    let inset=thickness*0.5
+    let r=std.f32.clamp(radius,inset,std.f32.min(w,h)*0.5)
+    let ri=r-inset
+    // Chromium distributes a whole number of dashes by varying the
+    // gap, keeping each dash three border widths long. It fits those
+    // gaps to the integer outer path length. Four chords per quadrant
+    // match its rounded path at this scale. Carry full precision across
+    // sides before each painter packs its own interval into a half.
+    let turn=std.f32.PI*0.5
+    let arc=8.0*r*std.f32.sin(turn/8.0)
+    let perimeter=std.f32.floor(2.0*(w+h-4.0*r)+4.0*arc)
+    let target=5.0*thickness
+    let slots=std.f32.max(1.0,std.f32.floor(perimeter/target+0.5))
+    let period=std.f32.max(3.0*thickness,perimeter/slots)
+    let pen=ui.canvas.StrokeStyle {width:thickness,ink:hero.ink(tint),
+        dash_period:period,dash_duty:3.0*thickness/period,caps:ui.CAP_DASH}
+    let phase=0.0f32
+    let sides=[
+        (r,inset,1.0f32,0.0f32,w-2.0*r,w-r,r)
+        (w-inset,r,0.0,1.0,h-2.0*r,w-r,h-r)
+        (w-r,h-inset,-1.0,0.0,w-2.0*r,r,h-r)
+        (inset,h-r,0.0,-1.0,h-2.0*r,r,r)
+    ]
+    for i in 0..4 {
+        let (x,y,dx,dy,length,cx,cy)=sides[i]
+        if length>0.0 {
+            ctx.line(ui.canvas.Pt.new(x-dx*phase,y-dy*phase),
+                ui.canvas.Pt.new(x+dx*length,y+dy*length),
+                ui.canvas.StrokeStyle {s0:phase/(phase+length),..pen})
+        }
+        let offset=phase+length
+        phase=offset-std.f32.floor(offset/period)*period
+        if ri>0.0 {
+            // CSS distributes dashes along the outer perimeter. The stroke
+            // itself sits half a border width inside that perimeter.
+            let prior=turn*phase/arc
+            let end=i.to_f32()*turn
+            ctx.arc(ui.canvas.Pt.new(cx,cy),ri,end-turn-prior,end,ui.canvas.StrokeStyle {
+                s0:prior/(prior+turn),dash_period:period*ri*turn/arc,..pen
+            })
+            let next=phase+arc
+            phase=next-std.f32.floor(next/period)*period
+        }
+    }
+}
+
+priv fn empty_content(s:Model,mut v: ui.View<Msg>, spec: EmptyState, t: hero.theme.Theme,
+    inner_w: f32, desc_w: f32, title_lines: u64, desc_lines: u64, title:view str, description:view str,
+    action_height:f32,actions:(mut ui.View<Msg>)->()) {
+    let m=s.appearance_ui.css.metrics
+    let icon_size=if spec.icon_size>0.0 {spec.icon_size} else {m.empty_icon_size}
+    if spec.icon is .Some(icon) {
+        v.row("icon", ui.Box { w: .Fill, h: .Fixed(icon_size), align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_icon(mut v, "glyph", icon, icon_size, t.muted, "")
+        }
+        if title_lines > 0 || desc_lines > 0 || action_height>0.0 { v.spacer("icon-gap", .Hug, .Fixed(m.empty_icon_margin+m.empty_gap)) }
+    }
+    if title_lines > 0 {
+        hero.text(mut v, "title", title, t, hero.Text {
+            size:m.empty_title.size,line_height:m.empty_title.line_height,
+            face:if spec.body {ui.FACE_REGULAR} else {ui.FACE_MEDIUM},muted:spec.body,
+            width: .Fixed(inner_w), align: .Center
+        })
+        if !spec.body {v.describe_heading()}
+        if desc_lines > 0 { v.spacer("title-gap", .Hug, .Fixed(m.empty_gap)) }
+    }
+    if desc_lines > 0 {
+        hero.text(mut v, "description", description, t, hero.Text {
+            size: m.empty_description.size, line_height: m.empty_description.line_height, color: .Some(t.muted), width: .Fixed(desc_w), align: .Center
+        })
+    }
+    if action_height>0.0 {
+        if title_lines>0 || desc_lines>0 {
+            v.spacer("action-gap",.Hug,.Fixed(m.empty_action_margin+m.empty_gap))
+        }
+        if spec.icon.is_some() && title_lines==0 && desc_lines==0 {v.spacer("action-margin",.Hug,.Fixed(m.empty_action_margin))}
+        v.row("actions",ui.Box {w:.Hug,h:.Fixed(action_height),align:.Center}) {mut v=>actions(mut v)}
+    }
+}
+
+/// Shared centered empty state for lists, sections, overlays and pickers.
+/// `width` is the available inline extent; framed states draw the Soft hairline dashed border.
+// UPSTREAM(bloodheroui/content-surfaces): empty_state preserves measured line heights, icon spacing and the optional dashed frame.
+pub fn empty_state(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f32,title:view str,description:view str="") {
+    empty_with_actions(s,mut v,key,spec,width,title,description,0.0) {mut _v=>()}
+}
+
+fn empty_with_actions(s:Model,mut v:ui.View<Msg>,key:str,spec:EmptyState,width:f32,
+    title:view str,description:view str,action_height:f32,actions:(mut ui.View<Msg>)->()) {
+    let t = page_theme(s)
+    let m = s.appearance_ui.css.metrics
+    let (pad_x,pad_y)=match spec.density {
+        .Compact=>(m.empty_compact_px,m.empty_compact_py)
+        .Spacious=>(m.empty_spacious_px,m.empty_spacious_py)
+        .Default=>(m.empty_default_px,m.empty_default_py)
+    }
+    let border=if spec.framed {m.empty_border} else {0.0}
+    let inner_w=std.f32.max(1.0,width-(pad_x+border)*2.0)
+    let desc_w=std.f32.min(inner_w,m.empty_description_limit)
+    let title_face=ui.Font {size_pt:m.empty_title.size,face:if spec.body {ui.FACE_REGULAR} else {ui.FACE_MEDIUM},explicit_face:true,line_height:m.empty_title.line_height}
+    let desc_face=ui.Font {size_pt:m.empty_description.size,face:ui.FACE_REGULAR,explicit_face:true,line_height:m.empty_description.line_height}
+    let title_lines=wrapped_label_lines(s,mut v,title,title_face,inner_w)
+    let desc_lines=wrapped_label_lines(s,mut v,description,desc_face,desc_w)
+    let items=0u64
+    let content_h=0.0f32
+    if spec.icon.is_some() {
+        items+=1
+        content_h+=(if spec.icon_size>0.0 {spec.icon_size} else {m.empty_icon_size})
+        if title_lines>0 || desc_lines>0 || action_height>0.0 {content_h+=m.empty_icon_margin}
+    }
+    if title_lines>0 {items+=1;content_h+=title_lines.to_f32()*m.empty_title.line_height}
+    if desc_lines>0 {items+=1;content_h+=desc_lines.to_f32()*m.empty_description.line_height}
+    if action_height>0.0 {
+        if items>0 {content_h+=m.empty_action_margin}
+        items+=1
+        content_h+=action_height
+    }
+    if items>1 {content_h+=(items-1).to_f32()*m.empty_gap}
+    let height=pad_y*2.0+border*2.0+content_h
+    if spec.framed {
+        let ground = spec.ground ?? control_ground(mut v,t.background)
+        let edge = css_over(ground, hero.core.rgba32(s.appearance_ui.css.paint.hairline))
+        v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+            v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
+                empty_dashed_border(mut ctx,width,height,edge,m.card_radius,border)
+            }
+            v.col("content", ui.Box {
+                w: .Fill, h: .Fill, gap: 0.0, align: .Center, justify: .Start,
+                pad: ui.Insets { left: pad_x + border, right: pad_x + border, top: pad_y + border, bottom: pad_y + border }
+            }) { mut v =>
+                empty_content(s,mut v,spec,t,inner_w,desc_w,title_lines,desc_lines,title,description,action_height,actions)
+            }
+        }
+        return
+    }
+    v.col(key, ui.Box {
+        w: .Fixed(width), h: .Fixed(height), pad: ui.Insets.xy(pad_x, pad_y), gap: 0.0, align: .Center, justify: .Start
+    }) { mut v =>
+        empty_content(s,mut v,spec,t,inner_w,desc_w,title_lines,desc_lines,title,description,action_height,actions)
+    }
+}

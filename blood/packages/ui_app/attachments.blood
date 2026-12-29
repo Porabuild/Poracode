@@ -25,7 +25,7 @@ pub enum MediaAction {
     Server {index:u64,revision:u64}
     ReloadServers
     EnableMemory,Train,Learn,Manage
-    Show,Close,File,Cancel,Plan,Preview {handle:u32},Remove {handle:u32},Retry
+    Show,Close,File,SideChat,Cancel,Plan,Preview {handle:u32},Remove {handle:u32},DropKept {revision:u64,index:u64},Retry
 }
 
 pub fn Model.media_action(mut s:Model,event:MediaAction) {
@@ -44,6 +44,7 @@ pub fn Model.media_action(mut s:Model,event:MediaAction) {
             s.media.menu=false
             let _=s.request_files(true)
         }
+        .SideChat=>{ s.media.menu=false }
         .Plan=>{
             if !s.media.menu || s.additions.pane!=.Root || s.composer.current.blocked {return}
             s.media.menu=false
@@ -87,7 +88,11 @@ pub fn Model.media_action(mut s:Model,event:MediaAction) {
         .Cancel=>s.media.transfer.cancel(mut s.connection)
         .Retry=>s.send()
         .Preview(handle)=>{
-            if (s.composer.current.files.files.any {file=>file.handle==handle && file.image()}) {s.media.preview=handle}
+            let _ = handle
+            s.media.preview=0
+        }
+        .DropKept {revision,index}=>{
+            if s.can_edit() {let _=s.composer.current.files.drop_kept(revision,index)}
         }
         .Remove(handle)=>{
             if s.can_edit() && s.composer.current.files.remove(handle) {s.media.release.push(handle)}
@@ -154,6 +159,24 @@ priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,file:state.Lo
     }
 }
 
+/// A file from a recalled prompt. The host has it, so there is nothing to upload.
+priv fn kept_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,index:u64) {
+    let files=s.composer.current.files
+    let name=protocol.draft_delivery_attachment_file_name(files.kept[index].path)
+    v.row_at("kept",index,ui.Box {
+        h:.Fixed(44.0),gap:8.0,align:.Center,pad:ui.Insets.xy(6.0,4.0)
+        style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0})
+    }) {mut v=>
+        file_mark(s,mut v,"file",name,false,16.0,t)
+        v.text_box("name",name,.Fill,.Fixed(20.0),v.style(ui.Style {
+            font:ui.Font {size_pt:13.0},color:.Some(hero.ink(t.foreground)),text_trim:.Cap
+        }))
+        if !s.media.transfer.busy() && !s.connection.sending {
+            compact_action(mut v,"remove",s.catalog.text("Remove"),.X,t,28.0,.Media(.DropKept {revision:files.revision,index}))
+        }
+    }
+}
+
 pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) {
     let staged=s.composer.current.files
     if staged.empty() && !staged.failed {return}
@@ -161,6 +184,7 @@ pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) 
         if !staged.empty() {
             v.scroll("chosen",ui.Box {max_h:144.0,gap:4.0}) {mut v=>
                 review_chips(s,mut v,t)
+                for i in 0..staged.kept.len() {kept_row(s,mut v,t,i)}
                 for file in staged.files {attached_row(s,mut v,t,file,36.0)}
             }
         }
@@ -181,16 +205,5 @@ pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) 
 }
 
 pub fn attachment_menu(s:Model,mut v:ui.View<Msg>) {
-    let t=page_theme(s)
-    if s.media.preview!=0 {
-        modal(s,mut v,"preview",s.catalog.text("Preview"),t,hero.Panel {width:840.0},.Media(.Close)) {mut v=>
-            let height=std.f32.max(96.0,v.height()-156.0)
-            let width=std.f32.max(96.0,std.f32.min(792.0,v.width()-48.0))
-            v.stack("full-image",ui.Box {h:.Fixed(height)}) {mut v=>
-                draw_selected(s,mut v,s.media.preview,width,height)
-            }
-        }
-        return
-    }
     tool_menu(s,mut v)
 }

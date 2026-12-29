@@ -1,0 +1,108 @@
+namespace state
+
+priv fn nrt_names() -> NoteNames {
+    NoteNames { key: "n", agents: [("alpha", "Alpha"), ("beta", "Beta")], models: [("m-1", "Large"), ("m-2", "Small")] }
+}
+
+priv fn nrt_item(kind: str, status: str, payload: str) -> Item {
+    let t = Timeline.new("t", "")
+    t.items.push(Item { id: "a", kind: kind.clone(), status: status.clone(), payload: payload.clone() })
+    t.write_notes(Catalog.source(), nrt_names(), CallPlace {}, true)
+    t.items[0].clone()
+}
+
+priv fn nrt_text(kind: str, status: str, payload: str) -> str {
+    if nrt_item(kind, status, payload).note is .Some(note) { return note.text.clone() }
+    ""
+}
+
+test "a change of provider or model names both sides" {
+    assert nrt_text("provider_handoff", "completed", r#"{"fromAgentKind":"alpha","toAgentKind":"beta"}"#) == "Switched from Alpha to Beta"
+    assert nrt_text("provider_handoff", "completed", r#"{"fromAgentKind":"alpha","toAgentKind":"unlisted"}"#) == "Switched from Alpha to unlisted"
+    assert nrt_text("model_switch", "completed", r#"{"fromModel":"m-1","toModel":"m-2"}"#) == "Switched model from Large to Small"
+    let broken = nrt_item("model_switch", "completed", r#"{"fromModel":"m-1"}"#)
+    assert broken.is_note()
+    assert !broken.note_shown()
+}
+
+/// Expected values follow `ContextCompaction` in the original transcript.
+test "a shortened context says how much was kept" {
+    let cases: Vec<(str, str, str)> = [
+        ("started", r#"{"name":"context_compaction"}"#, "Compacting context")
+        ("completed", r#"{"name":"context_compaction"}"#, "Context compacted")
+        ("completed", r#"{"name":"context_compaction","args":{"pre_tokens":-4}}"#, "Context compacted")
+        ("completed", r#"{"name":"context_compaction","args":{"pre_tokens":"many"}}"#, "Context compacted")
+        ("completed", r#"{"name":"context_compaction","args":{"pre_tokens":900}}"#, "Context compacted from 900 tokens")
+        ("completed", r#"{"name":"context_compaction","args":{"pre_tokens":900,"trigger":"manual"}}"#, "Context manually compacted from 900 tokens")
+        ("completed", r#"{"name":"context_compaction","args":{"pre_tokens":900,"post_tokens":80}}"#, "Context compacted: 900 → 80 tokens")
+        ("completed", r#"{"name":"context_compaction","args":{"pre_tokens":900,"post_tokens":80,"trigger":"manual"}}"#, "Context manually compacted: 900 → 80 tokens")
+    ]
+    for (status, payload, text) in cases { assert nrt_text("tool_call", status, payload) == text }
+    assert !nrt_item("tool_call", "completed", r#"{"name":"Read"}"#).is_note()
+}
+
+test "plan steps come from the payload or from streamed text" {
+    let listed = nrt_item("plan", "updated", r#"{"steps":[{"step":"Read","status":"completed"},{"step":"Fix","status":"in_progress"},{"step":"Check","status":"pending"}]}"#)
+    let .Some(note) = listed.note else { assert false; return }
+    assert note.kind == .Steps
+    assert note.steps.len() == 3
+    assert note.active == 1
+    assert note.steps[2].text == "Check"
+
+    let t = Timeline.new("t", "")
+    let streams: Vec<Stream> = [Stream.hydrate("plan_text", "- [x] Read\n- [ ] Fix")]
+    t.items.push(Item { id: "a", kind: "plan", status: "updated", streams: move streams })
+    t.write_notes(Catalog.source(), nrt_names(), CallPlace {}, true)
+    let .Some(typed) = t.items[0].note else { assert false; return }
+    assert typed.steps.len() == 2
+    assert typed.steps[0].status == .Completed
+    assert typed.steps[1].text == "Fix"
+    assert !nrt_item("plan", "updated", r#"{"steps":[]}"#).note_shown()
+}
+
+test "a proposed plan shows while it is written and keeps its file" {
+    assert nrt_item("tool_call", "started", r#"{"name":"ExitPlanMode"}"#).note_shown()
+    assert !nrt_item("tool_call", "completed", r#"{"name":"ExitPlanMode"}"#).note_shown()
+    let done = nrt_item("tool_call", "completed", "{\"name\":\"exit_plan_mode\",\"args\":{\"plan\":\"# Goal\\n\\nShip it\",\"plan_filename\":\"/r/plans/ship.md\"}}")
+    let .Some(note) = done.note else { assert false; return }
+    assert note.kind == .Proposal
+    assert note.name == "ship.md"
+    assert note.folder.contains("plans")
+    let .Some(doc) = done.rich else { assert false; return }
+    assert doc.blocks.len() == 2
+    let named = nrt_item("tool_call", "completed", r#"{"name":"ExitPlanMode","args":{"planFilePath":"/r/ship.md"}}"#)
+    assert named.note_shown()
+    assert named.rich.is_none()
+}
+
+test "answers keep each typed reply apart and drop a repeated header" {
+    let item = nrt_item("question_answer", "completed", "{\"questions\":[{\"header\":\"Scope\",\"question\":\"Which scope?\",\"selected\":[{\"label\":\"Focused\"}]},{\"header\":\"Why?\",\"question\":\"Why?\",\"selected\":[],\"customAnswer\":\"One\\n\\nTwo\"},{\"header\":\"\",\"question\":\"More?\",\"selected\":[],\"customAnswer\":\"Three\"}]}")
+    let .Some(note) = item.note else { assert false; return }
+    assert note.kind == .Answers
+    assert note.answers.len() == 3
+    assert note.answers[0].header == "SCOPE"
+    assert note.answers[0].first == note.answers[0].last
+    assert note.answers[1].header == ""
+    assert note.answers[1].first == 0
+    assert note.answers[1].last == 2
+    assert note.answers[2].first == 2
+    assert note.answers[2].last == 3
+    let .Some(doc) = item.rich else { assert false; return }
+    assert doc.blocks.len() == 3
+}
+
+test "a note is written again only when its item, the names or the language changed" {
+    let t = Timeline.new("t", "")
+    t.items.push(Item { id: "a", kind: "model_switch", status: "completed", payload: r#"{"fromModel":"m-1","toModel":"m-2"}"# })
+    let names = nrt_names()
+    t.write_notes(Catalog.source(), names, CallPlace {}, true)
+    t.items[0].note = .Some(NoteRow { text: "kept" })
+    t.write_notes(Catalog.source(), names, CallPlace {}, true)
+    let .Some(kept) = t.items[0].note else { assert false; return }
+    assert kept.text == "kept"
+    names.key = "renamed"
+    names.models[0].1 = "Huge"
+    t.write_notes(Catalog.source(), names, CallPlace {}, true)
+    let .Some(fresh) = t.items[0].note else { assert false; return }
+    assert fresh.text == "Switched model from Huge to Small"
+}

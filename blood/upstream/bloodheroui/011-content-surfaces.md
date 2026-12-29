@@ -20,8 +20,8 @@ Render `hero.alert` with a single line, no icon or dismiss action. Inspect `indi
 
 <!-- sites -->
 
-- [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — alert_content keeps the four authored status tones and puts optional actions below the message.
-- [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — empty_state preserves measured line heights, icon spacing and the optional dashed frame.
+- [`packages/ui_app/empty_states.blood`](../../packages/ui_app/empty_states.blood) — empty_state preserves measured line heights, icon spacing and the optional dashed frame.
+- [`packages/ui_app/inline_alerts.blood`](../../packages/ui_app/inline_alerts.blood) — alert_content keeps the four authored status tones and puts optional actions below the message.
 
 <!-- /sites -->
 

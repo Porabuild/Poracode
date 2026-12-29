@@ -1,0 +1,133 @@
+namespace protocol
+
+priv fn mention_ids(rows: [MentionEntry]) -> str {
+    let out = ""
+    for row in rows { if !out.is_empty() { out.push(",") }; out.push("${row.kind}:${row.id}") }
+    move out
+}
+
+priv fn mention_readme() -> Vec<FileEntry> {
+    [FileEntry { name: "README.md", path: "README.md", folder: false, children: false }]
+}
+
+priv fn mention_named_source(id: str, name: str) -> MentionSource { MentionSource { id: id.clone(), name: name.clone() } }
+
+priv fn mention_thread_row(id: str, title: str, project: str, place: str) -> MentionThread {
+    MentionThread { id: id.clone(), title: title.clone(), project: project.clone(), environment: place.clone() }
+}
+
+priv fn mention_at(text: str) -> str {
+    match mention_trigger(text, text.len()) { .Some(hit) => "${hit.start}:${hit.query}", .None => "none" }
+}
+
+priv fn plugin_wire(name: str, meta: str, skills: str) -> str {
+    let list: Vec<str> = []
+    for part in skills.split(",") { list.push("{\"folder\":\"$part\",\"path\":\"/p/$part\"}") }
+    "{\"name\":\"$name\",\"manifest\":{\"keywords\":[\"pane\"]},\"poracode\":$meta,\"skills\":[${std.text.join(list, ",")}]}"
+}
+
+test "plugins and servers match by the start of a name or alias and stay ahead of files" {
+    let github = mention_named_source("github", "GitHub")
+    let browser = mention_named_source("browser", "Browser")
+    let cross = mention_named_source("crossagents", "Crossagents")
+    let computer = mention_named_source("computer-use", "Computer Use")
+    let localized = MentionSource { id: "figma-id", name: "Фигма", aliases: ["Figma"] }
+    let files = mention_readme()
+    let sources = MentionSources { plugins: [move github], servers: [move browser, move cross, move computer, move localized] }
+    assert mention_ids(mention_results(sources, files, "git")) == "plugin:github,file:README.md"
+    assert mention_ids(mention_results(sources, files, "BROWSER")) == "mcp:browser,file:README.md"
+    assert mention_ids(mention_results(sources, files, "cross")) == "mcp:crossagents,file:README.md"
+    assert mention_ids(mention_results(sources, files, "computer")) == "mcp:computer-use,file:README.md"
+    assert mention_ids(mention_results(sources, [], "fig")) == "mcp:figma-id"
+    assert mention_ids(mention_results(sources, files, "")) ==
+        "plugin:github,mcp:browser,mcp:crossagents,mcp:computer-use,mcp:figma-id,file:README.md"
+    assert mention_ids(mention_results(MentionSources {}, files, "browser")) == "file:README.md"
+    let off = MentionSources { servers: [MentionSource { id: "docs", name: "Docs", enabled: false }] }
+    assert !mention_results(off, [], "")[0].enabled
+}
+
+test "threads match anywhere in a title, stop at five, and an empty query shows three" {
+    let threads: Vec<MentionThread> = []
+    for i in 0..6u64 { threads.push(MentionThread { id: "thread-$i", title: "Old discussion $i" }) }
+    let sources = MentionSources { threads: move threads }
+    let rows = mention_results(sources, mention_readme(), "discussion")
+    assert mention_ids(rows) == "thread:thread-0,thread:thread-1,thread:thread-2,thread:thread-3,thread:thread-4,file:README.md"
+    assert rows[4].name == "Old discussion 4" && rows[4].detail == "thread-4"
+    assert mention_ids(mention_results(sources, [], " ")) == "thread:thread-0,thread:thread-1,thread:thread-2"
+}
+
+test "a project name finds its threads and equal titles are told apart" {
+    let twins = MentionSources { threads: [
+        MentionThread { id: "thread-duplicate-a", title: "Investigate failure", project: "Project Beta" }
+        MentionThread { id: "thread-duplicate-b", title: "Investigate failure", project: "Project Beta" }
+    ] }
+    let rows = mention_results(twins, [], "project beta")
+    assert rows.len() == 2 && rows[0].detail == "Project Beta · licate-a" && rows[1].detail == "Project Beta · licate-b"
+    let tree = "poracode-feature-gpu-support-b127b363"
+    let trees = MentionSources { threads: [
+        MentionThread { id: "thread-gpu", title: "Add full GPU support", worktree: tree.clone() }
+        MentionThread { id: "thread-gpu-ws", title: "Add full GPU support", project: "Lightcode", worktree: tree.clone() }
+    ] }
+    let found = mention_results(trees, [], "gpu-support")
+    assert found.len() == 2 && found[0].detail == tree && found[1].detail == "Lightcode · $tree"
+}
+
+test "a short hexadecimal query never matches raw thread ids" {
+    let sources = MentionSources { threads: [
+        MentionThread { id: "b1ededed-2222-4333-8444-555555555555", title: "Worktree sync task" }
+        MentionThread { id: "aaaaaaaa-1111-4222-8333-666666666666", title: "Editor polish" }
+    ] }
+    let rows = mention_results(sources, [], "ed")
+    assert rows.len() == 1 && rows[0].name == "Editor polish" && rows[0].detail == "66666666"
+    assert mention_ids(mention_results(sources, [], "66666666")) == "thread:aaaaaaaa-1111-4222-8333-666666666666"
+}
+
+test "whole words rank before word starts and before matches inside a word" {
+    let sources = MentionSources { threads: [
+        mention_thread_row("local-improve-d7181f02", "Improve stuck Apocalypse Warlock build now", "", "")
+        mention_thread_row("local-pr-43", "PR #43: Improve GPUI capture and UI parity", "Pora.take", "")
+        mention_thread_row("local-pr-1296", "PR #1296 and PR #1312: Deep review", "Pora.code", "")
+        mention_thread_row("local-profile-1", "Profile Nightly app RAM usage and potential gains", "Pora.code", "")
+        mention_thread_row("local-profile-2", "Profile Nightly app RAM usage and improvements", "Pora.code", "")
+        mention_thread_row("remote:env-mac:thread:5001abcd", "PR #5001: Prepare macOS Lume certification", "Home", "MacBook")
+    ] }
+    let rows = mention_results(sources, [], "pr")
+    assert mention_ids(rows) == "thread:local-pr-43,thread:local-pr-1296,thread:remote:env-mac:thread:5001abcd,thread:local-profile-1,thread:local-profile-2"
+    assert rows[2].detail == "Home · MacBook · 5001abcd"
+    assert mention_ids(mention_results(sources, [], "macbook")) == "thread:remote:env-mac:thread:5001abcd"
+    assert mention_label_rank("été pr", "pr") == .Some(0) && mention_label_rank("épr", "pr") == .Some(2)
+}
+
+test "sections follow the list and folders are files" {
+    let names = ""
+    for kind in ["plugin", "mcp", "crew", "thread", "directory", "file"] {
+        names.push("${mention_section(MentionEntry { kind: kind.clone(), id: "", name: "" })} ")
+    }
+    assert names == "plugin mcp crew thread file file "
+    let rows = mention_results(MentionSources { crew: [MentionSource { id: "Builder", name: "Builder", detail: "Opus 5.5" }] },
+        [FileEntry { name: "app", path: "src/app", folder: true, children: true }], "")
+    assert rows[0].kind == "crew" && rows[0].detail == "Opus 5.5"
+    assert rows[1].kind == "directory" && rows[1].detail == "src"
+}
+
+test "an at sign opens the menu only at the start of a word" {
+    assert mention_at("@") == "0:" && mention_at("see @src/a") == "4:src/a" && mention_at("é @b") == "3:b"
+    assert mention_at("me@example") == "none" && mention_at("@a b") == "none" && mention_at("") == "none"
+    assert mention_trigger("@ab", 9).is_none()
+}
+
+test "a plugin's core skill is declared, named like it, or its only one" {
+    let bare = "{\"builtInMcpServerIds\":[]}"
+    let data = "{\"plugins\":[${std.text.join([
+        plugin_wire("browser-tools", "{\"title\":\"X\",\"coreSkill\":\"browser-control\",\"builtInMcpServerIds\":[\"browser\"],\"projectKinds\":[\"posix\"]}", "browser-control,extra")
+        plugin_wire("github", bare, "github,other"), plugin_wire("solo", bare, "only"), plugin_wire("many", bare, "one,two")
+        plugin_wire("missing", "{\"coreSkill\":\"gone\",\"builtInMcpServerIds\":[]}", "missing")
+    ], ",")}]}"
+    let rows = mention_plugins(data)?
+    assert rows.len() == 3
+    assert rows[0].title == "Browser" && rows[0].core == "browser-control" && rows[0].tools == ["browser"]
+    assert rows[0].project_kinds == ["posix"] && rows[0].keywords == ["pane"]
+    assert rows[1].core == "github" && rows[2].core == "only"
+    let refused: Option<Vec<MentionPlugin>> = try mention_plugins("{\"plugins\":{}}")
+    assert refused.is_none()
+}

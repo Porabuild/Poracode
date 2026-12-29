@@ -1,0 +1,265 @@
+namespace state
+
+pub fn refresh_grants_read_grant(mut g: RefreshGrants, subject: protocol.RefreshSubject) -> u64 {
+    if g.reads.len() >= REFRESH_FLOW_LIMIT { return 0 }
+    let key = protocol.refresh_subject_vault_key(subject)
+    let id = refresh_next_id(mut g)
+    let owner = refresh_owner(g, key)
+    let authority = refresh_authority(g, key)
+    let revision = refresh_revision(g, key)
+    g.reads.push(RefreshPendingRead {
+        id: id, key: key.clone(), owner: owner, authority: authority, revision: revision
+    })
+    g.effects.push(RefreshGrantEffect { id: id, kind: .ReadRefreshGrant, key: key })
+    id
+}
+
+pub fn refresh_grants_read_reply(mut g: RefreshGrants, id: u64,
+    status: RefreshSlotReadStatus, token: str) -> bool {
+    let .Some(index) = g.reads.find_index { pending => pending.id == id } else { return false }
+    let read = g.reads.try_remove(index) ?? RefreshPendingRead {}
+    let _ = refresh_remove_effect(mut g, id)
+    if refresh_revoked(g, read.key) || refresh_owner(g, read.key) != read.owner ||
+        refresh_authority(g, read.key) != read.authority ||
+        refresh_revision(g, read.key) != read.revision { return false }
+    match status {
+        .Ok => {
+            if token.is_empty() || !protocol.header_value(token) {
+                g.failed_reads.insert(read.key.clone(), true)
+                return false
+            }
+            let _ = g.failed_reads.remove(read.key.clone())
+            if (g.tokens.lookup(read.key.clone()) ?? "") != token {
+                g.tokens.insert(read.key.clone(), token.clone())
+                let _ = refresh_bump_revision(mut g, read.key)
+                refresh_retire_flows_for_key(mut g, read.key)
+            }
+            true
+        }
+        .Missing => {
+            let _ = g.failed_reads.remove(read.key.clone())
+            false
+        }
+        .Unavailable => false
+        .Failed => {
+            g.failed_reads.insert(read.key.clone(), true)
+            false
+        }
+    }
+}
+
+pub fn refresh_grants_pending_reads(g: RefreshGrants) -> u64 { g.reads.len() }
+
+pub fn refresh_token_hydration_failed(g: RefreshGrants, subject: protocol.RefreshSubject) -> bool {
+    let key = protocol.refresh_subject_vault_key(subject)
+    g.failed_reads.lookup(key) ?? false
+}
+
+pub fn refresh_grants_needs_pairing(g: RefreshGrants, subject: protocol.RefreshSubject) -> bool {
+    let key = protocol.refresh_subject_vault_key(subject)
+    g.dead.lookup(key) ?? false
+}
+
+@derive(Copy)
+pub struct SharedReadPolicy {
+    pub require_owner:bool=true
+    pub can_adopt:bool=false
+}
+
+pub fn refresh_grants_read_shared(mut g: RefreshGrants, subject: protocol.RefreshSubject,
+    owner: u64, bearer_key: str, policy:SharedReadPolicy) -> u64 {
+    let require_owner=policy.require_owner
+    let can_adopt=policy.can_adopt
+    let key = protocol.refresh_subject_vault_key(subject)
+    if g.shared_reads.len() >= REFRESH_FLOW_LIMIT { return 0 }
+    let current = refresh_owner(g, key)
+    if refresh_revoked(g, key) { return 0 }
+    if require_owner && owner == 0 { return 0 }
+    if owner == 0 {
+        if current != 0 { return 0 }
+    } else if current != owner || !refresh_owns_key(g, key, owner) { return 0 }
+    let id = refresh_next_id(mut g)
+    let authority = refresh_authority(g, key)
+    let revision = refresh_revision(g, key)
+    g.shared_reads.push(RefreshSharedRead {
+        id: id, key: key.clone(), owner: current, authority: authority, revision: revision,
+        require_owner: require_owner, bearer_key: bearer_key.clone(), can_adopt: can_adopt
+    })
+    g.effects.push(RefreshGrantEffect {
+        id: id, kind: .ReadSharedCredential, key: key, connection_id: bearer_key.clone(), owner: current
+    })
+    id
+}
+
+pub fn refresh_grants_shared_read_reply(mut g: RefreshGrants, id: u64,
+    status: RefreshSlotReadStatus, refresh_token: str, bearer_token: str,
+    present: bool, digest: str) -> RefreshAdoptDecision {
+    let .Some(index) = g.shared_reads.find_index { read => read.id == id } else { return .Inert }
+    let read = g.shared_reads.try_remove(index) ?? RefreshSharedRead {}
+    let _ = refresh_remove_effect(mut g, id)
+    if refresh_revoked(g, read.key) || refresh_owner(g, read.key) != read.owner ||
+        refresh_authority(g, read.key) != read.authority ||
+        refresh_revision(g, read.key) != read.revision { return .Inert }
+    if read.require_owner && !refresh_owns_key(g, read.key, read.owner) { return .Inert }
+    if status == .Unavailable { return .Unavailable }
+    if status == .Failed || (!refresh_token.is_empty() && !protocol.header_value(refresh_token)) ||
+        (!bearer_token.is_empty() && !protocol.header_value(bearer_token)) ||
+        (!present && !refresh_token.is_empty()) || (status==.Missing && present) {
+        g.failed_reads.insert(read.key.clone(), true)
+        return .Refused
+    }
+    let _ = g.failed_reads.remove(read.key.clone())
+    let marker = refresh_slot_marker(present, digest)
+    let seen = g.observed.lookup(read.key.clone())
+    let untouched = match seen {
+        .Some(stored) => stored == marker
+        .None => !present
+    }
+    let current = g.tokens.lookup(read.key.clone()) ?? ""
+    if !untouched && current != refresh_token && !read.can_adopt {
+        // The persisted host may have moved. A refused slot is not a
+        // trusted compare-and-set baseline for the next refresh attempt.
+        g.failed_reads.insert(read.key.clone(),true)
+        return .Refused
+    }
+    g.observed.insert(read.key.clone(), marker)
+    if untouched || current == refresh_token { return .Keep }
+    if refresh_token.is_empty() { let _ = g.tokens.remove(read.key.clone()) }
+    else { g.tokens.insert(read.key.clone(), refresh_token.clone()) }
+    if !read.bearer_key.is_empty() && !bearer_token.is_empty() {
+        g.bearers.insert(read.bearer_key.clone(), bearer_token.clone())
+    }
+    let _ = refresh_bump_revision(mut g, read.key)
+    refresh_retire_flows_for_key(mut g, read.key)
+    .Adopted
+}
+
+pub fn refresh_grants_begin_exchange(mut g: RefreshGrants, subject: protocol.RefreshSubject,
+    owner: u64, bearer_key: str) -> Option<u64> {
+    let key = protocol.refresh_subject_vault_key(subject)
+    if g.failed_reads.lookup(key) ?? false { return .None }
+    let current_owner = refresh_owner(g, key)
+    if refresh_revoked(g, key) { return .None }
+    if owner != 0 {
+        if current_owner != owner || !refresh_owns_key(g, key, owner) { return .None }
+    } else if current_owner != 0 { return .None }
+    let current_authority = refresh_authority(g, key)
+    let current_revision = refresh_revision(g, key)
+    let same = g.exchanges.find_index {
+        exchange => exchange.key == key && exchange.owner == owner &&
+            exchange.authority == current_authority && exchange.revision == current_revision
+    }
+    if same is .Some(index) {
+        g.exchanges[index].joins += 1
+        return .Some(g.exchanges[index].id)
+    }
+    refresh_retire_exchanges_for_key(mut g, key)
+    if g.exchanges.len() >= REFRESH_FLOW_LIMIT { return .None }
+    let token = g.tokens.lookup(key.clone()) ?? ""
+    if token.is_empty() || !protocol.header_value(token) { return .None }
+    let expected = g.observed.lookup(key.clone()) ?? refresh_slot_marker(false, "")
+    let id = refresh_next_id(mut g)
+    g.exchanges.push(RefreshExchange {
+        id: id, key: key.clone(), bearer_key: bearer_key.clone(), owner: owner,
+        authority: current_authority, revision: current_revision, expected: expected
+    })
+    g.effects.push(RefreshGrantEffect {
+        id: id, kind: .ExchangeRefresh, key: key, connection_id: bearer_key.clone(), token: token, owner: owner
+    })
+    .Some(id)
+}
+
+pub fn refresh_exchange_joins(g: RefreshGrants, id: u64) -> u64 {
+    for exchange in g.exchanges {
+        if exchange.id == id { return exchange.joins }
+    }
+    0
+}
+
+pub fn refresh_exchange_pending(g: RefreshGrants, subject: protocol.RefreshSubject) -> Option<u64> {
+    let key = protocol.refresh_subject_vault_key(subject)
+    for exchange in g.exchanges {
+        if exchange.key == key { return .Some(exchange.id) }
+    }
+    .None
+}
+
+pub fn refresh_grants_exchange_key(g: RefreshGrants, id: u64) -> Option<str> {
+    for exchange in g.exchanges {
+        if exchange.id == id { return .Some(exchange.key.clone()) }
+    }
+    .None
+}
+
+pub fn refresh_grants_exchange_reply(mut g: RefreshGrants, id: u64,
+    http_status: u64, body: str) -> RefreshExchangeOutcome {
+    let .Some(index) = g.exchanges.find_index { exchange => exchange.id == id } else { return .Inert }
+    let exchange = g.exchanges.try_remove(index) ?? RefreshExchange {}
+    let current_owner = refresh_owner(g, exchange.key)
+    let live = !refresh_revoked(g, exchange.key) &&
+        current_owner == exchange.owner &&
+        refresh_authority(g, exchange.key) == exchange.authority &&
+        refresh_revision(g, exchange.key) == exchange.revision
+    if !live { return .Inert }
+    if exchange.owner != 0 && !refresh_owns_key(g, exchange.key, exchange.owner) { return .Inert }
+    if http_status != 200 {
+        if protocol.definitive_refresh_grant_refusal(http_status, body) {
+            refresh_fail_closed(mut g, exchange.key)
+            let delete_job = refresh_enqueue_delete(mut g, exchange.key)
+            if delete_job == 0 { return .DropRejected }
+            return .Dropped
+        }
+        return .Retained
+    }
+    let parsed: Option<protocol.Tokens> = try protocol.tokens(body)
+    let .Some(tokens) = parsed else { return .Invalid }
+    if !tokens.refresh.is_empty() && !protocol.header_value(tokens.refresh) { return .Invalid }
+    let current = g.tokens.lookup(exchange.key.clone()) ?? ""
+    let next_refresh = if tokens.refresh.is_empty() { current } else { tokens.refresh.clone() }
+    if next_refresh.is_empty() || !protocol.header_value(next_refresh) { return .Invalid }
+    if g.jobs.len() >= REFRESH_JOB_LIMIT {
+        refresh_fail_closed(mut g, exchange.key)
+        return .CommitRejected
+    }
+    let previous_bearer = if exchange.bearer_key.is_empty() { "" }
+        else { g.bearers.lookup(exchange.bearer_key.clone()) ?? "" }
+    let previous_revision = refresh_revision(g, exchange.key)
+    g.tokens.insert(exchange.key.clone(), next_refresh.clone())
+    if !exchange.bearer_key.is_empty() && !tokens.access.is_empty() {
+        g.bearers.insert(exchange.bearer_key.clone(), tokens.access.clone())
+    }
+    let _ = refresh_bump_revision(mut g, exchange.key)
+    refresh_retire_flows_for_key(mut g, exchange.key)
+    let commit = refresh_start_commit(mut g,RefreshJob {
+        key:exchange.key.clone(),token:next_refresh.clone(),expected:exchange.expected,
+        bearer_key:exchange.bearer_key.clone(),bearer:tokens.access.clone(),owner:exchange.owner
+    })
+    let .Some(commit_job) = commit else {
+        if next_refresh.is_empty() { let _ = g.tokens.remove(exchange.key.clone()) }
+        else { g.tokens.insert(exchange.key.clone(), next_refresh.clone()) }
+        if !exchange.bearer_key.is_empty() {
+            if previous_bearer.is_empty() { let _ = g.bearers.remove(exchange.bearer_key.clone()) }
+            else { g.bearers.insert(exchange.bearer_key.clone(), previous_bearer.clone()) }
+        }
+        g.revisions.insert(exchange.key.clone(), previous_revision)
+        refresh_fail_closed(mut g, exchange.key)
+        return .CommitRejected
+    }
+    let _ = commit_job
+    .Rotated
+}
+
+pub fn refresh_grants_handle_unauthorized(mut g: RefreshGrants, subject: protocol.RefreshSubject,
+    owner: u64, status: u64, body: str) -> RefreshFailureOutcome {
+    let key = protocol.refresh_subject_vault_key(subject)
+    if owner != 0 {
+        if !refresh_owns_key(g, key, owner) { return .Inert }
+    } else if refresh_owner(g, key) != 0 || refresh_revoked(g, key) {
+        return .Inert
+    }
+    if !protocol.definitive_refresh_grant_refusal(status, body) { return .Retained }
+    refresh_fail_closed(mut g, key)
+    let delete_job = refresh_enqueue_delete(mut g, key)
+    if delete_job == 0 { return .DeleteRejected }
+    .Dropped
+}

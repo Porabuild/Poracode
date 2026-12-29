@@ -193,7 +193,8 @@ pub fn PromptSegment.valid_note(s:PromptSegment)->bool {
 
 /// Plain text is also sent to the host for display and fallback runtimes.
 /// Keep the original text verbatim for a submission with no review notes.
-pub fn review_prompt(text:str,notes:Vec<PromptSegment>)->str {
+pub fn review_prompt(text:str,extras:Vec<PromptSegment>)->str {
+    let notes=appended_notes(extras)
     if notes.is_empty() {return text.clone()}
     let result=text.clone()
     for note in notes {

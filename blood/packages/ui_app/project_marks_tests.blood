@@ -71,6 +71,7 @@ test "thread header follows the host project and provider mark across compact an
     let .Some(index)=model.project_index() else {assert false;return}
     let project=model.connection.workspace.projects[index]
     let name=project.name.clone()
+    model.reconcile()
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
     h.redraw()
     let root="surface/workspace/body/top"
@@ -78,7 +79,7 @@ test "thread header follows the host project and provider mark across compact an
     assert avatar.w==16.0 && avatar.h==16.0
     assert h.find("$root/project/content/avatar/letter").is_some()
     assert h.speak("$root/project/action").contains(name)
-    let .Some(status)=h.find("$root/provider") else {assert false;return}
+    let .Some(status)=h.find("$root/status/glyph/icon") else {assert false;return}
     assert status.x>avatar.x+avatar.w && status.w==14.0
     h.model.connection.workspace.projects[index].mark=.Glyph {name:"lucide:rocket",color:"blue"}
     h.redraw()
@@ -88,7 +89,7 @@ test "thread header follows the host project and provider mark across compact an
     h.redraw()
     assert h.find("$root/project/action").is_some()
     assert h.find("$root/project/content/value").is_none()
-    assert h.find("$root/provider").is_some()
+    assert h.find("$root/status/glyph/icon").is_some()
 }
 
 test "pull request icons distinguish draft tone from a draft state and protect the queue precedence" {
@@ -104,7 +105,8 @@ test "sidebar project mark follows the catalog index without accepting a reused 
     let id=model.connection.workspace.threads[0].project.clone()
     assert model.connection.workspace.threads[0].project_slot==.Some(0u64)
     let h=hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
-    let mark="surface/workspace/sidebar/threads/thread/#0/item/info/project/folder/letter"
+    let mark="surface/workspace/sidebar/list/threads/thread:thread-fixture-001/row/item/info/meta/tag/folder/letter"
+    h.model.reconcile()
     h.redraw()
     assert h.find(mark).is_some()
     let duplicate=h.model.connection.workspace.projects[0].clone()
@@ -118,6 +120,8 @@ test "sidebar project mark follows the catalog index without accepting a reused 
     h.model.connection.workspace.index_threads()
     assert h.model.connection.workspace.threads[0].project==id
     assert h.model.connection.workspace.threads[0].project_slot==.Some(1u64)
+    h.model.connection.revision+=1
+    h.model.reconcile()
     h.redraw()
     assert h.find(mark).is_some()
 }

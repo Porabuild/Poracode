@@ -1,0 +1,174 @@
+/// Pure policy and wire payloads for pull request write actions: explicit
+/// expected-head dispatch, edit input guards, post-merge base synchronization
+/// and administrative retry classification. No host calls happen here.
+namespace protocol
+
+pub struct PrWriteEditInput {
+    pub title: Option<str> = .None
+    pub body: Option<str> = .None
+    pub expected_body: Option<str> = .None
+}
+
+pub struct PrWriteEditFinal {
+    pub title: str = ""
+    pub body: str = ""
+}
+
+/// A sourced review can refuse edits with `edit: false`. An unsourced review
+/// has no capability projection and keeps the same optimistic allow as before.
+pub fn pr_write_edit_allowed(source: Option<Source>) -> bool {
+    match source {
+        .Some(src) => src.capabilities.edit
+        .None => true
+    }
+}
+
+/// Nothing is written when no field is supplied or when a supplied title is
+/// blank. A supplied empty body is still an edit.
+pub fn pr_write_edit_has_change(input: PrWriteEditInput) -> bool {
+    if input.title is .Some(title) {
+        return !title.trim().is_empty()
+    }
+    input.body is .Some(_)
+}
+
+pub fn pr_write_edit_final(input: PrWriteEditInput, live_title: str, live_body: str) -> PrWriteEditFinal {
+    let title = if input.title is .Some(value) { value.trim().clone() } else { live_title.clone() }
+    let body = if input.body is .Some(value) { value.clone() } else { live_body.clone() }
+    PrWriteEditFinal { title, body }
+}
+
+pub fn pr_write_edit_stale(live_body: str, expected_body: Option<str>) -> bool {
+    if expected_body is .Some(expected) {
+        return live_body != expected
+    }
+    false
+}
+
+/// A supplied condition always selects the guarded route, even when the
+/// supplied value is empty or malformed; invalid values are rejected by the
+/// host contract rather than silently converted into an unconditional merge.
+/// The unsourced guarded route `ghMergePrAtHead` is a local-shell procedure
+/// that is absent from the remote v3 contract's procedure map, so state fails
+/// closed instead of falling back to an unconditional merge.
+pub fn pr_write_merge_operation(source: Option<Source>, expected_head: Option<str>) -> str {
+    if expected_head is .Some(_) {
+        if source is .Some(_) { return "forgeMergePrAtHead" }
+        return "ghMergePrAtHead"
+    }
+    if source is .Some(_) { "forgeMergePr" } else { "ghMergePr" }
+}
+
+pub fn pr_write_merge_payload(source: Option<Source>, location: str, number: u64, method: str,
+    admin: bool, expected_head: Option<str>) -> str fails { Rejection } {
+    if expected_head is .Some(head) {
+        let scope = scope_fields(source)?
+        let body = "{\"projectLocation\":$location,\"prNumber\":$number,\"method\":${std.json.encode(method)},\"admin\":$admin,\"expectedHeadSha\":${std.json.encode(head)}$scope}"
+        return move body
+    }
+    // Reuse the shared control payload for the explicitly unconditional route.
+    let action = PrFlowThreadControlAction { kind: "merge", method: method.clone(), admin }
+    pr_flow_thread_control_payload(source, location, number, action, "")?
+}
+
+pub fn pr_write_admin_merge_allowed(source: Option<Source>) -> bool {
+    match source {
+        .Some(src) => src.capabilities.admin_merge
+        .None => true
+    }
+}
+
+pub fn pr_write_admin_bypass_message(message: str) -> bool {
+    let lower = std.text.lower(message)
+    lower.contains("--admin") || lower.contains("base branch policy") || lower.contains("not mergeable")
+}
+
+/// A merged PR pulls its base checkout only when that checkout is on the base
+/// branch, tracking a remote, clean, not ahead and not mid-merge.
+pub fn pr_write_merge_base_remote(status: GitStatus, base_branch: str) -> Option<str> {
+    if status.branch != base_branch { return .None }
+    if !status.has_remote || status.tracking.is_empty() { return .None }
+    if status.ahead > 0 { return .None }
+    if !status.staged.is_empty() || !status.unstaged.is_empty() || status.merging { return .None }
+    let index = status.tracking.find("/") ?? status.tracking.len()
+    if index == 0 || index == status.tracking.len() { return .None }
+    .Some(status.tracking[0..index].clone())
+}
+
+priv fn pr_write_word_byte(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv fn pr_write_has_any_after(lower: str, from: u64, options: Vec<str>) -> bool {
+    for option in options {
+        if (lower.find_from(option, from) ?? lower.len()) < lower.len() { return true }
+    }
+    false
+}
+
+priv fn pr_write_has_git_pull_with(lower: str, tails: Vec<str>) -> bool {
+    let at = 0u64
+    loop {
+        let found: Option<u64> = try lower.find_from("git", at)
+        let .Some(start) = found else { return false }
+        at = start + 3
+        let before = start == 0 || !pr_write_word_byte(lower.byte(start - 1))
+        let after_git_end = start + 3
+        let after_git = after_git_end >= lower.len() ||
+            !pr_write_word_byte(lower.byte(after_git_end))
+        if !before || !after_git { continue }
+        let p = after_git_end
+        let spaces = 0u64
+        while p + spaces < lower.len() {
+            let step = std.text.decode_char(lower, p + spaces)
+            if !js_space(step.c) { break }
+            spaces += step.len
+        }
+        if spaces == 0 { continue }
+        let pull_at = p + spaces
+        if !(pull_at + 4 <= lower.len() && std.text.matches_at(lower, pull_at, "pull")) {
+            continue
+        }
+        let pull_end = pull_at + 4
+        if pull_end < lower.len() && pr_write_word_byte(lower.byte(pull_end)) { continue }
+        if pr_write_has_any_after(lower, pull_end, tails) { return true }
+    }
+    false
+}
+
+/// Dirty-worktree pull failures can be retried after stashing; other pull
+/// failures are reported without a retry action. Mirrors the reference
+/// pull-dirty regex (git pull / cannot pull / merge-or-pull context only).
+pub fn pr_write_pull_error_needs_stash(message: str) -> bool {
+    let lower = std.text.lower(message)
+    if pr_write_has_git_pull_with(lower,
+        ["local changes", "unstaged changes", "would be overwritten"]) {
+        return true
+    }
+    let at = 0u64
+    loop {
+        let found: Option<u64> = try lower.find_from("cannot pull", at)
+        let .Some(start) = found else { break }
+        at = start + 11
+        let end = start + "cannot pull".len()
+        if end < lower.len() && pr_write_word_byte(lower.byte(end)) { continue }
+        if pr_write_has_any_after(lower, end, ["changes", "stash"]) { return true }
+    }
+    let changes = lower.find_from("local changes", 0) ?? lower.len()
+    if changes < lower.len() {
+        let before: Option<u64> = try lower.find_from("before", changes)
+        let during: Option<u64> = try lower.find_from("during", changes)
+        let cue = match (before ?? lower.len()) < (during ?? lower.len()) {
+            true => before,
+            false => during
+        }
+        if cue is .Some(index) {
+            if pr_write_has_any_after(lower, index, ["merge", "pull"]) { return true }
+        }
+    }
+    let commit = lower.find_from("please commit or stash", 0) ?? lower.len()
+    if commit < lower.len() {
+        if pr_write_has_any_after(lower, commit, ["merge", "pull"]) { return true }
+    }
+    false
+}

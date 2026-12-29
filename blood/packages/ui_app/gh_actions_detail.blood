@@ -16,7 +16,7 @@ priv fn gh_ui_run_detail(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: he
         }) { mut v =>
             v.col("identity", ui.Box { gap: 1.0, w: .Fill }) { mut v =>
                 v.row("title", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    gh_ui_status_icon(mut v, "status", run.status, run.conclusion, t, 16.0)
+                    gh_ui_status_icon(s, mut v, "status", run.status, run.conclusion, t, 16.0)
                     v.text_box("name", title, .Fill, .Fixed(20.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
                         color: .Some(hero.ink(t.foreground))
@@ -95,7 +95,7 @@ priv fn gh_ui_run_meta(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero
             v.col("status", ui.Box { gap: 3.0, w: .Fill }) { mut v =>
                 gh_ui_meta_label(mut v, "label", s.catalog.text("Status"), t)
                 v.row("value", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                    gh_ui_status_icon(mut v, "icon", run.status, run.conclusion, t, 14.0)
+                    gh_ui_status_icon(s, mut v, "icon", run.status, run.conclusion, t, 14.0)
                     hero.text(mut v, "text", s.catalog.text(protocol.status_label(run.status, run.conclusion)), t,
                         hero.Text { size: 12.0, color: .Some(if protocol.run_tone(run.status, run.conclusion) == .Danger { t.danger } else { t.foreground }) })
                 }
@@ -198,7 +198,7 @@ priv fn gh_ui_run_jobs(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero
         if a.loading_run && run.jobs.is_empty() {
             hero.surface(mut v, "loading", t, .Secondary, ui.Box { pad: ui.Insets.xy(12.0, 14.0) }) { mut v =>
                 v.row("row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    hero.spinner(mut v, "spinner", "", t, .Default, 14.0)
+                    pixel_loader(s, mut v, "spinner", 14.0, t.muted)
                     hero.text(mut v, "label", s.catalog.text("Loading jobs"), t, hero.Text { size: 12.0, muted: true })
                 }
             }
@@ -237,7 +237,7 @@ priv fn gh_ui_job(s: Model, mut v: ui.View<Msg>, job: protocol.Job, t: hero.them
                 v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 6.0 } }) { mut v =>
                     v.decorative()
                     draw_icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted, "")
-                    gh_ui_status_icon(mut v, "status", job.status, job.conclusion, t, 14.0)
+                    gh_ui_status_icon(s, mut v, "status", job.status, job.conclusion, t, 14.0)
                     v.text_box("name", job.name, .Fill, .Fixed(18.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
                         color: .Some(hero.ink(name_color))
@@ -256,7 +256,7 @@ priv fn gh_ui_job(s: Model, mut v: ui.View<Msg>, job: protocol.Job, t: hero.them
             v.row("static", ui.Box { h: .Fill, w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 6.0 } }) { mut v =>
                 v.decorative()
                 v.spacer("lead", .Fixed(13.0), .Hug)
-                gh_ui_status_icon(mut v, "status", job.status, job.conclusion, t, 14.0)
+                gh_ui_status_icon(s, mut v, "status", job.status, job.conclusion, t, 14.0)
                 v.text_box("name", job.name, .Fill, .Fixed(18.0), v.style(ui.Style {
                     font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
                     color: .Some(hero.ink(name_color))
@@ -280,7 +280,7 @@ priv fn gh_ui_job(s: Model, mut v: ui.View<Msg>, job: protocol.Job, t: hero.them
                 let duration = protocol.format_interval_duration(step.started_at, step.completed_at)
                 let color = if tone == .Danger { t.danger } else if tone == .Muted { t.muted } else { t.foreground }
                 v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                    gh_ui_status_icon(mut v, "status", step.status, step.conclusion, t, 12.0)
+                    gh_ui_status_icon(s, mut v, "status", step.status, step.conclusion, t, 12.0)
                     v.text_box("name", step.name, .Fill, .Fixed(17.0), v.style(ui.Style {
                         font: ui.Font { size_pt: 12.0, face: if tone == .Danger { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, explicit_face: true }
                         color: .Some(hero.ink(color))

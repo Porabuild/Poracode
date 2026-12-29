@@ -1,0 +1,211 @@
+/// Authorized inactive reopen policy and continuation intent. Only the empty
+/// prompt reopen decision is owned here; the launch worker performs the host
+/// request, its receipt lifecycle and any retry.
+namespace state
+
+/// Restored startup rows are normalized to inactive before snapshot reconcile.
+pub fn open_intent_normalize_stored_status(thread: Thread) -> Thread {
+    if thread.status == "inactive" { return thread.clone() }
+    let row = thread.clone()
+    row.status = "inactive"
+    row.attention = "none"
+    move row
+}
+
+pub fn open_intent_pending_launch(s: OpenIntentState, thread_id: str) -> Option<str> {
+    for item in s.pending_launch_threads {
+        if item.thread_id == thread_id { return .Some(item.prompt.clone()) }
+    }
+    .None
+}
+
+pub fn open_intent_connecting_token(s: OpenIntentState, thread_id: str) -> Option<str> {
+    for item in s.connecting {
+        if item.thread_id == thread_id { return .Some(item.token.clone()) }
+    }
+    .None
+}
+
+pub fn open_intent_is_suppressed(s: OpenIntentState, thread_id: str) -> bool {
+    for id in s.suppressed_reopens {
+        if id == thread_id { return true }
+    }
+    false
+}
+
+pub fn open_intent_clear_suppression(mut s: OpenIntentState, thread_id: str) -> bool {
+    let before = s.suppressed_reopens.len()
+    s.suppressed_reopens.retain { id => id != thread_id }
+    before != s.suppressed_reopens.len()
+}
+
+pub fn open_intent_suppress_automatic_reopen(mut s: OpenIntentState, thread_id: str) {
+    if open_intent_is_suppressed(s, thread_id) { return }
+    s.suppressed_reopens.push(thread_id.clone())
+}
+
+pub fn open_intent_queue_thread_launch(mut s: OpenIntentState, thread_id: str, prompt: str) {
+    for i in 0..s.pending_launch_threads.len() {
+        if s.pending_launch_threads[i].thread_id == thread_id {
+            s.pending_launch_threads[i].prompt = prompt.clone()
+            return
+        }
+    }
+    s.pending_launch_threads.push(OpenIntentPendingLaunch {
+        thread_id: thread_id.clone(),
+        prompt: prompt.clone(),
+    })
+}
+
+pub fn open_intent_consume_thread_launch(mut s: OpenIntentState, thread_id: str) -> bool {
+    let found: Option<u64> = s.pending_launch_threads.find_index { item => item.thread_id == thread_id }
+    let .Some(index) = found else { return false }
+    let _ = s.pending_launch_threads.try_remove(index)
+    true
+}
+
+fn open_intent_begin_connecting(mut s: OpenIntentState, thread_id: str) -> str {
+    for item in s.connecting {
+        if item.thread_id == thread_id { return item.token.clone() }
+    }
+    s.next_connecting_token += 1
+    let token = "open-intent-reconnect-${s.next_connecting_token}"
+    s.connecting.push(OpenIntentConnecting {
+        thread_id: thread_id.clone(),
+        token: token.clone(),
+    })
+    token
+}
+
+/// Clear one reconnect marker only when its token still matches the newest one.
+pub fn open_intent_finish_connecting(mut s: OpenIntentState, thread_id: str, token: str) -> bool {
+    for i in 0..s.connecting.len() {
+        if s.connecting[i].thread_id == thread_id && s.connecting[i].token == token {
+            let _ = s.connecting.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+pub fn open_intent_set_reopen_enabled(mut s: OpenIntentState, enabled: bool) {
+    s.reopen_enabled = enabled
+}
+
+/// Bind the host/client/endpoint/epoch authority that must still own any
+/// automatic reopen derived from an asynchronous history result.
+pub fn open_intent_bind_connection(mut s: OpenIntentState, c: Connection) -> bool {
+    if c.host_id.is_empty() || c.nonce.is_empty() || c.endpoint.is_empty() {
+        s.owner_bound = false
+        return false
+    }
+    s.owner = CatalogAuthority.capture(c)
+    s.owner_bound = true
+    true
+}
+
+pub fn open_intent_unbind_connection(mut s: OpenIntentState) {
+    s.owner = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    s.owner_bound = false
+}
+
+/// A bound connection must still be live, settled, scoped for history and on
+/// the exact captured host/client/endpoint/epoch. Unbound local state is
+/// allowed for pure store tests; bound state fails closed on any change.
+pub fn open_intent_authority_valid(s: OpenIntentState, c: Connection) -> bool {
+    if !s.owner_bound { return true }
+    CatalogAuthority.matches(s.owner, c) && c.phase == .Live &&
+        !c.awaiting_baseline() && c.permits("thread-history")
+}
+
+/// Queue one automatic empty-prompt reopen when eligible and emit the exact
+/// continuation for the launch worker. Returns none for active rows, existing
+/// launch/reconnect markers, or non-resumable GUI transcripts.
+pub fn open_intent_queue_reopen(
+    mut s: OpenIntentState,
+    thread_id: str,
+    generation: u64,
+) -> Option<OpenIntentContinuation> {
+    let found = s.threads.find_index { row => row.id == thread_id }
+    let .Some(index) = found else { return .None }
+    let thread = s.threads[index].clone()
+    let pending = open_intent_pending_launch(s, thread_id).is_some()
+    let connecting = open_intent_connecting_token(s, thread_id).is_some()
+    let resumable = handoff_outcome_thread_resumable(thread)
+    if !protocol.open_intent_can_queue_reopen(
+        thread.status,
+        pending,
+        connecting,
+        thread.presentation,
+        resumable,
+    ) {
+        return .None
+    }
+    let gui = protocol.open_intent_presentation_is_gui(thread.presentation)
+    let status_after = protocol.open_intent_reopen_status(thread.presentation)
+    s.threads[index].status = status_after.clone()
+    s.threads[index].attention = "none"
+    let token = ""
+    if gui { token = open_intent_begin_connecting(mut s, thread_id) }
+    open_intent_queue_thread_launch(mut s, thread_id, "")
+    open_intent_clear_suppression(mut s, thread_id)
+    let continuation = OpenIntentContinuation {
+        thread_id: thread_id.clone(),
+        host_thread_id: handoff_outcome_thread_host_id(thread),
+        project_id: thread.project.clone(),
+        provider: thread.provider.clone(),
+        presentation: thread.presentation.clone(),
+        status_before: thread.status.clone(),
+        status_after,
+        attention_after: "none",
+        prompt: "",
+        queue_launch: true,
+        gui_reconnect: gui,
+        connecting_token: token.clone(),
+        focus_composer: false,
+        generation,
+    }
+    s.continuations.push(continuation.clone())
+    .Some(move continuation)
+}
+
+/// Direct reopen of a stored thread without connection fencing (local store
+/// only). A bound state must use `open_intent_reopen_thread_authorized`.
+pub fn open_intent_reopen_thread(mut s: OpenIntentState, thread_id: str) -> Option<OpenIntentContinuation> {
+    if s.owner_bound { return .None }
+    open_intent_queue_reopen(mut s, thread_id, 0)
+}
+
+pub fn open_intent_reopen_thread_authorized(
+    mut s: OpenIntentState,
+    thread_id: str,
+    c: Connection,
+) -> Option<OpenIntentContinuation> {
+    if s.owner_bound && !open_intent_authority_valid(s, c) { return .None }
+    open_intent_queue_reopen(mut s, thread_id, 0)
+}
+
+/// Reopen every resident inactive thread pane once startup snapshots reconcile.
+pub fn open_intent_reopen_pane_threads(mut s: OpenIntentState) -> u64 {
+    if !s.reopen_enabled { return 0 }
+    if s.view.kind != "thread" { return 0 }
+    let panes = s.view.panes.clone()
+    let count = 0u64
+    for pane in panes {
+        if sidebar_rows_parse_draft_project_id(pane).is_some() { continue }
+        if open_intent_is_suppressed(s, pane) { continue }
+        let found = s.threads.find_index { row => row.id == pane }
+        let .Some(index) = found else { continue }
+        if s.threads[index].status != "inactive" { continue }
+        if open_intent_queue_reopen(mut s, pane, 0).is_some() { count += 1 }
+    }
+    count
+}
+
+pub fn open_intent_reopen_pane_threads_authorized(
+    mut s: OpenIntentState,
+    c: Connection,
+) -> u64 {
+    if s.owner_bound && !open_intent_authority_valid(s, c) { return 0 }
+    open_intent_reopen_pane_threads(mut s)
+}

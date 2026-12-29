@@ -1,0 +1,537 @@
+namespace state
+
+/// Pure history-index model: bounded per-thread index entries, the read-proof
+/// boundary generation/cursor that fences them, newest-wins row trimming, and
+/// the bounded merged view cache used to combine older indexed rows with the
+/// live transcript window. No connection, OS or UI dependency lives here.
+pub const HISTORY_INDEX_MAX_THREADS: u64 = 8
+pub const HISTORY_INDEX_MAX_MERGED_CACHES: u64 = 8
+pub const HISTORY_INDEX_PAGE_LIMIT: u64 = 500
+pub const HISTORY_INDEX_TARGET_ENTRIES: u64 = 100
+pub const HISTORY_INDEX_MIN_PUBLISH_GROWTH: u64 = 250
+
+@derive(Copy, Eq)
+pub enum HistoryIndexStatus { Loading, Complete, Failed }
+
+@derive(Copy, Eq)
+pub enum HistoryIndexCursor { Unknown, Exhausted, At(u64) }
+
+@derive(Copy)
+pub struct HistoryIndexBoundary {
+    pub generation: u64 = 0
+    pub cursor: Option<u64> = .None
+    pub has_cursor: bool = false
+    pub needs_rebase: bool = false
+    pub scan_before: Option<u64> = .None
+}
+
+pub struct HistoryIndexEntry {
+    pub status: HistoryIndexStatus = .Loading
+    pub items: Vec<Item> = []
+    pub generation: u64 = 0
+    pub walk: u64 = 0
+    pub trimmed: Vec<Item> = []
+    pub has_trimmed: bool = false
+    pub revision: u64 = 0
+}
+
+pub struct HistoryIndexMergedView {
+    pub item_ids: Vec<str> = []
+    pub items_by_id: Vec<Item> = []
+    pub entry_applied: bool = false
+    pub ids_reused: bool = false
+    pub rows_reused: bool = false
+    pub item_ids_revision: u64 = 0
+}
+
+priv struct HistoryIndexBoundarySlot {
+    thread_id: str = ""
+    boundary: HistoryIndexBoundary = HistoryIndexBoundary {}
+}
+
+priv struct HistoryIndexEntrySlot {
+    thread_id: str = ""
+    entry: HistoryIndexEntry = HistoryIndexEntry {}
+}
+
+priv struct HistoryIndexMergedIdsCache {
+    thread_id: str = ""
+    live_ids: Vec<str> = []
+    entry_generation: u64 = 0
+    entry_revision: u64 = 0
+    merged_ids: Vec<str> = []
+    revision: u64 = 0
+}
+
+priv struct HistoryIndexMergedRowsCache {
+    thread_id: str = ""
+    live_signature: Vec<str> = []
+    entry_generation: u64 = 0
+    entry_revision: u64 = 0
+    item_ids_revision: u64 = 0
+    items: Vec<Item> = []
+}
+
+pub struct HistoryIndexState {
+    priv boundaries: Vec<HistoryIndexBoundarySlot> = []
+    priv entries: Vec<HistoryIndexEntrySlot> = []
+    pub walks: Vec<HistoryIndexWalk> = []
+    priv next_generation: u64 = 1
+    priv next_walk: u64 = 1
+    priv next_revision: u64 = 1
+    priv next_cache_revision: u64 = 1
+    priv merged_ids_caches: Vec<HistoryIndexMergedIdsCache> = []
+    priv merged_rows_caches: Vec<HistoryIndexMergedRowsCache> = []
+}
+
+priv fn hi_boundary_slot(state: HistoryIndexState, thread_id: str) -> Option<u64> {
+    for i in 0..state.boundaries.len() {
+        if state.boundaries[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hi_entry_slot(state: HistoryIndexState, thread_id: str) -> Option<u64> {
+    for i in 0..state.entries.len() {
+        if state.entries[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn history_index_boundary(state: HistoryIndexState, thread_id: str) -> Option<HistoryIndexBoundary> {
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return .None }
+    .Some(state.boundaries[slot].boundary)
+}
+
+/// Read or create the per-thread read-proof boundary. A newly created boundary
+/// gets a fresh global generation so stale entries can never match it.
+pub fn history_index_boundary_ensure(mut state: HistoryIndexState, thread_id: str) -> HistoryIndexBoundary {
+    if hi_boundary_slot(state, thread_id) is .Some(slot) {
+        return state.boundaries[slot].boundary
+    }
+    let generation = state.next_generation
+    state.next_generation += 1
+    let boundary = HistoryIndexBoundary { generation }
+    state.boundaries.push(HistoryIndexBoundarySlot { thread_id: thread_id.clone(), boundary: boundary })
+    move boundary
+}
+
+pub fn history_index_entry(state: HistoryIndexState, thread_id: str) -> Option<HistoryIndexEntry> {
+    let .Some(slot) = hi_entry_slot(state, thread_id) else { return .None }
+    .Some(state.entries[slot].entry.clone())
+}
+
+pub fn history_index_allocate_walk(mut state: HistoryIndexState) -> u64 {
+    let id = state.next_walk
+    state.next_walk += 1
+    id
+}
+
+/// Install one entry, bounded to the eight most recent threads, preferring to
+/// evict a non-loading entry before a loading one.
+pub fn history_index_set_entry(mut state: HistoryIndexState, thread_id: str, entry: HistoryIndexEntry) {
+    let revision = state.next_revision
+    state.next_revision += 1
+    let next = entry.clone()
+    next.revision = revision
+    if hi_entry_slot(state, thread_id) is .Some(slot) {
+        state.entries[slot].entry = next
+    } else {
+        state.entries.push(HistoryIndexEntrySlot { thread_id: thread_id.clone(), entry: next })
+    }
+    if state.entries.len() > HISTORY_INDEX_MAX_THREADS {
+        let extra = state.entries.len() - HISTORY_INDEX_MAX_THREADS
+        let non_loading: Vec<str> = []
+        let all_other: Vec<str> = []
+        for i in 0..state.entries.len() {
+            let id = state.entries[i].thread_id.clone()
+            if id == thread_id { continue }
+            all_other.push(id.clone())
+            if state.entries[i].entry.status != .Loading { non_loading.push(id) }
+        }
+        let pool = if !non_loading.is_empty() { non_loading } else { all_other }
+        for i in 0..extra {
+            if i >= pool.len() { break }
+            history_index_forget_entry(mut state, pool[i].clone())
+        }
+    }
+}
+
+pub fn history_index_forget_entry(mut state: HistoryIndexState, thread_id: str) {
+    let .Some(slot) = hi_entry_slot(state, thread_id) else { return }
+    let _ = state.entries.try_remove(slot)
+}
+
+pub fn history_index_forget_thread(mut state: HistoryIndexState, thread_id: str) {
+    if hi_boundary_slot(state, thread_id) is .Some(slot) {
+        let _ = state.boundaries.try_remove(slot)
+    }
+    history_index_forget_entry(mut state, thread_id)
+    let ids_kept: Vec<HistoryIndexMergedIdsCache> = []
+    for i in 0..state.merged_ids_caches.len() {
+        if state.merged_ids_caches[i].thread_id != thread_id {
+            ids_kept.push(state.merged_ids_caches[i].clone())
+        }
+    }
+    state.merged_ids_caches = move ids_kept
+    let rows_kept: Vec<HistoryIndexMergedRowsCache> = []
+    for i in 0..state.merged_rows_caches.len() {
+        if state.merged_rows_caches[i].thread_id != thread_id {
+            rows_kept.push(state.merged_rows_caches[i].clone())
+        }
+    }
+    state.merged_rows_caches = move rows_kept
+}
+
+/// Mirror an authoritative snapshot install: replace the read-proof generation,
+/// forget the old index, clear scan progress and install the cursor. Only a
+/// caller-proven overlap preserves a farther-back cursor.
+pub fn history_index_seed_cursor(mut state: HistoryIndexState, thread_id: str,
+    cursor: Option<u64>, preserve_existing_cursor: bool) {
+    let current = history_index_boundary_ensure(mut state, thread_id)
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return }
+    let generation = state.next_generation
+    state.next_generation += 1
+    let next_cursor: Option<u64> = if !preserve_existing_cursor || !current.has_cursor ||
+        cursor.is_none() {
+        cursor
+    } else if current.cursor.is_none() {
+        .None
+    } else {
+        .Some(std.num.min(current.cursor ?? 0u64, cursor ?? 0u64))
+    }
+    state.boundaries[slot].boundary.generation = generation
+    state.boundaries[slot].boundary.cursor = next_cursor
+    state.boundaries[slot].boundary.has_cursor = true
+    state.boundaries[slot].boundary.scan_before = .None
+    if !preserve_existing_cursor { state.boundaries[slot].boundary.needs_rebase = false }
+    history_index_forget_entry(mut state, thread_id)
+}
+
+/// Local database hydration installs the cursor on the current read proof
+/// without replacing its generation or discarding an existing index.
+pub fn history_index_note_hydrated_cursor(mut state: HistoryIndexState, thread_id: str,
+    cursor: Option<u64>) {
+    let boundary = history_index_boundary_ensure(mut state, thread_id)
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return }
+    let generation = boundary.generation
+    state.boundaries[slot].boundary.generation = generation
+    state.boundaries[slot].boundary.cursor = cursor
+    state.boundaries[slot].boundary.has_cursor = true
+}
+
+/// Paging the transcript within one read proof moves the cursor without
+/// replacing the generation or discarding the index.
+pub fn history_index_move_cursor(mut state: HistoryIndexState, thread_id: str,
+    cursor: Option<u64>) {
+    let _ = history_index_boundary_ensure(mut state, thread_id)
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return }
+    state.boundaries[slot].boundary.cursor = cursor
+    state.boundaries[slot].boundary.has_cursor = true
+}
+
+/// Rollback/truncation/missed-prefix fence: forget the index, replace the read
+/// proof generation and require the next read to locate a fresh rebase.
+pub fn history_index_invalidate_read(mut state: HistoryIndexState, thread_id: str) {
+    history_index_forget_entry(mut state, thread_id)
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return }
+    let generation = state.next_generation
+    state.next_generation += 1
+    state.boundaries[slot].boundary.generation = generation
+    state.boundaries[slot].boundary.needs_rebase = true
+    state.boundaries[slot].boundary.scan_before = .None
+}
+
+/// The cursor a walk would read now, matching the renderer's page cursor:
+/// scan progress, then a rebase at the safe maximum, then the boundary cursor.
+pub fn history_index_page_cursor(state: HistoryIndexState, thread_id: str) -> HistoryIndexCursor {
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return .Unknown }
+    let boundary = state.boundaries[slot].boundary
+    if boundary.scan_before is .Some(before) { return .At(before) }
+    if boundary.needs_rebase { return .At(protocol.HISTORY_MAX_SAFE_INTEGER) }
+    if !boundary.has_cursor { return .Unknown }
+    match boundary.cursor {
+        .Some(cursor) => .At(cursor)
+        .None => .Exhausted
+    }
+}
+
+/// Identity of the readable history that focus priming watches: null until a
+/// page cursor is known, otherwise the boundary generation.
+pub fn history_index_readable_generation(state: HistoryIndexState, thread_id: str) -> Option<u64> {
+    if thread_id.is_empty() { return .None }
+    if history_index_page_cursor(state, thread_id) == .Unknown { return .None }
+    let .Some(boundary) = history_index_boundary(state, thread_id) else { return .None }
+    .Some(boundary.generation)
+}
+
+pub fn history_index_is_item(item: Item) -> bool {
+    if !item.parent.is_empty() { return false }
+    item.kind == "user_message" || item.kind == "assistant_message" ||
+        item.kind == "image_view" || item.kind == "tool_call" ||
+        item.kind == "mcp_tool_call" || item.kind == "dynamic_tool_call" ||
+        item.kind == "command_execution" || item.kind == "file_change" ||
+        item.kind == "web_search"
+}
+
+/// Newer copies replace rows in place; unknown rows are appended.
+pub fn history_index_overlay_items(base: Vec<Item>, newer: Vec<Item>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..base.len() { out.push(base[i].clone()) }
+    for i in 0..newer.len() {
+        let item = newer[i].clone()
+        let found = for j in 0..out.len() {
+            if out[j].id == item.id {
+                out[j] = item.clone()
+                break true
+            }
+        } else { false }
+        if !found { out.push(item) }
+    }
+    move out
+}
+
+/// Rows dropped from the live window move into an existing index entry (and
+/// stay across publishes/retries), newest copy winning by id.
+pub fn history_index_index_trimmed_items(mut state: HistoryIndexState, thread_id: str,
+    items: Vec<Item>) {
+    let .Some(current) = history_index_entry(state, thread_id) else { return }
+    let added: Vec<Item> = []
+    for i in 0..items.len() {
+        if history_index_is_item(items[i]) { added.push(items[i].clone()) }
+    }
+    if added.is_empty() { return }
+    let overlaid = history_index_overlay_items(current.items, added)
+    let trimmed = history_index_overlay_items(current.trimmed, added)
+    history_index_set_entry(mut state, thread_id, HistoryIndexEntry {
+        status: current.status,
+        items: overlaid,
+        generation: current.generation,
+        walk: current.walk,
+        trimmed,
+        has_trimmed: true
+    })
+}
+
+/// Live-window trimming also marks the read proof for rebase when an ordinary
+/// anchor left the window; it keeps the generation and any existing index.
+pub fn history_index_note_live_trim(mut state: HistoryIndexState, thread_id: str,
+    items: Vec<Item>, removed_ordinary_anchor: bool) {
+    history_index_index_trimmed_items(mut state, thread_id, items)
+    if !removed_ordinary_anchor { return }
+    let _ = history_index_boundary_ensure(mut state, thread_id)
+    let .Some(slot) = hi_boundary_slot(state, thread_id) else { return }
+    state.boundaries[slot].boundary.needs_rebase = true
+    state.boundaries[slot].boundary.scan_before = .None
+}
+
+/// Publish one walk state, preserving rows trimmed since the same read proof
+/// and overlaying them onto the accumulated older rows.
+pub fn history_index_publish(mut state: HistoryIndexState, thread_id: str,
+    status: HistoryIndexStatus, items: Vec<Item>, generation: u64, walk: u64) {
+    let trimmed: Vec<Item> = []
+    let has_trimmed = false
+    let final_items = items.clone()
+    let .Some(current) = history_index_entry(state, thread_id) else {
+        history_index_set_entry(mut state, thread_id, HistoryIndexEntry {
+            status, items: final_items, generation, walk
+        })
+        return
+    }
+    let boundary_current = match history_index_boundary(state, thread_id) {
+        .Some(boundary) => boundary.generation == generation && current.generation == generation,
+        .None => false
+    }
+    if boundary_current && current.has_trimmed {
+        trimmed = current.trimmed.clone()
+        has_trimmed = true
+        final_items = history_index_overlay_items(final_items, current.trimmed)
+    }
+    history_index_set_entry(mut state, thread_id, HistoryIndexEntry {
+        status, items: final_items, generation, walk, trimmed, has_trimmed
+    })
+}
+
+priv fn hi_str_lists_equal(left: Vec<str>, right: Vec<str>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i] != right[i] { return false }
+    }
+    true
+}
+
+pub fn history_index_merged_ids_cache_len(state: HistoryIndexState) -> u64 {
+    state.merged_ids_caches.len()
+}
+
+pub fn history_index_merged_rows_cache_len(state: HistoryIndexState) -> u64 {
+    state.merged_rows_caches.len()
+}
+
+priv fn hi_live_signature(items: Vec<Item>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let sig = "${item.id}|${item.revision}|${item.kind}|${item.status}|${item.parent}|${std.json.encode(item.payload)}|${std.json.encode(item.text)}|${std.json.encode(item.caption)}|${std.json.encode(item.elapsed)}|${std.json.encode(item.timestamp)}|${std.json.encode(item.turn_start)}|${std.json.encode(item.turn_end)}|${std.json.encode(item.worked_label)}|${item.authoritative}"
+        for j in 0..item.streams.len() {
+            let stream = item.streams[j].clone()
+            sig.push("|${stream.role}:${stream.revision}:${stream.dropped}:${std.json.encode(stream.materialize())}:${std.json.encode(stream.prefix)}")
+        }
+        out.push(move sig)
+    }
+    move out
+}
+
+priv fn hi_live_ids_contain(ids: Vec<str>, id: str) -> bool {
+    for i in 0..ids.len() {
+        if ids[i] == id { return true }
+    }
+    false
+}
+
+priv fn hi_older_filtered(entry: HistoryIndexEntry, live_ids: Vec<str>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..entry.items.len() {
+        if !hi_live_ids_contain(live_ids, entry.items[i].id.clone()) {
+            out.push(entry.items[i].clone())
+        }
+    }
+    move out
+}
+
+priv fn hi_touch_ids_cache(mut state: HistoryIndexState, slot: u64, index: u64) {
+    if index == slot { return }
+    let .Some(entry) = state.merged_ids_caches.try_remove(slot) else { return }
+    state.merged_ids_caches.push(entry)
+}
+
+priv fn hi_touch_rows_cache(mut state: HistoryIndexState, slot: u64, index: u64) {
+    if index == slot { return }
+    let .Some(entry) = state.merged_rows_caches.try_remove(slot) else { return }
+    state.merged_rows_caches.push(entry)
+}
+
+priv fn hi_merged_pass_through(item_ids: Vec<str>, items_by_id: Vec<Item>) -> HistoryIndexMergedView {
+    HistoryIndexMergedView { item_ids:item_ids.clone(), items_by_id:items_by_id.clone() }
+}
+
+/// Merge indexed older rows ahead of the live window, bounded to an eight-thread
+/// LRU cache for merged ids and another for merged rows. A stale or empty entry
+/// returns the live view unchanged. Item ids keep their revision while only the
+/// live items map changes.
+pub fn history_index_merged_view(mut state: HistoryIndexState, thread_id: str,
+    item_ids: Vec<str>, items_by_id: Vec<Item>,
+    entry_opt: Option<HistoryIndexEntry>) -> HistoryIndexMergedView {
+    let .Some(entry) = entry_opt else {
+        return hi_merged_pass_through(item_ids, items_by_id)
+    }
+    if entry.items.is_empty() {
+        return hi_merged_pass_through(item_ids, items_by_id)
+    }
+    let boundary_current = match history_index_boundary(state, thread_id) {
+        .Some(boundary) => boundary.generation == entry.generation,
+        .None => false
+    }
+    if !boundary_current {
+        return hi_merged_pass_through(item_ids, items_by_id)
+    }
+
+    let ids_slot: Option<u64> = for i in 0..state.merged_ids_caches.len() {
+        if state.merged_ids_caches[i].thread_id == thread_id {
+            break Option.Some(i)
+        }
+    } else { .None }
+    let ids_reused = false
+    let merged_ids: Vec<str> = []
+    let ids_revision = 0u64
+    let ids_hit_slot = 0u64
+    let have_hit = false
+    if ids_slot is .Some(slot) {
+        let cache = state.merged_ids_caches[slot].clone()
+        if cache.entry_generation == entry.generation && cache.entry_revision == entry.revision &&
+            hi_str_lists_equal(cache.live_ids, item_ids) {
+            ids_reused = true
+            merged_ids = cache.merged_ids
+            ids_revision = cache.revision
+            ids_hit_slot = slot
+            have_hit = true
+        }
+    }
+    if have_hit {
+        let ids_tail = state.merged_ids_caches.len() - 1
+        hi_touch_ids_cache(mut state, ids_hit_slot, ids_tail)
+    } else {
+        let older = hi_older_filtered(entry, item_ids)
+        if older.is_empty() {
+            // No older rows survive the live window; keep the live view.
+            merged_ids = item_ids.clone()
+        } else {
+            for i in 0..older.len() { merged_ids.push(older[i].id.clone()) }
+            for i in 0..item_ids.len() { merged_ids.push(item_ids[i].clone()) }
+        }
+        ids_revision = state.next_cache_revision
+        state.next_cache_revision += 1
+        if ids_slot is .Some(slot) { let _ = state.merged_ids_caches.try_remove(slot) }
+        state.merged_ids_caches.push(HistoryIndexMergedIdsCache {
+            thread_id: thread_id.clone(), live_ids: item_ids.clone(),
+            entry_generation: entry.generation, entry_revision: entry.revision,
+            merged_ids: merged_ids.clone(), revision: ids_revision
+        })
+        while state.merged_ids_caches.len() > HISTORY_INDEX_MAX_MERGED_CACHES {
+            let _ = state.merged_ids_caches.try_remove(0)
+        }
+    }
+
+    let older_filtered = hi_older_filtered(entry, item_ids)
+    if older_filtered.is_empty() {
+        return HistoryIndexMergedView {
+            item_ids: merged_ids, items_by_id:items_by_id.clone(), entry_applied: true,
+            ids_reused, rows_reused: false, item_ids_revision: ids_revision
+        }
+    }
+
+    let signature = hi_live_signature(items_by_id)
+    let rows_slot: Option<u64> = for i in 0..state.merged_rows_caches.len() {
+        if state.merged_rows_caches[i].thread_id == thread_id {
+            break Option.Some(i)
+        }
+    } else { .None }
+    if rows_slot is .Some(slot) {
+        let cache = state.merged_rows_caches[slot].clone()
+        if cache.entry_generation == entry.generation && cache.entry_revision == entry.revision &&
+            cache.item_ids_revision == ids_revision &&
+            hi_str_lists_equal(cache.live_signature, signature) {
+            let rows_tail = state.merged_rows_caches.len() - 1
+            hi_touch_rows_cache(mut state, slot, rows_tail)
+            return HistoryIndexMergedView {
+                item_ids: merged_ids, items_by_id: cache.items, entry_applied: true,
+                ids_reused, rows_reused: true, item_ids_revision: ids_revision
+            }
+        }
+    }
+    let rows: Vec<Item> = []
+    for i in 0..older_filtered.len() { rows.push(older_filtered[i].clone()) }
+    for i in 0..items_by_id.len() {
+        let live = items_by_id[i].clone()
+        let found = for j in 0..rows.len() {
+            if rows[j].id == live.id {
+                rows[j] = live.clone()
+                break true
+            }
+        } else { false }
+        if !found { rows.push(live) }
+    }
+    if rows_slot is .Some(slot) { let _ = state.merged_rows_caches.try_remove(slot) }
+    state.merged_rows_caches.push(HistoryIndexMergedRowsCache {
+        thread_id: thread_id.clone(), live_signature: signature,
+        entry_generation: entry.generation, entry_revision: entry.revision,
+        item_ids_revision: ids_revision, items: rows.clone()
+    })
+    while state.merged_rows_caches.len() > HISTORY_INDEX_MAX_MERGED_CACHES {
+        let _ = state.merged_rows_caches.try_remove(0)
+    }
+    HistoryIndexMergedView {
+        item_ids: merged_ids, items_by_id: rows, entry_applied: true,
+        ids_reused, rows_reused: false, item_ids_revision: ids_revision
+    }
+}

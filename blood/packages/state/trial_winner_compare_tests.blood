@@ -1,0 +1,104 @@
+namespace state
+
+test "winner publication rejects comparison when a candidate leaves its recorded branch" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.None))?
+    let g = TrialWinnerCompare.new()
+    let selection = JudgeReviewSelection {
+        agent_kind: "sample", model: "example", effort: .None, fast: .Some(false), mode: .None
+    }
+    assert trial_winner_compare_start(mut g, mut c, j, x, "experiment-1", .Some(selection))
+    assert g.active && g.status == .Checking
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert status_req.operation == "procedure-call" && status_req.path == "/api/git/call"
+    assert protocol.call_name(status_req.body)? == "getGitStatus"
+    let status_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(status_req.body), "payload")?)
+    assert status_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo/one"
+    assert c.accept(status_req, 200, twt_git_status_json("other", false), "")
+    assert trial_winner_compare_update(mut g, mut c, mut j, mut x)
+    assert !g.active && g.status == .BranchChanged && g.error_kind == .BranchChanged
+    assert g.error == "A candidate is no longer on its experiment branch."
+    assert g.error_thread_id == "thread-1"
+    assert g.judge_start_calls == 0 && !g.judge_started
+    assert !j.active && j.phase == .Idle && j.queue.is_empty() && j.inflight.is_empty()
+    assert c.take().is_none()
+    assert x.records[0].crown is .None
+}
+
+test "winner publication rejects comparison when the second candidate leaves its recorded branch" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.None))?
+    let g = TrialWinnerCompare.new()
+    assert trial_winner_compare_start(mut g, mut c, j, x, "experiment-1", .None)
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert protocol.call_name(first_req.body)? == "getGitStatus"
+    assert c.accept(first_req, 200, twt_git_status_json("poracode/one", false), "")
+    assert trial_winner_compare_update(mut g, mut c, mut j, mut x)
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert protocol.call_name(second_req.body)? == "getGitStatus"
+    let second_payload = std.json.Cursor.new(protocol.field_json(std.json.Cursor.new(second_req.body), "payload")?)
+    assert second_payload.field("projectLocation")?.field("path")?.as_str()? == "/repo/two"
+    assert c.accept(second_req, 200, twt_git_status_json("other", false), "")
+    assert trial_winner_compare_update(mut g, mut c, mut j, mut x)
+    assert !g.active && g.status == .BranchChanged && g.error_thread_id == "thread-2"
+    assert g.judge_start_calls == 0 && !g.judge_started && !j.active
+    assert c.take().is_none()
+}
+
+test "verifies every candidate branch before starting the judge" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    twt_add_agent(mut c)?
+    let x = twt_seed(mut c, twt_experiment(.None))?
+    let g = TrialWinnerCompare.new()
+    let selection = JudgeReviewSelection {
+        agent_kind: "sample", model: "example", effort: .Some("low"),
+        fast: .Some(false), mode: .Some(.Changes)
+    }
+    assert trial_winner_compare_start(mut g, mut c, j, x, "experiment-1", .Some(selection))
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert c.accept(first_req, 200, twt_git_status_json("poracode/one", false), "")
+    assert trial_winner_compare_update(mut g, mut c, mut j, mut x)
+    assert g.active && g.judge_start_calls == 0
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert c.accept(second_req, 200, twt_git_status_json("poracode/two", false), "")
+    assert trial_winner_compare_update(mut g, mut c, mut j, mut x)
+    assert !g.active && g.status == .Accepted && g.judge_started && g.judge_start_calls == 1
+    assert j.active && j.phase == .WaitingDesktop && j.mode == .Changes
+    assert j.judge_agent_kind == "sample" && j.judge_model == "example"
+    assert j.judge_effort is .Some(low) && low == "low"
+    assert j.judge_fast is .Some(fast) && fast == false
+    let .Some(req) = judge_review_take_desktop_request(mut j, mut c) else { assert false; return }
+    assert req.kind == .JudgeSnapshot && req.operation == "judgeExperimentSnapshot"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("agentKind")?.as_str()? == "sample"
+    assert payload.field("mode")?.as_str()? == "changes"
+    let selected = payload.field("selection")?
+    assert selected.field("model")?.as_str()? == "example"
+    assert selected.field("effort")?.as_str()? == "low"
+    assert selected.field("fast")?.as_bool()? == false
+    assert payload.get_field("model")?.is_none() && payload.get_field("effort")?.is_none()
+    assert c.take().is_none()
+}
+
+test "drops branch preflight on connection authority change without starting the judge" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    twt_add_agent(mut c)?
+    let x = twt_seed(mut c, twt_experiment(.None))?
+    let g = TrialWinnerCompare.new()
+    assert trial_winner_compare_start(mut g, mut c, j, x, "experiment-1", .None)
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "getGitStatus"
+    c.epoch += 1
+    assert trial_winner_compare_update(mut g, mut c, mut j, mut x)
+    assert !g.active && g.status == .Stale && g.error_kind == .Stale
+    assert g.judge_start_calls == 0 && !g.judge_started && !j.active
+    assert c.take().is_none()
+}

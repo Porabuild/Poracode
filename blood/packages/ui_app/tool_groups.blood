@@ -1,8 +1,11 @@
 namespace ui_app
 
 priv fn category_glyph(entry: state.ActivityCount) -> hero.theme.IconName {
-    if entry.category == .View { return if entry.image { .Image } else { .Eye } }
-    tool_icon(entry.category)
+    if entry.category == .View && entry.image { return .Image }
+    match entry.category {
+        .View => .Eye, .Search => .Search, .Edit => .Pencil, .Command => .Terminal
+        .Plan => .ListChecks, .Thought => .Sparkles, .Mcp | .Tool => .Wrench
+    }
 }
 
 priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: hero.core.RgbaColor) {
@@ -87,28 +90,57 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
     }
 }
 
-pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32, context: TurnContext) {
+/// One row of an open group and its piece of the dashed rail. The dashes only
+/// need a known height, so an open body continues them as a thin line.
+priv fn railed(s: Model, mut v: ui.View<Msg>, key: str, index: u64, open: bool, height: f32, draw: |mut ui.View<Msg>| -> ()) {
+    let t = page_theme(s)
+    v.row_at(key, index, ui.Box { pad: ui.Insets { left: 22.0 } }) { mut v =>
+        if open {
+            v.rect("rail", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.border)) }) })
+        } else {
+            v.canvas_static("rail", ui.Size { w: 1.0, h: height }) { mut ctx =>
+                let pen = ui.canvas.StrokeStyle { width: 1.0, ink: hero.ink(t.border) }
+                let y = 0.0f32
+                while y < height {
+                    ctx.line(ui.canvas.Pt.new(0.5, y), ui.canvas.Pt.new(0.5, std.f32.min(height, y + 3.0)), pen)
+                    y += 5.0
+                }
+            }
+        }
+        v.col("inside", ui.Box { w: .Fill, pad: ui.Insets { left: 10.0, bottom: 2.0 } }) { mut v => draw(mut v) }
+    }
+}
+
+pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32) {
+    let t = page_theme(s)
     let items = s.connection.timeline.items
+    let revision = s.connection.timeline.revision
     let over = group.segments.len() > 8 && group.shared.is_empty()
+    let room = std.f32.max(1.0, width - 37.0)
+    let height = std.f32.max(18.0, std.f32.ceil(call_size(s) * 1.25) + 4.0) + 2.0
     if over {
-        v.row_at("more", group.first, ui.Box { align: .Center }) { mut v =>
-            app_button(s,mut v,"toggle",s.catalog.text(if group.all { "Show less" } else { "Show all" }),s.theme,
-                hero.Button { variant: .Ghost, size: .Sm }, Msg.AllSegments { index, revision: s.connection.timeline.revision })
+        railed(s, mut v, "more", group.first, false, 20.0) { mut v =>
+            app_button(s, mut v, "toggle", s.catalog.text(if group.all { "Show less" } else { "Show all" }), t,
+                hero.Button { variant: .Ghost, size: .Sm }, Msg.AllSegments { index, revision })
         }
     }
     let start = if over && !group.all { group.segments.len() - 8 } else { 0u64 }
     for k in start..group.segments.len() {
         let segment = group.segments[k]
-        if segment.edits > 1 && group.shared.is_empty() {
-            v.col_at("run", segment.first, ui.Box {}) { mut v =>
-                action(mut v, "toggle", segment.label, segment.label, s.theme, ActionStyle {
-                    icon: .Some(.Pencil), muted: true, trailing: .Some(if segment.expanded { .ChevronDown } else { .ChevronRight })
-                }, Msg.ExpandSegment { index, part: k, revision: s.connection.timeline.revision })
+        if segment.edits > 1 && group.shared.is_empty() && segment.row is .Some(row) {
+            railed(s, mut v, "run", segment.first, false, height) { mut v =>
+                call_line(s, mut v, "header", row, CallShape { grouped: true, open: segment.expanded, width: room },
+                    .Some(.ExpandSegment { index, part: k, revision }))
             }
             if !segment.expanded { continue }
         }
         for i in segment.first..segment.end {
-            v.col_at("item", i, ui.Box {}) { mut v => block(s,mut v,i,items[i],width,context) }
+            let item = items[i]
+            let open = if item.kind == "reasoning" { item.unfolded } else { item.tool is .Some(tool) && tool.expanded }
+            railed(s, mut v, "item", i, open, height) { mut v =>
+                if item.kind == "reasoning" { thought_row(s, mut v, i, item, room, true) }
+                else if item.tool is .Some(tool) { tool_row(s, mut v, i, item, tool, room, true) }
+            }
         }
     }
 }

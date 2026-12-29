@@ -107,7 +107,7 @@ priv fn gh_ui_dispatch_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme
             }
             if loading {
                 v.row("loading", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
-                    hero.spinner(mut v, "spinner", "", t, .Default, 14.0)
+                    pixel_loader(s, mut v, "spinner", 14.0, t.muted)
                     hero.text(mut v, "label", s.catalog.text("Loading workflow inputs"), t, hero.Text { size: 12.0, muted: true })
                 }
             } else if selected_def is .None {

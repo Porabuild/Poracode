@@ -1,0 +1,370 @@
+/// Menus of the list's headers, and the questions asked before a worktree or a
+/// whole group of conversations is deleted.
+namespace ui_app
+
+pub struct GroupRemoval {
+    pub target: MenuTarget = .Closed
+    pub members: Vec<str> = []
+    pub title: str = ""
+    /// Some of a group's conversations have a worktree of their own.
+    pub worktrees: bool = false
+    pub anchor: ui.Rect = ui.Rect.zero()
+    pub loss: state.WorktreeLoss = state.WorktreeLoss.new()
+    origin: ui.Id = ui.Id.none()
+    owner: Option<state.CatalogAuthority> = .None
+}
+
+@derive(Copy)
+pub enum GroupRemovalEvent { Confirm, Close }
+
+fn GroupRemoval.asking(r: GroupRemoval) -> bool { !(r.target is .Closed) }
+
+fn Model.group_members(s: Model, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in s.side.facts_view() { if row.group_id == id { out.push(row.id.clone()) } }
+    out
+}
+
+priv fn Model.worktree_members(s: Model, project: str, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in s.connection.workspace.threads { if !row.archived && row.project == project && row.worktree == path { out.push(row.id.clone()) } }
+    out
+}
+
+/// A conversation that is not done yet.
+priv fn Model.any_open(s: Model, members: Vec<str>) -> bool {
+    members.any { id => s.thread_row(id) is .Some(i) && !s.connection.workspace.threads[i].done }
+}
+
+/// Every workspace, and the choice that shows a project in all of them.
+priv fn workspace_entries(s: Model, project: str) -> Vec<MenuEntry> {
+    let current = s.workspaces.assignment_for(project)
+    let out: Vec<MenuEntry> = []
+    for space in s.workspaces.filter.names {
+        out.push(MenuEntry { id: "workspace:${space.id}", label: space.name.clone(), disabled: space.id == current })
+    }
+    out.push(MenuEntry { id: "workspace:", label: s.catalog.text("All workspaces").to_owned(), disabled: current.is_empty() })
+    out
+}
+
+priv fn Model.can_sync(s: Model, project: str) -> bool {
+    let git = state.row_git(s.connection.workspace, s.project_checkout(project))
+    !state.row_sync_command(git.ahead, git.behind).is_empty() && !s.row_sync.busy(project, "")
+}
+
+priv fn Model.sync_project(mut s: Model, id: str) {
+    let git = state.row_git(s.connection.workspace, s.project_checkout(id))
+    let .Some(at) = s.connection.workspace.projects.find_index { row => row.id == id } else { return }
+    let project = s.connection.workspace.projects[at].clone()
+    let _ = s.row_sync.begin(mut s.connection, project, "", git)
+}
+
+priv fn project_off(project: state.Project) -> bool { std.json.Cursor.new(project.raw).bool_or("disabled", false) ?? false }
+
+/// Follow a project being switched off or removed. A project that is gone
+/// takes its open conversation or draft with it.
+fn Model.reconcile_projects(mut s: Model) {
+    if s.projects.pending.is_none() { return }
+    if !s.projects.reconcile(mut s.connection) || s.projects.pending.is_some() { return }
+    s.side_changed()
+    if !s.projects.error.is_empty() {
+        let error = std.mem.replace(mut s.projects.error, "")
+        // The host explains itself in words; the client's own reasons are codes.
+        s.command_feedback = if error.contains(" ") { move error } else { s.catalog.text("Couldn't save this change on the host. Check your connection and permissions, then try again.").to_owned() }
+        return
+    }
+    if s.projects.last_kind != "remove-project" || !s.projects.last_applied { return }
+    let gone = s.projects.last_project.clone()
+    let viewed = s.thread_row(s.connection.timeline.thread)
+    let open = s.page == .Conversation && (viewed.is_none() || (viewed is .Some(i) && s.connection.workspace.threads[i].project == gone))
+    if open || ((s.page == .Draft || s.page == .Start) && s.selected_project == gone) { s.selected_project = ""; s.page = .Start }
+}
+
+fn side_menu_entries(s: Model, target: MenuTarget) -> Vec<MenuEntry> {
+    let out: Vec<MenuEntry> = []
+    let blocked = !s.connection.permits("thread-command") || s.connection.awaiting_baseline()
+    match target {
+        .Worktree { project, path } => {
+            let members = s.worktree_members(project, path)
+            if members.is_empty() { return out }
+            out.push(menu_item(s, "new-in-worktree", "New Thread in Worktree", .Builtin(.Plus)))
+            out.push(menu_item(s, "git-review", "Review Changes", .Builtin(.GitBranch)))
+            out.push(MenuEntry { disabled: blocked || !s.any_open(members), ..menu_item(s, "mark-all-done", "Mark All Done", .Extra(.CircleCheck)) })
+            let run = run_entries(s, project, path)
+            if !run.is_empty() { out.push(MenuEntry { items: move run, ..menu_item(s, "run-action", "Run", .Builtin(.Play)) }) }
+            out.push(MenuEntry { disabled: blocked, tone: .Danger, ..menu_item(s, "delete-worktree", "Delete Worktree", .Builtin(.Trash2)) })
+        }
+        .Group { id } => {
+            if s.trials.record(id).is_some() { return out }
+            let members = s.group_members(id)
+            if members.is_empty() { return out }
+            out.push(MenuEntry { disabled: blocked, ..menu_item(s, "rename-group", "Rename Group", .Builtin(.Pencil)) })
+            out.push(MenuEntry { disabled: blocked || !s.any_open(members), ..menu_item(s, "mark-all-done", "Mark All Done", .Extra(.CircleCheck)) })
+            out.push(MenuEntry { separator: true })
+            out.push(MenuEntry { disabled: blocked, tone: .Warning, ..menu_item(s, "archive-all", "Archive All", .Builtin(.Archive)) })
+            out.push(MenuEntry { id: "ungroup-all", label: s.catalog.text("Ungroup All").to_owned(), disabled: blocked, tone: .Warning })
+        }
+        .Project { id } => {
+            if state.sidebar_rows_is_home_id(id) { return out }
+            out.push(menu_item(s, "project-settings", "Project Settings", .Builtin(.Settings2)))
+            let .Some(at) = s.connection.workspace.projects.find_index { row => row.id == id } else { return [] }
+            let off = project_off(s.connection.workspace.projects[at])
+            if !off {
+                out.push(menu_item(s, "open-terminal", "Open terminal", .Extra(.SquareTerminal)))
+                out.push(MenuEntry { items: [
+                    menu_item(s, "git-review", "Review Changes", .Extra(.FileDiff))
+                    menu_item(s, "github-actions", "GitHub Actions", .Extra(.Workflow))
+                    MenuEntry { disabled: !s.can_sync(id), ..menu_item(s, "git-sync", "Sync", .Builtin(.RefreshCw)) }
+                ], ..menu_item(s, "git", "Git", .Extra(.GitFork)) })
+                let run = run_entries(s, id, "")
+                if !run.is_empty() { out.push(MenuEntry { items: move run, ..menu_item(s, "run-action", "Run", .Builtin(.Play)) }) }
+            }
+            if s.workspaces.filter.names.len() > 1 { out.push(MenuEntry { items: workspace_entries(s, id), ..menu_item(s, "move-to-workspace", "Move to Workspace", .Builtin(.Layers)) }) }
+            let stuck = !s.connection.permits("project-command") || s.projects.is_busy()
+            out.push(MenuEntry { disabled: stuck, ..menu_item(s, "toggle-disabled", if off { "Enable Project" } else { "Disable Project" }, if off { .Builtin(.Power) } else { .Extra(.PowerOff) }) })
+            out.push(MenuEntry { disabled: stuck, tone: .Danger, ..menu_item(s, "remove-project", "Remove Project", .Builtin(.Trash2)) })
+        }
+        .Pulls { thread } => {
+            let .Some(i) = s.thread_row(thread) else { return out }
+            for link in state.linked_pulls(s.connection.workspace.threads[i]) {
+                out.push(MenuEntry { id: link.url.clone(), label: "#${link.number} ${link.title}", icon: .Some(.Builtin(.GitPullRequest)) })
+            }
+        }
+        .List => {
+            let sort = s.mobile_sort
+            out.push(MenuEntry { chosen: .Some(sort == .Updated), ..menu_item(s, "updated", "Sort by last updated", .Extra(.ArrowDownUp)) })
+            out.push(MenuEntry { chosen: .Some(sort == .Created), ..menu_item(s, "created", "Sort by created", .Extra(.CalendarClock)) })
+            out.push(MenuEntry { chosen: .Some(sort == .Manual), ..menu_item(s, "manual", "Manual order", .Builtin(.GripVertical)) })
+            out.push(MenuEntry { separator: true })
+            out.push(MenuEntry { chosen: .Some(s.side.grouped), ..menu_item(s, "grouped", "Grouped by project", .Extra(.ListTree)) })
+            out.push(MenuEntry { chosen: .Some(!s.side.grouped), ..menu_item(s, "flat", "Flat list", .Builtin(.List)) })
+        }
+        _ => ()
+    }
+    out
+}
+
+fn Model.side_menu_choice(mut s: Model, target: MenuTarget, choice: str, anchor: ui.Rect, origin: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    match target {
+        .Worktree { project, path } => {
+            if run_choice(project, path, choice) is .Some(event) { cmds.send(event); return }
+            let members = s.worktree_members(project, path)
+            match choice {
+                "new-in-worktree" => {
+                    let branch = s.group_title(target)
+                    s.close_navigation()
+                    s.draft_in_worktree(project, path, branch)
+                }
+                "git-review" => s.open_side_panel(project, path, false)
+                "mark-all-done" => s.finish_all(members)
+                "delete-worktree" => {
+                    let title = s.group_title(target)
+                    s.request_group_removal(target, members, title, anchor, origin)
+                }
+                _ => ()
+            }
+        }
+        .Group { id } => {
+            let members = s.group_members(id)
+            match choice {
+                "rename-group" => {
+                    let name = s.group_title(target)
+                    s.begin_group_rename(id, name, origin, mut cmds)
+                }
+                "mark-all-done" => s.finish_all(members)
+                "archive-all" => s.archive_side_group(members)
+                "ungroup-all" => {
+                    s.prepare_thread_commands()
+                    for member in members { let _ = state.command_lifecycle_ungroup(mut s.connection, mut s.thread_commands, member) }
+                    s.reconcile_thread_commands()
+                }
+                _ => ()
+            }
+        }
+        .Project { id } => {
+            if run_choice(id, "", choice) is .Some(event) { cmds.send(event); return }
+            match choice {
+                "project-settings" => {
+                    s.selected_project = id.clone()
+                    s.open_project_options()
+                }
+                "open-terminal" => s.open_side_terminal(id, "")
+                "git-review" => s.open_side_panel(id, "", false)
+                "github-actions" => { cmds.send(.GitHubActions(.Open)); cmds.send(.GitHubActions(.SelectProject { id: id.clone() })) }
+                "git-sync" => s.sync_project(id)
+                "toggle-disabled" => for row in s.connection.workspace.projects {
+                    if row.id == id { let off = project_off(row); let _ = s.projects.set_disabled(mut s.connection, id, !off); break }
+                }
+                "remove-project" => { let _ = s.projects.remove_project(mut s.connection, id) }
+                _ => if choice.starts_with("workspace:") { let _ = s.workspaces.assign_project(mut s.connection, id, choice[10..choice.len()].clone()) }
+            }
+        }
+        .Pulls { .. } => { let _ = gh_ui_open_external(mut s, choice) }
+        .List => match choice {
+            "updated" => s.sort_side_list(.Updated)
+            "created" => s.sort_side_list(.Created)
+            "manual" => s.sort_side_list(.Manual)
+            "grouped" => s.lay_out_side_list(true)
+            "flat" => s.lay_out_side_list(false)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+fn Model.sort_side_list(mut s: Model, mode: state.SidebarRowsSortMode) {
+    if s.mobile_sort == mode { return }
+    s.mobile_sort = mode
+    s.side_changed()
+}
+
+fn Model.lay_out_side_list(mut s: Model, grouped: bool) {
+    if s.side.grouped == grouped { return }
+    s.side.grouped = grouped
+    s.side_changed()
+}
+
+priv fn Model.group_title(s: Model, target: MenuTarget) -> str {
+    for row in s.side.rows {
+        match target {
+            .Worktree { path, .. } => if row.kind == .Worktree && row.id == path { return row.title.clone() }
+            .Group { id } => if row.kind == .Group && row.id == id { return row.title.clone() }
+            _ => return ""
+        }
+    }
+    if target is .Worktree { path, .. } { protocol.file_tabs_basename(path) } else { "" }
+}
+
+priv fn Model.finish_all(mut s: Model, members: Vec<str>) {
+    let now = protocol.iso_from_ms(s.connection.wall_ms)
+    s.prepare_thread_commands()
+    for id in members {
+        let .Some(i) = s.thread_row(id) else { continue }
+        if s.connection.workspace.threads[i].done || !s.ordinary_thread(id) { continue }
+        if state.command_lifecycle_toggle_mark_done(mut s.connection, mut s.thread_commands, id, now) { s.leave_removed_thread(id) }
+    }
+    s.reconcile_thread_commands()
+}
+
+fn Model.request_group_removal(mut s: Model, target: MenuTarget, members: Vec<str>, title: str, anchor: ui.Rect, origin: ui.Id) {
+    if s.connection.phase != .Live || members.is_empty() { return }
+    s.group_removal.loss.cancel(mut s.connection)
+    let worktrees = false
+    for id in members {
+        if s.thread_row(id) is .Some(i) && !s.connection.workspace.threads[i].worktree.is_empty() { worktrees = true }
+    }
+    s.group_removal = GroupRemoval {
+        target: target.clone(), members: members.clone(), title: title.clone(), worktrees, anchor, origin
+        owner: .Some(state.CatalogAuthority.capture(s.connection))
+    }
+    if target is .Worktree { project, path } { s.group_removal.loss.begin(mut s.connection, project, path) }
+}
+
+fn Model.close_group_removal(mut s: Model) {
+    s.group_removal.loss.cancel(mut s.connection)
+    s.group_removal = GroupRemoval {}
+}
+
+/// The question goes away with what it is about.
+fn Model.reconcile_group_removal(mut s: Model) {
+    if !s.group_removal.asking() { return }
+    let owned = s.group_removal.owner is .Some(owner) && owner.matches(s.connection)
+    let left = s.group_removal.members.any { id => s.thread_row(id).is_some() }
+    if !owned || !left { s.close_group_removal(); return }
+    let _ = s.group_removal.loss.update(mut s.connection)
+}
+
+fn Model.group_removal_event(mut s: Model, event: GroupRemovalEvent, mut cmds: ui.Cmds<Msg>) {
+    if !s.group_removal.asking() { return }
+    match event {
+        .Close => {
+            let origin = s.group_removal.origin
+            s.close_group_removal()
+            if !origin.is_none() { cmds.focus(origin.child("open")) }
+        }
+        .Confirm => {
+            if s.group_removal.loss.busy() { return }
+            let target = s.group_removal.target.clone()
+            let members = s.group_removal.members.clone()
+            let consent = s.group_removal.loss.consent()
+            s.close_group_removal()
+            let now = protocol.iso_from_ms(s.connection.wall_ms)
+            s.prepare_thread_commands()
+            let sent = match target {
+                .Worktree { project, path } => {
+                    // Whoever joined the worktree since goes with it.
+                    let current = s.worktree_members(project, path)
+                    s.thread_commands.confirmed_work = move consent
+                    let sent = state.command_lifecycle_delete_worktree_group(mut s.connection, mut s.thread_commands, project, path, current, now)
+                    s.thread_commands.confirmed_work = ""
+                    sent
+                }
+                _ => {
+                    let ids: Vec<str> = []
+                    for id in members { if s.ordinary_thread(id) { ids.push(id.clone()) } }
+                    state.command_lifecycle_delete_threads_and_owned_worktrees(mut s.connection, mut s.thread_commands, ids, now)
+                }
+            }
+            if sent { for id in members { s.leave_removed_thread(id) } }
+            s.reconcile_thread_commands()
+        }
+    }
+}
+
+priv fn removal_question(s: Model) -> (str, str, str) {
+    let removal = s.group_removal
+    if !(removal.target is .Worktree { .. }) {
+        let body = if removal.worktrees { "All threads and their worktrees will be permanently deleted." }
+            else { "All threads in this group will be permanently deleted." }
+        return (s.catalog.text("Delete thread group?").to_owned(), s.catalog.text(body).to_owned(), s.catalog.text("Delete").to_owned())
+    }
+    let count = removal.members.len()
+    if removal.loss.keeps_all() {
+        let text = state.plural_text(s.catalog,
+            r#"This closes {0, plural, one {# linked thread} other {# linked threads}}. The folders and branches stay."#, count)
+        return (s.catalog.text("Remove worktree?").to_owned(), text, s.catalog.text("Remove").to_owned())
+    }
+    let text = state.plural_text(s.catalog,
+        r#"This removes the worktree on "{0}" and closes {1, plural, one {# linked thread} other {# linked threads}}, then deletes the branch."#, count)
+    (s.catalog.text("Delete the {branch} worktree?").to_owned().replace("{branch}", removal.title), text.replace("{0}", removal.title)
+        s.catalog.text("Delete worktree").to_owned())
+}
+
+pub fn group_removal_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = page_theme(s)
+    let removal = s.group_removal
+    let (title, body, confirm) = removal_question(s)
+    modal(s, mut v, "delete-group", title, t, hero.Panel { width: 420.0 }, .GroupRemoval(.Close)) { mut v =>
+        hero.text(mut v, "message", body, t, hero.Text { size: 14.0, line_height: 20.0, muted: true, width: .Fill })
+        removal_details(s, mut v, t, removal.loss)
+        v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            app_button(s, mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Tertiary, size: .Sm }, .GroupRemoval(.Close))
+            app_button(s, mut v, "delete", confirm, t,
+                hero.Button { variant: .Danger, size: .Sm, disabled: removal.loss.busy() }, .GroupRemoval(.Confirm))
+        }
+    }
+}
+
+/// Confirms emptying Done, beside the button that asked.
+pub fn done_removal(s: Model, mut v: ui.View<Msg>) {
+    let .Some(header) = s.done_header() else { return }
+    let t = page_theme(s)
+    let archive = s.removes_by_archiving()
+    let title = s.catalog.text(if archive { "Archive done threads" } else { "Delete done threads" })
+    let body = s.catalog.text(if header.protected {
+        if archive { "Experiment candidates will remain; all other threads in Done will be archived." }
+        else { "Experiment candidates will remain; all other threads in Done will be permanently deleted." }
+    } else if archive { "All threads in Done will be archived." } else { "All threads in Done will be permanently deleted." })
+    app_popover(s, mut v, "clear-done", t, hero.Popover {
+        anchor: s.side.done_anchor, placement: .TopStart, width: 288.0, height: if header.protected { 128.0 } else { 108.0 }, offset: 8.0, padding: 12.0
+    }, .Side(.KeepDone)) { mut v =>
+        v.col("body", ui.Box { gap: 6.0, h: .Fill }) { mut v =>
+            hero.text(mut v, "title", title, t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
+            hero.text(mut v, "message", body, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
+            v.row("actions", ui.Box { justify: .End, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                app_button(s, mut v, "confirm", s.catalog.text(if archive { "Archive" } else { "Delete" }), t,
+                    hero.Button { variant: if archive { .Secondary } else { .Danger }, size: .Sm }, .Side(.ClearDone))
+            }
+        }
+    }
+}

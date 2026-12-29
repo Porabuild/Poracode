@@ -1,0 +1,261 @@
+namespace state
+
+pub fn history_resume_begin_snapshot_read(mut r: HistoryResumeStore, view_thread_id: str,
+    host_thread_id: str, owner: CatalogAuthority, origin: str, removed_epoch: u64) -> u64 {
+    if history_resume_read_index(r, view_thread_id) is .Some(index) {
+        let _ = r.reads.try_remove(index)
+    }
+    r.next_id += 1
+    let id = r.next_id
+    r.reads.push(HistoryResumeRead {
+        id, view_thread_id: view_thread_id.clone(), host_thread_id: host_thread_id.clone(),
+        owner: owner.clone(), origin: origin.clone(), removed_epoch
+    })
+    id
+}
+
+pub fn history_resume_cancel_snapshot_read(mut r: HistoryResumeStore,
+    view_thread_id: str, read_id: u64) -> bool {
+    let .Some(index) = history_resume_read_index(r, view_thread_id) else { return false }
+    if r.reads[index].id != read_id { return false }
+    let _ = r.reads.try_remove(index)
+    true
+}
+
+pub fn history_resume_finish_snapshot_read(mut r: HistoryResumeStore, store: BoundedHistoryStore,
+    view_thread_id: str, read_id: u64, cursor: Option<str>, snapshot_seq: u64) -> bool {
+    let .Some(index) = history_resume_read_index(r, view_thread_id) else { return false }
+    if r.reads[index].id != read_id { return false }
+    let read = r.reads[index].clone()
+    let _ = r.reads.try_remove(index)
+    if history_resume_resume_index(r, view_thread_id) is .Some(existing) {
+        let _ = r.resumes.try_remove(existing)
+    }
+    let has_cursor = if cursor is .Some(value) { !value.is_empty() } else { false }
+    if !has_cursor { return true }
+    let cursor_value = cursor.clone() ?? ""
+    let fence = history_resume_view_fence(store, view_thread_id)
+    r.next_id += 1
+    let id = r.next_id
+    r.resumes.push(HistoryResumeEntry {
+        id, view_thread_id: view_thread_id.clone(), host_thread_id: read.host_thread_id.clone(),
+        owner: read.owner.clone(), origin: read.origin.clone(), cursor: cursor_value,
+        applied_seq: std.num.max(snapshot_seq, read.applied_seq),
+        control_seq: std.num.max(snapshot_seq, read.control_seq),
+        coverage_lost: read.coverage_lost, unsafe: read.unsafe,
+        removed_epoch: fence.removed_epoch, generation: fence.generation
+    })
+    while r.resumes.len() > HISTORY_RESUME_MAX_ENTRIES { let _ = r.resumes.try_remove(0) }
+    true
+}
+
+priv fn history_resume_snapshot_cursor(row: std.json.Cursor) -> Option<str>
+    fails { std.json.Bad, protocol.Rejection } {
+    let .Some(field) = row.get_field("runtimeResumeCursor")? else { return .None }
+    if field.kind()? is .Null { fail .Invalid }
+    let value = field.as_str()?
+    if value.is_empty() { fail .Invalid }
+    .Some(move value)
+}
+
+/// Record baseline continuation after an existing bounded open/restore
+/// installed a snapshot: note the authoritative snapshot watermark, then bind
+/// a new resume entry to the current view generation (or drop the cursor when
+/// the snapshot carries none). For reads with live controls arriving during
+/// the request, prefer begin/finish around the request so those controls are
+/// accounted on the snapshot read entry.
+pub fn history_resume_note_installed_snapshot(mut r: HistoryResumeStore,
+    mut store: BoundedHistoryStore, view_thread_id: str, host_thread_id: str,
+    owner: CatalogAuthority, origin: str, runtime_resume_cursor: Option<str>,
+    snapshot_seq: u64) {
+    let fence = history_resume_view_fence(store, view_thread_id)
+    history_resume_note_baseline(mut r, mut store, view_thread_id, host_thread_id,
+        owner, origin, snapshot_seq)
+    let read_id = history_resume_begin_snapshot_read(mut r, view_thread_id, host_thread_id,
+        owner, origin, fence.removed_epoch)
+    let _ = history_resume_finish_snapshot_read(mut r, store, view_thread_id, read_id,
+        runtime_resume_cursor, snapshot_seq)
+}
+
+/// Decode a bounded snapshot branch through the shared snapshot, timeline
+/// and thread decoders. The snapshot must echo bounded reads and belong to
+/// the requested host thread.
+pub fn history_resume_decode_snapshot(text: str, expected_host_thread_id: str, seed: str)
+    -> Option<HistoryResumeSnapshot> {
+    let parsed: Option<HistoryResumeSnapshot> = try {
+        if expected_host_thread_id.is_empty() { fail protocol.Rejection.Invalid }
+        let meta = protocol.bounded_history_meta(text)?
+        if meta.negotiation != .Bounded { fail protocol.Rejection.Invalid }
+        let timeline = history(text, seed)?
+        if timeline.seq > protocol.HISTORY_MAX_SAFE_INTEGER { fail protocol.Rejection.Invalid }
+        let root = std.json.Cursor.new(text)
+        let row = thread(root.field("thread")?)?
+        if row.id != expected_host_thread_id || timeline.thread != row.id {
+            fail protocol.Rejection.Invalid
+        }
+        let snapshot_seq = root.field("snapshotSeq")?.as_u64()?
+        if snapshot_seq != timeline.seq { fail protocol.Rejection.Invalid }
+        let runtime_resume_cursor = history_resume_snapshot_cursor(root)?
+        .Some(HistoryResumeSnapshot {
+            host_thread_id: row.id.clone(), snapshot_seq, runtime_resume_cursor,
+            meta, row, timeline
+        })
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+pub fn history_resume_decode_response(text: str, expected_thread_id: str)
+    -> Option<protocol.HistoryResumeResponse> {
+    let parsed: Option<protocol.HistoryResumeResponse> = try protocol.history_resume_response(text, expected_thread_id)
+    parsed
+}
+
+priv fn history_resume_snapshot_apply(mut store: BoundedHistoryStore,
+    mut r: HistoryResumeStore, mut c: Connection, view_thread_id: str,
+    expected_host_thread_id: str, move snapshot: HistoryResumeSnapshot, owner: CatalogAuthority,
+    origin: str, last_seen_event_seq: Option<u64>) -> HistoryResumeSnapshotOutcome {
+    if !history_resume_owner_valid(owner) || !CatalogAuthority.matches(owner, c) ||
+        origin != c.origin { return .Stale }
+    if snapshot.host_thread_id != expected_host_thread_id ||
+        snapshot.row.id != expected_host_thread_id ||
+        snapshot.timeline.thread != expected_host_thread_id { return .Failed }
+    if last_seen_event_seq is .Some(seq) {
+        if snapshot.snapshot_seq < seq { return .Declined }
+    }
+    let HistoryResumeSnapshot {
+        host_thread_id, snapshot_seq, runtime_resume_cursor, meta, row, timeline
+    } = move snapshot
+    if meta.negotiation != .Bounded { return .Failed }
+    let vi = history_resume_view_ensure(mut store, view_thread_id)
+    c.timeline = move timeline
+    c.timeline.loading = false
+    c.backlog.clear()
+    let restored: Option<()> = try c.restore_requests(c.timeline.clone())
+    if restored.is_none() { return .Failed }
+    c.refresh_control()
+    for i in 0..c.workspace.threads.len() {
+        if c.workspace.threads[i].id == host_thread_id {
+            c.workspace.threads[i] = row.clone()
+            break
+        }
+    }
+    c.workspace.index_threads()
+    c.revision += 1
+    store.views[vi].runtime_cursor = meta.runtime_cursor
+    store.views[vi].has_runtime_cursor = true
+    store.views[vi].hydrated = true
+    store.views[vi].load_error = ""
+    store.views[vi].baseline_seq = .None
+    store.views[vi].generation += 1
+    let recorded = bounded_reads_record_tail(mut store, c, view_thread_id, host_thread_id,
+        meta, snapshot_seq)
+    if !recorded { return .Failed }
+    bounded_reads_notice_read(mut store, view_thread_id, owner, origin,
+        meta.notice)
+    bounded_reads_note_applied_seq(mut store, view_thread_id, snapshot_seq)
+    history_resume_note_installed_snapshot(mut r, mut store, view_thread_id, host_thread_id,
+        owner, origin, runtime_resume_cursor, snapshot_seq)
+    .Installed
+}
+
+/// Decode and install a bounded snapshot page standalone (the resume fallback
+/// page or an initial baseline) without issuing another history request.
+pub fn history_resume_install_baseline_snapshot(mut store: BoundedHistoryStore,
+    mut r: HistoryResumeStore, mut c: Connection, view_thread_id: str,
+    host_thread_id: str, snapshot_text: str, owner: CatalogAuthority, origin: str,
+    options: HistoryResumeInstallOptions) -> HistoryResumeSnapshotOutcome {
+    if !history_resume_owner_valid(owner) || !CatalogAuthority.matches(owner, c) ||
+        origin != c.origin { return .Stale }
+    let snapshot_opt = history_resume_decode_snapshot(snapshot_text, host_thread_id, c.nonce)
+    let .Some(snapshot) = snapshot_opt else { return .Failed }
+    history_resume_snapshot_apply(mut store, mut r, mut c, view_thread_id, host_thread_id,
+        snapshot, owner, origin, options.last_seen_event_seq)
+}
+
+/// Install the fresh bounded tail a refused resume served, without another
+/// history read. A stale/declined page changes nothing.
+pub fn history_resume_apply_snapshot(mut handle: HistoryResumeHandle,
+    mut store: BoundedHistoryStore, mut r: HistoryResumeStore, mut c: Connection)
+    -> HistoryResumeSnapshotOutcome {
+    if handle.status != .Snapshot {
+        handle.status = .Failed
+        handle.error_code = "invalid-state"
+        return .Failed
+    }
+    let owner = handle.owner.clone()
+    let origin = handle.origin.clone()
+    if !history_resume_owner_valid(owner) || !CatalogAuthority.matches(owner, c) ||
+        origin != c.origin {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    let fence = history_resume_view_fence(store, handle.view_thread_id)
+    if fence.removed_epoch != handle.removed_epoch || fence.generation != handle.generation {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    let current_opt = history_resume_entry(r, handle.view_thread_id)
+    let .Some(current) = current_opt else {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    if current.id != handle.captured_id ||
+        !history_resume_owner_equal(current.owner, current.origin, owner, origin) {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    let snapshot_opt = std.mem.replace(mut handle.snapshot, .None)
+    let .Some(snapshot) = snapshot_opt else {
+        handle.status = .Failed
+        handle.error_code = "invalid-state"
+        return .Failed
+    }
+    let last_seen = handle.last_seen_event_seq
+    let live_floor = std.num.max(current.applied_seq, current.control_seq)
+    if live_floor > 0u64 {
+        if last_seen is .Some(seq) {
+            if seq < live_floor { last_seen = .Some(live_floor) }
+        } else {
+            last_seen = .Some(live_floor)
+        }
+    }
+    let outcome = history_resume_snapshot_apply(mut store, mut r, mut c,
+        handle.view_thread_id, handle.host_thread_id, snapshot,
+        owner, origin, last_seen)
+    if outcome == .Installed {
+        handle.status = .Idle
+        handle.applied = true
+        handle.discard_through = handle.snapshot_seq
+        handle.error_code = ""
+        handle.error_message = ""
+        return .Installed
+    }
+    if outcome == .Declined {
+        handle.status = .Idle
+        handle.applied = false
+        handle.error_code = "declined"
+        return .Declined
+    }
+    if outcome == .Stale {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    handle.status = .Failed
+    handle.error_code = "install-failed"
+    .Failed
+}

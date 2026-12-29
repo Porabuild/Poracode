@@ -35,8 +35,8 @@ Apply patches 002 through 007 together on a disposable v0.2.0 checkout. Copy [th
 <!-- sites -->
 
 - [`packages/ui_app/dialog_controls.blood`](../../packages/ui_app/dialog_controls.blood) — dialog_heading keeps the icon row, optional description, and independently inset close control aligned.
+- [`packages/ui_app/modals.blood`](../../packages/ui_app/modals.blood) — fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
 - [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — compact_panel implements the common compact dialog, media and bottom-sheet policies.
-- [`packages/ui_app/panels.blood`](../../packages/ui_app/panels.blood) — fit_dialog_height reserves a stable body for scrolling editors, reviews and clone progress.
 
 <!-- /sites -->
 

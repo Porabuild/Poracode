@@ -1,0 +1,123 @@
+/// Up and Down recall of a thread's earlier prompts in its composer.
+namespace ui_app
+
+/// Wrapping is measured word by word up to this length. Beyond it only typed
+/// line breaks count, so one key press never measures a whole document.
+priv const RECALL_WRAP_LIMIT:u64=16384
+
+fn Model.recall_prompt(mut s:Model,direction:state.PromptRecallDirection) {
+    s.recall.waiting=.None
+    if s.page!=.Conversation || s.quick_drawing || !s.can_edit() || s.connection.timeline.loading {return}
+    let current=s.composer.current
+    let text=current.doc.value()
+    let empty=text.is_empty() && current.files.empty()
+    let step=s.recall.step(s.connection.timeline,direction,text,current.files.revision,empty,
+        s.palette.available,s.palette.skills_ready(s.connection))
+    match step {
+        .Ignore=>return
+        .Wait=>{s.recall.waiting=.Some(direction);s.update_palette()}
+        .Clear=>{
+            s.restore_prompt(protocol.RevertedPrompt {},direction)
+            s.recall.stop()
+        }
+        .Show {prompt,item,older}=>{
+            s.restore_prompt(prompt,direction)
+            let thread=s.connection.timeline.thread.clone()
+            let written=s.composer.current.doc.value().to_owned()
+            s.recall.shown(thread,item.clone(),older,written,s.composer.current.files.revision)
+        }
+    }
+}
+
+/// Replace the whole composer. The text goes in as one edit, so the field
+/// keeps its focus and the platform editor sees a normal change.
+fn Model.restore_prompt(mut s:Model,prompt:protocol.RevertedPrompt,direction:state.PromptRecallDirection) {
+    let owner=s.composer.current.key.clone()
+    s.palette.sent(owner)
+    s.media.forget(mut s.composer.current.files)
+    for note in prompt.notes {let _=s.composer.current.files.append_note(note.clone())}
+    s.composer.current.files.kept=prompt.files.clone()
+    for link in prompt.links {s.palette.remember_in(owner,link)}
+    let end=s.composer.current.doc.value().len()
+    let change=ui.FieldChange {operation:.Paste,text:prompt.text.clone(),basis:.Some(s.composer.current.doc.revision())
+        selection:ui.FieldSelection {anchor:0,caret:end}}
+    let _=s.composer.current.doc.apply(change)
+    let at=if direction==.Older {0u64} else {s.composer.current.doc.value().len()}
+    let place=ui.FieldChange {operation:.Select,basis:.Some(s.composer.current.doc.revision())
+        selection:ui.FieldSelection {anchor:at,caret:at}}
+    let _=s.composer.current.doc.apply(place)
+    s.composer.current.invalid=false
+    s.update_palette()
+    // A recalled `/command` or `@name` is not being typed, so its menu stays closed.
+    s.palette.dismiss()
+    s.mentions.dismiss(mut s.connection)
+}
+
+/// Finish a press that waited for the skill list.
+fn Model.resume_recall(mut s:Model) {
+    let .Some(direction)=s.recall.waiting else {return}
+    if s.page!=.Conversation || s.quick_drawing {s.recall.waiting=.None;return}
+    if s.palette.skills_ready(s.connection) {s.recall_prompt(direction)}
+}
+
+/// Visual line and x offset of a byte position. The editor wraps whole words,
+/// so the same rule finds the line without reading the engine's layout.
+fn prompt_line(mut v:ui.View<Msg>,text:str,at:u64,look:ComposerText,wide:f32) -> (u64,f32) {
+    let line=0u64
+    let x=0.0f32
+    let from=0u64
+    loop {
+        let stop=std.num.min(text.find_from("\n",from) ?? text.len(),at)
+        x=0.0
+        let word=from
+        while word<stop {
+            let end=word
+            while end<stop && text.byte(end)==32u8 {end+=1}
+            while end<stop && text.byte(end)!=32u8 {end+=1}
+            let part=v.measure_text(text[word..end],look.font)
+            if x>0.0 && x+part>wide {line+=1;x=v.measure_text(text[word..end].trim_view(),look.font)} else {x+=part}
+            word=end
+        }
+        if stop>=at {break}
+        line+=1
+        from=stop+1
+    }
+    (line,x)
+}
+
+priv fn hard_line(text:str,at:u64) -> u64 {
+    let n=0u64
+    for i in 0..std.num.min(at,text.len()) {if text.byte(i)==10u8 {n+=1}}
+    n
+}
+
+/// Bound after the menus, which own the arrows while they are open. An arrow
+/// is only taken when it would change the prompt, so it still moves the caret.
+fn recall_keys(s:Model,mut v:ui.View<Msg>) {
+    if s.page!=.Conversation || s.quick_drawing || s.palette.open() || s.mentions.open() || !s.can_edit() {return}
+    let current=s.composer.current
+    let text=current.doc.value()
+    if !s.recall.browsing(s.connection.timeline.thread,text,current.files.revision) {
+        if text.is_empty() && current.files.empty() && s.connection.timeline.items.len()>0 {
+            v.on_key(.Up,ui.Mods {},.RecallPrompt {direction:.Older})
+        }
+        return
+    }
+    let range=current.doc.range()
+    if range.anchor!=range.caret {return}
+    let line=0u64
+    let last=0u64
+    if text.len()>RECALL_WRAP_LIMIT {
+        line=hard_line(text,range.caret)
+        last=hard_line(text,text.len())
+    } else {
+        let look=composer_text(s,v.width(),false)
+        let wide=std.f32.max(1.0,s.composer.prompt_layout.w-2.0*look.side)
+        let (here,_)=prompt_line(mut v,text,range.caret,look,wide)
+        let (end,_)=prompt_line(mut v,text,text.len(),look,wide)
+        line=here
+        last=end
+    }
+    if line==0 && s.recall.older {v.on_key(.Up,ui.Mods {},.RecallPrompt {direction:.Older})}
+    if line==last {v.on_key(.Down,ui.Mods {},.RecallPrompt {direction:.Newer})}
+}

@@ -39,40 +39,23 @@ pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds:
         if copied {cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))}
         return
     }
-    if s.explorer.session.active() && !(action is .Clear { .. }) {
+    if s.explorer.session.active() && action.for_markdown(EDITOR_MARKDOWN) {
         if s.preview_action(action) {
             cmds.after(std.time.Duration {ns:1800000000},.Transcript(.Clear(s.selection.serial)))
         }
         return
     }
-    let t = s.connection.timeline
     match action {
         .Pan { item, revision, block, limit, amount, mode } => {
-            s.connection.timeline.pan_code(item,revision,block,limit,amount,mode)
+            s.feed_pan_code(item,revision,block,limit,amount,mode)
             return
         }
         .Wrap { item, revision, block } => {
-            s.connection.timeline.wrap_code(item,revision,block)
+            s.feed_wrap_code(item,revision,block)
             return
         }
-        .CopyCode { item, revision, block } => {
-            if t.revision != revision || item >= t.items.len() { return }
-            let .Some(doc) = t.items[item].rich else { return }
-            if block >= doc.blocks.len() || doc.blocks[block].kind != .Code { return }
-            s.selection.offer(t.items[item].id,.Some(block),doc.blocks[block].source.clone())
-        }
-        .CopyMessage { item, revision } => {
-            if t.revision != revision || item >= t.items.len() { return }
-            if t.items[item].kind == "assistant_message" && !t.items[item].can_copy(s.working()) { return }
-            s.selection.offer(t.items[item].id,.None,t.items[item].body().to_owned())
-        }
-        .CopyLink { item, revision, block, line, part } => {
-            if t.revision != revision || item >= t.items.len() { return }
-            let .Some(doc) = t.items[item].rich else { return }
-            if block >= doc.blocks.len() || line >= doc.blocks[block].lines.len() { return }
-            let row = doc.blocks[block].lines[line]
-            if part >= row.parts.len() || row.parts[part].link.is_empty() { return }
-            s.selection.offer(t.items[item].id,.Some(block),row.parts[part].link.clone())
+        .CopyCode { .. } | .CopyMessage { .. } | .CopyLink { .. } => {
+            s.feed_copy_action(action)
         }
         .Clear(serial) => {
             if serial == s.selection.serial { s.selection = TranscriptSelection { serial } }

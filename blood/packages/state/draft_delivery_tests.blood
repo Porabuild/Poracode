@@ -1,0 +1,445 @@
+namespace state
+
+priv struct DdtAsset {
+    pub path: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub data: Vec<u8> = []
+    pub persisted: bool = true
+}
+
+priv struct DdtUpload {
+    pub token: u64 = 0
+    pub op: u64 = 0
+    pub thread_id: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub data: Vec<u8> = []
+    pub transport: str = ""
+    pub owner_key: str = ""
+    pub owner_kind: str = ""
+    pub connection_key: str = ""
+    pub bridge_key: str = ""
+    pub extension: str = ""
+}
+
+priv struct DdtAdmission {
+    pub cache_key: str = ""
+    pub bridge_key: str = ""
+    pub path: str = ""
+    pub name: str = ""
+    pub mime_type: str = ""
+    pub content_type: str = ""
+    pub data: Vec<u8> = []
+}
+
+priv struct DdtBridgeReady {
+    pub path: str = ""
+    pub url: str = ""
+}
+
+priv struct DdtDevice {
+    pub assets: Vec<DdtAsset> = []
+    pub probes: Vec<str> = []
+    pub reads: Vec<str> = []
+    pub uploads: u64 = 0
+    pub upload_records: Vec<DdtUpload> = []
+    pub paired_admissions: Vec<DdtAdmission> = []
+    pub bridge_admissions: Vec<DdtAdmission> = []
+    pub bridge_ready: Vec<DdtBridgeReady> = []
+    pub preview_creates: u64 = 0
+    pub preview_seq: u64 = 0
+    pub bridge_upload_seq: u64 = 0
+    pub remove_draft_ok: bool = true
+    pub legacy_image_data: Vec<u8> = []
+    pub legacy_fetches: Vec<DraftDeliveryIntent> = []
+    pub staged_assets: u64 = 0
+}
+
+priv fn ddt_bytes3(a: u8, b: u8, c: u8) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(a)
+    bytes.push_byte(b)
+    bytes.push_byte(c)
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn ddt_bytes_text(text: str) -> Vec<u8> {
+    std.bytes.of_str(text)
+}
+
+priv fn ddt_stage(mut dev: DdtDevice, path: str, name: str, blob_type: str, data: Vec<u8>,
+    persisted: bool) {
+    dev.assets.push(DdtAsset {
+        path: path.clone(),
+        name: name.clone(),
+        mime_type: protocol.draft_delivery_asset_mime(blob_type),
+        data: data.clone(),
+        persisted: persisted
+    })
+}
+
+priv fn ddt_asset(dev: DdtDevice, path: str) -> Option<DdtAsset> {
+    for asset in dev.assets {
+        if asset.path == path && asset.persisted { return .Some(asset.clone()) }
+    }
+    .None
+}
+
+priv fn ddt_has_asset(dev: DdtDevice, path: str) -> bool {
+    ddt_asset(dev, path).is_some()
+}
+
+priv fn ddt_count_path(list: Vec<str>, path: str) -> u64 {
+    let count = 0
+    for item in list {
+        if item == path { count += 1 }
+    }
+    count
+}
+
+priv fn ddt_bridge_resolve(dev: DdtDevice, path: str) -> str {
+    for ready in dev.bridge_ready {
+        if ready.path == path { return ready.url.clone() }
+    }
+    ""
+}
+
+priv fn ddt_target(id: str) -> DraftDeliveryTarget {
+    DraftDeliveryTarget { id: id.clone() }
+}
+
+priv fn ddt_content(text: str) -> protocol.DraftDeliveryContent {
+    protocol.DraftDeliveryContent { segments: [protocol.prompt_text(text)] }
+}
+
+priv fn ddt_attachment(id: str, path: str, name: str, is_image: bool, mime_type: str) -> protocol.DraftDeliveryAttachment {
+    protocol.DraftDeliveryAttachment {
+        id: id.clone(), path: path.clone(), name: name.clone(), is_image: is_image,
+        mime_type: mime_type.clone(), has_mime: !mime_type.is_empty()
+    }
+}
+
+priv fn ddt_preserve_input(kind: str, owner_id: str, target: DraftDeliveryTarget,
+    content: protocol.DraftDeliveryContent, segments: Vec<protocol.PromptSegment>,
+    intent: str, configuration_json: str) -> DraftDeliveryPreserveInput {
+    DraftDeliveryPreserveInput {
+        kind: kind.clone(), owner_id: owner_id.clone(), target: target.clone(), content: content.clone(),
+        segments: segments.clone(), intent: intent.clone(), configuration_json: configuration_json.clone()
+    }
+}
+
+priv fn ddt_preserve_text(mut d: DraftDelivery, text: str, configuration_json: str) -> u64 {
+    let content = ddt_content(text)
+    draft_delivery_preserve_begin(mut d, ddt_preserve_input("project", "p", ddt_target("p"),
+        content, content.segments, "launch", configuration_json))
+}
+
+priv fn ddt_materialize_input(target: DraftDeliveryTarget, segments: Vec<protocol.PromptSegment>,
+    thread_id: str, guard: Option<DraftDeliveryTargetRef>) -> DraftDeliveryMaterializeInput {
+    DraftDeliveryMaterializeInput {
+        target: target.clone(), segments: segments.clone(), attachment_thread_id: thread_id.clone(), guard: guard.clone()
+    }
+}
+
+/// Deterministically settle every non-upload intent, returning the upload
+/// intents left for the test to complete (and recording them in the device).
+priv fn ddt_pump(mut d: DraftDelivery, mut dev: DdtDevice) -> Vec<DraftDeliveryIntent> {
+    let pending: Vec<DraftDeliveryIntent> = []
+    loop {
+        let intents = draft_delivery_take_intents(mut d)
+        if intents.is_empty() { break }
+        for intent in intents {
+            match intent.kind {
+                .ProbeAsset => {
+                    dev.probes.push(intent.path.clone())
+                    let exists = ddt_has_asset(dev, intent.path)
+                    let _ = draft_delivery_complete_probe(mut d, intent.token, exists)
+                }
+                .ReadAsset => {
+                    dev.reads.push(intent.path.clone())
+                    let asset = ddt_asset(dev, intent.path)
+                    match asset {
+                        .Some(found) => {
+                            let _ = draft_delivery_complete_read(mut d, intent.token, true,
+                                found.name, found.mime_type, found.data)
+                        }
+                        .None => {
+                            let empty: Vec<u8> = []
+                            let _ = draft_delivery_complete_read(mut d, intent.token, false, "", "", empty)
+                        }
+                    }
+                }
+                .CreatePreviewUrl => {
+                    dev.preview_creates += 1
+                    dev.preview_seq += 1
+                    let url = "blob:warmed-image-${dev.preview_seq}"
+                    let _ = draft_delivery_complete_preview(mut d, intent.token, true, url)
+                }
+                .UploadAsset => {
+                    dev.uploads += 1
+                    dev.upload_records.push(DdtUpload {
+                        token: intent.token,
+                        op: intent.op,
+                        thread_id: intent.thread_id.clone(),
+                        name: intent.name.clone(),
+                        mime_type: intent.mime_type.clone(),
+                        data: intent.data.clone(),
+                        transport: intent.transport.clone(),
+                        owner_key: intent.owner_key.clone(),
+                        owner_kind: intent.owner_kind.clone(),
+                        connection_key: intent.connection_key.clone(),
+                        bridge_key: intent.bridge_key.clone(),
+                        extension: intent.extension.clone()
+                    })
+                    pending.push(intent.clone())
+                }
+                .AdmitPairedImage => {
+                    dev.paired_admissions.push(DdtAdmission {
+                        cache_key: intent.cache_key.clone(),
+                        bridge_key: intent.bridge_key.clone(),
+                        path: intent.path.clone(),
+                        name: intent.name.clone(),
+                        mime_type: intent.mime_type.clone(),
+                        content_type: intent.content_type.clone(),
+                        data: intent.data.clone()
+                    })
+                    let _ = draft_delivery_complete_admission(mut d, intent.token, true)
+                }
+                .AdmitBridgeImage => {
+                    dev.bridge_upload_seq += 1
+                    let url = "blob:bridge-uploaded-${dev.bridge_upload_seq}"
+                    dev.bridge_ready.push(DdtBridgeReady { path: intent.path.clone(), url: url })
+                    dev.bridge_admissions.push(DdtAdmission {
+                        cache_key: intent.cache_key.clone(),
+                        bridge_key: intent.bridge_key.clone(),
+                        path: intent.path.clone(),
+                        name: intent.name.clone(),
+                        mime_type: intent.mime_type.clone(),
+                        content_type: intent.content_type.clone(),
+                        data: intent.data.clone()
+                    })
+                    let _ = draft_delivery_complete_admission(mut d, intent.token, true)
+                }
+                .RemoveDraftStorage => {
+                    let ok = dev.remove_draft_ok
+                    let _ = draft_delivery_complete_remove_draft(mut d, intent.token, ok)
+                }
+                .FetchLegacyImage => {
+                    dev.legacy_fetches.push(intent.clone())
+                    let _ = draft_delivery_complete_legacy_fetch(mut d, intent.token, true,
+                        dev.legacy_image_data, "")
+                }
+                .StageAsset => {
+                    dev.staged_assets += 1
+                    dev.assets.push(DdtAsset {
+                        path: intent.path.clone(), name: intent.name.clone(),
+                        mime_type: intent.mime_type.clone(), data: intent.data.clone(),
+                        persisted: true
+                    })
+                    let _ = draft_delivery_complete_stage_asset(mut d, intent.token, true, "")
+                }
+            }
+        }
+    }
+    move pending
+}
+
+priv fn ddt_preserve_ok(mut d: DraftDelivery, mut dev: DdtDevice,
+    input: DraftDeliveryPreserveInput) -> DraftDeliverySubmission {
+    let op = draft_delivery_preserve_begin(mut d, input)
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.is_empty()
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(done) = result else { assert false; return DraftDeliverySubmission {} }
+    assert done.ok
+    let .Some(submission) = done.submission else { assert false; return DraftDeliverySubmission {} }
+    submission
+}
+
+priv fn ddt_upload_all(mut d: DraftDelivery, mut dev: DdtDevice, pending_in: Vec<DraftDeliveryIntent>,
+    prefix: str) -> Vec<DraftDeliveryIntent> {
+    let current = pending_in.clone()
+    loop {
+        if current.is_empty() { break }
+        let round = std.mem.replace(mut current, [])
+        for intent in round {
+            let path = "${prefix}${intent.name}"
+            let _ = draft_delivery_complete_upload(mut d, intent.token, true, path, "")
+        }
+        current = ddt_pump(mut d, mut dev)
+    }
+    move current
+}
+
+priv fn ddt_preserve_default(mut d: DraftDelivery, mut dev: DdtDevice, text: str,
+    configuration_json: str) -> DraftDeliverySubmission {
+    let op = ddt_preserve_text(mut d, text, configuration_json)
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.is_empty()
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(done) = result else { assert false; return DraftDeliverySubmission {} }
+    assert done.ok
+    let .Some(submission) = done.submission else { assert false; return DraftDeliverySubmission {} }
+    submission
+}
+
+test "draft delivery uploads client bytes once at submission preserving mime and snapshot" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let path = "poracode-draft-asset:asset-a/Image%201.png"
+    ddt_stage(mut dev, path, "Image 1.png", "image/png", ddt_bytes3(1, 255, 3), true)
+    let segment = protocol.draft_delivery_staged_segment(path, "image/png")
+    let input = ddt_preserve_input("project", "p", ddt_target("p"),
+        protocol.DraftDeliveryContent {
+            segments: [],
+            attachments: [ddt_attachment("image", path, "Image 1.png", true, "image/png")]
+        },
+        [segment.clone(), segment.clone()], "launch", "{}")
+    let submission = ddt_preserve_ok(mut d, mut dev, input)
+    assert dev.uploads == 0 && dev.upload_records.is_empty()
+    let record = draft_delivery_read_submission(d, submission.id)
+    let .Some(stored) = record else { assert false; return }
+    assert stored.state == "prepared" && stored.assets.len() == 1 && stored.assets[0] == path
+    assert stored.content.checkpoint.content.attachments[0].path == path
+    let mop = draft_delivery_materialize_begin(mut d, ddt_materialize_input(ddt_target("p"),
+        submission.segments, "new-thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 1 && dev.uploads == 1
+    let upload = pending[0]
+    let scope = draft_delivery_upload_scope("sub-1")
+    assert scope.attachment_thread_id == "draft-sub-1"
+    assert scope.defer_read_thread_availability && scope.target_thread_id == "sub-1"
+    assert upload.kind == .UploadAsset && upload.transport == "clipboard"
+    assert upload.thread_id == "new-thread" && upload.name == "Image 1.png"
+    assert upload.extension == "png" && upload.data == ddt_bytes3(1, 255, 3)
+    assert dev.upload_records.len() == 1
+    assert dev.upload_records[0].thread_id == "new-thread"
+    assert dev.upload_records[0].extension == "png"
+    assert dev.upload_records[0].data == ddt_bytes3(1, 255, 3)
+    assert draft_delivery_complete_upload(mut d, upload.token, true, "/host/submitted.png", "")
+    let _ = ddt_pump(mut d, mut dev)
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(done) = result else { assert false; return }
+    assert done.ok && done.segments.len() == 2
+    assert done.segments[0].kind == "attachment" && done.segments[1].kind == "attachment"
+    assert done.segments[0].path == "/host/submitted.png"
+    assert done.segments[0].mime_type == "image/png" && done.segments[0].has_mime
+    assert done.segments[1].path == "/host/submitted.png"
+    assert done.segments[1].mime_type == "image/png" && done.segments[1].has_mime
+    assert dev.uploads == 1
+    assert submission.checkpoint.content.attachments[0].path == path
+}
+
+test "draft delivery uploads three distinct attachments at a time and keeps segment order" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let names = ["a", "b", "c", "d", "e"]
+    let paths: Vec<str> = []
+    for name in names {
+        let path = "poracode-draft-asset:asset-${name}/${name}.png"
+        paths.push(path.clone())
+        ddt_stage(mut dev, path, "${name}.png", "image/png", ddt_bytes_text(name), true)
+    }
+    let segments: Vec<protocol.PromptSegment> = []
+    for path in paths.clone() {
+        segments.push(protocol.draft_delivery_staged_segment(path, "image/png"))
+    }
+    segments.push(protocol.draft_delivery_staged_segment(paths[0].clone(), "image/png"))
+    let mop = draft_delivery_materialize_begin(mut d, ddt_materialize_input(ddt_target("p"),
+        segments, "new-thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 3 && dev.uploads == 3
+    assert pending[0].name == "a.png" && pending[1].name == "b.png" && pending[2].name == "c.png"
+    assert draft_delivery_complete_upload(mut d, pending[2].token, true, "/host/c.png", "")
+    let more = ddt_pump(mut d, mut dev)
+    assert more.len() == 1 && dev.uploads == 4 && more[0].name == "d.png"
+    assert draft_delivery_complete_upload(mut d, pending[0].token, true, "/host/a.png", "")
+    let more2 = ddt_pump(mut d, mut dev)
+    assert more2.len() == 1 && dev.uploads == 5 && more2[0].name == "e.png"
+    assert draft_delivery_complete_upload(mut d, pending[1].token, true, "/host/b.png", "")
+    assert draft_delivery_complete_upload(mut d, more[0].token, true, "/host/d.png", "")
+    assert draft_delivery_complete_upload(mut d, more2[0].token, true, "/host/e.png", "")
+    let _ = ddt_pump(mut d, mut dev)
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(done) = result else { assert false; return }
+    assert done.ok && done.segments.len() == 6
+    let got: Vec<str> = []
+    for segment in done.segments { got.push(segment.path.clone()) }
+    assert got == ["/host/a.png", "/host/b.png", "/host/c.png", "/host/d.png", "/host/e.png", "/host/a.png"]
+    assert dev.uploads == 5 && dev.upload_records.len() == 5
+    let recorded_names: Vec<str> = []
+    for record in dev.upload_records {
+        assert record.transport == "clipboard" && record.extension == "png"
+        recorded_names.push(record.name.clone())
+    }
+    assert recorded_names == ["a.png", "b.png", "c.png", "d.png", "e.png"]
+}
+
+test "draft delivery rejects on the first failed upload and starts no further ones" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let names = ["a", "b", "c", "d", "e"]
+    let segments: Vec<protocol.PromptSegment> = []
+    for name in names {
+        let path = "poracode-draft-asset:asset-${name}/${name}.png"
+        ddt_stage(mut dev, path, "${name}.png", "image/png", ddt_bytes_text(name), true)
+        segments.push(protocol.draft_delivery_staged_segment(path, "image/png"))
+    }
+    let mop = draft_delivery_materialize_begin(mut d, ddt_materialize_input(ddt_target("p"),
+        segments, "new-thread", .None))
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.len() == 3 && dev.uploads == 3
+    assert draft_delivery_complete_upload(mut d, pending[0].token, false, "", "upload failed")
+    let result = draft_delivery_materialize_result(d, mop)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.failure.message == "upload failed"
+    assert !draft_delivery_complete_upload(mut d, pending[1].token, false, "", "late failure")
+    assert dev.uploads == 3
+    // A late completion for an already-started worker starts no queued upload.
+    assert !draft_delivery_complete_upload(mut d, pending[2].token, false, "", "late failure")
+    let _ = ddt_pump(mut d, mut dev)
+    assert dev.uploads == 3
+    assert ddt_pump(mut d, mut dev).is_empty()
+    let after_late = draft_delivery_materialize_result(d, mop)
+    let .Some(still_failed) = after_late else { assert false; return }
+    assert !still_failed.ok && still_failed.failure.message == "upload failed"
+    assert still_failed.segments.is_empty()
+}
+
+test "draft delivery proves a staged asset exists without reading its bytes" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let path = "poracode-draft-asset:asset-big/big.bin"
+    ddt_stage(mut dev, path, "big.bin", "", [], true)
+    let input = ddt_preserve_input("project", "p", ddt_target("p"),
+        protocol.DraftDeliveryContent {
+            segments: [],
+            attachments: [ddt_attachment("big", path, "big.bin", false, "")]
+        },
+        [protocol.draft_delivery_staged_segment(path, "")], "launch", "{}")
+    let _ = ddt_preserve_ok(mut d, mut dev, input)
+    assert ddt_count_path(dev.probes, path) > 0
+    assert ddt_count_path(dev.reads, path) == 0
+}
+
+test "draft delivery refuses to preserve a submission whose staged bytes are gone" {
+    let d = draft_delivery_new()
+    let dev = DdtDevice {}
+    let path = "poracode-draft-asset:never-saved/gone.bin"
+    let input = ddt_preserve_input("project", "p", ddt_target("p"),
+        protocol.DraftDeliveryContent {
+            segments: [],
+            attachments: [ddt_attachment("gone", path, "gone.bin", false, "")]
+        },
+        [protocol.draft_delivery_staged_segment(path, "")], "launch", "{}")
+    let op = draft_delivery_preserve_begin(mut d, input)
+    let pending = ddt_pump(mut d, mut dev)
+    assert pending.is_empty()
+    let result = draft_delivery_preserve_result(d, op)
+    let .Some(failed) = result else { assert false; return }
+    assert !failed.ok && failed.submission.is_none()
+    assert failed.failure.message.contains("save this draft")
+    assert ddt_count_path(dev.reads, path) == 1
+    assert draft_delivery_list_submissions(d).is_empty()
+}

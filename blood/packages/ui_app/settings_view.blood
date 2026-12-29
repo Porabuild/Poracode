@@ -31,6 +31,8 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="usage" {s.usage_prefs_leave()}
     if s.directory.active=="notifications" {s.notification_prefs_leave()}
     if s.directory.active=="workspaces" {s.workspaces_leave()}
+    if s.directory.active=="shortcuts" {s.shortcut_settings_leave()}
+    if s.directory.active=="audio" {s.speech_setup_leave_audio()}
 }
 
 priv fn Model.enter_section(mut s:Model) {
@@ -52,6 +54,8 @@ priv fn Model.enter_section(mut s:Model) {
         "usage"=>s.usage_prefs_enter()
         "notifications"=>s.notification_prefs_enter()
         "workspaces"=>s.workspaces_enter()
+        "shortcuts"=>s.shortcut_settings_enter()
+        "audio"=>s.speech_setup_enter_audio()
         "changelog"=>s.releases.acknowledge(false)
         _=>()
     }
@@ -241,7 +245,8 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
         let terminal_picker_open=terminal_picker_active(s)
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        let recording_shortcut=s.directory.active=="shortcuts" && s.shortcut_settings.recording.is_some()
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !usage_prefs_overlay_open(s) && !notification_prefs_overlay_open(s) && !crew_overlay(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open && !workspaces_page_overlay_open(s) && !recording_shortcut && !s.speech_setup_overlay_open() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -273,7 +278,8 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 let scoped_page=search_page || s.directory.active=="threads" || s.directory.active=="git" || s.directory.active=="worktrees" || s.directory.active=="archived" || s.directory.active=="usage" || s.directory.active=="notifications"
                 let crews_page=s.directory.active=="crews"
                 let workspaces_page=s.directory.active=="workspaces"
-                let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page
+                let shortcuts_page=s.directory.active=="shortcuts"
+                let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page || terminal_page || s.directory.active=="ai" || workspaces_page || shortcuts_page
                 let side_pad:f32=if small && (page_layout || crews_page) && !workspaces_page {11.2} else if small {14.0} else {24.0}
                 let top_pad:f32=if small && crews_page {8.0} else if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
@@ -308,4 +314,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.directory.active=="usage" && !s.directory.suspended {usage_prefs_modals(s,mut v)}
     if s.directory.active=="notifications" && !s.directory.suspended {notification_prefs_modals(s,mut v)}
     if s.directory.active=="workspaces" && !s.directory.suspended {workspaces_modals(s,mut v)}
+    if s.directory.active=="audio" && !s.directory.suspended {speech_setup_modals(s,mut v)}
 }

@@ -1,0 +1,497 @@
+/// Live runtime batch coordination over the selected host Connection:
+/// bounded per-thread event queues, request bypass, snapshot read barriers,
+/// independent IPC/loopback sequence spaces, authoritative baseline rebases,
+/// truncation admission and retry scheduling. No wall clock, socket, promise
+/// or UI store lives here; the adapter supplies the monotonic time and feeds
+/// real Connection responses through `tick`.
+namespace state
+
+@derive(Copy, Eq)
+pub enum RevisionSpace { Ipc, Loopback }
+
+@derive(Copy, Eq)
+pub enum RevisionHydration { None, Pending, Failed }
+
+@derive(Copy, Eq)
+pub enum RevisionRecoveryAction { HostRead, Inline, Decline }
+
+@derive(Copy, Eq)
+pub enum RevisionIntake { Queued, Overflowed, Rejected }
+
+@derive(Copy)
+pub struct RevisionLimits {
+    pub max_events: u64 = 4096
+    pub max_bytes: u64 = 8388608
+    pub max_thread_bytes: u64 = 2097152
+    pub unit_events: u64 = 512
+    pub budget_ms: u64 = 4
+    pub background_delay_ms: u64 = 250
+}
+
+pub struct RevisionPolicy {
+    pub overflow: RevisionRecoveryAction = .HostRead
+    pub reset: RevisionRecoveryAction = .HostRead
+    pub preserves_transcript: bool = true
+    pub preserves_open_requests: bool = true
+    pub retry_delays_ms: Vec<u64> = []
+    pub max_read_repeats: u64 = 3
+    pub repeat_reads: bool = true
+    pub refuse_unsequenced: bool = true
+    /// Sequence space of an authoritative host snapshot. Loopback snapshots
+    /// cover only loopback events; an IPC-only custom recovery sets `.Ipc`.
+    pub snapshot_space: RevisionSpace = .Loopback
+}
+
+pub struct RevisionQueuedEvent {
+    pub raw: str
+    pub kind: str
+    pub item: str = ""
+    pub seq: Option<u64> = .None
+    pub space: RevisionSpace = .Ipc
+    pub bytes: u64 = 0
+}
+
+pub struct RevisionRecovery {
+    pub generation: u64 = 0
+    pub epoch: u64 = 0
+    pub read_serial: u64 = 0
+    pub invalidated: bool = false
+    pub read_attempts: u64 = 0
+    pub start_ipc: Option<u64> = .None
+    pub start_loopback: Option<u64> = .None
+    pub start_revision: u64 = 0
+}
+
+pub struct RevisionThread {
+    pub thread: str
+    pub queue: Vec<RevisionQueuedEvent> = []
+    pub queued_events: u64 = 0
+    pub queued_bytes: u64 = 0
+    pub blocked: bool = false
+    pub hydration: RevisionHydration = .None
+    pub latest_ipc: Option<u64> = .None
+    pub latest_loopback: Option<u64> = .None
+    pub incorporated_seq: Option<u64> = .None
+    pub recovery: Option<RevisionRecovery> = .None
+    pub retry_attempts: u64 = 0
+    pub retry_due_ms: Option<u64> = .None
+    pub read_count: u64 = 0
+}
+
+pub struct RevisionBarrier {
+    pub limits: RevisionLimits = RevisionLimits {}
+    pub policy: RevisionPolicy = RevisionPolicy {}
+    priv threads: Vec<RevisionThread> = []
+    priv order: Vec<str> = []
+    pub generation: u64 = 0
+    pub clock_ms: u64 = 0
+    pub scheduler_due_ms: Option<u64> = .None
+    pub overflow_count: u64 = 0
+    pub read_count: u64 = 0
+    /// Global queue occupancy across every thread, matching the renderer's
+    /// single maxEvents / maxBytes budget (per-thread bytes are capped
+    /// separately by max_thread_bytes).
+    pub total_queued_events: u64 = 0
+    pub total_queued_bytes: u64 = 0
+}
+
+pub fn RevisionBarrier.new() -> RevisionBarrier {
+    let rb = RevisionBarrier {}
+    rb.policy.retry_delays_ms.push(500u64)
+    rb.policy.retry_delays_ms.push(2000u64)
+    rb.policy.retry_delays_ms.push(5000u64)
+    move rb
+}
+
+priv fn revision_barrier_find(rb: RevisionBarrier, thread: str) -> Option<u64> {
+    for i in 0..rb.threads.len() {
+        if rb.threads[i].thread == thread { return .Some(i) }
+    }
+    .None
+}
+
+priv fn revision_barrier_ensure(mut rb: RevisionBarrier, thread: str) -> u64 {
+    if revision_barrier_find(rb, thread) is .Some(i) { return i }
+    rb.threads.push(RevisionThread { thread: thread.clone() })
+    if !rb.order.contains(thread) { rb.order.push(thread.clone()) }
+    rb.threads.len() - 1
+}
+
+priv fn revision_barrier_note_latest(mut rb: RevisionBarrier, index: u64, seq: u64,
+    space: RevisionSpace) {
+    if space == .Ipc {
+        if rb.threads[index].latest_ipc is .Some(previous) {
+            rb.threads[index].latest_ipc = .Some(std.num.max(previous, seq))
+        } else { rb.threads[index].latest_ipc = .Some(seq) }
+    } else {
+        if rb.threads[index].latest_loopback is .Some(previous) {
+            rb.threads[index].latest_loopback = .Some(std.num.max(previous, seq))
+        } else { rb.threads[index].latest_loopback = .Some(seq) }
+    }
+}
+
+pub fn RevisionBarrier.note_sequenced_event(mut rb: RevisionBarrier, thread: str, seq: u64,
+    space: RevisionSpace) {
+    let index = revision_barrier_ensure(mut rb, thread)
+    revision_barrier_note_latest(mut rb, index, seq, space)
+}
+
+pub fn RevisionBarrier.note_history_incorporated(mut rb: RevisionBarrier, thread: str, seq: u64) {
+    let index = revision_barrier_ensure(mut rb, thread)
+    if rb.threads[index].incorporated_seq is .Some(previous) {
+        rb.threads[index].incorporated_seq = .Some(std.num.max(previous, seq))
+    } else { rb.threads[index].incorporated_seq = .Some(seq) }
+}
+
+pub fn RevisionBarrier.queued_events(rb: RevisionBarrier, thread: str) -> u64 {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return 0 }
+    rb.threads[index].queued_events
+}
+
+pub fn RevisionBarrier.hydration(rb: RevisionBarrier, thread: str) -> RevisionHydration {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return .None }
+    rb.threads[index].hydration
+}
+
+pub fn RevisionBarrier.is_blocked(rb: RevisionBarrier, thread: str) -> bool {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return false }
+    rb.threads[index].blocked
+}
+
+pub fn RevisionBarrier.in_recovery(rb: RevisionBarrier, thread: str) -> bool {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return false }
+    rb.threads[index].recovery.is_some()
+}
+
+pub fn RevisionBarrier.thread_read_count(rb: RevisionBarrier, thread: str) -> u64 {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return 0 }
+    rb.threads[index].read_count
+}
+
+pub fn RevisionBarrier.has_unsequenced(rb: RevisionBarrier, thread: str) -> bool {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return false }
+    for i in 0..rb.threads[index].queue.len() {
+        if rb.threads[index].queue[i].seq.is_none() { return true }
+    }
+    false
+}
+
+priv fn revision_barrier_thread_has_unsequenced(rb: RevisionBarrier, index: u64) -> bool {
+    for i in 0..rb.threads[index].queue.len() {
+        if rb.threads[index].queue[i].seq.is_none() { return true }
+    }
+    false
+}
+
+pub fn RevisionBarrier.tick(mut rb: RevisionBarrier, mut c: Connection, now_ms: u64) -> u64 {
+    rb.clock_ms = std.num.max(rb.clock_ms, now_ms)
+    let started = 0u64
+    for i in 0..rb.threads.len() {
+        if rb.threads[i].recovery.is_some() {
+            started += revision_barrier_reconcile_one(mut rb, mut c, i)
+        }
+    }
+    for i in 0..rb.threads.len() {
+        if rb.threads[i].recovery.is_some() { continue }
+        let .Some(due) = rb.threads[i].retry_due_ms else { continue }
+        if rb.clock_ms < due { continue }
+        rb.threads[i].retry_due_ms = .None
+        rb.threads[i].hydration = .Pending
+        rb.threads[i].blocked = true
+        if revision_barrier_begin_read(mut rb, mut c, i, false) {
+            started += 1
+        } else {
+            revision_barrier_note_read_unavailable(mut rb, i)
+        }
+    }
+    started
+}
+
+pub fn RevisionBarrier.invalidate_in_flight_recoveries(mut rb: RevisionBarrier) {
+    for i in 0..rb.threads.len() {
+        let recovery = rb.threads[i].recovery
+        if recovery is .Some(active) {
+            let next = RevisionRecovery {
+                generation: active.generation, epoch: active.epoch, read_serial: active.read_serial,
+                invalidated: true, read_attempts: active.read_attempts,
+                start_ipc: active.start_ipc, start_loopback: active.start_loopback,
+                start_revision: active.start_revision
+            }
+            rb.threads[i].recovery = .Some(next)
+        }
+    }
+}
+
+pub fn RevisionBarrier.recover_runtime_history(mut rb: RevisionBarrier, mut c: Connection,
+    thread: str) -> bool {
+    let index = revision_barrier_ensure(mut rb, thread)
+    if rb.threads[index].recovery.is_some() { return false }
+    rb.threads[index].retry_due_ms = .None
+    if rb.policy.overflow == .HostRead {
+        return revision_barrier_start_manual(mut rb, mut c, index)
+    }
+    rb.threads[index].blocked = false
+    rb.threads[index].hydration = .None
+    rb.threads[index].retry_attempts = 0
+    rb.threads[index].retry_due_ms = .None
+    true
+}
+
+pub fn RevisionBarrier.reset_thread(mut rb: RevisionBarrier, mut c: Connection, thread: str)
+    -> bool {
+    let index = revision_barrier_ensure(mut rb, thread)
+    revision_barrier_clear_queue(mut rb, index)
+    revision_barrier_clear_steer(mut c, thread)
+    // A reset drops pending approvals/control requests even when the loaded
+    // transcript is preserved for the recovery read.
+    revision_barrier_clear_projection(mut c, thread, rb.policy.preserves_transcript, false)
+    if rb.threads[index].recovery.is_some() {
+        rb.threads[index].blocked = true
+        return true
+    }
+    if rb.policy.reset == .HostRead {
+        rb.threads[index].blocked = true
+        if revision_barrier_begin_read(mut rb, mut c, index, false) { return true }
+        revision_barrier_note_read_unavailable(mut rb, index)
+        return false
+    }
+    rb.threads[index].blocked = false
+    rb.threads[index].hydration = .None
+    rb.threads[index].retry_attempts = 0
+    rb.threads[index].retry_due_ms = .None
+    true
+}
+
+/// Shared thread-reset integration: reset the reducer queue/Connection
+/// projection and every history-pages source-stream proof/pending read for
+/// the same thread in one call.
+pub fn RevisionBarrier.reset_thread_with_history(mut rb: RevisionBarrier,
+    mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut store: ChatWindowStore, mut c: Connection, thread: str) -> bool {
+    let preserve = rb.policy.preserves_transcript
+    let reset = rb.reset_thread(mut c, thread)
+    history_pages_reset_thread(mut state, mut bstore, mut store, mut c, thread, preserve)
+    reset
+}
+
+pub fn RevisionBarrier.note_authoritative_baselines(mut rb: RevisionBarrier,
+    threads: Vec<str>) {
+    for i in 0..threads.len() {
+        let index = revision_barrier_ensure(mut rb, threads[i].clone())
+        if rb.threads[index].recovery.is_some() { continue }
+        rb.threads[index].retry_attempts = 0
+        rb.threads[index].retry_due_ms = .None
+        rb.threads[index].blocked = false
+        if rb.threads[index].hydration == .Failed {
+            rb.threads[index].hydration = .None
+        }
+    }
+    if rb.order.len() > 0 {
+        rb.scheduler_due_ms = .Some(rb.clock_ms)
+    }
+}
+
+pub fn RevisionBarrier.clear(mut rb: RevisionBarrier) {
+    rb.threads.clear()
+    rb.order.clear()
+    rb.scheduler_due_ms = .None
+    rb.total_queued_events = 0
+    rb.total_queued_bytes = 0
+    rb.generation += 1
+}
+
+priv fn revision_barrier_enqueue_impl(mut rb: RevisionBarrier, mut c: Connection, thread: str,
+    events: str, seq: Option<u64>, space: RevisionSpace) -> RevisionIntake
+    fails { std.json.Bad, protocol.Rejection } {
+    let parsed: Vec<RevisionQueuedEvent> = revision_barrier_parse_events(thread, events, seq, space)?
+    let index = revision_barrier_ensure(mut rb, thread)
+    if seq is .Some(value) {
+        revision_barrier_note_latest(mut rb, index, value, space)
+    }
+    let requests: Vec<RevisionQueuedEvent> = []
+    let rest: Vec<RevisionQueuedEvent> = []
+    let rebaseline = false
+    let known_items: Vec<str> = []
+    for i in 0..rb.threads[index].queue.len() {
+        if rb.threads[index].queue[i].kind == "item.started" {
+            known_items.push(rb.threads[index].queue[i].item.clone())
+        }
+    }
+    for i in 0..parsed.len() {
+        let entry = parsed[i].clone()
+        if entry.kind == "request.opened" || entry.kind == "request.resolved" {
+            requests.push(move entry)
+            continue
+        }
+        if entry.kind == "item.started" {
+            known_items.push(entry.item.clone())
+        }
+        if entry.kind == "runtime.truncated" {
+            let dropped = false
+            if entry.seq is .Some(sequence) {
+                if rb.threads[index].incorporated_seq is .Some(limit) {
+                    if sequence <= limit { dropped = true }
+                }
+            }
+            if dropped { continue }
+            let loaded = (c.timeline.thread == thread &&
+                c.timeline.index(entry.item).is_some()) ||
+                known_items.contains(entry.item.clone())
+            if !loaded { rebaseline = true }
+        }
+        rest.push(move entry)
+    }
+    if requests.len() > 0 {
+        let json = revision_barrier_entries_json(requests, 0, requests.len())
+        revision_barrier_apply_group(mut c, thread, json, seq)?
+    }
+    if rest.len() == 0 {
+        if rebaseline {
+            if rb.threads[index].recovery.is_some() {
+                let recovery = rb.threads[index].recovery
+                if recovery is .Some(active) {
+                    let next = RevisionRecovery {
+                        generation: active.generation, epoch: active.epoch, read_serial: active.read_serial,
+                        invalidated: true, read_attempts: active.read_attempts,
+                        start_ipc: active.start_ipc, start_loopback: active.start_loopback,
+                        start_revision: active.start_revision
+                    }
+                    rb.threads[index].recovery = .Some(next)
+                }
+            } else {
+                let _ = revision_barrier_start_manual(mut rb, mut c, index)
+            }
+        }
+        return .Queued
+    }
+    let new_bytes = 0u64
+    for i in 0..rest.len() { new_bytes += rest[i].bytes }
+    let exceeds = rb.total_queued_events + rest.len() > rb.limits.max_events ||
+        rb.total_queued_bytes + new_bytes > rb.limits.max_bytes ||
+        rb.threads[index].queued_bytes + new_bytes > rb.limits.max_thread_bytes
+    if exceeds {
+        revision_barrier_clear_queue(mut rb, index)
+        rb.overflow_count += 1
+        if rb.threads[index].recovery.is_some() {
+            let recovery = rb.threads[index].recovery
+            if recovery is .Some(active) {
+                let next = RevisionRecovery {
+                    generation: active.generation, epoch: active.epoch, read_serial: active.read_serial,
+                    invalidated: true, read_attempts: active.read_attempts,
+                    start_ipc: active.start_ipc, start_loopback: active.start_loopback,
+                    start_revision: active.start_revision
+                }
+                rb.threads[index].recovery = .Some(next)
+            }
+            return .Overflowed
+        }
+        revision_barrier_clear_steer(mut c, thread)
+        revision_barrier_clear_projection(mut c, thread, rb.policy.preserves_transcript,
+            rb.policy.preserves_open_requests)
+        if rb.policy.overflow == .HostRead {
+            rb.threads[index].blocked = true
+            if !revision_barrier_begin_read(mut rb, mut c, index, false) {
+                revision_barrier_note_read_unavailable(mut rb, index)
+            }
+        } else {
+            rb.threads[index].blocked = false
+            rb.threads[index].hydration = .None
+            rb.threads[index].retry_attempts = 0
+            rb.threads[index].retry_due_ms = .None
+        }
+        return .Overflowed
+    }
+    for i in 0..rest.len() {
+        let entry = rest[i].clone()
+        rb.threads[index].queue.push(move entry)
+    }
+    rb.threads[index].queued_events += rest.len()
+    rb.threads[index].queued_bytes += new_bytes
+    rb.total_queued_events += rest.len()
+    rb.total_queued_bytes += new_bytes
+    if !rb.order.contains(thread) { rb.order.push(thread.clone()) }
+    if rebaseline {
+        if rb.threads[index].recovery.is_some() {
+            let recovery = rb.threads[index].recovery
+            if recovery is .Some(active) {
+                let next = RevisionRecovery {
+                    generation: active.generation, epoch: active.epoch, read_serial: active.read_serial,
+                    invalidated: true, read_attempts: active.read_attempts,
+                    start_ipc: active.start_ipc, start_loopback: active.start_loopback,
+                    start_revision: active.start_revision
+                }
+                rb.threads[index].recovery = .Some(next)
+            }
+        } else {
+            let _ = revision_barrier_start_manual(mut rb, mut c, index)
+        }
+    }
+    return .Queued
+}
+
+pub fn RevisionBarrier.enqueue_runtime_batch(mut rb: RevisionBarrier, mut c: Connection,
+    thread: str, events: str, seq: Option<u64>, space: RevisionSpace) -> RevisionIntake {
+    let outcome: Option<RevisionIntake> = try revision_barrier_enqueue_impl(mut rb, mut c,
+        thread, events, seq, space)
+    outcome ?? .Rejected
+}
+
+pub fn RevisionBarrier.deliver_recovery_batch(mut rb: RevisionBarrier, mut c: Connection,
+    thread: str, events: str, seq: Option<u64>, space: RevisionSpace) -> bool {
+    if seq is .Some(value) {
+        let index = revision_barrier_ensure(mut rb, thread)
+        revision_barrier_note_latest(mut rb, index, value, space)
+    }
+    let outcome: Option<()> = try revision_barrier_apply_group(mut c, thread, events, seq)
+    outcome.is_some()
+}
+
+/// The wire contract keeps the checkpoint item and deletes its tail. Timeline
+/// now implements that inclusive surviving-checkpoint semantics directly.
+priv fn revision_barrier_flush_head(mut rb: RevisionBarrier, mut c: Connection, thread: str,
+    max_events: u64) -> u64 fails { std.json.Bad, protocol.Rejection } {
+    let .Some(index) = revision_barrier_find(rb, thread) else { return 0 }
+    if rb.threads[index].blocked || rb.threads[index].queue.len() == 0 { return 0 }
+    if c.timeline.thread == thread && c.timeline.loading { return 0 }
+    let total = if max_events < rb.threads[index].queue.len() { max_events }
+        else { rb.threads[index].queue.len() }
+    let applied = 0u64
+    while applied < total && rb.threads[index].queue.len() > 0 {
+        let seq = rb.threads[index].queue[0].seq
+        let space = rb.threads[index].queue[0].space
+        let limit = total - applied
+        let group = 1u64
+        if rb.threads[index].queue[0].kind != "runtime.truncated" {
+            while group < limit && group < rb.threads[index].queue.len() &&
+                rb.threads[index].queue[group].seq == seq &&
+                rb.threads[index].queue[group].space == space &&
+                rb.threads[index].queue[group].kind != "runtime.truncated" {
+                group += 1
+            }
+        }
+        let json = revision_barrier_thread_events_json(rb, index, 0, group)
+        revision_barrier_apply_group(mut c, thread, json, seq)?
+        let _ = revision_barrier_remove_entries(mut rb, index, group)
+        applied += group
+    }
+    applied
+}
+
+priv fn revision_barrier_flush_all(mut rb: RevisionBarrier, mut c: Connection, thread: str)
+    -> bool fails { std.json.Bad, protocol.Rejection } {
+    revision_barrier_flush_head(mut rb, mut c, thread, std.u64.MAX)?
+    true
+}
+
+pub fn RevisionBarrier.flush_sync(mut rb: RevisionBarrier, mut c: Connection, thread: str)
+    -> bool {
+    let outcome: Option<bool> = try revision_barrier_flush_all(mut rb, mut c, thread)
+    outcome ?? false
+}
+
+/// A non-runtime supervisor event for this thread drains its queued deltas
+/// first so the control observes the same ordering as the live stream.
+pub fn RevisionBarrier.drain_before_non_runtime(mut rb: RevisionBarrier, mut c: Connection,
+    thread: str) -> bool {
+    rb.flush_sync(mut c, thread)
+}

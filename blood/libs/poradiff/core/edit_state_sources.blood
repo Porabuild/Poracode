@@ -1,0 +1,163 @@
+namespace poradiff
+
+priv fn edit_state_replace_source_index(
+    mut manager: EditStateManager,
+    index: u64,
+    open: EditStateOpen,
+) -> EditStateApply fails { EditStateError } {
+    let matches = edit_state_source_matches(manager.active[index], open)
+    if !matches {
+        let selections = edit_state_prepare_selections(open.contents, open.selections.view_of())?
+        let current_revision = manager.active[index].document_revision
+        if current_revision == std.u64.MAX { fail .RevisionExhausted }
+        let scroll_top: u64 = if manager.active[index].owns_vertical {
+            open.view.scroll_top
+        } else {
+            0u64
+        }
+        manager.active[index].source_revision = open.revision
+        manager.active[index].name = open.name.clone()
+        manager.active[index].language = open.language.clone()
+        manager.active[index].baseline = open.baseline.clone()
+        manager.active[index].doc = open.contents.clone()
+        let next_revision = current_revision + 1
+        manager.active[index].document_revision = next_revision
+        manager.active[index].selections = move selections
+        manager.active[index].view = EditStateView {
+            scroll_left: open.view.scroll_left
+            scroll_top
+        }
+        edit_state_history_clear(mut manager.active[index].history)
+        return EditStateApply {
+            document_revision: next_revision
+            source_revision: manager.active[index].source_revision
+            changed: true
+        }
+    }
+    if manager.active[index].doc == open.contents {
+        return edit_state_noop_apply(manager, index)
+    }
+    let old_end = manager.active[index].doc.len()
+    let replacement = open.contents.clone()
+    let edit = EditStateEdit { start: 0, end: old_end, text: replacement }
+    edit_state_apply_index(mut manager, index, [edit])?
+}
+
+/// Update the active session from an external source. When revision, name,
+/// language or baseline changed, retained history is cleared and the document,
+/// selections and view reset fresh from `open` (old stamps become stale). When
+/// the source identity matches but contents changed, the new contents replace
+/// the document as one undoable edit with history retained.
+pub fn EditStateManager.replace_source(
+    mut manager: EditStateManager,
+    owner: EditStateOwner,
+    open: EditStateOpen,
+) -> EditStateApply fails { EditStateError } {
+    let .Some(index) = edit_state_active_owner_index(manager, owner) else { fail .StaleOwner }
+    edit_state_replace_source_index(mut manager, index, open)?
+}
+
+/// Replace the source only when `stamp` is current.
+pub fn EditStateManager.replace_source_at(
+    mut manager: EditStateManager,
+    stamp: EditStateStamp,
+    open: EditStateOpen,
+) -> EditStateApply fails { EditStateError } {
+    let index = edit_state_require_stamp(manager, stamp)?
+    edit_state_replace_source_index(mut manager, index, open)?
+}
+
+/// Remove an inactive retained session when its stored source revision or
+/// baseline differs from the supplied ones. Active sessions are never mutated;
+/// returns true only when an inactive entry was removed.
+pub fn EditStateManager.invalidate_source(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    revision: u64,
+    baseline: str,
+) -> bool {
+    if edit_state_active_key_index(manager, kind, key).is_some() { return false }
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        let .Some(index) = index_opt else { return false }
+        if manager.file_inactive[index].source_revision == revision &&
+            manager.file_inactive[index].baseline == baseline {
+            return false
+        }
+        let _ = manager.file_inactive.try_remove(index)
+        return true
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    let .Some(index) = index_opt else { return false }
+    if manager.diff_inactive[index].source_revision == revision &&
+        manager.diff_inactive[index].baseline == baseline {
+        return false
+    }
+    let _ = manager.diff_inactive.try_remove(index)
+    true
+}
+
+/// Remove a complete inactive retained entry for `(kind, key)`. Returns false
+/// without touching state when the identity is active or not stored.
+pub fn EditStateManager.clear(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+) -> bool {
+    if edit_state_active_key_index(manager, kind, key).is_some() { return false }
+    edit_state_remove_inactive_key(mut manager, kind, key)
+}
+
+priv fn edit_state_clear_entry(
+    mut entries: Vec<EditStateStoreEntry>,
+    index: u64,
+    options: EditStateClearOptions,
+) -> bool {
+    let none_selected = !options.history && !options.selections && !options.view && !options.editor
+    if options.document || none_selected {
+        let _ = entries.try_remove(index)
+        return true
+    }
+    if options.history {
+        edit_state_history_clear(mut entries[index].history)
+    }
+    if options.selections || options.editor {
+        entries[index].selections.clear()
+    }
+    if options.view || options.editor {
+        entries[index].view = EditStateView {}
+    }
+    true
+}
+
+/// Selectively clear an inactive retained session. `history` clears undo/redo
+/// while keeping the draft; `selections` clears selections/cursor; `view`
+/// clears scroll; `editor` clears both selections and view; `document` (or no
+/// flags at all) removes the complete entry. Active or missing identities
+/// return false and are never mutated.
+pub fn EditStateManager.clear_selected(
+    mut manager: EditStateManager,
+    kind: EditStateKind,
+    key: str,
+    options: EditStateClearOptions,
+) -> bool {
+    if edit_state_active_key_index(manager, kind, key).is_some() { return false }
+    if kind == .File {
+        let index_opt = edit_state_find_key(manager.file_inactive.view_of(), key)
+        let .Some(index) = index_opt else { return false }
+        return edit_state_clear_entry(mut manager.file_inactive, index, options)
+    }
+    let index_opt = edit_state_find_key(manager.diff_inactive.view_of(), key)
+    let .Some(index) = index_opt else { return false }
+    edit_state_clear_entry(mut manager.diff_inactive, index, options)
+}
+
+/// Clear every inactive retained session in both kind namespaces without
+/// touching active sessions. Returns the number of inactive entries removed.
+pub fn EditStateManager.clear_all(mut manager: EditStateManager) -> u64 {
+    let removed = manager.file_inactive.len().saturating_add(manager.diff_inactive.len())
+    manager.file_inactive.clear()
+    manager.diff_inactive.clear()
+    removed
+}

@@ -144,8 +144,12 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
         v.col("card", ui.Box { style: v.style(panel),
             pad:ui.Insets {left:edge,right:edge,top:edge,bottom:edge+after}
         }) { mut v =>
-            if !draft && !terminal_thread_presentation(s) && (!small || s.error_expanded) {thread_alerts(s,mut v)}
+            if !draft && !terminal_thread_presentation(s) {
+                if !small || s.error_expanded {thread_alerts(s,mut v)}
+                if !small || s.alert_hint.auth_expanded {thread_auth_dock(s,mut v)}
+            }
             if !draft && !small {runtime_panel(s,mut v,std.f32.max(1.0,width-4.0))}
+            command_panel(s,mut v,width-2.0*edge)
             let doc = s.composer.current.doc
             let height=first+line*(editor_rows(doc.value(),small)-1).to_f32()
             let generation=s.composer.generation
@@ -153,6 +157,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
             let name:view str=if draft && !small && s.surface==.Browser {s.catalog.text("Send a message...")} else {hint}
             v.col_at("entry",generation,ui.Box {h:.Fixed(height)}) {mut v=>
                 composer_edit(s,mut v,expanded,hint,name,doc,height,field,hero.Input {disabled:sending,secondary:true},generation)
+                if !sending {mention_keys(s,mut v);command_keys(s,mut v);recall_keys(s,mut v)}
                 if !sending && !small {v.on_key(.Enter,ui.Mods {},.Submit)}
             }
             v.row("tools",ui.Box {h:.Fixed(m.composer_toolbar_height+before),

@@ -21,9 +21,20 @@ pub struct Thread {
     pub provider: str
     pub directories: protocol.WorkspaceRead = protocol.WorkspaceRead {}
     pub worktree: str = ""
+    pub worktree_branch: str = ""
+    pub session_id: str = ""
+    pub remote_server: str = ""
+    pub agent_instance: str = ""
+    pub status_source: str = ""
     pub config: str = ""
     pub error: str = ""
     pub last_ended:str=""
+    /// Start of the running turn, and of the last one that ended.
+    pub turn_started: str = ""
+    pub last_started: str = ""
+    pub group_id: str = ""
+    pub group_name: str = ""
+    pub created: str = ""
     pub done: bool = false
     pub archived: bool = false
     pub starred: bool = false
@@ -82,15 +93,25 @@ pub fn project(row: std.json.Cursor) -> Project fails { std.json.Bad, protocol.R
 }
 
 pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let session_id = ""
+    if row.opt_field("sessionRef")? is .Some(session) {
+        let cached_session = session.str_or("providerSessionId", "")?
+        session_id = cached_session
+    }
     Thread {
         id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?,workspace_id:row.opt_str("workspaceId")? ?? ""
         title: row.str_or("title", "")?, provider: row.str_or("agentKind", "")?
         directories: protocol.workspace_read(row)?
         done: row.bool_or("done", false)?, archived: row.bool_or("archived", false)?, starred: row.bool_or("starred", false)?
-        worktree: row.str_or("worktreePath", "")?, config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
+        worktree: row.str_or("worktreePath", "")?, worktree_branch: row.str_or("worktreeBranch", "")?
+        session_id: move session_id, remote_server: row.str_or("remoteServerId", "")?
+        agent_instance: row.str_or("agentInstanceId", "")?, status_source: row.str_or("threadStatusSource", "")?
+        config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
         presentation: row.str_or("presentationMode", "")?, status: row.str_or("status", "")?
         attention: row.str_or("attention", "")?, updated: row.str_or("updatedAt", "")?
         last_ended:row.str_or("lastTurnEndedAt","")?
+        turn_started: row.opt_str("activeTurnStartedAt")? ?? "", last_started: row.opt_str("lastTurnStartedAt")? ?? ""
+        group_id: row.opt_str("groupId")? ?? "", group_name: row.opt_str("groupName")? ?? "", created: row.opt_str("createdAt")? ?? ""
         raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }
 }

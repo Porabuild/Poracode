@@ -1,0 +1,611 @@
+/// Snapshot rebase and cursor freshness for live history pages: monotonic
+/// snapshot arbitration, sparse-control planning, era evidence, cursor seeding
+/// and generation fencing over the canonical `ChatWindowStore` cache.
+namespace state
+
+pub struct HistoryPagesSnapshot {
+    pub thread_id: str = ""
+    pub items: Vec<ChatWindowItem> = []
+    pub turns: Vec<ChatWindowCompletedTurn> = []
+    pub cursor: Option<u64> = .None
+    pub seq: u64 = 0
+    pub status: str = ""
+    pub bounded: bool = false
+    pub compact_details: bool = false
+    pub turns_cursor: Option<str> = .None
+    pub notice: Option<protocol.RuntimeNotice> = .None
+}
+
+/// Ephemeral proof that a negotiated bounded read delivered the canonical
+/// committed prefix behind one exact snapshot. Bound to the view thread,
+/// snapshot sequence and accepted connection authority; never persisted or
+/// sent on the wire.
+pub struct HistoryPagesCommittedPrefix {
+    pub thread_id: str = ""
+    pub snapshot_seq: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub origin: str = ""
+    pub last_seen_event_seq: Option<u64> = .None
+}
+
+pub struct HistoryPagesSnapshotOptions {
+    pub from_server: bool = true
+    pub last_seen_event_seq: Option<u64> = .None
+    pub preserve_runtime_history: bool = false
+    pub runtime_frames_held: bool = false
+    pub committed_prefix: Option<HistoryPagesCommittedPrefix> = .None
+}
+
+/// Capture the live connection authority and watermarks for one committed
+/// prefix proof against the exact view thread and snapshot sequence.
+pub fn history_pages_committed_prefix(c: Connection, thread_id: str, snapshot_seq: u64,
+    last_seen_event_seq: Option<u64>) -> HistoryPagesCommittedPrefix {
+    HistoryPagesCommittedPrefix {
+        thread_id: thread_id.clone(),
+        snapshot_seq,
+        owner: CatalogAuthority.capture(c),
+        origin: c.origin.clone(),
+        last_seen_event_seq
+    }
+}
+
+/// Capture a committed prefix proof using the live per-view applied watermark
+/// recorded for event delivery, mirroring the host session sequence adapter.
+pub fn history_pages_committed_prefix_live(bstore: BoundedHistoryStore, c: Connection,
+    thread_id: str, snapshot_seq: u64) -> HistoryPagesCommittedPrefix {
+    let applied: Option<u64> = .None
+    if bounded_reads_view(bstore, thread_id) is .Some(view) {
+        applied = view.applied_seq
+    }
+    history_pages_committed_prefix(c, thread_id, snapshot_seq, applied)
+}
+
+/// Whether a committed prefix proof still matches the live connection, the
+/// bounded negotiation echo and the exact snapshot it was captured for.
+pub fn history_pages_committed_prefix_current(proof: HistoryPagesCommittedPrefix,
+    c: Connection, snapshot: HistoryPagesSnapshot, from_server: bool) -> bool {
+    if !from_server || !snapshot.bounded { return false }
+    if proof.thread_id.is_empty() || proof.thread_id != snapshot.thread_id { return false }
+    if proof.snapshot_seq != snapshot.seq { return false }
+    let origin_matches = proof.origin == c.origin
+    origin_matches && CatalogAuthority.matches(proof.owner, c)
+}
+
+pub struct HistoryPagesSnapshotPlan {
+    pub items: Vec<ChatWindowItem> = []
+    pub sparse_control_ids: Vec<str> = []
+    pub preserve_existing_cursor: bool = false
+    pub obsolete_goal_id: Option<str> = .None
+    pub unlocated_control: Option<HistoryPagesUnlocatedControl> = .None
+}
+
+@derive(Copy)
+pub struct HistoryPagesApplyResult {
+    pub installed: bool = false
+    pub installed_authoritative: bool = false
+    pub declined_newer_live_tail: bool = false
+    pub stale: bool = false
+    pub unlocated: bool = false
+}
+
+pub fn history_pages_parse_snapshot(text: str, seed: str) -> Option<HistoryPagesSnapshot> {
+    let parsed: Option<HistoryPagesSnapshot> = try {
+        let meta = protocol.bounded_history_meta(text)?
+        let timeline = history(text, seed)?
+        let row = thread(std.json.Cursor.new(text).field("thread")?)?
+        let items: Vec<ChatWindowItem> = []
+        for i in 0..timeline.items.len() {
+            let item = transcript_images_chat_window_item(timeline.items[i].clone())
+            item.details_deferred = timeline.items[i].details_deferred
+            items.push(move item)
+        }
+        let turns: Vec<ChatWindowCompletedTurn> = []
+        let records = bounded_reads_from_timeline_turns(timeline.turns)
+        for record in records {
+            let started = if record.started_at < 0i64 { 0u64 } else { record.started_at.to_u64() }
+            let ended = if record.ended_at < 0i64 { 0u64 } else { record.ended_at.to_u64() }
+            turns.push(ChatWindowCompletedTurn {
+                started_at: started,
+                ended_at: ended,
+                anchor_item_id: record.anchor.clone()
+            })
+        }
+        .Some(HistoryPagesSnapshot {
+            thread_id: row.id.clone(),
+            items,
+            turns,
+            cursor: meta.runtime_cursor,
+            seq: timeline.seq,
+            status: row.status.clone(),
+            bounded: meta.negotiation == .Bounded,
+            compact_details: meta.compact_details,
+            turns_cursor: meta.completed_turns_cursor.clone(),
+            notice: meta.notice.clone()
+        })
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+pub fn history_pages_snapshot_plan(mut state: HistoryPagesState, store: ChatWindowStore,
+    thread_id: str, incoming: Vec<ChatWindowItem>,
+    cursor: Option<u64>) -> HistoryPagesSnapshotPlan {
+    let thread_opt = store.threads.get_cloned(thread_id)
+    let thread = thread_opt ?? ChatWindowThreadRuntime { thread_id: thread_id.clone() }
+    let boundary = history_pages_boundary(state, thread_id)
+    history_pages_observe_goal_era(mut boundary, store, thread_id)
+    let paged = cursor.is_some()
+    let start_opt: Option<u64> = for i in 0..incoming.len() {
+        if history_pages_anchor(incoming[i].clone()) { break Option.Some(i) }
+    } else { .None }
+    let start = start_opt ?? incoming.len()
+    let first_ordinary_id: str = if start_opt is .Some(index) {
+        incoming[index].id.clone()
+    } else { "" }
+    let overlap_opt: Option<u64> = if start_opt.is_some() {
+        for i in 0..thread.item_ids.len() {
+            let id = thread.item_ids[i].clone()
+            if thread.items.get_view(id.clone()) is .Some(existing) {
+                if !history_pages_sparse_has(boundary.sparse_control_ids.view_of(), id) &&
+                    history_pages_source_start(boundary, existing.clone()) == first_ordinary_id {
+                    break Option.Some(i)
+                }
+            }
+        } else { .None }
+    } else { .None }
+    let preserve = paged && overlap_opt.is_some()
+    let prefix_ids: Vec<str> = if preserve {
+        let overlap = overlap_opt ?? 0u64
+        let ids: Vec<str> = []
+        for i in 0..overlap { ids.push(thread.item_ids[i].clone()) }
+        move ids
+    } else { [] }
+    let prefix_set = Set.new<str>()
+    for id in prefix_ids.view_of() { let _ = prefix_set.insert(id.clone()) }
+    let incoming_by_id = Map.new<str, ChatWindowItem>()
+    for item in incoming.view_of() {
+        incoming_by_id.insert(item.id.clone(), item.clone())
+    }
+    let sparse: Vec<str> = []
+    let leading_end = if paged { start } else { 0u64 }
+    let leading: Vec<ChatWindowItem> = []
+    for i in 0..leading_end { leading.push(incoming[i].clone()) }
+    let obsolete: Option<str> = if preserve { boundary.obsolete_goal_id.clone() } else { .None }
+    let omitted = Set.new<str>()
+    for item in leading.view_of() {
+        if obsolete is .Some(goal_id) && item.id == goal_id {
+            let _ = omitted.insert(item.id.clone())
+        }
+    }
+    let detached: Vec<ChatWindowItem> = []
+    for item in leading.view_of() {
+        let id = item.id.clone()
+        if !prefix_set.contains(id.clone()) && !omitted.contains(id.clone()) {
+            detached.push(item.clone())
+            if item.item_type == "goal" && !history_pages_sparse_has(sparse.view_of(), id) {
+                sparse.push(id)
+            }
+        }
+    }
+    let prefix: Vec<ChatWindowItem> = []
+    for id in prefix_ids.view_of() {
+        if omitted.contains(id.clone()) { continue }
+        let item_opt = if incoming_by_id.contains(id.clone()) {
+            incoming_by_id.get_cloned(id.clone())
+        } else { thread.items.get_cloned(id.clone()) }
+        let .Some(item) = item_opt else { continue }
+        if history_pages_sparse_has(boundary.sparse_control_ids.view_of(), id) &&
+            !history_pages_sparse_has(sparse.view_of(), id) {
+            sparse.push(id.clone())
+        }
+        prefix.push(item)
+    }
+    let leading_ids = Set.new<str>()
+    for item in leading.view_of() { let _ = leading_ids.insert(item.id.clone()) }
+    let tail: Vec<ChatWindowItem> = []
+    for item in incoming.view_of() {
+        let id = item.id.clone()
+        if !prefix_set.contains(id.clone()) && !leading_ids.contains(id) {
+            tail.push(item.clone())
+        }
+    }
+    let unknown_opt: Option<ChatWindowItem> = for item in leading.view_of() {
+        if item.item_type != "goal" { continue }
+        let unknown = !thread.items.contains(item.id.clone()) ||
+            (boundary.unlocated_control is .Some(control) && control.id == item.id)
+        if unknown { break Option.Some(item.clone()) }
+    } else { .None }
+    let first_ordinary = start_opt;
+    let prefix_has_anchor = prefix.any { item => history_pages_anchor(item) }
+    let unlocated: Option<HistoryPagesUnlocatedControl> = if unknown_opt is .Some(unknown) &&
+        first_ordinary is .Some(_) && cursor is .Some(value) && prefix_has_anchor {
+        .Some(HistoryPagesUnlocatedControl {
+            id: unknown.id.clone(),
+            before_item_id: first_ordinary_id.clone(),
+            cursor: value
+        })
+    } else { .None }
+    let items: Vec<ChatWindowItem> = if paged {
+        let out: Vec<ChatWindowItem> = []
+        for item in detached.view_of() {
+            if unlocated is .Some(control) && item.id == control.id { continue }
+            out.push(item.clone())
+        }
+        for item in prefix.view_of() { out.push(item.clone()) }
+        for item in detached.view_of() {
+            if unlocated is .Some(control) && item.id == control.id { out.push(item.clone()) }
+        }
+        for item in tail.view_of() { out.push(item.clone()) }
+        move out
+    } else {
+        let out: Vec<ChatWindowItem> = []
+        for item in incoming.view_of() { out.push(item.clone()) }
+        move out
+    };
+    boundary.obsolete_goal_id = obsolete.clone()
+    history_pages_boundary_put(mut state, thread_id, boundary)
+    HistoryPagesSnapshotPlan {
+        items,
+        sparse_control_ids: sparse,
+        preserve_existing_cursor: preserve,
+        obsolete_goal_id: obsolete,
+        unlocated_control: unlocated
+    }
+}
+
+priv fn history_pages_seed_cursor(mut state: HistoryPagesState, mut bstore: BoundedHistoryStore,
+    mut c: Connection, thread_id: str, cursor: Option<u64>,
+    preserve_existing_cursor: bool, set_sparse: bool, sparse: [str],
+    obsolete_goal_id: Option<str>, set_obsolete: bool,
+    unlocated_control: Option<HistoryPagesUnlocatedControl>) {
+    history_pages_cancel_pending_load(mut state, mut bstore, mut c, thread_id)
+    history_pages_cancel_pending_hydration(mut state, mut bstore, mut c, thread_id, true)
+    let boundary0 = history_pages_boundary(state, thread_id)
+    let boundary = boundary0
+    let current = boundary.position
+    boundary.generation = history_pages_next_generation(mut state)
+    boundary.scan = .None
+    boundary.hydrated = true
+    if !preserve_existing_cursor { boundary.needs_rebase = false }
+    if set_sparse {
+        boundary.sparse_control_ids = []
+        for id in sparse { boundary.sparse_control_ids.push(id.clone()) }
+    } else if !preserve_existing_cursor {
+        boundary.sparse_control_ids = []
+    }
+    if set_obsolete {
+        boundary.obsolete_goal_id = obsolete_goal_id.clone()
+    } else if !preserve_existing_cursor {
+        boundary.obsolete_goal_id = .None
+    }
+    boundary.unlocated_control = unlocated_control.clone()
+    let next_position: HistoryPagesPosition = if !preserve_existing_cursor {
+        match cursor {
+            .Some(value) => .At(value),
+            .None => .Exhausted
+        }
+    } else if cursor is .None {
+        .Exhausted
+    } else {
+        match current {
+            .Unknown => .At(cursor ?? 0u64),
+            .Exhausted => .Exhausted,
+            .At(current_value) => .At(std.num.min(current_value, cursor ?? 0u64))
+        }
+    };
+    boundary.position = next_position
+    history_pages_boundary_put(mut state, thread_id, boundary)
+}
+
+pub fn history_pages_seed_cursor_simple(mut state: HistoryPagesState,
+    mut bstore: BoundedHistoryStore, mut c: Connection, thread_id: str,
+    cursor: Option<u64>, preserve_existing_cursor: bool) {
+    history_pages_seed_cursor(mut state, mut bstore, mut c, thread_id, cursor,
+        preserve_existing_cursor, false, [], .None, false, .None)
+}
+
+fn history_pages_merge_missed_older(mut state: HistoryPagesState, mut store: ChatWindowStore,
+    thread_id: str, incoming: Vec<ChatWindowItem>) {
+    let .Some(thread) = store.threads.get_cloned(thread_id) else { return }
+    let boundary0 = history_pages_boundary(state, thread_id)
+    let first_existing = ""
+    for i in 0..thread.item_ids.len() {
+        let id = thread.item_ids[i].clone()
+        let .Some(item) = thread.items.get_view(id.clone()) else { continue }
+        if !history_pages_sparse_has(boundary0.sparse_control_ids.view_of(), id) &&
+            history_pages_anchor(item) {
+            first_existing = id
+            break
+        }
+    }
+    if first_existing.is_empty() { return }
+    let overlap_opt: Option<u64> = for i in 0..incoming.len() {
+        if incoming[i].id == first_existing { break Option.Some(i) }
+    } else { .None }
+    let .Some(overlap_index) = overlap_opt else { return }
+    if overlap_index == 0u64 { return }
+    let boundary = boundary0
+    history_pages_observe_goal_era(mut boundary, store, thread_id)
+    let missed: Vec<ChatWindowItem> = []
+    for i in 0..overlap_index { missed.push(incoming[i].clone()) }
+    let missing = for item in missed.view_of() {
+        if !thread.items.contains(item.id.clone()) { break true }
+    } else { false }
+    if !missing { return }
+    let first_ordinary: u64 = for i in 0..missed.len() {
+        if history_pages_anchor(missed[i].clone()) { break i }
+    } else { missed.len() }
+    let raw_leading: Vec<ChatWindowItem> = []
+    for i in 0..first_ordinary { raw_leading.push(missed[i].clone()) }
+    let leading: Vec<ChatWindowItem> = []
+    for item in raw_leading.view_of() {
+        if boundary.obsolete_goal_id is .Some(goal_id) && item.id == goal_id { continue }
+        leading.push(item.clone())
+    }
+    let leading_ids = Set.new<str>()
+    for item in raw_leading.view_of() {
+        if item.item_type == "goal" { let _ = leading_ids.insert(item.id.clone()) }
+    }
+    let sparse: Vec<str> = []
+    for id in boundary.sparse_control_ids.view_of() { sparse.push(id.clone()) }
+    for item in leading.view_of() {
+        if item.item_type == "goal" && !history_pages_sparse_has(sparse.view_of(), item.id) {
+            sparse.push(item.id.clone())
+        }
+    }
+    let page: Vec<ChatWindowItem> = []
+    for item in missed.view_of() {
+        if leading_ids.contains(item.id.clone()) { continue }
+        page.push(item.clone())
+    }
+    let next_sparse: Vec<str> = []
+    for id in sparse.view_of() {
+        let in_page = page.any { item => item.id == id }
+        if !in_page { next_sparse.push(id.clone()) }
+    }
+    boundary.generation = history_pages_next_generation(mut state)
+    boundary.needs_rebase = true
+    boundary.scan = .None
+    boundary.sparse_control_ids = next_sparse
+    let _ = history_pages_prepend_items(mut store, thread_id, page, sparse.view_of())
+    let missing_controls: Vec<ChatWindowItem> = []
+    for item in leading.view_of() {
+        if !thread.items.contains(item.id.clone()) { missing_controls.push(item.clone()) }
+    }
+    if !missing_controls.is_empty() {
+        let _ = history_pages_prepend_items(mut store, thread_id, missing_controls, [])
+    }
+    history_pages_boundary_put(mut state, thread_id, boundary)
+}
+
+priv struct HistoryPagesTurnMerge {
+    pub turns: Vec<ChatWindowCompletedTurn> = []
+    pub changed: bool = false
+}
+
+priv fn history_pages_turn_anchor(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(anchor) => if anchor.is_empty() { .None } else { .Some(anchor.clone()) },
+        .None => .None
+    }
+}
+
+priv fn history_pages_merge_turn_records(existing: Vec<ChatWindowCompletedTurn>,
+    incoming: Vec<ChatWindowCompletedTurn>) -> HistoryPagesTurnMerge {
+    if incoming.is_empty() { return HistoryPagesTurnMerge { turns: existing.clone(), changed: false } }
+    let turns: Vec<ChatWindowCompletedTurn> = []
+    let index = std.OrderedMap.new<str, u64>()
+    let changed = false
+    for i in 0..existing.len() {
+        let record = existing[i].clone()
+        let key = "${record.started_at}:${record.ended_at}"
+        if index.get_view(key) is .Some(slot) {
+            changed = true
+            let at = slot.to_owned()
+            if history_pages_turn_anchor(turns[at].anchor_item_id.clone()).is_none() &&
+                history_pages_turn_anchor(record.anchor_item_id).is_some() {
+                turns[at] = record
+            }
+        } else {
+            index.insert(key, turns.len())
+            turns.push(record)
+        }
+    }
+    for i in 0..incoming.len() {
+        let record = incoming[i].clone()
+        let key = "${record.started_at}:${record.ended_at}"
+        if index.get_view(key) is .Some(slot) {
+            let at = slot.to_owned()
+            if history_pages_turn_anchor(turns[at].anchor_item_id.clone()).is_none() &&
+                history_pages_turn_anchor(record.anchor_item_id).is_some() {
+                turns[at] = record
+                changed = true
+            }
+        } else {
+            index.insert(key, turns.len())
+            turns.push(record)
+            changed = true
+        }
+    }
+    if !changed { return HistoryPagesTurnMerge { turns, changed: false } }
+    turns.sort_by { left, right =>
+        if left.started_at != right.started_at {
+            if left.started_at < right.started_at { .Less } else { .Greater }
+        } else if left.ended_at != right.ended_at {
+            if left.ended_at < right.ended_at { .Less } else { .Greater }
+        } else {
+            .Equal
+        }
+    }
+    HistoryPagesTurnMerge { turns, changed: true }
+}
+
+priv fn history_pages_effective_turns(existing: Vec<ChatWindowCompletedTurn>,
+    move incoming: Vec<ChatWindowCompletedTurn>, has_older: bool) -> Vec<ChatWindowCompletedTurn> {
+    if !has_older || existing.is_empty() || incoming.is_empty() { return move incoming }
+    let merged = history_pages_merge_turn_records(existing, incoming)
+    if merged.changed && merged.turns.len() != incoming.len() {
+        return merged.turns
+    }
+    move incoming
+}
+
+priv fn history_pages_turns_equal(left: [ChatWindowCompletedTurn],
+    right: [ChatWindowCompletedTurn]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].started_at != right[i].started_at ||
+            left[i].ended_at != right[i].ended_at ||
+            left[i].anchor_item_id != right[i].anchor_item_id {
+            return false
+        }
+    }
+    true
+}
+
+pub fn history_pages_apply_snapshot(mut state: HistoryPagesState,
+    mut store: ChatWindowStore, mut bstore: BoundedHistoryStore, mut c: Connection,
+    snapshot: HistoryPagesSnapshot, options: HistoryPagesSnapshotOptions) -> HistoryPagesApplyResult {
+    let thread_id = snapshot.thread_id.clone()
+    let proof_opt = options.committed_prefix.clone()
+    let committed = proof_opt.is_some()
+    let last_seen_event_seq = options.last_seen_event_seq
+    if proof_opt is .Some(proof) {
+        if !history_pages_committed_prefix_current(proof, c, snapshot,
+            options.from_server) {
+            return HistoryPagesApplyResult {}
+        }
+        if proof.last_seen_event_seq is .Some(proof_seq) {
+            if last_seen_event_seq is .Some(value) {
+                if proof_seq > value { last_seen_event_seq = .Some(proof_seq) }
+            } else {
+                last_seen_event_seq = .Some(proof_seq)
+            }
+        }
+    }
+    // The per-view applied sequence is the live watermark recorded by event
+    // delivery; never let an older snapshot write over that metadata.
+    let live_view = bounded_reads_view(bstore, thread_id)
+    if live_view is .Some(view) {
+        if view.applied_seq is .Some(applied) {
+            if last_seen_event_seq is .Some(value) {
+                if applied > value { last_seen_event_seq = .Some(applied) }
+            } else {
+                last_seen_event_seq = .Some(applied)
+            }
+        }
+    }
+    let metadata_stale = match last_seen_event_seq {
+        .Some(seq) => snapshot.seq < seq,
+        .None => false
+    }
+    // Held live frames were recorded on receipt but never applied to the
+    // transcript, so only applied metadata makes the transcript stale. Keep
+    // metadata staleness separate and visible in every result.
+    let snapshot_stale = metadata_stale && !options.runtime_frames_held
+    let incoming: Vec<ChatWindowItem> = []
+    for i in 0..snapshot.items.len() { incoming.push(snapshot.items[i].clone()) }
+    let had_existing = store.threads.contains(thread_id)
+    let existing_opt = store.threads.get_cloned(thread_id)
+    let existing = existing_opt ?? ChatWindowThreadRuntime { thread_id: thread_id.clone() }
+    let effective_turns = history_pages_effective_turns(existing.completed_turns,
+        snapshot.turns.clone(), snapshot.turns_cursor.is_some())
+    let existing_ids: Vec<str> = existing.item_ids.clone()
+    let existing_count = existing_ids.len()
+    let existing_live = for id in existing_ids.view_of() {
+        if existing.items.get_view(id.clone()) is .Some(item) {
+            if item.observed_live { break true }
+        }
+    } else { false }
+    let thread_active = history_pages_status_active(snapshot.status)
+    let covers = if thread_active && options.from_server && !snapshot_stale {
+        history_pages_snapshot_covers_tail(existing, incoming, committed)
+    } else { false }
+    let guard = history_pages_should_replace(existing_count, existing_live,
+        incoming.len(), thread_active, options.from_server)
+    let should_replace = !options.preserve_runtime_history && !snapshot_stale &&
+        ((thread_active && options.from_server && covers) || guard)
+    if snapshot.bounded && !snapshot_stale && options.from_server && !options.preserve_runtime_history {
+        let meta = protocol.BoundedHistoryMeta {
+            negotiation: .Bounded,
+            completed_turns_cursor: snapshot.turns_cursor.clone(),
+            runtime_cursor: snapshot.cursor,
+            compact_details: snapshot.compact_details,
+            notice: snapshot.notice.clone()
+        }
+        let _ = bounded_reads_record_tail(mut bstore, c, thread_id, thread_id,
+            meta, snapshot.seq)
+    }
+    if should_replace {
+        let reconciled: Vec<ChatWindowItem> = []
+        for item in incoming.view_of() {
+            let copied = item.clone()
+            if existing.items.get_view(item.id.clone()) is .Some(prior) {
+                if prior.observed_live { copied.observed_live = true }
+            }
+            reconciled.push(copied)
+        }
+        let plan = history_pages_snapshot_plan(mut state, store, thread_id,
+            reconciled, snapshot.cursor)
+        let next_thread_opt = store.threads.get_cloned(thread_id)
+        let base = next_thread_opt ?? ChatWindowThreadRuntime { thread_id: thread_id.clone() }
+        let next_turns = effective_turns.clone()
+        let next_thread = base
+        history_pages_set_items(mut next_thread, plan.items)
+        next_thread.completed_turns = next_turns
+        next_thread.completed_turns_identity += 1
+        store.threads.insert(thread_id.clone(), next_thread)
+        history_pages_seed_cursor(mut state, mut bstore, mut c, thread_id, snapshot.cursor,
+            plan.preserve_existing_cursor, true, plan.sparse_control_ids.view_of(),
+            plan.obsolete_goal_id, true, plan.unlocated_control)
+        let unlocated = plan.unlocated_control.is_some()
+        if unlocated {
+            let _ = history_pages_align_start(mut state, mut bstore, mut c, store, thread_id)
+        }
+        return HistoryPagesApplyResult {
+            installed: true,
+            installed_authoritative: true,
+            declined_newer_live_tail: false,
+            stale: metadata_stale,
+            unlocated
+        }
+    }
+    if options.from_server && !snapshot_stale && had_existing &&
+        !history_pages_turns_equal(existing.completed_turns.view_of(),
+            effective_turns.view_of()) {
+        let updated = existing.clone()
+        updated.completed_turns = effective_turns.clone()
+        updated.completed_turns_identity += 1
+        store.threads.insert(thread_id.clone(), updated)
+    }
+    if options.from_server && !options.preserve_runtime_history {
+        history_pages_merge_missed_older(mut state, mut store, thread_id, incoming)
+        let boundary0 = history_pages_boundary(state, thread_id)
+        if !snapshot_stale && !boundary0.hydrated {
+            history_pages_seed_cursor(mut state, mut bstore, mut c, thread_id, snapshot.cursor,
+                true, true, boundary0.sparse_control_ids.view_of(), .None, false, .None)
+            let boundary = history_pages_boundary(state, thread_id)
+            boundary.needs_rebase = true
+            history_pages_boundary_put(mut state, thread_id, boundary)
+        }
+        let existing_tail_covers = history_pages_existing_tail_covers_snapshot(existing, incoming)
+        return HistoryPagesApplyResult {
+            installed: false,
+            installed_authoritative: false,
+            declined_newer_live_tail: snapshot_stale || existing_tail_covers,
+            stale: metadata_stale,
+            unlocated: history_pages_boundary(state, thread_id).unlocated_control.is_some()
+        }
+    }
+    HistoryPagesApplyResult {
+        installed: false,
+        installed_authoritative: false,
+        declined_newer_live_tail: false,
+        stale: metadata_stale,
+        unlocated: false
+    }
+}

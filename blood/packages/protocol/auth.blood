@@ -26,6 +26,8 @@ pub struct Environment {
     pub tool_presentation: str
     pub session_import: bool = false
     pub project_command_results: bool = false
+    pub capabilities_raw: str = ""
+    pub experiments:bool=false
 }
 
 pub struct Tokens {
@@ -85,7 +87,13 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     let session_import=false
     let project_command_results=false
     let uploads=UploadSupport {}
+    let capabilities_raw = ""
+    let experiments=false
     if row.opt_field("capabilities")? is .Some(caps) {
+        capabilities_raw = field_json(row, "capabilities")?
+        if caps.opt_field("experiments")? is .Some(entry) {
+            experiments=entry.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
         uploads=upload_support(caps)?
         let import_caps=session_import_capabilities_from_caps(caps)?
         session_import=import_caps.session_import
@@ -133,6 +141,7 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
         uploads,bounded,browser_forward,catalog_mutations,flat_thread_reorder,automation_options, thread_forks: forks, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input, session_import, project_command_results
         bounded_catalog_changes, cross_host_read_relay
         tool_presentation: field_json(row, "toolPresentation")?
+        capabilities_raw,experiments
     }
 }
 

@@ -34,3 +34,15 @@ test "HTTP uses origin form, prefix, protocol header and never sends an injected
     req.path = "/%2E%2e/test"
     assert (try header(req, target)).is_err()
 }
+
+test "a public exchange keeps its own byte limit and refuses redirects" {
+    let head = Head { status: status("HTTP/1.1 200 OK")?, limit: 10 }
+    assert (try parse_header_field(mut head, "Content-Length: 20")).is_err()
+    parse_header_field(mut head, "Content-Length: 10")?
+    assert head.length == .Some(10)
+    assert (try parse_header_field(mut head, "Content-Encoding: gzip")).is_err()
+    assert chunk_size("a", 10)? == 10
+    assert (try chunk_size("b", 10)).is_err()
+    for line in ["HTTP/1.1 302 Found", "HTTP/1.1 308 Permanent Redirect"] { assert redirected(status(line)?) }
+    for line in ["HTTP/1.1 200 OK", "HTTP/1.1 404 Not Found"] { assert !redirected(status(line)?) }
+}

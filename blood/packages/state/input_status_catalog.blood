@@ -18,10 +18,16 @@ pub fn input_status_merge_host_thread_row(
             }
         }
     }
+    let normalized = InputStatusThread {
+        session_ref: input_status_merge_session_ref(
+            resident_row.session_ref, incoming.session_ref,
+        ),
+        ..incoming.clone()
+    }
     let carry = if resident_row.presentation == "gui" {
-        input_status_carry_thread_input(mut s, .Some(resident_row.clone()), incoming, .None)
+        input_status_carry_thread_input(mut s, .Some(resident_row.clone()), normalized, .None)
     } else {
-        input_status_carry_launch_runtime(mut s, resident_row, incoming)
+        input_status_carry_launch_runtime(mut s, resident_row, normalized)
     }
     let with_timing = input_status_carry_active_turn_timing(resident_row, carry.row)
     let reused = input_status_thread_equal(resident_row, with_timing)

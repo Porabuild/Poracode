@@ -1,0 +1,163 @@
+namespace state
+
+priv fn dj_storage_await_kind(kind: str) -> bool {
+    kind == "journal_write" || kind == "entry_write" || kind == "entry_remove" ||
+        kind == "entry_journal_remove" || kind == "entry_migration" ||
+        kind == "rj_write_record" || kind == "rj_write_migration" ||
+        kind == "rj_remove_record" || kind == "rj_remove_plain" ||
+        kind == "rj_journal_remove" || kind == "recover_write" ||
+        kind == "recover_journal_remove" || kind == "ack_migration" ||
+        kind == "ack_journal_remove" || kind == "ack_record_remove"
+}
+
+priv fn dj_complete_storage(mut journal: DraftJournal, token: u64,
+    status: DraftJournalWriteStatus, message: str,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) -> bool {
+    if journal.disposed || token == 0 || journal.active.await_token != token { return false }
+    let kind = journal.active.await_kind.clone()
+    if !dj_storage_await_kind(kind) { return false }
+    journal.active.await_token = 0
+    journal.active.await_kind = ""
+    if kind == "journal_write" {
+        dj_journal_write_result(mut journal, status, message, snapshot)
+        return true
+    }
+    if kind == "entry_write" || kind == "entry_remove" ||
+        kind == "entry_journal_remove" || kind == "entry_migration" {
+        dj_entry_storage_result(mut journal, kind, status, message, snapshot)
+        return true
+    }
+    if kind == "rj_journal_remove" || kind == "rj_write_record" ||
+        kind == "rj_write_migration" || kind == "rj_remove_record" ||
+        kind == "rj_remove_plain" {
+        dj_rj_storage_result(mut journal, kind, status, message, snapshot)
+        return true
+    }
+    if kind == "recover_write" || kind == "recover_journal_remove" {
+        dj_recover_storage_result(mut journal, kind, status, message, snapshot)
+        return true
+    }
+    if kind == "ack_migration" || kind == "ack_journal_remove" ||
+        kind == "ack_record_remove" {
+        dj_ack_storage_result(mut journal, kind, status, message, snapshot)
+        return true
+    }
+    true
+}
+
+/// Complete one ordered storage write effect.
+pub fn draft_journal_complete_write(mut journal: DraftJournal, token: u64,
+    status: DraftJournalWriteStatus, message: str,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) -> bool {
+    dj_complete_storage(mut journal, token, status, message, snapshot)
+}
+
+/// Complete one ordered storage removal effect. Conditional journal removals
+/// pass `Ok` when the current stored value differs (they are no-ops).
+pub fn draft_journal_complete_remove(mut journal: DraftJournal, token: u64,
+    status: DraftJournalWriteStatus, message: str,
+    snapshot: Vec<protocol.DraftJournalStorageEntry>) -> bool {
+    dj_complete_storage(mut journal, token, status, message, snapshot)
+}
+
+/// Complete a quota pressure-relief request with the bytes the disposable
+/// caches freed. Positive relief retries the failed step once.
+pub fn draft_journal_complete_relief(mut journal: DraftJournal, token: u64,
+    freed_bytes: u64, snapshot: Vec<protocol.DraftJournalStorageEntry>) -> bool {
+    if journal.disposed || token == 0 || journal.active.await_token != token {
+        return false
+    }
+    let kind = journal.active.await_kind.clone()
+    if kind != "journal_relief" && kind != "entry_relief" { return false }
+    journal.active.await_token = 0
+    journal.active.await_kind = ""
+    if kind == "journal_relief" {
+        if freed_bytes > 0 {
+            let key = journal.active.journal_key.clone()
+            let value = journal.active.journal_value.clone()
+            let next = dj_emit_write(mut journal, key, value)
+            journal.active.await_token = next
+            journal.active.await_kind = "journal_write"
+            return true
+        }
+        let msg = if journal.active.failure_message.is_empty() {
+            protocol.DRAFT_JOURNAL_QUOTA_MESSAGE
+        } else {
+            journal.active.failure_message.clone()
+        }
+        dj_journal_pass_fail(mut journal, snapshot, msg)
+        return true
+    }
+    if freed_bytes > 0 {
+        journal.active.work.pressure_relieved = true
+        if journal.active.work.pending_deleted {
+            journal.active.work.active = false
+            journal.active.pass_index += 1
+            dj_write_pass_advance(mut journal, snapshot)
+            return true
+        }
+        journal.active.work.stage = "begin"
+        dj_write_pass_advance(mut journal, snapshot)
+        return true
+    }
+    let msg = if journal.active.work.failure_message.is_empty() {
+        protocol.DRAFT_JOURNAL_QUOTA_MESSAGE
+    } else {
+        journal.active.work.failure_message.clone()
+    }
+    dj_entry_fail(mut journal, msg)
+    dj_write_pass_advance(mut journal, snapshot)
+    true
+}
+
+/// Complete an acquired metadata write barrier. Denial fails the current write
+/// job closed without writing storage.
+pub fn draft_journal_complete_barrier(mut journal: DraftJournal, token: u64,
+    granted: bool, snapshot: Vec<protocol.DraftJournalStorageEntry>) -> bool {
+    if journal.disposed || token == 0 || journal.active.await_token != token {
+        return false
+    }
+    let kind = journal.active.await_kind.clone()
+    if kind != "req_barrier" && kind != "scope_barrier" && kind != "ack_barrier" &&
+        kind != "rj_barrier" && kind != "recover_barrier" { return false }
+    journal.active.await_token = 0
+    journal.active.await_kind = ""
+    if !granted {
+        let msg = protocol.DRAFT_JOURNAL_WRITE_FAILED_MESSAGE
+        if kind == "req_barrier" && journal.active.report_on_failure {
+            dj_emit_report(mut journal, msg)
+        }
+        if journal.active.barrier_held {
+            dj_emit_release(mut journal)
+            journal.active.barrier_held = false
+        }
+        dj_job_done(mut journal, snapshot, false, msg)
+        return true
+    }
+    if kind == "req_barrier" {
+        journal.active.barrier_held = true
+        let report = journal.active.report_on_failure
+        dj_start_write_pass(mut journal, snapshot, "", false, true, report)
+        return true
+    }
+    if kind == "scope_barrier" {
+        journal.active.barrier_held = true
+        let name = journal.active.only_name.clone()
+        dj_start_write_pass(mut journal, snapshot, name, true, true, false)
+        return true
+    }
+    if kind == "ack_barrier" {
+        journal.active.barrier_held = true
+        dj_ack_retire_prepare(mut journal, snapshot)
+        return true
+    }
+    if kind == "rj_barrier" {
+        journal.active.barrier_held = true
+        journal.active.rj_stage = "entry"
+        dj_rj_advance(mut journal, snapshot)
+        return true
+    }
+    journal.active.barrier_held = true
+    dj_recover_prepare(mut journal, snapshot)
+    true
+}

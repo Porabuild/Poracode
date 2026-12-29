@@ -1,0 +1,290 @@
+namespace state
+
+test "project notes owner guard never releases a stale receipt on a replacement connection" {
+    let old = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut old, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(old_read) = old.take() else { assert false; return }
+    let old_token = old.jobs[0].token
+    assert old.accept(old_read, 200, pn_test_read(pn_test_doc("old owner"), "[]", "rev-old"), "")
+    assert old.retained > 0 && old.jobs.len() == 1 && !old.receipts_idle()
+    let replacement = provide { std.sys.Host } { pn_test_conn()? }
+    let staged: Option<u64> = try replacement.request_json(
+        "project-notes-read", Command { path: "/api/projects/project-1/notes" }
+    )
+    let .Some(staged_token) = staged else { assert false; return }
+    assert staged_token == old_token
+    let .Some(staged_req) = replacement.take() else { assert false; return }
+    assert replacement.accept(staged_req, 200, pn_test_read_null(), "")
+    replacement.host_id = "host-2"
+    replacement.nonce = "device-2"
+    replacement.endpoint = "https://replacement.example.test"
+    s.update(mut replacement)
+    assert s.entries.is_empty() && s.notices.is_empty()
+    assert replacement.jobs.len() == 1 && !replacement.jobs[0].discarded && replacement.retained > 0
+    assert old.jobs.len() == 1 && !old.jobs[0].discarded && old.retained > 0
+    assert s.refresh(mut replacement, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(new_read) = replacement.take() else { assert false; return }
+    assert new_read.epoch == replacement.epoch && new_read.path == "/api/projects/project-1/notes"
+    assert replacement.accept(new_read, 200, pn_test_read(pn_test_doc("new owner"), "[]", "rev-new"), "")
+    s.update(mut replacement)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.doc == pn_test_doc("new owner")
+    let .Some(old_receipt) = old.receipt(old_token) else { assert false; return }
+    assert old_receipt.ok() && old.receipts_idle()
+    replacement.release_read(staged_token)
+    assert replacement.receipts_idle()
+}
+
+test "project notes epoch change retires the old token and retries on the new epoch" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    let old_token = c.jobs[0].token
+    assert c.accept(read, 200, pn_test_read(pn_test_doc("old epoch"), "[]", "rev-old"), "")
+    assert !c.receipts_idle()
+    c.epoch += 1
+    s.update(mut c)
+    assert c.jobs.is_empty() && c.retained == 0
+    assert c.receipt(old_token).is_none()
+    assert s.status("project-1") == .Loading
+    assert s.deadline() == c.clock().saturating_add(500)
+    c.advance(500)
+    s.update(mut c)
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.epoch == c.epoch && retry.operation == "project-notes-read"
+    assert c.accept(retry, 200, pn_test_read(pn_test_doc("new epoch"), "[]", "rev-new"), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.doc == pn_test_doc("new epoch") && entry.status == .Ready
+    assert c.receipts_idle()
+}
+
+test "project notes v3 conflict receipt keeps the draft and blocks further saves" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let draft = pn_test_doc("draft")
+    assert s.set_doc("project-1", draft, 0)
+    s.flush(mut c, "project-1")
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 409, pn_test_error("project_notes_conflict", "Project notes changed since they were read."), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.conflict && entry.doc == draft && s.notices.is_empty()
+    s.flush_all(mut c)
+    assert c.take().is_none() && c.jobs.is_empty() && c.retained == 0
+}
+
+test "project notes malformed reads keep the draft and surface a conflict" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let old_doc = pn_test_doc("old saved")
+    let old_todos = "[{\"id\":\"t1\",\"text\":\"old\",\"done\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}]"
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, pn_test_read(old_doc, old_todos, "rev-old"), "")
+    s.update(mut c)
+    assert s.add_todo("project-1", "draft", 0)
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions { discard_draft: true })
+    let .Some(reload) = c.take() else { assert false; return }
+    let malformed = "{\"notes\":{\"projectId\":\"project-1\",\"doc\":null,\"todos\":\"bad\",\"updatedAt\":\"t\"},\"guardedWrites\":1}"
+    assert c.accept(reload, 200, malformed, "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.status == .Ready && entry.conflict && entry.doc == old_doc
+    assert entry.todos.len() == 2 && entry.todos[1].text == "draft"
+    let .Some(notice) = s.take_notice() else { assert false; return }
+    assert notice.kind == .Load && notice.message == PROJECT_NOTES_UNREADABLE_ERROR
+    s.flush_all(mut c)
+    assert c.take().is_none()
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions { discard_draft: true })
+    let .Some(fresh_read) = c.take() else { assert false; return }
+    assert c.accept(fresh_read, 200, pn_test_read(pn_test_doc("fresh"), "[]", "rev-fresh"), "")
+    s.update(mut c)
+    let .Some(fresh) = s.entry("project-1") else { assert false; return }
+    assert !fresh.conflict && fresh.doc == pn_test_doc("fresh") && fresh.todos.is_empty()
+    assert s.refresh(mut c, "project-2", ProjectNotesRefreshOptions {})
+    let .Some(read2) = c.take() else { assert false; return }
+    let malformed2 = "{\"notes\":{\"projectId\":\"project-2\",\"doc\":null,\"todos\":{},\"updatedAt\":\"t\"},\"guardedWrites\":1}"
+    assert c.accept(read2, 200, malformed2, "")
+    s.update(mut c)
+    let .Some(unreadable) = s.entry("project-2") else { assert false; return }
+    assert unreadable.status == .Ready && unreadable.conflict && s.is_dirty("project-2")
+    let .Some(notice2) = s.take_notice() else { assert false; return }
+    assert notice2.kind == .Load
+}
+
+test "project notes transport failures retry once, preserve edits and surface the final failure" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let first_doc = pn_test_doc("first")
+    let second_doc = pn_test_doc("second")
+    assert s.set_doc("project-1", first_doc, 0)
+    s.flush(mut c, "project-1")
+    let .Some(w1) = c.take() else { assert false; return }
+    let first_body = w1.body.clone()
+    assert c.accept(w1, 502, pn_test_error("upstream_unavailable", "Bad gateway"), "")
+    s.update(mut c)
+    assert c.take().is_none() && s.notices.is_empty() && s.has_pending_write("project-1")
+    assert s.deadline() == c.clock().saturating_add(500)
+    assert s.set_doc("project-1", second_doc, 0)
+    c.advance(499)
+    s.update(mut c)
+    assert c.take().is_none()
+    c.advance(500)
+    s.update(mut c)
+    let .Some(w2) = c.take() else { assert false; return }
+    assert w2.operation == "project-notes-write" && w2.body == first_body
+    assert c.accept(w2, 200, pn_test_saved("project-1", first_doc, "rev-1"), "")
+    s.update(mut c)
+    assert c.take().is_none() && s.is_dirty("project-1")
+    c.advance(600)
+    s.update(mut c)
+    let .Some(w3) = c.take() else { assert false; return }
+    let third_body = std.json.Cursor.new(w3.body)
+    assert third_body.field("baseRevision")?.as_str()? == "rev-1"
+    assert protocol.field_json(third_body.field("replacement")?, "doc")? == second_doc
+    assert c.accept(w3, 200, pn_test_saved("project-1", second_doc, "rev-2"), "")
+    s.update(mut c)
+    assert !s.is_dirty("project-1")
+    let third_doc = pn_test_doc("third")
+    assert s.set_doc("project-1", third_doc, 600)
+    s.flush(mut c, "project-1")
+    let .Some(w4) = c.take() else { assert false; return }
+    let fourth_body = w4.body.clone()
+    assert c.accept(w4, 504, pn_test_error("gateway_timeout", "Gateway timeout"), "")
+    s.update(mut c)
+    c.advance(1100)
+    s.update(mut c)
+    let .Some(w5) = c.take() else { assert false; return }
+    assert w5.body == fourth_body
+    assert c.accept(w5, 500, pn_test_error("database_error", "save failed"), "")
+    s.update(mut c)
+    let .Some(notice) = s.take_notice() else { assert false; return }
+    assert notice.kind == .Save && notice.message == "save failed"
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.doc == third_doc && s.is_dirty("project-1")
+    assert c.take().is_none()
+}
+
+test "project notes permissions gate saves and project writes stay isolated" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let doc_a = pn_test_doc("alpha")
+    let doc_b = pn_test_doc("beta")
+    c.scopes = protocol.scope_bit("session:read")
+    assert s.refresh(mut c, "project-a", ProjectNotesRefreshOptions {})
+    let .Some(read_a) = c.take() else { assert false; return }
+    assert read_a.path == "/api/projects/project-a/notes"
+    assert c.accept(read_a, 200, pn_test_read_for("project-a", doc_a, "[]", "rev-a"), "")
+    s.update(mut c)
+    assert s.add_todo("project-a", "alpha task", 0)
+    s.flush(mut c, "project-a")
+    assert c.take().is_none() && c.jobs.is_empty()
+    assert s.is_dirty("project-a")
+    let .Some(denied) = s.take_notice() else { assert false; return }
+    assert denied.kind == .Save && denied.message == PROJECT_NOTES_SAVE_ERROR
+    c.scopes = protocol.ALL_SCOPES
+    s.flush(mut c, "project-a")
+    let .Some(write_a) = c.take() else { assert false; return }
+    assert write_a.path == "/api/projects/project-a/notes"
+    assert c.accept(write_a, 200, pn_test_saved("project-a", doc_a, "rev-a1"), "")
+    s.update(mut c)
+    assert !s.is_dirty("project-a")
+    assert s.refresh(mut c, "project-b", ProjectNotesRefreshOptions {})
+    let .Some(read_b) = c.take() else { assert false; return }
+    assert c.accept(read_b, 200, pn_test_read_for("project-b", doc_b, "[]", "rev-b"), "")
+    s.update(mut c)
+    let .Some(a_entry) = s.entry("project-a") else { assert false; return }
+    let .Some(b_entry) = s.entry("project-b") else { assert false; return }
+    assert a_entry.doc == doc_a && a_entry.todos.len() == 1
+    assert b_entry.doc == doc_b && b_entry.todos.is_empty()
+    assert s.add_todo("project-b", "beta task", 0)
+    s.flush(mut c, "project-b")
+    let .Some(wrong_write) = c.take() else { assert false; return }
+    assert wrong_write.path == "/api/projects/project-b/notes"
+    assert c.accept(wrong_write, 200, pn_test_saved("project-a", doc_b, "rev-wrong"), "")
+    s.update(mut c)
+    let .Some(rejected) = s.take_notice() else { assert false; return }
+    assert rejected.kind == .Save && rejected.message == PROJECT_NOTES_CONFIRM_ERROR
+    assert s.is_dirty("project-b")
+    s.flush(mut c, "project-b")
+    let .Some(write_b) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(write_b.body).field("baseRevision")?.as_str()? == "rev-b"
+    assert c.accept(write_b, 200, pn_test_saved("project-b", doc_b, "rev-b2"), "")
+    s.update(mut c)
+    assert !s.is_dirty("project-b") && s.notices.is_empty()
+    c.scopes = protocol.scope_bit("session:operate")
+    assert s.refresh(mut c, "project-c", ProjectNotesRefreshOptions {})
+    assert c.take().is_none() && c.jobs.is_empty()
+    assert s.status("project-c") == .Ready && s.notices.len() == 1
+    let .Some(load_denied) = s.take_notice() else { assert false; return }
+    assert load_denied.kind == .Load && load_denied.message == PROJECT_NOTES_LOAD_ERROR
+}
+
+test "project notes legacy host acknowledgement completes an unguarded save" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let legacy_read = "{\"notes\":{\"projectId\":\"project-1\",\"doc\":null,\"todos\":[],\"updatedAt\":\"2026-08-12T10:00:00.000Z\"}}"
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, legacy_read, "")
+    s.update(mut c)
+    assert s.add_todo("project-1", "legacy task", 0)
+    s.flush(mut c, "project-1")
+    let .Some(write) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write.body)
+    assert body.get_field("replacement")?.is_none() && body.get_field("baseRevision")?.is_none()
+    assert body.field("doc")?.kind()? is .Null
+    assert !body.field("updatedAt")?.as_str()?.is_empty()
+    assert c.accept(write, 200, "{}", "")
+    s.update(mut c)
+    assert s.notices.is_empty() && !s.is_dirty("project-1")
+    s.flush(mut c, "project-1")
+    assert c.take().is_none()
+}
+
+test "project notes preserve unfamiliar document attributes across todo edits" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let rich = r#"{"type":"doc","attrs":{"version":1,"future":{"x":[true,null]}},"content":[{"type":"heading","attrs":{"level":2,"unknown":"keep"},"content":[{"type":"text","text":"Ship release"}]},{"type":"paragraph","content":[{"type":"text","text":"body","marks":[{"type":"link","attrs":{"href":"https://example.test","unfamiliar":7}}]}]}]}"#
+    assert s.refresh(mut c, "project-1", ProjectNotesRefreshOptions {})
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, pn_test_read(rich, "[]", "rev-rich"), "")
+    s.update(mut c)
+    assert s.first_line("project-1") is .Some("Ship release")
+    assert s.add_todo("project-1", "edit", 0)
+    s.flush(mut c, "project-1")
+    let .Some(write) = c.take() else { assert false; return }
+    let replacement = std.json.Cursor.new(write.body).field("replacement")?
+    assert protocol.field_json(replacement, "doc")? == rich
+    assert c.accept(write, 200, pn_test_saved("project-1", rich, "rev-rich-2"), "")
+    s.update(mut c)
+    let .Some(entry) = s.entry("project-1") else { assert false; return }
+    assert entry.doc == rich && !s.is_dirty("project-1")
+}
+
+test "project notes reset_session flushes dirty edits then fences the late reply" {
+    let c = provide { std.sys.Host } { pn_test_conn()? }
+    let s = ProjectNotesStore.new()
+    let draft = pn_test_doc("dirty")
+    assert s.set_doc("project-1", draft, 0)
+    s.reset_session(mut c)
+    assert s.entries.is_empty() && s.notices.is_empty()
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "project-notes-write" && c.jobs[0].discarded
+    assert std.json.Cursor.new(write.body).field("baseRevision")?.kind()? is .Null
+    assert c.accept(write, 200, pn_test_saved("project-1", draft, "rev-1"), "")
+    s.update(mut c)
+    assert s.entries.is_empty() && s.notices.is_empty() && c.receipts_idle()
+    let second = pn_test_doc("disposed")
+    assert s.set_doc("project-2", second, 0)
+    s.dispose(mut c)
+    assert s.entries.is_empty()
+    let .Some(disposed) = c.take() else { assert false; return }
+    assert disposed.path == "/api/projects/project-2/notes"
+    assert c.accept(disposed, 200, pn_test_saved("project-2", second, "rev-2"), "")
+    s.update(mut c)
+    assert s.entries.is_empty() && c.receipts_idle()
+}

@@ -1,0 +1,515 @@
+namespace ui_app
+
+pub enum ImageViewerAction {
+    OpenThreadImage { item_id: str, slot: u64 }
+    OpenAttachment { handle: u32 }
+    Close
+    BackdropClick
+    Previous
+    Next
+    Select { index: u64 }
+    ZoomIn
+    ZoomOut
+    ResetZoom
+    DoubleClick { x: f64, y: f64 }
+    Wheel { ctrl: bool, dy: f64, x: f64, y: f64, now_ms: f64 }
+    PointerDown { pointer_id: u64, pointer_type: str, x: f64, y: f64, now_ms: f64, on_image: bool }
+    PointerMove { pointer_id: u64, x: f64, y: f64, now_ms: f64 }
+    PointerUp { pointer_id: u64, x: f64, y: f64, now_ms: f64 }
+    PointerCancel { pointer_id: u64, x: f64, y: f64, now_ms: f64 }
+}
+
+pub struct ImageViewerSlideData {
+    pub key: str = ""
+    pub src: str = ""
+    pub alt: str = ""
+    pub file_name: str = ""
+    pub mime: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub attachment_handle: u32 = 0
+}
+
+/// Pictures of one transcript item, read once per item revision.
+pub struct InlineImages {
+    pub images: Vec<ImageViewerSlideData> = []
+}
+
+pub struct ImageViewerUi {
+    pub inline: Map<str, InlineImages> = Map.new()
+    pub inline_thread: str = ""
+    pub open: bool = false
+    pub nonce: u64 = 0
+    pub thread_id: str = ""
+    pub slides: Vec<ImageViewerSlideData> = []
+    pub index: u64 = 0
+    pub gallery: state.GalleryItemsView = state.gallery_items_view_new(state.GalleryItemsScope {})
+    pub cache: state.GalleryCache = state.gallery_cache_new()
+    pub motion: state.ImageMotion = state.image_motion_new("", 0, 1, "")
+    pub return_focus: ui.Id = ui.Id.none()
+    pub last_click_ms: f64 = 0.0
+    pub last_click_x: f64 = 0.0
+    pub last_click_y: f64 = 0.0
+    pub pointer_down: bool = false
+    pub textures: Map<str, Texture> = Map.new()
+    pub stage_width: f32 = 800.0
+    pub stage_height: f32 = 600.0
+    pub viewport_height: f32 = 800.0
+}
+
+pub fn image_viewer_root_id() -> ui.Id {
+    ui.Id.root().child("surface").child("image-viewer")
+}
+
+pub fn image_viewer_close_id() -> ui.Id {
+    image_viewer_root_id().child("close-wrap").child("close").child("action")
+}
+
+pub fn image_viewer_stage_id() -> ui.Id {
+    image_viewer_root_id().child("stage")
+}
+
+pub fn image_viewer_resolve_authority(s: Model) -> state.TranscriptImagesAuthority {
+    let thread_id = s.connection.timeline.thread
+    if thread_id.is_empty() { return state.TranscriptImagesAuthority {} }
+    let remote_id: Option<str> = .None
+    for row in s.connection.workspace.threads {
+        if row.id == thread_id {
+            if !row.remote_server.is_empty() { remote_id = .Some(row.remote_server.clone()) }
+            break
+        }
+    }
+    let bridge: Option<state.TranscriptImagesBridgeClient> = if !s.connection.endpoint.is_empty() {
+        .Some(state.TranscriptImagesBridgeClient { endpoint: s.connection.endpoint.clone() })
+    } else { .None }
+    let runtime = state.TranscriptImagesAuthorityRuntime {
+        remote_session: s.remote_session
+        managed_root: s.managed || !s.remote_session
+        bridge_client: bridge
+    }
+    let subject = state.TranscriptImagesThreadSubject {
+        id: thread_id.clone()
+        remote_server_id: remote_id
+    }
+    state.transcript_images_resolve_thread_image_authority(.Some(subject), runtime)
+}
+
+pub fn image_viewer_build_resolvers(s: Model, thread_id: str) -> state.GalleryItemsResolvers {
+    let threads: Vec<state.GalleryItemsThreadRecord> = []
+    for row in s.connection.workspace.threads {
+        if row.id != thread_id { continue }
+        threads.push(state.GalleryItemsThreadRecord {
+            id: row.id.clone()
+            project_id: row.project.clone()
+            agent_kind: row.provider.clone()
+            worktree_path: row.worktree.clone()
+            session_id: row.session_id.clone()
+            remote_server_id: if row.remote_server.is_empty() { .None } else { .Some(row.remote_server.clone()) }
+            epoch: s.connection.epoch
+        })
+    }
+    let projects: Vec<state.GalleryItemsProject> = []
+    for proj in s.connection.workspace.projects {
+        let loc = if proj.location.is_empty() {
+            state.GalleryItemsProjectLocation { kind: "", path: proj.path.clone() }
+        } else {
+            let parsed = state.gallery_items_parse_project_location(proj.location)
+            if parsed.path.is_empty() {
+                state.GalleryItemsProjectLocation { kind: parsed.kind.clone(), path: proj.path.clone() }
+            } else { parsed }
+        }
+        projects.push(state.GalleryItemsProject { id: proj.id.clone(), location: loc })
+    }
+    state.gallery_items_build_resolvers(threads, projects, thread_id)
+}
+
+priv fn image_viewer_slide_from_gallery(item: state.GalleryItemsImage) -> ImageViewerSlideData {
+    let dims = state.transcript_images_read_dimensions(item.src, item.mime)
+    let w = if dims is .Some(d) { d.width } else { 0u64 }
+    let h = if dims is .Some(d) { d.height } else { 0u64 }
+    let resolved = state.transcript_images_resolve_inline_dimensions(
+        if w > 0 { .Some(w) } else { .None },
+        if h > 0 { .Some(h) } else { .None },
+        .None, .None,
+    )
+    let rw = if resolved is .Some(d) { d.width } else { 0u64 }
+    let rh = if resolved is .Some(d) { d.height } else { 0u64 }
+    ImageViewerSlideData {
+        key: picture_key(state.gallery_items_image_key(item))
+        src: item.src.clone()
+        alt: item.alt.clone()
+        file_name: item.file_name.clone()
+        mime: item.mime.clone()
+        width: rw
+        height: rh
+        attachment_handle: 0
+    }
+}
+
+priv fn image_viewer_metrics_for(slide: ImageViewerSlideData, stage_w: f64, stage_h: f64, tex: Option<Texture>) -> state.CanvasImageMetrics {
+    let nw = if tex is .Some(t) && t.width > 0.0 { t.width.to_f64() }
+        else if slide.width > 0 { slide.width.to_f64() }
+        else { 640.0 }
+    let nh = if tex is .Some(t) && t.height > 0.0 { t.height.to_f64() }
+        else if slide.height > 0 { slide.height.to_f64() }
+        else { 480.0 }
+    let room = ui.Size { w: std.f32.max(1.0, stage_w.to_f32()), h: std.f32.max(1.0, stage_h.to_f32()) }
+    let fitted = fit_picture(nw.to_f32(), nh.to_f32(), room)
+    state.CanvasImageMetrics {
+        natural_width: nw
+        natural_height: nh
+        layout_width: std.f64.max(1.0, fitted.w.to_f64())
+        layout_height: std.f64.max(1.0, fitted.h.to_f64())
+    }
+}
+
+pub fn image_viewer_stage_bounds(width: f32, height: f32, count: u64, small: bool) -> ui.Rect {
+    let side_x: f32 = if small { 16.0 } else { 48.0 }
+    let top: f32 = 48.0
+    let bottom: f32 = if count > 1 {
+        if small { 148.0 } else { 132.0 }
+    } else { 72.0 }
+    let w = std.f32.max(1.0, width - 2.0 * side_x)
+    let h = std.f32.max(1.0, height - top - bottom)
+    ui.Rect.new(side_x, top, w, h)
+}
+
+priv fn Model.image_viewer_sync_motion_metrics(mut s: Model, loaded: bool) {
+    if !s.image_viewer.open || s.image_viewer.slides.is_empty() { return }
+    let idx = std.num.min(s.image_viewer.index, s.image_viewer.slides.len() - 1)
+    let slide = s.image_viewer.slides[idx]
+    let tex: Option<Texture> = if slide.attachment_handle != 0 {
+        if (try s.pictures.get(slide.attachment_handle)) is .Ok(tx) { .Some(tx) } else { .None }
+    } else {
+        if (try s.image_viewer.textures.get(slide.key)) is .Ok(tx) { .Some(tx) } else { .None }
+    }
+    let sw = std.f64.max(1.0, s.image_viewer.stage_width.to_f64())
+    let sh = std.f64.max(1.0, s.image_viewer.stage_height.to_f64())
+    let vh = std.f64.max(1.0, s.image_viewer.viewport_height.to_f64())
+    state.image_motion_set_stage(mut s.image_viewer.motion, state.ImageMotionStageRect {
+        left: 0.0, top: 0.0, width: sw, height: sh
+    }, vh)
+    let metrics = image_viewer_metrics_for(slide, sw, sh, tex)
+    state.image_motion_set_image_metrics(mut s.image_viewer.motion, .Some(metrics))
+    if loaded { let _ = state.image_motion_image_loaded(mut s.image_viewer.motion) }
+    else { let _ = state.image_motion_resize(mut s.image_viewer.motion) }
+}
+
+priv fn Model.image_viewer_goto(mut s: Model, next: u64) {
+    if !s.image_viewer.open || s.image_viewer.slides.is_empty() { return }
+    let clamped = state.image_motion_pager_clamp(next, s.image_viewer.slides.len())
+    if clamped == s.image_viewer.index { return }
+    s.image_viewer.index = clamped
+    let _ = s.image_viewer.gallery.select_index(.Chronological, clamped)
+    let slide = s.image_viewer.slides[clamped]
+    let page_key = "$clamped:${slide.key}"
+    state.image_motion_navigate(
+        mut s.image_viewer.motion,
+        page_key,
+        clamped,
+        s.image_viewer.slides.len(),
+        slide.key,
+        true,
+    )
+    s.image_viewer_sync_motion_metrics(true)
+}
+
+pub fn Model.image_viewer_close(mut s: Model, mut cmds: ui.Cmds<Msg>) {
+    if !s.image_viewer.open { return }
+    s.image_viewer.open = false
+    s.image_viewer.slides.clear()
+    s.image_viewer.index = 0
+    s.image_viewer.pointer_down = false
+    s.image_viewer.gallery.clear_selection()
+    let restore = std.mem.replace(mut s.image_viewer.return_focus, ui.Id.none())
+    if !restore.is_none() { cmds.focus(restore) }
+    else if s.page == .Conversation { cmds.focus(s.prompt_id()) }
+    else { cmds.focus(ui.Id.none()) }
+}
+
+pub fn Model.image_viewer_forget_thread(mut s: Model, thread_id: str) {
+    if !thread_id.is_empty() {
+        state.gallery_cache_forget(mut s.image_viewer.cache, thread_id)
+    }
+    if s.image_viewer.open && s.image_viewer.thread_id == thread_id {
+        s.image_viewer.open = false
+        s.image_viewer.slides.clear()
+        s.image_viewer.index = 0
+        s.image_viewer.pointer_down = false
+    }
+}
+
+pub fn Model.image_viewer_current_src(s: Model) -> view str from { s } {
+    if !s.image_viewer.open || s.image_viewer.index >= s.image_viewer.slides.len() { return "" }
+    s.image_viewer.slides[s.image_viewer.index].src
+}
+
+pub fn Model.set_image_viewer_texture(mut s: Model, key: str, texture: Texture) {
+    s.image_viewer.textures.insert(key.clone(), texture)
+    if s.image_viewer.open { s.image_viewer_sync_motion_metrics(true) }
+}
+
+pub fn Model.image_viewer_deadline(s: Model) -> u64 {
+    if !s.image_viewer.open { return 0 }
+    let due = 0u64
+    let m = s.image_viewer.motion
+    if m.zoom.wheel_active && m.zoom.wheel_deadline_ms > 0.0 {
+        let t = std.f64.ceil(m.zoom.wheel_deadline_ms).to_u64()
+        if due == 0 || t < due { due = t }
+    }
+    if m.pager.phase == .Settling {
+        let t = std.f64.ceil(m.pager.settle_since_ms + state.IMAGE_MOTION_SETTLE_FALLBACK_MS).to_u64()
+        if due == 0 || t < due { due = t }
+    }
+    if m.dismiss.pending.is_some() {
+        let t = std.f64.ceil(m.dismiss.settle_since_ms + state.IMAGE_MOTION_SETTLE_FALLBACK_MS).to_u64()
+        if due == 0 || t < due { due = t }
+    }
+    due
+}
+
+pub fn Model.image_viewer_tick(mut s: Model, now: u64) {
+    if !s.image_viewer.open { return }
+    let now_ms = now.to_f64()
+    if s.image_viewer.motion.zoom.wheel_active {
+        let token = s.image_viewer.motion.zoom.wheel_token
+        let _ = state.image_motion_wheel_timeout(mut s.image_viewer.motion, token, now_ms)
+    }
+    if s.image_viewer.motion.pager.phase == .Settling {
+        let token = s.image_viewer.motion.pager.settle_token
+        if state.image_motion_track_timeout(mut s.image_viewer.motion, token, now_ms) {
+            let next = s.image_viewer.motion.pager.index
+            s.image_viewer_goto(next)
+        }
+    }
+    if s.image_viewer.motion.dismiss.pending is .Some(pending) {
+        if state.image_motion_dialog_timeout(mut s.image_viewer.motion, pending.token, now_ms) {
+            s.image_viewer.open = false
+            s.image_viewer.slides.clear()
+            s.image_viewer.index = 0
+            s.image_viewer.pointer_down = false
+        }
+    }
+}
+
+pub fn Model.image_viewer_track(mut s: Model, scene: ui.Scene<Msg>) {
+    if !s.image_viewer.open { return }
+    let vp = scene.vp()
+    let stage = if scene.rect_of(image_viewer_stage_id()) is .Some(r) {
+        r
+    } else {
+        image_viewer_stage_bounds(vp.w, vp.h, s.image_viewer.slides.len(), compact(s.surface, vp.w))
+    }
+    let changed = std.f32.abs(stage.w - s.image_viewer.stage_width) > 0.5 ||
+        std.f32.abs(stage.h - s.image_viewer.stage_height) > 0.5 ||
+        std.f32.abs(vp.h - s.image_viewer.viewport_height) > 0.5
+    s.image_viewer.stage_width = stage.w
+    s.image_viewer.stage_height = stage.h
+    s.image_viewer.viewport_height = vp.h
+    if changed { s.image_viewer_sync_motion_metrics(false) }
+}
+
+priv fn Model.image_viewer_open_slides(mut s: Model, move slides: Vec<ImageViewerSlideData>, start: u64, thread_id: str, mut cmds: ui.Cmds<Msg>) {
+    if slides.is_empty() { return }
+    let clamped = state.image_motion_pager_clamp(start, slides.len())
+    let slide_key = slides[clamped].key.clone()
+    let count = slides.len()
+    s.image_viewer.return_focus = s.keys.focus
+    s.image_viewer.open = true
+    s.image_viewer.nonce += 1
+    s.image_viewer.thread_id = thread_id.clone()
+    s.image_viewer.slides = move slides
+    s.image_viewer.index = clamped
+    s.image_viewer.pointer_down = false
+    s.image_viewer.last_click_ms = 0.0
+    let page_key = "$clamped:$slide_key"
+    s.image_viewer.motion = state.image_motion_new(page_key, clamped, count, slide_key)
+    s.image_viewer_sync_motion_metrics(true)
+    cmds.focus(image_viewer_close_id())
+}
+
+pub fn Model.image_viewer_open_attachment(mut s: Model, handle: u32, mut cmds: ui.Cmds<Msg>) {
+    let slides: Vec<ImageViewerSlideData> = []
+    let start = 0u64
+    let found = false
+    for file in s.composer.current.files.files {
+        if !file.image() { continue }
+        if file.handle == handle {
+            start = slides.len()
+            found = true
+        }
+        let tex: Option<Texture> = if (try s.pictures.get(file.handle)) is .Ok(tx) { .Some(tx) } else { .None }
+        let w = if tex is .Some(t) { t.width.to_u64() } else { 0u64 }
+        let h = if tex is .Some(t) { t.height.to_u64() } else { 0u64 }
+        slides.push(ImageViewerSlideData {
+            key: "attachment:${file.handle}"
+            src: "attachment:${file.handle}"
+            alt: file.name.clone()
+            file_name: file.name.clone()
+            mime: file.mime.clone()
+            width: w
+            height: h
+            attachment_handle: file.handle
+        })
+    }
+    if !found { return }
+    s.media.menu = false
+    s.media.preview = 0
+    s.image_viewer_open_slides(move slides, start, "", mut cmds)
+}
+
+pub fn Model.image_viewer_action(mut s: Model, action: ImageViewerAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .OpenThreadImage { item_id, slot } => {
+            let .Some(shown) = s.image_viewer.inline.get_cloned(item_id) else { return }
+            if slot >= shown.images.len() { return }
+            let ImageViewerSlideData { src, alt, mime, file_name, width, height, .. } = shown.images[slot].clone()
+            let thread_id = s.connection.timeline.thread.clone()
+            let authority = image_viewer_resolve_authority(s)
+            let resolvers = image_viewer_build_resolvers(s, thread_id)
+            let scope = state.GalleryItemsScope {
+                thread_id: thread_id.clone()
+                owner_key: authority.owner_key.clone()
+                epoch: s.connection.epoch
+            }
+            resolvers.scope = scope.clone()
+            let revision = state.gallery_cache_revision_for_scope(
+                scope,
+                s.connection.timeline.structural_version,
+                "",
+                s.catalog.locale,
+                .Undefined,
+            )
+            let inputs = state.GalleryCacheInputIds {
+                item_ids: s.connection.timeline.structural_version + 1
+                items: s.connection.timeline.revision + 1
+            }
+            let query = state.gallery_cache_query_for_resolvers(thread_id, inputs, revision, resolvers)
+            let fetched: Option<state.GalleryCacheFetch> = try {
+                .Some(state.gallery_cache_fetch(mut s.image_viewer.cache, query, s.connection.timeline.items, resolvers, .None)?)
+            } catch { state.GalleryItemsResolveError { .. } => .None }
+            let slides: Vec<ImageViewerSlideData> = []
+            let start = 0u64
+            let matched = false
+            if fetched is .Some(fetch) && !fetch.collection.images.is_empty() {
+                let _ = s.image_viewer.gallery.apply(fetch.collection.clone())
+                let ordered = state.gallery_items_ordered(s.image_viewer.gallery.collection, .Chronological)
+                for i in 0..ordered.len() {
+                    let entry = image_viewer_slide_from_gallery(ordered[i])
+                    if !matched && (entry.src == src || (!item_id.is_empty() && ordered[i].origin.item_id == item_id && entry.src == src)) {
+                        start = i
+                        matched = true
+                    }
+                    slides.push(move entry)
+                }
+            }
+            if !matched && !src.is_empty() {
+                let fallback_dims = state.transcript_images_read_dimensions(src, mime)
+                let fw = if width > 0 { width } else if fallback_dims is .Some(d) { d.width } else { 0u64 }
+                let fh = if height > 0 { height } else if fallback_dims is .Some(d) { d.height } else { 0u64 }
+                start = slides.len()
+                slides.push(ImageViewerSlideData {
+                    key: picture_key(src)
+                    src: src.clone()
+                    alt: alt.clone()
+                    file_name: file_name.clone()
+                    mime: mime.clone()
+                    width: fw
+                    height: fh
+                })
+            }
+            let _ = s.image_viewer.gallery.select_index(.Chronological, start)
+            s.image_viewer_open_slides(move slides, start, thread_id, mut cmds)
+        }
+        .OpenAttachment { handle } => s.image_viewer_open_attachment(handle, mut cmds)
+        .Close => s.image_viewer_close(mut cmds)
+        .BackdropClick => {
+            if !s.image_viewer.open { return }
+            if state.image_motion_click_capture(mut s.image_viewer.motion) { return }
+            s.image_viewer_close(mut cmds)
+        }
+        .Previous => {
+            if !s.image_viewer.open || s.image_viewer.index == 0 { return }
+            let _ = s.image_viewer.gallery.step(.Chronological, -1)
+            s.image_viewer_goto(s.image_viewer.index - 1)
+        }
+        .Next => {
+            if !s.image_viewer.open || s.image_viewer.index + 1 >= s.image_viewer.slides.len() { return }
+            let _ = s.image_viewer.gallery.step(.Chronological, 1)
+            s.image_viewer_goto(s.image_viewer.index + 1)
+        }
+        .Select { index } => s.image_viewer_goto(index)
+        .ZoomIn => {
+            if !s.image_viewer.open { return }
+            state.image_motion_zoom_in(mut s.image_viewer.motion)
+        }
+        .ZoomOut => {
+            if !s.image_viewer.open { return }
+            state.image_motion_zoom_out(mut s.image_viewer.motion)
+        }
+        .ResetZoom => {
+            if !s.image_viewer.open { return }
+            state.image_motion_reset_zoom(mut s.image_viewer.motion)
+        }
+        .DoubleClick { x, y } => {
+            if !s.image_viewer.open { return }
+            let _ = state.image_motion_double_click(mut s.image_viewer.motion, x, y)
+        }
+        .Wheel { ctrl, dy, x, y, now_ms } => {
+            if !s.image_viewer.open { return }
+            let _ = state.image_motion_wheel(mut s.image_viewer.motion, state.ImageMotionWheelEvent {
+                ctrl_key: ctrl, delta_y: dy, delta_mode: 0, client_x: x, client_y: y, time_stamp: now_ms
+            })
+        }
+        .PointerDown { pointer_id, pointer_type, x, y, now_ms, on_image } => {
+            if !s.image_viewer.open { return }
+            if on_image && pointer_type == "mouse" && now_ms > 0.0 &&
+                now_ms - s.image_viewer.last_click_ms <= 320.0 &&
+                std.f64.hypot(x - s.image_viewer.last_click_x, y - s.image_viewer.last_click_y) <= 12.0 {
+                s.image_viewer.last_click_ms = 0.0
+                let _ = state.image_motion_double_click(mut s.image_viewer.motion, x, y)
+                return
+            }
+            if on_image && pointer_type == "mouse" {
+                s.image_viewer.last_click_ms = now_ms
+                s.image_viewer.last_click_x = x
+                s.image_viewer.last_click_y = y
+            }
+            s.image_viewer.pointer_down = true
+            let track_x = s.image_viewer.motion.pager.track_x
+            let _ = state.image_motion_pointer_down(mut s.image_viewer.motion, state.ImageMotionPointerEvent {
+                pointer_id, pointer_type: pointer_type.clone(), button: 0,
+                client_x: x, client_y: y, time_stamp: now_ms, target_is_image: on_image, track_x
+            })
+        }
+        .PointerMove { pointer_id, x, y, now_ms } => {
+            if !s.image_viewer.open || !s.image_viewer.pointer_down { return }
+            state.image_motion_pointer_move(mut s.image_viewer.motion, state.ImageMotionPointerEvent {
+                pointer_id, pointer_type: "", button: 0,
+                client_x: x, client_y: y, time_stamp: now_ms, target_is_image: false, track_x: 0.0
+            })
+        }
+        .PointerUp { pointer_id, x, y, now_ms } => {
+            if !s.image_viewer.open { return }
+            s.image_viewer.pointer_down = false
+            let out = state.image_motion_pointer_up(mut s.image_viewer.motion, state.ImageMotionPointerEvent {
+                pointer_id, pointer_type: "", button: 0,
+                client_x: x, client_y: y, time_stamp: now_ms, target_is_image: false, track_x: 0.0
+            })
+            if out.close_now {
+                s.image_viewer_close(mut cmds)
+            } else if out.navigated_now {
+                let next = s.image_viewer.motion.pager.index
+                s.image_viewer_goto(next)
+            }
+        }
+        .PointerCancel { pointer_id, x, y, now_ms } => {
+            if !s.image_viewer.open { return }
+            s.image_viewer.pointer_down = false
+            let _ = state.image_motion_pointer_cancel(mut s.image_viewer.motion, state.ImageMotionPointerEvent {
+                pointer_id, pointer_type: "", button: 0,
+                client_x: x, client_y: y, time_stamp: now_ms, target_is_image: false, track_x: 0.0
+            })
+        }
+    }
+}

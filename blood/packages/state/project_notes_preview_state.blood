@@ -1,0 +1,51 @@
+namespace state
+
+/// Projection consumed by the notes tool preview and compact/hover summaries.
+/// It owns no networking and never mutates the notes store.
+pub struct ProjectNotesPreviewState {
+    pub status: ProjectNotesStatus = .Unloaded
+    pub ready: bool = false
+    pub conflict: bool = false
+    pub editable: bool = false
+    pub empty: bool = false
+    pub note_line: Option<str> = .None
+    pub open_todos: Vec<protocol.ProjectNotesTodo> = []
+    pub open_count: u64 = 0
+    pub done_count: u64 = 0
+    pub total_count: u64 = 0
+}
+
+pub const PROJECT_NOTES_PREVIEW_TODOS: u64 = 4
+
+priv fn pn_find_preview(store: ProjectNotesStore, project_id: str) -> Option<u64> {
+    for i in 0..store.entries.len() {
+        if store.entries[i].project_id == project_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn project_notes_preview(store: ProjectNotesStore, project_id: str) -> ProjectNotesPreviewState {
+    let .Some(index) = pn_find_preview(store, project_id) else { return ProjectNotesPreviewState {} }
+    let entry = store.entries[index]
+    let preview = ProjectNotesPreviewState {
+        status: entry.status,
+        ready: entry.status == .Ready,
+        conflict: entry.conflict,
+        editable: entry.status == .Ready && !entry.conflict,
+        total_count: entry.todos.len()
+    }
+    preview.note_line = protocol.project_notes_first_line(entry.doc)
+    for i in 0..entry.todos.len() {
+        let todo = entry.todos[i].clone()
+        if todo.done {
+            preview.done_count += 1u64
+            continue
+        }
+        preview.open_count += 1u64
+        if preview.open_todos.len() < PROJECT_NOTES_PREVIEW_TODOS {
+            preview.open_todos.push(todo)
+        }
+    }
+    preview.empty = preview.ready && !preview.conflict && preview.total_count == 0 && preview.note_line is .None
+    move preview
+}

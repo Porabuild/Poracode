@@ -273,6 +273,7 @@ pub fn Model.workspaces_action(mut s: Model, action: WorkspacesAction) {
         .ToggleFooter=>{
             s.workspaces_ui.switcher_open=false
             s.workspaces_ui.footer_compact=!s.workspaces_ui.footer_compact
+            s.side_changed()
         }
         .ToggleSwitcher => {
             if s.workspaces.filter.names.len() < 2 { return }

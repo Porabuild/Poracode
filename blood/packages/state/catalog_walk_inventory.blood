@@ -108,6 +108,8 @@ fn cw_commit_confirmed_removal(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKin
         w.connections[ci].runtime_threads.retain { row => !ids.contains(row.id) }
         w.connections[ci].app_threads.retain { row => !ids.contains(row.id) }
     } else {
+        let key = w.connections[ci].key.clone()
+        cw_forget_hidden_project_rows(mut w, key, ids)
         w.connections[ci].runtime_projects.retain { row => !ids.contains(row.id) }
         w.connections[ci].app_projects.retain { row => !ids.contains(row.id) }
     }

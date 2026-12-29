@@ -1,0 +1,393 @@
+/// Device-local sidebar preference persistence and desktop overlay versioning.
+/// Pure codecs and parse helpers only: renderer and shell adapters execute
+/// storage I/O and pass outcomes through the state result handlers.
+namespace protocol
+
+pub const SIDEBAR_MEMORY_UI_KEY: str = "poracode-sidebar-ui"
+pub const SIDEBAR_MEMORY_UI_VERSION: u64 = 1
+pub const SIDEBAR_MEMORY_LEGACY_COLLAPSED_PROJECTS_KEY: str = "poracode-collapsed-projects"
+pub const SIDEBAR_MEMORY_OVERLAY_KEY: str = "poracode-sidebar-overlay"
+pub const SIDEBAR_MEMORY_OVERLAY_VERSION: u64 = 2
+pub const SIDEBAR_MEMORY_LEGACY_COLLAPSED_KEY: str = "poracode-sidebar-collapsed"
+pub const SIDEBAR_MEMORY_STORAGE_MAX_BYTES: u64 = 1048576
+priv const SIDEBAR_MEMORY_MAX_KEYS: u64 = 100000
+
+/// Serializable v1 sidebar UI preferences (the zustand persist `state`
+/// object). Collapse maps for worktree/thread groups, paging limits, drafts,
+/// the compact Done toggle and inline rename are deliberately absent.
+pub struct SidebarMemoryUiPrefs {
+    pub collapsed_projects: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub pinned_github_workflows: std.OrderedMap<str, Vec<u64>> = std.OrderedMap.new<str, Vec<u64>>()
+    pub flat_list_project_filter: Option<Vec<str>> = .None
+    pub footer_collapsed: bool = false
+}
+
+/// Persisted payload with per-field presence so additive fields missing from
+/// older v1 builds keep the current default during rehydration.
+pub struct SidebarMemoryUiPayload {
+    pub has_collapsed_projects: bool = false
+    pub collapsed_projects: std.OrderedMap<str, bool> = std.OrderedMap.new<str, bool>()
+    pub has_pinned_github_workflows: bool = false
+    pub pinned_github_workflows: std.OrderedMap<str, Vec<u64>> = std.OrderedMap.new<str, Vec<u64>>()
+    pub has_flat_list_project_filter: bool = false
+    pub flat_list_project_filter: Option<Vec<str>> = .None
+    pub has_footer_collapsed: bool = false
+    pub footer_collapsed: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum SidebarMemoryUiStoredKind { Absent, V1, Unsupported, Malformed }
+
+pub struct SidebarMemoryUiStored {
+    pub kind: SidebarMemoryUiStoredKind = .Absent
+    pub version: u64 = 0
+    pub payload: SidebarMemoryUiPayload = SidebarMemoryUiPayload {}
+}
+
+@derive(Copy, Eq)
+pub struct SidebarMemoryOverlaySlice {
+    pub version: Option<u64> = .None
+    pub is_collapsed: Option<bool> = .None
+}
+
+@derive(Copy, Eq)
+pub enum SidebarMemoryOverlayReadKind { Absent, V2, Legacy, Future, Malformed }
+
+@derive(Copy)
+pub struct SidebarMemoryOverlayRead {
+    pub kind: SidebarMemoryOverlayReadKind = .Absent
+    pub version: u64 = 0
+    pub slice: SidebarMemoryOverlaySlice = SidebarMemoryOverlaySlice {}
+}
+
+/// Exact console-warning line produced by the best-effort JSON storage for a
+/// failed write.
+pub fn sidebar_memory_persist_warning(key: str) -> str {
+    "[localStorage] failed to persist $key"
+}
+
+/// Exact console-warning line produced by the best-effort JSON storage for a
+/// failed remove.
+pub fn sidebar_memory_remove_warning(key: str) -> str {
+    "[localStorage] failed to remove $key"
+}
+
+/// Exact zustand persist middleware warning when device storage is
+/// unavailable and an action still updates memory.
+pub fn sidebar_memory_ui_unavailable_warning() -> str {
+    "[zustand persist middleware] Unable to update item 'poracode-sidebar-ui', the given storage is currently unavailable."
+}
+
+priv fn sm_push_field(mut out: str, mut first: bool, key: str, value_json: str) {
+    if !first { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value_json)
+    first = false
+}
+
+priv fn sm_bool_map_json(map: std.OrderedMap<str, bool>) -> str {
+    let out = "{"
+    let first = true
+    for key in map.keys() {
+        let value = map.get_cloned(key.clone()) ?? false
+        sm_push_field(mut out, mut first, key, if value { "true" } else { "false" })
+    }
+    out.push("}")
+    move out
+}
+
+priv fn sm_u64_list_json(values: Vec<u64>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    move out
+}
+
+priv fn sm_workflow_map_json(map: std.OrderedMap<str, Vec<u64>>) -> str {
+    let out = "{"
+    let first = true
+    for key in map.keys() {
+        let values: Vec<u64> = map.get_cloned(key.clone()) ?? []
+        sm_push_field(mut out, mut first, key, sm_u64_list_json(values))
+    }
+    out.push("}")
+    move out
+}
+
+priv fn sm_string_list_json(values: Vec<str>) -> str {
+    let out = "["
+    for i in 0..values.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(values[i]))
+    }
+    out.push("]")
+    move out
+}
+
+/// Inner persisted state object (the store's `partialize` result), with the
+/// exact camelCase keys used by the existing v1 document.
+pub fn sidebar_memory_ui_payload_json(prefs: SidebarMemoryUiPrefs) -> str {
+    let collapsed = sm_bool_map_json(prefs.collapsed_projects)
+    let workflows = sm_workflow_map_json(prefs.pinned_github_workflows)
+    let filter = "null"
+    if prefs.flat_list_project_filter is .Some(ids) {
+        filter = sm_string_list_json(ids)
+    }
+    let footer = if prefs.footer_collapsed { "true" } else { "false" }
+    "{\"collapsedProjects\":$collapsed,\"pinnedGitHubWorkflows\":$workflows,\"flatListProjectFilter\":$filter,\"footerCollapsed\":$footer}"
+}
+
+/// Zustand persist envelope for the sidebar UI preferences (version 1).
+pub fn sidebar_memory_ui_storage_json(prefs: SidebarMemoryUiPrefs) -> str {
+    let body = sidebar_memory_ui_payload_json(prefs)
+    "{\"state\":$body,\"version\":$SIDEBAR_MEMORY_UI_VERSION}"
+}
+
+/// Raw v2 overlay slice written by the slice persister.
+pub fn sidebar_memory_overlay_persist_json(is_collapsed: bool) -> str {
+    if is_collapsed { return "{\"version\":2,\"isCollapsed\":true}" }
+    "{\"version\":2,\"isCollapsed\":false}"
+}
+
+/// Legacy `poracode-sidebar-collapsed` raw boolean reader.
+pub fn sidebar_memory_legacy_collapsed_parse(raw: str) -> bool {
+    raw == "true"
+}
+
+priv fn sm_parse_bool_map(mut row: std.json.Cursor) -> std.OrderedMap<str, bool> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let map = std.OrderedMap.new<str, bool>()
+    while row.next_field()? is .Some(field) {
+        if map.len() >= SIDEBAR_MEMORY_MAX_KEYS { fail .Limit }
+        if !(field.value.kind()? is .Bool) { fail .Invalid }
+        let key = field.key_str()?
+        let value = field.value.as_bool()?
+        map.insert(key, value)
+    }
+    move map
+}
+
+priv fn sm_parse_u64_array(mut row: std.json.Cursor) -> Vec<u64> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let values: Vec<u64> = []
+    while row.next_elem()? is .Some(item) {
+        if values.len() >= SIDEBAR_MEMORY_MAX_KEYS { fail .Limit }
+        if !(item.kind()? is .Number) { fail .Invalid }
+        values.push(item.as_u64()?)
+    }
+    move values
+}
+
+priv fn sm_parse_string_array(mut row: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Array) { fail .Invalid }
+    let values: Vec<str> = []
+    while row.next_elem()? is .Some(item) {
+        if values.len() >= SIDEBAR_MEMORY_MAX_KEYS { fail .Limit }
+        if !(item.kind()? is .Str) { fail .Invalid }
+        values.push(item.as_str()?)
+    }
+    move values
+}
+
+priv fn sm_read_workflow_map(mut row: std.json.Cursor) -> std.OrderedMap<str, Vec<u64>> fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let map = std.OrderedMap.new<str, Vec<u64>>()
+    while row.next_field()? is .Some(field) {
+        if map.len() >= SIDEBAR_MEMORY_MAX_KEYS { fail .Limit }
+        let key = field.key_str()?
+        let list_cursor = field.value
+        let values = sm_parse_u64_array(mut list_cursor)?
+        map.insert(key, move values)
+    }
+    move map
+}
+
+priv fn sm_read_ui_payload(mut root: std.json.Cursor) -> SidebarMemoryUiPayload fails { std.json.Bad, Rejection } {
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let payload = SidebarMemoryUiPayload {}
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key == "collapsedProjects" {
+            let map_cursor = field.value
+            payload.collapsed_projects = sm_parse_bool_map(mut map_cursor)?
+            payload.has_collapsed_projects = true
+        } else if key == "pinnedGitHubWorkflows" {
+            let map_cursor = field.value
+            payload.pinned_github_workflows = sm_read_workflow_map(mut map_cursor)?
+            payload.has_pinned_github_workflows = true
+        } else if key == "flatListProjectFilter" {
+            let list_cursor = field.value
+            let kind = list_cursor.kind()?
+            if kind is .Null {
+                payload.flat_list_project_filter = .None
+            } else if kind is .Array {
+                payload.flat_list_project_filter = .Some(sm_parse_string_array(mut list_cursor)?)
+            } else {
+                fail .Invalid
+            }
+            payload.has_flat_list_project_filter = true
+        } else if key == "footerCollapsed" {
+            if !(field.value.kind()? is .Bool) { fail .Invalid }
+            payload.footer_collapsed = field.value.as_bool()?
+            payload.has_footer_collapsed = true
+        }
+    }
+    move payload
+}
+
+priv fn sm_parse_ui_payload_root(raw: str) -> SidebarMemoryUiPayload fails { std.json.Bad, Rejection } {
+    if raw.len() > SIDEBAR_MEMORY_STORAGE_MAX_BYTES { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    sm_read_ui_payload(mut root)?
+}
+
+/// Parse one persisted v1 `state` payload object. Missing additive fields stay
+/// absent in the returned presence flags; malformed fields reject the payload.
+pub fn sidebar_memory_ui_payload_parse(raw: str) -> Option<SidebarMemoryUiPayload> {
+    let parsed: Option<SidebarMemoryUiPayload> = try sm_parse_ui_payload_root(raw)
+    parsed
+}
+
+priv fn sm_parse_ui_storage(raw: str) -> SidebarMemoryUiStored fails { std.json.Bad, Rejection } {
+    if raw.len() > SIDEBAR_MEMORY_STORAGE_MAX_BYTES { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let version_field = root.get_field("version")?
+    let .Some(version_cursor) = version_field else { fail .Invalid }
+    if !(version_cursor.kind()? is .Number) { fail .Invalid }
+    let version = version_cursor.as_u64()?
+    if version != SIDEBAR_MEMORY_UI_VERSION {
+        return SidebarMemoryUiStored {
+            kind: .Unsupported,
+            version: version,
+            payload: SidebarMemoryUiPayload {}
+        }
+    }
+    let state_field = root.get_field("state")?
+    let .Some(state_cursor) = state_field else { fail .Invalid }
+    if !(state_cursor.kind()? is .Object) { fail .Invalid }
+    let payload = sm_read_ui_payload(mut state_cursor)?
+    SidebarMemoryUiStored { kind: .V1, version: version, payload: move payload }
+}
+
+/// Parse a stored `poracode-sidebar-ui` envelope. Only version 1 is accepted;
+/// future/mismatched versions and malformed documents fail closed.
+pub fn sidebar_memory_ui_storage_parse(present: bool, raw: str) -> SidebarMemoryUiStored {
+    if !present { return SidebarMemoryUiStored {} }
+    let parsed: Option<SidebarMemoryUiStored> = try sm_parse_ui_storage(raw)
+    if parsed is .Some(value) { return value }
+    SidebarMemoryUiStored {
+        kind: .Malformed,
+        version: 0,
+        payload: SidebarMemoryUiPayload {}
+    }
+}
+
+priv fn sm_parse_legacy_projects(raw: str) -> std.OrderedMap<str, bool> fails { std.json.Bad, Rejection } {
+    if raw.len() > SIDEBAR_MEMORY_STORAGE_MAX_BYTES { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    sm_parse_bool_map(mut root)?
+}
+
+/// Parse the legacy `poracode-collapsed-projects` record; malformed or
+/// non-boolean maps start empty.
+pub fn sidebar_memory_legacy_projects_parse(raw: str) -> std.OrderedMap<str, bool> {
+    if raw.is_empty() { return std.OrderedMap.new<str, bool>() }
+    let parsed: Option<std.OrderedMap<str, bool>> = try sm_parse_legacy_projects(raw)
+    if parsed is .Some(value) { return value }
+    std.OrderedMap.new<str, bool>()
+}
+
+priv fn sm_read_overlay_slice(mut source: std.json.Cursor) -> SidebarMemoryOverlaySlice fails { std.json.Bad, Rejection } {
+    if !(source.kind()? is .Object) { fail .Invalid }
+    let version: Option<u64> = .None
+    let is_collapsed: Option<bool> = .None
+    while source.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key == "version" {
+            let kind = field.value.kind()?
+            if kind is .Number {
+                version = .Some(field.value.as_u64()?)
+            } else if kind is .Null {
+                version = .None
+            } else {
+                fail .Invalid
+            }
+        } else if key == "isCollapsed" {
+            let kind = field.value.kind()?
+            if kind is .Bool {
+                is_collapsed = .Some(field.value.as_bool()?)
+            } else if kind is .Null {
+                is_collapsed = .None
+            } else {
+                fail .Invalid
+            }
+        }
+    }
+    SidebarMemoryOverlaySlice { version: version, is_collapsed: is_collapsed }
+}
+
+priv fn sm_parse_overlay_object(raw: str) -> SidebarMemoryOverlaySlice fails { std.json.Bad, Rejection } {
+    let root = std.json.Cursor.new(raw)
+    sm_read_overlay_slice(mut root)?
+}
+
+priv fn sm_parse_overlay(raw: str) -> SidebarMemoryOverlayRead fails { std.json.Bad, Rejection } {
+    if raw.len() > SIDEBAR_MEMORY_STORAGE_MAX_BYTES { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let state_field = root.get_field("state")?
+    let inner_raw = ""
+    let has_inner = false
+    if state_field is .Some(inner) {
+        if inner.kind()? is .Object {
+            let bytes = inner.raw()?
+            inner_raw = std.text.from_utf8_slice(bytes) ?? ""
+            has_inner = true
+        }
+    }
+    let slice = if has_inner {
+        sm_parse_overlay_object(inner_raw)?
+    } else {
+        sm_parse_overlay_object(raw)?
+    }
+    let version = slice.version
+    let kind: SidebarMemoryOverlayReadKind = if version is .Some(found) {
+        if found == SIDEBAR_MEMORY_OVERLAY_VERSION { .V2 }
+        else if found > SIDEBAR_MEMORY_OVERLAY_VERSION { .Future }
+        else { .Legacy }
+    } else { .Legacy }
+    let version_value = version ?? 0
+    SidebarMemoryOverlayRead { kind: kind, version: version_value, slice: move slice }
+}
+
+/// Parse one stored overlay document. The legacy zustand `{state, version}`
+/// envelope is unwrapped exactly like `readPersistedSlice`; only an explicit
+/// version 2 slice is trusted, pre-v2 slices migrate, newer versions stay
+/// classified as future and malformed JSON is rejected.
+pub fn sidebar_memory_overlay_parse(present: bool, raw: str) -> SidebarMemoryOverlayRead {
+    if !present { return SidebarMemoryOverlayRead {} }
+    let parsed: Option<SidebarMemoryOverlayRead> = try sm_parse_overlay(raw)
+    if parsed is .Some(value) { return value }
+    SidebarMemoryOverlayRead {
+        kind: .Malformed,
+        version: 0,
+        slice: SidebarMemoryOverlaySlice {}
+    }
+}

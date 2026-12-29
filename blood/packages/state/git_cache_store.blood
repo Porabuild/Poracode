@@ -1,0 +1,312 @@
+/// Legacy Git store transitions and optimistic staging edits. Reuses the
+/// shared refresh policy for summary merging, merged-row protection, status
+/// and details equality, and adds the legacy cache adapters around it.
+namespace state
+
+pub struct GitCacheProjectSnapshot {
+    pub status: Option<GitCacheStatus> = .None
+    pub branches: Option<GitRefreshBranches> = .None
+    pub worktrees: Option<Vec<GitRefreshWorktree>> = .None
+    pub gh_available: Option<bool> = .None
+}
+
+pub fn git_cache_store_new() -> GitCacheStore {
+    GitCacheStore {}
+}
+
+pub fn git_cache_store_reset(mut store: GitCacheStore) {
+    store.state = GitCacheState {}
+    store.github_polling_problems.clear()
+    store.pr_lookup_errors.clear()
+    store.pr_details.clear()
+}
+
+pub fn git_cache_merge_status(previous: Option<GitCacheStatus>, move incoming: GitCacheStatus) -> GitCacheStatus {
+    if previous is .Some(prev) && !incoming.status.full {
+        let merged = protocol.git_refresh_merge_summary(true, .Some(prev.status.clone()), incoming.status.clone())
+        let result = GitCacheStatus {
+            status: merged,
+            remote_info: incoming.remote_info.clone(),
+            fetch_problem: incoming.fetch_problem.clone()
+        }
+        if result.remote_info is .None { result.remote_info = prev.remote_info.clone() }
+        return move result
+    }
+    move incoming
+}
+
+pub fn git_cache_store_set_status(mut store: GitCacheStore, project_id: str, move status: GitCacheStatus) -> bool {
+    let previous: Option<GitCacheStatus> = if store.state.statuses.get_view(project_id) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    let merged = git_cache_merge_status(previous, status)
+    if git_cache_status_equal_option(previous, merged) { return false }
+    let _ = store.state.statuses.insert(project_id.clone(), merged)
+    true
+}
+
+pub fn git_cache_store_set_remote_status_summary(mut store: GitCacheStore, project_id: str, move status: GitCacheStatus) -> bool {
+    let previous: Option<GitCacheStatus> = if store.state.statuses.get_view(project_id) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    if git_cache_status_equal_option(previous, status) { return false }
+    let _ = store.state.statuses.insert(project_id.clone(), status)
+    true
+}
+
+pub fn git_cache_store_set_worktree_status(mut store: GitCacheStore, path: str, move status: GitCacheStatus) -> bool {
+    let previous: Option<GitCacheStatus> = if store.state.worktree_statuses.get_view(path) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    let merged = git_cache_merge_status(previous, status)
+    if git_cache_status_equal_option(previous, merged) { return false }
+    let _ = store.state.worktree_statuses.insert(path.clone(), merged)
+    true
+}
+
+pub fn git_cache_store_set_remote_worktree_summary(mut store: GitCacheStore, path: str, move status: GitCacheStatus) -> bool {
+    let previous: Option<GitCacheStatus> = if store.state.worktree_statuses.get_view(path) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    if git_cache_status_equal_option(previous, status) { return false }
+    let _ = store.state.worktree_statuses.insert(path.clone(), status)
+    true
+}
+
+pub fn git_cache_store_clear_worktree_status(mut store: GitCacheStore, path: str) {
+    let _ = store.state.worktree_statuses.remove(path.clone())
+}
+
+pub fn git_cache_store_set_worktree_statuses(mut store: GitCacheStore, statuses: std.OrderedMap<str, GitCacheStatus>) -> bool {
+    let changed = false
+    for path in statuses.keys() {
+        let .Some(status) = statuses.get_view(path) else { continue }
+        let previous: Option<GitCacheStatus> = if store.state.worktree_statuses.get_view(path) is .Some(value) {
+            .Some(value.to_owned())
+        } else { .None }
+        let merged = git_cache_merge_status(previous, status.to_owned())
+        if git_cache_status_equal_option(previous, merged) { continue }
+        let _ = store.state.worktree_statuses.insert(path.clone(), merged)
+        changed = true
+    }
+    changed
+}
+
+pub fn git_cache_worktrees_equal(a: Vec<GitRefreshWorktree>, b: Vec<GitRefreshWorktree>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let left = a[i]
+        let right = b[i]
+        if left.path != right.path || left.branch != right.branch ||
+            left.commit != right.commit || left.is_main != right.is_main { return false }
+    }
+    true
+}
+
+pub fn git_cache_branches_equal(a: GitRefreshBranches, b: GitRefreshBranches) -> bool {
+    if a.current != b.current || a.default_branch != b.default_branch ||
+        a.branches.len() != b.branches.len() { return false }
+    for i in 0..a.branches.len() {
+        let left = a.branches[i]
+        let right = b.branches[i]
+        if left.name != right.name || left.current != right.current ||
+            left.commit != right.commit || left.is_remote != right.is_remote ||
+            left.remote != right.remote { return false }
+    }
+    true
+}
+
+pub fn git_cache_source_info_equal(a: GitRefreshSourceInfo, b: GitRefreshSourceInfo) -> bool {
+    a.source_branch == b.source_branch && a.commits_ahead == b.commits_ahead &&
+        a.source_ahead == b.source_ahead
+}
+
+pub fn git_cache_store_set_branches(mut store: GitCacheStore, project_id: str, move branches: GitRefreshBranches) -> bool {
+    if store.state.branches.get_view(project_id) is .Some(value) {
+        if git_cache_branches_equal(value.to_owned(), branches) { return false }
+    }
+    let _ = store.state.branches.insert(project_id.clone(), branches)
+    true
+}
+
+pub fn git_cache_store_set_gh_available(mut store: GitCacheStore, project_id: str, available: bool) -> bool {
+    if store.state.gh_available.get_view(project_id) is .Some(value) {
+        if value.to_owned() == available { return false }
+    }
+    let _ = store.state.gh_available.insert(project_id.clone(), available)
+    true
+}
+
+priv fn git_cache_worktree_tree_contains(trees: Vec<GitRefreshWorktree>, path: str) -> bool {
+    for tree in trees { if tree.path == path { return true } }
+    false
+}
+
+priv fn git_cache_removed_worktree_paths(store: GitCacheStore, project_id: str, worktrees: Vec<GitRefreshWorktree>) -> Vec<str> {
+    let removed: Vec<str> = []
+    let .Some(old_trees) = store.state.worktrees.get_view(project_id) else { return move removed }
+    let old_list = old_trees.to_owned()
+    for old in old_list {
+        if git_cache_worktree_tree_contains(worktrees, old.path) { continue }
+        let retained = for id in store.state.worktrees.keys() {
+            if id == project_id { continue }
+            let .Some(trees) = store.state.worktrees.get_view(id) else { continue }
+            if git_cache_worktree_tree_contains(trees.to_owned(), old.path) { break true }
+        } else { false }
+        if retained { continue }
+        if !removed.contains(old.path.clone()) { removed.push(old.path.clone()) }
+    }
+    move removed
+}
+
+priv fn git_cache_remove_worktree_entries(mut store: GitCacheStore, paths: Vec<str>) {
+    for path in paths {
+        let _ = store.state.worktree_statuses.remove(path.clone())
+        let _ = store.state.pr_data.remove(path.clone())
+        let _ = store.state.worktree_source_info.remove(path)
+    }
+}
+
+pub fn git_cache_store_set_worktrees(mut store: GitCacheStore, project_id: str, move worktrees: Vec<GitRefreshWorktree>) -> bool {
+    if store.state.worktrees.get_view(project_id) is .Some(value) {
+        if git_cache_worktrees_equal(value.to_owned(), worktrees) { return false }
+    }
+    let removed = git_cache_removed_worktree_paths(store, project_id, worktrees)
+    git_cache_remove_worktree_entries(mut store, removed)
+    let _ = store.state.worktrees.insert(project_id.clone(), worktrees)
+    true
+}
+
+pub fn git_cache_store_set_project_snapshot(mut store: GitCacheStore, project_id: str, snapshot: GitCacheProjectSnapshot) -> bool {
+    let changed = false
+    if snapshot.status is .Some(status) {
+        let previous: Option<GitCacheStatus> = if store.state.statuses.get_view(project_id) is .Some(value) {
+            .Some(value.to_owned())
+        } else { .None }
+        if !git_cache_status_equal_option(previous, status) {
+            let _ = store.state.statuses.insert(project_id.clone(), status.clone())
+            changed = true
+        }
+    }
+    if snapshot.branches is .Some(branches) {
+        let differs = if store.state.branches.get_view(project_id) is .Some(value) {
+            !git_cache_branches_equal(value.to_owned(), branches)
+        } else { true }
+        if differs {
+            let _ = store.state.branches.insert(project_id.clone(), branches.clone())
+            changed = true
+        }
+    }
+    if snapshot.worktrees is .Some(worktrees) {
+        let differs = if store.state.worktrees.get_view(project_id) is .Some(value) {
+            !git_cache_worktrees_equal(value.to_owned(), worktrees)
+        } else { true }
+        if differs {
+            let removed = git_cache_removed_worktree_paths(store, project_id, worktrees)
+            git_cache_remove_worktree_entries(mut store, removed)
+            let _ = store.state.worktrees.insert(project_id.clone(), worktrees.clone())
+            changed = true
+        }
+    }
+    if snapshot.gh_available is .Some(available) {
+        let differs = if store.state.gh_available.get_view(project_id) is .Some(value) {
+            value.to_owned() != available
+        } else { true }
+        if differs {
+            let _ = store.state.gh_available.insert(project_id.clone(), available)
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn git_cache_store_set_github_polling_problem(mut store: GitCacheStore, project_id: str, problem: Option<GithubPollingProblem>) -> bool {
+    if store.github_polling_problems.get_view(project_id) is .Some(existing) {
+        let same = git_cache_polling_problem_equal(existing.to_owned(), problem)
+        if same { return false }
+    } else if problem is .None {
+        return false
+    }
+    let _ = store.github_polling_problems.insert(project_id.clone(), problem.clone())
+    true
+}
+
+pub fn git_cache_polling_problem_equal(a: Option<GithubPollingProblem>, b: Option<GithubPollingProblem>) -> bool {
+    match a {
+        .None => b is .None
+        .Some(left) => match b {
+            .None => false
+            .Some(right) => left.kind == right.kind && left.execution_host == right.execution_host &&
+                left.retry_at == right.retry_at
+        }
+    }
+}
+
+pub fn git_cache_store_set_pr_lookup_error(mut store: GitCacheStore, branch_key: str, error: Option<str>) -> bool {
+    let existing: Option<str> = if store.pr_lookup_errors.get_view(branch_key) is .Some(value) {
+        .Some(value.to_owned())
+    } else { .None }
+    let same = match existing.clone() {
+        .None => error is .None
+        .Some(current) => match error.clone() {
+            .None => false
+            .Some(next) => current == next
+        }
+    }
+    if same { return false }
+    match error {
+        .None => { let _ = store.pr_lookup_errors.remove(branch_key.clone()) }
+        .Some(value) => { let _ = store.pr_lookup_errors.insert(branch_key.clone(), value.clone()) }
+    }
+    true
+}
+
+pub fn git_cache_pr_from_data(move data: protocol.PrData) -> protocol.GitRefreshPr {
+    let viewer = data.viewer_did_author
+    let pr = protocol.GitRefreshPr { data, viewer_did_author: viewer, viewer_did_author_set: viewer }
+    move pr
+}
+
+pub fn git_cache_store_set_pr_data(mut store: GitCacheStore, key: str, move slot: protocol.GitRefreshSlot) -> bool {
+    let current: protocol.GitRefreshSlot = if store.state.pr_data.get_view(key) is .Some(value) {
+        value.to_owned()
+    } else { .Missing }
+    if protocol.git_refresh_is_merged_regression(current, slot, true) { return false }
+    if git_cache_slot_equal(current, slot) { return false }
+    let _ = store.state.pr_data.insert(key.clone(), slot)
+    true
+}
+
+pub fn git_cache_store_set_pr_data_batch(mut store: GitCacheStore, entries: std.OrderedMap<str, protocol.GitRefreshSlot>) -> bool {
+    let changed = false
+    for key in entries.keys() {
+        let .Some(slot) = entries.get_view(key) else { continue }
+        if git_cache_store_set_pr_data(mut store, key, slot.to_owned()) { changed = true }
+    }
+    changed
+}
+
+pub fn git_cache_store_set_pr_details(mut store: GitCacheStore, key: str, move detail: GitCacheDetail) -> bool {
+    if store.pr_details.get_view(key) is .Some(current) {
+        let existing = current.to_owned()
+        if !existing.details.merged_at.is_empty() && detail.details.merged_at.is_empty() { return false }
+        if git_cache_detail_equal(existing, detail) { return false }
+    }
+    let _ = store.pr_details.insert(key.clone(), detail)
+    true
+}
+
+pub fn git_cache_store_set_worktree_source_info(mut store: GitCacheStore, path: str, move info: GitRefreshSourceInfo) -> bool {
+    if store.state.worktree_source_info.get_view(path) is .Some(existing) {
+        if git_cache_source_info_equal(existing.to_owned(), info) { return false }
+    }
+    let _ = store.state.worktree_source_info.insert(path.clone(), info)
+    true
+}
+
+pub fn git_cache_summary_backfill_missed(previous: Option<GitCacheStatus>, incoming: GitCacheStatus) -> bool {
+    let previous_status: Option<protocol.GitStatus> = if previous is .Some(value) {
+        .Some(value.status.clone())
+    } else { .None }
+    protocol.git_refresh_summary_backfill_missed(previous is .Some(_), previous_status, incoming.status)
+}

@@ -82,6 +82,16 @@ pub fn ShortcutMap.defaults(platform: str) -> ShortcutMap {
     ShortcutMap.compile(platform, file ?? [])
 }
 
+pub fn ShortcutMap.apply_bindings(mut map: ShortcutMap, move file: Vec<protocol.Shortcut>) {
+    let focus = map.focus
+    let input = map.input
+    let capturing = map.capturing
+    map = ShortcutMap.compile(map.platform, move file)
+    map.focus = focus
+    map.input = input
+    map.capturing = capturing
+}
+
 /// Limit secondary windows to the utility shortcut. Main-window commands
 /// must not navigate the workspace while the secondary form owns focus.
 fn install_quick_keys(s:Model,mut v:ui.View<Msg>) {
@@ -94,7 +104,14 @@ fn install_quick_keys(s:Model,mut v:ui.View<Msg>) {
 }
 
 pub fn install_keys(s: Model, mut v: ui.View<Msg>) {
-    if s.surface != .Desktop || s.keys.capturing { return }
+    if s.keys.capturing { return }
+    if s.surface != .Desktop {
+        // The browser keeps its own shortcuts; only Find replaces one of them.
+        for item in s.keys.registrations {
+            if s.keys.file[item.index].command == "find.open" { v.key(item.key, item.mods, .Shortcut(item.index)) }
+        }
+        return
+    }
     for index in 0..s.quick_hotkeys.to_u64() {
         v.key(.Hotkey {id:QUICK_TOGGLE+index.to_u32()},ui.Mods {},.Quick(.Toggle))
     }
@@ -116,22 +133,31 @@ priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
         .Conversation => "thread", .Settings => "settings", .Home => "home", .Draft => "draft"
         .Start => if s.surface == .Desktop { "draft" } else { "home" }
     }
-    let has_project = s.project_index().is_some()
     let has_thread = s.page == .Conversation && !s.connection.timeline.thread.is_empty()
-    let markdown = editor && protocol.file_tabs_is_markdown(s.explorer.open_path)
-    let cli = !has_thread || s.composer.current.selection.presentation == "terminal"
-    let rail = ui.Id.root().child("surface").child("workspace").child("sidebar")
-    let sidebar = for i in 0..s.connection.workspace.threads.len() {
-        if id == rail.child("threads").child("thread").index(i).child("open") { break true }
-    } else { false }
-    let fields = "{\"paletteOpen\":false,\"inputFocus\":${input || composer || editing},\"editorFocus\":$editing"
-    fields.push(",\"markdownActive\":$markdown,\"editorSurfaceOpen\":$editor,\"composerFocus\":$composer")
-    fields.push(",\"editorOpen\":$editor,\"terminalFocus\":$terminal,\"terminalOpen\":${s.terminal_open || s.terminal_hub_open()}")
-    fields.push(",\"panelFocus\":${is_commit_field(id.bits) || editing},\"sidebarFocus\":$sidebar,\"browserFocus\":false")
-    fields.push(",\"hasProject\":$has_project,\"hasThread\":$has_thread,\"view\":\"$context\"")
-    fields.push(",\"homeView\":${context == "home"},\"draftView\":${context == "draft"},\"threadView\":$has_thread")
-    fields.push(",\"guiThread\":${!cli},\"terminalThread\":$cli,\"worktree\":${!s.git_key().is_empty()}}")
-    move fields
+    let project_id = if s.project_index() is .Some(i) { s.connection.workspace.projects[i].id.clone() } else { "" }
+    let panes: Vec<str> = if has_thread { [s.connection.timeline.thread.clone()] } else { [] }
+    let view = state.QuickDraftView {
+        kind: context.clone()
+        project_id: move project_id
+        panes: move panes
+        focused_pane_id: if has_thread { s.connection.timeline.thread.clone() } else { "" }
+    }
+    let sidebar = s.is_side_row(id)
+    let side_input = s.is_side_chat_input(id) || s.is_pr_ask_input(id)
+    let focus = state.KeyCatalogFocus {
+        palette_open: false
+        input: input || composer || editing || side_input
+        editor: editing
+        terminal
+        composer
+        panel: is_commit_field(id.bits) || editing || side_input
+        sidebar
+        browser: false
+    }
+    state.key_catalog_context_json(
+        view, s.connection.workspace.projects, s.connection.workspace.threads,
+        s.explorer.session.tabs, s.terminal_open || s.terminal_hub_open(), focus
+    )
 }
 
 priv fn ordered_thread(s:Model,across:bool,forward:bool) -> Option<Msg> {
@@ -139,43 +165,79 @@ priv fn ordered_thread(s:Model,across:bool,forward:bool) -> Option<Msg> {
     let home=std.json.Cursor.new(s.prefs.local).bool_or("homeScopeEnabled",true) ?? true
     let input=s.workspaces.navigation_input(s.connection,state.WorkspaceNavigation {compact:s.workspace_phone,home_enabled:home})
     let rows=state.SidebarRowsUiState {active_workspace:s.workspaces.filter.current(false).to_owned()}
-    if !s.navigation.filter.is_empty() {rows.flat_filter=.Some([s.navigation.filter.clone()])}
-    let scope=if across {state.ThreadOrderScope.Flat} else {state.ThreadOrderScope.Project}
+    if s.mobile_ui.flat_filter is .Some(ids) {rows.flat_filter=.Some(ids.clone())}
+    input.sort_mode=s.mobile_sort
+    let scope=if !across {state.ThreadOrderScope.Project} else if s.side.grouped {state.ThreadOrderScope.Grouped} else {state.ThreadOrderScope.Flat}
     let id=state.adjacent_thread(input,rows,scope,s.connection.timeline.thread,forward)?
     let at=s.connection.workspace.threads.find_index {row=>row.id==id}?
     .Some(.Thread(at))
 }
 
-priv fn recent_thread(s: Model, forward: bool) -> Option<Msg> {
-    let threads = s.connection.workspace.threads
-    let .Some(index) = threads.find_index { row => row.id == s.connection.timeline.thread } else { return .None }
-    let n = threads.len()
-    for delta in 1..=n {
-        let i = (index + (if forward { delta } else { n - delta })) % n
-        if !threads[i].archived && threads[i].done == s.navigation.done &&
-            (s.navigation.filter.is_empty() || threads[i].project == s.navigation.filter) { return .Some(.Thread(i)) }
-    }
-    .None
+fn Model.recent_chat(mut s: Model, forward: bool) -> Option<u64> {
+    let open = if s.page == .Conversation { s.connection.timeline.thread.clone() } else { "" }
+    let id = s.recent.step(s.connection.workspace.threads, open, forward)?
+    s.connection.workspace.threads.find_index { row => row.id == id }
 }
 
-priv fn command(s: Model, name: str) -> Option<Msg> {
+pub fn Model.terminal_key_is_tab_shortcut(s: Model, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    for reg in s.keys.registrations {
+        if reg.key == key && reg.mods.ctrl == mods.ctrl && reg.mods.cmd == mods.cmd &&
+            reg.mods.shift == mods.shift && reg.mods.opt == mods.opt {
+            let chord = s.keys.chords[reg.index]
+            for i in 0..s.keys.chords.len() {
+                if s.keys.chords[i] == chord {
+                    let name = s.keys.file[i].command
+                    if name == "tab.next" || name == "tab.previous" { return true }
+                }
+            }
+            return false
+        }
+    }
+    false
+}
+
+priv fn command(s: Model, name: str, id: ui.Id) -> Option<Msg> {
     if name=="quick-composer.toggle" && s.surface==.Desktop {return .Some(.Quick(.Toggle))}
+    if name=="tab.next" || name=="tab.previous" {
+        let next = name == "tab.next"
+        if s.terminal_focus(id) {
+            let dir: state.TerminalTabsCycle = if next { .Next } else { .Previous }
+            return .Some(.TerminalHub(.CycleTab { direction: dir, global: s.terminal_hub_global_focus(id) }))
+        }
+        if s.explorer.session.active() {
+            return .Some(.Files(.Editor(.Cycle { next })))
+        }
+        return .None
+    }
     let repo = s.project_index().is_some()
     let editor = s.explorer.session.active()
     if editor {
         match name {
             "files.toggle"|"files.open"=>return .Some(.ToggleFiles)
             "editor.save"=>return .Some(.Files(.Save))
+            "find.open"=>return .Some(.Find(.Open))
             "editor.close"=>return .Some(.Files(.Editor(.CloseTab {index:s.explorer.ui.selected,revision:s.explorer.session.tabs.revision})))
             "editor.toggle-markdown-preview"=>return .Some(.Files(.Editor(.TogglePreview)))
-            "tab.next"=>return .Some(.Files(.Editor(.Cycle {next:true})))
-            "tab.previous"=>return .Some(.Files(.Editor(.Cycle {next:false})))
             _=>return .None
         }
+    }
+    if name.starts_with("script.") && name.ends_with(".run") && name.len() > 11 {
+        let action_id = name[7..name.len() - 4].clone()
+        let (project_id, worktree_path) = terminal_hub_scope(s)
+        if !project_id.is_empty() {
+            let projects = terminal_hub_projects(s)
+            if state.terminal_tabs_find_project(projects, project_id) is .Some(project) {
+                if state.terminal_tabs_find_project_action(project, action_id).is_some() {
+                    return .Some(.TerminalHub(.RunProjectAction { project_id, action_id, worktree_path }))
+                }
+            }
+        }
+        return .None
     }
     match name {
         "palette.open" => .Some(.Navigate(.Search))
         "settings.open" => .Some(.Settings)
+        "find.open" => .Some(.Find(.Open))
         "composer.start-dictation"=>if s.voice_can_toggle() && s.voice.failure.is_empty() {
             .Some(.Voice(.Toggle))
         } else {.None}
@@ -184,12 +246,13 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         "project.add" => .Some(.OpenFolder)
         "project.settings.open" => if repo && s.selected_project!="__lightcode_home__" {.Some(.ProjectOptions(.Open))} else {.None}
         "thread.new" => if repo { .Some(.NewThread) } else { .None }
+        "thread.star" => if s.page == .Conversation && !s.connection.timeline.thread.is_empty() { .Some(.StarThread) } else { .None }
         "thread.next" => ordered_thread(s, false, true)
         "thread.previous" => ordered_thread(s, false, false)
         "thread.nextInWorkspace" => ordered_thread(s, true, true)
         "thread.previousInWorkspace" => ordered_thread(s, true, false)
-        "thread.recent.next" => recent_thread(s, true)
-        "thread.recent.previous" => recent_thread(s, false)
+        "thread.recent.next" => .Some(.RecentChat(true))
+        "thread.recent.previous" => .Some(.RecentChat(false))
         "terminal.toggle" => if repo || s.terminal_open || s.terminal_hub_open() { .Some(.ToggleTerminal) } else { .None }
         "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
         "git.open" => if repo { .Some(.Git(.OpenReview)) } else { .None }
@@ -201,22 +264,37 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
     }
 }
 
+pub fn Model.star_active_thread(mut s: Model) {
+    if s.connection.phase != .Live || s.page != .Conversation || s.connection.timeline.thread.is_empty() { return }
+    let id = s.connection.timeline.thread.clone()
+    let .Some(idx) = s.connection.workspace.threads.find_index { row => row.id == id } else { return }
+    let plan = state.key_catalog_thread_star(s.connection.workspace.threads[idx])
+    if !s.thread_commands.current(s.connection) {
+        s.thread_commands = state.command_lifecycle_attached(s.connection)
+    }
+    s.thread_commands.view = .Thread { focused: plan.thread_id.clone(), panes: [plan.thread_id.clone()] }
+    if state.command_lifecycle_toggle_star(mut s.connection, mut s.thread_commands, plan.thread_id) {
+        s.command_feedback = s.catalog.text(plan.message_key).to_owned()
+    }
+    s.reconcile_thread_commands()
+}
+
 pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<Msg> {
-    if s.ports.modal() || s.pin_selector.open || s.media.menu || s.media.preview!=0 || s.media.transfer.busy() || s.keys.capturing || s.releases.open || s.gh_actions.open || s.automations.open || s.pullreq.open || s.project_options.open || s.workflow.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
-        s.composer.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
-        s.connection.phase != .Live || chord.is_empty() || editor_prompt_open(s) { return .None }
+    if s.feedback_open() || s.speech_setup_overlay_open() || s.ports.modal() || s.pin_selector.open || s.media.menu || s.media.preview!=0 || s.media.transfer.busy() || s.keys.capturing || s.releases.open || s.gh_actions.open || s.automations.open || s.workflow.open || s.meter.detail || s.fork.stage != .Closed || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
+        s.composer.menu != .Closed || s.side_chat.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
+        s.image_viewer.open || s.connection.phase != .Live || chord.is_empty() || editor_prompt_open(s) { return .None }
     if s.explorer.session.active() && s.explorer.session.tabs.active.is_some() {
-        if chord=="ctrl+w" || chord=="meta+w" {return command(s,"editor.close")}
-        if s.explorer.session.preview() && (chord=="ctrl+s" || chord=="meta+s") {return command(s,"editor.save")}
+        if chord=="ctrl+w" || chord=="meta+w" {return command(s,"editor.close",id)}
+        if s.explorer.session.preview() && (chord=="ctrl+s" || chord=="meta+s") {return command(s,"editor.save",id)}
     }
     if !s.keys.chords.contains(chord) {return .None}
     let context = input_context(s, id, input)
     for i in 0..s.keys.chords.len() {
         if s.keys.chords[i] != chord { continue }
         let item = s.keys.file[i]
-        let active: Option<bool> = try protocol.evaluate_when(item.condition, std.json.Cursor.new(context))
-        if active != .Some(true) { continue }
-        if command(s, item.command) is .Some(action) { return .Some(move action) }
+        if (s.pullreq.open || s.project_options.open) && item.command != "find.open" { continue }
+        if !state.key_catalog_binding_eligible(item, context) { continue }
+        if command(s, item.command, id) is .Some(action) { return .Some(move action) }
     }
     .None
 }

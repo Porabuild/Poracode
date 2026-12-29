@@ -1,0 +1,174 @@
+/// What a sent prompt can do: unfold, copy, open its references, revert.
+namespace ui_app
+
+priv const PROMPT_HOLD_NS:i64=450000000i64
+priv const PROMPT_HOLD_SLACK:f32=5.0
+
+pub enum PromptAction {
+    Unfold {index:u64,revision:u64}
+    OpenThread {id:str}
+    OpenFile {path:str}
+    Press {index:u64,revision:u64,x:f32,y:f32}
+    Drag {x:f32,y:f32}
+    Release
+    Hold {serial:u64}
+    CloseSheet
+    SheetCopy
+    SheetRevert
+    Revert {index:u64,revision:u64}
+    Skip
+    Confirm
+    Dismiss
+    CloseNotice
+}
+
+pub struct PromptUi {
+    pub rows:state.RevertRows=state.RevertRows.new()
+    pub pressing:bool=false
+    /// Message whose touch menu is open.
+    pub sheet:str=""
+    /// Copied from the touch menu, which has no button to show the result on.
+    pub copy_serial:u64=0
+    pub notice:str=""
+    pub notice_detail:str=""
+    pub notice_tone:hero.core.Color=.Danger
+    pub notice_serial:u64=0
+    priv pressed:str=""
+    priv serial:u64=0
+    priv x:f32=0.0
+    priv y:f32=0.0
+    /// Prompts of finished reverts, waiting for their composer.
+    priv drafts:Vec<state.RevertedDraft> = []
+    /// "Don't ask again" was confirmed and is not saved yet.
+    priv remember:bool=false
+}
+
+pub fn PromptUi.new() -> PromptUi {PromptUi {}}
+
+fn PromptUi.say(mut p:PromptUi,title:str,detail:str,tone:hero.core.Color) {
+    p.notice=title.clone()
+    p.notice_detail=detail.clone()
+    p.notice_tone=tone
+    p.notice_serial+=1
+}
+
+fn Model.skips_revert_question(s:Model) -> bool {
+    protocol.tree_ops_settings_bool(s.prefs.local,"skipRevertConfirm",false)
+}
+
+priv fn Model.request_revert(mut s:Model,index:u64) {
+    let ask=!s.skips_revert_question()
+    let _=s.revert.begin(mut s.connection,index,ask)
+}
+
+fn Model.prompt_action(mut s:Model,action:PromptAction,mut cmds:ui.Cmds<Msg>) {
+    match action {
+        .Unfold {index,revision}=>s.feed_unfold(index,revision)
+        .OpenThread {id}=>{
+            if s.connection.workspace.threads.find_index({row=>row.id==id}) is .Some(index) {s.conversation(index)}
+            else {
+                let text=s.catalog.text("Thread not found").to_owned()
+                s.prompts.say(text,"",.Danger)
+            }
+        }
+        .OpenFile {path}=>s.open_file(path)
+        .Press {index,revision,x,y}=>{
+            if feed_of(index)!=FEED_MAIN || s.connection.timeline.revision!=revision || index>=s.connection.timeline.items.len() {return}
+            s.prompts.serial+=1
+            s.prompts.pressing=true
+            s.prompts.pressed=s.connection.timeline.items[index].id.clone()
+            s.prompts.x=x
+            s.prompts.y=y
+            cmds.after(std.time.Duration {ns:PROMPT_HOLD_NS},Msg.Prompt {action:.Hold {serial:s.prompts.serial}})
+        }
+        .Drag {x,y}=>{
+            if std.f32.abs(x-s.prompts.x)>PROMPT_HOLD_SLACK || std.f32.abs(y-s.prompts.y)>PROMPT_HOLD_SLACK {s.prompts.pressing=false}
+        }
+        .Release=>s.prompts.pressing=false
+        .Hold {serial}=>{
+            if !s.prompts.pressing || s.prompts.serial!=serial {return}
+            s.prompts.pressing=false
+            if s.connection.timeline.index(s.prompts.pressed).is_some() {s.prompts.sheet=s.prompts.pressed.clone()}
+        }
+        .CloseSheet=>s.prompts.sheet=""
+        .SheetCopy=>{
+            let target=s.connection.timeline.index(s.prompts.sheet)
+            s.prompts.sheet=""
+            let .Some(index)=target else {return}
+            s.transcript_action(.CopyMessage {item:index,revision:s.connection.timeline.revision},mut cmds)
+            s.prompts.copy_serial=s.selection.serial
+        }
+        .SheetRevert=>{
+            let target=s.connection.timeline.index(s.prompts.sheet)
+            s.prompts.sheet=""
+            if target is .Some(index) {s.request_revert(index)}
+        }
+        .Revert {index,revision}=>if feed_of(index)==FEED_MAIN && s.connection.timeline.revision==revision {s.request_revert(index)}
+        .Skip=>if !s.revert.busy() {s.revert.skip=!s.revert.skip}
+        .Confirm=>s.revert.confirm(mut s.connection)
+        .Dismiss=>s.revert.dismiss()
+        .CloseNotice=>{s.prompts.notice="";s.prompts.notice_detail="";s.prompts.copy_serial=0}
+    }
+}
+
+/// Runs with every reply. The prompt goes back only into its own composer.
+fn Model.update_revert(mut s:Model) {
+    s.prompts.rows.review(s.connection)
+    let asked=s.revert.open
+    let skip=s.revert.skip
+    let settled=s.revert.update(mut s.connection)
+    if settled is .Some(draft) {
+        s.prompts.drafts.retain {row=>row.thread!=draft.thread}
+        s.prompts.drafts.push(state.RevertedDraft {thread:draft.thread.clone(),content:draft.content.clone()})
+        if skip {s.prompts.remember=true}
+        if s.revert.local_only {
+            let title=s.catalog.text("Provider conversation was not restored").to_owned()
+            let detail=s.catalog.text("Local chat history was reverted. The provider may still use the removed messages.").to_owned()
+            s.prompts.say(title,detail,.Warning)
+        }
+    } else if !asked && !s.revert.busy() && s.revert.error!=.None {
+        // Without the dialog there is nowhere else to say it.
+        let text=revert_problem(s)
+        s.prompts.say(text,"",.Danger)
+        s.revert.dismiss()
+    }
+    if s.prompts.remember && s.prefs.start(mut s.connection,"skipRevertConfirm","true") {s.prompts.remember=false}
+}
+
+/// The waiting prompt of this chat names a skill, so its command must be known.
+fn Model.revert_wants_skills(s:Model) -> bool {
+    let thread=s.connection.timeline.thread
+    s.prompts.drafts.any {row=>row.thread==thread && row.content.any({block=>block.kind=="skill"})}
+}
+
+fn Model.restore_reverted(mut s:Model) {
+    if s.prompts.drafts.is_empty() || s.page!=.Conversation || s.quick_drawing || !s.can_edit() ||
+        (s.revert_wants_skills() && !s.palette.skills_ready(s.connection)) {return}
+    let thread=s.connection.timeline.thread
+    if thread.is_empty() || s.composer.current.key!="thread:$thread" {return}
+    let .Some(slot)=s.prompts.drafts.find_index {row=>row.thread==thread} else {return}
+    let .Some(draft)=s.prompts.drafts.try_remove(slot) else {return}
+    let prompt=protocol.reverted_prompt(draft.content,s.palette.available)
+    s.restore_prompt(prompt,.Newer)
+    s.recall.stop()
+}
+
+fn Model.reset_prompts(mut s:Model) {
+    s.prompts=PromptUi {notice_serial:s.prompts.notice_serial,serial:s.prompts.serial+1}
+    s.revert.dismiss()
+}
+
+fn prompt_toasts(s:Model,mut v:ui.View<Msg>) {
+    let t=s.theme
+    let title=s.prompts.notice.clone()
+    let tone=s.prompts.notice_tone
+    let key="prompt-${s.prompts.notice_serial}"
+    if title.is_empty() && s.prompts.copy_serial!=0 && s.selection.serial==s.prompts.copy_serial {
+        if s.selection.copied {title=s.catalog.text("Copied").to_owned();tone=.Success}
+        else if s.selection.failed {title=s.catalog.text("Copy failed").to_owned();tone=.Danger}
+        key="copied-${s.prompts.copy_serial}"
+    }
+    if title.is_empty() {return}
+    let toast=hero.Toast {key:move key,title:move title,detail:s.prompts.notice_detail.clone(),color:tone}
+    hero.toast_region(mut v,"prompt-notice",[toast],t) {_key=>Msg.Prompt {action:.CloseNotice}}
+}

@@ -1,0 +1,199 @@
+/// Pull-request ask chat panel (desktop side panel / narrow drawer), compact
+/// full-page surface, floating desktop button and compact bar trigger.
+namespace ui_app
+
+priv fn pr_ask_title(s: Model) -> str {
+    s.catalog.text("Ask about PR #{prNumber}").to_owned().replace("{prNumber}", "${s.pullreq.detail_number}")
+}
+
+priv fn pr_ask_reason(s: Model) -> str {
+    let sess = s.pr_ask.session
+    if !sess.available {
+        return s.catalog.text("Ask is unavailable: no agent can start a chat for this project.").to_owned()
+    }
+    if s.pullreq.read_only() {
+        return s.catalog.text("Ask is unavailable while this pull request is loading or offline.").to_owned()
+    }
+    if sess.error is .Some(err) {
+        if err.uncertain {
+            return s.catalog.text("The last launch may already have started. Use Retry above before asking again.").to_owned()
+        }
+        return s.catalog.text("Your question is kept. Use Retry above to send it again.").to_owned()
+    }
+    ""
+}
+
+priv fn pr_ask_composer(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
+    let t = page_theme(s)
+    let sess = s.pr_ask.session
+    let reason = pr_ask_reason(s)
+    let doc = s.pr_ask.doc
+    let gen = s.pr_ask.generation
+    let pending = sess.starting
+    let busy = sess.busy
+    let disabled = !reason.is_empty()
+    let can_send = !disabled && !pending && !busy && !doc.value().trim_view().is_empty()
+    let card_w = std.f32.max(1.0, width - 16.0)
+    let panel = composer_frame(s, mut v, .Standalone)
+    let fill = if panel.bg is .Some(bg) { hero.core.RgbaColor { r: bg.r, g: bg.g, b: bg.b, a: bg.a } } else { app_composer_color(s) }
+    let field = hero.theme.Theme {
+        field: fill, fill, fill_hover: fill, surface: fill,
+        field_foreground: t.foreground, field_border_width: 0.0, field_radius: panel.radius, ..t
+    }
+    let rows = editor_rows(doc.value(), small)
+    let input_h = 36.0 + 18.0 * (rows - 1).to_f32()
+    v.col("compose", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0, bottom: 8.0 }, gap: 4.0 }) { mut v =>
+        if !reason.is_empty() {
+            hero.text(mut v, "reason", reason, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+        } else if !s.pr_ask.notice.is_empty() {
+            hero.field_error(mut v, "notice", s.pr_ask.notice, t)
+        }
+        v.col("card", ui.Box { w: .Fixed(card_w), style: v.style(panel), pad: ui.Insets.all(6.0), gap: 4.0 }) { mut v =>
+            v.col_at("entry", gen, ui.Box { h: .Fixed(input_h) }) { mut v =>
+                let hint = s.catalog.text("Ask about this pull request")
+                hero.text_area(mut v, "prompt", hint, doc, input_h, field, hero.Input { disabled: disabled || pending, secondary: true }) { move change =>
+                    .PrAsk(.Edit { generation: gen, change: move change })
+                }
+                if !disabled && !pending && !busy && !small {
+                    let first = v.decl.keys.len()
+                    v.on_key(.Enter, ui.Mods {}, .PrAsk(.Submit))
+                    keys_belong(mut v, first, v.scope_id().child("prompt"))
+                }
+            }
+            v.row("tools", ui.Box { h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
+                v.spacer("space", .Fill, .Hug)
+                if busy && !sess.thread_id.is_empty() {
+                    app_button(s, mut v, "stop", s.catalog.text("Stop"), t,
+                        hero.Button { variant: .Tertiary, size: .Sm, icon_only: true, icon: .Some(.Square), radius: .Lg },
+                        .PrAsk(.Stop), .Composer)
+                } else {
+                    app_button(s, mut v, "send", s.catalog.text("Send"), t,
+                        hero.Button { size: .Sm, icon_only: true, icon: .Some(.ArrowUp), disabled: !can_send, pending, radius: if small { .Full } else { .Lg } },
+                        .PrAsk(.Submit), .Composer)
+                }
+            }
+        }
+    }
+}
+
+priv fn pr_ask_body(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
+    let t = page_theme(s)
+    let sess = s.pr_ask.session
+    let show_thread = !sess.thread_id.is_empty() && sess.error.is_none()
+    v.col("body", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+        if show_thread {
+            draw_aux_transcript(s, mut v, s.pr_ask.transcript, FEED_PR_ASK, width, .PrAsk(.RetryHistory))
+        } else if sess.error is .Some(err) {
+            v.col("error-state", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                hero.text(mut v, "message", err.message, t, hero.Text { size: 13.0, color: .Some(t.danger), align: .Center, width: .Fill })
+                app_button(s, mut v, "retry", s.catalog.text("Retry"), t,
+                    hero.Button { size: .Sm, variant: .Secondary, disabled: sess.starting }, .PrAsk(.Retry))
+            }
+        } else if sess.starting {
+            v.col("starting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                utility_loader(s, mut v, "loading", s.catalog.text("Loading…"), t, false)
+            }
+        } else {
+            v.col("intro", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                draw_lucide(mut v, "icon", .Extra(.MessageCircleQuestion), 24.0, t.muted)
+                hero.text(mut v, "title", s.catalog.text("Ask about this pull request"), t,
+                    hero.Text { size: 14.0, face: ui.FACE_MEDIUM, align: .Center, width: .Fill })
+                hero.text(mut v, "hint", s.catalog.text("An agent can read the description and changes and answer your questions."), t,
+                    hero.Text { size: 12.0, muted: true, align: .Center, width: .Fixed(std.f32.min(256.0, std.f32.max(1.0, width - 40.0))) })
+            }
+        }
+        pr_ask_composer(s, mut v, width, small)
+    }
+}
+
+pub fn pr_ask_panel_desktop(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    let sess = s.pr_ask.session
+    let can_open_thread = !sess.thread_id.is_empty() && !sess.starting
+    v.col("pr-ask-panel", ui.Box {
+        w: .Fixed(width), h: .Fill
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)), border: .Some(hero.ink(t.separator)), border_w: 1.0 })
+    }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(40.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            hero.text(mut v, "title", pr_ask_title(s), t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+            action(mut v, "open-thread", s.catalog.text("Open as thread"), "", t, ActionStyle {
+                icon: .Some(.ExternalLink), width: 28.0, height: 28.0, glyph: 14.0, label: false, center: true, muted: true, disabled: !can_open_thread
+            }, .PrAsk(.OpenAsThread))
+            icon_button(s, mut v, "close", s.catalog.text("Close chat"), .X, t, .PrAsk(.Close))
+        }
+        content_divider(s, mut v, "rule")
+        pr_ask_body(s, mut v, width, false)
+    }
+}
+
+pub fn pr_ask_drawer(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let width = std.f32.clamp(v.width() - 32.0, 1.0, 420.0)
+    app_drawer(s, mut v, "pr-ask-drawer", .Right, hero.Panel {
+        width, padding: 0.0, gap: 0.0, close_button: false
+    }, .PrAsk(.Close)) { mut v =>
+        pr_ask_panel_desktop(s, mut v, t, width)
+    }
+}
+
+pub fn pr_ask_compact_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    let sess = s.pr_ask.session
+    let can_open_thread = !sess.thread_id.is_empty() && !sess.starting
+    v.col("pr-ask-page", ui.Box {
+        w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
+    }) { mut v =>
+        v.row("compact-header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.2, right: 11.2 } }) { mut v =>
+            action(mut v, "back", s.catalog.text("Back"), "", t, ActionStyle {
+                icon: .Some(.ChevronLeft), width: 44.0, height: 44.0, glyph: 20.0, label: false, center: true
+            }, .PrAsk(.Close))
+            hero.text(mut v, "title", pr_ask_title(s), t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width: .Fill, line_height: 20.0 })
+            action(mut v, "open-thread", s.catalog.text("Open as thread"), "", t, ActionStyle {
+                icon: .Some(.ExternalLink), width: 44.0, height: 44.0, glyph: 18.0, label: false, center: true, disabled: !can_open_thread
+            }, .PrAsk(.OpenAsThread))
+        }
+        content_divider(s, mut v, "rule")
+        pr_ask_body(s, mut v, width, true)
+    }
+}
+
+/// Floating corner button on desktop PR detail when chat is available and closed.
+pub fn pr_ask_floating_button(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    if !s.pr_ask.session.available || s.pr_ask.session.open { return }
+    v.col("pr-ask-fab", ui.Box {
+        h: .Fill, w: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 16.0, bottom: 16.0 }
+        style: v.style(ui.Style { blocks_input: false })
+    }) { mut v =>
+        let style = ui.Style {
+            bg: .Some(hero.ink(t.surface)), radius: 18.0
+            border: .Some(hero.ink(t.border)), border_w: 1.0
+            shadow_alpha: 0.16, shadow_blur: 8.0, shadow_dy: 2.0
+        }
+        v.stack("trigger", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), style: v.style(style) }) { mut v =>
+            let clear = ui.Color.clear()
+            v.button_box("action", s.catalog.text("Ask about this pull request"), .Fill, .Fill, v.style(ui.Style {
+                color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 18.0
+                hover_bg: .Some(hero.ink(t.default))
+            }), .PrAsk(.Open))
+            v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                draw_lucide(mut v, "icon", .Extra(.MessageCircleQuestion), 16.0, t.muted)
+            }
+        }
+    }
+}
+
+/// Leading circle button in the compact PR detail bottom bar.
+pub fn pr_ask_compact_trigger(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    if !s.pr_ask.session.available {
+        v.spacer("leading", .Fixed(44.0), .Hug)
+        return
+    }
+    let glass = utility_glass(t)
+    let side = protocol.theme_metrics(.MobilePwa, "comfortable").floating_side
+    let normal = ui.Style { shadow_alpha: 0.0, shadow_blur: 0.0, shadow_dy: 0.0, ..glass }
+    v.stack("ask", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.button_box("action", s.catalog.text("Ask about this pull request"), .Fill, .Fill, v.style(normal), .PrAsk(.Open))
+        v.row("circle-ink", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            draw_lucide(mut v, "icon", .Extra(.MessageCircleQuestion), 16.0, t.foreground)
+        }
+    }
+}

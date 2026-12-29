@@ -1,0 +1,272 @@
+namespace state
+
+/// Immediate local project draft move result. No host request is issued by
+/// this operation: content, identity, selection and navigation effects are
+/// computed first, then committed atomically to the client draft store.
+pub struct DraftMoveOutcome {
+    pub applied: bool = false
+    pub reason: str = ""
+    pub target_id: str = ""
+    pub main_view_project_id: str = ""
+    pub navigate_main: bool = false
+    pub bump_draft_visit: bool = false
+    pub select_embedded: bool = false
+    pub selected_project_id: str = ""
+    pub content_moved: bool = false
+    pub identity_transferred: bool = false
+    pub source_removed: bool = false
+    pub draft_id: str = ""
+    pub revision: u64 = 0
+    pub has_selection: bool = false
+    pub selection_changed: bool = false
+    pub selection_json: str = ""
+    pub content_json: str = ""
+}
+
+/// Navigation effects for one draft move. An embedded surface receives the
+/// target through its local callback without changing the main draft view.
+priv fn draft_move_view_update(source_id: str, target_id: str, view_is_draft: bool,
+    embedded: bool) -> DraftMoveOutcome {
+    if embedded {
+        return DraftMoveOutcome {
+            target_id: target_id.clone(),
+            main_view_project_id: source_id.clone(),
+            navigate_main: false,
+            bump_draft_visit: false,
+            select_embedded: true,
+            selected_project_id: target_id.clone()
+        }
+    }
+    DraftMoveOutcome {
+        target_id: target_id.clone(),
+        main_view_project_id: target_id.clone(),
+        navigate_main: true,
+        bump_draft_visit: !view_is_draft,
+        select_embedded: false,
+        selected_project_id: target_id.clone()
+    }
+}
+
+/// Move the local new-thread draft between two existing project rows. Live
+/// content, if supplied, replaces the stored source content immediately. The
+/// destination content, source config carriers and stable draft identity move
+/// together; every validation completes before the store is mutated so a
+/// failed move leaves the source and destination untouched.
+pub fn DraftDeliveryDraftStore.move_project(mut store: DraftDeliveryDraftStore,
+    c: Connection, source_id: str, target_id: str,
+    live_content: Option<protocol.DraftDeliveryContent>, view_is_draft: bool,
+    embedded: bool) -> DraftMoveOutcome {
+    if source_id == target_id {
+        return DraftMoveOutcome { reason: "same-project", target_id: target_id.clone() }
+    }
+    let source_index = dm_project_index(c, source_id)
+    let .Some(source_slot) = source_index else {
+        return DraftMoveOutcome { reason: "missing-source", target_id: target_id.clone() }
+    }
+    let target_index = dm_project_index(c, target_id)
+    let .Some(target_slot) = target_index else {
+        return DraftMoveOutcome { reason: "missing-target", target_id: target_id.clone() }
+    }
+    if protocol.parse_project_disabled(c.workspace.projects[target_slot].raw) {
+        return DraftMoveOutcome { reason: "target-disabled", target_id: target_id.clone() }
+    }
+    let source_record = store.current("project", source_id)
+    let target_record = store.current("project", target_id)
+    if source_record is .Some(record) &&
+        record.format_version != protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION {
+        return DraftMoveOutcome { reason: "unsupported-draft", target_id: target_id.clone() }
+    }
+    if target_record is .Some(record) &&
+        record.format_version != protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION {
+        return DraftMoveOutcome { reason: "unsupported-draft", target_id: target_id.clone() }
+    }
+    let remote_server_id = quick_draft_project_remote_server(c.workspace.projects[source_slot])
+    let source_content = dm_source_content(store, source_id, live_content)
+    let merged_content = dm_merged_content(store, source_content, remote_server_id, target_id)
+    let had_content = merged_content.is_some()
+    let source_selection = dm_effective_selection(store, c, source_slot)
+    let target_base = dm_effective_selection(store, c, target_slot)
+    let next_selection: Option<str> = .None
+    if had_content && source_selection is .Some(source_config) {
+        let base = target_base ?? ""
+        if !base.is_empty() && !protocol.draft_move_project_config_accepts(base) {
+            return DraftMoveOutcome { reason: "invalid-config", target_id: target_id.clone() }
+        }
+        let transferred = protocol.draft_move_transfer_selection_config(source_config, base)
+        let .Some(selection) = transferred else {
+            return DraftMoveOutcome { reason: "invalid-config", target_id: target_id.clone() }
+        }
+        next_selection = .Some(move selection)
+    }
+    let before_records = store.records.clone()
+    let before_seq = store.next_draft_seq
+    let content_write = dm_content_write(mut store, target_id, merged_content, source_record)
+    let selection_changed = false
+    let selection_json = ""
+    if next_selection is .Some(selection) {
+        let written = draft_move_store_save_selection(mut store, target_id, selection)
+        if !written.reason.is_empty() {
+            store.records = move before_records
+            store.next_draft_seq = before_seq
+            return DraftMoveOutcome { reason: "invalid-config", target_id: target_id.clone() }
+        }
+        selection_changed = written.changed
+        selection_json = written.selection_json.clone()
+    }
+    let removed = store.remove("project", source_id)
+    let final_record = store.current("project", target_id)
+    let outcome = draft_move_view_update(source_id, target_id, view_is_draft, embedded)
+    outcome.applied = true
+    outcome.content_moved = had_content
+    outcome.identity_transferred = content_write.identity_transferred
+    outcome.source_removed = removed
+    outcome.selection_changed = selection_changed
+    outcome.selection_json = move selection_json
+    if content_write.changed {
+        outcome.revision = content_write.revision
+        outcome.draft_id = content_write.draft_id.clone()
+        outcome.content_json = content_write.content_json.clone()
+    }
+    if final_record is .Some(record) {
+        outcome.draft_id = record.draft_id.clone()
+        outcome.revision = record.revision
+        outcome.content_json = protocol.draft_delivery_content_json(record.content)
+    }
+    outcome.has_selection = !outcome.selection_json.is_empty()
+    move outcome
+}
+
+priv struct DraftMoveContentWrite {
+    changed: bool = false
+    identity_transferred: bool = false
+    draft_id: str = ""
+    revision: u64 = 0
+    content_json: str = ""
+}
+
+priv fn dm_project_index(c: Connection, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..c.workspace.projects.len() {
+        if c.workspace.projects[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dm_record_index(store: DraftDeliveryDraftStore, kind: str, owner_id: str) -> Option<u64> {
+    for i in 0..store.records.len() {
+        if store.records[i].kind == kind && store.records[i].owner_id == owner_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn dm_source_content(store: DraftDeliveryDraftStore, source_id: str,
+    live_content: Option<protocol.DraftDeliveryContent>) -> Option<protocol.DraftDeliveryContent> {
+    if live_content is .Some(live) {
+        if protocol.draft_move_content_has_message(live) { return .Some(live.clone()) }
+        return .None
+    }
+    let saved = store.load("project", source_id)
+    let .Some(content) = saved else { return .None }
+    if protocol.draft_move_content_has_message(content) { return .Some(content.clone()) }
+    .None
+}
+
+priv fn dm_merged_content(store: DraftDeliveryDraftStore,
+    source_content: Option<protocol.DraftDeliveryContent>, remote_server_id: str,
+    target_id: str) -> Option<protocol.DraftDeliveryContent> {
+    let .Some(source) = source_content else { return .None }
+    let normalized = protocol.draft_move_normalize_content(source, remote_server_id)
+    let destination = store.load("project", target_id)
+    if destination is .Some(existing) {
+        return .Some(protocol.draft_move_merge_content(normalized, existing))
+    }
+    .Some(move normalized)
+}
+
+priv fn dm_effective_selection(store: DraftDeliveryDraftStore, c: Connection,
+    project_index: u64) -> Option<str> {
+    let project = c.workspace.projects[project_index]
+    let id = project.id.clone()
+    let local = store.current("project", id)
+    if local is .Some(record) {
+        if record.has_selection && !protocol.trim_js(record.selection_json).is_empty() {
+            return .Some(record.selection_json.clone())
+        }
+    }
+    if protocol.trim_js(project.last_draft).is_empty() { return .None }
+    .Some(project.last_draft.clone())
+}
+
+priv fn dm_content_write(mut store: DraftDeliveryDraftStore, target_id: str,
+    content: Option<protocol.DraftDeliveryContent>,
+    source: Option<DraftDeliveryCheckpoint>) -> DraftMoveContentWrite {
+    let .Some(value) = content else { return DraftMoveContentWrite {} }
+    let existing = store.current("project", target_id)
+    let has_source = source is .Some(_)
+    let source_draft_id = ""
+    let source_revision = 0u64
+    if source is .Some(record) {
+        source_draft_id = record.draft_id.clone()
+        source_revision = record.revision
+    }
+    if !has_source {
+        if existing is .Some(record) &&
+            protocol.draft_delivery_content_json(record.content) == protocol.draft_delivery_content_json(value) {
+            return DraftMoveContentWrite {
+                changed: false,
+                draft_id: record.draft_id.clone(),
+                revision: record.revision,
+                content_json: protocol.draft_delivery_content_json(record.content)
+            }
+        }
+    }
+    let next = if existing is .Some(record) {
+        DraftDeliveryCheckpoint {
+            format_version: protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION,
+            draft_id: if has_source { source_draft_id.clone() } else { record.draft_id.clone() },
+            revision: if has_source { source_revision + 1 } else { record.revision + 1 },
+            content: value.clone(),
+            kind: "project",
+            owner_id: target_id.clone(),
+            has_selection: record.has_selection,
+            selection_json: record.selection_json.clone(),
+            has_legacy_fingerprint: record.has_legacy_fingerprint,
+            legacy_fingerprint: record.legacy_fingerprint.clone()
+        }
+    } else if has_source {
+        DraftDeliveryCheckpoint {
+            format_version: protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION,
+            draft_id: source_draft_id.clone(),
+            revision: source_revision + 1,
+            content: value.clone(),
+            kind: "project",
+            owner_id: target_id.clone()
+        }
+    } else {
+        let seq = store.next_draft_seq + 1
+        store.next_draft_seq = seq
+        DraftDeliveryCheckpoint {
+            format_version: protocol.DRAFT_DELIVERY_CHECKPOINT_FORMAT_VERSION,
+            draft_id: "draft-${seq}",
+            revision: 1,
+            content: value.clone(),
+            kind: "project",
+            owner_id: target_id.clone()
+        }
+    }
+    let index = dm_record_index(store, "project", target_id)
+    if index is .Some(slot) {
+        store.records[slot] = next.clone()
+    } else {
+        store.records.push(next.clone())
+    }
+    DraftMoveContentWrite {
+        changed: true,
+        identity_transferred: has_source,
+        draft_id: next.draft_id.clone(),
+        revision: next.revision,
+        content_json: protocol.draft_delivery_content_json(next.content)
+    }
+}

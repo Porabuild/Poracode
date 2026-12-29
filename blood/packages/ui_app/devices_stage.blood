@@ -1,0 +1,143 @@
+namespace ui_app
+
+priv fn devices_live_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let control = state.devices_surface_workspace_can_input(s.devices.workspace)
+    let framed = s.devices.workspace.framed || s.devices.workspace.depth
+    let style = ui.Style {
+        bg: .Some(hero.ink(preview_ground(s))),
+        radius: if framed { 18.0 } else { 8.0 },
+        border_w: if framed { 2.0 } else { 0.0 },
+        border: .Some(hero.ink(preview_ink(s,0.15))),
+        scale: if s.devices.workspace.depth { 0.9 } else { 1.0 },
+        shadow_alpha: if s.devices.workspace.depth { 0.35 } else { 0.0 },
+        shadow_blur: if s.devices.workspace.depth { 6.0 } else { 0.0 },
+        shadow_dy: if s.devices.workspace.depth { 12.0 } else { 0.0 },
+    }
+    let label_msgid = if control {
+        "Interactive device preview. Tab moves to the next control; Escape closes the workspace."
+    } else { "Live device preview, view only" }
+    v.stack("live", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(style) }) { mut v =>
+        v.describe_image(s.catalog.text(label_msgid))
+        draw_icon(mut v, "glyph", .Smartphone, 26.0, preview_ink(s,0.27), "")
+        let status = s.devices.workspace.live_client_status
+        if status != "streaming" {
+            let msgid = if status == "error" { "Live preview is unavailable. Retry or use snapshots." }
+                else if status == "reconnecting" { "Reconnecting to the device…" }
+                else if status == "connecting" { "Connecting to the device…" }
+                else { "Waiting for the device…" }
+            hero.text(mut v, "status", s.catalog.text(msgid), t, hero.Text {
+                size: 12.0, color: .Some(preview_ink(s,0.8)), align: .Center, width: .Fill, line_height: 18.0,
+            })
+        }
+    }
+}
+
+priv fn devices_snapshot_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, frame: protocol.DeviceFrame) {
+    let control = state.devices_surface_workspace_can_input(s.devices.workspace)
+    let depth = s.devices.workspace.depth
+    let framed = s.devices.workspace.framed || depth
+    // The bezel adds a 2 pt border and 4 pt of padding on each side.
+    let inset = if framed { 12.0f32 } else { 0.0f32 }
+    let room = ui.Size { w: std.f32.max(0.0, s.devices.stage.w - inset), h: std.f32.max(0.0, s.devices.stage.h - inset) }
+    let picture = fit_picture(frame.width.to_f32(), frame.height.to_f32(), room)
+    let style = if framed { ui.Style {
+        clip_children: true, bg: .Some(hero.ink(preview_ground(s))), radius: 18.0,
+        border_w: 2.0, border: .Some(hero.ink(preview_ink(s,0.15))),
+        scale: if depth { 0.88 } else { 1.0 },
+        shadow_alpha: if depth { 0.35 } else { 0.0 },
+        shadow_blur: if depth { 6.0 } else { 0.0 },
+        shadow_dy: if depth { 12.0 } else { 0.0 },
+    } } else { ui.Style {} }
+    v.stack("snapshot", ui.Box {
+        w: .Fixed(picture.w + inset), h: .Fill, align: .Center, justify: .Center, style: v.style(style),
+    }) { mut v =>
+        // With control, the hit target below carries the name.
+        if !control { v.describe_image(s.catalog.text("Live device preview")) }
+        live_picture(s, mut v, s.device_picture, DEVICE_SLOT, picture)
+        if control {
+            let clear = ui.Color.clear()
+            let hit = ui.Style {
+                color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(),
+                hover_bg: .Some(clear), pressed_bg: .Some(clear),
+            }
+            v.button_box("hit", s.catalog.text("Live device preview"), .Fill, .Fill, v.style(hit), .Devices(.SurfaceCancel))
+            v.on_key(.Enter, ui.Mods {}, .Devices(.SendKey { key: "enter" }))
+            v.on_key(.Backspace, ui.Mods {}, .Devices(.SendKey { key: "backspace" }))
+            v.on_key(.Home, ui.Mods {}, .Devices(.SendKey { key: "home" }))
+            v.on_input { move event =>
+                let (x, y) = picture_point(event, picture)
+                match event.kind {
+                    .Cancel => .Send(Msg.Devices(.SurfaceCancel))
+                    .Down { button, .. } => if button == .Left { .Send(Msg.Devices(.SurfaceDown { x, y })) } else { .Pass }
+                    .Move => .Send(Msg.Devices(.SurfaceMove { x, y }))
+                    .Up { button, .. } => if button == .Left { .Send(Msg.Devices(.SurfaceUp { x, y })) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+priv fn devices_orbit_overlay(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    if !s.devices.workspace.depth { return }
+    let label = s.catalog.text("3D preview, view only. Drag or use arrow keys to rotate; Home resets.")
+    v.stack("orbit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let clear = ui.Color.clear()
+        let hit = ui.Style {
+            color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero(), radius: 8.0,
+            hover_bg: .Some(clear), pressed_bg: .Some(clear),
+        }
+        v.button_box("target", label, .Fill, .Fill, v.style(hit), .Devices(.Orbit { key: "" }))
+        v.on_key(.Left, ui.Mods {}, .Devices(.Orbit { key: "ArrowLeft" }))
+        v.on_key(.Right, ui.Mods {}, .Devices(.Orbit { key: "ArrowRight" }))
+        v.on_key(.Up, ui.Mods {}, .Devices(.Orbit { key: "ArrowUp" }))
+        v.on_key(.Down, ui.Mods {}, .Devices(.Orbit { key: "ArrowDown" }))
+        v.on_key(.Home, ui.Mods {}, .Devices(.Orbit { key: "Home" }))
+        v.on_drag { drag =>
+            if drag.kind == .End { .None }
+            else { .Some(Msg.Devices(.OrbitDrag { event: drag })) }
+        }
+        v.row("badge", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.decorative()
+            let pill = ui.Style {
+                bg: .Some(hero.ink(hero.core.with_alpha(preview_ground(s),0.8))), radius: 4.0,
+                pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0, bottom: 4.0 },
+            }
+            v.stack("pill", ui.Box { style: v.style(pill) }) { mut v =>
+                hero.text(mut v, "text", s.catalog.text("3D preview · View only"), t, hero.Text {
+                    size: 11.0, color: .Some(preview_ink(s,0.93)),
+                })
+            }
+        }
+    }
+}
+
+priv fn devices_stage(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let wants_live = state.devices_surface_workspace_wants_live(s.devices.workspace)
+    let live_state = state.devices_surface_workspace_live_state(s.devices.workspace)
+    let frame = s.devices.workspace.frame
+    v.stack("stage", ui.Box {
+        h: .Fill, min_h: 140.0, pad: ui.Insets.all(8.0), align: .Center, justify: .Center,
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }),
+    }) { mut v =>
+        if wants_live {
+            match live_state {
+                .Some(_) => devices_live_stage(s, mut v, t)
+                .None => {
+                    v.col("connecting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        hero.text(mut v, "text", s.catalog.text("Connecting to the device…"), t,
+                            hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
+                    }
+                }
+            }
+        } else if frame is .Some(current) {
+            devices_snapshot_stage(s, mut v, t, current)
+        } else {
+            v.col("waiting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                hero.text(mut v, "text", s.catalog.text("Waiting for the device…"), t,
+                    hero.Text { size: 12.0, muted: true, align: .Center, width: .Fill })
+            }
+        }
+        devices_orbit_overlay(s, mut v, t)
+    }
+}

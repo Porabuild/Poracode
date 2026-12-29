@@ -1,0 +1,75 @@
+namespace state
+
+priv fn cc_refs(status: str, branches: str, raw: str = "{}") -> CheckoutRefs fails { std.json.Bad, protocol.Rejection } {
+    let snapshot = protocol.project_snapshot(std.json.Cursor.new("{\"status\":$status,\"branches\":$branches,\"worktrees\":null,\"ghAvailable\":null}"))?
+    checkout_refs(Project { id: "p", name: "p", path: "/p", location: "{}", raw: raw.clone() }, snapshot)
+}
+
+priv fn cc_status(branch: str, tracking: str, dirty: bool) -> str {
+    let change = if dirty { r#"{"path":"a","status":"M","staged":false,"insertions":1,"deletions":0}"# } else { "" }
+    "{\"isRepo\":true,\"branch\":\"$branch\",\"tracking\":\"$tracking\",\"hasRemote\":true,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"totalInsertions\":0,\"totalDeletions\":0,\"staged\":[],\"unstaged\":[$change]}"
+}
+
+priv const CC_BRANCHES: str = r#"{"current":"feature","defaultBranch":"origin/main","branches":[{"name":"feature","current":true,"isRemote":false,"commit":"a"},{"name":"main","current":false,"isRemote":false,"commit":"b"},{"name":"main","current":false,"isRemote":true,"remote":"origin","commit":"b"},{"name":"feature","current":false,"isRemote":true,"remote":"origin","commit":"a"},{"name":"release","current":false,"isRemote":true,"remote":"upstream","commit":"c"}]}"#
+
+test "a new worktree starts from the project's pin, then the default branch, then the tracked one" {
+    let refs = cc_refs(cc_status("feature", "origin/feature", false), CC_BRANCHES)?
+    let choice = CheckoutChoice {}
+    choice.set_mode(refs, .Worktree)
+    assert choice.start(refs) == "origin/main" && choice.mode(refs) == .Worktree
+    let pinned = cc_refs(cc_status("feature", "", false), CC_BRANCHES, r#"{"worktreeBaseBranch":"release"}"#)?
+    assert pinned.implicit == "upstream/release"
+    let gone = cc_refs(cc_status("feature", "", false), CC_BRANCHES, r#"{"worktreeBaseBranch":"deleted"}"#)?
+    assert gone.implicit == "origin/main"
+    let bare = cc_refs(cc_status("feature", "origin/feature", false), "null")?
+    assert bare.implicit == "origin/feature"
+    let local = cc_refs(cc_status("feature", "", false), "null")?
+    assert CheckoutChoice { worktree: true }.start(local) == "feature"
+}
+
+test "picking a local name keeps the remote copy as the base" {
+    let refs = cc_refs(cc_status("feature", "origin/feature", false), CC_BRANCHES)?
+    let choice = CheckoutChoice { worktree: true }
+    choice.set_base(refs, "main")
+    assert choice.base == "origin/main"
+    choice.set_base(refs, "origin/feature")
+    assert choice.base == "origin/feature"
+    choice.set_base(refs, "release")
+    assert choice.base == "upstream/release"
+}
+
+test "uncommitted changes follow only the checkout they were made on" {
+    let refs = cc_refs(cc_status("feature", "origin/feature", true), CC_BRANCHES)?
+    let choice = CheckoutChoice {}
+    assert choice.can_bring(refs)
+    choice.set_mode(refs, .WorktreeWithChanges)
+    assert choice.start(refs) == "feature" && choice.mode(refs) == .WorktreeWithChanges
+    choice.set_base(refs, "origin/feature")
+    assert choice.base == "feature" && choice.mode(refs) == .WorktreeWithChanges
+    choice.set_base(refs, "upstream/release")
+    assert !choice.can_bring(refs) && choice.mode(refs) == .Worktree
+    let clean = cc_refs(cc_status("feature", "", false), CC_BRANCHES)?
+    assert !CheckoutChoice {}.can_bring(clean)
+}
+
+test "an existing worktree stays the target until the checkout is chosen again" {
+    let refs = cc_refs(cc_status("feature", "", true), CC_BRANCHES)?
+    let choice = CheckoutChoice {}
+    choice.use_existing("/wt/a", "topic")
+    choice.set_mode(refs, .Worktree)
+    assert choice.path == "/wt/a" && choice.branch == "topic" && !choice.can_bring(refs)
+    choice.set_mode(refs, .Branch)
+    assert !choice.worktree && choice.path.is_empty()
+}
+
+test "branch names follow the shared scheme and differ between launches" {
+    let first = worktree_branch_name("thread-a-1-1")
+    let second = worktree_branch_name("thread-a-1-2")
+    assert first != second && first == worktree_branch_name("thread-a-1-1")
+    for name in [first, second] {
+        assert name.starts_with("poracode/") && name.len() > 20
+        let tail = name[name.len() - 9..name.len()]
+        assert tail.byte(0) == 45
+        for i in 1..9u64 { assert std.enc.hex_nibble(tail.byte(i)).is_some() }
+    }
+}

@@ -1,4 +1,4 @@
-import { mirroredSurface } from "./surface-image.js";
+import { pictureSurfaces } from "./surface-image.js";
 import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
 import { liveNotifications } from "./live-notifications.js";
@@ -6,12 +6,17 @@ import { performPortAction } from "./port-actions.js";
 import { dictation } from "./dictation.js";
 import { panelStorage } from "./panel-storage.js";
 import { deviceSettings } from "./device-settings.js";
+import { sidebarMemory } from "./sidebar-memory.js";
 import { workspaceWindow } from "./workspace-window.js";
 import { terminalMetrics } from "./terminal-measure.js";
 import { pushBridge } from "./push-bridge.js";
 import { installedFonts } from "./font-access.js";
 import { releases } from "./releases.js";
 import { newsLine } from "./news.js";
+import { unsentDrafts } from "./unsent-drafts.js";
+import { browserKeybindings } from "./keybindings.js";
+import { feedbackBridge } from "./feedback.js";
+import { speechSetup } from "./speech-setup.js";
 import { finishThreadTarget } from "./thread-path.js";
 import { compactHistory } from "./compact-history.js";
 import { sessionCustody, SessionSuperseded } from "./session-custody.js";
@@ -46,13 +51,13 @@ export function bridge(exports, handle, guard, reserve) {
     });
   }
   return {
-    browserStamp(lease) {
-      return guard(() => exports.poracode_browser_stamp(handle, lease ? 1 : 0));
+    pictureStamp(source, lease) {
+      return guard(() => exports.poracode_picture_stamp(handle, source, lease ? 1 : 0));
     },
-    browserFrame() {
-      const n = guard(() => exports.poracode_browser_frame(handle, 0, 0) >>> 0);
+    pictureData(source) {
+      const n = guard(() => exports.poracode_picture_data(handle, source, 0, 0) >>> 0);
       if (!n || n > 16777216) return "";
-      return readText(exports.poracode_browser_frame, n);
+      return readText((ctx, ptr, size) => exports.poracode_picture_data(ctx, source, ptr, size), n);
     },
     restoreSplit(percent) {
       return !!guard(() => exports.poracode_split_restore(handle, percent));
@@ -132,6 +137,122 @@ export function bridge(exports, handle, guard, reserve) {
           input.fill(0);
         }
       });
+    },
+    keybindingsSave() {
+      return guard(() => {
+        const n = exports.poracode_keybindings_save(handle, 0, 0) >>> 0;
+        if (!n || n > 4194304) return null;
+        const ptr = reserve(n);
+        if (exports.poracode_keybindings_save(handle, ptr, n) !== n) return null;
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
+    },
+    keybindingsSaveResult(revision, ok, json) {
+      return transfer(encoder.encode(json), (ptr, n) =>
+        exports.poracode_keybindings_save_result(handle, BigInt(revision), ok, ptr, n),
+      );
+    },
+    feedbackPending() {
+      return guard(() => exports.poracode_feedback_pending(handle) >>> 0);
+    },
+    feedbackEffects() {
+      return guard(() => {
+        const n = exports.poracode_feedback_effects(handle, 0, 0) >>> 0;
+        if (!n || n > 1048576) return [];
+        const ptr = reserve(n);
+        if (exports.poracode_feedback_effects(handle, ptr, n) !== n) return [];
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
+    },
+    feedbackUploadGrant(requestId) {
+      return guard(() => {
+        const n = exports.poracode_feedback_upload_grant(handle, BigInt(requestId), 0, 0) >>> 0;
+        if (!n || n > 16384) return null;
+        const ptr = reserve(n);
+        if (exports.poracode_feedback_upload_grant(handle, BigInt(requestId), ptr, n) !== n)
+          return null;
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
+    },
+    feedbackFilePick() {
+      return !!guard(() => exports.poracode_feedback_file_pick(handle));
+    },
+    feedbackAddFiles(files) {
+      return !!transfer(encoder.encode(JSON.stringify(files)), (ptr, n) =>
+        exports.poracode_feedback_add_files(handle, ptr, n),
+      );
+    },
+    feedbackActiveHandles() {
+      return guard(() => {
+        const n = exports.poracode_feedback_active_handles(handle, 0, 0) >>> 0;
+        if (!n || n > 4096) return [];
+        const ptr = reserve(n);
+        if (exports.poracode_feedback_active_handles(handle, ptr, n) !== n) return [];
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
+    },
+    feedbackExternalUrl() {
+      return readText(exports.poracode_feedback_external_url, 2048);
+    },
+    feedbackConfigReply(requestId, status, bytes) {
+      return !!transfer(bytes, (ptr, n) =>
+        exports.poracode_feedback_config_reply(handle, BigInt(requestId), status, ptr, n),
+      );
+    },
+    feedbackReply(requestId, status, bytes) {
+      return !!transfer(bytes, (ptr, n) =>
+        exports.poracode_feedback_reply(
+          handle,
+          BigInt(requestId),
+          status,
+          BigInt(Math.floor(performance.now())),
+          ptr,
+          n,
+        ),
+      );
+    },
+    feedbackUploadDone(requestId, ok, message) {
+      return !!transfer(encoder.encode(message), (ptr, n) =>
+        exports.poracode_feedback_upload_done(
+          handle,
+          BigInt(requestId),
+          ok,
+          BigInt(Math.floor(performance.now())),
+          ptr,
+          n,
+        ),
+      );
+    },
+    speechSetupPending() {
+      return guard(() => exports.poracode_speech_setup_pending(handle) >>> 0);
+    },
+    speechSetupExternalUrl() {
+      return readText(exports.poracode_speech_setup_external_url, 2048);
+    },
+    speechSetupJobId(id) {
+      return !!transfer(encoder.encode(id), (ptr, n) =>
+        exports.poracode_speech_setup_job_id(handle, ptr, n),
+      );
     },
     fileAction() {
       return guard(() => Number(exports.poracode_file_action(handle)));
@@ -251,6 +372,15 @@ export function bridge(exports, handle, guard, reserve) {
     workspaceSnapshot() {
       if (!guard(() => exports.poracode_workspace_save(handle, 0, 0))) return "";
       return readText(exports.poracode_workspace_save, 4194304);
+    },
+    restoreSidebar(source) {
+      return transfer(encoder.encode(source), (ptr, n) =>
+        exports.poracode_sidebar_restore(handle, ptr, n),
+      );
+    },
+    sidebarSnapshot() {
+      if (!guard(() => exports.poracode_sidebar_save(handle, 0, 0))) return "";
+      return readText(exports.poracode_sidebar_save, 1048576);
     },
     preferences(text) {
       return transfer(encoder.encode(text), (ptr, n) =>
@@ -410,6 +540,27 @@ export function bridge(exports, handle, guard, reserve) {
         }
       });
     },
+    draftsInput(mode, value) {
+      const bytes = encoder.encode(typeof value === "string" ? value : JSON.stringify(value));
+      return transfer(bytes, (ptr, n) => exports.poracode_drafts_input(handle, mode, ptr, n));
+    },
+    draftsWanted() {
+      return guard(() => exports.poracode_drafts_output(handle, 0, 0, 0)) === 1;
+    },
+    draftChanges() {
+      return guard(() => {
+        const n = exports.poracode_drafts_output(handle, 1, 0, 0) >>> 0;
+        if (!n) return [];
+        const ptr = reserve(n);
+        if (exports.poracode_drafts_output(handle, 1, ptr, n) !== n) return [];
+        const bytes = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return JSON.parse(decoder.decode(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      });
+    },
     releaseDocument(mode, bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_release_document(handle, mode, ptr, n));
     },
@@ -430,6 +581,9 @@ export function bridge(exports, handle, guard, reserve) {
     },
     artwork(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_artwork(handle, ptr, n));
+    },
+    providerCommands(bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_provider_commands(handle, ptr, n));
     },
     contract(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_contract(handle, ptr, n));
@@ -952,21 +1106,14 @@ export async function transport(port, redraw, options) {
     }
   }
   const workspaces = workspaceWindow(port);
+  const sidebar = sidebarMemory(port);
   const settings = deviceSettings(port, redraw, appearance, loadLanguage);
   const flushSplit = panelStorage(port);
   const fonts = installedFonts(port, redraw);
   applyTheme(port, ink, measures);
-  const storageKey = "poracode.browser.keybindings.v1";
-  try {
-    const stored = localStorage.getItem(storageKey);
-    if (stored && stored.length <= 4194304 && port.shortcuts(stored) === 2) {
-      localStorage.setItem(storageKey, port.shortcutFile());
-    }
-  } catch {
-    // Private storage may be inaccessible. Keep the in-memory bindings.
-  }
+  const keybindings = browserKeybindings(port, redraw);
   const language = port.preferred(settings.initial);
-  const [changes, contract, response, art, files] = await Promise.all([
+  const [changes, contract, response, art, commands, files] = await Promise.all([
     fetch(new URL("./changelog.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./contract.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./locales/" + language + ".json", import.meta.url), {
@@ -974,12 +1121,18 @@ export async function transport(port, redraw, options) {
       credentials: "omit",
     }),
     fetch(new URL("./artwork.json", import.meta.url), { redirect: "error", credentials: "omit" }),
+    fetch(new URL("./provider-commands.json", import.meta.url), {
+      redirect: "error",
+      credentials: "omit",
+    }),
     fetch(new URL("./file-marks.pack", import.meta.url), {
       redirect: "error",
       credentials: "omit",
     }),
   ]);
   if (!art.ok || !port.artwork(await bounded(art, 1048576))) throw Error("Invalid local artwork");
+  if (!commands.ok || !port.providerCommands(await bounded(commands, 262144)))
+    throw Error("Invalid provider commands");
   if (!files.ok || !port.fileMarks(await bounded(files, 8388608)))
     throw Error("Invalid file icons");
   if (!contract.ok || !port.contract(await bounded(contract)))
@@ -990,8 +1143,11 @@ export async function transport(port, redraw, options) {
     throw Error("Invalid packaged changelog");
   const updates = releases(port, redraw, bounded);
   const news = newsLine(port, redraw, bounded);
+  const drafts = unsentDrafts(port, redraw);
+  const feedback = feedbackBridge(port, redraw, bounded);
+  const speech = speechSetup(port);
   const localFiles = selectedFiles(port, redraw);
-  const browserPicture = mirroredSurface(port, document.getElementById("surface"));
+  const pictures = pictureSurfaces(port, document.getElementById("surface"));
   const voice = dictation(
     (serial, kind, text) => {
       if (closed) return;
@@ -1086,13 +1242,18 @@ export async function transport(port, redraw, options) {
       push.frame();
       fonts.frame();
       localFiles.frame(frame);
-      browserPicture.frame(frame);
+      pictures.frame(frame);
       themeIO.frame();
       serverIO.frame();
       scheduleRead();
       updates.frame();
       news.frame();
+      drafts.frame();
+      keybindings.frame();
+      feedback.frame();
+      speech.frame();
       workspaces.frame();
+      sidebar.frame();
       if (checkingThread && port.notificationOpened()) {
         checkingThread = false;
         finishThreadTarget(target, window);
@@ -1141,16 +1302,20 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      drafts.close();
       notices.close();
       navigation.close();
       push.close();
       voice.close();
       localFiles.close();
-      browserPicture.close();
+      pictures.close();
       themeIO.close();
       serverIO.close();
       updates.close();
       news.close();
+      keybindings.close();
+      feedback.close();
+      speech.close();
       clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
       density?.removeEventListener("change", refreshScale);

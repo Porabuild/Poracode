@@ -386,6 +386,11 @@ fn chat_window_standalone_tool(item:ChatWindowItem) -> bool {
     if chat_window_item_is_delegated_agent(item) {return true}
     let name=item.name
     if name=="ExitPlanMode" || name=="exit_plan_mode" {return true}
+    chat_window_compaction_tool(name)
+}
+
+@budget(max_heap_allocs:0)
+fn chat_window_compaction_tool(name:str) -> bool {
     if name.len()<14 {return false}
     chat_window_compaction_name(name,"contextcompaction") ||
         chat_window_compaction_name(name,"compactcontext") ||

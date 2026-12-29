@@ -2,7 +2,7 @@ namespace ui_app
 
 /// The platform field owns native marked text. Use HeroUI's document,
 /// UTF-8 selection and revision for committed edits and history commands.
-fn inline_edit(doc:hero.TextAreaState,move event:ui.InputEvent,rtl:bool) -> Option<ui.FieldChange> {
+pub fn inline_edit(doc:hero.TextAreaState,move event:ui.InputEvent,rtl:bool) -> Option<ui.FieldChange> {
     let range=doc.range()
     let change=ui.FieldChange {selection:range,operation:.Select,time_ns:event.time_ns,basis:.Some(doc.revision())}
     match move event.kind {

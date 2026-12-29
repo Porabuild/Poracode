@@ -23,6 +23,11 @@ pub struct QuickBuffer {
     pub terminal: bool = false
     pub focus: ui.Id = ui.Id.none()
     pub input: bool = false
+    pub palette: state.ComposerPalette = state.ComposerPalette.new()
+    palette_reveal: bool = false
+    pub mentions: state.ComposerMentions = state.ComposerMentions.new()
+    mention_reveal: bool = false
+    mention_seen: MentionSeen = MentionSeen {}
 }
 
 pub fn QuickBuffer.exchange(mut other:QuickBuffer,mut s:Model) {
@@ -36,6 +41,13 @@ pub fn QuickBuffer.exchange(mut other:QuickBuffer,mut s:Model) {
     std.mem.swap(mut s.pictures,mut other.pictures)
     std.mem.swap(mut s.additions,mut other.additions)
     std.mem.swap(mut s.servers,mut other.servers)
+    // Each window keeps its own open menu and inserted references.
+    if !s.quick_drawing { other.palette.registrations = s.command_registrations.clone() }
+    std.mem.swap(mut s.palette,mut other.palette)
+    std.mem.swap(mut s.palette_reveal,mut other.palette_reveal)
+    std.mem.swap(mut s.mentions,mut other.mentions)
+    std.mem.swap(mut s.mention_reveal,mut other.mention_reveal)
+    std.mem.swap(mut s.mention_seen,mut other.mention_seen)
     std.mem.swap(mut s.voice,mut other.voice)
     std.mem.swap(mut s.voice_job,mut other.voice_job)
     std.mem.swap(mut s.terminal_open,mut other.terminal)
@@ -148,6 +160,7 @@ pub fn Model.quick_tick(mut s:Model,now:u64) {
         s.voice_tick()
         s.transfer_tick()
         s.servers.update(mut s.connection)
+        s.update_palette()
         if s.media.menu {s.refresh_additions()}
         s.refresh_repository()
     }

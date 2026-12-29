@@ -1,0 +1,35 @@
+namespace protocol
+
+test "project repositories extension: reuses the repository validator and reads lastSelection" {
+    let raw = r#"{"projectId":"project-fixture-001","layout":"superproject","truncated":true,"lastSelection":["added:1"],"repositories":[{"id":"","name":"Fixture Project","location":{"kind":"posix","path":"/Users/fixture/project"},"source":"root","submodule":false,"state":"ready","currentBranch":"main","baseBranch":"develop","hidden":false},{"id":"added:1","name":"api","location":{"kind":"posix","path":"/srv/api"},"source":"added","submodule":false,"state":"ready","hidden":false}]}"#
+    let parsed = group_index_repositories("project-fixture-001", raw)?
+    assert parsed.layout == "superproject" && parsed.truncated
+    assert parsed.repositories.len() == 2
+    assert parsed.repositories[0].id.is_empty() && parsed.repositories[0].source == "root"
+    assert parsed.repositories[0].base_branch == "develop"
+    assert parsed.repositories[1].id == "added:1" && parsed.repositories[1].name == "api"
+    assert parsed.repositories[1].source == "added"
+    assert parsed.last_selection is .Some(selection) && selection.len() == 1 &&
+        selection[0] == "added:1"
+    let absent_raw = r#"{"layout":"folder","repositories":[]}"#
+    let absent = group_index_repositories("project-1", absent_raw)?
+    assert absent.last_selection.is_none() && absent.layout == "folder"
+    let root_only = r#"{"layout":"folder","repositories":[],"lastSelection":[""]}"#
+    let root = group_index_repositories("project-1", root_only)?
+    assert root.last_selection is .Some(ids) && ids.len() == 1 && ids[0].is_empty()
+}
+
+test "project repositories extension: rejects malformed layouts, repository rows and lastSelection" {
+    for raw in [
+        r#"{"layout":"nested","repositories":[]}"#,
+        r#"{"layout":"single","repositories":[{"id":"","name":"n","location":{"kind":"posix","path":"/x"},"source":"root","state":"gone"}]}"#,
+        r#"{"layout":"folder","repositories":[],"lastSelection":"api"}"#,
+        r#"{"layout":"folder","repositories":[],"lastSelection":null}"#,
+        r#"{"layout":"folder","repositories":[],"lastSelection":[7]}"#,
+        r#"{"layout":"folder"}"#,
+        "{"
+    ] {
+        let parsed: Option<GroupIndexRepositories> = try group_index_repositories("project-1", raw)
+        assert parsed.is_none()
+    }
+}

@@ -74,9 +74,9 @@ pub fn input_status_apply_runtime_update(
     next.status = eff_status.clone()
     next.attention = eff_attention
     next.can_resume_with_config = update.can_resume_with_config
-    if update.session_ref is .Some(reference) {
-        next.session_ref=.Some(reference.clone())
-    }
+    next.session_ref = input_status_merge_session_ref(
+        thread.session_ref, update.session_ref,
+    )
     match update.thread_status_source.clone() {
         .Keep => {}
         .Clear => { next.thread_status_source = .None }
@@ -109,7 +109,10 @@ pub fn input_status_apply_runtime_update(
         next_updated = now_iso.clone()
     }
     next.updated_at = next_updated.clone()
-    if turn_started { next.done = false }
+    if turn_started {
+        next.done = false
+        if thread.done { next.done_at = .None }
+    }
     let next_error: Option<str> = if update.error_message is .Some(value) { Option.Some(value.clone()) } else { thread.error_message.clone() }
     if eff_status == "error" { next.error_message = next_error } else { next.error_message = .None }
     next.active_turn_started_at = timing.active

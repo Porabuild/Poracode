@@ -1,0 +1,25 @@
+namespace app_web
+
+/// Restore the sidebar's arrangement once, before the first frame.
+@export("poracode_sidebar_restore")
+pub fn sidebar_restore(handle:u64,bytes:[u8]) -> bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if bytes.len()>1048576 {return false}
+    let .Ok(value)=try std.text.from_utf8_slice(bytes) else {return false}
+    let accepted=s.model.restore_side_memory(value)
+    if accepted {invalidate_frame(mut s)}
+    accepted
+}
+
+@export("poracode_sidebar_save")
+pub fn sidebar_save(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if !s.model.side_memory_changed() {return 0}
+    if out.len()<1048576 {return 1048576}
+    let value=s.model.side_memory_snapshot()
+    if value.len()>out.len() {return 0}
+    for i in 0..value.len() {out[i]=value.byte(i)}
+    value.len().to_u32()
+}

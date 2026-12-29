@@ -4,6 +4,7 @@ pub fn Model.refresh_additions(mut s:Model) {
     let thread=if s.page==.Conversation {s.connection.timeline.thread} else {""}
     s.additions.project_settings=s.surface==.Browser || s.managed
     s.additions.bind(s.connection,s.composer.current.selection,s.selected_project,thread,s.surface==.Desktop && s.managed,s.catalog)
+    s.additions.side_chat=s.page==.Conversation && s.side_chat_available_for(thread)
     s.additions.project_servers(s.servers,s.connection)
 }
 
@@ -18,6 +19,14 @@ priv fn root_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     if menu.available {
         with_hint(mut v,"file",menu.attach,t,s.catalog.text("File"),s.catalog.text("Attach"),
             ActionStyle {icon:.Some(.Paperclip),..row},.File)
+    }
+    if menu.side_chat {
+        let label=s.catalog.text("Side chat")
+        if small {
+            action(mut v,"side-chat",label,label,t,ActionStyle {extra:.Some(.MessagesSquare),..row},.Media(.SideChat))
+        } else {
+            with_hint(mut v,"side-chat",label,t,label,"/btw",ActionStyle {extra:.Some(.MessagesSquare),..row},.SideChat)
+        }
     }
     if s.connection.can_plan(s.composer.current.selection) {
         let plan=s.catalog.text("Plan")
@@ -171,6 +180,7 @@ priv fn tool_height(s:Model,layout:ToolLayout,pane:state.AddPane) -> f32 {
         .Root=>{
             rows=1
             if m.available {rows+=1}
+            if m.side_chat {rows+=1}
             if s.connection.can_plan(s.composer.current.selection) {rows+=1}
             if m.active || m.owner || !m.plugins.is_empty() {rows+=1}
             if m.active || m.owner || !m.servers.is_empty() || s.surface!=.ChatSidebar { rows+=1 }

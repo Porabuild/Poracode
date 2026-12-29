@@ -24,6 +24,10 @@ fn Model.mobile_dismissals(s:Model,mut stack:state.MobileBackStack) {
     if s.explorer.dialog!=.Closed {add_mobile_layer(mut stack,"files-dialog")}
     if s.add_project {add_mobile_layer(mut stack,"add-project")}
     if s.fork.stage!=.Closed {add_mobile_layer(mut stack,"fork")}
+    if s.revert.open {add_mobile_layer(mut stack,"revert")}
+    if !s.prompts.sheet.is_empty() {add_mobile_layer(mut stack,"message-actions")}
+    if s.context_menu_open() {add_mobile_layer(mut stack,"context-menu")}
+    if s.thread_removal.asking {add_mobile_layer(mut stack,"delete-thread")}
     if s.meter.detail {add_mobile_layer(mut stack,"usage")}
     if s.releases.open {add_mobile_layer(mut stack,"changelog")}
     if s.media.menu || s.media.preview!=0 {add_mobile_layer(mut stack,"attachments")}
@@ -52,6 +56,11 @@ fn Model.dismiss_mobile_layer(mut s:Model,id:str) {
         "files-dialog"=>s.file_action(.Dismiss)
         "add-project"=>s.close_create_menu()
         "fork"=>s.fork_action(.Dismiss)
+        "revert"=>s.revert.dismiss()
+        "message-actions"=>s.prompts.sheet=""
+        "context-menu"=>if s.context_menu.branch.is_empty() {s.close_context_menu()} else {s.context_menu.branch=""}
+        "delete-thread"=>s.close_thread_removal()
+        "delete-group"=>s.close_group_removal()
         "usage"=>s.meter_action(.Close)
         "changelog"=>s.release_action(.Dismiss)
         "attachments"=>s.media_action(.Close)

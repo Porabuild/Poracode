@@ -1,0 +1,110 @@
+/// Portable wire contract for the ephemeral agent vision stream: canonical
+/// watch/unwatch client frames, pushed frame and fallback read responses, and
+/// the scoped GET path. No transport, host or UI service is created here.
+namespace protocol
+
+pub const VISION_VERSION: u64 = 1
+pub const VISION_STREAM_VERSION: u64 = 1
+pub const VISION_FRAME_INTERVAL_MS: u64 = 67
+
+pub struct Vision {
+    pub version: u64 = 1
+    pub stream_version: Option<u64> = .None
+    pub source: str = ""
+    pub tool_name: str = ""
+    pub status: str = ""
+    pub updated_at: f64 = 0.0
+    pub target: Option<str> = .None
+    pub image: Option<str> = .None
+    pub captured_at: Option<f64> = .None
+}
+
+pub struct VisionFrame {
+    pub watch_id: str = ""
+    pub vision: Option<Vision> = .None
+}
+
+pub struct VisionRead {
+    pub vision: Option<Vision> = .None
+}
+
+/// Extract the typed response from a value already projected through the
+/// installed contract graph. Field presence and wire constraints stay owned
+/// by `route.thread-agent-vision.response`; this never re-validates raw JSON.
+pub fn vision_stream_parse_vision(row: std.json.Cursor) -> Vision fails { std.json.Bad } {
+    let vision = Vision {}
+    if row.get_field("streamVersion")? is .Some(_) {
+        vision.stream_version = .Some(VISION_STREAM_VERSION)
+    }
+    vision.source = row.field("source")?.as_str()?
+    vision.tool_name = row.field("toolName")?.as_str()?
+    vision.status = row.field("status")?.as_str()?
+    vision.updated_at = row.field("updatedAt")?.as_f64()?
+    if row.get_field("target")? is .Some(target) {
+        vision.target = .Some(target.as_str()?)
+    }
+    if row.get_field("image")? is .Some(image) {
+        vision.image = .Some(image.as_str()?)
+    }
+    if row.get_field("capturedAt")? is .Some(captured) {
+        vision.captured_at = .Some(captured.as_f64()?)
+    }
+    move vision
+}
+
+/// Validate and project one `agent-vision-watch` frame through the canonical
+/// client schema. Invalid ids or a mismatched version fail closed.
+pub fn Schema.vision_stream_watch(s: Schema, thread_id: str, watch_id: str) -> str
+    fails { std.json.Bad, Rejection } {
+    let raw = "{\"type\":\"agent-vision-watch\",\"version\":${VISION_STREAM_VERSION},\"threadId\":${std.json.encode(thread_id)},\"watchId\":${std.json.encode(watch_id)}}"
+    s.project("websocket.client.agent-vision-watch", raw)?
+}
+
+/// Validate and project one `agent-vision-unwatch` frame through the canonical
+/// client schema.
+pub fn Schema.vision_stream_unwatch(s: Schema, watch_id: str) -> str
+    fails { std.json.Bad, Rejection } {
+    let raw = "{\"type\":\"agent-vision-unwatch\",\"watchId\":${std.json.encode(watch_id)}}"
+    s.project("websocket.client.agent-vision-unwatch", raw)?
+}
+
+/// Validate one pushed vision frame through the canonical server schema and
+/// return its typed watch id and nullable vision payload.
+pub fn Schema.vision_stream_frame(s: Schema, wire: str) -> VisionFrame
+    fails { std.json.Bad, Rejection } {
+    let kind = required(std.json.Cursor.new(wire), "type")?
+    if kind != "agent-vision-frame" { fail .Invalid }
+    let projected = s.project("websocket.server.agent-vision-frame", wire)?
+    let row = std.json.Cursor.new(projected)
+    let watch_id = required(row, "watchId")?
+    let vision_field = row.field("vision")?
+    let vision: Option<Vision> = .None
+    if !(vision_field.kind()? is .Null) {
+        vision = .Some(vision_stream_parse_vision(vision_field)?)
+    }
+    VisionFrame { watch_id: move watch_id, vision: move vision }
+}
+
+/// Validate the nullable response of the `thread-agent-vision` fallback read
+/// through the canonical route response schema.
+pub fn Schema.vision_stream_read_response(s: Schema, data: str) -> VisionRead
+    fails { std.json.Bad, Rejection } {
+    let projected = s.project("route.thread-agent-vision.response", data)?
+    let row = std.json.Cursor.new(projected)
+    if row.kind()? is .Null { return VisionRead { vision: .None } }
+    VisionRead { vision: .Some(vision_stream_parse_vision(row)?) }
+}
+
+/// Build the scoped fallback read path from canonical path and query schemas.
+/// `preview` is encoded as the route's `"0"`/`"1"` query value.
+pub fn Schema.vision_stream_read_path(s: Schema, thread_id: str, preview: bool) -> str
+    fails { std.json.Bad, Rejection } {
+    let params = "{\"threadId\":${std.json.encode(thread_id)}}"
+    let prepared = s.prepare("thread-agent-vision", params, "")?
+    let flag = if preview { "1" } else { "0" }
+    let query = s.project("route.thread-agent-vision.query", "{\"preview\":\"$flag\"}")?
+    let value = required(std.json.Cursor.new(query), "preview")?
+    let path = "${prepared.path}?preview=${encode_param(value)}"
+    if !valid_path(path) { fail .Invalid }
+    move path
+}

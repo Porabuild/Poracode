@@ -79,7 +79,7 @@ function fixture() {
   };
 }
 
-test("compact history writes the complete logical stack with no routes, host ids or private data", () => {
+await test("compact history writes the complete logical stack with no routes, host ids or private data", () => {
   const { win, nav, issue, calls } = fixture();
   issue({ replace: true, pushes: 3, depth: 3 });
   assert.deepEqual(
@@ -103,7 +103,7 @@ test("compact history writes the complete logical stack with no routes, host ids
   assert.deepEqual(calls, []);
 });
 
-test("Back expires once, a real pop cancels the timer, and only the active document supplies depth", () => {
+await test("Back expires once, a real pop cancels the timer, and only the active document supplies depth", () => {
   const { nav, issue, calls, waiting, pop } = fixture();
   issue({ replace: true, pushes: 2, depth: 2 });
   const first = calls[1][1];
@@ -148,7 +148,7 @@ test("Back expires once, a real pop cancels the timer, and only the active docum
   assert.deepEqual(calls, []);
 });
 
-test("no history permission leaves explicit navigation available and does not retry each frame", () => {
+await test("no history permission leaves explicit navigation available and does not retry each frame", () => {
   const { win, nav, issue, calls, pop } = fixture();
   win.history.replaceState = () => {
     throw new DOMException("restricted", "SecurityError");

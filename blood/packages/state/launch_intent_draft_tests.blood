@@ -1,0 +1,1595 @@
+namespace state
+
+priv fn lid_read(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn lid_connection() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, lid_read("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, lid_read("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, lid_read("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = s.take()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let graph = protocol.Schema.load(source)?
+    s.contract = .Some(move graph)
+    s.nonce = "client"
+    s.phase = .Live
+    move s
+}
+
+priv fn lid_local_project() -> Project {
+    Project {
+        id: "local-project", name: "Local", path: "C:\\repo",
+        location: "{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"}",
+        raw: "{\"id\":\"local-project\",\"name\":\"Local\",\"location\":{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"},\"scripts\":{\"setupScript\":\"pnpm install\"}}"
+    }
+}
+
+priv fn lid_remote_project() -> Project {
+    Project {
+        id: "remote:d1:p1", name: "Remote", path: "/srv/repo",
+        location: "{\"kind\":\"posix\",\"path\":\"/srv/repo\",\"remoteServerId\":\"d1\"}",
+        raw: "{\"id\":\"remote:d1:p1\",\"name\":\"Remote\",\"location\":{\"kind\":\"posix\",\"path\":\"/srv/repo\",\"remoteServerId\":\"d1\"},\"remoteServerId\":\"d1\",\"remoteId\":\"p1\",\"scripts\":{\"setupScript\":\"pnpm install\"}}"
+    }
+}
+
+priv fn lid_remote_home_project() -> Project {
+    Project {
+        id: "remote:d1:project:__lightcode_home__", name: "Home", path: "/Users/me",
+        location: "{\"kind\":\"posix\",\"path\":\"/Users/me\",\"remoteServerId\":\"d1\"}",
+        raw: "{\"id\":\"remote:d1:project:__lightcode_home__\",\"name\":\"Home\",\"location\":{\"kind\":\"posix\",\"path\":\"/Users/me\",\"remoteServerId\":\"d1\"},\"remoteServerId\":\"d1\",\"remoteId\":\"__lightcode_home__\",\"disabled\":true}"
+    }
+}
+
+priv fn lid_home_project() -> Project {
+    Project {
+        id: "__lightcode_home__", name: "Home", path: "C:\\Users\\me",
+        location: "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\me\"}",
+        raw: "{\"id\":\"__lightcode_home__\",\"name\":\"Home\",\"location\":{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\me\"},\"disabled\":true}"
+    }
+}
+
+priv fn lid_mention(thread_id: str, title: str) -> protocol.PromptSegment {
+    protocol.PromptSegment { kind: "thread", thread_id: thread_id.clone(), title: title.clone() }
+}
+
+priv fn lid_attachment(path: str, mime: str) -> protocol.PromptSegment {
+    protocol.side_chat_attachment(path, mime)
+}
+
+priv fn lid_text(content: str) -> protocol.PromptSegment {
+    protocol.prompt_text(content)
+}
+
+priv fn lid_session_ref(id: str) -> str {
+    "{\"providerSessionId\":${std.json.encode(id)},\"discoveredAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+priv fn lid_make_thread(id: str, project_id: str, presentation: str, status: str,
+    can_resume: Option<bool>, session_ref: str, error_message: str, remote_server: str,
+    remote_id: str) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    let session_field = ""
+    if !session_ref.is_empty() { session_field = ",\"sessionRef\":$session_ref" }
+    let resume_field = ""
+    if can_resume is .Some(flag) {
+        resume_field = if flag { ",\"canResumeWithConfig\":true" } else { ",\"canResumeWithConfig\":false" }
+    }
+    let error_field = ""
+    if !error_message.is_empty() { error_field = ",\"errorMessage\":${std.json.encode(error_message)}" }
+    let remote_field = ""
+    if !remote_server.is_empty() {
+        remote_field = ",\"remoteServerId\":${std.json.encode(remote_server)},\"remoteId\":${std.json.encode(remote_id)}"
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project_id)},\"title\":\"Thread\",\"agentKind\":\"sample\",\"config\":{\"model\":\"model-a\"},\"status\":${std.json.encode(status)},\"attention\":\"none\",\"presentationMode\":${std.json.encode(presentation)},\"archived\":false,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"$session_field$resume_field$error_field$remote_field}"
+    let parsed = thread(std.json.Cursor.new(raw))?
+    parsed
+}
+
+priv fn lid_portable_mention() -> str {
+    "xhost-thread-read:v1.eyJzb3VyY2VIb3N0SWQiOiJtYWMiLCJzb3VyY2VUaHJlYWRJZCI6InNvdXJjZSIsImdyYW50SWQiOiI1NzA0YTQ2Yi1hOTY1LTQ0ZmUtOTgzZS1lMDBhMGQyMjg4YjAifQ"
+}
+
+test "retries an unprojected browser draft only for a current confirmed refusal" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention.clone()],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-start-existing"
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.field("threadId")?.as_str()? == "draft-1"
+    let first_segments = protocol.parse_prompt_segments(protocol.field_json(first_body, "segments"))?
+    assert first_segments.len() == 1 && first_segments[0].thread_id == lid_portable_mention()
+    let first_user = first_body.field("userMessageItemId")?.as_str()?
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    assert s.draft.phase == "snapshot_waiting"
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    assert snap.project.id == "local-project" && snap.attachment_thread_id == "draft-1"
+    assert snap.force_snapshot
+    let snap_segments = snap.segments.clone()
+    assert snap_segments.len() == 1 && snap_segments[0].thread_id == lid_portable_mention()
+    assert c.take().is_none()
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 2000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "thread-start-existing"
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.field("threadId")?.as_str()? == "draft-1"
+    let retry_segments = protocol.parse_prompt_segments(protocol.field_json(second_body, "segments"))?
+    assert retry_segments.len() == 1 && retry_segments[0].kind == "attachment"
+    assert second_body.field("userMessageItemId")?.as_str()? == first_user
+    assert c.accept(second, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 3000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    let started = effects.events.any { event => event.kind == "item.started" && event.item_type == "user_message" }
+    assert started
+}
+
+test "retries an unprojected browser draft only for a current confirmed uncertain" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 409, "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"unknown\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    assert s.draft.result != "accepted"
+    assert c.take().is_none()
+}
+
+test "retries an unprojected browser draft only for a current confirmed replaced" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    launch_intent_set_current(mut s, false)
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    assert s.draft.error_code == "thread_read_unavailable"
+    assert c.take().is_none()
+}
+
+test "retries an unprojected browser draft only for a current confirmed replaced-during-snapshot" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert !launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, false, false, 2000)
+    assert s.draft.error_code == "thread_read_unavailable"
+    assert c.take().is_none()
+    let _ = snap
+}
+
+test "retries an unprojected browser draft only for a current confirmed archived" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert !launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, true, 2000)
+    assert s.draft.error_code == "thread_read_unavailable"
+    assert c.take().is_none()
+    let _ = snap
+}
+
+test "retries an unprojected browser draft only for a current confirmed repeat-refusal" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    let _ = snap
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 2000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 3000)
+    assert s.draft.result == "failed" && s.draft.error_code == "thread_read_unavailable"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    assert c.take().is_none()
+}
+
+test "only retries a managed draft after a confirmed refusal outcome" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), host: launch_host_managed(true), thread_id: "draft-1",
+        agent_kind: "sample", config: "{\"model\":\"model-a\"}", prompt: "look",
+        segments: [lid_mention("remote:mac:thread:source", "Source"),
+            lid_mention("local-source", "Local")],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert create.operation == "thread-command"
+    let create_body = std.json.Cursor.new(create.body)
+    assert create_body.str_or("kind", "")? == "create" && create_body.str_or("projectId", "")? == "local-project"
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-start-existing"
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.str_or("threadId", "")? == "draft-1"
+    let first_segments = protocol.parse_prompt_segments(protocol.field_json(first_body, "segments"))?
+    assert first_segments.len() == 2
+    let first_user = first_body.str_or("userMessageItemId", "")?
+    let first_command = first.command.clone()
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown"),
+        lid_attachment("/local.md", "text/markdown"), lid_text("@Source"), lid_text("@Local")]
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 3000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "thread-start-existing"
+    assert second.command != first_command
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.str_or("threadId", "")? == "draft-1"
+    let second_segments = protocol.parse_prompt_segments(protocol.field_json(second_body, "segments"))?
+    assert second_segments.len() == 4
+    assert second_body.str_or("userMessageItemId", "")? == first_user
+    assert c.accept(second, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "accepted"
+    assert snap.project.id == "local-project"
+    let effects = launch_intent_take_effects(mut s)
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+    assert effects.snapshot_requests.is_empty()
+}
+
+test "only retries a managed draft after a confirmed uncertain outcome" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), host: launch_host_managed(true), thread_id: "draft-1",
+        agent_kind: "sample", config: "{\"model\":\"model-a\"}", prompt: "look",
+        segments: [lid_mention("remote:mac:thread:source", "Source"),
+            lid_mention("local-source", "Local")],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(first) = c.take() else { assert false; return }
+    let first_command = first.command.clone()
+    assert c.accept(first, 409, "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"unknown\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.episode.error_code == "command_outcome_uncertain"
+    assert s.draft.result != "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    let .Some(retained) = s.intents.peek("draft-1") else { assert false; return }
+    assert retained.has_replay && retained.command_id == first_command
+}
+
+test "only retries a managed draft after a confirmed available outcome" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), host: launch_host_managed(true), thread_id: "draft-1",
+        agent_kind: "sample", config: "{\"model\":\"model-a\"}", prompt: "look",
+        segments: [lid_mention("remote:mac:thread:source", "Source"),
+            lid_mention("local-source", "Local")],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.draft.result == "accepted" && s.draft.phase == "accepted"
+    assert c.take().is_none()
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+}
+
+test "replaces a refused retained replay with the snapshot and a fresh command id" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let original_segments: Vec<protocol.PromptSegment> = [lid_mention("remote:mac:thread:source", "Source"),
+        lid_mention("local-source", "Local")]
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/source.md", "text/markdown"),
+        lid_attachment("/local.md", "text/markdown"), lid_text("@Source"), lid_text("@Local")]
+    let replay = LaunchReplay {
+        thread_id: "draft-1", project_id: "local-project",
+        project_location: "{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"}",
+        has_project_location: true, agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "original prompt", segments: original_segments.clone(), has_segments: true,
+        presentation: "gui", user_message_id: "user-original"
+    }
+    s.intents.retain(LaunchPending {
+        thread: "draft-1", command_id: "uncertain-original", metadata_created: true,
+        has_replay: true, replay: replay
+    })
+    let input = LaunchDraftInput {
+        project: lid_local_project(), host: launch_host_managed(true), thread_id: "draft-1",
+        agent_kind: "sample", config: "{\"model\":\"model-a\"}", prompt: "changed draft",
+        segments: [lid_mention("other-local", "Other")], presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.command == "uncertain-original"
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.str_or("prompt", "")? == "original prompt"
+    assert first_body.str_or("userMessageItemId", "")? == "user-original"
+    let first_segments = protocol.parse_prompt_segments(protocol.field_json(first_body, "segments"))?
+    assert first_segments.len() == 2
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    assert snap.project.id == "local-project" && snap.attachment_thread_id == "draft-1"
+    let snap_segments = snap.segments.clone()
+    assert snap_segments.len() == 2 && snap_segments[0].thread_id == "remote:mac:thread:source"
+    assert snap.force_snapshot
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 3000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.command != "uncertain-original"
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.str_or("prompt", "")? == "original prompt"
+    assert second_body.str_or("userMessageItemId", "")? == "user-original"
+    let second_segments = protocol.parse_prompt_segments(protocol.field_json(second_body, "segments"))?
+    assert second_segments.len() == 4
+    assert c.accept(second, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 0
+}
+
+priv fn lid_paired_start(outcome: str) ->
+    (LaunchIntent, Connection, protocol.Request) needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = lid_connection()?
+    let s = launch_intent_new()
+    let foreign = lid_mention(lid_portable_mention(), "Foreign")
+    let local = lid_mention("remote:d1:thread:local", "Local")
+    if outcome == "replay-refusal" {
+        let host_local = protocol.PromptSegment { kind: "thread", thread_id: "local", title: "Local" }
+        let replay = LaunchReplay {
+            thread_id: "draft-1", project_id: "p1",
+            project_location: "{\"kind\":\"posix\",\"path\":\"/srv/repo\"}",
+            has_project_location: true, agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+            prompt: "original prompt", segments: [foreign.clone(), host_local],
+            has_segments: true, presentation: "gui", user_message_id: "original-message"
+        }
+        s.intents.retain(LaunchPending {
+            thread: "remote:d1:thread:draft-1", command_id: "retained-command",
+            metadata_created: true, has_replay: true, replay: replay
+        })
+    }
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        thread_id: "draft-1", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "new prompt", segments: [foreign.clone(), local.clone()], presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { fail .Invalid }
+    assert create.operation == "thread-command"
+    let create_body = std.json.Cursor.new(create.body)
+    assert create_body.str_or("kind", "")? == "create"
+    assert create_body.str_or("projectId", "")? == "p1"
+    assert create.path == "/api/threads/draft-1/command"
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(start) = c.take() else { fail .Invalid }
+    (move s, move c, move start)
+}
+
+test "handles a paired relay draft after refusal without duplicating its prompt" {
+    let (s, c, first) = provide { std.sys.Host } { lid_paired_start("refusal")? }
+    let s = s
+    let c = c
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.str_or("threadId", "")? == "draft-1"
+    assert first_body.str_or("prompt", "")? == "new prompt"
+    let first_user = first_body.str_or("userMessageItemId", "")?
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    assert snap.project.id == "remote:d1:p1" && snap.attachment_thread_id == "draft-1"
+    let snap_segments = snap.segments.clone()
+    assert snap_segments.len() == 2
+    assert snap_segments[0].thread_id == lid_portable_mention()
+    assert snap_segments[1].thread_id == "remote:d1:thread:local"
+    assert snap.force_snapshot
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 3000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.command != first.command
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.str_or("threadId", "")? == "draft-1"
+    assert second_body.str_or("prompt", "")? == "new prompt"
+    assert second_body.str_or("userMessageItemId", "")? == first_user
+    let second_segments = protocol.parse_prompt_segments(protocol.field_json(second_body, "segments"))?
+    assert second_segments.len() == 1 && second_segments[0].kind == "attachment"
+    assert c.accept(second, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+    assert effects.snapshot_requests.is_empty()
+}
+
+test "handles a paired relay draft after uncertain without duplicating its prompt" {
+    let (s, c, first) = provide { std.sys.Host } { lid_paired_start("uncertain")? }
+    let s = s
+    let c = c
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.str_or("prompt", "")? == "new prompt"
+    assert c.accept(first, 409, "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"unknown\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(retained) = s.intents.peek("remote:d1:thread:draft-1") else { assert false; return }
+    assert retained.has_replay && retained.command_id == first.command
+    let host_local = protocol.PromptSegment { kind: "thread", thread_id: "local", title: "Local" }
+    let expected: Vec<protocol.PromptSegment> = [lid_mention(lid_portable_mention(), "Foreign"), host_local]
+    assert protocol.encode_prompt_segments(retained.replay.segments) ==
+        protocol.encode_prompt_segments(expected)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    assert s.draft.result != "accepted"
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+}
+
+test "handles a paired relay draft after may-have-committed without duplicating its prompt" {
+    let (s, c, first) = provide { std.sys.Host } { lid_paired_start("may-have-committed")? }
+    let s = s
+    let c = c
+    let error = protocol.handoff_outcome_remote_error(
+        [protocol.handoff_outcome_failure(422, "thread_read_unavailable",
+            .Dispatched, .Some(true))])
+    assert launch_intent_episode_fail(mut s, mut c, "unknown", error, 2000)
+    let .Some(retained) = s.intents.peek("remote:d1:thread:draft-1") else { assert false; return }
+    assert retained.has_replay && retained.command_id == first.command
+    let host_local = protocol.PromptSegment { kind: "thread", thread_id: "local", title: "Local" }
+    let expected: Vec<protocol.PromptSegment> = [lid_mention(lid_portable_mention(), "Foreign"), host_local]
+    assert protocol.encode_prompt_segments(retained.replay.segments) ==
+        protocol.encode_prompt_segments(expected)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    assert s.draft.result != "accepted"
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+}
+
+test "handles a paired relay draft after repeat-refusal without duplicating its prompt" {
+    let (s, c, first) = provide { std.sys.Host } { lid_paired_start("repeat-refusal")? }
+    let s = s
+    let c = c
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    assert snap.force_snapshot
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 3000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert c.accept(second, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "failed" && s.draft.error_code == "thread_read_unavailable"
+    assert c.take().is_none()
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.snapshot_requests.is_empty()
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 1
+}
+
+test "handles a paired relay draft after replay-refusal without duplicating its prompt" {
+    let (s, c, first) = provide { std.sys.Host } { lid_paired_start("replay-refusal")? }
+    let s = s
+    let c = c
+    assert first.command == "retained-command"
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.str_or("prompt", "")? == "original prompt"
+    assert first_body.str_or("userMessageItemId", "")? == "original-message"
+    let first_segments = protocol.parse_prompt_segments(protocol.field_json(first_body, "segments"))?
+    assert first_segments.len() == 2 && first_segments[1].thread_id == "local"
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    let snap_segments = snap.segments.clone()
+    assert snap_segments.len() == 2 && snap_segments[1].thread_id == "remote:d1:thread:local"
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 3000)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.command != "retained-command"
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.str_or("prompt", "")? == "original prompt"
+    assert second_body.str_or("userMessageItemId", "")? == "original-message"
+    let second_segments = protocol.parse_prompt_segments(protocol.field_json(second_body, "segments"))?
+    assert second_segments.len() == 1 && second_segments[0].kind == "attachment"
+    assert c.accept(second, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    let started = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" { started += 1 }
+    }
+    assert started == 0
+}
+
+test "does not retry a refused draft archived during snapshot materialization" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), host: launch_host_managed(true), thread_id: "draft-1",
+        agent_kind: "sample", config: "{\"model\":\"model-a\"}", prompt: "look",
+        segments: [lid_mention("source", "Source")], presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    assert snap.force_snapshot
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert !launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, true, 3000)
+    assert s.draft.error_code == "thread_read_unavailable"
+    assert c.take().is_none()
+}
+
+test "fails the draft when a snapshot retry cannot be issued" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let mention = lid_mention(lid_portable_mention(), "Source")
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "look", segments: [mention],
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 422, "{\"error\":{\"code\":\"thread_read_unavailable\",\"message\":\"unavailable\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(snap) = launch_intent_take_snapshot_request(mut s) else { assert false; return }
+    let _ = snap
+    c.phase = .Recovering
+    let snapshot: Vec<protocol.PromptSegment> = [lid_attachment("/snapshot.md", "text/markdown")]
+    assert !launch_intent_episode_snapshot_ready(mut s, mut c, snapshot, true, false, 2000)
+    assert s.episode.status == "failed" && s.episode.error_code == "launch_rejected"
+    assert s.draft.phase == "failed" && s.draft.result == "failed"
+    assert s.draft.error_code == "launch_rejected"
+    let effects = launch_intent_take_effects(mut s)
+    let errored = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.error_message == "Thread launch is unavailable." {
+            errored += 1
+        }
+    }
+    assert errored == 1
+    assert effects.snapshot_requests.is_empty() && c.take().is_none()
+}
+
+priv fn lid_local_worktree_start(thread_id: str, branch: str, prompt: str, config: str) ->
+    (LaunchIntent, Connection) needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = lid_connection()?
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: thread_id.clone(), agent_kind: "sample",
+        config: config.clone(), prompt: prompt.clone(), worktree_branch: branch.clone(),
+        worktree_is_new_branch: true, presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    (move s, move c)
+}
+
+test "preserves caller identity for an empty first turn without generating a title from silence" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "audio-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "audio-thread"
+    assert body.str_or("prompt", "")? == ""
+    assert c.accept(req, 200, "{\"threadId\":\"audio-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_creates.len() == 1
+    assert effects.thread_creates[0].thread_id == "audio-thread"
+    assert effects.thread_creates[0].prompt.is_empty()
+    assert effects.titles.is_empty() && effects.events.is_empty()
+}
+
+test "remembers the launched crew for the next draft and recent picker entries" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let crew = "{\"version\":1,\"crewId\":\"ship\",\"name\":\"Ship crew\",\"policy\":\"crew-only\",\"roles\":[{\"id\":\"builder\",\"label\":\"Builder\",\"selection\":{\"agentKind\":\"sample\",\"model\":\"helper\"}}]}"
+    let config = "{\"model\":\"lead\",\"crew\":$crew}"
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "crew-thread", agent_kind: "sample",
+        config: config, prompt: "hello", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"threadId\":\"crew-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.project_drafts.len() == 1
+    let draft_cfg = std.json.Cursor.new(effects.project_drafts[0].config)
+    let crew_field = draft_cfg.field("crew")?
+    assert crew_field.str_or("crewId", "")? == "ship"
+    assert draft_cfg.bool_or("worktreeMode", true)? == false
+    assert effects.recent_models.len() == 1
+    assert effects.recent_models[0].model == "lead"
+    assert effects.recent_models[0].presentation == "gui"
+    assert effects.recent_models[0].has_crew && effects.recent_models[0].crew_id == "ship"
+}
+
+test "opens a local thread before its new worktree finishes provisioning" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-lead\"}")? }
+    let s = s
+    let c = c
+    assert s.draft.worktree_path.is_empty()
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates.len() == 1
+    let create = early.thread_creates[0]
+    assert create.project_id == "local-project" && create.worktree_branch == "feature"
+    assert create.worktree_provisioning && create.worktree_path.is_empty()
+    assert early.thread_worktree_updates.is_empty() && early.runtime_updates.is_empty()
+    let optimistic_id = ""
+    let started = 0u64
+    for li_index in 0..early.events.len() {
+        let event = early.events[li_index]
+        if event.kind == "item.started" && event.item_type == "user_message" {
+            started += 1
+            optimistic_id = event.item_id.clone()
+            assert event.item_id.starts_with("user-")
+            assert event.payload_json.contains("build it")
+            assert event.payload_json.contains("model-lead")
+        }
+    }
+    assert started == 1 && !optimistic_id.is_empty()
+    assert early.worktree_requests.len() == 1
+    let worktree = early.worktree_requests[0]
+    assert worktree.branch == "feature" && worktree.create_branch
+    assert !worktree.transfer_uncommitted && !worktree.keep_changes_in_source
+    assert !worktree.has_start_point
+    assert c.take().is_none()
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "local-thread"
+    assert body.str_or("prompt", "")? == "build it"
+    assert body.field("projectLocation")?.str_or("path", "")? == "C:\\shared-worktrees\\feature"
+    assert body.str_or("userMessageItemId", "")? == optimistic_id
+    assert body.get_field("initialSize")?.is_some()
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let after = launch_intent_take_effects(mut s)
+    assert after.thread_worktree_updates.len() == 1
+    let update = after.thread_worktree_updates[0]
+    assert update.thread_id == "local-thread" && update.preserve_provisioning
+    assert update.path == "C:\\shared-worktrees\\feature" && update.branch == "feature"
+    assert after.setup_scripts.len() == 1
+    assert after.setup_scripts[0].script == "pnpm install"
+    assert after.setup_scripts[0].project.id == "local-project"
+    assert after.prime_worktrees.len() == 1
+    assert after.prime_worktrees[0].path == "C:\\shared-worktrees\\feature"
+    assert after.git_refreshes.is_empty() && after.worktree_removals.is_empty()
+    assert s.draft.result == "accepted"
+}
+
+test "defers a new worktree's full refresh without delaying launch or setup (project removed: false)" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.draft.result == "accepted"
+    assert c.take().is_none()
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.git_refreshes.is_empty()
+    assert effects.setup_scripts.len() == 1 && effects.prime_worktrees.len() == 1
+    let due = launch_intent_deferred_refresh_due(mut s, "local-project", .Some(lid_local_project()))
+    let .Some(refresh) = due else { assert false; return }
+    assert refresh.project.id == "local-project"
+    assert refresh.project.location == lid_local_project().location
+    assert refresh.reason == "manual" && refresh.scope == "full"
+    assert !refresh.identity_only && refresh.delay_ms == 250
+    assert launch_intent_deferred_refresh_due(mut s, "local-project", .None).is_none()
+}
+
+test "defers a new worktree's full refresh without delaying launch or setup (project removed: true)" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert c.take().is_none()
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.git_refreshes.is_empty()
+    let due = launch_intent_deferred_refresh_due(mut s, "local-project", .None)
+    assert due.is_none()
+}
+
+test "refreshes an existing worktree immediately after launch" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "build it",
+        existing_worktree_path: "C:\\shared-worktrees\\existing", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("projectLocation")?.str_or("path", "")? == "C:\\shared-worktrees\\existing"
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.worktree_requests.is_empty() && effects.setup_scripts.is_empty()
+    assert effects.git_refreshes.len() == 1
+    let refresh = effects.git_refreshes[0]
+    assert refresh.project.id == "local-project"
+    assert refresh.project.location == lid_local_project().location
+    assert refresh.reason == "manual" && refresh.scope == "full"
+    assert refresh.identity_only && refresh.delay_ms == 0
+}
+
+test "starts title generation while the worktree is still provisioning" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let early = launch_intent_take_effects(mut s)
+    assert early.titles.len() == 1
+    let title = early.titles[0]
+    assert title.thread_id == "local-thread"
+    assert title.location == lid_local_project().location
+    assert title.prompt == "build it" && title.fallback_title == "build it"
+    assert title.agent_statuses_json == "[]"
+    assert early.worktree_requests.len() == 1
+    assert c.take().is_none()
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let after = launch_intent_take_effects(mut s)
+    assert after.titles.is_empty()
+}
+
+test "launches inline when the thread's pane was closed during worktree provisioning" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    assert s.draft.inline_launch && s.draft.launch_started && s.draft.phase == "launching"
+    assert s.episode.request_token != 0 && s.effects.queued_launches.is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-start-existing"
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "local-thread"
+    assert body.field("projectLocation")?.str_or("path", "")? == "C:\\shared-worktrees\\feature"
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.draft.result == "accepted"
+}
+
+test "marks the thread failed when the inline launch cannot start" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 400, "{\"error\":{\"code\":\"launch_failed\",\"message\":\"spawn failed\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    let effects = launch_intent_take_effects(mut s)
+    let errors = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "error" && event.message == "spawn failed" { errors += 1 }
+    }
+    assert errors == 1
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.attention == "error" &&
+            update.error_message == "spawn failed" &&
+            update.can_resume_with_config is .Some(false) {
+            runtime_errors += 1
+        }
+    }
+    assert runtime_errors == 1
+    assert effects.setup_scripts.is_empty() && effects.worktree_removals.is_empty()
+}
+
+test "launches a local non-worktree thread inline over the bridge" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "build it", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    assert s.draft.inline_launch && s.draft.launch_started && s.draft.phase == "launching"
+    assert s.episode.request_token != 0 && s.effects.queued_launches.is_empty()
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-start-existing" && req.path == "/api/threads/start"
+    let body = std.json.Cursor.new(req.body)
+    assert body.str_or("threadId", "")? == "local-thread"
+    assert body.str_or("prompt", "")? == "build it"
+    assert body.field("projectLocation")?.str_or("path", "")? == "C:\\repo"
+    assert body.get_field("initialSize")?.is_some()
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.worktree_requests.is_empty() && effects.setup_scripts.is_empty()
+    assert effects.queued_launches.is_empty()
+}
+
+test "normalizes prompt whitespace for draft title, title generation and fallback" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let prompt = "  build\n\t  the   thing  "
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: prompt.clone(), presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates.len() == 1
+    assert early.thread_creates[0].prompt == prompt
+    assert early.thread_creates[0].title == "build the thing"
+    assert early.titles.len() == 1
+    assert early.titles[0].prompt == prompt
+    assert early.titles[0].fallback_title == "build the thing"
+    let .Some(thread) = s.draft.thread_value.clone() else { assert false; return }
+    assert thread.title == "build the thing"
+    let _ = c.take()
+}
+
+test "derives draft titles from segments and strips generated canvas headers" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let segments: Vec<protocol.PromptSegment> = [
+        lid_text("Update the page"),
+        protocol.side_chat_attachment("/tmp/area-one.png", "image/png"),
+        lid_text("\n\nCanvas area 1 of 2 (image 1 of the last 2 attached), from https://example.test/a:\nWiden this button\n"),
+        protocol.side_chat_attachment("/tmp/area-two.png", "image/png"),
+        lid_text("\n\nCanvas area 2 of 2 (image 2 of the last 2 attached):\nAdd a price\n")
+    ]
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "raw fallback", segments: segments,
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates.len() == 1
+    assert early.thread_creates[0].title == "Update the page Widen this button Add a price"
+    assert !early.thread_creates[0].prompt.contains("Canvas area ")
+    assert early.thread_creates[0].prompt.contains("Widen this button")
+    assert early.thread_creates[0].prompt.contains("Add a price")
+    assert early.titles.len() == 1
+    assert early.titles[0].fallback_title == "Update the page Widen this button Add a price"
+    assert !early.titles[0].prompt.contains("Canvas area ")
+    let _ = c.take()
+}
+
+test "resolves declared title commands and keeps control verbs in draft titles" {
+    let commands: Vec<protocol.LaunchTitleCommand> = []
+    commands.push(protocol.LaunchTitleCommand {
+        command: "task", argument_subcommands: ["amend"], control_arguments: ["stop", "Status"]
+    })
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "  /TASK   amend   Ship\n it  ",
+        title_commands: commands.clone(), presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates[0].prompt == "Ship\n it"
+    assert early.thread_creates[0].title == "Ship it"
+    assert early.titles[0].prompt == "Ship\n it" && early.titles[0].fallback_title == "Ship it"
+    let _ = c.take()
+
+    let c2 = provide { std.sys.Host } { lid_connection()? }
+    let s2 = launch_intent_new()
+    let control = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "control-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "/task STATUS",
+        title_commands: commands, presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s2, mut c2, control)
+    let control_early = launch_intent_take_effects(mut s2)
+    assert control_early.thread_creates[0].prompt == "/task STATUS"
+    assert control_early.thread_creates[0].title == "/task STATUS"
+    assert control_early.titles[0].prompt == "/task STATUS"
+    let _ = c2.take()
+}
+
+test "uses normalized title on host create and falls back to New thread" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        thread_id: "draft-1", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "  build\n the   thing ", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates[0].title == "build the thing"
+    let .Some(create) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(create.body)
+    assert body.str_or("title", "")? == "build the thing"
+    let _ = create
+
+    let c2 = provide { std.sys.Host } { lid_connection()? }
+    let s2 = launch_intent_new()
+    let empty = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "empty-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "   ", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s2, mut c2, empty)
+    let empty_early = launch_intent_take_effects(mut s2)
+    assert empty_early.thread_creates[0].title == "New thread"
+    assert empty_early.titles.is_empty()
+    let .Some(empty_thread) = s2.draft.thread_value.clone() else { assert false; return }
+    assert empty_thread.title == "New thread"
+    let _ = c2.take()
+}
+
+test "starts a non-worktree title before its agent launch is confirmed" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "build it", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.titles.len() == 1 && early.titles[0].prompt == "build it"
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let after = launch_intent_take_effects(mut s)
+    assert after.titles.is_empty()
+}
+
+test "tags a Home thread with the active workspace at creation" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_home_project(), thread_id: "home-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "restart the service",
+        presentation: "gui", active_workspace_id: "ws-work"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_creates.len() == 1
+    assert effects.thread_creates[0].workspace_id is .Some("ws-work")
+    assert effects.thread_creates[0].project_id == "__lightcode_home__"
+}
+
+test "leaves a Home thread untagged when no workspace is active" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_home_project(), thread_id: "home-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "restart the service",
+        presentation: "gui", active_workspace_id: ""
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_creates.len() == 1
+    assert effects.thread_creates[0].workspace_id.is_none()
+}
+
+test "never tags a real project's thread with a workspace" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "build it",
+        presentation: "gui", active_workspace_id: "ws-work"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_creates.len() == 1
+    assert effects.thread_creates[0].workspace_id.is_none()
+}
+
+test "refuses to launch on a paired project whose host is offline" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let host = launch_host_paired("d1", true)
+    host.online = false
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: host, thread_id: "draft-1", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "build it", worktree_branch: "feature",
+        worktree_is_new_branch: true
+    }
+    assert !launch_intent_begin_draft(mut s, mut c, input)
+    assert s.draft.error == QUICK_DRAFT_OFFLINE_MESSAGE
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_creates.is_empty() && effects.worktree_requests.is_empty()
+    assert c.take().is_none()
+}
+
+test "marks a local non-worktree thread failed when the bridge launch fails" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "build it", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 400, "{\"error\":{\"code\":\"launch_failed\",\"message\":\"spawn failed\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    let errors = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "error" && event.message == "spawn failed" { errors += 1 }
+    }
+    assert errors == 1
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.attention == "error" &&
+            update.error_message == "spawn failed" &&
+            update.can_resume_with_config is .Some(false) {
+            runtime_errors += 1
+        }
+    }
+    assert runtime_errors == 1
+}
+
+test "preserves the host-confirmed recovery reference when the launch RPC rejects afterward" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "Never sent", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    let confirmed = lid_make_thread("local-thread", "local-project", "gui", "launching",
+        .Some(true), lid_session_ref("owned-pending"), "", "", "")?
+    c.workspace.threads.push(confirmed.clone())
+    c.workspace.index_threads()
+    assert launch_intent_episode_fail(mut s, mut c, "Configuration unavailable",
+        protocol.handoff_outcome_unclassified_error(), 1000)
+    let effects = launch_intent_take_effects(mut s)
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.attention == "error" &&
+            update.error_message == "Configuration unavailable" &&
+            update.can_resume_with_config is .Some(true) {
+            runtime_errors += 1
+        }
+    }
+    assert runtime_errors == 1
+    assert s.draft.error == "Configuration unavailable"
+    let .Some(thread) = s.draft.thread_value.clone() else { assert false; return }
+    assert handoff_outcome_thread_session_ref_json(thread).contains("owned-pending")
+    let _ = req
+}
+
+test "does not grant recovery from incomplete launch confirmation: {\"hasSessionRef\":false,\"canResumeWithConfig\":true}" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "Uncertain original prompt",
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    let confirmed = lid_make_thread("local-thread", "local-project", "gui", "launching",
+        .Some(true), "", "", "", "")?
+    c.workspace.threads.push(confirmed.clone())
+    c.workspace.index_threads()
+    assert launch_intent_episode_fail(mut s, mut c, "Configuration unavailable",
+        protocol.handoff_outcome_unclassified_error(), 1000)
+    let effects = launch_intent_take_effects(mut s)
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.can_resume_with_config is .Some(false) {
+            runtime_errors += 1
+        }
+    }
+    assert runtime_errors == 1
+    assert c.take().is_none()
+    let _ = req
+}
+
+test "does not grant recovery from incomplete launch confirmation: {\"hasSessionRef\":true,\"canResumeWithConfig\":false}" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "local-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "Uncertain original prompt",
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(req) = c.take() else { assert false; return }
+    let confirmed = lid_make_thread("local-thread", "local-project", "gui", "launching",
+        .Some(false), lid_session_ref("owned-pending"), "", "", "")?
+    c.workspace.threads.push(confirmed.clone())
+    c.workspace.index_threads()
+    assert launch_intent_episode_fail(mut s, mut c, "Configuration unavailable",
+        protocol.handoff_outcome_unclassified_error(), 1000)
+    let effects = launch_intent_take_effects(mut s)
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.can_resume_with_config is .Some(false) {
+            runtime_errors += 1
+        }
+    }
+    assert runtime_errors == 1
+    assert c.take().is_none()
+    let .Some(thread) = s.draft.thread_value.clone() else { assert false; return }
+    assert handoff_outcome_thread_session_ref_json(thread).contains("owned-pending")
+    let _ = req
+}
+
+test "shows a provisioning failure on the thread opened for a new local worktree" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    assert launch_intent_worktree_failed(mut s, mut c, "Branch already exists",
+        protocol.handoff_outcome_unclassified_error())
+    let effects = launch_intent_take_effects(mut s)
+    let errors = 0u64
+    for li_index in 0..effects.events.len() {
+        let event = effects.events[li_index]
+        if event.kind == "error" && event.message == "Branch already exists" { errors += 1 }
+    }
+    assert errors == 1
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" && update.attention == "error" &&
+            update.error_message == "Branch already exists" &&
+            update.can_resume_with_config is .Some(false) {
+            runtime_errors += 1
+        }
+    }
+    assert runtime_errors == 1
+    assert effects.worktree_removals.is_empty() && effects.setup_scripts.is_empty()
+    assert c.take().is_none()
+}
+
+test "warns when remote worktree creation may have completed without a response" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        thread_id: "draft-1", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "build remotely", worktree_branch: "feature", worktree_is_new_branch: true,
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let before = launch_intent_take_effects(mut s)
+    assert before.worktree_requests.len() == 1
+    let failure = protocol.handoff_outcome_remote_error(
+        [protocol.handoff_outcome_failure(0, "timeout", .Dispatched, .None)])
+    assert launch_intent_worktree_failed(mut s, mut c, "response lost", failure)
+    let effects = launch_intent_take_effects(mut s)
+    let warnings = 0u64
+    for li_index in 0..effects.notices.len() {
+        let notice = effects.notices[li_index]
+        if notice.kind == "warning" && notice.code == "command_outcome_uncertain" { warnings += 1 }
+    }
+    assert warnings == 1
+    assert effects.worktree_removals.is_empty() && effects.setup_scripts.is_empty()
+    assert c.take().is_none()
+}
+
+test "removes a new worktree if its optimistic thread was deleted while provisioning" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let _ = launch_intent_take_effects(mut s)
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .None, 1000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_worktree_updates.is_empty()
+    assert effects.worktree_removals.len() == 1
+    let removal = effects.worktree_removals[0]
+    assert removal.project.id == "local-project" && removal.thread_id == "local-thread"
+    assert removal.path == "C:\\shared-worktrees\\feature" && removal.branch == "feature"
+    assert effects.setup_scripts.is_empty() && effects.prime_worktrees.is_empty()
+    assert s.draft.result == "cancelled"
+    assert c.take().is_none()
+}
+
+test "keeps an archived optimistic thread stopped after worktree provisioning" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    current.archived = true
+    let _ = launch_intent_take_effects(mut s)
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.thread_worktree_updates.len() == 1
+    assert effects.thread_worktree_updates[0].preserve_provisioning
+    assert effects.provisioning_finished.len() == 1
+    assert effects.provisioning_finished[0] == "local-thread"
+    let stopped = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "inactive" && update.attention == "none" &&
+            update.can_resume_with_config is .Some(false) { stopped += 1 }
+    }
+    assert stopped == 1
+    assert effects.setup_scripts.is_empty() && effects.git_refreshes.is_empty()
+    assert s.draft.result == "cancelled"
+    assert c.take().is_none()
+}
+
+test "starts a paired project's draft through the same flow as the desktop's own" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let client_context = "{\"browserFocus\":{\"activeTab\":{\"tabId\":2,\"title\":\"Spec\",\"url\":\"https://spec.test/\"}}}"
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "review this spec", presentation: "gui", client_context: client_context
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates.len() == 1
+    let created = early.thread_creates[0]
+    assert created.remote_server_id == "d1"
+    assert created.thread_id == "remote:d1:thread:${created.remote_id}"
+    let .Some(create) = c.take() else { assert false; return }
+    assert create.operation == "thread-command"
+    let create_body = std.json.Cursor.new(create.body)
+    assert create_body.str_or("kind", "")? == "create"
+    assert create_body.str_or("projectId", "")? == "p1"
+    assert create.path == "/api/threads/${created.remote_id}/command"
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert start.operation == "thread-start-existing"
+    let start_body = std.json.Cursor.new(start.body)
+    assert start_body.str_or("threadId", "")? == created.remote_id
+    assert start_body.str_or("prompt", "")? == "review this spec"
+    assert start_body.field("clientContext")?.field("browserFocus")?.field("activeTab")?.str_or("url", "")? == "https://spec.test/"
+    assert c.accept(start, 200, "{\"threadId\":\"${created.remote_id}\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.titles.len() == 1
+}
+
+test "starts a paired Home draft with the canonical Home id and the host's home location" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_remote_home_project(), host: launch_host_paired("d1", true),
+        thread_id: "home-thread", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "home on the mac", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates.len() == 1
+    assert early.thread_creates[0].remote_server_id == "d1"
+    assert early.thread_creates[0].thread_id == "remote:d1:thread:home-thread"
+    let .Some(create) = c.take() else { assert false; return }
+    let create_body = std.json.Cursor.new(create.body)
+    assert create_body.str_or("kind", "")? == "create"
+    assert create_body.str_or("projectId", "")? == "__lightcode_home__"
+    assert create.path == "/api/threads/home-thread/command"
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(start) = c.take() else { assert false; return }
+    let start_body = std.json.Cursor.new(start.body)
+    assert start_body.str_or("threadId", "")? == "home-thread"
+    let loc = start_body.field("projectLocation")?
+    assert loc.str_or("kind", "")? == "posix" && loc.str_or("path", "")? == "/Users/me"
+    assert loc.get_field("remoteServerId")?.is_none()
+    assert start_body.str_or("prompt", "")? == "home on the mac"
+    assert c.accept(start, 200, "{\"threadId\":\"home-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.draft.result == "accepted"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.worktree_requests.is_empty()
+}
+
+test "runs a paired project's new worktree setup once, from this client" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        thread_id: "draft-1", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "build it", worktree_branch: "feature", worktree_is_new_branch: true,
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let early = launch_intent_take_effects(mut s)
+    assert early.thread_creates.len() == 1
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let worktree_effects = launch_intent_take_effects(mut s)
+    assert worktree_effects.worktree_requests.len() == 1
+    let worktree = worktree_effects.worktree_requests[0]
+    assert worktree.project.id == "remote:d1:p1" && worktree.branch == "feature"
+    assert worktree.create_branch
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "/srv/worktrees/feature",
+        "feature", .Some(current), 2000)
+    let .Some(set_worktree) = c.take() else { assert false; return }
+    assert set_worktree.operation == "thread-command"
+    assert set_worktree.path == "/api/threads/draft-1/command"
+    let body = std.json.Cursor.new(set_worktree.body)
+    assert body.str_or("kind", "")? == "set-worktree"
+    assert body.str_or("worktreePath", "")? == "/srv/worktrees/feature"
+    assert c.accept(set_worktree, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 3000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert start.operation == "thread-start-existing"
+    assert c.accept(start, 200, "{\"threadId\":\"draft-1\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "accepted"
+    assert !launch_intent_update_draft(mut s, mut c, 5000)
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.setup_scripts.len() == 1
+    assert effects.setup_scripts[0].path == "/srv/worktrees/feature"
+    assert effects.setup_scripts[0].script == "pnpm install"
+    assert effects.prime_worktrees.len() == 1
+    assert c.take().is_none()
+}
+
+test "keeps a paired worktree and paints a definite failure when the host refuses the start" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        thread_id: "draft-1", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "build remotely", worktree_branch: "feature", worktree_is_new_branch: true,
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "/srv/worktrees/feature",
+        "feature", .Some(current), 2000)
+    let .Some(set_worktree) = c.take() else { assert false; return }
+    assert c.accept(set_worktree, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 3000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 400, "{\"error\":{\"code\":\"launch_failed\",\"message\":\"Host refused launch\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.result == "failed"
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.worktree_removals.is_empty() && effects.setup_scripts.is_empty()
+    let last_status = ""
+    let last_message = ""
+    let last_can_resume = false
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        last_status = update.status.clone()
+        last_message = update.error_message.clone()
+        last_can_resume = update.can_resume_with_config is .Some(false)
+    }
+    assert last_status == "error" && last_message == "Host refused launch" && last_can_resume
+}
+
+test "reads an ambiguous paired start back once and keeps its worktree" {
+    let c = provide { std.sys.Host } { lid_connection()? }
+    let s = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_remote_project(), host: launch_host_paired("d1", true),
+        thread_id: "draft-1", agent_kind: "sample", config: "{\"model\":\"model-a\"}",
+        prompt: "build remotely", worktree_branch: "feature", worktree_is_new_branch: true,
+        presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut s, mut c, input)
+    let .Some(create) = c.take() else { assert false; return }
+    assert c.accept(create, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 1000)
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    assert launch_intent_worktree_ready(mut s, mut c, "/srv/worktrees/feature",
+        "feature", .Some(current), 2000)
+    let .Some(set_worktree) = c.take() else { assert false; return }
+    assert c.accept(set_worktree, 200, "{\"ok\":true}", "")
+    assert launch_intent_update_draft(mut s, mut c, 3000)
+    let .Some(start) = c.take() else { assert false; return }
+    assert c.accept(start, 500, "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 4000)
+    assert s.draft.phase == "reconciling"
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "thread-history"
+    assert c.accept(reconcile, 500, "{\"error\":{\"code\":\"internal_error\",\"message\":\"Internal server error.\"}}", "")
+    assert launch_intent_update_draft(mut s, mut c, 5000)
+    assert s.draft.phase == "uncertain" && s.draft.uncertain
+    assert s.episode.reconciled_count == 1
+    let effects = launch_intent_take_effects(mut s)
+    let warnings = 0u64
+    for li_index in 0..effects.notices.len() {
+        let notice = effects.notices[li_index]
+        if notice.kind == "warning" && notice.code == "command_outcome_uncertain" { warnings += 1 }
+    }
+    assert warnings == 1
+    assert effects.worktree_removals.is_empty() && effects.setup_scripts.is_empty()
+    let runtime_errors = 0u64
+    for li_index in 0..effects.runtime_updates.len() {
+        let update = effects.runtime_updates[li_index]
+        if update.status == "error" { runtime_errors += 1 }
+    }
+    assert runtime_errors == 0
+    assert c.take().is_none()
+}
+
+
+test "accepted new-worktree and local drafts finish provisioning and retire their launch intent" {
+    let (s, c) = provide { std.sys.Host } { lid_local_worktree_start(
+        "local-thread", "feature", "build it", "{\"model\":\"model-a\"}")? }
+    let s = s
+    let c = c
+    let .Some(current) = s.draft.thread_value.clone() else { assert false; return }
+    let _ = launch_intent_take_effects(mut s)
+    assert launch_intent_worktree_ready(mut s, mut c, "C:\\shared-worktrees\\feature",
+        "feature", .Some(current), 1000)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"threadId\":\"local-thread\"}", "")
+    assert launch_intent_update_draft(mut s, mut c, 2000)
+    assert s.draft.result == "accepted"
+    assert s.intents.peek("local-thread").is_none()
+    let effects = launch_intent_take_effects(mut s)
+    assert effects.provisioning_finished.len() == 1 &&
+        effects.provisioning_finished[0] == "local-thread"
+    let plain_c = provide { std.sys.Host } { lid_connection()? }
+    let plain = launch_intent_new()
+    let input = LaunchDraftInput {
+        project: lid_local_project(), thread_id: "plain-thread", agent_kind: "sample",
+        config: "{\"model\":\"model-a\"}", prompt: "hi", presentation: "gui"
+    }
+    assert launch_intent_begin_draft(mut plain, mut plain_c, input)
+    let .Some(plain_req) = plain_c.take() else { assert false; return }
+    assert plain_c.accept(plain_req, 200, "{\"threadId\":\"plain-thread\"}", "")
+    assert launch_intent_update_draft(mut plain, mut plain_c, 1000)
+    assert plain.intents.peek("plain-thread").is_none()
+    let plain_effects = launch_intent_take_effects(mut plain)
+    assert plain_effects.provisioning_finished.is_empty()
+}

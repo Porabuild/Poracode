@@ -29,6 +29,8 @@ pub fn LocalFile.valid(file:LocalFile) -> bool {
 pub struct Attachments {
     pub notes:Vec<ReviewChip>=[]
     pub files:Vec<LocalFile> = []
+    /// Files of an earlier prompt that the host already holds.
+    pub kept:Vec<protocol.AttachedFile> = []
     pub revision:u64=0
     pub failed:bool=false
 }
@@ -50,6 +52,12 @@ pub fn Attachments.remove(mut draft:Attachments,handle:u32) -> bool {
     if n==draft.files.len() {return false}
     draft.revision+=1
     draft.failed=false
+    true
+}
+
+pub fn Attachments.drop_kept(mut draft:Attachments,revision:u64,index:u64) -> bool {
+    if draft.revision!=revision || draft.kept.try_remove(index).is_none() {return false}
+    draft.revision+=1
     true
 }
 

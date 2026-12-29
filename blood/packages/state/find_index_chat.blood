@@ -129,6 +129,7 @@ pub fn find_assistant_display_text(item: Item) -> str {
     }
     if !stream.is_empty() { return move stream }
     if payload is .Some(data) { return find_join_payload_text(data.texts, false) }
+    if item.payload.is_empty() && !item.text.is_empty() { return item.text.clone() }
     ""
 }
 
@@ -138,8 +139,14 @@ pub fn find_assistant_display_text(item: Item) -> str {
 pub fn get_chat_item_search_text(item: Item) -> str {
     match item.kind {
         "assistant_message" => find_assistant_display_text(item),
-        "reasoning" => find_stream_tail(item, "reasoning_text") ?? "",
-        "user_message" => find_blocks_to_text(item.payload),
+        "reasoning" => {
+            let stream = find_stream_tail(item, "reasoning_text") ?? ""
+            if stream.is_empty() { item.text.clone() } else { move stream }
+        }
+        "user_message" => {
+            let blocks = find_blocks_to_text(item.payload)
+            if blocks.is_empty() && item.payload.is_empty() { item.text.clone() } else { move blocks }
+        }
         _ => ""
     }
 }

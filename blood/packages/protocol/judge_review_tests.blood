@@ -1,0 +1,270 @@
+namespace protocol
+
+priv fn jrt_experiment() -> Experiment {
+    Experiment {
+        id: "experiment-1",
+        project_id: "project-1",
+        title: "Experiment",
+        prompt: "Implement it",
+        base_branch: "main",
+        base_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        candidates: [
+            ExperimentCandidate {
+                thread_id: "thread-1", agent_kind: "sample", model: "basic", effort: "high", fast: .Some(true),
+                worktree_path: "/repo/one", worktree_branch: "experiment/one",
+                worktree_owner_token: "experiment-1:thread-1", worktree_state: .Owned
+            },
+            ExperimentCandidate {
+                thread_id: "thread-2", agent_kind: "sample", model: "basic", effort: "high", fast: .Some(true),
+                worktree_path: "/repo/two", worktree_branch: "experiment/two",
+                worktree_owner_token: "experiment-1:thread-2", worktree_state: .Owned
+            }
+        ],
+        status: .Running,
+        created_at: "2026-07-13T00:00:00.000Z",
+        updated_at: "2026-07-13T00:00:00.000Z"
+    }
+}
+
+test "judge review payload builders match local desktop schemas and selection wire shape" {
+    let experiment = jrt_experiment()
+    let capture = judge_review_capture_payload(experiment, r#"{"kind":"posix","path":"/repo","extra":true}"#)
+    let .Some(capture_json) = capture else { assert false; return }
+    assert judge_review_capture_payload_valid(capture_json)
+    let capture_row = std.json.Cursor.new(capture_json.clone())
+    assert capture_row.field("experimentId")?.as_str()? == "experiment-1"
+    assert capture_row.field("baseCommit")?.as_str()? == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let capture_loc = capture_row.field("projectLocation")?
+    assert capture_loc.field("kind")?.as_str()? == "posix" && capture_loc.field("path")?.as_str()? == "/repo"
+    assert capture_loc.get_field("extra")?.is_none()
+    let capture_candidates = capture_row.field("candidates")?
+    assert capture_candidates.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert capture_candidates.index(0)?.field("branch")?.as_str()? == "experiment/one"
+    assert capture_candidates.index(0)?.field("ownerToken")?.as_str()? == "experiment-1:thread-1"
+    assert capture_candidates.index(0)?.field("worktreePath")?.as_str()? == "/repo/one"
+    assert capture_candidates.index(1)?.field("threadId")?.as_str()? == "thread-2"
+
+    let selection = JudgeReviewSelectionValue { model: "model-mini", effort: .Some("low"), fast: .Some(false) }
+    let judge = judge_review_judge_payload(experiment, r#"{"kind":"posix","path":"/repo"}"#,
+        "sample", .Some(selection), .Changes, .None)
+    let .Some(judge_json) = judge else { assert false; return }
+    assert judge_review_judge_payload_valid(judge_json)
+    let judge_row = std.json.Cursor.new(judge_json.clone())
+    assert judge_row.field("agentKind")?.as_str()? == "sample"
+    assert judge_row.field("mode")?.as_str()? == "changes"
+    assert judge_row.get_field("model")?.is_none()
+    assert judge_row.get_field("effort")?.is_none()
+    assert judge_row.get_field("fast")?.is_none()
+    let sel = judge_row.field("selection")?
+    assert sel.field("model")?.as_str()? == "model-mini"
+    assert sel.field("effort")?.as_str()? == "low"
+    assert sel.field("fast")?.as_bool()? == false
+    assert judge_row.field("prompt")?.as_str()? == "Implement it"
+    assert judge_row.get_field("responses")?.is_none()
+
+    let default_judge = judge_review_judge_payload(experiment, r#"{"kind":"posix","path":"/repo"}"#,
+        "sample", .None, .Changes, .None)
+    let .Some(default_json) = default_judge else { assert false; return }
+    assert std.json.Cursor.new(default_json).get_field("selection")?.is_none()
+
+    let responses: Vec<JudgeReviewResponseValue> = [
+        JudgeReviewResponseValue { thread_id: "thread-1", response: "First answer" },
+        JudgeReviewResponseValue { thread_id: "thread-2", response: "Second answer" }
+    ]
+    let response_payload = judge_review_judge_payload(experiment, r#"{"kind":"posix","path":"/repo"}"#,
+        "sample", .None, .Responses, .Some(responses))
+    let .Some(response_json) = response_payload else { assert false; return }
+    assert judge_review_judge_payload_valid(response_json)
+    let response_row = std.json.Cursor.new(response_json)
+    assert response_row.field("mode")?.as_str()? == "responses"
+    assert response_row.field("responses")?.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    assert response_row.field("responses")?.index(1)?.field("response")?.as_str()? == "Second answer"
+
+    let wrong = judge_review_judge_payload(experiment, r#"{"kind":"posix","path":"/repo"}"#,
+        "sample", .None, .Responses, .Some([JudgeReviewResponseValue { thread_id: "thread-1", response: "only one" }]))
+    assert wrong.is_none()
+    let empty = judge_review_judge_payload(experiment, r#"{"kind":"posix","path":"/repo"}"#,
+        "sample", .None, .Responses, .None)
+    assert empty.is_none()
+
+    let cancel = judge_review_cancel_payload("experiment-1")
+    let .Some(cancel_json) = cancel else { assert false; return }
+    assert judge_review_cancel_payload_valid(cancel_json)
+    assert judge_review_cancel_payload("").is_none()
+    assert judge_review_supervisor_body(JUDGE_REVIEW_CAPTURE_PROCEDURE, capture_json).is_some()
+    let body = judge_review_supervisor_body(JUDGE_REVIEW_JUDGE_PROCEDURE, judge_json)
+    let .Some(body_json) = body else { assert false; return }
+    let envelope = std.json.Cursor.new(body_json)
+    assert envelope.field("name")?.as_str()? == "judgeExperimentSnapshot"
+    assert envelope.field("payload")?.field("experimentId")?.as_str()? == "experiment-1"
+    assert judge_review_supervisor_body(JUDGE_REVIEW_CANCEL_PROCEDURE, cancel_json).is_some()
+    assert judge_review_supervisor_body("runProcess", capture_json).is_none()
+    assert judge_review_supervisor_body(JUDGE_REVIEW_JUDGE_PROCEDURE, r#"{"experimentId":"x"}"#).is_none()
+
+    let wsl = judge_review_project_location(r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/repo","uncPath":"\\\\wsl.localhost\\Ubuntu\\home\\repo"}"#)
+    let .Some(wsl_json) = wsl else { assert false; return }
+    let wsl_row = std.json.Cursor.new(wsl_json)
+    assert wsl_row.field("kind")?.as_str()? == "wsl" && wsl_row.field("distro")?.as_str()? == "Ubuntu"
+    assert judge_review_project_location(r#"{"kind":"other","path":"/repo"}"#).is_none()
+    assert judge_review_project_location(r#"{"kind":"posix","path":""}"#).is_none()
+
+    let one = jrt_experiment()
+    one.candidates = [one.candidates[0].clone()]
+    assert judge_review_capture_payload(one, r#"{"kind":"posix","path":"/repo"}"#).is_none()
+    let duplicate = jrt_experiment()
+    duplicate.candidates[1].thread_id = "thread-1"
+    assert judge_review_capture_payload(duplicate, r#"{"kind":"posix","path":"/repo"}"#).is_none()
+    let uppercase = jrt_experiment()
+    uppercase.base_commit = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert judge_review_capture_payload(uppercase, r#"{"kind":"posix","path":"/repo"}"#).is_some()
+    let invalid_commit = jrt_experiment()
+    invalid_commit.base_commit = "aaaaaaa"
+    assert judge_review_capture_payload(invalid_commit, r#"{"kind":"posix","path":"/repo"}"#).is_none()
+
+    let valid_binding = r#"{"experimentId":"experiment-1","projectLocation":{"kind":"posix","path":"/repo"},"baseCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agentKind":"sample","selection":{"model":"model-full","effort":"","fast":false,"thinking":false,"contextSize":"default","selectionBinding":{"version":1,"kind":"family-member","owner":{"agentKind":"sample:profile-1","presentationMode":"terminal"},"model":"member","inertValues":{"effort":"","fast":false}}},"mode":"changes","prompt":"Implement it","candidates":[{"threadId":"thread-1","branch":"one","ownerToken":"owner-1"},{"threadId":"thread-2","branch":"two","ownerToken":"owner-2"}]}"#
+    assert judge_review_judge_payload_valid(valid_binding)
+    let bad_version = valid_binding.replace("\"version\":1", "\"version\":2")
+    assert !judge_review_judge_payload_valid(bad_version)
+    let bad_owner = valid_binding.replace("\"presentationMode\":\"terminal\"", "\"presentationMode\":\"terminal\",\"extra\":true")
+    assert !judge_review_judge_payload_valid(bad_owner)
+    let bad_inert = valid_binding.replace("\"inertValues\":{\"effort\":\"\",\"fast\":false}", "\"inertValues\":{}")
+    assert !judge_review_judge_payload_valid(bad_inert)
+    let empty_selection = valid_binding.replace("\"model\":\"model-full\",", "")
+    assert !judge_review_judge_payload_valid(empty_selection)
+    let blank_prompt = valid_binding.replace("\"prompt\":\"Implement it\"", "\"prompt\":\"\\n\\t\"")
+    assert !judge_review_judge_payload_valid(blank_prompt)
+    let long_prompt = std.text.repeat("x", 100001)
+    let long_payload = valid_binding.replace("\"prompt\":\"Implement it\"", "\"prompt\":${std.json.encode(long_prompt)}")
+    assert !judge_review_judge_payload_valid(long_payload)
+    let long_response = std.text.repeat("y", 200001)
+    let long_responses = "{\"experimentId\":\"experiment-1\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"baseCommit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"agentKind\":\"sample\",\"mode\":\"responses\",\"prompt\":\"Implement it\",\"candidates\":[{\"threadId\":\"thread-1\",\"branch\":\"one\",\"ownerToken\":\"owner-1\"},{\"threadId\":\"thread-2\",\"branch\":\"two\",\"ownerToken\":\"owner-2\"}],\"responses\":[{\"threadId\":\"thread-1\",\"response\":${std.json.encode(long_response)}},{\"threadId\":\"thread-2\",\"response\":\"b\"}]}"
+    assert !judge_review_judge_payload_valid(long_responses)
+    let mismatched = "{\"experimentId\":\"experiment-1\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"},\"baseCommit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"agentKind\":\"sample\",\"mode\":\"responses\",\"prompt\":\"Implement it\",\"candidates\":[{\"threadId\":\"thread-1\",\"branch\":\"one\",\"ownerToken\":\"owner-1\"},{\"threadId\":\"thread-2\",\"branch\":\"two\",\"ownerToken\":\"owner-2\"}],\"responses\":[{\"threadId\":\"thread-1\",\"response\":\"a\"}]}"
+    assert !judge_review_judge_payload_valid(mismatched)
+}
+
+test "judge review transcript matches shared response builder display authority and truncation" {
+    let items: Vec<SideChatHistoryItem> = [
+        SideChatHistoryItem {
+            id: "user", kind: "user_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"Research this"}]}"#, streams: "{}"
+        },
+        SideChatHistoryItem {
+            id: "tool", kind: "web_search", state: "completed",
+            payload: r#"{"query":"example"}"#, streams: "{}"
+        },
+        SideChatHistoryItem {
+            id: "child", kind: "assistant_message", state: "completed", parent: "tool",
+            payload: r#"{"content":[{"kind":"text","text":"Hidden sub-agent output"}]}"#, streams: "{}"
+        },
+        SideChatHistoryItem {
+            id: "assistant", kind: "assistant_message", state: "completed",
+            payload: "{}", streams: r#"{"assistant_text":"Final answer"}"#
+        }
+    ]
+    assert judge_review_transcript(items) == "User:\nResearch this\n\nAssistant:\nFinal answer"
+
+    let display: Vec<SideChatHistoryItem> = [
+        SideChatHistoryItem {
+            id: "rewritten", kind: "assistant_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"Rewritten for display"}],"displayAuthoritative":true}"#,
+            streams: r#"{"assistant_text":"Original streamed text"}"#
+        },
+        SideChatHistoryItem {
+            id: "suppressed", kind: "assistant_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":""}],"displayAuthoritative":true}"#,
+            streams: r#"{"assistant_text":"Suppressed secret"}"#
+        },
+        SideChatHistoryItem {
+            id: "suppressed-whitespace", kind: "assistant_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"\n"}],"displayAuthoritative":true}"#,
+            streams: r#"{"assistant_text":"Also suppressed"}"#
+        },
+        SideChatHistoryItem {
+            id: "interrupted", kind: "assistant_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"Partial"}]}"#,
+            streams: r#"{"assistant_text":"Partial but complete stream"}"#
+        }
+    ]
+    assert judge_review_transcript(display) == "Assistant:\nRewritten for display\n\nAssistant:\nPartial but complete stream"
+
+    let attachments: Vec<SideChatHistoryItem> = [
+        SideChatHistoryItem {
+            id: "mixed", kind: "assistant_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"Rewritten for display"},{"kind":"image","name":"result.png"}],"displayAuthoritative":true}"#,
+            streams: r#"{"assistant_text":"Original streamed text"}"#
+        },
+        SideChatHistoryItem {
+            id: "image-only", kind: "assistant_message", state: "completed",
+            payload: r#"{"content":[{"kind":"text","text":""},{"kind":"image","name":"kept.png"}],"displayAuthoritative":true}"#,
+            streams: r#"{"assistant_text":"Suppressed secret"}"#
+        }
+    ]
+    assert judge_review_transcript(attachments) == "Assistant:\nRewritten for display\n[image: result.png]\n\nAssistant:\n[image: kept.png]"
+
+    let none: Vec<SideChatHistoryItem> = []
+    assert judge_review_transcript(none) == ""
+
+    let short_text = std.text.repeat("x", 199993)
+    let short_items: Vec<SideChatHistoryItem> = [
+        SideChatHistoryItem {
+            id: "u1", kind: "user_message", state: "completed",
+            payload: "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(short_text)}}]}", streams: "{}"
+        }
+    ]
+    assert judge_review_transcript(short_items) == "User:\n${short_text}"
+
+    let exact_text = std.text.repeat("x", 199994)
+    let exact_items: Vec<SideChatHistoryItem> = [
+        SideChatHistoryItem {
+            id: "u2", kind: "user_message", state: "completed",
+            payload: "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(exact_text)}}]}", streams: "{}"
+        }
+    ]
+    assert judge_review_transcript(exact_items) == "User:\n${exact_text}"
+
+    let long_text = std.text.repeat("x", 199995)
+    let long_items: Vec<SideChatHistoryItem> = [
+        SideChatHistoryItem {
+            id: "u3", kind: "user_message", state: "completed",
+            payload: "{\"content\":[{\"kind\":\"text\",\"text\":${std.json.encode(long_text)}}]}", streams: "{}"
+        }
+    ]
+    let expected_tail = std.text.repeat("x", 199974)
+    assert judge_review_transcript(long_items) == "[earlier chat truncated]\n\n${expected_tail}"
+}
+
+test "judge review result and progress parsers reject malformed wire data" {
+    let snapshot = judge_review_snapshot_result(r#"{"hash":"patch-hash","candidates":[{"threadId":"thread-1","headCommit":"cc","files":1,"insertions":2,"deletions":0,"omittedFiles":3}]}"#)
+    let .Some(snapshot_result) = snapshot else { assert false; return }
+    assert snapshot_result.hash == "patch-hash" && snapshot_result.candidates.len() == 1
+    assert snapshot_result.candidates[0].omitted_files == .Some(3)
+    assert judge_review_snapshot_result(r#"{"hash":"","candidates":[]}"#).is_none()
+    assert judge_review_snapshot_result(r#"{"hash":"h","candidates":[{"threadId":"t","headCommit":"c","files":-1,"insertions":0,"deletions":0}]}"#).is_none()
+    assert judge_review_snapshot_result(r#"{"hash":"h","candidates":[{"threadId":"t","headCommit":"c","files":1,"insertions":0}]}"#).is_none()
+
+    let judged = judge_review_judge_result(r#"{"hash":"patch-hash","winnerThreadId":"thread-2","rationale":"Better","assessments":[{"threadId":"thread-1","rationale":"Brief."},{"threadId":"thread-2","rationale":"Complete."}]}"#)
+    let .Some(judge_result) = judged else { assert false; return }
+    assert judge_result.winner_thread_id == "thread-2" && judge_result.rationale == "Better"
+    assert judge_result.assessments.len() == 2 && judge_result.assessments[1].thread_id == "thread-2"
+    assert judge_review_judge_result(r#"{"hash":"h","winnerThreadId":"t","rationale":"r"}"#).is_none()
+    assert judge_review_judge_result(r#"{"hash":"h","winnerThreadId":"t","rationale":"r","assessments":[{"threadId":"t","rationale":""}]}"#).is_none()
+
+    let captured = judge_review_progress_event(r#"{"type":"experiment-judge-progress","experimentId":"experiment-1","progress":{"kind":"captured","threadId":"thread-1","files":1,"insertions":1,"deletions":0,"omittedFiles":83}}"#)
+    let .Some(captured_event) = captured else { assert false; return }
+    assert captured_event.kind == .Captured && captured_event.thread_id == "thread-1"
+    assert captured_event.omitted_files == .Some(83)
+    let response = judge_review_progress_event(r#"{"type":"experiment-judge-progress","experimentId":"experiment-1","progress":{"kind":"captured-response","threadId":"thread-2","characters":14}}"#)
+    let .Some(response_event) = response else { assert false; return }
+    assert response_event.kind == .CapturedResponse && response_event.characters == 14
+    let judging = judge_review_progress_event(r#"{"type":"experiment-judge-progress","experimentId":"experiment-1","progress":{"kind":"judging"}}"#)
+    let .Some(judging_event) = judging else { assert false; return }
+    assert judging_event.kind == .Judging
+    assert judge_review_progress_event(r#"{"type":"other","experimentId":"experiment-1","progress":{"kind":"judging"}}"#).is_none()
+    assert judge_review_progress_event(r#"{"type":"experiment-judge-progress","experimentId":"experiment-1","progress":{"kind":"captured","threadId":"t","files":-1,"insertions":0,"deletions":0}}"#).is_none()
+
+    let parsed_page = side_chat_history_page(r#"{"reads":"bounded-v1","items":[{"id":"i","type":"assistant_message","state":"completed","payload":{"content":[{"kind":"text","text":"hi"}]},"streams":{}}],"nextCursor":null}"#, true)?
+    assert parsed_page.has_reads && parsed_page.items.len() == 1 && !parsed_page.has_next
+    let legacy: Option<SideChatHistoryPage> = try side_chat_history_page(r#"{"items":[],"nextCursor":null}"#, true)
+    assert legacy.is_none()
+}

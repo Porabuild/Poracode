@@ -1,0 +1,195 @@
+namespace state
+
+test "opens the experiment board while candidate launches are still starting" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    plt_test_begin_to_launches(mut l, mut c, mut experiments, plt_test_input(), ["/repo/one", "/repo/two"])
+    assert l.view_kind == "experiment" && l.view_experiment_id == "exp-1" && l.view_project_id == "project-1"
+    assert l.outcome == .Pending && !l.finished()
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert !l.finished()
+    assert l.complete_effect(mut c, mut experiments, launch1.id, .Ok, "")
+    assert !l.finished()
+    assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+    assert l.outcome == .Launched && l.result_id() == "exp-1"
+}
+
+test "keeps the reconciled state and skips the setup script when a candidate start is uncertain" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.setup_script = "workspace-setup"
+    plt_test_begin_to_launches(mut l, mut c, mut experiments, input, ["/repo/one", "/repo/two"])
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert l.complete_effect(mut c, mut experiments, launch1.id, .Uncertain, "connection dropped after dispatch")
+    assert l.complete_effect(mut c, mut experiments, launch2.id, .Uncertain, "connection dropped after dispatch")
+    assert l.outcome == .Launched && l.result_id() == "exp-1"
+    assert l.rows.len() == 2
+    for row in l.rows { assert row.status == "launching" && row.attention == "none" }
+    assert !plt_test_has_kind(l, .RunSetup)
+    let refresh = plt_test_next(mut l, .RefreshGit)
+    assert refresh.wait == false
+    assert l.effects.is_empty() && l.inflight.is_empty()
+}
+
+test "paints a definite candidate launch failure and still runs its setup script" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    let input = plt_test_input()
+    input.setup_script = "workspace-setup"
+    plt_test_begin_to_launches(mut l, mut c, mut experiments, input, ["/repo/one", "/repo/two"])
+    let launch1 = plt_test_next(mut l, .LaunchCandidate)
+    let launch2 = plt_test_next(mut l, .LaunchCandidate)
+    assert l.complete_effect(mut c, mut experiments, launch1.id, .Failed, "candidate refused")
+    assert l.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+    assert l.outcome == .Launched && l.result_id() == "exp-1"
+    assert l.rows[0].status == "error" && l.rows[0].attention == "error" && !l.rows[0].can_resume_with_config
+    assert l.rows[1].status == "launching"
+    let setup1 = plt_test_next(mut l, .RunSetup)
+    let setup2 = plt_test_next(mut l, .RunSetup)
+    assert setup1.worktree_path == "/repo/one" && setup2.worktree_path == "/repo/two"
+    assert setup1.setup_script == "workspace-setup" && setup1.open_terminal_panel == false
+    assert setup1.payload.contains("\"openTerminalPanel\":false")
+    let refresh = plt_test_next(mut l, .RefreshGit)
+    assert refresh.wait == false
+}
+
+priv fn plt_test_app_next(mut app: TrialLaunchApp, kind: TrialLaunchEffectKind) -> TrialLaunchEffect {
+    let .Some(effect) = app.take_effect() else { assert false; return TrialLaunchEffect {} }
+    assert effect.kind == kind
+    move effect
+}
+
+test "launches the same composer workflow under the reserved identity after native admission" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let app = TrialLaunchApp.new()
+    let input = plt_test_input()
+    input.experiment_id = "mcp-fixture"
+    input.prompt = "Compare approaches"
+    assert app.start(mut c, input, TrialLaunchAuthority { reachable: true, supported: true })
+    let state_req = plt_test_take_request(mut c)
+    assert state_req.operation == "experiment-state" && state_req.method == "GET" && state_req.path == "/api/experiments"
+    assert state_req.body.is_empty()
+    assert c.accept(state_req, 200, "{\"revision\":\"current\",\"experiments\":{}}", "")
+    assert app.update(mut c, mut experiments)
+    assert app.phase == .Admitting && !app.done && !app.ok
+    assert c.take().is_none()
+    let admission = plt_test_app_next(mut app, .RequestAdmission)
+    assert admission.wait && admission.experiment_id == "mcp-fixture" && admission.payload.contains("Compare approaches")
+    assert admission.payload.contains("\"projectId\":\"project-1\"")
+    assert app.phase == .Admitting && c.take().is_none()
+    assert app.complete_effect(mut c, mut experiments, admission.id, .Ok, "")
+    assert app.phase == .Launching && !app.done
+    let branches = plt_test_app_next(mut app, .ListBranches)
+    assert branches.payload == protocol.trial_launch_branches_payload(input.project_location)
+    assert app.complete_effect(mut c, mut experiments, branches.id, .Ok, plt_test_branches())
+    let create_req = plt_test_take_request(mut c)
+    assert create_req.operation == "experiment-command" && create_req.path == "/api/experiments/mcp-fixture/command"
+    let body = std.json.Cursor.new(create_req.body)
+    let record = body.field("record")?
+    assert record.str_or("id", "")? == "mcp-fixture" && record.str_or("prompt", "")? == "Compare approaches"
+    assert c.accept(create_req, 200, "{\"ok\":true,\"revision\":\"rev-1\"}", "")
+    assert app.update(mut c, mut experiments)
+    let worktrees = plt_test_app_next(mut app, .CreateWorktrees)
+    let data = plt_test_batch(worktrees, ["/repo/one", "/repo/two"], [])
+    assert app.complete_effect(mut c, mut experiments, worktrees.id, .Ok, data)
+    let prepared = plt_test_take_request(mut c)
+    assert c.accept(prepared, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert app.launch.update(mut c, mut experiments)
+    assert app.phase == .Launching
+    let prime = plt_test_app_next(mut app, .PrimeWorktreeStates)
+    assert prime.worktree_paths == ["/repo/one", "/repo/two"]
+    let launch1 = plt_test_app_next(mut app, .LaunchCandidate)
+    let launch2 = plt_test_app_next(mut app, .LaunchCandidate)
+    assert app.complete_effect(mut c, mut experiments, launch1.id, .Ok, "")
+    assert app.complete_effect(mut c, mut experiments, launch2.id, .Ok, "")
+    assert app.done && app.ok && app.experiment_id == "mcp-fixture"
+    assert app.error.is_empty()
+}
+
+test "refuses an app launch whose reserved experiment already exists before admission" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let app = TrialLaunchApp.new()
+    let input = plt_test_input()
+    input.experiment_id = "mcp-fixture"
+    let plan = protocol.trial_launch_plan(input, "main", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[]")
+    let .Some(built) = plan else { assert false; return }
+    assert app.start(mut c, input, TrialLaunchAuthority { reachable: true, supported: true })
+    let state_req = plt_test_take_request(mut c)
+    let state = "{\"revision\":\"current\",\"experiments\":{\"mcp-fixture\":${built.record_json}}}"
+    assert c.accept(state_req, 200, state, "")
+    assert app.update(mut c, mut experiments)
+    assert app.done && !app.ok && app.error == "This experiment has already been created."
+    assert app.phase == .Done
+    let no_effect = app.take_effect()
+    assert no_effect.is_none()
+    assert c.take().is_none()
+}
+
+test "drops late effect and command completions from a retired connection epoch" {
+    let c = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments = Experiments.new()
+    let l = TrialLaunch.new()
+    plt_test_start_ok(mut l, c, plt_test_input())
+    let branches = plt_test_next(mut l, .ListBranches)
+    c.epoch += 1
+    assert !l.complete_effect(mut c, mut experiments, branches.id, .Ok, plt_test_branches())
+    assert l.outcome == .Pending && l.rows.is_empty() && experiments.records.is_empty()
+    assert l.update(mut c, mut experiments)
+    assert l.outcome == .Declined && l.result_id().is_empty()
+    assert l.error == "Connection changed during the experiment launch."
+    assert l.effects.is_empty() && l.inflight.is_empty()
+
+    let c2 = provide { std.sys.Host } { plt_test_connection()? }
+    let experiments2 = Experiments.new()
+    let l2 = TrialLaunch.new()
+    plt_test_start_ok(mut l2, c2, plt_test_input())
+    plt_test_branches_ok(mut l2, mut c2, mut experiments2)
+    let _create = plt_test_take_request(mut c2)
+    c2.disconnect()
+    assert l2.update(mut c2, mut experiments2)
+    assert l2.outcome == .UncertainCreate && l2.result_id().is_empty()
+    assert experiments2.find_index("exp-1").is_some() && l2.rows.len() == 2
+    assert l2.effects.is_empty() && l2.inflight.is_empty() && c2.take().is_none()
+}
+
+test "protocol fixtures keep branch slugs, titles and wire payloads deterministic" {
+    assert protocol.trial_launch_sanitize_branch("origin/feat/one two", "worktree") == "feat-one-two"
+    assert protocol.trial_launch_sanitize_branch("///", "worktree") == "worktree"
+    assert protocol.trial_launch_sanitize_branch("a/b.c", "fallback") == "a-b.c"
+    for raw in ["feat/a b", "origin/feature/x", "///", "a..b", "ünïcode"] {
+        let slug = protocol.trial_launch_sanitize_branch(raw, "worktree")
+        assert !slug.is_empty() && !slug.contains("/") && !slug.contains(" ")
+        assert !slug.starts_with("-") && !slug.ends_with("-")
+    }
+    assert protocol.trial_launch_collapse_space("  a   b\tc \n") == "a b c"
+    assert protocol.trial_launch_make_title("  ", "Experiment") == "Experiment"
+    let long = ""
+    for _i in 0..130 { long.push("x") }
+    let clipped = protocol.trial_launch_make_title(long, "Experiment")
+    assert protocol.utf16_len(clipped) == 120 && clipped.ends_with("...")
+    let input = plt_test_input()
+    let plan = protocol.trial_launch_plan(input, "main", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "[]")
+    let .Some(built) = plan else { assert false; return }
+    assert built.title == "Implement it" && built.candidates.len() == 2
+    assert built.candidates[0].worktree_branch == "poracode/experiment-Implement-it-model-a-High-Age-exp-1-1"
+    assert built.candidates[1].worktree_branch.starts_with("poracode/experiment-Implement-it-")
+    assert built.candidates[0].owner_token == "exp-1:thread-1"
+    assert built.candidates[1].owner_token == "exp-1:thread-2"
+    assert built.candidates[0].label == "model-a · High · Agent A"
+    assert built.candidates[1].label == "model-b · Agent B"
+    let json = std.json.Cursor.new(built.record_json)
+    assert json.str_or("title", "")? == "Implement it" && json.str_or("baseBranch", "")? == "main"
+    let location = protocol.trial_launch_worktree_location("{\"kind\":\"wsl\",\"distro\":\"Ubuntu\",\"linuxPath\":\"/repo\",\"uncPath\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\repo\"}", "/work/tree")
+    let loc = std.json.Cursor.new(location)
+    assert loc.str_or("kind", "")? == "wsl" && loc.str_or("linuxPath", "")? == "/work/tree"
+    assert loc.str_or("uncPath", "")? == "\\\\wsl.localhost\\Ubuntu\\work\\tree"
+    assert protocol.trial_launch_normalize_path("C:\\Work\\Tree\\", true) == "c:/work/tree"
+}

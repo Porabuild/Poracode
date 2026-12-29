@@ -1,0 +1,39 @@
+/// Press and hold: a phone's way to open the menu of a conversation row.
+namespace ui_app
+
+priv const HOLD_MS: u64 = 450
+
+pub struct Hold {
+    pressed: ui.Id = ui.Id.none()
+    target: MenuTarget = .Closed
+    due: u64 = 0
+    /// The menu opened, so lifting the finger must not press the row too.
+    fired: bool = false
+}
+
+fn Model.hold_deadline(s: Model) -> u64 { if s.hold.fired { 0 } else { s.hold.due } }
+
+priv fn Model.hold_target(s: Model, pressed: ui.Id) -> MenuTarget {
+    let list = ui.Id.root().child("surface").child("workspace").child("body").child("threads").child("thread")
+    for i in 0..s.mobile_home.rows.len() {
+        if list.index(i).child("open") == pressed { return .Thread { id: s.mobile_home.rows[i].thread_id.clone() } }
+    }
+    .Closed
+}
+
+/// Runs once a frame. A scroll or a finger that slides off ends the press.
+fn Model.track_hold(mut s: Model, scene: ui.Scene<Msg>) {
+    let pressed = scene.pressed()
+    if pressed == s.hold.pressed { return }
+    s.hold = Hold {}
+    if pressed.is_none() || !s.workspace_phone || s.context_menu_open() { return }
+    let target = s.hold_target(pressed)
+    if target is .Closed { return }
+    s.hold = Hold { pressed, target: move target, due: s.connection.clock() + HOLD_MS }
+}
+
+fn Model.reconcile_hold(mut s: Model) {
+    if s.hold.due == 0 || s.hold.fired || s.connection.clock() < s.hold.due { return }
+    s.hold.fired = true
+    let _ = s.open_context_menu(s.hold.target, ui.Rect.zero(), ui.Id.none())
+}

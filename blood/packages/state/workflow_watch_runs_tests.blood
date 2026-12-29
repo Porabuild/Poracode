@@ -1,0 +1,618 @@
+namespace state
+
+priv struct WfrnVariant {
+    manifest: str
+    path: str
+    remote: str
+    transcript: str
+}
+
+priv fn wfrn_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = selection_connection()?
+    c.advance(1000u64)
+    c.wall_ms = 1800000000000i64
+    move c
+}
+
+priv fn wfrn_advance(mut s: Connection, due: u64) {
+    if due > s.clock() {
+        let delta = due - s.clock()
+        s.advance(due)
+        s.wall_ms = s.wall_ms.saturating_add(delta.to_i64())
+    }
+}
+
+priv fn wfrn_body(status: str, chats: bool) -> str {
+    let phased_chat = if chats {
+        ",\"chat\":[{\"role\":\"tool\",\"title\":\"Child result\",\"text\":\"tool and child evidence\"}]"
+    } else { "" }
+    let unphased_chat = if chats {
+        ",\"chat\":[{\"role\":\"assistant\",\"text\":\"tool and child evidence\"}]"
+    } else { "" }
+    "{\"result\":{\"run\":{\"runId\":\"run\",\"status\":\"${status}\",\"totalTokens\":42,\"totalToolCalls\":2,\"agentCount\":2,\"phases\":[{\"title\":\"Phase\",\"agents\":[{\"agentId\":\"phased\",\"label\":\"Phased\",\"tokens\":20,\"toolCalls\":1${phased_chat}}]}],\"unphasedAgents\":[{\"agentId\":\"unphased\",\"label\":\"Unphased\",\"resultPreview\":\"result\"${unphased_chat}}]}}}"
+}
+
+priv fn wfrn_null_body() -> str { "{\"result\":{\"run\":null}}" }
+
+priv fn wfrn_error_body() -> str {
+    "{\"error\":{\"code\":\"read_failed\",\"message\":\"read failed\"}}"
+}
+
+priv fn wfrn_stale_failed_body() -> str {
+    "{\"result\":{\"run\":{\"runId\":\"run\",\"status\":\"failed\",\"summary\":\"stale evidence\",\"agentCount\":0,\"phases\":[],\"unphasedAgents\":[]}}}"
+}
+
+priv fn wfrn_location(path: str, remote: str) -> str {
+    let out = "{\"kind\":\"windows\",\"path\":${std.json.encode(path)}"
+    if !remote.is_empty() {
+        out.push(",\"remoteServerId\":${std.json.encode(remote)}")
+    }
+    out.push("}")
+    move out
+}
+
+priv fn wfrn_base_location() -> str { wfrn_location("C:/repo", "") }
+
+priv fn wfrn_subscribe_source(mut r: WorkflowRuns, mut s: Connection, item: str,
+    chats: bool, manifest: str, location: str, transcript: Option<str>) -> Option<u64> {
+    r.subscribe(mut s, item, manifest, location, transcript, chats)
+}
+
+priv fn wfrn_sub(mut r: WorkflowRuns, mut s: Connection, item: str, chats: bool) -> u64 {
+    let sub_opt = wfrn_subscribe_source(mut r, mut s, item, chats, "/run.json",
+        wfrn_base_location(), .Some("/transcripts"))
+    let .Some(sub_id) = sub_opt else { assert false; return 0u64 }
+    move sub_id
+}
+
+priv fn wfrn_launch(mut r: WorkflowRuns, mut s: Connection) -> Option<protocol.Request> {
+    let due = r.deadline()
+    if due == 0u64 { return .None }
+    wfrn_advance(mut s, due)
+    r.tick(mut s)
+    s.take()
+}
+
+priv fn wfrn_poll_once(mut r: WorkflowRuns, mut s: Connection, code: u64, body: str) -> bool {
+    let request_opt = wfrn_launch(mut r, mut s)
+    let .Some(request) = request_opt else { return false }
+    if !s.accept(request, code, body, "") { return false }
+    r.update(mut s)
+    true
+}
+
+test "shares one live poll between summary and detail subscribers and releases details only after the last viewer leaves" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let summary = wfrn_sub(mut r, mut s, "item", false)
+    let detail_one = wfrn_sub(mut r, mut s, "item", true)
+    let detail_two = wfrn_sub(mut r, mut s, "item", true)
+    let request_opt = wfrn_launch(mut r, mut s)
+    let .Some(request) = request_opt else { assert false; return }
+    let payload = std.json.Cursor.new(request.body).field("payload")?
+    assert payload.field("manifestPath")?.as_str()? == "/run.json"
+    assert payload.field("transcriptDir")?.as_str()? == "/transcripts"
+    assert payload.field("includeAgentChats")?.as_bool()?
+    assert s.accept(request, 200, wfrn_body("running", true), "")
+    r.update(mut s)
+    assert r.entry("item").is_some() && r.deadline() != 0
+    assert s.take().is_none()
+    // The summary subscription stays live while both detail readers leave.
+    let running_opt = r.entry("item")
+    let .Some(running) = running_opt else { assert false; return }
+    let .Some(running_run) = running.run else { assert false; return }
+    assert running_run.phases[0].agents[0].chat.len() == 1
+    r.release(mut s, detail_one)
+    r.release(mut s, detail_one)
+    let still_opt = r.entry("item")
+    let .Some(still) = still_opt else { assert false; return }
+    let .Some(still_run) = still.run else { assert false; return }
+    assert still_run.phases[0].agents[0].chat.len() == 1
+    r.release(mut s, detail_two)
+    let stripped_opt = r.entry("item")
+    let .Some(stripped) = stripped_opt else { assert false; return }
+    let .Some(stripped_run) = stripped.run else { assert false; return }
+    assert stripped_run.phases[0].agents[0].chat.is_empty()
+    assert stripped_run.unphased[0].chat.is_empty()
+    let request2_opt = wfrn_launch(mut r, mut s)
+    let .Some(request2) = request2_opt else { assert false; return }
+    let payload2 = std.json.Cursor.new(request2.body).field("payload")?
+    assert payload2.get_field("includeAgentChats")?.is_none()
+    assert s.accept(request2, 200, wfrn_body("running", true), "")
+    r.update(mut s)
+    let after_opt = r.entry("item")
+    let .Some(after) = after_opt else { assert false; return }
+    let .Some(after_run) = after.run else { assert false; return }
+    assert after_run.phases[0].agents[0].chat.is_empty()
+    assert after_run.unphased[0].chat.is_empty()
+    r.release(mut s, summary)
+    r.release(mut s, summary)
+    assert r.deadline()==0
+}
+
+test "refetches all agent details when a terminal warm summary is reopened" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let first = wfrn_sub(mut r, mut s, "item", true)
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("completed", true))
+    let first_opt = r.entry("item")
+    let .Some(first_entry) = first_opt else { assert false; return }
+    let .Some(first_run) = first_entry.run else { assert false; return }
+    assert first_run.phases[0].agents[0].chat.len() == 1
+    r.release(mut s, first)
+    let summary_opt = r.entry("item")
+    let .Some(summary) = summary_opt else { assert false; return }
+    let .Some(summary_run) = summary.run else { assert false; return }
+    assert summary_run.phases[0].agents[0].chat.is_empty()
+    assert summary_run.unphased[0].chat.is_empty()
+    let second = wfrn_sub(mut r, mut s, "item", true)
+    let kept_opt = r.entry("item")
+    let .Some(kept) = kept_opt else { assert false; return }
+    assert workflow_run_entry_equal(summary, kept)
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("completed", true))
+    let restored_opt = r.entry("item")
+    let .Some(restored) = restored_opt else { assert false; return }
+    let .Some(restored_run) = restored.run else { assert false; return }
+    assert restored_run.phases[0].agents[0].chat.len() == 1
+    assert restored_run.unphased[0].chat.len() == 1
+    assert r.deadline() == 0
+    r.release(mut s, second)
+}
+
+test "does not overlap requests when a detail viewer joins a pending summary read" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let summary = wfrn_sub(mut r, mut s, "item", false)
+    let request_opt = wfrn_launch(mut r, mut s)
+    let .Some(request) = request_opt else { assert false; return }
+    let payload = std.json.Cursor.new(request.body).field("payload")?
+    assert payload.get_field("includeAgentChats")?.is_none()
+    let detail_opt = wfrn_subscribe_source(mut r, mut s, "item", true,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(detail) = detail_opt else { assert false; return }
+    assert r.deadline() == 0
+    wfrn_advance(mut s, s.clock() + 10000u64)
+    r.tick(mut s)
+    assert s.take().is_none()
+    assert s.accept(request, 200, wfrn_body("completed", true), "")
+    r.update(mut s)
+    assert r.deadline() == s.clock()
+    let request2_opt = wfrn_launch(mut r, mut s)
+    let .Some(request2) = request2_opt else { assert false; return }
+    let payload2 = std.json.Cursor.new(request2.body).field("payload")?
+    assert payload2.field("includeAgentChats")?.as_bool()?
+    assert s.accept(request2, 200, wfrn_body("completed", true), "")
+    r.update(mut s)
+    let entry_opt = r.entry("item")
+    let .Some(entry) = entry_opt else { assert false; return }
+    let .Some(run) = entry.run else { assert false; return }
+    assert run.phases[0].agents[0].chat.len() == 1 && r.deadline() == 0
+    assert s.take().is_none()
+    r.release(mut s, detail)
+    r.release(mut s, summary)
+}
+
+test "does not let a pending detailed reply restore chats after the last detail viewer leaves" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let summary = wfrn_sub(mut r, mut s, "item", false)
+    let detail_opt = wfrn_subscribe_source(mut r, mut s, "item", true,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(detail) = detail_opt else { assert false; return }
+    let request_opt = wfrn_launch(mut r, mut s)
+    let .Some(request) = request_opt else { assert false; return }
+    let payload = std.json.Cursor.new(request.body).field("payload")?
+    assert payload.field("includeAgentChats")?.as_bool()?
+    r.release(mut s, detail)
+    assert s.accept(request, 200, wfrn_body("completed", true), "")
+    r.update(mut s)
+    let entry_opt = r.entry("item")
+    let .Some(entry) = entry_opt else { assert false; return }
+    let .Some(run) = entry.run else { assert false; return }
+    assert !entry.loading && entry.error.is_none()
+    assert run.phases[0].agents[0].id == "phased" && run.phases[0].agents[0].label == "Phased"
+    assert run.phases[0].agents[0].chat.is_empty()
+    assert run.unphased[0].id == "unphased" && run.unphased[0].label == "Unphased"
+    assert run.unphased[0].chat.is_empty()
+    assert r.deadline() == 0 && s.take().is_none()
+    r.release(mut s, summary)
+}
+
+test "reloads terminal details when a viewer returns while summary subscribers remain" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let summary = wfrn_sub(mut r, mut s, "item", false)
+    let detail_opt = wfrn_subscribe_source(mut r, mut s, "item", true,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(detail) = detail_opt else { assert false; return }
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("completed", true))
+    r.release(mut s, detail)
+    let stripped_opt = r.entry("item")
+    let .Some(stripped) = stripped_opt else { assert false; return }
+    let .Some(stripped_run) = stripped.run else { assert false; return }
+    assert stripped_run.phases[0].agents[0].chat.is_empty()
+    let detail2_opt = wfrn_subscribe_source(mut r, mut s, "item", true,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(detail2) = detail2_opt else { assert false; return }
+    let request_opt = wfrn_launch(mut r, mut s)
+    let .Some(request) = request_opt else { assert false; return }
+    let payload = std.json.Cursor.new(request.body).field("payload")?
+    assert payload.field("includeAgentChats")?.as_bool()?
+    assert s.accept(request, 200, wfrn_body("completed", true), "")
+    r.update(mut s)
+    let restored_opt = r.entry("item")
+    let .Some(restored) = restored_opt else { assert false; return }
+    let .Some(restored_run) = restored.run else { assert false; return }
+    assert restored_run.phases[0].agents[0].chat.len() == 1
+    assert restored_run.unphased[0].chat.len() == 1
+    assert r.deadline() == 0
+    r.release(mut s, detail2)
+    r.release(mut s, summary)
+}
+
+test "keeps snapshots stable for identical results and follows missing/error retry cadence" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let sub = wfrn_sub(mut r, mut s, "item", false)
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_null_body())
+    let empty_opt = r.entry("item")
+    let .Some(empty) = empty_opt else { assert false; return }
+    assert !empty.loading && empty.error.is_none() && empty.run.is_none()
+    let empty_rev = r.revision
+    assert r.deadline() == s.clock() + 1500u64
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_null_body())
+    let second_empty_opt = r.entry("item")
+    let .Some(second_empty) = second_empty_opt else { assert false; return }
+    assert r.revision == empty_rev && workflow_run_entry_equal(empty, second_empty)
+    assert r.deadline() == s.clock() + 1500u64
+    assert wfrn_poll_once(mut r, mut s, 500, wfrn_error_body())
+    let failed_opt = r.entry("item")
+    let .Some(failed) = failed_opt else { assert false; return }
+    assert failed.error == .Some("read failed")
+    let failed_rev = r.revision
+    assert r.deadline() == s.clock() + 3000u64
+    let extra_opt = wfrn_subscribe_source(mut r, mut s, "item", false,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(extra) = extra_opt else { assert false; return }
+    assert r.deadline() == s.clock() + 3000u64
+    wfrn_advance(mut s, s.clock() + 2999u64)
+    r.tick(mut s)
+    assert s.take().is_none() && r.deadline() == s.clock() + 1u64
+    wfrn_advance(mut s, s.clock() + 1u64)
+    r.tick(mut s)
+    let request_opt = s.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert s.accept(request, 500, wfrn_error_body(), "")
+    r.update(mut s)
+    let failed_again_opt = r.entry("item")
+    let .Some(failed_again) = failed_again_opt else { assert false; return }
+    assert r.revision == failed_rev && workflow_run_entry_equal(failed, failed_again)
+    assert r.deadline() == s.clock() + 3000u64
+    r.release(mut s, extra)
+    let running_body = wfrn_body("running", false)
+    assert wfrn_poll_once(mut r, mut s, 200, running_body)
+    let ready_opt = r.entry("item")
+    let .Some(ready) = ready_opt else { assert false; return }
+    assert ready.run.is_some() && ready.error.is_none() && !ready.loading
+    let ready_rev = r.revision
+    assert r.deadline() == s.clock() + 1500u64
+    assert wfrn_poll_once(mut r, mut s, 200, running_body)
+    let ready_again_opt = r.entry("item")
+    let .Some(ready_again) = ready_again_opt else { assert false; return }
+    assert r.revision == ready_rev && workflow_run_entry_equal(ready, ready_again)
+    assert r.deadline() == s.clock() + 1500u64
+    r.release(mut s, sub)
+    assert r.deadline() == 0
+}
+
+test "drops empty pending entries and consumes the eventual result without rearming a poll" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let sub = wfrn_sub(mut r, mut s, "item", true)
+    let request_opt = wfrn_launch(mut r, mut s)
+    let .Some(request) = request_opt else { assert false; return }
+    r.release(mut s, sub)
+    assert r.entry("item").is_none() && r.deadline() == 0
+    assert s.accept(request, 200, wfrn_body("running", true), "")
+    r.update(mut s)
+    assert r.entry("item").is_none() && r.deadline() == 0 && s.take().is_none()
+}
+
+test "stops polling for completed, failed and cancelled but retains active details" {
+    for status in ["completed", "failed", "cancelled"] {
+        let s = provide { std.sys.Host } { wfrn_connection()? }
+        let r = WorkflowRuns.new()
+        let sub = wfrn_sub(mut r, mut s, "item", true)
+        assert wfrn_poll_once(mut r, mut s, 200, wfrn_body(status, true))
+        let entry_opt = r.entry("item")
+        let .Some(entry) = entry_opt else { assert false; return }
+        let .Some(run) = entry.run else { assert false; return }
+        assert run.phases[0].agents[0].chat.len() == 1
+        assert r.deadline() == 0 && s.take().is_none()
+        r.release(mut s, sub)
+    }
+}
+
+test "fences pending results when the latest manifest transcript directory remote host or project location replaces the owner without losing active subscribers" {
+    let variants: Vec<WfrnVariant> = [
+        WfrnVariant { manifest:"/new.json", path:"C:/repo", remote:"", transcript:"/transcripts" },
+        WfrnVariant { manifest:"/run.json", path:"C:/repo", remote:"", transcript:"/new-transcripts" },
+        WfrnVariant { manifest:"/run.json", path:"C:/repo", remote:"new-host", transcript:"/transcripts" },
+        WfrnVariant { manifest:"/run.json", path:"C:/other", remote:"", transcript:"/transcripts" }
+    ]
+    for variant in variants {
+        let s = provide { std.sys.Host } { wfrn_connection()? }
+        let r = WorkflowRuns.new()
+        let owner_location = wfrn_location(variant.path, variant.remote)
+        let old_details = wfrn_sub(mut r, mut s, "item", true)
+        let request1_opt = wfrn_launch(mut r, mut s)
+        let .Some(request1) = request1_opt else { assert false; return }
+        let latest_stats_opt = wfrn_subscribe_source(mut r, mut s, "item", false,
+            variant.manifest, owner_location, .Some(variant.transcript.clone()))
+        let .Some(latest_stats) = latest_stats_opt else { assert false; return }
+        let fresh_opt = r.entry("item")
+        let .Some(fresh) = fresh_opt else { assert false; return }
+        assert fresh.run.is_none() && fresh.loading && fresh.manifest == variant.manifest
+        r.tick(mut s)
+        assert r.deadline() == 0
+        let fresh_rev = r.revision
+        assert s.accept(request1, 200, wfrn_stale_failed_body(), "")
+        r.update(mut s)
+        let after_stale_opt = r.entry("item")
+        let .Some(after_stale) = after_stale_opt else { assert false; return }
+        assert r.revision == fresh_rev && workflow_run_entry_equal(fresh, after_stale)
+        let request2_opt = s.take()
+        let .Some(request2) = request2_opt else { assert false; return }
+        let payload = std.json.Cursor.new(request2.body).field("payload")?
+        assert payload.field("manifestPath")?.as_str()? == variant.manifest
+        assert payload.field("transcriptDir")?.as_str()? == variant.transcript
+        let location = payload.field("location")?
+        assert location.field("path")?.as_str()? == variant.path
+        if variant.remote.is_empty() {
+            assert location.get_field("remoteServerId")?.is_none()
+        } else {
+            assert location.field("remoteServerId")?.as_str()? == variant.remote
+        }
+        assert payload.field("includeAgentChats")?.as_bool()?
+        assert s.accept(request2, 200, wfrn_body("completed", true), "")
+        r.update(mut s)
+        r.release(mut s, latest_stats)
+        let stats_gone_opt = r.entry("item")
+        let .Some(stats_gone) = stats_gone_opt else { assert false; return }
+        let .Some(stats_gone_run) = stats_gone.run else { assert false; return }
+        assert stats_gone_run.phases[0].agents[0].chat.len() == 1
+        r.release(mut s, old_details)
+        let warm_opt = r.entry("item")
+        let .Some(warm) = warm_opt else { assert false; return }
+        let .Some(warm_run) = warm.run else { assert false; return }
+        assert warm_run.phases[0].agents[0].chat.is_empty()
+        let reopened_opt = wfrn_subscribe_source(mut r, mut s, "item", true,
+            variant.manifest, owner_location, .Some(variant.transcript.clone()))
+        let .Some(reopened) = reopened_opt else { assert false; return }
+        let kept_opt = r.entry("item")
+        let .Some(kept) = kept_opt else { assert false; return }
+        assert workflow_run_entry_equal(warm, kept)
+        assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("completed", true))
+        let restored_opt = r.entry("item")
+        let .Some(restored) = restored_opt else { assert false; return }
+        let .Some(restored_run) = restored.run else { assert false; return }
+        assert restored_run.phases[0].agents[0].chat.len() == 1
+        r.release(mut s, reopened)
+    }
+}
+
+test "does not reuse a warm summary across remote hosts and ignores an obsolete owner's error" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let first = wfrn_sub(mut r, mut s, "item", false)
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("completed", true))
+    r.release(mut s, first)
+    let warm_opt = r.entry("item")
+    let .Some(warm) = warm_opt else { assert false; return }
+    assert warm.run.is_some()
+    let other_opt = wfrn_subscribe_source(mut r, mut s, "item", false,
+        "/run.json", wfrn_location("C:/repo", "other-host"), .Some("/transcripts"))
+    let .Some(other) = other_opt else { assert false; return }
+    let fresh_opt = r.entry("item")
+    let .Some(fresh) = fresh_opt else { assert false; return }
+    assert fresh.run.is_none() && fresh.loading
+    let request1_opt = wfrn_launch(mut r, mut s)
+    let .Some(request1) = request1_opt else { assert false; return }
+    let latest_opt = wfrn_subscribe_source(mut r, mut s, "item", false,
+        "/new.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(latest_sub) = latest_opt else { assert false; return }
+    let reset_opt = r.entry("item")
+    let .Some(reset) = reset_opt else { assert false; return }
+    assert reset.run.is_none() && reset.loading && reset.manifest == "/new.json"
+    let reset_rev = r.revision
+    r.tick(mut s)
+    assert s.accept(request1, 500, wfrn_error_body(), "")
+    r.update(mut s)
+    let after_error_opt = r.entry("item")
+    let .Some(after_error) = after_error_opt else { assert false; return }
+    assert r.revision == reset_rev && workflow_run_entry_equal(reset, after_error)
+    let request2_opt = s.take()
+    let .Some(request2) = request2_opt else { assert false; return }
+    let payload = std.json.Cursor.new(request2.body).field("payload")?
+    assert payload.field("manifestPath")?.as_str()? == "/new.json"
+    assert payload.field("location")?.get_field("remoteServerId")?.is_none()
+    assert s.accept(request2, 200, wfrn_body("completed", true), "")
+    r.update(mut s)
+    let latest_entry_opt = r.entry("item")
+    let .Some(latest_entry) = latest_entry_opt else { assert false; return }
+    assert latest_entry.run.is_some() && !latest_entry.loading && latest_entry.error.is_none()
+    assert r.deadline() == 0 && s.take().is_none()
+    r.release(mut s, latest_sub)
+    assert other != 0
+}
+
+test "fences an old resolve or reject after zero-ref teardown and same-key resubscribe" {
+    for settle in ["resolve", "reject"] {
+        let s = provide { std.sys.Host } { wfrn_connection()? }
+        let r = WorkflowRuns.new()
+        let old_sub = wfrn_sub(mut r, mut s, "item", true)
+        let request1_opt = wfrn_launch(mut r, mut s)
+        let .Some(request1) = request1_opt else { assert false; return }
+        r.release(mut s, old_sub)
+        assert r.entry("item").is_none() && r.deadline() == 0
+        let new_sub = wfrn_sub(mut r, mut s, "item", true)
+        let fresh_opt = r.entry("item")
+        let .Some(fresh) = fresh_opt else { assert false; return }
+        let fresh_rev = r.revision
+        r.tick(mut s)
+        if settle == "resolve" {
+            assert s.accept(request1, 200, wfrn_stale_failed_body(), "")
+        } else {
+            assert s.accept(request1, 500, wfrn_error_body(), "")
+        }
+        r.update(mut s)
+        let after_old_opt = r.entry("item")
+        let .Some(after_old) = after_old_opt else { assert false; return }
+        assert r.revision == fresh_rev && workflow_run_entry_equal(fresh, after_old)
+        let request2_opt = s.take()
+        let .Some(request2) = request2_opt else { assert false; return }
+        assert s.accept(request2, 200, wfrn_body("completed", true), "")
+        r.update(mut s)
+        let latest_opt = r.entry("item")
+        let .Some(latest) = latest_opt else { assert false; return }
+        assert latest.run.is_some()
+        let latest_rev = r.revision
+        r.release(mut s, old_sub)
+        let after_release_opt = r.entry("item")
+        let .Some(after_release) = after_release_opt else { assert false; return }
+        assert r.revision == latest_rev && workflow_run_entry_equal(latest, after_release)
+        r.release(mut s, new_sub)
+    }
+}
+
+test "workflow run store rejects malformed sources and unavailable scopes and clears authority changes" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    assert wfrn_subscribe_source(mut r, mut s, "denied", false, "", wfrn_base_location(), .Some("/transcripts")).is_none()
+    assert wfrn_subscribe_source(mut r, mut s, "denied", false, "/run.json", "not json", .Some("/transcripts")).is_none()
+    assert r.entries.is_empty()
+    let scopes = s.scopes
+    s.scopes = 0
+    assert wfrn_subscribe_source(mut r, mut s, "denied", false, "/run.json", wfrn_base_location(), .Some("/transcripts")).is_none()
+    assert r.entries.is_empty()
+    s.scopes = scopes
+    let sub_opt = wfrn_subscribe_source(mut r, mut s, "denied", false,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(sub) = sub_opt else { assert false; return }
+    let request_opt = wfrn_launch(mut r, mut s)
+    assert request_opt is .Some(_)
+    s.disconnect()
+    r.update(mut s)
+    assert r.entries.is_empty() && r.deadline() == 0
+    let revision = r.revision
+    r.release(mut s, sub)
+    r.update(mut s)
+    assert r.entries.is_empty() && r.revision == revision && r.deadline() == 0
+    assert s.take().is_none()
+}
+
+test "workflow run store retains same-authority subscribers and idle cache through recovery and baseline gaps" {
+    let s = provide { std.sys.Host } { wfrn_connection()? }
+    let r = WorkflowRuns.new()
+    let sub = wfrn_sub(mut r, mut s, "item", false)
+    assert sub!=0
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("running", false))
+    let running_opt = r.entry("item")
+    assert running_opt.is_some()
+    let due = r.deadline()
+    assert due != 0
+    s.phase = .Recovering
+    wfrn_advance(mut s, due)
+    r.tick(mut s)
+    assert s.take().is_none() && r.entry("item").is_some()
+    let recovery_due = r.deadline()
+    assert recovery_due > s.clock()
+    s.phase = .Live
+    wfrn_advance(mut s, recovery_due)
+    r.tick(mut s)
+    let request_opt = s.take()
+    let .Some(request) = request_opt else { assert false; return }
+    assert s.accept(request, 200, wfrn_body("running", false), "")
+    r.update(mut s)
+    let resumed_opt = r.entry("item")
+    assert resumed_opt.is_some() && r.deadline() == s.clock() + 1500u64
+    let baseline_due = r.deadline()
+    // During the socket barrier the baseline is due but cannot start.
+    // Once the barrier drops, take() itself must issue the shell read.
+    s.socket_gated=true
+    s.refresh_due = true
+    assert s.awaiting_baseline() && !s.can_call("workflowGetRun")
+    let extra_opt = wfrn_subscribe_source(mut r, mut s, "item", false,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(extra) = extra_opt else { assert false; return }
+    assert r.entry("item").is_some()
+    wfrn_advance(mut s, baseline_due)
+    r.tick(mut s)
+    assert s.take().is_none() && r.entry("item").is_some()
+    let baseline_retry = r.deadline()
+    assert baseline_retry > s.clock()
+    assert s.queue.is_empty() && s.receipts_idle()
+    s.socket_gated=false
+    s.timeline=Timeline.new("",s.nonce)
+    let .Some(shell)=s.take() else {assert false;return}
+    assert shell.operation=="shell-snapshot" && s.awaiting_baseline()
+    let body=provide {std.sys.Host} {read_case("shell-snapshot")?}
+    assert s.accept(shell,200,body,"")
+    if s.permits("agent-statuses") {
+        let .Some(inventory)=s.take() else {assert false;return}
+        assert inventory.operation=="agent-statuses"
+        assert s.accept(inventory,200,r#"{"windows":[],"wsl":[]}"#,"")
+    }
+    if s.permits("settings-read") {
+        let .Some(settings)=s.take() else {assert false;return}
+        assert settings.operation=="settings-read"
+        let truth=bpc_t_base()
+        assert s.accept(settings,200,"{\"settings\":$truth}","")
+    }
+    assert s.take().is_none() && !s.awaiting_baseline() && s.can_call("workflowGetRun")
+    wfrn_advance(mut s, baseline_retry)
+    r.tick(mut s)
+    let final_request_opt = s.take()
+    let .Some(final_request) = final_request_opt else { assert false; return }
+    assert s.accept(final_request, 200, wfrn_body("completed", true), "")
+    r.update(mut s)
+    let done_opt = r.entry("item")
+    let .Some(done) = done_opt else { assert false; return }
+    assert done.run.is_some() && r.deadline() == 0
+    r.release(mut s, extra)
+    r.release(mut s, sub)
+    let warm_opt = r.entry("item")
+    let .Some(warm) = warm_opt else { assert false; return }
+    let warm_bytes = r.idle_estimated_bytes()
+    assert warm_bytes > 0
+    s.phase = .Recovering
+    r.tick(mut s)
+    r.update(mut s)
+    let kept_opt = r.entry("item")
+    let .Some(kept) = kept_opt else { assert false; return }
+    assert workflow_run_entry_equal(warm, kept) && r.idle_estimated_bytes() == warm_bytes
+    s.phase = .Live
+    let reopened_opt = wfrn_subscribe_source(mut r, mut s, "item", true,
+        "/run.json", wfrn_base_location(), .Some("/transcripts"))
+    let .Some(reopened) = reopened_opt else { assert false; return }
+    let before_poll_opt = r.entry("item")
+    let .Some(before_poll) = before_poll_opt else { assert false; return }
+    assert workflow_run_entry_equal(warm, before_poll)
+    assert wfrn_poll_once(mut r, mut s, 200, wfrn_body("completed", true))
+    let restored_opt = r.entry("item")
+    let .Some(restored) = restored_opt else { assert false; return }
+    let .Some(restored_run) = restored.run else { assert false; return }
+    assert restored_run.phases[0].agents[0].chat.len() == 1
+    assert restored_run.unphased[0].chat.len() == 1
+    r.release(mut s, reopened)
+    let cleared_before = r.revision
+    s.phase = .Recovering
+    s.epoch += 1
+    r.update(mut s)
+    assert r.entries.is_empty() && r.idle_estimated_bytes() == 0 && r.deadline() == 0
+    let cleared_revision = r.revision
+    assert cleared_revision >= cleared_before
+    r.update(mut s)
+    assert r.entries.is_empty() && r.revision == cleared_revision
+}

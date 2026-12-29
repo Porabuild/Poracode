@@ -20,7 +20,7 @@ Draw a disabled tertiary icon-only `ArrowUp` using the light theme, a foreground
 
 <!-- sites -->
 
-- [`packages/ui_app/controls.blood`](../../packages/ui_app/controls.blood) — Apply the resolved disabled foreground to the same monochrome icon as its label.
+- [`packages/ui_app/icon_controls.blood`](../../packages/ui_app/icon_controls.blood) — Apply the resolved disabled foreground to the same monochrome icon as its label.
 
 <!-- /sites -->
 

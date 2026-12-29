@@ -1,0 +1,160 @@
+namespace state
+
+test "discards in-flight winner work when the connection epoch changes" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    let .Some(last_req) = c.take() else { assert false; return }
+    assert protocol.call_name(last_req.body)? == "gitListWorktrees"
+    c.epoch += 1
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.completed && !w.succeeded && w.error_kind == .Stale
+    assert !w.active && w.token == 0
+    assert !c.accept(last_req, 200, twt_worktrees_json(), "")
+    assert c.take().is_none()
+    assert x.records[0].status == .Running
+}
+
+test "binds a snapshot intent to issuing authority and rejects late completion" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    assert twt_resolve_worktree(mut w, mut c, mut x, mut j)?
+    let .Some(status_req) = c.take() else { assert false; return }
+    assert protocol.call_name(status_req.body)? == "getGitStatus"
+    assert c.accept(status_req, 200, twt_git_status_json("poracode/one", false), "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(intent) = trial_winner_take_intent(mut w, mut c) else { assert false; return }
+    assert intent.kind == .Snapshot && w.inflight_taken
+    c.epoch += 1
+    assert !trial_winner_complete_snapshot(mut w, mut c, mut x, intent.id, true, twt_snapshot_data("user-hash"))
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.completed && !w.succeeded && w.error_kind == .Stale
+    assert c.take().is_none()
+}
+
+test "keeps the running experiment when the decided record host write is refused" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    let retire_id = twt_merge_to_retirement(mut w, mut c, mut x, mut j)?
+    assert retire_id != 0
+    let results: Vec<TrialWinnerRetirementResult> = [
+        TrialWinnerRetirementResult { thread_id: "thread-1", removed: true },
+        TrialWinnerRetirementResult { thread_id: "thread-2", removed: true }
+    ]
+    assert trial_winner_complete_retirement(mut w, mut c, mut x, retire_id, results, 1752364800000i64)
+    let .Some(command_req) = c.take() else { assert false; return }
+    assert command_req.operation == "experiment-command"
+    assert c.accept(command_req, 409, "{\"error\":{\"code\":\"experiment_revision_conflict\",\"message\":\"stale revision\"}}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.completed && !w.succeeded && !w.active && w.phase == .Failed
+    assert w.error_kind == .Conflict
+    assert w.error == "Unable to merge the experiment winner: The experiment changed on the host while it was being saved. Reload and try again."
+    assert w.cleaned_thread_ids.len() == 2
+    let .Some(record) = x.record("experiment-1") else { assert false; return }
+    assert record.status == .Running && record.winner_thread_id.is_empty()
+    assert record.candidates[0].worktree_state == .Owned
+    assert record.candidates[1].worktree_state == .Owned
+    assert x.revision == "rev-1"
+    assert trial_winner_take_intent(mut w, mut c) is .None
+    assert c.take().is_none()
+}
+
+test "retries an uncertain decided write with the same command id and body" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    let retire_id = twt_merge_to_retirement(mut w, mut c, mut x, mut j)?
+    assert retire_id != 0
+    let results: Vec<TrialWinnerRetirementResult> = [
+        TrialWinnerRetirementResult { thread_id: "thread-1", removed: true },
+        TrialWinnerRetirementResult { thread_id: "thread-2", removed: true }
+    ]
+    assert trial_winner_complete_retirement(mut w, mut c, mut x, retire_id, results, 1752364800000i64)
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "experiment-command"
+    assert c.accept(first, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"failed\"}}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.active && w.phase == .CommittingDecision
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "experiment-command" && second.path == first.path
+    assert second.body == first.body && second.command == first.command
+    assert c.accept(second, 409, "{\"error\":{\"code\":\"command_outcome_uncertain\",\"message\":\"ambiguous\"}}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    let .Some(third) = c.take() else { assert false; return }
+    assert third.command == first.command && third.body == first.body && third.path == first.path
+    assert c.accept(third, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.succeeded && w.completed && w.phase == .Done
+    let .Some(record) = x.record("experiment-1") else { assert false; return }
+    assert record.status == .Decided && record.winner_thread_id == "thread-1"
+    assert x.revision == "rev-2"
+}
+
+test "persists partial cleanup for exactly the candidates that were removed" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    let retire_id = twt_merge_to_retirement(mut w, mut c, mut x, mut j)?
+    assert retire_id != 0
+    let results: Vec<TrialWinnerRetirementResult> = [
+        TrialWinnerRetirementResult { thread_id: "thread-1", removed: true },
+        TrialWinnerRetirementResult { thread_id: "thread-2", removed: false }
+    ]
+    assert trial_winner_complete_retirement(mut w, mut c, mut x, retire_id, results, 1752364800000i64)
+    assert w.cleaned_thread_ids.len() == 1 && w.cleaned_thread_ids[0] == "thread-1"
+    assert !w.cleanup_complete
+    let .Some(command_req) = c.take() else { assert false; return }
+    let command = std.json.Cursor.new(command_req.body)
+    let candidates = command.field("record")?.field("candidates")?
+    assert candidates.index(0)?.field("worktreeState")?.as_str()? == "removed"
+    assert candidates.index(1)?.field("worktreeState")?.as_str()? == "owned"
+    assert candidates.index(1)?.field("worktreePath")?.as_str()? == "/repo/two"
+    let rows = command.field("rows")?
+    assert rows.index(0)?.field("threadId")?.as_str()? == "thread-1"
+    let rows_json = protocol.field_json(std.json.Cursor.new(command_req.body), "rows")?
+    assert rows_json.contains("thread-1") && !rows_json.contains("thread-2")
+    assert c.accept(command_req, 200, "{\"ok\":true,\"revision\":\"rev-2\"}", "")
+    assert trial_winner_update(mut w, mut c, mut x, mut j)
+    assert w.succeeded && w.completed && !w.cleanup_complete
+    let .Some(record) = x.record("experiment-1") else { assert false; return }
+    assert record.status == .Decided
+    assert record.candidates[0].worktree_state == .Removed
+    assert record.candidates[1].worktree_state == .Owned
+}
+
+test "rejects a retirement result that does not match the handed-off candidates" {
+    let c = provide { std.sys.Host } { twt_conn()? }
+    let j = JudgeReview.new()
+    twt_workspace(mut c)
+    let x = twt_seed(mut c, twt_experiment(.Some(twt_crown_user("thread-1"))))?
+    let w = TrialWinner.new()
+    assert trial_winner_merge_start(mut w, mut c, x, "experiment-1")
+    let retire_id = twt_merge_to_retirement(mut w, mut c, mut x, mut j)?
+    assert retire_id != 0
+    let results: Vec<TrialWinnerRetirementResult> = [
+        TrialWinnerRetirementResult { thread_id: "thread-2", removed: true }
+    ]
+    assert trial_winner_complete_retirement(mut w, mut c, mut x, retire_id, results, 1752364800000i64)
+    assert w.completed && !w.succeeded && w.error_kind == .Invalid
+    assert w.cleaned_thread_ids.is_empty()
+    assert c.take().is_none()
+    let .Some(record) = x.record("experiment-1") else { assert false; return }
+    assert record.status == .Running && record.candidates[0].worktree_state == .Owned
+}

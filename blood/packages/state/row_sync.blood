@@ -1,0 +1,54 @@
+/// Pushing and pulling from a sidebar row, away from the open Git panel.
+namespace state
+
+/// One command per checkout. A second press waits for the first to finish.
+pub struct RowSync {
+    jobs: Vec<Repository> = []
+    pub failure: str = ""
+}
+
+pub fn RowSync.new() -> RowSync { RowSync {} }
+
+pub fn RowSync.busy(r: RowSync, project: str, worktree: str) -> bool {
+    r.jobs.any { job => job.project == project && job.worktree == worktree }
+}
+
+/// Which command brings the two sides together.
+pub fn row_sync_command(ahead: u64, behind: u64) -> str {
+    if ahead > 0 && behind > 0 { "gitSync" } else if behind > 0 { "gitPull" } else if ahead > 0 { "gitPush" } else { "" }
+}
+
+pub fn RowSync.begin(mut r: RowSync, mut c: Connection, project: Project, worktree: str, git: RowGit) -> bool {
+    let command = row_sync_command(git.ahead, git.behind)
+    if command.is_empty() || r.busy(project.id, worktree) || !c.can_call(command) { return false }
+    let job = Repository {}
+    let placed: Option<()> = try job.target(c.host_id, project, worktree)
+    if placed.is_none() { return false }
+    // The checkout may have moved to another branch since its thread started,
+    // so the branch comes from the host's own summary.
+    let fields = if command != "gitPush" { "" }
+        else if worktree.is_empty() { ",\"setUpstream\":false" }
+        else if git.branch.is_empty() { ",\"remote\":\"origin\",\"setUpstream\":true" }
+        else { ",\"remote\":\"origin\",\"branch\":${std.json.encode(git.branch)},\"setUpstream\":true" }
+    if !operate(mut job, mut c, command, fields) { return false }
+    r.failure = ""
+    r.jobs.push(move job)
+    true
+}
+
+/// Take finished commands. True when one ended.
+pub fn RowSync.update(mut r: RowSync, mut c: Connection) -> bool {
+    let ended = false
+    let i = 0u64
+    while i < r.jobs.len() {
+        if r.jobs[i].host != c.host_id { let _ = r.jobs.try_remove(i); ended = true; continue }
+        r.jobs[i].update(mut c)
+        // A later status read clears the message, so keep it as it appears.
+        let failed = !r.jobs[i].failure.is_empty()
+        if failed { r.failure = r.jobs[i].failure.clone(); r.jobs[i].detach(mut c) }
+        else if r.jobs[i].active != 0 { i += 1; continue }
+        let _ = r.jobs.try_remove(i)
+        ended = true
+    }
+    ended
+}

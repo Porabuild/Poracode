@@ -192,7 +192,7 @@ test "procedure access unwraps adapter domains and projects derived history resu
     assert missing_watch.is_none()
     let snapshot = r#"{"schedules":[],"runs":[],"unreadCount":0}"#
     assert pa_test_json_equal(procedure_access_adapter_result("getAutomationsSnapshot",
-        snapshot.clone(), "", "d1")?, snapshot)
+        snapshot, "", "d1")?, snapshot)
     assert procedure_access_adapter_result("getScheduleRunInbox",
         r#"{"runs":[{"id":"r"}]}"#, "", "d1")? == r#"[{"id":"r"}]"#
     assert procedure_access_adapter_result("getScheduleRuns",
@@ -208,18 +208,18 @@ test "procedure access unwraps adapter domains and projects derived history resu
         r#"{"cancelled":1}"#, "", "d1")
     assert bad_cancel.is_none()
     for name in ["createSchedule", "updateSchedule", "runScheduleNow"] {
-        assert procedure_access_adapter_result(name.clone(),
+        assert procedure_access_adapter_result(name,
             r#"{"schedules":[],"schedule":{"id":"s"}}"#, "", "d1")? == r#"{"id":"s"}"#
-        let missing: Option<str> = try procedure_access_adapter_result(name.clone(),
+        let missing: Option<str> = try procedure_access_adapter_result(name,
             r#"{"schedules":[]}"#, "", "d1")
         assert missing.is_none()
     }
     let revert = r#"{"outcome":"completed","replayed":false,"turns":2}"#
     assert pa_test_json_equal(procedure_access_adapter_result("revertCheckpoint",
-        revert.clone(), "", "d1")?, revert)
+        revert, "", "d1")?, revert)
     let history = r#"{"runtimeItems":[{"id":"u","type":"user_message"},{"id":"g1","type":"goal"},{"id":"g2","type":"goal"}],"contextUsage":{"usedTokens":3,"maxTokens":10}}"#
     assert pa_test_json_equal(procedure_access_adapter_result("dbGetLatestThreadGoalItem",
-        history.clone(), "", "d1")?, r#"{"id":"g2","type":"goal"}"#)
+        history, "", "d1")?, r#"{"id":"g2","type":"goal"}"#)
     assert procedure_access_adapter_result("dbGetThreadContextUsage",
         history, "", "d1")? == r#"{"usedTokens":3,"maxTokens":10}"#
     let turns_page = r#"{"completedTurns":[{"startedAt":"s1","endedAt":"e1","anchorItemId":"a"},{"startedAt":"s2","endedAt":"e2","anchorItemId":null}]}"#

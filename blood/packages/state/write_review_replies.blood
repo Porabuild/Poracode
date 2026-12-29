@@ -1,0 +1,550 @@
+namespace state
+
+priv fn pr_write_handle_reply(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob,
+    reply: Receipt) -> bool {
+    if job.kind == "merge" {
+        return pr_write_merge_reply(mut s, mut c, mut job, reply)
+    }
+    if job.kind == "close" || job.kind == "reopen" || job.kind == "draft" {
+        return pr_write_state_reply(mut s, mut job, reply)
+    }
+    if job.kind == "ready" {
+        return pr_write_ready_reply(mut s, mut job, reply)
+    }
+    if job.kind == "update" {
+        return pr_write_update_reply(mut s, mut c, mut job, reply)
+    }
+    if job.kind == "edit" {
+        return pr_write_edit_reply(mut s, mut c, mut job, reply)
+    }
+    if job.kind == "enqueue" || job.kind == "dequeue" {
+        return pr_write_queue_reply(mut s, mut job, reply)
+    }
+    if job.kind == "link-stack" || job.kind == "restack" || job.kind == "merge-stack" {
+        return pr_write_stack_reply(mut s, mut c, mut job, reply)
+    }
+    if job.kind == "stash-pull" {
+        return pr_write_stash_reply(mut s, mut job, reply)
+    }
+    false
+}
+
+priv fn pr_write_merge_reply(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob,
+    reply: Receipt) -> bool {
+    if job.stage == "merge-send" {
+        if !reply.ok() {
+            let message = pr_actions_failure_text(reply)
+            if !pr_write_row_current(s, job) { return false }
+            let can_bypass = !job.admin && protocol.pr_write_admin_merge_allowed(job.source) &&
+                protocol.pr_write_admin_bypass_message(message)
+            if can_bypass {
+                let action = PrWriteNoticeAction {
+                    kind: "admin-merge-retry", label: "Retry with admin", method: job.method.clone(),
+                    pr_key: job.pr_key.clone(), expected_row: job.row_version, owner: pr_write_owner_tag(s)
+                }
+                pr_write_notice(mut s, "danger", message, "Branch protection rules blocked this merge.", .Some(action), true)
+            } else {
+                pr_write_danger(mut s, message)
+            }
+            return false
+        }
+        job.merge_requested = true
+        if !pr_write_row_current(s, job) { return false }
+        if job.source is .Some(_) {
+            let payload_opt: Option<str> = try protocol.read_payload(job.source,
+                GitRefreshLocation.json(job.ctx.location), job.number)
+            if payload_opt is .Some(payload) {
+                let operation = protocol.read_operation(job.source, "details")
+                if pr_write_issue(mut job, mut c, operation, payload, "merge-readback") {
+                    return true
+                }
+            }
+            // Reference treats any readback rejection (including a scan that
+            // never dispatched) as an unknown snapshot: keep the accepted
+            // merge pending and continue with its refresh/base policy.
+            let .Some(current) = s.store.row(job.pr_key) else { return false }
+            job.expected_version = s.store.set_row(job.pr_key, current)
+            job.merged_pr = .Some(current)
+            return pr_write_merge_after_apply(mut s, mut c, mut job)
+        }
+        let .Some(current) = s.store.row(job.pr_key) else { return false }
+        let merged = current.clone()
+        merged.state = "merged"
+        job.expected_version = s.store.set_row(job.pr_key, merged)
+        job.merged_pr = .Some(merged)
+        return pr_write_merge_after_apply(mut s, mut c, mut job)
+    }
+    if job.stage == "merge-readback" {
+        if !pr_write_row_current(s, job) { return false }
+        let observed_opt: Option<protocol.DetailsResult> = if reply.ok() {
+            let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(reply.data)
+            parsed
+        } else { .None }
+        let .Some(current) = s.store.row(job.pr_key) else { return false }
+        let merged = current.clone()
+        if observed_opt is .Some(observed) {
+            if !job.ctx.project_id.is_empty() {
+                let details_key = "${job.ctx.project_id}#${job.number}"
+                let _ = s.store.set_details(details_key, observed.details)
+            }
+            if observed.pr is .Some(observed_pr) { merged = observed_pr.clone() }
+        }
+        job.expected_version = s.store.set_row(job.pr_key, merged)
+        job.merged_pr = .Some(merged)
+        return pr_write_merge_after_apply(mut s, mut c, mut job)
+    }
+    if job.stage == "merge-base-status" {
+        if !pr_write_row_current_expected(s, job) { return false }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            return false
+        }
+        let parsed: Option<protocol.GitStatus> = try protocol.git_status(std.json.Cursor.new(reply.data))
+        let .Some(status) = parsed else {
+            pr_write_danger(mut s, "Invalid response")
+            return false
+        }
+        let merged_opt = job.merged_pr.clone()
+        let merged = if merged_opt is .Some(value) { value.clone() } else { protocol.PrData {} }
+        let remote = protocol.pr_write_merge_base_remote(status, merged.base_branch)
+        let .Some(remote_name) = remote else {
+            return pr_write_merge_finish(mut s, job)
+        }
+        job.base_remote = remote_name.clone()
+        let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.base_location)},\"remote\":${std.json.encode(remote_name)}}"
+        if !pr_write_issue(mut job, mut c, "gitPull", payload, "merge-base-pull") {
+            if pr_write_row_current_expected(s, job) { pr_write_danger(mut s, "Permission denied") }
+            return false
+        }
+        return true
+    }
+    if job.stage == "merge-base-pull" {
+        if !pr_write_row_current_expected(s, job) { return false }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            return false
+        }
+        let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.base_location)},\"detail\":\"summary\"}"
+        if !pr_write_issue(mut job, mut c, "getGitStatus", payload, "merge-base-recheck") {
+            return pr_write_merge_finish(mut s, job)
+        }
+        return true
+    }
+    if job.stage == "merge-base-recheck" {
+        if !pr_write_row_current_expected(s, job) { return false }
+        if reply.ok() {
+            let parsed: Option<protocol.GitStatus> = try protocol.git_status(std.json.Cursor.new(reply.data))
+            if parsed is .Some(status) {
+                s.base_status_updates.push(PrWriteBaseStatus {
+                    project_id: job.ctx.project_id.clone(), status
+                })
+                s.revision += 1
+            }
+        }
+        return pr_write_merge_finish(mut s, job)
+    }
+    false
+}
+
+priv fn pr_write_merge_after_apply(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob) -> bool {
+    let merged_opt = job.merged_pr.clone()
+    let merged = if merged_opt is .Some(value) { value.clone() } else { protocol.PrData {} }
+    if merged.state == "merged" && !job.ctx.project_id.is_empty() {
+        job.base_location = if job.ctx.base_sync_location is .Some(value) { value.clone() } else { job.ctx.location.clone() }
+        let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.base_location)},\"detail\":\"summary\"}"
+        if !pr_write_issue(mut job, mut c, "getGitStatus", payload, "merge-base-status") {
+            if pr_write_row_current_expected(s, job) { pr_write_danger(mut s, "Permission denied") }
+            return false
+        }
+        return true
+    }
+    pr_write_merge_finish(mut s, job)
+}
+
+priv fn pr_write_merge_finish(mut s: PrWriteActions, job: PrWriteJob) -> bool {
+    if !pr_write_row_current_expected(s, job) { return false }
+    let merged_opt = job.merged_pr.clone()
+    if merged_opt is .Some(merged) {
+        if merged.state != "merged" {
+            pr_write_info(mut s, "Merge requested. Refresh to check its progress.")
+        }
+    }
+    s.refresh_count += 1
+    s.revision += 1
+    false
+}
+
+priv fn pr_write_state_reply(mut s: PrWriteActions, mut job: PrWriteJob, reply: Receipt) -> bool {
+    if !pr_write_same_review(s, job) { return false }
+    if !reply.ok() {
+        if s.store.row_version(job.pr_key) == job.optimistic_version {
+            if job.previous is .Some(previous) {
+                let _ = s.store.set_row(job.pr_key, previous)
+            }
+        }
+        pr_write_danger(mut s, pr_actions_failure_text(reply))
+        return false
+    }
+    if job.kind == "reopen" || job.kind == "draft" {
+        s.refresh_count += 1
+        s.revision += 1
+    } else if s.store.row_version(job.pr_key) != job.optimistic_version {
+        if s.store.row(job.pr_key) is .Some(current) {
+            let next = current.clone()
+            next.state = "closed"
+            let _ = s.store.set_row(job.pr_key, next)
+        }
+    }
+    false
+}
+
+priv fn pr_write_ready_reply(mut s: PrWriteActions, mut job: PrWriteJob, reply: Receipt) -> bool {
+    if !pr_write_row_current(s, job) { return false }
+    if !reply.ok() {
+        pr_write_danger(mut s, pr_actions_failure_text(reply))
+        return false
+    }
+    let .Some(current) = s.store.row(job.pr_key) else { return false }
+    let next = current.clone()
+    next.state = "open"
+    next.is_draft = false
+    let _ = s.store.set_row(job.pr_key, next)
+    s.refresh_count += 1
+    s.revision += 1
+    false
+}
+
+priv fn pr_write_update_reply(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob,
+    reply: Receipt) -> bool {
+    if job.stage == "update-send" {
+        if !pr_write_row_current(s, job) { return false }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            return false
+        }
+        if job.ctx.skip_local_sync {
+            s.refresh_count += 1
+            s.revision += 1
+            return false
+        }
+        job.local_location = if job.ctx.local_sync_location is .Some(value) { value.clone() } else { job.ctx.location.clone() }
+        let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.local_location)},\"remote\":\"origin\"}"
+        let operation = if job.rebase { "gitPullRebase" } else { "gitPull" }
+        if !pr_write_issue(mut job, mut c, operation, payload, "update-local") {
+            pr_write_danger(mut s, "Permission denied")
+            return false
+        }
+        return true
+    }
+    if job.stage == "update-local" {
+        if !pr_write_row_current(s, job) { return false }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            return false
+        }
+        s.refresh_count += 1
+        s.revision += 1
+        return false
+    }
+    false
+}
+
+priv fn pr_write_edit_finish(mut s: PrWriteActions, job: PrWriteJob, ok: bool) {
+    s.edit_completions.push(PrWriteEditCompletion {
+        pr_key: job.pr_key.clone(), number: job.number, ok
+    })
+    s.revision += 1
+}
+
+priv fn pr_write_edit_reply(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob,
+    reply: Receipt) -> bool {
+    if job.stage == "edit-read" {
+        if !pr_write_same_review(s, job) {
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(reply.data)
+        let .Some(result) = parsed else {
+            pr_write_danger(mut s, "Invalid response")
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        let live = result.details.clone()
+        let expected: Option<str> = if job.has_expected_body { .Some(job.expected_body.clone()) } else { .None }
+        if protocol.pr_write_edit_stale(live.body, expected) {
+            pr_write_danger(mut s, "The description changed since you started editing. Reload and reapply your edit.")
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        let input = protocol.PrWriteEditInput {
+            title: if job.title_changed { .Some(job.title_value.clone()) } else { .None },
+            body: if job.body_changed { .Some(job.body_value.clone()) } else { .None },
+            expected_body: .None
+        }
+        let final = protocol.pr_write_edit_final(input, live.title, live.body)
+        let payload_opt: Option<str> = try protocol.edit_payload(job.source,
+            GitRefreshLocation.json(job.ctx.location), job.number, final.title, final.body)
+        let .Some(payload) = payload_opt else {
+            pr_write_danger(mut s, "Invalid edit")
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        job.final_title = final.title.clone()
+        job.final_body = final.body.clone()
+        if !pr_write_issue(mut job, mut c, "forgeEditPr", payload, "edit-write") {
+            pr_write_danger(mut s, "Permission denied")
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        return true
+    }
+    if job.stage == "edit-write" {
+        if !pr_write_same_review(s, job) {
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        let .Some(current) = s.store.row(job.pr_key) else {
+            pr_write_edit_finish(mut s, job, false)
+            return false
+        }
+        let next = current.clone()
+        next.title = job.final_title.clone()
+        let _ = s.store.set_row(job.pr_key, next)
+        if !job.ctx.project_id.is_empty() {
+            let details_key = "${job.ctx.project_id}#${job.number}"
+            if s.store.details(details_key) is .Some(existing) {
+                if protocol.source_identity(existing.source) == job.source_id {
+                    let copy = existing.clone()
+                    copy.title = job.final_title.clone()
+                    copy.body = job.final_body.clone()
+                    let _ = s.store.set_details(details_key, copy)
+                }
+            }
+        }
+        s.refresh_count += 1
+        s.revision += 1
+        pr_write_edit_finish(mut s, job, true)
+        return false
+    }
+    false
+}
+
+priv fn pr_write_queue_reply(mut s: PrWriteActions, mut job: PrWriteJob, reply: Receipt) -> bool {
+    if !pr_write_row_current(s, job) { return false }
+    if !reply.ok() {
+        pr_write_danger(mut s, pr_actions_failure_text(reply))
+        return false
+    }
+    let .Some(current) = s.store.row(job.pr_key) else { return false }
+    if job.kind == "enqueue" {
+        let next = current.clone()
+        next.is_merge_queue_enabled = true
+        next.is_in_merge_queue = true
+        let _ = s.store.set_row(job.pr_key, next)
+        if !job.ctx.project_id.is_empty() {
+            let details_key = "${job.ctx.project_id}#${job.number}"
+            if s.store.details(details_key) is .Some(existing) {
+                let copy = existing.clone()
+                copy.is_merge_queue_enabled = .Some(true)
+                copy.is_in_merge_queue = .Some(true)
+                let _ = s.store.set_details(details_key, copy)
+            }
+        }
+        pr_write_success(mut s, "Added pull request #${job.number} to the merge queue.")
+    } else {
+        let next = current.clone()
+        next.is_in_merge_queue = false
+        next.merge_queue = .None
+        let _ = s.store.set_row(job.pr_key, next)
+        if !job.ctx.project_id.is_empty() {
+            let details_key = "${job.ctx.project_id}#${job.number}"
+            if s.store.details(details_key) is .Some(existing) {
+                let copy = existing.clone()
+                copy.is_in_merge_queue = .Some(false)
+                copy.merge_queue = .None
+                let _ = s.store.set_details(details_key, copy)
+            }
+        }
+        pr_write_info(mut s, "Removed pull request #${job.number} from the merge queue.")
+    }
+    s.refresh_count += 1
+    s.revision += 1
+    false
+}
+
+priv fn pr_write_follow_error(mut s: PrWriteActions, job: PrWriteJob, message: str) {
+    if protocol.pr_write_pull_error_needs_stash(message) {
+        let action = PrWriteNoticeAction {
+            kind: "stash-pull-retry", label: "Stash & Pull",
+            location: GitRefreshLocation.json(job.local_location), remote: "origin",
+            owner: pr_write_owner_tag(s)
+        }
+        pr_write_notice(mut s, "danger", message, "", .Some(action), true)
+    } else {
+        pr_write_danger(mut s, message)
+    }
+}
+
+priv fn pr_write_refresh_done(mut s: PrWriteActions, job: PrWriteJob) -> bool {
+    let _ = job.generation
+    s.refresh_count += 1
+    s.revision += 1
+    false
+}
+
+priv fn pr_write_restack_follow(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob) -> bool {
+    if job.ctx.skip_local_sync {
+        return pr_write_refresh_done(mut s, job)
+    }
+    job.local_location = if job.ctx.local_sync_location is .Some(value) { value.clone() } else { job.ctx.location.clone() }
+    let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.local_location)},\"remote\":\"origin\",\"prune\":false}"
+    if !pr_write_issue(mut job, mut c, "gitFetch", payload, "follow-fetch") {
+        pr_write_danger(mut s, "Permission denied")
+        return pr_write_refresh_done(mut s, job)
+    }
+    true
+}
+
+priv fn pr_write_stash_reply(mut s: PrWriteActions, mut job: PrWriteJob, reply: Receipt) -> bool {
+    if !reply.ok() {
+        pr_write_danger(mut s, pr_actions_failure_text(reply))
+        return false
+    }
+    s.refresh_count += 1
+    s.revision += 1
+    false
+}
+
+priv fn pr_write_stack_reply(mut s: PrWriteActions, mut c: Connection, mut job: PrWriteJob,
+    reply: Receipt) -> bool {
+    if job.kind == "link-stack" {
+        if !pr_write_row_current(s, job) { return false }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            return false
+        }
+        let parsed: Option<protocol.StackResult> = try protocol.decode_stack(reply.data)
+        let .Some(result) = parsed else {
+            pr_write_danger(mut s, "Invalid response")
+            return false
+        }
+        if !job.ctx.project_id.is_empty() {
+            let stack_key = "${job.ctx.project_id}#${job.number}"
+            s.store.set_stack(stack_key, result.stack)
+        }
+        if result.stack is .Some(_) {
+            pr_write_success(mut s, "Linked pull request stack.")
+        } else {
+            pr_write_info(mut s, "Native stacks are unavailable for this repository.")
+        }
+        s.refresh_count += 1
+        s.revision += 1
+        return false
+    }
+    if job.kind == "restack" {
+        if job.stage == "restack-send" {
+            if !reply.ok() {
+                if pr_write_same_number(s, job) { pr_write_danger(mut s, pr_actions_failure_text(reply)) }
+                return pr_write_restack_follow(mut s, mut c, mut job)
+            }
+            let parsed = protocol.pr_flow_decode_restack_result(reply.data)
+            if parsed is .Some(result) {
+                if pr_write_same_number(s, job) {
+                    if !job.ctx.project_id.is_empty() {
+                        let stack_key = "${job.ctx.project_id}#${job.number}"
+                        s.store.set_stack(stack_key, result.stack)
+                    }
+                    if result.updated_count > 0 {
+                        pr_write_success(mut s, "Restacked ${result.updated_count} layer(s).")
+                    } else {
+                        pr_write_success(mut s, "Stack is already up to date.")
+                    }
+                }
+            } else if pr_write_same_number(s, job) {
+                pr_write_danger(mut s, "Invalid response")
+            }
+            return pr_write_restack_follow(mut s, mut c, mut job)
+        }
+        if job.stage == "follow-fetch" {
+            if !reply.ok() {
+                pr_write_follow_error(mut s, job, pr_actions_failure_text(reply))
+                return pr_write_refresh_done(mut s, job)
+            }
+            let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.local_location)},\"detail\":\"summary\"}"
+            if !pr_write_issue(mut job, mut c, "getGitStatus", payload, "follow-status") {
+                pr_write_danger(mut s, "Permission denied")
+                return pr_write_refresh_done(mut s, job)
+            }
+            return true
+        }
+        if job.stage == "follow-status" {
+            if !reply.ok() {
+                pr_write_follow_error(mut s, job, pr_actions_failure_text(reply))
+                return pr_write_refresh_done(mut s, job)
+            }
+            let parsed: Option<protocol.GitStatus> = try protocol.git_status(std.json.Cursor.new(reply.data))
+            let .Some(status) = parsed else {
+                pr_write_follow_error(mut s, job, "Invalid response")
+                return pr_write_refresh_done(mut s, job)
+            }
+            let is_layer = for pin in job.pins.clone() {
+                let tracked = "origin/${pin.head_branch}"
+                if status.tracking == tracked { break true }
+            } else { false }
+            if !is_layer || status.behind <= 0 {
+                return pr_write_refresh_done(mut s, job)
+            }
+            let payload = "{\"projectLocation\":${GitRefreshLocation.json(job.local_location)},\"remote\":\"origin\"}"
+            if !pr_write_issue(mut job, mut c, "gitPullRebase", payload, "follow-pull") {
+                pr_write_danger(mut s, "Permission denied")
+                return pr_write_refresh_done(mut s, job)
+            }
+            return true
+        }
+        if job.stage == "follow-pull" {
+            if !reply.ok() {
+                pr_write_follow_error(mut s, job, pr_actions_failure_text(reply))
+                return pr_write_refresh_done(mut s, job)
+            }
+            return pr_write_refresh_done(mut s, job)
+        }
+        return false
+    }
+    if job.kind == "merge-stack" {
+        if !pr_write_row_current(s, job) { return false }
+        if !reply.ok() {
+            pr_write_danger(mut s, pr_actions_failure_text(reply))
+            return false
+        }
+        let parsed = protocol.pr_flow_decode_merge_stack_result(reply.data)
+        let .Some(result) = parsed else {
+            pr_write_danger(mut s, "Invalid response")
+            return false
+        }
+        if result.status == "queued" {
+            if result.queued_number is .Some(number) {
+                pr_write_info(mut s, "Stack merge paused: #$number is in the merge queue.")
+            } else {
+                pr_write_info(mut s, "Stack merge queued.")
+            }
+        } else if result.status == "merged" {
+            pr_write_success(mut s, "Merged ${result.completed_numbers.len()} pull request(s).")
+        } else {
+            pr_write_info(mut s, "Merged ${result.completed_numbers.len()} layer(s). Refresh to check status.")
+        }
+        s.refresh_count += 1
+        s.revision += 1
+        return false
+    }
+    false
+}

@@ -19,7 +19,7 @@ priv fn changes_tab(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: b
                 if target.side=="LEFT" {hero.text(mut v,"old",s.catalog.text("Old side"),t,hero.Text {size:11.0,muted:true})}
                 app_button(s,mut v,"all",s.catalog.text("All changes"),t,hero.Button {size:.Sm,variant:.Tertiary,radius:.Sm},.PullRequests(.ClearFocus))
             }
-            if p.focus.loading {utility_loader(mut v,"loading",s.catalog.text("Loading"),t,false);return}
+            if p.focus.loading {utility_loader(s, mut v,"loading",s.catalog.text("Loading"),t,false);return}
             if p.focus.failed {
                 hero.field_error(mut v,"failure",s.catalog.text("Unable to load diff."),t)
                 app_button(s,mut v,"retry",s.catalog.text("Retry"),t,hero.Button {size:.Sm,variant:.Tertiary},

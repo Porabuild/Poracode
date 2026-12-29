@@ -1,0 +1,357 @@
+namespace protocol
+
+/// Host-owned managed speech engine setup, catalog and model-preparation
+/// procedure. Requests are projected through the checked-in v3 contract.
+pub const SPEECH_SETUP_PROCEDURE: str = "hexVoice"
+/// The settings panel refreshes host setup every two seconds while mounted.
+pub const SPEECH_SETUP_POLL_MS: u64 = 2000
+/// Older hosts without `supportsWait` are polled at this cadence.
+pub const SPEECH_SETUP_JOB_POLL_MS: u64 = 400
+/// Preparation has no audio upload, so the tracked job deadline is 21 minutes.
+pub const SPEECH_SETUP_PREPARE_TIMEOUT_MS: u64 = 1260000
+pub const SPEECH_SETUP_ENGINE_PROGRESS_LABEL: str = "Engine installation progress"
+pub const SPEECH_SETUP_MODEL_PROGRESS_LABEL: str = "Model preparation progress"
+
+@derive(Copy, Eq)
+pub enum SpeechSetupEngineState { Missing, Installed, Installing, Unsupported, Error }
+
+@derive(Copy, Eq)
+pub enum SpeechSetupSource { Unset, Managed, External }
+
+@derive(Copy, Eq)
+pub enum SpeechSetupPrepPhase { Preparing, Done, Error }
+
+@derive(Copy, Eq)
+pub enum SpeechSetupJobPhase { Uploading, Preparing, Loading, Transcribing, Done }
+
+@derive(Copy, Eq)
+pub enum SpeechSetupErrorCode {
+    Unavailable, Busy, InvalidRequest, NotReady, Failed, Cancelled, Timeout,
+    Disconnected, Incompatible, Unsupported, DownloadFailed, Integrity, PermissionDenied
+}
+
+pub struct SpeechSetupEngine {
+    pub state: SpeechSetupEngineState = .Missing
+    pub source: SpeechSetupSource = .Unset
+    pub version: Option<str> = .None
+    pub available_version: str = ""
+    pub download_bytes: Option<u64> = .None
+    pub progress: Option<f64> = .None
+    pub error: Option<SpeechSetupErrorCode> = .None
+}
+
+pub struct SpeechSetupPreparation {
+    pub id: str = ""
+    pub model: str = ""
+    pub language: str = ""
+    pub phase: SpeechSetupPrepPhase = .Preparing
+    pub progress: Option<f64> = .None
+    pub error: Option<SpeechSetupErrorCode> = .None
+}
+
+pub struct SpeechSetupInfo {
+    pub host_name: str = ""
+    pub platform: str = ""
+    pub arch: str = ""
+    pub engine: SpeechSetupEngine = SpeechSetupEngine {}
+    pub preparation: Option<SpeechSetupPreparation> = .None
+}
+
+pub struct SpeechSetupModel {
+    pub id: str = ""
+    pub name: str = ""
+    pub installed: bool = false
+    pub verified: bool = false
+    pub download_bytes: Option<u64> = .None
+    pub languages: Vec<str> = []
+    pub supports_language_detection: bool = false
+}
+
+pub struct SpeechSetupJob {
+    pub id: str = ""
+    pub phase: SpeechSetupJobPhase = .Preparing
+    pub progress: Option<f64> = .None
+    pub transcript: Option<str> = .None
+    pub supports_wait: bool = false
+}
+
+pub enum SpeechSetupResponse {
+    Setup { setup: SpeechSetupInfo }
+    Catalog { models: Vec<SpeechSetupModel> }
+    Job { job: SpeechSetupJob }
+    Cancelled
+    Error { code: SpeechSetupErrorCode }
+}
+
+pub fn speech_setup_error_code_from_name(name: str) -> Option<SpeechSetupErrorCode> {
+    match name {
+        "unavailable" => .Some(.Unavailable)
+        "busy" => .Some(.Busy)
+        "invalid_request" => .Some(.InvalidRequest)
+        "not_ready" => .Some(.NotReady)
+        "failed" => .Some(.Failed)
+        "cancelled" => .Some(.Cancelled)
+        "timeout" => .Some(.Timeout)
+        "disconnected" => .Some(.Disconnected)
+        "incompatible" => .Some(.Incompatible)
+        "unsupported" => .Some(.Unsupported)
+        "download_failed" => .Some(.DownloadFailed)
+        "integrity" => .Some(.Integrity)
+        "permission_denied" => .Some(.PermissionDenied)
+        _ => .None
+    }
+}
+
+pub fn speech_setup_error_code_name(code: SpeechSetupErrorCode) -> str {
+    match code {
+        .Unavailable => "unavailable"
+        .Busy => "busy"
+        .InvalidRequest => "invalid_request"
+        .NotReady => "not_ready"
+        .Failed => "failed"
+        .Cancelled => "cancelled"
+        .Timeout => "timeout"
+        .Disconnected => "disconnected"
+        .Incompatible => "incompatible"
+        .Unsupported => "unsupported"
+        .DownloadFailed => "download_failed"
+        .Integrity => "integrity"
+        .PermissionDenied => "permission_denied"
+    }
+}
+
+pub fn speech_setup_request_setup() -> str { "{\"action\":\"setup\"}" }
+pub fn speech_setup_request_install() -> str { "{\"action\":\"install\"}" }
+pub fn speech_setup_request_cancel_install() -> str { "{\"action\":\"cancel_install\"}" }
+pub fn speech_setup_request_remove_engine() -> str { "{\"action\":\"remove_engine\"}" }
+
+/// Language is bounded to the host schema's 1..32 range before encoding.
+pub fn speech_setup_request_list(language: str) -> Option<str> {
+    if !bounded_length(language, 1, 32) { return .None }
+    .Some("{\"action\":\"list\",\"language\":${std.json.encode(language)}}")
+}
+
+/// The caller supplies a fresh random UUID; the host treats it as the job's
+/// owner credential and never lists it.
+pub fn speech_setup_request_prepare(id: str, model: str, language: str) -> Option<str> {
+    if !uuid(id) || !bounded_length(model, 1, 128) || !bounded_length(language, 1, 32) {
+        return .None
+    }
+    .Some("{\"action\":\"prepare\",\"id\":${std.json.encode(id)},\"model\":${std.json.encode(model)},\"language\":${std.json.encode(language)}}")
+}
+
+pub fn speech_setup_request_cancel(id: str) -> Option<str> {
+    if !uuid(id) { return .None }
+    .Some("{\"action\":\"cancel\",\"id\":${std.json.encode(id)}}")
+}
+
+pub fn speech_setup_request_wait(id: str) -> Option<str> {
+    if !uuid(id) { return .None }
+    .Some("{\"action\":\"wait\",\"id\":${std.json.encode(id)}}")
+}
+
+pub fn speech_setup_request_status(id: str) -> Option<str> {
+    if !uuid(id) { return .None }
+    .Some("{\"action\":\"status\",\"id\":${std.json.encode(id)}}")
+}
+
+priv fn speech_setup_priv_text(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    row.field(key)?.as_str()?
+}
+
+priv fn speech_setup_priv_nullable_text(row: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let value = row.field(key)?
+    if value.kind()? is .Null { return .None }
+    .Some(value.as_str()?)
+}
+
+priv fn speech_setup_priv_nullable_bytes(row: std.json.Cursor, key: str) -> Option<u64>
+    fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?
+    if value.kind()? is .Null { return .None }
+    let n = value.as_f64()?
+    if !std.f64.is_finite(n) || n < 0.0 || std.f64.floor(n) != n { fail .Invalid }
+    .Some(n.to_u64())
+}
+
+priv fn speech_setup_priv_optional_text(row: std.json.Cursor, key: str) -> Option<str>
+    fails { std.json.Bad } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    .Some(value.as_str()?)
+}
+
+priv fn speech_setup_priv_optional_progress(row: std.json.Cursor, key: str) -> Option<f64>
+    fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    let n = value.as_f64()?
+    if !std.f64.is_finite(n) || n < 0.0 || n > 100.0 { fail .Invalid }
+    .Some(n)
+}
+
+priv fn speech_setup_priv_optional_error(row: std.json.Cursor, key: str)
+    -> Option<SpeechSetupErrorCode> fails { std.json.Bad, Rejection } {
+    let .Some(value) = row.get_field(key)? else { return .None }
+    let name = value.as_str()?
+    let .Some(code) = speech_setup_error_code_from_name(name) else { fail .Invalid }
+    .Some(code)
+}
+
+priv fn speech_setup_priv_engine_state(name: str) -> SpeechSetupEngineState fails { Rejection } {
+    match name {
+        "missing" => .Missing
+        "installed" => .Installed
+        "installing" => .Installing
+        "unsupported" => .Unsupported
+        "error" => .Error
+        _ => fail .Invalid
+    }
+}
+
+priv fn speech_setup_priv_source(name: Option<str>) -> SpeechSetupSource fails { Rejection } {
+    let .Some(value) = name else { return .Unset }
+    match value {
+        "managed" => .Managed
+        "external" => .External
+        _ => fail .Invalid
+    }
+}
+
+priv fn speech_setup_priv_job_phase(name: str) -> SpeechSetupJobPhase fails { Rejection } {
+    match name {
+        "uploading" => .Uploading
+        "preparing" => .Preparing
+        "loading" => .Loading
+        "transcribing" => .Transcribing
+        "done" => .Done
+        _ => fail .Invalid
+    }
+}
+
+priv fn speech_setup_priv_prep_phase(name: str) -> SpeechSetupPrepPhase fails { Rejection } {
+    match name {
+        "preparing" => .Preparing
+        "done" => .Done
+        "error" => .Error
+        _ => fail .Invalid
+    }
+}
+
+priv fn speech_setup_priv_engine(row: std.json.Cursor) -> SpeechSetupEngine
+    fails { std.json.Bad, Rejection } {
+    let state = speech_setup_priv_engine_state(speech_setup_priv_text(row, "state")?)?
+    let source_value = speech_setup_priv_nullable_text(row, "source")?
+    let source = speech_setup_priv_source(source_value)?
+    let version = speech_setup_priv_nullable_text(row, "version")?
+    let available_version = speech_setup_priv_text(row, "availableVersion")?
+    let download_bytes = speech_setup_priv_nullable_bytes(row, "downloadBytes")?
+    let progress = speech_setup_priv_optional_progress(row, "progress")?
+    let error = speech_setup_priv_optional_error(row, "error")?
+    SpeechSetupEngine {
+        state, source, version: move version, available_version: move available_version
+        download_bytes, progress, error
+    }
+}
+
+priv fn speech_setup_priv_preparation(row: std.json.Cursor) -> SpeechSetupPreparation
+    fails { std.json.Bad, Rejection } {
+    let id = speech_setup_priv_text(row, "id")?
+    if id.is_empty() { fail .Invalid }
+    let model = speech_setup_priv_text(row, "model")?
+    if !bounded_length(model, 1, 128) { fail .Invalid }
+    let language = speech_setup_priv_text(row, "language")?
+    if !bounded_length(language, 1, 32) { fail .Invalid }
+    let phase = speech_setup_priv_prep_phase(speech_setup_priv_text(row, "phase")?)?
+    let progress = speech_setup_priv_optional_progress(row, "progress")?
+    let error = speech_setup_priv_optional_error(row, "error")?
+    SpeechSetupPreparation { id: move id, model: move model, language: move language, phase, progress, error }
+}
+
+priv fn speech_setup_priv_setup(row: std.json.Cursor) -> SpeechSetupInfo
+    fails { std.json.Bad, Rejection } {
+    let host_name = speech_setup_priv_text(row, "hostName")?
+    let platform = speech_setup_priv_text(row, "platform")?
+    let arch = speech_setup_priv_text(row, "arch")?
+    let engine = speech_setup_priv_engine(row.field("engine")?)?
+    let prep_row = row.field("preparation")?
+    let preparation: Option<SpeechSetupPreparation> = if prep_row.kind()? is .Null {
+        .None
+    } else {
+        .Some(speech_setup_priv_preparation(prep_row)?)
+    }
+    SpeechSetupInfo {
+        host_name: move host_name, platform: move platform, arch: move arch
+        engine: move engine, preparation
+    }
+}
+
+priv fn speech_setup_priv_model(row: std.json.Cursor) -> SpeechSetupModel
+    fails { std.json.Bad, Rejection } {
+    let id = speech_setup_priv_text(row, "id")?
+    let name = speech_setup_priv_text(row, "name")?
+    let installed = row.field("installed")?.as_bool()?
+    let verified = row.field("verified")?.as_bool()?
+    let download_bytes = speech_setup_priv_nullable_bytes(row, "downloadBytes")?
+    let language_row = row.field("languages")?
+    if !(language_row.kind()? is .Array) { fail .Invalid }
+    let languages: Vec<str> = []
+    while language_row.next_elem()? is .Some(item) {
+        if languages.len() >= 4096 { fail .Limit }
+        languages.push(item.as_str()?)
+    }
+    let supports_language_detection = row.field("supportsLanguageDetection")?.as_bool()?
+    SpeechSetupModel {
+        id: move id, name: move name, installed, verified, download_bytes
+        languages: move languages, supports_language_detection
+    }
+}
+
+priv fn speech_setup_priv_job(row: std.json.Cursor) -> SpeechSetupJob
+    fails { std.json.Bad, Rejection } {
+    let id = speech_setup_priv_text(row, "id")?
+    if id.is_empty() { fail .Invalid }
+    let phase = speech_setup_priv_job_phase(speech_setup_priv_text(row, "phase")?)?
+    let progress = speech_setup_priv_optional_progress(row, "progress")?
+    let transcript = speech_setup_priv_optional_text(row, "transcript")?
+    let wait_field = row.get_field("supportsWait")?
+    let supports_wait = if wait_field is .Some(value) {
+        if !value.as_bool()? { fail .Invalid }
+        true
+    } else { false }
+    SpeechSetupJob { id: move id, phase, progress, transcript, supports_wait }
+}
+
+/// Decode one contract-projected `hexVoice` result. Any unexpected shape or
+/// error code rejects instead of being treated as a legacy response.
+pub fn speech_setup_parse_response(raw: str) -> SpeechSetupResponse
+    fails { std.json.Bad, Rejection } {
+    if raw.len() > 8388608 { fail .Limit }
+    let row = std.json.Cursor.new(raw)
+    let kind = speech_setup_priv_text(row, "kind")?
+    match kind {
+        "setup" => {
+            let setup = speech_setup_priv_setup(row.field("setup")?)?
+            .Setup { setup: move setup }
+        }
+        "catalog" => {
+            let list = row.field("models")?
+            if !(list.kind()? is .Array) { fail .Invalid }
+            let models: Vec<SpeechSetupModel> = []
+            while list.next_elem()? is .Some(item) {
+                if models.len() >= 4096 { fail .Limit }
+                models.push(speech_setup_priv_model(item)?)
+            }
+            .Catalog { models: move models }
+        }
+        "job" => {
+            let job = speech_setup_priv_job(row.field("job")?)?
+            .Job { job: move job }
+        }
+        "cancelled" => .Cancelled
+        "error" => {
+            let code = speech_setup_error_code_from_name(speech_setup_priv_text(row, "code")?)
+            let .Some(value) = code else { fail .Invalid }
+            .Error { code: value }
+        }
+        _ => fail .Invalid
+    }
+}

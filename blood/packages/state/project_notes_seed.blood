@@ -1,0 +1,85 @@
+/// One-shot composer seeds created from to-do items or selected note text.
+/// A new thread is only opened after a non-blank seed is stored; repeated
+/// seeds replace the pending seed and advance its nonce so consumers re-fire.
+namespace state
+
+pub struct ProjectNotesSeedOptions {
+    pub bind_leading_skill: bool = false
+    pub leading_skill_plugin_id: str = ""
+    pub enable_mcp_server_ids: Vec<str> = []
+}
+
+pub struct ProjectNotesSeed {
+    pub text: str = ""
+    pub nonce: u64 = 0
+    pub bind_leading_skill: bool = false
+    pub leading_skill_plugin_id: str = ""
+    pub enable_mcp_server_ids: Vec<str> = []
+}
+
+pub struct ProjectNotesSeedEntry {
+    pub project_id: str = ""
+    pub seed: ProjectNotesSeed = ProjectNotesSeed {}
+}
+
+pub struct ProjectNotesSeedStore {
+    pub entries: Vec<ProjectNotesSeedEntry> = []
+}
+
+pub fn ProjectNotesSeedStore.new() -> ProjectNotesSeedStore {
+    ProjectNotesSeedStore {}
+}
+
+priv fn pn_seed_index(s: ProjectNotesSeedStore, project_id: str) -> Option<u64> {
+    s.entries.find_index { entry => entry.project_id == project_id }
+}
+
+pub fn ProjectNotesSeedStore.seed(s: ProjectNotesSeedStore, project_id: str) -> Option<ProjectNotesSeed> {
+    let .Some(index) = pn_seed_index(s, project_id) else { return .None }
+    .Some(s.entries[index].seed.clone())
+}
+
+pub fn ProjectNotesSeedStore.set_composer_seed(
+    mut s: ProjectNotesSeedStore,
+    project_id: str,
+    text: str,
+    options: ProjectNotesSeedOptions,
+) -> bool {
+    let trimmed = protocol.trim_js(text)
+    if trimmed.is_empty() { return false }
+    let previous = s.seed(project_id)
+    let prev_nonce = match previous {
+        .Some(seed) => seed.nonce,
+        .None => 0
+    }
+    let next_seed = ProjectNotesSeed {
+        text: move trimmed,
+        nonce: prev_nonce + 1,
+        bind_leading_skill: options.bind_leading_skill,
+        leading_skill_plugin_id: options.leading_skill_plugin_id.clone(),
+        enable_mcp_server_ids: options.enable_mcp_server_ids.clone(),
+    }
+    let .Some(index) = pn_seed_index(s, project_id) else {
+        s.entries.push(ProjectNotesSeedEntry { project_id: project_id.clone(), seed: move next_seed })
+        return true
+    }
+    s.entries[index].seed = move next_seed
+    true
+}
+
+pub fn ProjectNotesSeedStore.clear_composer_seed(mut s: ProjectNotesSeedStore, project_id: str) -> bool {
+    let .Some(index) = pn_seed_index(s, project_id) else { return false }
+    let _ = s.entries.try_remove(index)
+    true
+}
+
+/// Store a trimmed seed and report whether the caller should open a new
+/// thread for `project_id`. Blank text changes nothing.
+pub fn project_notes_new_thread_from_text(
+    mut seeds: ProjectNotesSeedStore,
+    project_id: str,
+    text: str,
+    options: ProjectNotesSeedOptions,
+) -> bool {
+    seeds.set_composer_seed(project_id, text, options)
+}

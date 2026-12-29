@@ -1,0 +1,434 @@
+namespace state
+
+priv struct DaWinTestStorage {
+    entries: Vec<DraftAssetsStorageEntry> = []
+}
+
+priv fn DaWinTestStorage.get(storage: DaWinTestStorage, key: str) -> Option<str> {
+    for entry in storage.entries {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+priv fn DaWinTestStorage.has_key(storage: DaWinTestStorage, key: str) -> bool {
+    storage.get(key) is .Some(_)
+}
+
+priv fn DaWinTestStorage.set(mut storage: DaWinTestStorage, key: str, value: str) {
+    for i in 0..storage.entries.len() {
+        if storage.entries[i].key == key {
+            storage.entries[i].value = value.clone()
+            return
+        }
+    }
+    storage.entries.push(DraftAssetsStorageEntry { key: key.clone(), value: value.clone() })
+}
+
+priv fn DaWinTestStorage.remove(mut storage: DaWinTestStorage, key: str) -> bool {
+    for i in 0..storage.entries.len() {
+        if storage.entries[i].key == key {
+            let _ = storage.entries.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+priv fn DaWinTestStorage.snapshot(storage: DaWinTestStorage) -> Vec<DraftAssetsStorageEntry> {
+    storage.entries.clone()
+}
+
+priv fn da_win_test_count(effects: Vec<DraftAssetsWindowEffect>,
+    kind: DraftAssetsWindowEffectKind) -> u64 {
+    let count = 0
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn da_win_test_effect(effects: Vec<DraftAssetsWindowEffect>,
+    kind: DraftAssetsWindowEffectKind) -> Option<DraftAssetsWindowEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn da_win_test_asset_effect(effects: Vec<DraftAssetsEffect>,
+    kind: DraftAssetsEffectKind) -> Option<DraftAssetsEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn da_win_test_asset_count(effects: Vec<DraftAssetsEffect>,
+    kind: DraftAssetsEffectKind) -> u64 {
+    let count = 0
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+priv fn da_win_test_reap_request(effects: Vec<DraftAssetsWindowEffect>, key: str)
+    -> Option<DraftAssetsWindowEffect> {
+    for effect in effects {
+        if effect.kind == .RequestLock && effect.purpose == "reap" && effect.key == key {
+            return .Some(effect.clone())
+        }
+    }
+    .None
+}
+
+priv fn da_win_test_apply_storage(mut storage: DaWinTestStorage,
+    effects: Vec<DraftAssetsWindowEffect>) {
+    for effect in effects {
+        if effect.kind == .StorageSet { storage.set(effect.key, effect.value) }
+        else if effect.kind == .StorageRemove { let _ = storage.remove(effect.key) }
+    }
+}
+
+priv fn da_win_test_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    move out
+}
+
+priv fn da_win_test_register_current(mut storage: DaWinTestStorage,
+    mut window: DraftAssetsWindow) -> u64 {
+    draft_assets_window_register(mut window)
+    let effects = draft_assets_window_take_effects(mut window)
+    da_win_test_apply_storage(mut storage, effects)
+    let token = match da_win_test_effect(effects, .RequestLock) {
+        .Some(request) => request.token,
+        .None => 0
+    }
+    if token != 0 {
+        let _ = draft_assets_window_complete_register_lock(mut window, token, true)
+        let grant = draft_assets_window_take_effects(mut window)
+        da_win_test_apply_storage(mut storage, grant)
+    }
+    token
+}
+
+test "draft asset windows reap a crashed window only when its browser lifetime lock is available" {
+    let storage = DaWinTestStorage {}
+    let crashed_key = protocol.draft_assets_window_lease_key("crashed")
+    let live_key = protocol.draft_assets_window_lease_key("live")
+    let legacy_key = protocol.draft_assets_window_lease_key("legacy")
+    let future_key = protocol.draft_assets_window_lease_key("future")
+    let crashed_marker = protocol.draft_assets_window_marker_json("crashed")
+    let live_marker = protocol.draft_assets_window_marker_json("live")
+    let future_marker = "{\"formatVersion\":99,\"lockName\":\"future\"}"
+    storage.set(crashed_key, crashed_marker)
+    storage.set(live_key, live_marker)
+    storage.set(legacy_key, "active")
+    storage.set(future_key, future_marker)
+    let window = draft_assets_window_new("current")
+    let op = draft_assets_window_reconcile_begin(mut window, storage.snapshot())
+    let begin_effects = draft_assets_window_take_effects(mut window)
+    assert da_win_test_count(begin_effects, .StorageSet) == 1
+    let .Some(register_request) = da_win_test_effect(begin_effects, .RequestLock) else {
+        assert false
+        return
+    }
+    assert register_request.purpose == "register" && !register_request.if_available
+    da_win_test_apply_storage(mut storage, begin_effects)
+    assert storage.has_key(window.key)
+    assert draft_assets_window_reconcile_pending(window, op)
+    assert draft_assets_window_complete_register_lock(mut window, register_request.token, true)
+    let scan_effects = draft_assets_window_take_effects(mut window)
+    da_win_test_apply_storage(mut storage, scan_effects)
+    let own_marker = storage.get(window.key)
+    assert own_marker is .Some(value) &&
+        value == protocol.draft_assets_window_marker_json("current")
+    assert da_win_test_count(scan_effects, .RequestLock) == 2
+    let crashed_request = da_win_test_reap_request(scan_effects, crashed_key)
+    let live_request = da_win_test_reap_request(scan_effects, live_key)
+    assert crashed_request is .Some(crashed) && crashed.if_available
+    assert live_request is .Some(live) && live.if_available
+    assert da_win_test_reap_request(scan_effects, legacy_key) is .None
+    assert da_win_test_reap_request(scan_effects, future_key) is .None
+    let .Some(crashed_request) = crashed_request else { assert false; return }
+    let .Some(live_request) = live_request else { assert false; return }
+    // Crashed window's lifetime lock is available; live window's lock is held.
+    assert draft_assets_window_complete_reap_lock(mut window, crashed_request.token,
+        DraftAssetsReapProbe { lock_available: true, current_present: true,
+            current_raw: crashed_marker.clone() })
+    let remove_effects = draft_assets_window_take_effects(mut window)
+    assert da_win_test_count(remove_effects, .StorageRemove) == 1
+    da_win_test_apply_storage(mut storage, remove_effects)
+    assert !storage.has_key(crashed_key)
+    assert draft_assets_window_reconcile_pending(window, op)
+    assert draft_assets_window_complete_reap_lock(mut window, live_request.token,
+        DraftAssetsReapProbe {})
+    let after_live = draft_assets_window_take_effects(mut window)
+    assert da_win_test_count(after_live, .StorageRemove) == 0
+    let result = draft_assets_window_reconcile_result(window, op)
+    assert result is .Some(done) && done.removed
+    let live_value = storage.get(live_key)
+    assert live_value is .Some(value) && value == live_marker
+    let legacy_value = storage.get(legacy_key)
+    assert legacy_value is .Some(value) && value == "active"
+    let future_value = storage.get(future_key)
+    assert future_value is .Some(value) && value == future_marker
+    assert !draft_assets_window_complete_reap_lock(mut window, live_request.token,
+        DraftAssetsReapProbe { lock_available: true, current_present: true,
+            current_raw: live_marker.clone() })
+}
+
+test "draft asset windows keep newly saved bytes under custody while a second window waits for its lock" {
+    let storage = DaWinTestStorage {}
+    let assets_a = draft_assets_new("window-a")
+    draft_assets_window_register(mut assets_a.window)
+    let register_a = draft_assets_take_window_effects(mut assets_a)
+    da_win_test_apply_storage(mut storage, register_a)
+    let .Some(request_a) = da_win_test_effect(register_a, .RequestLock) else {
+        assert false
+        return
+    }
+    assert draft_assets_window_complete_register_lock(mut assets_a.window, request_a.token, true)
+    let grant_a = draft_assets_take_window_effects(mut assets_a)
+    da_win_test_apply_storage(mut storage, grant_a)
+    assert draft_assets_window_owns_only_active(mut assets_a.window, storage.snapshot())
+    let assets_b = draft_assets_new("window-b")
+    let bytes = da_win_test_bytes("owned bytes")
+    let file = DraftAssetsFile {
+        asset_id: "asset-1",
+        name: "image.png",
+        blob: DraftAssetsInputBlob {
+            size: 11,
+            mime_type: "image/png",
+            data: bytes.clone()
+        }
+    }
+    let staged = draft_assets_stage(mut assets_b, file)
+    assert staged.ok && staged.path == "poracode-draft-asset:asset-1/image.png"
+    let register_b = draft_assets_take_window_effects(mut assets_b)
+    da_win_test_apply_storage(mut storage, register_b)
+    let .Some(request_b) = da_win_test_effect(register_b, .RequestLock) else {
+        assert false
+        return
+    }
+    assert request_b.purpose == "register" && draft_assets_window_registration_pending(assets_b.window)
+    let b_marker = storage.get(assets_b.window.key)
+    assert b_marker is .Some(value) && value == "active"
+    // The second window is still waiting for its lock; its marker blocks A.
+    assert !draft_assets_window_owns_only_active(mut assets_a.window, storage.snapshot())
+    let asset_effects = draft_assets_take_effects(mut assets_b)
+    let .Some(inline) = da_win_test_asset_effect(asset_effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_inline_bytes(mut assets_b, inline.token, true, bytes, "")
+    let flow = draft_assets_take_effects(mut assets_b)
+    let .Some(write) = da_win_test_asset_effect(flow, .WriteRecord) else {
+        assert false
+        return
+    }
+    let stored = write.record.clone()
+    assert draft_assets_complete_write(mut assets_b, write.token, true, "")
+    let saved = draft_assets_save_outcome(assets_b, staged.save_token)
+    assert saved is .Some(outcome) && outcome.ok
+    assert draft_assets_pending_save(assets_b, staged.path) is .None
+    let read_token = draft_assets_read_request(mut assets_b, staged.path)
+    let read_effects = draft_assets_take_effects(mut assets_b)
+    assert da_win_test_asset_count(read_effects, .ReadRecord) == 1
+    assert draft_assets_complete_read(mut assets_b, read_token, true, stored, "")
+    let read = draft_assets_read_outcome(assets_b, read_token)
+    assert read is .Some(outcome) && outcome.ok && outcome.asset.data == bytes
+    // A still cannot reclaim while B's active marker waits for its lock grant.
+    assert !draft_assets_window_owns_only_active(mut assets_a.window, storage.snapshot())
+    assert draft_assets_window_complete_register_lock(mut assets_b.window, request_b.token, true)
+    let grant_b = draft_assets_take_window_effects(mut assets_b)
+    da_win_test_apply_storage(mut storage, grant_b)
+    let marker_b = storage.get(assets_b.window.key)
+    assert marker_b is .Some(value) &&
+        value == protocol.draft_assets_window_marker_json("window-b")
+    draft_assets_window_retire(mut assets_b.window)
+    let retire_b = draft_assets_take_window_effects(mut assets_b)
+    da_win_test_apply_storage(mut storage, retire_b)
+    draft_assets_window_retire(mut assets_a.window)
+    let retire_a = draft_assets_take_window_effects(mut assets_a)
+    da_win_test_apply_storage(mut storage, retire_a)
+    assert storage.entries.is_empty()
+}
+
+test "draft asset windows journal and retire custody in one pagehide callback" {
+    let storage = DaWinTestStorage {}
+    let window = draft_assets_window_new("window-a")
+    draft_assets_window_register(mut window)
+    let register_effects = draft_assets_window_take_effects(mut window)
+    da_win_test_apply_storage(mut storage, register_effects)
+    let .Some(request) = da_win_test_effect(register_effects, .RequestLock) else {
+        assert false
+        return
+    }
+    assert draft_assets_window_complete_register_lock(mut window, request.token, true)
+    let grant = draft_assets_window_take_effects(mut window)
+    da_win_test_apply_storage(mut storage, grant)
+    let own_key = window.key.clone()
+    assert storage.has_key(own_key)
+    let flusher_token = draft_assets_window_register_close_flusher(mut window, 101)
+    assert flusher_token != 0
+    draft_assets_window_dispatch_pagehide(mut window, false)
+    let effects = draft_assets_window_take_effects(mut window)
+    let protected_during_journal = false
+    let journal_saved = false
+    let released = false
+    for effect in effects {
+        if effect.kind == .RunCloseFlusher {
+            if effect.flusher_id == 101 {
+                let marker_present = storage.has_key(own_key)
+                assert marker_present
+                if marker_present { protected_during_journal = true }
+                storage.set("fixture-close-journal", "saved")
+                journal_saved = true
+            }
+        } else if effect.kind == .StorageRemove {
+            assert effect.key == own_key
+            let _ = storage.remove(effect.key)
+        } else if effect.kind == .ReleaseLock {
+            assert effect.lock_name == window.lock_name
+            released = true
+        }
+    }
+    assert protected_during_journal && journal_saved && released
+    assert !storage.has_key(own_key)
+    let journal = storage.get("fixture-close-journal")
+    let later_listener_saw = journal is .Some(value) && value == "saved" &&
+        !storage.has_key(own_key)
+    assert later_listener_saw
+    assert !draft_assets_window_is_registered(window)
+    assert !draft_assets_window_lock_held(window)
+    assert draft_assets_window_unregister_close_flusher(mut window, flusher_token)
+}
+
+test "draft asset windows preserve markers on lock denial, mutation, missing locks and persisted pagehide" {
+    let storage = DaWinTestStorage {}
+    // Lock denial keeps the active marker and never reports a held lock.
+    let denied = draft_assets_window_new("denied")
+    draft_assets_window_register(mut denied)
+    let denied_effects = draft_assets_window_take_effects(mut denied)
+    da_win_test_apply_storage(mut storage, denied_effects)
+    let .Some(denied_request) = da_win_test_effect(denied_effects, .RequestLock) else {
+        assert false
+        return
+    }
+    assert draft_assets_window_complete_register_lock(mut denied, denied_request.token, false)
+    let denied_fallback = draft_assets_window_take_effects(mut denied)
+    da_win_test_apply_storage(mut storage, denied_fallback)
+    assert draft_assets_window_is_registered(denied)
+    assert !draft_assets_window_lock_held(denied)
+    let denied_marker = storage.get(denied.key)
+    assert denied_marker is .Some(value) && value == "active"
+    assert draft_assets_window_owns_only_active(mut denied, storage.snapshot())
+    draft_assets_window_retire(mut denied)
+    let _ = draft_assets_window_take_effects(mut denied)
+    let _ = storage.remove(denied.key)
+    // A marker changed after the probe snapshot is not removed.
+    let crashed_key = protocol.draft_assets_window_lease_key("crashed")
+    let crashed_marker = protocol.draft_assets_window_marker_json("crashed")
+    storage.set(crashed_key, crashed_marker)
+    let mutated = draft_assets_window_new("mutated")
+    let op = draft_assets_window_reconcile_begin(mut mutated, storage.snapshot())
+    let mutated_effects = draft_assets_window_take_effects(mut mutated)
+    da_win_test_apply_storage(mut storage, mutated_effects)
+    let .Some(register_request) = da_win_test_effect(mutated_effects, .RequestLock) else {
+        assert false
+        return
+    }
+    assert draft_assets_window_complete_register_lock(mut mutated, register_request.token, true)
+    let scan_effects = draft_assets_window_take_effects(mut mutated)
+    da_win_test_apply_storage(mut storage, scan_effects)
+    let .Some(reap) = da_win_test_reap_request(scan_effects, crashed_key) else {
+        assert false
+        return
+    }
+    assert draft_assets_window_complete_reap_lock(mut mutated, reap.token,
+        DraftAssetsReapProbe { lock_available: true, current_present: true,
+            current_raw: "{\"formatVersion\":1,\"lockName\":\"changed\"}" })
+    let mutated_finish = draft_assets_window_take_effects(mut mutated)
+    assert da_win_test_count(mutated_finish, .StorageRemove) == 0
+    let mutated_result = draft_assets_window_reconcile_result(mutated, op)
+    assert mutated_result is .Some(done) && !done.removed
+    assert storage.has_key(crashed_key)
+    // No Web Locks manager: reconcile reports false and removes nothing.
+    let unlocked = draft_assets_window_new("unlocked")
+    unlocked.locks_available = false
+    let unlocked_op = draft_assets_window_reconcile_begin(mut unlocked, storage.snapshot())
+    let unlocked_effects = draft_assets_window_take_effects(mut unlocked)
+    assert da_win_test_count(unlocked_effects, .RequestLock) == 0
+    da_win_test_apply_storage(mut storage, unlocked_effects)
+    let unlocked_result = draft_assets_window_reconcile_result(unlocked, unlocked_op)
+    assert unlocked_result is .Some(done) && !done.removed
+    assert storage.has_key(crashed_key)
+    // Disabled window and storage failure stay conservative.
+    let disabled = draft_assets_window_new("disabled")
+    disabled.window_enabled = false
+    draft_assets_window_register(mut disabled)
+    assert draft_assets_window_take_effects(mut disabled).is_empty()
+    assert !draft_assets_window_is_registered(disabled)
+    assert !draft_assets_window_owns_only_active(mut disabled, storage.snapshot())
+    let no_storage = draft_assets_window_new("no-storage")
+    no_storage.storage_available = false
+    draft_assets_window_register(mut no_storage)
+    assert draft_assets_window_take_effects(mut no_storage).is_empty()
+    assert !draft_assets_window_is_registered(no_storage)
+    assert !draft_assets_window_owns_only_active(mut no_storage, storage.snapshot())
+    // Persisted pagehide runs flushers but keeps custody; non-persisted retires it.
+    let persisted = draft_assets_window_new("persisted")
+    let _ = da_win_test_register_current(mut storage, mut persisted)
+    let flusher = draft_assets_window_register_close_flusher(mut persisted, 77)
+    assert flusher != 0
+    draft_assets_window_dispatch_pagehide(mut persisted, true)
+    let persisted_effects = draft_assets_window_take_effects(mut persisted)
+    assert da_win_test_count(persisted_effects, .RunCloseFlusher) == 1
+    assert da_win_test_count(persisted_effects, .StorageRemove) == 0
+    assert da_win_test_count(persisted_effects, .ReleaseLock) == 0
+    assert storage.has_key(persisted.key) && draft_assets_window_lock_held(persisted)
+    assert draft_assets_window_unregister_close_flusher(mut persisted, flusher)
+    draft_assets_window_dispatch_pagehide(mut persisted, false)
+    let final_effects = draft_assets_window_take_effects(mut persisted)
+    assert da_win_test_count(final_effects, .RunCloseFlusher) == 0
+    assert da_win_test_count(final_effects, .StorageRemove) == 1
+    assert da_win_test_count(final_effects, .ReleaseLock) == 1
+    da_win_test_apply_storage(mut storage, final_effects)
+    assert !storage.has_key(persisted.key)
+}
+
+test "draft asset windows ignore late lock grants and re-marking after retirement" {
+    let window = draft_assets_window_new("late")
+    draft_assets_window_register(mut window)
+    let effects = draft_assets_window_take_effects(mut window)
+    let .Some(request) = da_win_test_effect(effects, .RequestLock) else {
+        assert false
+        return
+    }
+    draft_assets_window_retire(mut window)
+    let retire_effects = draft_assets_window_take_effects(mut window)
+    assert da_win_test_count(retire_effects, .StorageRemove) == 1
+    assert da_win_test_count(retire_effects, .ReleaseLock) == 0
+    let old_generation = window.generation
+    assert !draft_assets_window_complete_register_lock(mut window, request.token, true)
+    assert draft_assets_window_take_effects(mut window).is_empty()
+    assert !draft_assets_window_is_registered(window)
+    assert window.generation == old_generation
+    // Re-registering after retirement is allowed with a fresh request token.
+    draft_assets_window_register(mut window)
+    let retry_effects = draft_assets_window_take_effects(mut window)
+    let .Some(retry_request) = da_win_test_effect(retry_effects, .RequestLock) else {
+        assert false
+        return
+    }
+    assert retry_request.token != request.token
+    assert draft_assets_window_complete_register_lock(mut window, request.token, true) == false
+    let rejected = draft_assets_window_take_effects(mut window)
+    assert rejected.is_empty()
+    assert draft_assets_window_complete_register_lock(mut window, retry_request.token, true)
+    let marked = draft_assets_window_take_effects(mut window)
+    assert da_win_test_count(marked, .StorageSet) == 1
+}

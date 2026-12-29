@@ -208,11 +208,26 @@ test "terminal pane opacity follows inactive, launching and reset states and lau
     idle_pane.after_reset()
     assert idle_pane.enabled && idle_pane.visible
     assert h.find("$pane/grid/rows").is_some()
+    // Deliver a real generation-boundary reset through the connection and verify
+    // no reset callback hides or disables the rendered pane.
+    h.model.connection.terminals[0].connection_epoch = h.model.connection.epoch
+    h.model.terminal_hub.bind(h.model.connection)
+    // The next event in order: a gap would ask the host for a fresh snapshot first.
+    let next = h.model.connection.cursor + 1
+    h.model.connection.message(h.model.connection.epoch, h.model.connection.socket,
+        "{\"type\":\"event\",\"seq\":$next,\"event\":{\"type\":\"thread-stream-generation\",\"threadId\":\"thread-fixture-001\",\"generation\":\"gen2\",\"fromCursor\":0}}")?
+    let .Some(rewatch) = h.model.connection.take() else { assert false; return }
+    assert rewatch.operation == "send" && rewatch.body.contains("terminal-watch")
+    h.model.terminal_hub_refresh()
+    h.redraw()
+    assert h.model.terminal_hub.has_reset("thread-fixture-001")
+    assert th_style(h, pane).opacity == 1.0
     assert h.model.connection.take().is_none()
     h.click("$pane/grid")
     h.input(.Commit { text: "a" })
     let .Some(sent) = h.model.connection.take() else { assert false; return }
     assert sent.operation == "terminal-write"
+    assert th_style(h, pane).opacity == 1.0
     h.model.connection.answer(sent.epoch, sent.serial, 200, "{\"ok\":true}", "")?
     h.model.connection.workspace.threads[0].status = "launching"
     h.redraw()
@@ -369,6 +384,9 @@ test "terminal hub right layout hides its duplicate header; global panel uses la
     assert h.click("$right/tabs/row/#0/select/action")
     h.redraw()
     assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some(first)
+    assert h.click("$right/tabs/row/#1/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.tabs.len() == 1
     // Global panel opens in the bottom layout without a project and hides on last tab.
     h.model.terminal_prefs.values.position = "bottom"
     h.model.terminal_hub_toggle_global()
@@ -391,12 +409,22 @@ test "terminal hub right layout hides its duplicate header; global panel uses la
     assert h.model.terminal_hub.tabs.global.tabs.is_empty()
     assert !h.model.terminal_hub.tabs.dev.is_open
     let _ = global_id
-    // Right layout global panel hides its header too.
+    // Right layout global panel hides its header too, and supports add + close controls.
     h.model.terminal_hub_toggle_global()
     h.model.terminal_prefs.values.position = "right"
     h.redraw()
     assert h.find("surface/workspace/panel/terminal-hub/right").is_some()
     assert h.find("surface/workspace/panel/terminal-hub/right/header").is_none()
+    assert h.speak("$right/tabs/row/#0/select/action").contains("~")
+    assert h.click("$right/tabs/new/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 2
+    assert h.click("$right/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.len() == 1 && h.model.terminal_hub.tabs.dev.is_open
+    assert h.click("$right/tabs/row/#0/close/action")
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.tabs.is_empty() && !h.model.terminal_hub.tabs.dev.is_open
 }
 
 test "terminal hub action tabs announce idle/running localized status and close buttons carry tab labels" {
@@ -469,9 +497,11 @@ test "terminal hub mobile layout exposes accessory keys, modifier chords, missin
     assert body2.field("data")?.as_str()? == "\x1b[9;5u"
     h.model.connection.answer(sent2.epoch, sent2.serial, 200, "{\"ok\":true}", "")?
     h.redraw()
-    // Keyboard button toggles focus on the active terminal grid.
+    // Keyboard button toggles focus on the active terminal grid from unfocused state.
     let grid = "$root/surfaces/frame/single/surface/#0/grid"
     let keyboard = "$accessory/keyboard/action"
+    h.model.track_controls(h.scene)
+    assert h.scene.focused() != hero.scene.id(grid)
     assert h.speak(keyboard).contains("Show keyboard")
     assert h.click(keyboard)
     h.redraw()

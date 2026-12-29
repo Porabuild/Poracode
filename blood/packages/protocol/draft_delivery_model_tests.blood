@@ -1,0 +1,107 @@
+namespace protocol
+
+test "draft delivery attachment names decode client asset escapes and keep host paths" {
+    assert draft_delivery_attachment_file_name("poracode-draft-asset:asset-1/Image%201%20%26%202.png") ==
+        "Image 1 & 2.png"
+    assert draft_delivery_attachment_file_name("/repo/notes/a.txt") == "a.txt"
+    assert draft_delivery_attachment_file_name("C:\\repo\\shots\\shot.png") == "shot.png"
+    assert draft_delivery_attachment_file_name("poracode-draft-asset:asset-1/bad%ZZname.bin") ==
+        "bad%ZZname.bin"
+    assert draft_delivery_attachment_file_name("poracode-draft-asset:asset-1/ok%20then%ZZ.bin") ==
+        "ok%20then%ZZ.bin"
+    assert draft_delivery_attachment_file_name("poracode-draft-asset:asset-1/end%2") == "end%2"
+    assert draft_delivery_attachment_file_name("poracode-draft-asset:asset-1/caf%C3%A9.png") == "café.png"
+    assert draft_delivery_is_client_asset("poracode-draft-asset:asset-1/a.png")
+    assert !draft_delivery_is_client_asset("/repo/a.png")
+}
+
+test "draft delivery upload extension and image admission content types follow released rules" {
+    assert draft_delivery_upload_extension("Image 1.png") == "png"
+    assert draft_delivery_upload_extension("archive.TAR.GZ") == "gz"
+    assert draft_delivery_upload_extension("noext") == "bin"
+    assert draft_delivery_upload_extension("a.verylongextensionname17") == "bin"
+    assert draft_delivery_upload_extension("diagram.svg") == "svg"
+    assert draft_delivery_is_image_path("diagram.svg", "application/octet-stream")
+    assert draft_delivery_is_image_path("photo.bin", "image/png")
+    assert !draft_delivery_is_image_path("log.txt", "text/plain")
+    assert draft_delivery_asset_mime("") == "application/octet-stream"
+    assert draft_delivery_asset_mime("image/png") == "image/png"
+    assert draft_delivery_specific_mime("application/octet-stream") == ""
+    assert draft_delivery_specific_mime("text/plain") == "text/plain"
+    assert draft_delivery_admission_content_type("image/png", "image/png", "Image 1.png") == "image/png"
+    assert draft_delivery_admission_content_type("application/octet-stream",
+        "application/octet-stream", "diagram.svg") == "image/svg+xml"
+    assert draft_delivery_admission_content_type("", "image/webp", "x.bin") == "image/webp"
+    assert draft_delivery_admission_content_type("", "", "unknown.bin") == "image/png"
+    assert draft_delivery_mime_for_path("notes.txt") == "text/plain"
+    assert draft_delivery_mime_for_path("script.tsx") == "text/plain"
+    assert draft_delivery_mime_for_path("photo.jpeg") == "image/jpeg"
+    assert draft_delivery_mime_for_path("blob.unknown") == ""
+}
+
+test "draft delivery staged and uploaded segments preserve snapshot metadata" {
+    let staged = draft_delivery_staged_segment("poracode-draft-asset:asset-1/a.png", "image/png")
+    assert staged.kind == "attachment" && staged.path == "poracode-draft-asset:asset-1/a.png"
+    assert staged.mime_type == "image/png" && staged.has_mime
+    let plain = draft_delivery_staged_segment("poracode-draft-asset:asset-1/b.bin", "")
+    assert plain.kind == "attachment" && !plain.has_mime && plain.mime_type.is_empty()
+    let uploaded = draft_delivery_uploaded_segment(plain, "/host/b.bin", "application/octet-stream")
+    assert uploaded.path == "/host/b.bin" && uploaded.mime_type == "application/octet-stream"
+    assert uploaded.has_mime && uploaded.kind == "attachment"
+    assert !plain.has_mime
+    let with_staged: Vec<PromptSegment> = [prompt_text("x"), staged.clone()]
+    let with_uploaded: Vec<PromptSegment> = [prompt_text("x"), uploaded.clone()]
+    assert draft_delivery_has_staged_asset(with_staged)
+    assert !draft_delivery_has_staged_asset(with_uploaded)
+    let duplicate: Vec<PromptSegment> = []
+    duplicate.push(staged.clone())
+    duplicate.push(prompt_text("between"))
+    duplicate.push(staged.clone())
+    duplicate.push(uploaded.clone())
+    assert draft_delivery_segment_asset_paths(duplicate) == ["poracode-draft-asset:asset-1/a.png"]
+    assert draft_delivery_is_image_segment(staged)
+    assert !draft_delivery_is_image_segment(draft_delivery_staged_segment(
+        "poracode-draft-asset:asset-1/notes.txt", "text/plain"))
+}
+
+test "draft delivery target scope fingerprint and content JSON match persisted shapes" {
+    assert draft_delivery_target_json("", "p") == "[\"managed\",\"p\"]"
+    assert draft_delivery_target_json("desktop-1", "p") == "[\"desktop-1\",\"p\"]"
+    assert draft_delivery_scope_json("project", "p") == "[\"project\",\"p\"]"
+    let content = DraftDeliveryContent {
+        segments: [prompt_text("hello")],
+        attachments: [
+            DraftDeliveryAttachment {
+                id: "img", path: "poracode-draft-asset:asset-1/a.png", name: "a.png",
+                is_image: true, mime_type: "image/png", has_mime: true
+            },
+            DraftDeliveryAttachment {
+                id: "file", path: "/repo/notes.txt", name: "notes.txt", is_image: false
+            },
+            DraftDeliveryAttachment {
+                id: "sourced", path: "/repo/shot.png", name: "shot.png", is_image: true,
+                source: DraftDeliverySource { has_source: true }
+            }
+        ]
+    }
+    let encoded = draft_delivery_content_json(content.clone())
+    assert encoded.contains("\"segments\":[{\"kind\":\"text\",\"content\":\"hello\"}]")
+    assert encoded.contains("\"id\":\"img\",\"path\":\"poracode-draft-asset:asset-1/a.png\",\"name\":\"a.png\",\"isImage\":true,\"mimeType\":\"image/png\"")
+    assert encoded.contains("\"id\":\"file\",\"path\":\"/repo/notes.txt\",\"name\":\"notes.txt\",\"isImage\":false}")
+    assert !encoded.contains("\"id\":\"file\",\"path\":\"/repo/notes.txt\",\"name\":\"notes.txt\",\"isImage\":false,\"mimeType\"")
+    assert encoded.contains("\"id\":\"sourced\",\"path\":\"/repo/shot.png\",\"name\":\"shot.png\",\"isImage\":true,\"source\":{}}")
+    let parsed = draft_delivery_content_parse(encoded)?
+    assert parsed.attachments[2].source.has_source
+    assert !parsed.attachments[1].source.has_source
+    assert draft_delivery_content_json(parsed) == encoded
+    let fingerprint = draft_delivery_fingerprint(DraftDeliveryFingerprintInput {
+        content_json: encoded.clone(), target_json: "[\"managed\",\"p\"]", owner_id: "p",
+        intent: "launch", configuration_json: "{\"branch\":\"generated-first\"}"
+    })
+    assert fingerprint.starts_with("{\"content\":{\"segments\":")
+    assert fingerprint.ends_with(",\"target\":\"[\\\"managed\\\",\\\"p\\\"]\",\"ownerId\":\"p\",\"intent\":\"launch\",\"configuration\":{\"branch\":\"generated-first\"}}")
+    let two: Vec<str> = ["a", "b"]
+    let none: Vec<str> = []
+    assert draft_delivery_assets_json(two) == "[\"a\",\"b\"]"
+    assert draft_delivery_assets_json(none) == "[]"
+}

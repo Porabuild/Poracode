@@ -1,0 +1,510 @@
+/// Devices panel model: mounts the portable device workspace on the active
+/// thread, wires every visible control to scoped host actions, and keeps
+/// derived labels cached outside draw.
+namespace ui_app
+
+pub struct DevicesRowUi {
+    pub id: str = ""
+    pub name: str = ""
+    pub meta: str = ""
+    pub state: str = ""
+}
+
+pub struct DevicesNoticeUi {
+    pub message: str = ""
+    pub detail: str = ""
+}
+
+pub struct DevicesGesture {
+    pub active: bool = false,
+    pub start_x: f64 = 0.0,
+    pub start_y: f64 = 0.0,
+    pub end_x: f64 = 0.0,
+    pub end_y: f64 = 0.0,
+    pub start_ms: u64 = 0,
+    pub frame_id: str = "",
+}
+
+pub struct DevicesGestureSend {
+    pub frame_id: str = "",
+    pub start_x: f64 = 0.0,
+    pub start_y: f64 = 0.0,
+    pub end_x: f64 = 0.0,
+    pub end_y: f64 = 0.0,
+    pub duration_ms: u64 = 100,
+    pub swipe: bool = false,
+}
+
+pub fn DevicesUi.gesture_down(mut d: DevicesUi, x: f64, y: f64, frame_id: str, now: u64) {
+    d.gesture = DevicesGesture {
+        active: true, start_x: x, start_y: y, end_x: x, end_y: y,
+        start_ms: now, frame_id: frame_id.clone(),
+    }
+}
+
+pub fn DevicesUi.gesture_move(mut d: DevicesUi, x: f64, y: f64) {
+    if !d.gesture.active { return }
+    d.gesture.end_x = x
+    d.gesture.end_y = y
+}
+
+pub fn DevicesUi.gesture_clear(mut d: DevicesUi) {
+    d.gesture = DevicesGesture {}
+}
+
+pub fn DevicesUi.gesture_up(mut d: DevicesUi, x: f64, y: f64, now: u64) -> Option<DevicesGestureSend> {
+    if !d.gesture.active { return .None }
+    let start_x = d.gesture.start_x
+    let start_y = d.gesture.start_y
+    let start_ms = d.gesture.start_ms
+    let frame_id = d.gesture.frame_id.clone()
+    d.gesture = DevicesGesture {}
+    let dx = x - start_x
+    let dy = y - start_y
+    let moved = (dx * dx + dy * dy) > 0.0004
+    let elapsed = if now > start_ms { now - start_ms } else { 0 }
+    let duration = std.num.clamp(elapsed, 100u64, 2000u64)
+    .Some(DevicesGestureSend {
+        frame_id,
+        start_x,
+        start_y,
+        end_x: x,
+        end_y: y,
+        duration_ms: duration,
+        swipe: moved,
+    })
+}
+
+pub struct DevicesUi {
+    pub open: bool = false,
+    pub thread_id: str = ""
+    pub mounted: bool = false,
+    pub paused: bool = false,
+    pub revision: u64 = 0,
+    pub workspace: state.DevicesSurfaceWorkspace = state.DevicesSurfaceWorkspace.new("", ""),
+    pub pending_adopted: Option<protocol.DeviceSession> = .None,
+    pub tools_open: bool = false,
+    pub tools_url: str = "",
+    pub tools_app: str = "",
+    pub tools_permission: str = "camera",
+    pub tools_lat: str = "",
+    pub tools_lon: str = "",
+    pub appearance: hero.PickerState = devices_empty_picker(),
+    pub text_size: hero.PickerState = devices_empty_picker(),
+    pub orientation: hero.PickerState = devices_empty_picker(),
+    pub reduce_motion: hero.PickerState = devices_empty_picker(),
+    pub network: hero.PickerState = devices_empty_picker(),
+    pub permission: hero.PickerState = devices_empty_picker(),
+    pub tools_control_sig: str = "",
+    pub row_menu_id: str = "",
+    pub menu_open: bool = false,
+    pub menu_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0),
+    pub window_request: Option<str> = .None,
+    pub drag_due_ms: u64 = 0,
+    pub capture_requested: bool = false,
+    pub capture_download_id: str = "",
+    pub live_press: str = "",
+    pub gesture: DevicesGesture = DevicesGesture {},
+    pub stage: ui.Size = ui.Size { w: 0.0, h: 0.0 },
+    pub rows: Vec<DevicesRowUi> = [],
+    pub notices: Vec<DevicesNoticeUi> = [],
+    pub stream_kind: str = "",
+    pub stream_label: str = "",
+    pub fold_pose: str = "",
+    pub fold_available: bool = false,
+    pub fold_unavailable: bool = false,
+    pub fold_advertised: bool = false,
+    pub fold_angle: Option<u64> = .None,
+    pub cache_revision: u64 = 0,
+    pub cache_preview_revision: u64 = 0,
+    pub cache_mounted: bool = false,
+    pub cache_dirty: bool = true,
+}
+
+pub enum DeviceAction {
+    Open,
+    Close,
+    Refresh,
+    MenuOpen,
+    MenuClose,
+    OpenView { id: str },
+    OpenControl { id: str },
+    StartDevice { id: str },
+    RowMenu { id: str },
+    RowMenuClose,
+    CreateDuo,
+    Detach,
+    Screenshot,
+    Inspect,
+    CopyInspection,
+    CloseInspection,
+    SendKey { key: str },
+    Recents,
+    Text { value: str },
+    SubmitText,
+    ToggleTextInput,
+    ToggleFramed,
+    ToggleDepth,
+    Orbit { key: str },
+    OrbitDrag { event: ui.DragEvent },
+    ToggleLive,
+    RetryLive,
+    UseSnapshots,
+    OpenTools,
+    CloseTools,
+    ToolsUrl { value: str },
+    ToolsApp { value: str },
+    ToolsLat { value: str },
+    ToolsLon { value: str },
+    SubmitUrl,
+    SubmitLaunch,
+    SubmitPermission { decision: str },
+    SubmitLocation,
+    Pick { field: str, event: hero.PickerEvent },
+    FoldAngle { value: f32 },
+    FoldPreset { angle: u64 },
+    PowerOffOpen,
+    PowerOffConfirm,
+    PowerOffCancel,
+    MoveWindow,
+    DockWindow,
+    WindowOpened { opened: bool },
+    WindowClosed,
+    SurfaceDown { x: f64, y: f64 },
+    SurfaceMove { x: f64, y: f64 },
+    SurfaceUp { x: f64, y: f64 },
+    SurfaceCancel,
+}
+
+pub fn devices_ui_new() -> DevicesUi { DevicesUi {} }
+
+pub fn Model.devices_ui_cache_dirty(mut s: Model) {
+    s.devices.cache_dirty = true
+}
+
+priv fn devices_active_thread(s: Model) -> str {
+    if s.page == .Conversation && !s.connection.timeline.thread.is_empty() {
+        return s.connection.timeline.thread.clone()
+    }
+    for row in s.connection.workspace.threads {
+        if !row.archived { return row.id.clone() }
+    }
+    ""
+}
+
+/// Real open action for the right-side Devices panel / compact phone page.
+pub fn Model.open_device_hub(mut s: Model) { s.open_devices() }
+
+pub fn Model.open_devices(mut s: Model) {
+    if s.connection.phase != .Live { return }
+    let thread = devices_active_thread(s)
+    if thread.is_empty() { return }
+    s.close_navigation()
+    s.close_thread_tool_panel()
+    if s.notes.open {s.close_project_notes()}
+    if s.browser.requested {s.browser.close(mut s.connection)}
+    s.clear_usage_hint()
+    s.usage_rail.open = false
+    s.usage_rail.chooser = false
+    if s.workflow.open { s.workflow_action(.Close) }
+    s.devices.menu_open = false
+    s.devices.tools_open = false
+    let same = s.devices.open && s.devices.thread_id == thread && s.devices.mounted
+    if !same { s.devices_mount(thread) }
+    s.devices.open = true
+    s.devices.revision += 1
+    s.reconcile_devices()
+}
+
+pub fn Model.open_devices_with_session(mut s: Model, session: protocol.DeviceSession) {
+    let thread = devices_active_thread(s)
+    if s.connection.phase != .Live || thread.is_empty() { return }
+    s.close_navigation()
+    s.close_thread_tool_panel()
+    if s.notes.open {s.close_project_notes()}
+    if s.browser.requested {s.browser.close(mut s.connection)}
+    s.clear_usage_hint()
+    s.usage_rail.open = false
+    s.usage_rail.chooser = false
+    if s.workflow.open { s.workflow_action(.Close) }
+    s.devices.menu_open = false
+    s.devices.tools_open = false
+    if !(s.devices.open && s.devices.thread_id == thread && s.devices.mounted) {
+        s.devices_mount(thread)
+        if s.devices.mounted {
+            let authority = state.devices_surface_authority(s.connection, s.devices.thread_id)
+            s.devices.workspace.session = .Some(session.clone())
+            s.devices.workspace.session_authority = authority
+            s.devices.workspace.snapshot_mode = false
+            s.devices.workspace.revision += 1
+        }
+    }
+    s.devices.open = true
+    s.devices.revision += 1
+    s.reconcile_devices()
+}
+
+priv fn Model.devices_mount(mut s: Model, thread_id: str) {
+    if s.devices.mounted {
+        let _ = state.devices_surface_workspace_dispose(mut s.devices.workspace, mut s.connection)
+        s.devices.mounted = false
+    }
+    s.devices.thread_id = thread_id.clone()
+    s.devices.workspace = state.DevicesSurfaceWorkspace.new(thread_id, thread_id)
+    let capabilities: str = match s.connection.descriptor {
+        .Some(host) => host.capabilities_raw.clone()
+        .None => ""
+    }
+    let pre = std.mem.replace(mut s.devices.pending_adopted, .None)
+    let now = s.connection.clock()
+    let _ = state.devices_surface_workspace_mount(
+        mut s.devices.workspace, mut s.connection, capabilities, pre, now,
+    )
+    s.devices.mounted = true
+    s.devices.cache_dirty = true
+    s.devices.tools_open = false
+    s.devices.menu_open = false
+    s.devices.window_request = .None
+    s.devices.drag_due_ms = 0
+    s.devices.capture_requested = false
+    s.devices.capture_download_id = ""
+    s.devices.live_press = ""
+    s.devices.paused = false
+}
+
+pub fn Model.close_devices(mut s: Model) {
+    if s.devices.mounted {
+        let _ = state.devices_surface_workspace_dispose(mut s.devices.workspace, mut s.connection)
+    }
+    s.devices.open = false
+    s.devices.mounted = false
+    s.devices.thread_id = ""
+    s.devices.tools_open = false
+    s.devices.menu_open = false
+    s.devices.window_request = .None
+    s.devices.drag_due_ms = 0
+    s.devices.capture_requested = false
+    s.devices.capture_download_id = ""
+    s.devices.live_press = ""
+    s.devices.workspace = state.DevicesSurfaceWorkspace.new("", "")
+    s.devices.rows.clear()
+    s.devices.notices.clear()
+    s.devices.stream_kind = ""
+    s.devices.stream_label = ""
+    s.devices.fold_pose = ""
+    s.devices.cache_dirty = true
+    s.devices.revision += 1
+}
+
+pub fn devices_deadline(s: Model) -> u64 {
+    if !s.devices.open || !s.devices.mounted { return 0 }
+    let next = state.devices_surface_workspace_deadline(s.devices.workspace)
+    if s.devices.drag_due_ms != 0 && (next == 0 || s.devices.drag_due_ms < next) {
+        return s.devices.drag_due_ms
+    }
+    next
+}
+
+pub fn Model.take_device_window_request(mut s: Model) -> Option<str> {
+    let request = std.mem.replace(mut s.devices.window_request, .None)
+    request
+}
+
+pub fn Model.take_device_capture_download(mut s: Model) -> Option<protocol.DeviceFrame> {
+    if s.devices.capture_download_id.is_empty() { return .None }
+    let frame: Option<protocol.DeviceFrame> = match s.devices.workspace.frame {
+        .Some(value) => {
+            if value.id == s.devices.capture_download_id { .Some(value.clone()) } else { .None }
+        }
+        .None => .None
+    }
+    s.devices.capture_download_id = ""
+    move frame
+}
+
+pub fn Model.take_device_live_press(mut s: Model) -> str {
+    std.mem.replace(mut s.devices.live_press, "")
+}
+
+pub fn devices_can_surface_input(s: Model) -> bool {
+    state.devices_surface_workspace_can_input(s.devices.workspace)
+}
+
+pub fn Model.devices_set_live_status(mut s: Model, status: str) {
+    state.devices_surface_workspace_set_live_status(mut s.devices.workspace, status)
+    s.devices.cache_dirty = true
+    s.reconcile_devices()
+}
+
+pub fn Model.devices_set_live_press_available(mut s: Model, available: bool) {
+    state.devices_surface_workspace_set_live_press(mut s.devices.workspace, available)
+}
+
+pub fn Model.devices_set_paused(mut s: Model, paused: bool) {
+    s.devices.paused = paused
+    s.devices.revision += 1
+    s.reconcile_devices()
+}
+
+pub fn Model.devices_cache(mut s: Model) {
+    if !s.devices.mounted {
+        if !s.devices.rows.is_empty() || !s.devices.notices.is_empty() || !s.devices.stream_label.is_empty() {
+            s.devices.rows.clear()
+            s.devices.notices.clear()
+            s.devices.stream_kind = ""
+            s.devices.stream_label = ""
+            s.devices.fold_pose = ""
+        }
+        return
+    }
+    let rev = s.devices.workspace.revision
+    let preview_rev = s.devices.workspace.preview.revision
+    if !s.devices.cache_dirty && s.devices.cache_revision == rev &&
+        s.devices.cache_preview_revision == preview_rev && s.devices.cache_mounted {
+        return
+    }
+    s.devices.cache_revision = rev
+    s.devices.cache_preview_revision = preview_rev
+    s.devices.cache_mounted = true
+    s.devices.cache_dirty = false
+    // Rows and platform diagnostics build locally before touching the cache.
+    let rows: Vec<DevicesRowUi> = []
+    let notices: Vec<DevicesNoticeUi> = []
+    if s.devices.workspace.inventory is .Some(inventory) {
+        for device in inventory.devices {
+            let platform = if device.platform == "ios" { "iOS" } else { "Android" }
+            let state_label = match device.state {
+                "running" => s.catalog.text("Running").to_owned()
+                "starting" => s.catalog.text("Starting").to_owned()
+                _ => s.catalog.text("Stopped").to_owned()
+            }
+            let base_meta = "$platform · $state_label"
+            let meta = if device.foldable is .Some(true) {
+                "$base_meta · ${s.catalog.text("Foldable")}"
+            } else { base_meta }
+            rows.push(DevicesRowUi {
+                id: device.id.clone(), name: device.name.clone(), meta, state: device.state.clone(),
+            })
+        }
+        for entry in inventory.platforms {
+            if entry.status == "unsupported_host" { continue }
+            if entry.status == "ready" && entry.diagnostic is .None { continue }
+            let message = if entry.status == "ready" {
+                if entry.foldable_runtime_available is .Some(false) {
+                    s.catalog.text("iPhone Duo is unavailable on this host.").to_owned()
+                } else {
+                    s.catalog.text("A device failed to start.").to_owned()
+                }
+            } else {
+                match entry.status {
+                    "missing_sdk" => s.catalog.text("Install Android SDK Emulator and platform-tools, then create an AVD.").to_owned()
+                    "missing_xcode" => s.catalog.text("Install Xcode and an iOS Simulator runtime on this host.").to_owned()
+                    "missing_idb" => s.catalog.text("Install Meta idb and idb_companion on this host for iOS input and accessibility.").to_owned()
+                    _ => s.catalog.text("Device tooling is unavailable.").to_owned()
+                }
+            }
+            let detail = match entry.diagnostic {
+                .Some(value) => value.clone()
+                .None => ""
+            }
+            notices.push(DevicesNoticeUi { message, detail })
+        }
+    }
+    s.devices.rows = rows
+    s.devices.notices = notices
+    let stream_kind = state.devices_surface_workspace_stream_status(s.devices.workspace)
+    let stream_label = if stream_kind == "snapshots" { s.catalog.text("Snapshots").to_owned() }
+        else if stream_kind == "unavailable" { s.catalog.text("Unavailable").to_owned() }
+        else if stream_kind == "live" { s.catalog.text("Live").to_owned() }
+        else if stream_kind == "reconnecting" { s.catalog.text("Reconnecting").to_owned() }
+        else if stream_kind == "connecting" { s.catalog.text("Connecting").to_owned() }
+        else { "" }
+    s.devices.stream_label = stream_label
+    s.devices.stream_kind = stream_kind
+    let angle = protocol.devices_surface_effective_angle(
+        s.devices.workspace.drag_angle, s.devices.workspace.folding_angle, match s.devices.workspace.control_state {
+            .Some(control) => control.hinge_angle
+            .None => .None
+        },
+    )
+    let display: Option<str> = match s.devices.workspace.control_state {
+        .Some(control) => control.active_display.clone()
+        .None => .None
+    }
+    let pose_part = match angle {
+        .Some(value) => {
+            let name = protocol.devices_surface_pose_name(value)
+            s.catalog.text(name).to_owned()
+        }
+        .None => ""
+    }
+    let display_part = match display {
+        .Some(value) => {
+            let name = protocol.devices_surface_display_name(.Some(value))
+            s.catalog.text(name).to_owned()
+        }
+        .None => ""
+    }
+    s.devices.fold_pose = if pose_part.is_empty() {
+        display_part
+    } else if display_part.is_empty() {
+        pose_part
+    } else {
+        "$pose_part · $display_part"
+    }
+    s.devices.fold_angle = angle
+    s.devices.fold_advertised = state.devices_surface_workspace_fold_advertised(s.devices.workspace)
+    s.devices.fold_available = state.devices_surface_workspace_can_fold(s.devices.workspace)
+    s.devices.fold_unavailable = state.devices_surface_workspace_fold_unavailable(s.devices.workspace)
+    if s.devices.tools_open {
+        let has_controls = match s.devices.workspace.session {
+            .Some(session) => session.device.controls is .Some(_)
+            .None => false
+        }
+        if has_controls { devices_tools_sync_pickers(mut s, false) }
+        else {
+            s.devices.tools_open = false
+            state.devices_surface_workspace_close_tools(mut s.devices.workspace)
+        }
+    }
+}
+
+pub fn Model.reconcile_devices(mut s: Model) {
+    if !s.devices.open || !s.devices.mounted { return }
+    if s.connection.phase != .Live { return }
+    let now = s.connection.clock()
+    let visible = s.devices.open
+    let _ = state.devices_surface_workspace_set_visible(mut s.devices.workspace, visible)
+    let _ = state.devices_surface_workspace_set_paused(mut s.devices.workspace, s.devices.paused)
+    if s.devices.drag_due_ms != 0 && now >= s.devices.drag_due_ms {
+        s.devices.drag_due_ms = 0
+        let pending = s.devices.workspace.drag_angle
+        state.devices_surface_workspace_set_drag_angle(mut s.devices.workspace, .None)
+        if pending is .Some(value) {
+            if state.devices_surface_workspace_can_fold(s.devices.workspace) &&
+                !s.devices.workspace.busy {
+                let _ = state.devices_surface_workspace_apply_control(
+                    mut s.devices.workspace, mut s.connection, .Fold { angle: value },
+                )
+            }
+        }
+    }
+    let _ = state.devices_surface_workspace_poll(mut s.devices.workspace, mut s.connection, now)
+    if s.devices.capture_requested && !s.devices.workspace.busy {
+        s.devices.capture_requested = false
+        if s.devices.workspace.frame is .Some(frame) && s.devices.workspace.error is .None {
+            s.devices.capture_download_id = frame.id.clone()
+        }
+    }
+    s.devices_cache()
+}
+
+priv fn devices_apply(mut s: Model, control: protocol.DeviceControl) {
+    if !s.devices.open || !s.devices.mounted { return }
+    let _ = state.devices_surface_workspace_apply_control(
+        mut s.devices.workspace, mut s.connection, control,
+    )
+    s.devices.cache_dirty = true
+    s.devices.revision += 1
+    s.devices_cache()
+}

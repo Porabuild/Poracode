@@ -77,6 +77,7 @@ pub struct ThemePaint {
     pub backdrop_scrim:u32
     pub sidebar_bg:u32
     pub drawer_scrim:u32
+    pub lightbox_backdrop:u32
     pub m_glass_surface:u32
     pub m_glass_card_surface:u32
     pub m_glass_border:u32
@@ -594,6 +595,7 @@ priv fn css_paint_0() -> ThemePaint {
         backdrop_scrim:0x00000099u32
         sidebar_bg:0x0E0E14FFu32
         drawer_scrim:0x00000080u32
+        lightbox_backdrop:0x000000D1u32
         m_glass_surface:0x1B1B20FFu32
         m_glass_card_surface:0x1B1B20FFu32
         m_glass_border:0xFAFAFA17u32
@@ -804,6 +806,7 @@ priv fn css_paint_1() -> ThemePaint {
         backdrop_scrim:0x00000080u32
         sidebar_bg:0xECECEFFFu32
         drawer_scrim:0x00000080u32
+        lightbox_backdrop:0x000000D1u32
         m_glass_surface:0xE7E7E9FFu32
         m_glass_card_surface:0xE7E7E9FFu32
         m_glass_border:0x18181B17u32
@@ -1014,6 +1017,7 @@ priv fn css_paint_2() -> ThemePaint {
         backdrop_scrim:0x00000099u32
         sidebar_bg:0x0E0E14FFu32
         drawer_scrim:0x00000080u32
+        lightbox_backdrop:0x000000F5u32
         m_glass_surface:0x1C1C1EDBu32
         m_glass_card_surface:0x1C1C1EEDu32
         m_glass_border:0xFAFAFA14u32
@@ -1224,6 +1228,7 @@ priv fn css_paint_3() -> ThemePaint {
         backdrop_scrim:0x00000080u32
         sidebar_bg:0xECECEFFFu32
         drawer_scrim:0x00000080u32
+        lightbox_backdrop:0x000000F5u32
         m_glass_surface:0xFAFAFBE0u32
         m_glass_card_surface:0xFAFAFBF0u32
         m_glass_border:0x18181B13u32

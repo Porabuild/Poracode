@@ -4620,7 +4620,7 @@
     }
   },
   "row-window-absolutescrollby-1": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/row_window_scroll_write.blood"],
     "checks": [
@@ -4677,7 +4677,7 @@
     }
   },
   "row-window-virtualrowlayout-1": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/row_window_virtual_rows.blood"],
     "checks": [
@@ -4703,7 +4703,7 @@
     }
   },
   "row-window-promptanchorscrolltop-1": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/row_window_prompt_anchor.blood"],
     "checks": [
@@ -4791,7 +4791,7 @@
     }
   },
   "find-index-editorfindbridge-1": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/find_index_bridge.blood"],
     "checks": [
@@ -17908,7 +17908,7 @@
     }
   },
   "chat-window-chatPathUtils-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/chat_window_path.blood"],
     "checks": [
@@ -18016,7 +18016,7 @@
     }
   },
   "text-window-longPlainText-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18030,7 +18030,7 @@
     }
   },
   "text-window-longPlainText-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": ["packages/state/text_window_policy_tests.blood#an empty string"],
@@ -18042,7 +18042,7 @@
     }
   },
   "text-window-longPlainText-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18056,7 +18056,7 @@
     }
   },
   "text-window-longPlainText-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18070,7 +18070,7 @@
     }
   },
   "text-window-longPlainText-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18084,7 +18084,7 @@
     }
   },
   "text-window-longPlainText-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18098,7 +18098,7 @@
     }
   },
   "text-window-longPlainText-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18112,7 +18112,7 @@
     }
   },
   "text-window-longPlainText-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18126,7 +18126,7 @@
     }
   },
   "text-window-longPlainText-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18140,7 +18140,7 @@
     }
   },
   "text-window-longPlainText-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18154,7 +18154,7 @@
     }
   },
   "text-window-longPlainText-11-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18168,7 +18168,7 @@
     }
   },
   "text-window-longPlainText-12-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18182,7 +18182,7 @@
     }
   },
   "text-window-longPlainText-13-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18196,7 +18196,7 @@
     }
   },
   "text-window-longPlainText-14-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18210,7 +18210,7 @@
     }
   },
   "text-window-longPlainText-15-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18224,7 +18224,7 @@
     }
   },
   "text-window-longPlainText-16-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18238,7 +18238,7 @@
     }
   },
   "text-window-longPlainText-17-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18252,7 +18252,7 @@
     }
   },
   "text-window-longPlainText-18-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": ["packages/state/text_window_policy_tests.blood#a replaced prefix gets a full check"],
@@ -18264,7 +18264,7 @@
     }
   },
   "text-window-longPlainText-19-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18278,7 +18278,7 @@
     }
   },
   "text-window-longPlainText-20-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18292,7 +18292,7 @@
     }
   },
   "text-window-longPlainText-21-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18306,7 +18306,7 @@
     }
   },
   "text-window-longPlainText-22-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18320,7 +18320,7 @@
     }
   },
   "text-window-longPlainText-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18334,7 +18334,7 @@
     }
   },
   "text-window-longPlainText-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": ["packages/state/text_window_policy_tests.blood#a clean append to a plain stream"],
@@ -18346,7 +18346,7 @@
     }
   },
   "text-window-longPlainText-25-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18360,7 +18360,7 @@
     }
   },
   "text-window-longPlainText-26-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18374,7 +18374,7 @@
     }
   },
   "text-window-longPlainText-27-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_policy.blood"],
     "checks": [
@@ -18388,7 +18388,7 @@
     }
   },
   "text-window-longPlainText-28-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#empty text"],
@@ -18400,7 +18400,7 @@
     }
   },
   "text-window-longPlainText-29-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#a negative end"],
@@ -18412,7 +18412,7 @@
     }
   },
   "text-window-longPlainText-30-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#an end of zero"],
@@ -18424,7 +18424,7 @@
     }
   },
   "text-window-longPlainText-31-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#text shorter than the window"],
@@ -18436,7 +18436,7 @@
     }
   },
   "text-window-longPlainText-32-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#text exactly window-sized"],
@@ -18448,7 +18448,7 @@
     }
   },
   "text-window-longPlainText-33-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#text longer than the window"],
@@ -18460,7 +18460,7 @@
     }
   },
   "text-window-longPlainText-34-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#an end inside a long text"],
@@ -18472,7 +18472,7 @@
     }
   },
   "text-window-longPlainText-35-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#an end beyond the text"],
@@ -18484,7 +18484,7 @@
     }
   },
   "text-window-longPlainText-36-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": ["packages/state/text_window_slice_tests.blood#a surrogate pair at the window start"],
@@ -18496,7 +18496,7 @@
     }
   },
   "text-window-longPlainText-37-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/text_window_slice.blood"],
     "checks": [
@@ -18524,7 +18524,7 @@
     }
   },
   "prose-policy-chatLinkLabel-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18538,7 +18538,7 @@
     }
   },
   "prose-policy-chatLinkLabel-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18552,7 +18552,7 @@
     }
   },
   "prose-policy-chatLinkLabel-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18566,7 +18566,7 @@
     }
   },
   "prose-policy-chatLinkLabel-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18580,7 +18580,7 @@
     }
   },
   "prose-policy-chatLinkLabel-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18594,7 +18594,7 @@
     }
   },
   "prose-policy-chatLinkLabel-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18608,7 +18608,7 @@
     }
   },
   "prose-policy-chatLinkLabel-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18622,7 +18622,7 @@
     }
   },
   "prose-policy-chatLinkLabel-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_links.blood"],
     "checks": [
@@ -18636,7 +18636,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18653,7 +18653,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18670,7 +18670,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-11-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18687,7 +18687,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-12-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18704,7 +18704,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-13-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18721,7 +18721,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-14-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18738,7 +18738,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-15-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18755,7 +18755,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-16-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18772,7 +18772,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-17-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18789,7 +18789,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-18-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18806,7 +18806,7 @@
     }
   },
   "prose-policy-ordinaryPlainProse-19-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/prose_policy_plain.blood",
@@ -18823,7 +18823,7 @@
     }
   },
   "prose-policy-ItemMarkdown-20-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18838,7 +18838,7 @@
     }
   },
   "prose-policy-ItemMarkdown-21-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18853,7 +18853,7 @@
     }
   },
   "prose-policy-ItemMarkdown-22-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18870,7 +18870,7 @@
     }
   },
   "prose-policy-ItemMarkdown-23-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_markdown.blood"],
     "checks": [
@@ -18890,7 +18890,7 @@
     }
   },
   "prose-policy-languageDetect-24-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_language.blood"],
     "checks": [
@@ -18904,7 +18904,7 @@
     }
   },
   "prose-policy-languageDetect-25-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_language.blood"],
     "checks": [
@@ -18918,7 +18918,7 @@
     }
   },
   "prose-policy-languageDetect-26-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/prose_policy_language.blood"],
     "checks": [
@@ -18932,7 +18932,7 @@
     }
   },
   "choice-index-buildItems-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/choice_index_menu.blood",
@@ -18949,7 +18949,7 @@
     }
   },
   "choice-index-buildItems-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/choice_index_menu.blood",
@@ -18976,7 +18976,7 @@
     }
   },
   "choice-index-buildItems-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/choice_index_menu_projection.blood",
@@ -19002,7 +19002,7 @@
     }
   },
   "choice-index-buildItems-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/choice_index_prices.blood",
@@ -19022,7 +19022,7 @@
     }
   },
   "choice-index-buildItems-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/choice_index_primary.blood",
@@ -19044,7 +19044,7 @@
     }
   },
   "choice-index-crewPickerItems-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/choice_index_crew.blood"],
     "checks": [
@@ -19061,7 +19061,7 @@
     }
   },
   "choice-index-modelShortcutLabel-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/choice_index_labels.blood",
@@ -19089,7 +19089,7 @@
     }
   },
   "choice-index-modelShortcutLabel-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/choice_index_menu.blood",
@@ -19243,7 +19243,7 @@
     }
   },
   "command-search-agentDiscoveryGroups-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/command_search_discovery.blood"],
     "checks": [
@@ -19298,7 +19298,7 @@
     }
   },
   "command-search-promptHistory-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/command_search_prompt.blood"],
     "checks": [
@@ -19325,7 +19325,7 @@
     }
   },
   "metadata-ops-browserMetadataCache-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/metadata_ops_cache.blood",
@@ -19356,7 +19356,7 @@
     }
   },
   "metadata-ops-browserMetadataCache-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/metadata_ops_cache.blood",
@@ -19430,7 +19430,7 @@
     }
   },
   "metadata-ops-browserMetadataCache-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/metadata_ops_cache.blood",
@@ -19502,7 +19502,7 @@
     }
   },
   "metadata-ops-browserMetadataCacheProjection-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/protocol/metadata_ops_projection.blood"],
     "checks": [
@@ -19544,7 +19544,7 @@
     }
   },
   "edit-actions-editContextMenu-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/edit_actions.blood",
@@ -22951,7 +22951,7 @@
     }
   },
   "transcript-images-imageViewSource-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_view.blood"],
     "checks": [
@@ -22967,7 +22967,7 @@
     }
   },
   "transcript-images-imageViewSource-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/transcript_images_view.blood",
@@ -22997,7 +22997,7 @@
     }
   },
   "transcript-images-imageViewSource-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/transcript_images_view.blood",
@@ -23017,7 +23017,7 @@
     }
   },
   "transcript-images-imageViewSource-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/transcript_images_view.blood",
@@ -23041,7 +23041,7 @@
     }
   },
   "transcript-images-threadImageAuthority-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_authority.blood"],
     "checks": [
@@ -23059,7 +23059,7 @@
     }
   },
   "transcript-images-threadImageAuthority-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_authority.blood"],
     "checks": [
@@ -23075,7 +23075,7 @@
     }
   },
   "transcript-images-threadImageAuthority-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_authority.blood"],
     "checks": [
@@ -23090,7 +23090,7 @@
     }
   },
   "transcript-images-threadImageAuthority-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_authority.blood"],
     "checks": [
@@ -23105,7 +23105,7 @@
     }
   },
   "transcript-images-threadImageAuthority-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_authority.blood"],
     "checks": [
@@ -23121,7 +23121,7 @@
     }
   },
   "transcript-images-threadImageAuthority-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_authority.blood"],
     "checks": [
@@ -23204,7 +23204,7 @@
     }
   },
   "transcript-images-chatImageClass-14-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_layout.blood"],
     "checks": [
@@ -23223,7 +23223,7 @@
     }
   },
   "transcript-images-chatImageClass-15-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_layout.blood"],
     "checks": [
@@ -23237,7 +23237,7 @@
     }
   },
   "transcript-images-chatImageClass-16-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/state/transcript_images_layout.blood"],
     "checks": [
@@ -23364,7 +23364,7 @@
     }
   },
   "handoff-outcome-handoffTranscript-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/protocol/handoff_outcome_transcript.blood"],
     "checks": [
@@ -26800,7 +26800,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-1-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access.blood",
@@ -26826,7 +26826,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-2-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access_dispatch.blood",
@@ -26886,7 +26886,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-3-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/procedure_access.blood",
@@ -26905,7 +26905,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-4-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access.blood",
@@ -26926,7 +26926,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-5-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": ["packages/protocol/procedure_access_projection.blood"],
     "checks": [
@@ -26943,7 +26943,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-6-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access.blood",
@@ -26964,7 +26964,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-7-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/procedure_access_projection.blood",
@@ -27014,7 +27014,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-8-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access.blood",
@@ -27032,7 +27032,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-9-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access.blood",
@@ -27068,7 +27068,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-10-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/state/procedure_access.blood",
@@ -27090,7 +27090,7 @@
     }
   },
   "procedure-access-remoteProcedureRouter-11-covered": {
-    "complete": true,
+    "complete": false,
     "features": [],
     "implementation": [
       "packages/protocol/procedure_access_projection.blood",
@@ -27533,5 +27533,344 @@
       "packages/state/terminal_input_tests.blood#terminal input host change and disconnect discard queued writes while an initial watch failure stays harmless",
       "packages/state/terminal_feed_lifecycle_tests.blood#terminal-feed-lifecycle: reset, exit, generation boundaries and error results preserve input safety"
     ]
+  },
+  "reviewed-pty-delivery": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/terminal_feed_status.blood",
+      "packages/state/terminal_hub_ui.blood",
+      "packages/ui_app/terminal_hub.blood",
+      "packages/ui_app/terminal_hub_actions.blood",
+      "packages/protocol/terminal_feed_capabilities.blood",
+      "packages/protocol/auth.blood",
+      "packages/state/terminal_session_feed.blood",
+      "packages/state/connection.blood",
+      "packages/state/terminal_input.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: hides connecting states while the grace window is open",
+      "packages/state/terminal_hub_tests.blood#terminal-hub: status cards hide connecting states through grace and recover without leftovers",
+      "packages/state/terminal_hub_tests.blood#terminal-hub: connection sync derives loading, forbidden, retryable and input-failed cards",
+      "packages/ui_app/terminal_hub_tests.blood#terminal feed status card hides connecting states through grace, shows exact failures on the raised corner surface and lifts above scroll",
+      "packages/state/terminal_feed_status_tests.blood#terminal-feed-status: never shows a status that clears within the grace window",
+      "packages/protocol/terminal_feed_capabilities_tests.blood#terminal-feed-capabilities: opt in at the newest advertised version this build supports",
+      "packages/protocol/auth_tests.blood#environment-terminal-cursor-sync: select only mutually supported versions",
+      "packages/protocol/terminal_feed_capabilities_tests.blood#terminal-feed-capabilities: negotiate terminal input only when advertised by the host"
+    ],
+    "suites": {
+      "src/renderer/components/terminal/TerminalFeedStatus.test.tsx": {
+        "digest": "9813922cbb2366bad46598de39b3a1263c3ba26cb7ac8b29098ee6125efbd8c3",
+        "cases": [1, 3]
+      },
+      "src/renderer/state/remoteServers/terminalCapabilities.test.ts": {
+        "digest": "acd9974ca089e63cc6965f59d6498264d7a2b5dbdb6ef536a8ccf218edddc08f",
+        "cases": [1, 7]
+      }
+    }
+  },
+  "reviewed-pty-panel": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/terminal_feed_hosting.blood",
+      "packages/ui_app/terminal_hub.blood",
+      "packages/state/terminal_feed_notices.blood",
+      "packages/state/terminal_tabs_layout.blood",
+      "packages/state/terminal_tabs_global.blood",
+      "packages/ui_app/terminal_hub_actions.blood",
+      "packages/state/terminal_tabs_actions.blood",
+      "packages/state/terminal_tabs_types.blood",
+      "packages/state/terminal_hub_host.blood",
+      "packages/state/terminal_tabs_accessory.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_feed_hosting_tests.blood#terminal-feed-pane: enables immediately for a non-inactive thread and starts visible",
+      "packages/ui_app/terminal_hub_tests.blood#terminal pane opacity follows inactive, launching and reset states and launching keeps input enabled",
+      "packages/ui_app/terminal_hub_tests.blood#terminal thread notices stay hidden until an explicit notice warning, dismiss, and no notice appears on open",
+      "packages/state/terminal_tabs_views_tests.blood#GlobalTerminalPanel: bottom layout tab actions and hide after last tab",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: global panel select adds and activates owned tabs only",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub right layout hides its duplicate header; global panel uses layouts and hides on last tab",
+      "packages/state/terminal_tabs_views_tests.blood#GlobalTerminalPanel: right layout hides duplicate header and hidden global preserves project panel",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: closing global tabs keeps panel for siblings and projects while promoting splits",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: exited shell removes tab, keeps panel for siblings or last scope rules",
+      "packages/state/terminal_tabs_views_tests.blood#DevTerminalPanel: right-panel last tab close closes panel while bottom close keeps contexts",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: right panel preserves sibling surfaces and context scopes",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom layout renders scope, tabs, add/select/close, opaque collapse and persisted sidebar resize",
+      "packages/state/terminal_tabs_views_tests.blood#DevTerminalPanel: remount spawn skips exited main and idle action tabs, dedupes and retries",
+      "packages/state/terminal_tabs_views_tests.blood#DevTerminalPanel: split close of exited main closes whole tab and scope label shows worktree",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub bottom split opens from the context menu, fills on main exit and closes the whole tab after split exit",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub deferred remote shell start reports failure, allows retry and settles success",
+      "packages/state/terminal_tabs_views_tests.blood#BottomTerminalLayout: scope header, independent tabs, controls and localizable action status",
+      "packages/state/terminal_tabs_views_tests.blood#BottomTerminalLayout: split row rename, context items and persisted sidebar resize",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub action tabs announce idle/running localized status and close buttons carry tab labels",
+      "packages/state/terminal_tabs_views_tests.blood#MobileTerminalAccessory: control list, chord encoding, missing-queue toast and modifier reset",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub mobile layout exposes accessory keys, modifier chords, missing queue toast and keyboard focus toggle",
+      "packages/state/terminal_tabs_views_tests.blood#MobileTerminalLayout: survivor accessory routing, pinned tabs and roving keys",
+      "packages/ui_app/terminal_hub_tests.blood#terminal hub mobile pill tabs add/select/close and roving ArrowLeft/Right/Home/End navigation",
+      "packages/state/terminal_tabs_views_tests.blood#terminalTabKeyNav: vertical arrows wrap and horizontal ignores the other axis"
+    ],
+    "suites": {
+      "src/renderer/components/thread/TerminalPane.test.tsx": {
+        "digest": "a6e948a86d2e2d932e1249507fd2fd7b028a24ba895d9853ae8841bc3a312bdf",
+        "cases": [1, 2, 3, 4, 5]
+      },
+      "src/renderer/components/thread/TerminalThreadContent.test.tsx": {
+        "digest": "22152ee9d496ff0dfd4ed9a20dbf2e39abd01b54861f45d31cb115d99e214074",
+        "cases": [1]
+      },
+      "src/renderer/views/GlobalTerminalPanel/GlobalTerminalPanel.test.tsx": {
+        "digest": "f932aeccd1b331b02caceba27f433d1696bbf05d5abdf213c80896b8202328ec",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/DevTerminalPanel.test.tsx": {
+        "digest": "afcb6a8e24c8762c7921920c5c32832299fab7f52ced3ea7252b98713b13d22b",
+        "cases": [2, 3, 4, 5, 6, 7, 8, 9, 10]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.test.tsx": {
+        "digest": "eccd1c07e6bc72dd86a0313d3ee7b3f318b5521877cf168bbff133d78aa0d0f0",
+        "cases": [1, 6, 7]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.test.tsx": {
+        "digest": "2f1f8d3fd4642da44e32de83ee886d22d4b1c10f823e71131605e8a2ad8c7248",
+        "cases": [1, 2, 3]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.test.tsx": {
+        "digest": "720a379a3b9dde54baa51fe1854f810bfb0fb17d3d40cef34de8f1d932bf0b59",
+        "cases": [2, 3, 4]
+      },
+      "src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/terminalTabKeyNav.test.tsx": {
+        "digest": "d80dd782ee90bb90709c8daf01dc17acd7851ed46300ca521ff588c5207a97ff",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "reviewed-pty-tabs": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/terminal_tabs_actions.blood",
+      "packages/state/terminal_tabs_global.blood",
+      "packages/state/terminal_tabs_state.blood",
+      "packages/state/terminal_tabs_types.blood"
+    ],
+    "checks": [
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: compact project terminal opens dedicated mobile page and toggles it closed",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: global terminal panel opens bottom and right without a project and toggles independently",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: switches between project and global terminals preserving saved scope and tabs",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: global hide closes other right-panel surfaces, removes global split and promotes sibling",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalActions: closing global tabs keeps panel for siblings and projects while promoting splits",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: exited shell removes tab, keeps panel for siblings or last scope rules",
+      "packages/state/terminal_tabs_ownership_tests.blood#terminal tab ownership: hidden and background exits preserve panel context",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: right panel preserves sibling surfaces and context scopes",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: split shell exits collapse, main exit fills tab and action tab keeps output",
+      "packages/state/terminal_tabs_actions_tests.blood#terminalTabActions: removeTerminalTab reports hiding and honors caller position",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: explicit open marker, re-scope and global source independence",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: action tabs tag running markers and clear on removal or exit",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs dev: tab, project, worktree, split and reset forget launch marks",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs global: shared home lookup starts independent tabs and retries failures",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs global: owned removal clears launch marks, selects a surviving tab and reopens fresh",
+      "packages/state/terminal_tabs_state_tests.blood#terminal tabs global: removal during home and spawn races settles close once"
+    ],
+    "suites": {
+      "src/renderer/actions/terminalActions.mobile.test.ts": {
+        "digest": "77e3cb4029f33678ca3f858405c2ee237b349fbee5d88b5a6887859061adc0c2",
+        "cases": [1, 2]
+      },
+      "src/renderer/actions/terminalActions.test.ts": {
+        "digest": "fda3f896df4b93adba295d0371b7c0782652d091df97e91c6e867fec6ba7fde0",
+        "cases": [1, 2, 3, 4, 5, 8, 9]
+      },
+      "src/renderer/actions/terminalTabActions.test.ts": {
+        "digest": "507f6e70330d9fef58cf5ee56043f6868557e09a73c6debbd5e3b95d0271997f",
+        "cases": [1, 2, 3, 4, 7, 9, 13, 14, 15, 16, 17, 18, 19, 20]
+      },
+      "src/renderer/state/devTerminalStore.test.ts": {
+        "digest": "5339ce837136b44530c9b6fd8f1079ace8e2798c51ee1f5e6c69222c94635d0a",
+        "cases": [10, 11, 13, 14, 17]
+      },
+      "src/renderer/state/globalTerminalStore.test.ts": {
+        "digest": "bfe1b15ada756550de7d7f0a5b97b625c35807f9fa70c88c76e0568ada175c7d",
+        "cases": [2, 3, 4, 5, 8, 9, 10, 11]
+      }
+    }
+  },
+  "reviewed-scoped-shell": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/mobile_pages.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/mobile_workspace.blood",
+      "packages/state/mobile_pages.blood"
+    ],
+    "checks": [
+      "packages/ui_app/mobile_pages_tests.blood#compact workspace close clears desktop panel visibility",
+      "packages/ui_app/mobile_pages_tests.blood#compact Git and Files behave as a top-level mobile page and close",
+      "packages/state/mobile_hub_state_tests.blood#mobile Notes target selects projects offline and switches scope"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/MobileWorkspacePage.test.tsx": {
+        "digest": "3eee34282bc5960de93fa52e3c23e41d005bac09327880ede48b411f8b9e7567",
+        "cases": [3]
+      }
+    }
+  },
+  "reviewed-delivery-policy": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/notices.blood",
+      "packages/state/host_signals.blood",
+      "packages/state/notification_prefs.blood",
+      "packages/app_web/browser/live-notifications.js",
+      "packages/app_web/browser/push-permission.js",
+      "packages/state/notification_target.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/app_web/thread_target.blood"
+    ],
+    "checks": [
+      "packages/state/notices_tests.blood#background push and a terminal parser opt-out suppress delivery even after a live reconnect",
+      "packages/state/host_signals_tests.blood#user notice policy honors hidden projects, notification categories, activity, permission and surface",
+      "tests/live-notifications.test.mjs#permission completion rechecks the owner, active web push and window teardown before display",
+      "tests/web_push.test.mjs#browser notification permission: resolves the granted permission and dispatches the change event",
+      "packages/state/notification_target_tests.blood#a projected notification chooses the live owner before an offline id collision"
+    ],
+    "suites": {
+      "src/renderer/notifications.test.ts": {
+        "digest": "1c16f561a15d0ab1001f7478b3145659a83be87a13df5478509a02fb8f3b49de",
+        "cases": [13, 14]
+      },
+      "src/renderer/pwa/push/pushThreadDeepLink.test.ts": {
+        "digest": "c9385530358417c670f916ccc02a871a78956da5e5b2af6d8fe42d103d213a8a",
+        "cases": [5, 6]
+      }
+    }
+  },
+  "reviewed-turn-queue": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/pending_steer.blood",
+      "packages/ui_app/pending_queue.blood",
+      "packages/state/followup_queue_store.blood",
+      "packages/state/followup_queue_controller.blood",
+      "packages/protocol/followup_queue.blood"
+    ],
+    "checks": [
+      "packages/state/pending_steer_host_tests.blood#pending steer clear hides the strip before the host answers and releases the receipt",
+      "packages/state/pending_steer_host_tests.blood#pending steer clear never overwrites a newer message staged while the request is in flight",
+      "packages/ui_app/pending_queue_tests.blood#pending steer cancel clears immediately, restores on failure, and keeps a newer host steer",
+      "packages/state/followup_queue_tests.blood#follow-up queue drag derives stable before-IDs from the live ordering",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue drag end uses a null anchor for the tail and ignores cancelled or unchanged drags",
+      "packages/protocol/followup_queue_tests.blood#follow-up queue payload builders validate v3 requests and secrets stay out of payloads",
+      "packages/ui_app/pending_queue_tests.blood#follow-up queue reorders optimistically from the keyboard, snaps back on failure and disables single rows",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue drag end sends stable before-IDs after a remote append without replacing the snapshot",
+      "packages/state/followup_queue_tests.blood#single queued message disables reorder until another row exists",
+      "packages/ui_app/pending_queue_tests.blood#in-place editor focuses after pause, previews attachments, saves rich segments and preserves dirty text on remote changes",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue pause request disables saving until it settles",
+      "packages/protocol/followup_queue_tests.blood#follow-up queue preview strips generated canvas headers and trims",
+      "packages/ui_app/pending_queue_tests.blood#follow-up queue renders rows, strips canvas headers, pauses, resumes, steers and cancels through host procedures",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue offers an explicit resume action when paused",
+      "packages/state/pending_steer_tests.blood#pending steer visibility delay reveals only after five seconds and clamps clock skew",
+      "packages/state/pending_steer_tests.blood#pending steer dock reveals after its deadline, reveals immediately when stale and resets when cleared",
+      "packages/ui_app/pending_queue_tests.blood#pending steer strip reveals after five seconds, cancels during the delay and clamps future staged times",
+      "packages/state/pending_steer_tests.blood#pending steer dock clamps a future staged time to the full delay and resets on a new id",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue hydration requests the host queue and applies it after opening a thread",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue does not resurrect a queue cleared while its snapshot was loading",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue ignores an old thread's snapshot after switching away",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue ignores an in-flight snapshot across a remote desktop reset",
+      "packages/state/followup_queue_tests.blood#follow-up queue history guards follow only their thread and local edits invalidate older snapshots",
+      "packages/state/followup_queue_tests.blood#follow-up queue applies remove, move, and pause on top of the host queue",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue keeps a local edit across stale host events until the host confirms it",
+      "packages/state/followup_queue_tests.blood#follow-up queue keeps unacknowledged edits across stale events and drops acknowledged edits on events or fallback",
+      "packages/state/pending_steer_host_tests.blood#follow-up queue controller exposes a retry for failed writes and a fallback deadline",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue restores the host queue and reports failure when a command rejects",
+      "packages/ui_app/pending_queue_tests.blood#cancellation failures restore queued content while stale events cannot undo optimistic removal",
+      "packages/state/followup_queue_host_tests.blood#follow-up queue ignores an earlier snapshot that resolves after a local edit was acknowledged"
+    ],
+    "suites": {
+      "src/renderer/actions/threadRuntimeActions.pendingSteer.test.ts": {
+        "digest": "4d0f56e1525cc00ebb5ca013123997d536c5d30e74449e0150bdbb799922e1bf",
+        "cases": [1, 3]
+      },
+      "src/renderer/components/thread/ThreadFollowUpQueue.reorder.test.tsx": {
+        "digest": "5efc058d3f99bb592c9e53494e28945e6ab96a288358a302be69d73b634a9181",
+        "cases": [2, 3, 4, 5]
+      },
+      "src/renderer/components/thread/ThreadFollowUpQueue.test.tsx": {
+        "digest": "2f64116e4a677adac6264b12d227c625ace26c7e19404838ca2f5e61201d6ba9",
+        "cases": [1, 2, 4]
+      },
+      "src/renderer/components/thread/useDelayedPendingSteer.test.tsx": {
+        "digest": "b1445e609bbf38c090ba8fbf0a69c69de664bdcac5d8bc5c9ccd8783f8f6f78c",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/state/threadFollowUpQueueStore.test.tsx": {
+        "digest": "1242961c2e16052f9bd6240397337742e95f3d55d2e616c1c4f1ae2919f02b9d",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "reviewed-workspace-rows": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/workspaces.blood",
+      "packages/state/workspace_filters.blood",
+      "packages/state/workspace_window.blood",
+      "packages/app_web/browser/workspace-window.js",
+      "packages/ui_app/workspaces_view.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/ui_app/workspaces.blood"
+    ],
+    "checks": [
+      "packages/state/workspaces_tests.blood#workspaces: refuses a blank name",
+      "packages/state/workspaces_tests.blood#workspaces: trims names on create and rename",
+      "packages/state/workspaces_tests.blood#workspaces: follows a project filed in another workspace",
+      "packages/state/workspaces_tests.blood#workspaces: stays put for projects the active workspace already shows",
+      "packages/state/workspaces_tests.blood#workspaces: moves projects to another workspace when one is deleted",
+      "packages/state/workspaces_tests.blood#workspaces: moves the active workspace off a deleted one",
+      "packages/state/workspaces_tests.blood#workspaces: refuses to delete the last workspace",
+      "packages/state/workspaces_tests.blood#workspaces selectors: passes real-project threads regardless of their tag",
+      "packages/state/workspaces_tests.blood#workspaces selectors: scopes Home threads to the active workspace, keeping untagged and dangling ones",
+      "packages/state/workspaces_tests.blood#workspaces selectors: filters projects and Home threads in compact layout when a workspace is selected",
+      "packages/state/workspaces_tests.blood#workspaces store: keeps a stored id that still resolves",
+      "packages/state/workspaces_tests.blood#workspaces store: falls back to the first workspace when the stored id is stale",
+      "packages/state/workspaces_tests.blood#workspaces store: returns null when there are no workspaces at all",
+      "packages/state/workspaces_tests.blood#workspaces store: keeps a pick per workspace",
+      "packages/state/workspaces_tests.blood#workspaces store: reads nothing for a workspace with no pick yet",
+      "packages/state/workspaces_tests.blood#workspaces store: rehydrates a payload written before the field existed",
+      "packages/state/workspaces_tests.blood#workspaces store: seeds the default workspaces in a single settings write",
+      "packages/ui_app/workspaces_tests.blood#workspaces settings: first run seeds defaults in one preference write",
+      "tests/workspaces-browser.test.mjs#workspace names use a single device write and live host projects file, move and survive deletion",
+      "packages/state/workspaces_tests.blood#workspaces store: files pre-existing projects into the first workspace",
+      "packages/state/workspaces_tests.blood#workspaces store: leaves the synthetic Home project unfiled",
+      "packages/state/workspaces_tests.blood#workspaces store: is idempotent once workspaces exist",
+      "packages/state/workspaces_tests.blood#workspaces store: repairs a stale active id instead of reseeding",
+      "packages/state/workspaces_tests.blood#workspaces store: defaults to All workspaces and drops stale or single-workspace filters",
+      "packages/state/workspace_filters_tests.blood#desktop workspace filters revive on resize, compact All expands projects and Home threads independently",
+      "packages/state/workspaces_tests.blood#workspaces store: aligns activeWorkspaceId when selecting a specific compact workspace without losing it on All",
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: stays hidden when there is only one workspace",
+      "packages/ui_app/workspaces_tests.blood#workspaces switcher: icon only switches directly to the other workspace when there are exactly two"
+    ],
+    "suites": {
+      "src/renderer/actions/workspaceActions.test.ts": {
+        "digest": "e5f49c1f2f73566065d0b60882515136d9580b668edf48038f92f2751816326c",
+        "cases": [2, 3, 4, 5, 6, 7, 8]
+      },
+      "src/renderer/state/workspaceSelectors.test.ts": {
+        "digest": "eb44631bca32e879953695b25c3cfa77081951f0eef4252f590dc454e3d09bd3",
+        "cases": [1, 2, 4]
+      },
+      "src/renderer/state/workspaceStore.test.ts": {
+        "digest": "947d347daa0632017baacdab9563ae5c372a5d66e6a17a9e850c551af24e0f13",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      },
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorkspaceSwitcher.test.tsx": {
+        "digest": "39bcd246f7ff3f6aca1500de7b200d45ecff678f355bb45c301aa01b07c987b8",
+        "cases": [1, 4]
+      }
+    }
   }
 }

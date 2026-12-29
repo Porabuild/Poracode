@@ -1,0 +1,15 @@
+namespace protocol
+
+/// Match the entire canonical path before a package lease is read. A
+/// package offset refers to the source export, never a local file index.
+pub fn transfer_part_matches(part:UploadRange,path:str) -> bool {
+    if !valid_path(path) || !part.valid("thread-transfer-upload") {return false}
+    let prefix="/api/thread-transfers/"
+    if !path.starts_with(prefix) {return false}
+    let end=path.find_from("/",prefix.len()) catch { NotFound { .. } => return false }
+    if end==prefix.len() || path.len()<end+64 {return false}
+    let name=path[prefix.len()..end]
+    let checksum=path[path.len()-64..path.len()]
+    let .Some(expected)=thread_transfer_upload_path(name,part.offset,part.total,checksum) else {return false}
+    path==expected
+}

@@ -60,23 +60,32 @@ priv fn render_clock(f:TimeFormat,actual:std.time.DateTime,template:str)->str {
         .replace("{weekday}", f.weekdays[day_index(date)]).replace("{period}",if h < 12 { f.morning } else { f.afternoon })
 }
 
+/// Every turn end, then every turn start: the client supplies local offsets.
 pub fn Timeline.turn_times(t: Timeline) -> Vec<i64> {
     let result: Vec<i64> = []
     for turn in t.turns {
         if (try std.time.parse_rfc3339(turn.end)) is .Ok(time) { result.push(time.ns / 1000000) }
         else { result.push(0) }
     }
+    for turn in t.turns {
+        if (try std.time.parse_rfc3339(turn.start)) is .Ok(time) { result.push(time.ns / 1000000) }
+        else { result.push(0) }
+    }
     move result
 }
 
 pub fn Timeline.labels(mut t: Timeline, locale: str, now: std.time.Date, times: Vec<std.time.DateTime>) {
-    if times.len() != t.turns.len() { return }
+    let count = t.turns.len()
+    if times.len() != count * 2 { return }
     let labels = time_format(locale)
     for i in 0..t.turns.len() {
         let turn = t.turns[i]
         let .Some(position) = t.index(turn.anchor) else { continue }
         if (try std.time.parse_rfc3339(turn.end)).is_err() { continue }
         t.items[position].timestamp = labels.display(times[i], now)
+    }
+    for (index, turn) in t.prompt_turns() {
+        if (try std.time.parse_rfc3339(t.turns[turn].start)).is_ok() { t.items[index].timestamp = labels.display(times[count + turn], now) }
     }
     t.pending_time = false
 }

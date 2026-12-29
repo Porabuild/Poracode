@@ -1,0 +1,447 @@
+namespace state
+
+/// Connection-owned background-task state. Live task lists come only from
+/// validated host events/snapshots; finished rows are bounded client history
+/// with ephemeral stop intent and output caches. Persisted dock fields are
+/// merged through the hydration tracker without creating a second writer.
+pub struct TaskProgressEndedEntry {
+    pub task: protocol.Task = protocol.Task {}
+    /// "completed" for a drained live list, "exited" for a session exit.
+    pub ended_by: str = "completed"
+}
+
+pub struct TaskProgressActive {
+    pub thread: str = ""
+    pub tasks: Vec<protocol.Task> = []
+}
+
+pub struct TaskProgressFinished {
+    pub thread: str = ""
+    pub entries: Vec<protocol.FinishedTask> = []
+}
+
+pub struct TaskProgressDismissal {
+    pub thread: str = ""
+    pub key: str = ""
+}
+
+pub struct TaskProgressStopMark {
+    pub thread: str = ""
+    pub key: str = ""
+}
+
+pub struct TaskProgressCachedOutput {
+    pub thread: str = ""
+    pub key: str = ""
+    pub output: protocol.TaskOutput = protocol.TaskOutput {}
+}
+
+pub struct TaskProgressRemovedIds {
+    pub thread: str = ""
+    pub ids: Vec<str> = []
+}
+
+pub struct TaskPersistedSnapshot {
+    pub collapsed: bool = false
+    /// Set only when a persisted payload carried a real boolean.
+    pub collapsed_valid: bool = false
+    pub finished: Vec<TaskProgressFinished> = []
+}
+
+pub struct TaskProgressBatch {
+    pub thread: str = ""
+    pub events: Vec<protocol.RuntimeEvent> = []
+}
+
+priv struct TaskProgressOp {
+    thread: str = ""
+    kind: str = ""
+    tasks: Vec<protocol.Task> = []
+    at_ms: u64 = 0
+}
+
+pub struct TaskProgress {
+    // When the user leaves a thread, keep its event watermark across
+    // selections. A late initial history cannot replace a live task list
+    // or resurrect a drained list after switching away and back.
+    priv parked:Map<str,u64> = Map.new<str,u64>()
+    priv watermark:u64=0
+    pub collapsed: bool = false
+    pub active: Vec<TaskProgressActive> = []
+    pub finished: Vec<TaskProgressFinished> = []
+    pub dismissed_tasks: Vec<TaskProgressDismissal> = []
+    pub dismissed_finished: Vec<TaskProgressDismissal> = []
+    pub stop_marks: Vec<TaskProgressStopMark> = []
+    pub live_outputs: Vec<TaskProgressCachedOutput> = []
+    pub finished_outputs: Vec<TaskProgressCachedOutput> = []
+    pub stop_attempts: Vec<TaskStopAttempt> = []
+    pub output_rows: Vec<TaskOutputRow> = []
+    // Persisted dock hydration tracking, pure state for the storage adapter.
+    pub hydrating: bool = false
+    pub dirty_while_hydrating: bool = false
+    pub collapsed_edited_while_hydrating: bool = false
+    pub cleared_threads_while_hydrating: Vec<str> = []
+    pub cleared_prefixes_while_hydrating: Vec<str> = []
+    pub removed_ids_while_hydrating: Vec<TaskProgressRemovedIds> = []
+    pub active_hydration_token: u64 = 0
+    pub last_persisted: TaskPersistedSnapshot = TaskPersistedSnapshot {}
+}
+
+pub const TASK_PROGRESS_MAX_STOP_MARKS: u64 = 64
+
+pub const TASK_PROGRESS_MAX_CACHED_OUTPUTS: u64 = 24
+
+pub const TASK_PROGRESS_OUTPUT_POLL_INTERVAL_MS: u64 = 2000
+
+pub const TASK_PROGRESS_MAX_OUTPUT_ROWS: u64 = 128
+
+pub const TASK_PROGRESS_MAX_STOP_ATTEMPTS: u64 = 64
+
+pub fn task_progress_event_time(event: protocol.RuntimeEvent, fallback_ms: u64) -> u64 {
+    if !event.received_at.is_empty() {
+        if protocol.parse_ms(event.received_at) is .Some(ms) && ms >= 0 {
+            return ms.to_u64()
+        }
+    }
+    fallback_ms
+}
+
+pub fn task_progress_number_text(value: f64) -> str {
+    protocol.task_progress_number_text(value)
+}
+
+pub fn task_progress_active_tasks(s: TaskProgress, thread: str) -> Vec<protocol.Task> {
+    for row in s.active {
+        if row.thread == thread { return row.tasks.clone() }
+    }
+    []
+}
+
+pub fn task_progress_has_active(s: TaskProgress, thread: str) -> bool {
+    for row in s.active {
+        if row.thread == thread { return !row.tasks.is_empty() }
+    }
+    false
+}
+
+pub fn task_progress_finished_for_thread(s: TaskProgress, thread: str) -> Vec<protocol.FinishedTask> {
+    for row in s.finished {
+        if row.thread == thread { return row.entries.clone() }
+    }
+    []
+}
+
+pub fn task_progress_active_equal(left: [protocol.Task], right: [protocol.Task]) -> bool {
+    protocol.tasks_equal(left, right)
+}
+
+pub fn task_progress_tasks_key(tasks: [protocol.Task]) -> str {
+    let out = "["
+    for i in 0..tasks.len() {
+        if i > 0 { out.push(",") }
+        let task = tasks[i].clone()
+        out.push("[${std.json.encode(task.task_id)},${std.json.encode(task.kind)},${std.json.encode(task.description)},${protocol.task_progress_opt_number_text(task.started_at)}]")
+    }
+    out.push("]")
+    move out
+}
+
+pub fn task_progress_finished_key(finished: [protocol.FinishedTask]) -> str {
+    let out = "["
+    for i in 0..finished.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(finished[i].id))
+    }
+    out.push("]")
+    move out
+}
+
+priv fn task_progress_active_index(s: TaskProgress, thread: str) -> Option<u64> {
+    for i in 0..s.active.len() {
+        if s.active[i].thread == thread { return .Some(i) }
+    }
+    .None
+}
+
+priv fn task_progress_finished_index(s: TaskProgress, thread: str) -> Option<u64> {
+    for i in 0..s.finished.len() {
+        if s.finished[i].thread == thread { return .Some(i) }
+    }
+    .None
+}
+
+priv fn task_progress_dismissal_index(rows: [TaskProgressDismissal], thread: str) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].thread == thread { return .Some(i) }
+    }
+    .None
+}
+
+priv fn task_progress_remove_active(mut s: TaskProgress, thread: str) {
+    if task_progress_active_index(s, thread) is .Some(index) {
+        let _ = s.active.try_remove(index)
+    }
+}
+
+priv fn task_progress_set_active(mut s: TaskProgress, thread: str, tasks: [protocol.Task]) {
+    if tasks.is_empty() {
+        task_progress_remove_active(mut s, thread)
+        return
+    }
+    let copied: Vec<protocol.Task> = []
+    for task in tasks { copied.push(task.clone()) }
+    if task_progress_active_index(s, thread) is .Some(index) {
+        s.active[index].tasks = move copied
+    } else {
+        s.active.push(TaskProgressActive { thread: thread.clone(), tasks: move copied })
+    }
+}
+
+priv fn task_progress_set_dismissal(mut rows: Vec<TaskProgressDismissal>, thread: str, move key: str) {
+    if task_progress_dismissal_index(rows, thread) is .Some(index) {
+        rows[index].key = key
+    } else {
+        rows.push(TaskProgressDismissal { thread: thread.clone(), key })
+    }
+}
+
+priv fn task_progress_remove_dismissal(mut rows: Vec<TaskProgressDismissal>, thread: str) {
+    if task_progress_dismissal_index(rows, thread) is .Some(index) {
+        let _ = rows.try_remove(index)
+    }
+}
+
+pub fn task_progress_dismiss(mut s: TaskProgress, thread: str,
+    tasks: [protocol.Task], finished: [protocol.FinishedTask]) {
+    let tasks_key = task_progress_tasks_key(tasks)
+    task_progress_set_dismissal(mut s.dismissed_tasks, thread, move tasks_key)
+    if finished.len() > 0 {
+        let finished_key = task_progress_finished_key(finished)
+        task_progress_set_dismissal(mut s.dismissed_finished, thread, move finished_key)
+    } else {
+        task_progress_remove_dismissal(mut s.dismissed_finished, thread)
+    }
+}
+
+pub fn task_progress_show(mut s: TaskProgress, thread: str) {
+    task_progress_remove_dismissal(mut s.dismissed_tasks, thread)
+    task_progress_remove_dismissal(mut s.dismissed_finished, thread)
+}
+
+pub fn task_progress_dismissed_tasks_key(s: TaskProgress, thread: str) -> Option<str> {
+    for row in s.dismissed_tasks {
+        if row.thread == thread { return .Some(row.key.clone()) }
+    }
+    .None
+}
+
+pub fn task_progress_dismissed_finished_key(s: TaskProgress, thread: str) -> Option<str> {
+    for row in s.dismissed_finished {
+        if row.thread == thread { return .Some(row.key.clone()) }
+    }
+    .None
+}
+
+pub fn task_progress_set_collapsed(mut s: TaskProgress, collapsed: bool) {
+    if s.hydrating {
+        s.collapsed_edited_while_hydrating = true
+        s.dirty_while_hydrating = true
+    }
+    if s.collapsed == collapsed { return }
+    s.collapsed = collapsed
+}
+
+priv fn task_progress_set_bounded_output(mut rows: Vec<TaskProgressCachedOutput>,
+    move entry: TaskProgressCachedOutput, max_entries: u64) {
+    let key = entry.key.clone()
+    let thread = entry.thread.clone()
+    let existing_index = rows.find_index { row => row.key == key && row.thread == thread }
+    if existing_index is .Some(index) { let _ = rows.try_remove(index) }
+    rows.push(entry)
+    while rows.len() > max_entries {
+        let _ = rows.try_remove(0)
+    }
+}
+
+priv fn task_progress_set_bounded_stop_mark(mut s: TaskProgress, thread: str, move key: str) {
+    if (s.stop_marks.find_index { row => row.key == key }) is .Some(index) {
+        let _ = s.stop_marks.try_remove(index)
+    }
+    s.stop_marks.push(TaskProgressStopMark { thread: thread.clone(), key })
+    while s.stop_marks.len() > TASK_PROGRESS_MAX_STOP_MARKS {
+        let _ = s.stop_marks.try_remove(0)
+    }
+}
+
+pub fn task_progress_mark_stop_requested(mut s: TaskProgress, thread: str, task: protocol.Task) {
+    let key = protocol.task_run_key(thread, task.task_id, task.started_at)
+    task_progress_set_bounded_stop_mark(mut s, thread, move key)
+}
+
+pub fn task_progress_clear_stop_requested(mut s: TaskProgress, thread: str, task: protocol.Task) {
+    let key = protocol.task_run_key(thread, task.task_id, task.started_at)
+    if (s.stop_marks.find_index { row => row.key == key }) is .Some(index) {
+        let _ = s.stop_marks.try_remove(index)
+    }
+}
+
+pub fn task_progress_consume_stop_requested(mut s: TaskProgress, thread: str, task: protocol.Task) -> bool {
+    let exact = protocol.task_run_key(thread, task.task_id, task.started_at)
+    if (s.stop_marks.find_index { row => row.key == exact }) is .Some(index) {
+        let _ = s.stop_marks.try_remove(index)
+        return true
+    }
+    if task.started_at is .Some(_) {
+        let fallback = protocol.task_run_key(thread, task.task_id, .None)
+        if (s.stop_marks.find_index { row => row.key == fallback }) is .Some(index) {
+            let _ = s.stop_marks.try_remove(index)
+            return true
+        }
+    }
+    false
+}
+
+pub fn task_progress_has_stop_mark(s: TaskProgress, thread: str, task: protocol.Task) -> bool {
+    let key = protocol.task_run_key(thread, task.task_id, task.started_at)
+    s.stop_marks.any { row => row.key == key }
+}
+
+priv fn task_progress_finished_output_key(thread: str, finished_id: str) -> str {
+    "[${std.json.encode(thread)},${std.json.encode(finished_id)}]"
+}
+
+pub fn task_progress_cache_output(mut s: TaskProgress, thread: str, task: protocol.Task,
+    output: protocol.TaskOutput, still_live: bool) -> bool {
+    if still_live {
+        let key = protocol.task_run_key(thread, task.task_id, task.started_at)
+        task_progress_set_bounded_output(mut s.live_outputs, TaskProgressCachedOutput {
+            thread: thread.clone(), key, output:output.clone()
+        }, TASK_PROGRESS_MAX_CACHED_OUTPUTS)
+        return true
+    }
+    let match_id = task_progress_find_finished_match(s, thread, task)
+    let .Some(finished_id) = match_id else { return false }
+    let key = task_progress_finished_output_key(thread, finished_id)
+    task_progress_set_bounded_output(mut s.finished_outputs, TaskProgressCachedOutput {
+        thread: thread.clone(), key, output:output.clone()
+    }, TASK_PROGRESS_MAX_CACHED_OUTPUTS)
+    true
+}
+
+priv fn task_progress_find_finished_match(s: TaskProgress, thread: str, task: protocol.Task) -> Option<str> {
+    for row in s.finished {
+        if row.thread != thread { continue }
+        for entry in row.entries {
+            if entry.task_id != task.task_id { continue }
+            if task.started_at is .None || entry.started_at is .None { return .Some(entry.id.clone()) }
+            if task.started_at is .Some(left) && entry.started_at is .Some(right) && left == right {
+                return .Some(entry.id.clone())
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+pub fn task_progress_get_live_output(s: TaskProgress, thread: str, task: protocol.Task) -> Option<protocol.TaskOutput> {
+    let key = protocol.task_run_key(thread, task.task_id, task.started_at)
+    for row in s.live_outputs {
+        if row.thread == thread && row.key == key { return .Some(row.output.clone()) }
+    }
+    .None
+}
+
+pub fn task_progress_get_finished_output(s: TaskProgress, thread: str, finished_id: str) -> Option<protocol.TaskOutput> {
+    let key = task_progress_finished_output_key(thread, finished_id)
+    for row in s.finished_outputs {
+        if row.thread == thread && row.key == key { return .Some(row.output.clone()) }
+    }
+    .None
+}
+
+priv fn task_progress_consume_live_output(mut s: TaskProgress, thread: str, task: protocol.Task) -> Option<protocol.TaskOutput> {
+    let exact = protocol.task_run_key(thread, task.task_id, task.started_at)
+    if (s.live_outputs.find_index { row => row.thread == thread && row.key == exact }) is .Some(index) {
+        let row = s.live_outputs.try_remove(index)
+        let .Some(entry) = row else { return .None }
+        return .Some(entry.output)
+    }
+    if task.started_at is .Some(_) {
+        let fallback = protocol.task_run_key(thread, task.task_id, .None)
+        if (s.live_outputs.find_index { row => row.thread == thread && row.key == fallback }) is .Some(index) {
+            let row = s.live_outputs.try_remove(index)
+            let .Some(entry) = row else { return .None }
+            return .Some(entry.output)
+        }
+    }
+    .None
+}
+
+/// Retire an in-flight receipt owned by an older authority without replaying it.
+pub fn task_progress_retire_call(mut c: Connection, owner: TreeAuthority, token: u64) {
+    if token==0 || owner.host!=c.host_id || owner.client!=c.nonce || owner.endpoint!=c.endpoint {return}
+    if owner.epoch == c.epoch {
+        let _ = c.retract(token)
+    } else {
+        c.retire_epoch(token, owner.epoch)
+    }
+}
+
+/// Release all owner-bound live state, in-flight task receipts and sequence
+/// cuts on disconnect, re-pair or restart. Finished client history and
+/// dismissal/collapse prefs stay; stale host tasks, stop intents, cached live
+/// output and old-epoch event watermarks cannot outlive the authority that
+/// produced them.
+pub fn task_progress_release_owner(mut s: TaskProgress, mut c: Connection) {
+    for row in s.output_rows {
+        if row.pending_token != 0 {
+            task_progress_retire_call(mut c, row.pending_owner, row.pending_token)
+        }
+    }
+    s.output_rows.clear()
+    for attempt in s.stop_attempts {
+        if attempt.token != 0 {
+            task_progress_retire_call(mut c, attempt.owner, attempt.token)
+        }
+    }
+    s.stop_attempts.clear()
+    s.active.clear()
+    s.stop_marks.clear()
+    s.live_outputs.clear()
+    s.parked = Map.new<str,u64>()
+    s.watermark = 0
+    c.task_sequence = 0
+}
+
+/// Release owner-bound live task state on this connection while keeping the
+/// client's finished history, preferences and pending hydration token.
+pub fn Connection.release_task_owner(mut c: Connection) {
+    let state = std.mem.replace(mut c.progress, TaskProgress {})
+    task_progress_release_owner(mut state, mut c)
+    c.progress = move state
+    c.task_sequence = 0
+}
+
+/// Clear a removed thread and its sequence fence. The connection wrapper also
+/// resets the selected-thread cut when that thread is the active one.
+pub fn Connection.clear_task_thread(mut c: Connection, thread: str) {
+    task_progress_clear_thread(mut c.progress, thread)
+    if thread == c.timeline.thread { c.task_sequence = 0 }
+}
+
+pub fn Connection.clear_task_threads_with_prefix(mut c: Connection, prefix: str) {
+    task_progress_clear_threads_with_prefix(mut c.progress, prefix)
+    if !prefix.is_empty() && c.timeline.thread.starts_with(prefix) { c.task_sequence = 0 }
+}
+
+/// Full task state and cut reset for a replaced host identity, preserving only
+/// the hydration generation token so a late storage read stays stale.
+pub fn Connection.reset_task_progress(mut c: Connection) {
+    task_progress_reset(mut c.progress)
+    c.task_sequence = 0
+}
+
+pub fn task_progress_reset(mut s: TaskProgress) {
+    let token = s.active_hydration_token + 1
+    s = TaskProgress { active_hydration_token: token }
+}

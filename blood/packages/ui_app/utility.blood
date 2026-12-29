@@ -64,9 +64,9 @@ fn utility_machine_icon(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,side:f32,c
     }
 }
 
-fn utility_loader(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, show_label:bool=true) {
+fn utility_loader(s: Model, mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, show_label:bool=true) {
     v.row(key, ui.Box { h: .Fixed(64.0), align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        hero.spinner(mut v, "spinner", label, t, .Default, 16.0)
+        pixel_loader(s, mut v, "spinner", 16.0, t.muted, label)
         if show_label {hero.text(mut v, "label", label, t, hero.Text { size: 12.0, muted: true })}
     }
 }

@@ -1,0 +1,483 @@
+/// Git status cache, coalesced host status reconciliation, optimistic staging
+/// and explicit revert semantics. All host reads and mutations are issued as
+/// scoped `Connection.call` procedures; failures restore the pre-mutation
+/// snapshot only when no newer status replaced it, then request a refresh.
+namespace state
+
+pub struct GitFlowStatusCache {
+    pub statuses: std.OrderedMap<str, protocol.GitStatus> = std.OrderedMap.new<str, protocol.GitStatus>()
+    pub worktree_statuses: std.OrderedMap<str, protocol.GitStatus> = std.OrderedMap.new<str, protocol.GitStatus>()
+    priv versions: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    pub revision: u64 = 0
+}
+
+pub fn git_flow_status_cache_new() -> GitFlowStatusCache {
+    GitFlowStatusCache {}
+}
+
+pub fn git_flow_status_cache_reset(mut c: GitFlowStatusCache) {
+    c.statuses = std.OrderedMap.new<str, protocol.GitStatus>()
+    c.worktree_statuses = std.OrderedMap.new<str, protocol.GitStatus>()
+    c.versions = std.OrderedMap.new<str, u64>()
+    c.revision += 1
+}
+
+priv fn gf_status_slot(key: str, is_worktree: bool) -> str {
+    if is_worktree { "w\x00$key" } else { "p\x00$key" }
+}
+
+pub fn git_flow_status_cache_get(c: GitFlowStatusCache, key: str, is_worktree: bool) -> Option<protocol.GitStatus> {
+    if is_worktree { c.worktree_statuses.get_cloned(key) } else { c.statuses.get_cloned(key) }
+}
+
+/// Monotonic per-slot write version; optimistic writes and newer host statuses
+/// both advance it so a failing mutation can spare newer rows.
+pub fn git_flow_status_cache_version(c: GitFlowStatusCache, key: str, is_worktree: bool) -> u64 {
+    c.versions.get_cloned(gf_status_slot(key, is_worktree)) ?? 0u64
+}
+
+priv fn gf_file_eq(left: protocol.FileChange, right: protocol.FileChange) -> bool {
+    left.path == right.path && left.old_path == right.old_path && left.status == right.status &&
+        left.staged == right.staged && left.additions == right.additions && left.deletions == right.deletions &&
+        left.counts == right.counts
+}
+
+priv fn gf_files_eq(left: Vec<protocol.FileChange>, right: Vec<protocol.FileChange>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if !gf_file_eq(left[i], right[i]) { return false }
+    }
+    true
+}
+
+/// Semantic equality used to skip no-op status writes and to guard rollback.
+pub fn git_flow_status_equal(left: protocol.GitStatus, right: protocol.GitStatus) -> bool {
+    left.repo == right.repo && left.full == right.full && left.branch == right.branch &&
+        left.head == right.head && left.tracking == right.tracking && left.has_remote == right.has_remote &&
+        left.remote == right.remote && left.ahead == right.ahead && left.behind == right.behind &&
+        left.additions == right.additions && left.deletions == right.deletions &&
+        left.merging == right.merging && left.merge_message == right.merge_message &&
+        left.remote_problem == right.remote_problem &&
+        gf_files_eq(left.staged, right.staged) && gf_files_eq(left.unstaged, right.unstaged) &&
+        gf_files_eq(left.conflicts, right.conflicts)
+}
+
+/// Apply a host or optimistic status. Identical writes return false without
+/// touching the cache revision or the slot version.
+pub fn git_flow_status_cache_set(
+    mut c: GitFlowStatusCache,
+    key: str,
+    status: protocol.GitStatus,
+    is_worktree: bool,
+) -> bool {
+    if key.is_empty() { return false }
+    if git_flow_status_cache_get(c, key, is_worktree) is .Some(existing) {
+        if git_flow_status_equal(existing, status) { return false }
+    }
+    if is_worktree { c.worktree_statuses.insert(key.clone(), status.clone()) }
+    else { c.statuses.insert(key.clone(), status.clone()) }
+    let slot = gf_status_slot(key, is_worktree)
+    let version = c.versions.get_cloned(slot) ?? 0u64
+    c.versions.insert(gf_status_slot(key, is_worktree), version + 1)
+    c.revision += 1
+    true
+}
+
+/// One in-flight coalesced status read per status storeKey.
+pub struct GitFlowReconcileEntry {
+    pub key: str = ""
+    pub location: str = ""
+    pub is_worktree: bool = false
+    pub dirty: bool = false
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+}
+
+/// One optimistic staging/revert mutation awaiting its host receipt.
+pub struct GitFlowStatusJob {
+    pub kind: str = ""
+    pub token: u64 = 0
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub key: str = ""
+    pub location: str = ""
+    pub is_worktree: bool = false
+    pub file_path: Option<str> = .None
+    pub previous: Option<protocol.GitStatus> = .None
+    pub painted_version: u64 = 0
+}
+
+priv fn gf_status_location_object(text: str) -> bool fails { std.json.Bad } {
+    std.json.Cursor.new(text).kind()? is .Object
+}
+
+priv fn gf_file_move(item_in: protocol.FileChange, staged: bool) -> protocol.FileChange {
+    let item = item_in.clone()
+    item.staged = staged
+    item.counts = protocol.change_count(item.additions, item.deletions)
+    move item
+}
+
+priv fn gf_upsert_by_path(list: Vec<protocol.FileChange>, item: protocol.FileChange) -> Vec<protocol.FileChange> {
+    let out: Vec<protocol.FileChange> = []
+    let replaced = false
+    for file in list {
+        if file.path == item.path {
+            out.push(item.clone())
+            replaced = true
+        } else {
+            out.push(file.clone())
+        }
+    }
+    if !replaced { out.push(item.clone()) }
+    move out
+}
+
+priv fn gf_upsert_summing_by_path(list: Vec<protocol.FileChange>, item: protocol.FileChange) -> Vec<protocol.FileChange> {
+    let out: Vec<protocol.FileChange> = []
+    let matched = false
+    for file in list {
+        if file.path == item.path {
+            let merged = item.clone()
+            merged.additions = file.additions + item.additions
+            merged.deletions = file.deletions + item.deletions
+            merged.counts = protocol.change_count(merged.additions, merged.deletions)
+            out.push(move merged)
+            matched = true
+        } else {
+            out.push(file.clone())
+        }
+    }
+    if !matched { out.push(item.clone()) }
+    move out
+}
+
+priv fn gf_upsert_many_summing(
+    list: Vec<protocol.FileChange>,
+    items: Vec<protocol.FileChange>,
+) -> Vec<protocol.FileChange> {
+    let out = list.clone()
+    for item in items {
+        out = gf_upsert_summing_by_path(out, item)
+    }
+    move out
+}
+
+priv fn gf_remove_by_path(list: Vec<protocol.FileChange>, path: str) -> Vec<protocol.FileChange> {
+    let out: Vec<protocol.FileChange> = []
+    for file in list {
+        if file.path != path { out.push(file.clone()) }
+    }
+    move out
+}
+
+priv fn gf_status_first_file(list: Vec<protocol.FileChange>, path: str) -> Option<protocol.FileChange> {
+    for file in list {
+        if file.path == path { return .Some(file.clone()) }
+    }
+    .None
+}
+
+priv fn gf_refresh_status_derived(mut status: protocol.GitStatus) {
+    status.staged_label = "${status.staged.len()}"
+    status.unstaged_label = "${status.unstaged.len()}"
+    let staged_add = 0i64
+    let staged_del = 0i64
+    for file in status.staged {
+        staged_add = staged_add.saturating_add(std.num.max(0i64, file.additions))
+        staged_del = staged_del.saturating_add(std.num.max(0i64, file.deletions))
+    }
+    let unstaged_add = 0i64
+    let unstaged_del = 0i64
+    for file in status.unstaged {
+        unstaged_add = unstaged_add.saturating_add(std.num.max(0i64, file.additions))
+        unstaged_del = unstaged_del.saturating_add(std.num.max(0i64, file.deletions))
+    }
+    status.staged_total = protocol.change_count(staged_add, staged_del)
+    status.unstaged_total = protocol.change_count(unstaged_add, unstaged_del)
+}
+
+/// Pure optimistic transition for one staging/revert action. Returns `.None`
+/// when the target row is absent so callers do not fabricate a write.
+priv fn gf_transform_status(
+    status: protocol.GitStatus,
+    kind: str,
+    file_path: Option<str>,
+) -> Option<protocol.GitStatus> {
+    if kind == "revert-all" {
+        if status.unstaged.is_empty() { return .None }
+        let next = status.clone()
+        next.unstaged = []
+        gf_refresh_status_derived(mut next)
+        return .Some(move next)
+    }
+    if kind == "stage-all" {
+        if status.unstaged.is_empty() { return .None }
+        let moved: Vec<protocol.FileChange> = []
+        for file in status.unstaged {
+            let item = gf_file_move(file, true)
+            if item.status == "?" { item.status = "A" }
+            moved.push(move item)
+        }
+        let next = status.clone()
+        next.staged = gf_upsert_many_summing(status.staged, moved)
+        next.unstaged = []
+        gf_refresh_status_derived(mut next)
+        return .Some(move next)
+    }
+    if kind == "unstage-all" {
+        if status.staged.is_empty() { return .None }
+        let moved: Vec<protocol.FileChange> = []
+        for file in status.staged {
+            moved.push(gf_file_move(file, false))
+        }
+        let next = status.clone()
+        next.staged = []
+        next.unstaged = gf_upsert_many_summing(status.unstaged, moved)
+        gf_refresh_status_derived(mut next)
+        return .Some(move next)
+    }
+    let .Some(path) = file_path else { return .None }
+    if kind == "revert" {
+        if gf_status_first_file(status.unstaged, path).is_none() { return .None }
+        let next = status.clone()
+        next.unstaged = gf_remove_by_path(status.unstaged, path)
+        gf_refresh_status_derived(mut next)
+        return .Some(move next)
+    }
+    if kind == "stage" {
+        if gf_status_first_file(status.conflicts, path) is .Some(conflict) {
+            let moved = gf_file_move(conflict, true)
+            moved.status = "M"
+            moved.counts = protocol.change_count(moved.additions, moved.deletions)
+            let next = status.clone()
+            next.staged = gf_upsert_by_path(status.staged, moved)
+            next.conflicts = gf_remove_by_path(status.conflicts, path)
+            gf_refresh_status_derived(mut next)
+            return .Some(move next)
+        }
+        let .Some(file) = gf_status_first_file(status.unstaged, path) else { return .None }
+        let moved = gf_file_move(file, true)
+        if moved.status == "?" { moved.status = "A" }
+        let next = status.clone()
+        next.staged = gf_upsert_summing_by_path(status.staged, moved)
+        next.unstaged = gf_remove_by_path(status.unstaged, path)
+        gf_refresh_status_derived(mut next)
+        return .Some(move next)
+    }
+    if kind == "unstage" {
+        let .Some(file) = gf_status_first_file(status.staged, path) else { return .None }
+        let moved = gf_file_move(file, false)
+        let next = status.clone()
+        next.staged = gf_remove_by_path(status.staged, path)
+        next.unstaged = gf_upsert_summing_by_path(status.unstaged, moved)
+        gf_refresh_status_derived(mut next)
+        return .Some(move next)
+    }
+    .None
+}
+
+/// Start or join a coalesced full status fetch for `key`. While one fetch is
+/// in flight further calls only mark the key dirty and refresh its parameters,
+/// guaranteeing exactly one trailing fetch after the running one completes.
+pub fn GitFlowReview.reconcile_status(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+) -> bool {
+    if key.is_empty() || location.is_empty() { return false }
+    let valid: Option<bool> = try gf_status_location_object(location)
+    if !(valid ?? false) { return false }
+    let _ = r.sync_authority(mut c)
+    if r.reconcile.get_view(key) is .Some(existing) {
+        let next = existing.to_owned()
+        next.location = location.clone()
+        next.is_worktree = is_worktree
+        next.dirty = true
+        r.reconcile.insert(key.clone(), move next)
+        r.revision += 1
+        return true
+    }
+    let entry = GitFlowReconcileEntry {
+        key: key.clone(), location: location.clone(), is_worktree
+        host_id: r.host_id.clone(), epoch: r.epoch
+    }
+    r.reconcile.insert(key.clone(), move entry)
+    let issued = r.gf_reconcile_issue(mut c, key)
+    if !issued {
+        let _ = r.reconcile.remove(key.clone())
+        return false
+    }
+    true
+}
+
+priv fn GitFlowReview.gf_reconcile_issue(mut r: GitFlowReview, mut c: Connection, key: str) -> bool {
+    let .Some(view) = r.reconcile.get_view(key) else { return false }
+    let entry = view.to_owned()
+    if !c.can_call("getGitStatus") { return false }
+    let payload = "{\"projectLocation\":${entry.location}}"
+    let ticket: Option<u64> = try c.call("getGitStatus", payload)
+    let .Some(token) = ticket else { return false }
+    entry.token = token
+    entry.dirty = false
+    entry.host_id = r.host_id.clone()
+    entry.epoch = r.epoch
+    r.reconcile.insert(key.clone(), move entry)
+    r.revision += 1
+    true
+}
+
+/// Consume completed status fetches. Errors are swallowed while leaving the
+/// cache untouched; a queued dirty bit runs one trailing fetch.
+pub fn GitFlowReview.pump_reconcile(mut r: GitFlowReview, mut c: Connection) -> bool {
+    let before = r.revision
+    let _=r.sync_authority(mut c)
+    let keys = r.reconcile.keys()
+    for key in keys {
+        let .Some(view) = r.reconcile.get_view(key) else { continue }
+        let entry = view.to_owned()
+        if entry.token == 0 {
+            let _ = r.reconcile.remove(key.clone())
+            continue
+        }
+        if entry.host_id != r.host_id || entry.epoch != r.epoch ||
+            entry.host_id != c.host_id || entry.epoch != c.epoch { continue }
+        let .Some(reply) = c.receipt(entry.token) else { continue }
+        if reply.ok() {
+            let row = std.json.Cursor.new(reply.data)
+            let parsed: Option<protocol.GitStatus> = try protocol.git_status(row)
+            if parsed is .Some(status) {
+                let _ = git_flow_status_cache_set(mut r.status, key, status, entry.is_worktree)
+                r.revision += 1
+            } else {
+                r.reconcile_errors += 1
+            }
+        } else {
+            r.reconcile_errors += 1
+        }
+        if r.reconcile.get_view(key) is .Some(current) {
+            let next = current.to_owned()
+            if next.dirty {
+                next.token = 0
+                r.reconcile.insert(key.clone(), move next)
+                let issued = r.gf_reconcile_issue(mut c, key)
+                if !issued {
+                    r.reconcile_errors += 1
+                    let _ = r.reconcile.remove(key.clone())
+                }
+            } else {
+                let _ = r.reconcile.remove(key.clone())
+            }
+        }
+    }
+    r.revision != before
+}
+
+/// Poll the coalesced status reconciler (internal update hook).
+pub fn GitFlowReview.gf_pump_reconcile(mut r: GitFlowReview, mut c: Connection) {
+    let _ = r.pump_reconcile(mut c)
+}
+
+/// Abort pending status work on authority change. Optimistic mutations that
+/// still own the painted slot restore their previous snapshot.
+/// Abandon pending status work on authority change (internal update hook).
+pub fn GitFlowReview.gf_abandon_status(mut r: GitFlowReview, mut c: Connection, notify: bool) {
+    let keys = r.reconcile.keys()
+    for key in keys {
+        if r.reconcile.get_view(key) is .Some(entry) {
+            gf_drop_token(mut c, entry.token, r.owner)
+        }
+        let _ = r.reconcile.remove(key.clone())
+    }
+    let jobs = std.mem.replace(mut r.status_jobs, Vec.new<GitFlowStatusJob>())
+    for job in jobs {
+        gf_drop_token(mut c, job.token, r.owner)
+        if job.key.is_empty() { continue }
+        if job.previous is .Some(previous) {
+            if git_flow_status_cache_version(r.status, job.key, job.is_worktree) == job.painted_version {
+                let _ = git_flow_status_cache_set(mut r.status, job.key, previous, job.is_worktree)
+            }
+        }
+        if notify {
+            gf_emit_error(mut r, job.key, job.kind, "connection_changed")
+            let worktree_path = if job.is_worktree { job.key.clone() } else { "" }
+            gf_emit_refresh(mut r, job.key, job.location, worktree_path, job.is_worktree, 0)
+        }
+        r.revision += 1
+    }
+}
+
+priv fn gf_status_job_failure(mut r: GitFlowReview, job: GitFlowStatusJob, message: str) {
+    if !job.key.is_empty() {
+        if job.previous is .Some(previous) {
+            if git_flow_status_cache_version(r.status, job.key, job.is_worktree) == job.painted_version {
+                if git_flow_status_cache_set(mut r.status, job.key, previous, job.is_worktree) {
+                    r.revision += 1
+                }
+            }
+        }
+    }
+    gf_emit(mut r, GitFlowEvent {
+        kind: "error", key: job.key.clone(), action: job.kind.clone(), message: message.clone()
+        location: job.location.clone(), is_worktree: job.is_worktree
+        worktree_path: if job.is_worktree { job.key.clone() } else { "" }
+    })
+    gf_emit_refresh(mut r, job.key.clone(), job.location.clone(),
+        if job.is_worktree { job.key.clone() } else { "" }, job.is_worktree, 0)
+}
+
+pub fn GitFlowReview.pump_status_jobs(mut r: GitFlowReview, mut c: Connection) -> bool {
+    let before = r.revision
+    let _=r.sync_authority(mut c)
+    let jobs = std.mem.replace(mut r.status_jobs, Vec.new<GitFlowStatusJob>())
+    for job in jobs {
+        if job.token == 0 { continue }
+        if job.host_id != r.host_id || job.epoch != r.epoch ||
+            job.host_id != c.host_id || job.epoch != c.epoch {
+            gf_drop_token(mut c, job.token, r.owner)
+            continue
+        }
+        let .Some(reply) = c.receipt(job.token) else {
+            r.status_jobs.push(job.clone())
+            continue
+        }
+        if reply.ok() {
+            if !job.key.is_empty() {
+                let _ = r.reconcile_status(mut c, job.key, job.location, job.is_worktree)
+            } else {
+                gf_emit_refresh(mut r, job.key, job.location, "", job.is_worktree, 0)
+            }
+        } else {
+            let message = gf_reply_message(reply)
+            gf_status_job_failure(mut r, job, message)
+        }
+    }
+    r.revision != before
+}
+
+/// Poll optimistic staging/revert receipts (internal update hook).
+pub fn GitFlowReview.gf_pump_status_jobs(mut r: GitFlowReview, mut c: Connection) {
+    let _ = r.pump_status_jobs(mut c)
+}
+
+/// Copy one cached status into the existing Repository projection.
+pub fn Repository.git_flow_apply_status(mut repo: Repository, status: protocol.GitStatus) -> bool {
+    if git_flow_status_equal(repo.snapshot.status, status) { return false }
+    repo.snapshot.status = status.clone()
+    repo.revision += 1
+    true
+}
+
+/// Publish a cached status for `key` into a Repository panel snapshot.
+pub fn GitFlowReview.publish_repository_status(
+    mut r: GitFlowReview,
+    mut repo: Repository,
+    key: str,
+    is_worktree: bool,
+) -> bool {
+    let .Some(status) = git_flow_status_cache_get(r.status, key, is_worktree) else { return false }
+    repo.git_flow_apply_status(status)
+}

@@ -42,9 +42,38 @@ test "Search owns both Control Tab directions during capture and releases the ac
     assert m.key_action("ctrl+tab", query, true).is_none()
     assert m.key_action("ctrl+shift+tab", query, true).is_none()
     m.navigation.menu = .Closed
-    assert m.key_action("ctrl+tab", query, true) is .Some(.Thread(0))
+    assert m.key_action("ctrl+tab", query, true) is .Some(.RecentChat(true))
+    assert m.key_action("ctrl+shift+tab", query, true) is .Some(.RecentChat(false))
     m.keys.capturing = true
     assert m.key_action("ctrl+tab", query, true).is_none()
+}
+
+test "chat shortcuts walk the list as it is sorted, filtered and laid out" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.connection.workspace.projects = [
+        state.project(std.json.Cursor.new(r#"{"id":"a","name":"First"}"#))?,
+        state.project(std.json.Cursor.new(r#"{"id":"b","name":"Second"}"#))?
+    ]
+    m.connection.workspace.threads = [
+        state.thread(std.json.Cursor.new(r#"{"id":"a1","projectId":"a","createdAt":"2026-01-01","updatedAt":"2026-03-03"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"b1","projectId":"b","createdAt":"2026-01-02","updatedAt":"2026-03-02"}"#))?,
+        state.thread(std.json.Cursor.new(r#"{"id":"a2","projectId":"a","createdAt":"2026-01-03","updatedAt":"2026-03-01"}"#))?
+    ]
+    m.connection.workspace.index_threads()
+    m.page = .Conversation
+    m.connection.timeline.thread = "a1"
+    m.update_workspaces()
+    let keys = protocol.shortcuts(r#"{"keybindings":[{"command":"thread.nextInWorkspace","key":"Ctrl+J","when":"hasThread"}]}"#)?
+    m.keys = ShortcutMap.compile("linux", move keys)
+    assert m.key_action("ctrl+j", ui.Id.none(), false) is .Some(.Thread(1))
+    m.mobile_sort = .Created
+    assert m.key_action("ctrl+j", ui.Id.none(), false) is .Some(.Thread(2))
+    m.mobile_sort = .Updated
+    m.side.grouped = true
+    assert m.key_action("ctrl+j", ui.Id.none(), false) is .Some(.Thread(2))
+    m.side.grouped = false
+    let _ = state.sidebar_rows_ui_set_filter(mut m.mobile_ui, .Some(["a"]))
+    assert m.key_action("ctrl+j", ui.Id.none(), false) is .Some(.Thread(2))
 }
 
 test "bound workspace shortcuts cross projects but local shortcuts stay within the project" {
@@ -67,8 +96,180 @@ test "bound workspace shortcuts cross projects but local shortcuts stay within t
     assert m.key_action("ctrl+j",ui.Id.none(),false) is .Some(.Thread(1))
     assert m.key_action("ctrl+k",ui.Id.none(),false) is .Some(.Thread(2))
     assert m.key_action("ctrl+l",ui.Id.none(),false) is .Some(.Thread(2))
-    m.navigation.filter="a"
+    let _=state.sidebar_rows_ui_set_filter(mut m.mobile_ui,.Some(["a"]))
     assert m.key_action("ctrl+j",ui.Id.none(),false) is .Some(.Thread(2))
     m.keys.capturing=true
     assert m.key_action("ctrl+j",ui.Id.none(),false).is_none()
+}
+
+priv fn sc_tape(id: str) -> state.TerminalFeed {
+    let feed = state.TerminalFeed.open(id)
+    let _ = feed.attach_visual()
+    let _ = feed.open_connection(1, protocol.TerminalFeedCapabilities { cursor_sync: 1, terminal_input: true })
+    let _ = feed.handle_frame(protocol.TerminalFrame {
+        id: id.clone(), watch: feed.watch_id.clone(), generation: "g", version: 1, baseline: true,
+        start: 0, end: 3, data: "ok\n", running: true, cols: 80, rows: 24
+    })
+    move feed
+}
+
+priv fn sc_tab(id: str, project_id: str, worktree: Option<str>) -> state.TerminalTabsTab {
+    state.TerminalTabsTab {
+        id: id.clone(), project_id: .Some(project_id.clone()), title: id.clone(),
+        created_at: "2026-01-01T00:00:00.000Z", worktree_path: worktree.clone()
+    }
+}
+
+test "tab.next and tab.previous chords cycle project, worktree and global terminal strips without touching hidden scopes" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.keys = ShortcutMap.defaults("darwin")
+    m.selected_project = "project-fixture-001"
+    let h = hero.scene.Harness.open<Model, Msg>(move m, 1280.0, 800.0, true)
+    h.redraw()
+    h.model.terminal_hub.bind(h.model.connection)
+
+    // Forward/backward within active project strip.
+    h.model.terminal_hub.tabs.dev = state.TerminalTabsDevState {
+        is_open: true, source: .Project, active_project_id: .Some("p1"),
+        tabs: [sc_tab("a", "p1", .None), sc_tab("b", "p1", .None), sc_tab("c", "p1", .None)],
+        active_tab_id: .Some("b"), focus_request_id: 5
+    }
+    h.model.connection.terminals = [sc_tape("a"), sc_tape("b"), sc_tape("c")]
+    h.redraw()
+    let grid_b = terminal_hub_grid_focus_id(h.model, "b")
+    h.input(.Focus(grid_b))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.key_action("ctrl+tab", grid_b, false) is .Some(.TerminalHub(.CycleTab { direction: .Next, global: false }))
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("c")
+    assert h.model.terminal_hub.tabs.dev.focus_request_id == 6
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true, shift: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("b")
+    // Wrap at ends.
+    h.model.terminal_hub.tabs.dev.tabs = [sc_tab("a", "p1", .None), sc_tab("b", "p1", .None)]
+    h.model.terminal_hub.tabs.dev.active_tab_id = .Some("b")
+    h.redraw()
+    let grid_wrap = terminal_hub_grid_focus_id(h.model, "b")
+    h.input(.Focus(grid_wrap))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("a")
+
+    // Worktree scope isolation.
+    h.model.terminal_hub.tabs.dev = state.TerminalTabsDevState {
+        is_open: true, source: .Project, active_project_id: .Some("p1"), active_worktree_path: .Some("/wt/x"),
+        tabs: [
+            sc_tab("a", "p1", .Some("/wt/x")), sc_tab("b", "p1", .Some("/wt/x")),
+            sc_tab("other-project", "p2", .Some("/wt/x")),
+            sc_tab("other-worktree", "p1", .Some("/wt/y")),
+            sc_tab("project-root", "p1", .None)
+        ],
+        active_tab_id: .Some("a")
+    }
+    h.redraw()
+    h.input(.Focus(terminal_hub_grid_focus_id(h.model, "a")))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("b")
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("a")
+
+    // Root scope ignores worktree tabs.
+    h.model.terminal_hub.tabs.dev = state.TerminalTabsDevState {
+        is_open: true, source: .Project, active_project_id: .Some("p1"), active_worktree_path: .None,
+        tabs: [sc_tab("root-1", "p1", .None), sc_tab("root-2", "p1", .None), sc_tab("wt", "p1", .Some("/wt/x"))],
+        active_tab_id: .Some("root-1")
+    }
+    h.model.connection.terminals = [sc_tape("root-1"), sc_tape("root-2"), sc_tape("wt")]
+    h.redraw()
+    h.input(.Focus(terminal_hub_grid_focus_id(h.model, "root-1")))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("root-2")
+
+    // Fewer than two visible tabs is a no-op and does not bump focus_request_id.
+    h.model.terminal_hub.tabs.dev = state.TerminalTabsDevState {
+        is_open: true, source: .Project, active_project_id: .Some("p1"),
+        tabs: [sc_tab("a", "p1", .None), sc_tab("b", "p2", .None)],
+        active_tab_id: .Some("a"), focus_request_id: 0
+    }
+    h.model.connection.terminals = [sc_tape("a"), sc_tape("b")]
+    h.redraw()
+    h.input(.Focus(terminal_hub_grid_focus_id(h.model, "a")))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("a")
+    assert h.model.terminal_hub.tabs.dev.focus_request_id == 0
+
+    // Hidden project tabs do not cycle while global source is selected and a terminal thread holds focus.
+    h.model.terminal_hub.tabs.dev = state.TerminalTabsDevState {
+        is_open: true, source: .Project, active_project_id: .Some("p1"),
+        tabs: [sc_tab("a", "p1", .None), sc_tab("b", "p1", .None)],
+        active_tab_id: .Some("a"), focus_request_id: 0
+    }
+    state.terminal_tabs_dev_open_global_panel(mut h.model.terminal_hub.tabs.dev)
+    assert h.model.terminal_hub.tabs.dev.focus_request_id == 1
+    h.model.page = .Conversation
+    h.model.connection.workspace.threads[0].presentation = "terminal"
+    h.model.connection.workspace.threads[0].status = "idle"
+    h.model.connection.timeline = state.Timeline.new("thread-fixture-001", "seed")
+    h.model.connection.terminals = [sc_tape("thread-fixture-001")]
+    h.redraw()
+    let thread_grid = thread_terminal_grid()
+    h.input(.Focus(thread_grid))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.dev.active_tab_id == .Some("a")
+    assert h.model.terminal_hub.tabs.dev.focus_request_id == 1
+
+    // Global terminal strip cycles only global tabs and ignores unrelated selection or empty/single strips.
+    h.model.page = .Start
+    h.model.terminal_hub.tabs.global = state.terminal_tabs_global_new()
+    assert !state.terminal_tabs_global_set_active_tab(mut h.model.terminal_hub.tabs.global, "shell:unrelated")
+    h.model.terminal_hub_cycle_tab(.Next, true, mut ui.Cmds.new<Msg>())
+    assert h.model.terminal_hub.tabs.global.active_tab_id.is_none()
+    let g1 = state.terminal_tabs_global_add_tab(mut h.model.terminal_hub.tabs.global)
+    h.model.connection.terminals = [sc_tape(g1.id)]
+    h.redraw()
+    h.input(.Focus(terminal_hub_grid_focus_id(h.model, g1.id)))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.active_tab_id == .Some(g1.id.clone())
+    let g2 = state.terminal_tabs_global_add_tab(mut h.model.terminal_hub.tabs.global)
+    h.model.connection.terminals.push(sc_tape(g2.id))
+    h.redraw()
+    h.input(.Focus(terminal_hub_grid_focus_id(h.model, g2.id)))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.key_action("ctrl+tab", terminal_hub_grid_focus_id(h.model, g2.id), false) is
+        .Some(.TerminalHub(.CycleTab { direction: .Next, global: true }))
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.active_tab_id == .Some(g1.id.clone())
+    h.model.track_controls(h.scene)
+    h.input(.Key { key: .Tab, mods: ui.Mods { ctrl: true, shift: true } })
+    h.redraw()
+    assert h.model.terminal_hub.tabs.global.active_tab_id == .Some(g2.id.clone())
+    assert !state.terminal_tabs_global_set_active_tab(mut h.model.terminal_hub.tabs.global, "shell:unrelated")
+    assert h.model.terminal_hub.tabs.global.active_tab_id == .Some(g2.id)
+    assert h.model.terminal_hub.tabs.global.home_lookup == 0
 }

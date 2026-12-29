@@ -72,7 +72,8 @@ pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
     let special = (name == "startThread" || name == "ensureThreadRunning") && explicit_runtime(payload)
     s.enqueue(if special { "thread-runtime-procedure" } else { "procedure-call" }, Command { body: move body, id: move command })?
     let token = s.next_id
-    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, name: name.clone() })
+    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, name: name.clone(),
+        issuer:.Some(CatalogAuthority.capture(s)) })
     token
 }
 

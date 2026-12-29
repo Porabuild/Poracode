@@ -15,6 +15,9 @@ fn shell_command(c:Connection,start:TerminalTabsStartShell) -> Command fails {pr
         body.push(",\"initialSize\":{\"cols\":${size.cols},\"rows\":${size.rows}}")
     }
     if start.start_in_home {body.push(",\"startInHome\":true")}
+    if !start.windows_shell_runtime.is_empty() {
+        body.push(",\"windowsShellRuntime\":${std.json.encode(start.windows_shell_runtime)}")
+    }
     body.push("}")
     Command {body:move body}
 }
@@ -209,6 +212,13 @@ pub fn TerminalHub.settle_starts(mut h:TerminalHub,mut c:Connection) {
             let run=tt_run_index(h.tabs.actions.runs,flight.shell_id)
             if run is .Some(i) {
                 let token=h.tabs.actions.runs[i].run_token
+                // The watch opens after the start is confirmed. The first
+                // snapshot may already hold the prompt, with no later output.
+                if h.tabs.actions.runs[i].script is .Some(script) {
+                    let armed=script.clone()
+                    armed.observed_spawn_reset=true
+                    h.tabs.actions.runs[i].script=.Some(move armed)
+                }
                 for pane in mut c.terminals {
                     if pane.id==flight.shell_id {pane.bind_run(token);break}
                 }

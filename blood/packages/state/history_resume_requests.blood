@@ -1,0 +1,242 @@
+namespace state
+
+priv fn history_resume_cancel_receipt(mut c: Connection, owner: CatalogAuthority, token: u64) {
+    if token == 0u64 { return }
+    if c.issued_to(token, owner) {
+        let _ = c.retract(token)
+    } else {
+        c.retire_epoch(token, owner.epoch)
+    }
+}
+
+/// Start one resume request for the currently recorded cursor. The request is
+/// a scoped `thread-history-changes` `request_json` receipt bound to the
+/// captured authority, event origin, removed epoch and read-proof generation.
+pub fn history_resume_request(mut handle: HistoryResumeHandle,
+    mut store: BoundedHistoryStore, mut r: HistoryResumeStore, mut c: Connection,
+    view_thread_id: str, host_thread_id: str, options: HistoryResumeRequestOptions)
+    -> HistoryResumeStatus {
+    if handle.token != 0u64 {
+        history_resume_cancel_receipt(mut c, handle.owner.clone(), handle.token)
+        handle.token = 0u64
+    }
+    handle.view_thread_id = view_thread_id.clone()
+    handle.host_thread_id = host_thread_id.clone()
+    handle.status = .Idle
+    handle.owner = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    handle.origin = ""
+    handle.removed_epoch = 0u64
+    handle.generation = 0u64
+    handle.captured_id = 0u64
+    handle.cursor = ""
+    handle.applied_seq = 0u64
+    handle.snapshot_seq = 0u64
+    handle.runtime_resume_cursor = ""
+    handle.discard_through = 0u64
+    handle.applied = false
+    handle.batches_applied = 0u64
+    handle.events_applied = 0u64
+    handle.control_events_skipped = 0u64
+    handle.metadata_applied = false
+    handle.stale = false
+    handle.error_code = ""
+    handle.error_message = ""
+    handle.last_seen_event_seq = options.last_seen_event_seq
+    handle.snapshot = .None
+    if view_thread_id.is_empty() || host_thread_id.is_empty() {
+        handle.status = .Failed
+        handle.error_code = "invalid"
+        return .Failed
+    }
+    if c.phase != .Live {
+        handle.status = .Failed
+        handle.error_code = "phase"
+        return .Failed
+    }
+    if c.contract.is_none() {
+        handle.status = .Failed
+        handle.error_code = "contract"
+        return .Failed
+    }
+    if !c.permits("thread-history-changes") || !c.permits("thread-history") {
+        handle.status = .Failed
+        handle.error_code = "scopes"
+        return .Failed
+    }
+    let owner = CatalogAuthority.capture(c)
+    let origin = c.origin.clone()
+    if !history_resume_owner_valid(owner) {
+        handle.status = .Failed
+        handle.error_code = "authority"
+        return .Failed
+    }
+    if c.timeline.thread != host_thread_id {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "not-loaded"
+        return .Stale
+    }
+    let .Some(entry) = history_resume_read(store, r, view_thread_id, owner, origin) else {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "no-cursor"
+        return .Stale
+    }
+    if entry.host_thread_id != host_thread_id {
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "thread-mismatch"
+        return .Stale
+    }
+    let path_options = protocol.HistoryResumeOptions {
+        after_seq: .Some(entry.applied_seq),
+        target_timeline_entry_count: options.target_timeline_entry_count,
+        omit_scrollback: options.omit_scrollback,
+        max_wire_bytes: options.max_wire_bytes,
+        max_decode_bytes: options.max_decode_bytes
+    }
+    let path_opt: Option<str> = try protocol.history_resume_path(host_thread_id,
+        entry.cursor, path_options)
+    let .Some(path) = path_opt else {
+        handle.status = .Failed
+        handle.error_code = "invalid-request"
+        return .Failed
+    }
+    let token_opt: Option<u64> = try c.request_json("thread-history-changes",
+        Command { path: move path })
+    let .Some(token) = token_opt else {
+        handle.status = .Failed
+        handle.error_code = "request-failed"
+        return .Failed
+    }
+    handle.owner = owner
+    handle.origin = origin
+    handle.removed_epoch = entry.removed_epoch
+    handle.generation = entry.generation
+    handle.captured_id = entry.id
+    handle.cursor = entry.cursor.clone()
+    handle.applied_seq = entry.applied_seq
+    handle.token = token
+    handle.status = .Pending
+    .Pending
+}
+
+/// Advance one pending resume request. Late, replaced-authority, epoch,
+/// removal, generation or replaced-registry replies are stale and release
+/// their receipt without installing anything; snapshots return their decoded
+/// page for the caller to install through `history_resume_apply_snapshot`.
+pub fn history_resume_poll(mut handle: HistoryResumeHandle,
+    mut store: BoundedHistoryStore, mut r: HistoryResumeStore, mut c: Connection)
+    -> HistoryResumeStatus {
+    if handle.status != .Pending { return handle.status }
+    let token = handle.token
+    let owner = handle.owner.clone()
+    let origin = handle.origin.clone()
+    let fence = history_resume_view_fence(store, handle.view_thread_id.clone())
+    let current_opt = history_resume_read(store, r, handle.view_thread_id.clone(),
+        owner, origin)
+    let current_ok = CatalogAuthority.matches(owner, c) && origin == c.origin &&
+        fence.removed_epoch == handle.removed_epoch &&
+        fence.generation == handle.generation &&
+        current_opt is .Some(current) && current.id == handle.captured_id
+    if !current_ok {
+        history_resume_cancel_receipt(mut c, owner, token)
+        handle.token = 0u64
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    let reply_opt: Option<Receipt> = if c.issued_to(token, owner) {
+        c.receipt(token)
+    } else { .None }
+    let .Some(reply) = reply_opt else {
+        if c.issued_to(token, owner) { return .Pending }
+        history_resume_cancel_receipt(mut c, owner, token)
+        handle.token = 0u64
+        handle.status = .Stale
+        handle.stale = true
+        handle.error_code = "stale"
+        return .Stale
+    }
+    handle.token = 0u64
+    if !reply.ok() {
+        let code = reply.error.clone()
+        let unsupported = reply.code == 404u64 && reply.error != "thread_not_found"
+        handle.status = if unsupported { .Unsupported } else { .Failed }
+        handle.error_code = if code.is_empty() { "request-failed" } else { code }
+        handle.error_message = reply.explanation().to_owned()
+        return handle.status
+    }
+    let parsed_opt: Option<protocol.HistoryResumeResponse> =
+        try protocol.history_resume_response(reply.data, handle.host_thread_id.clone())
+    let .Some(parsed) = parsed_opt else {
+        handle.status = .Failed
+        handle.error_code = "invalid-response"
+        return .Failed
+    }
+    if parsed.kind == .Snapshot {
+        let snapshot_opt = history_resume_decode_snapshot(parsed.snapshot_json,
+            handle.host_thread_id.clone(), c.nonce)
+        let .Some(snapshot) = snapshot_opt else {
+            handle.status = .Failed
+            handle.error_code = "invalid-response"
+            return .Failed
+        }
+        handle.snapshot_seq = snapshot.snapshot_seq
+        handle.discard_through = snapshot.snapshot_seq
+        let cursor_opt = snapshot.runtime_resume_cursor.clone()
+        if cursor_opt is .Some(value) {
+            handle.runtime_resume_cursor = value
+        } else {
+            handle.runtime_resume_cursor = ""
+        }
+        handle.snapshot = .Some(snapshot)
+        handle.status = .Snapshot
+        .Snapshot
+    } else {
+        let response_seq = parsed.snapshot_seq
+        let response_cursor = parsed.runtime_resume_cursor.clone()
+        let outcome = history_resume_install(mut store, mut r, mut c,
+            handle.view_thread_id.clone(), handle.host_thread_id.clone(),
+            handle.owner.clone(), handle.origin.clone(), handle.captured_id, parsed,
+            HistoryResumeInstallOptions { last_seen_event_seq: handle.last_seen_event_seq })
+        if outcome.stale {
+            handle.status = .Stale
+            handle.stale = true
+            handle.error_code = "stale"
+            return .Stale
+        }
+        if outcome.failed || !outcome.applied {
+            handle.status = .Failed
+            handle.error_code = "install-failed"
+            return .Failed
+        }
+        handle.status = .Events
+        handle.applied = true
+        handle.batches_applied = outcome.batches_applied
+        handle.events_applied = outcome.events_applied
+        handle.control_events_skipped = outcome.control_events_skipped
+        handle.metadata_applied = outcome.metadata_applied
+        handle.discard_through = outcome.discard_through
+        handle.snapshot_seq = response_seq
+        handle.runtime_resume_cursor = response_cursor
+        handle.error_code = ""
+        .Events
+    }
+}
+
+/// Cancel the pending resume request and release its receipt. The recorded
+/// cursor stays usable for a later explicit retry.
+pub fn history_resume_cancel(mut handle: HistoryResumeHandle, mut c: Connection) {
+    if handle.token != 0u64 {
+        history_resume_cancel_receipt(mut c, handle.owner, handle.token)
+        handle.token = 0u64
+    }
+    if handle.status == .Pending || handle.status == .Snapshot {
+        handle.status = .Failed
+        handle.error_code = "cancelled"
+        handle.error_message = ""
+    }
+    handle.snapshot = .None
+}

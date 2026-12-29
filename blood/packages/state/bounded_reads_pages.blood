@@ -1,0 +1,200 @@
+namespace state
+
+fn bounded_reads_thread_row(data: str) -> Option<Thread> {
+    let parsed: Option<Thread> = try {
+        .Some(thread(std.json.Cursor.new(data).field("thread")?)?)
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+fn bounded_reads_items_page_checked(text: str, strict: bool) -> BoundedItemsPage fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let bounded = if strict {
+        protocol.declared(row)?
+        true
+    } else if row.get_field("reads")? is .Some(_) {
+        protocol.declared(row)?
+        true
+    } else { false }
+    let items = row.field("items")?
+    if !(items.kind()? is .Array) { fail .Invalid }
+    let parsed: Vec<Item> = []
+    while items.next_elem()? is .Some(raw) {
+        if parsed.len() >= 100000 { fail .Limit }
+        parsed.push(persisted(raw)?)
+    }
+    let .Some(next_field) = row.get_field("nextCursor")? else { fail .Invalid }
+    let next_cursor: Option<u64> = if next_field.kind()? is .Null { .None } else {
+        let value = next_field.as_u64()?
+        if value > protocol.HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+        .Some(value)
+    }
+    if row.get_field("historyProjection")? is .Some(projection) {
+        if projection.as_str()? != protocol.HISTORY_DETAILS_PROJECTION { fail .Invalid }
+    }
+    let notice = protocol.runtime_notice(row, "runtimeNotice")?
+    BoundedItemsPage { items: move parsed, next_cursor, notice, bounded }
+}
+
+/// Parse one `thread-history-items` page. Strict continuations require the
+/// exact bounded echo; a first page may negotiate legacy by omitting it.
+pub fn bounded_reads_items_page(text: str, strict: bool) -> Option<BoundedItemsPage> {
+    let parsed: Option<BoundedItemsPage> = try {
+        .Some(bounded_reads_items_page_checked(text, strict)?)
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+fn bounded_reads_located_item_checked(text: str, expected_id: str) -> BoundedLocatedItem fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(text)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let item = persisted(row.field("item")?)?
+    if item.id != expected_id { fail .Invalid }
+    let .Some(position_field) = row.get_field("position")? else {
+        return BoundedLocatedItem { item, position: .None }
+    }
+    let value = position_field.as_u64()?
+    if value > protocol.HISTORY_MAX_SAFE_INTEGER { fail .Invalid }
+    BoundedLocatedItem { item, position: .Some(value) }
+}
+
+pub fn bounded_reads_located_item(text: str, expected_id: str) -> Option<BoundedLocatedItem> {
+    let parsed: Option<BoundedLocatedItem> = try {
+        .Some(bounded_reads_located_item_checked(text, expected_id)?)
+    } catch {
+        std.json.Bad { .. } => .None, protocol.Rejection.Invalid => .None,
+        protocol.Rejection.Version => .None, protocol.Rejection.Scopes => .None,
+        protocol.Rejection.Grant => .None, protocol.Rejection.Stale => .None,
+        protocol.Rejection.Limit => .None, protocol.Rejection.Transport => .None
+    }
+    parsed
+}
+
+pub fn bounded_reads_begin_older_turns(mut s: BoundedHistoryStore, mut c: Connection,
+    view_thread_id: str) -> Option<u64> {
+    let .Some(tail) = bounded_reads_read_tail(mut s, c, view_thread_id) else { return .None }
+    let cursor_opt = tail.cursor.clone()
+    let .Some(cursor) = cursor_opt else { return .None }
+    if cursor.is_empty() { return .None }
+    let path: Option<str> = try protocol.bounded_turns_path(tail.thread_id, .Some(cursor.clone()),
+        BOUNDED_HISTORY_TAIL_PAGE_LIMIT, false)
+    let .Some(path) = path else { return .None }
+    let token_opt: Option<u64> = try c.request_json("thread-turns", Command { path: move path })
+    let .Some(token) = token_opt else { return .None }
+    s.pending_turns.push(BoundedPendingTurn {
+        token, view_thread_id: view_thread_id.clone(), thread_id: tail.thread_id.clone(),
+        tail_id: tail.id, cursor, owner: tail.owner.clone(), origin: tail.origin.clone()
+    })
+    .Some(token)
+}
+
+pub fn bounded_reads_apply_older_turns(mut s: BoundedHistoryStore, mut c: Connection,
+    token: u64) -> BoundedContinuation {
+    let .Some(index) = s.pending_turns.find_index { pending => pending.token == token } else {
+        return .Rejected
+    }
+    let pending = s.pending_turns[index].clone()
+    let tail_current:Option<BoundedHistoryTail> = if bounded_reads_authority_matches(pending.owner, pending.origin, c) {
+        bounded_reads_read_tail(mut s, c, pending.view_thread_id)
+    } else { .None }
+    let tail_ok = tail_current is .Some(tail) && tail.id == pending.tail_id &&
+        tail.cursor == .Some(pending.cursor.clone())
+    if !bounded_reads_authority_matches(pending.owner, pending.origin, c) || !tail_ok {
+        let _ = s.pending_turns.try_remove(index)
+        if c.issued_to(token,pending.owner) { c.release_read(token) }
+        return .Rejected
+    }
+    let .Some(reply) = c.receipt(token) else {
+        if c.jobs.any({job=>job.token==token}) { return .Pending }
+        let _ = s.pending_turns.try_remove(index)
+        return .Rejected
+    }
+    let _ = s.pending_turns.try_remove(index)
+    if !reply.ok() { return .Failed }
+    let parsed: Option<protocol.TurnsPage> = try protocol.bounded_turns_page(reply.data)
+    let .Some(page) = parsed else { return .Failed }
+    if page.next_cursor is .Some(next) {
+        let prior:Option<u64> = try protocol.completed_turn_cursor(pending.cursor)
+        let step:Option<u64> = try protocol.completed_turn_cursor(next)
+        if prior.is_none() || step.is_none() || (step ?? 0) >= (prior ?? 0) { return .Failed }
+    }
+    if !bounded_advance_tail_cursor(mut s, c, pending.view_thread_id, pending.tail_id, page.next_cursor) {
+        return .Rejected
+    }
+    let existing = bounded_reads_from_timeline_turns(c.timeline.turns)
+    let incoming = bounded_reads_to_turn_records(page.turns)
+    let merged = bounded_reads_turn_merge(existing, incoming)
+    if merged.changed && c.timeline.thread == pending.thread_id {
+        c.timeline.turns = bounded_reads_timeline_turns(merged.turns)
+        c.timeline.revision += 1
+    }
+    if page.next_cursor is .Some(_) { .More } else { .Done }
+}
+
+pub fn bounded_reads_begin_items_page(mut s: BoundedHistoryStore, mut c: Connection,
+    view_thread_id: str, before_position: Option<u64>, limit: u64,
+    target_entries: Option<u64>) -> Option<u64> {
+    let .Some(before) = before_position else { return .None }
+    let .Some(tail) = bounded_reads_read_tail(mut s, c, view_thread_id) else { return .None }
+    let path: Option<str> = try protocol.bounded_items_path(tail.thread_id, .Some(before), limit,
+        protocol.HistoryReadOptions {compact_details:tail.compact_details,notices:true},target_entries)
+    let .Some(path) = path else { return .None }
+    let token_opt: Option<u64> = try c.request_json("thread-history-items", Command { path: move path })
+    let .Some(token) = token_opt else { return .None }
+    s.pending_items.push(BoundedPendingItems {
+        token, view_thread_id: view_thread_id.clone(), tail_id: tail.id,
+        owner: tail.owner.clone(), origin: tail.origin.clone()
+    })
+    .Some(token)
+}
+
+/// Remote-server entry point: the thread's recorded tail lives under the
+/// projected id `remote:<desktop>:thread:<thread>`.
+pub fn bounded_reads_begin_remote_items_page(mut s: BoundedHistoryStore, mut c: Connection,
+    desktop_id: str, host_thread_id: str, before_position: Option<u64>, limit: u64) -> Option<u64> {
+    let view_thread_id = sidebar_rows_remote_thread_id(desktop_id, host_thread_id)
+    bounded_reads_begin_items_page(mut s, mut c, view_thread_id, before_position, limit, .None)
+}
+
+pub fn bounded_reads_apply_items_page(mut s: BoundedHistoryStore, mut c: Connection,
+    token: u64) -> BoundedItemsOutcome {
+    let .Some(index) = s.pending_items.find_index { pending => pending.token == token } else {
+        return BoundedItemsOutcome { status: .Rejected }
+    }
+    let pending = s.pending_items[index].clone()
+    let current = bounded_reads_authority_matches(pending.owner, pending.origin, c)
+    let tail_current:Option<BoundedHistoryTail> = if current {
+        bounded_reads_read_tail(mut s, c, pending.view_thread_id)
+    } else { .None }
+    let tail_ok = tail_current is .Some(tail) && tail.id == pending.tail_id
+    if !current || !tail_ok {
+        let _ = s.pending_items.try_remove(index)
+        if c.issued_to(token,pending.owner) { c.release_read(token) }
+        return BoundedItemsOutcome { status: .Rejected }
+    }
+    let .Some(reply) = c.receipt(token) else {
+        if c.jobs.any({job=>job.token==token}) { return BoundedItemsOutcome { status: .Pending } }
+        let _ = s.pending_items.try_remove(index)
+        return BoundedItemsOutcome { status: .Rejected }
+    }
+    let _ = s.pending_items.try_remove(index)
+    if !reply.ok() { return BoundedItemsOutcome { status: .Failed } }
+    let .Some(page) = bounded_reads_items_page(reply.data, true) else {
+        return BoundedItemsOutcome { status: .Failed }
+    }
+    if !page.bounded { return BoundedItemsOutcome { status: .Failed } }
+    bounded_reads_notice_read(mut s, pending.view_thread_id, pending.owner, pending.origin,
+        page.notice)
+    BoundedItemsOutcome { status: .Loaded, items: page.items, next_cursor: page.next_cursor }
+}

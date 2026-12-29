@@ -1,0 +1,441 @@
+namespace state
+
+priv fn da_assets_test_limits() -> DraftAssetsLimits {
+    DraftAssetsLimits { single_request_bytes: 8, max_attachment_bytes: 32 }
+}
+
+priv fn da_assets_test_bytes(values: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in values { out.push(value) }
+    move out
+}
+
+priv fn da_assets_test_fill(length: u64, value: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _i in 0..length { out.push(value) }
+    move out
+}
+
+priv fn da_assets_test_file(id: str, name: str, size: u64, mime: str,
+    data: Vec<u8>) -> DraftAssetsFile {
+    DraftAssetsFile {
+        asset_id: id.clone(),
+        name: name.clone(),
+        blob: DraftAssetsInputBlob {
+            size: size,
+            mime_type: mime.clone(),
+            data: data.clone()
+        }
+    }
+}
+
+priv fn da_assets_test_effect(effects: Vec<DraftAssetsEffect>, kind: DraftAssetsEffectKind)
+    -> Option<DraftAssetsEffect> {
+    for effect in effects {
+        if effect.kind == kind { return .Some(effect.clone()) }
+    }
+    .None
+}
+
+priv fn da_assets_test_count(effects: Vec<DraftAssetsEffect>, kind: DraftAssetsEffectKind) -> u64 {
+    let count = 0
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+test "draft assets keep the byte record at or below the single-request limit" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let bytes = da_assets_test_bytes([7, 7, 7, 7, 7, 7, 7, 7])
+    let file = da_assets_test_file("asset-1", "note.txt", 8, "text/plain", bytes)
+    let staged = draft_assets_stage(mut assets, file)
+    assert staged.ok && staged.path == "poracode-draft-asset:asset-1/note.txt"
+    let window_effects = draft_assets_take_window_effects(mut assets)
+    assert window_effects.len() == 3
+    assert window_effects[0].kind == .StorageSet &&
+        window_effects[0].key == "poracode-client-draft-window-v1:window-a" &&
+        window_effects[0].value == "active"
+    assert window_effects[1].kind == .NotifyReady
+    assert window_effects[2].kind == .RequestLock &&
+        window_effects[2].purpose == "register" && !window_effects[2].if_available
+    let effects = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(effects, .ReadInlineBytes) == 1
+    assert da_assets_test_count(effects, .WriteRecord) == 0
+    let .Some(inline) = da_assets_test_effect(effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert inline.token != 0 && inline.path == staged.path
+    let pending_token = draft_assets_pending_save(assets, staged.path)
+    assert pending_token is .Some(token) && token == staged.save_token
+    assert draft_assets_save_outcome(assets, staged.save_token) is .None
+    assert draft_assets_complete_inline_bytes(mut assets, inline.token, true, bytes, "")
+    let flow = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(flow, .WriteRecord) == 1
+    let .Some(write) = da_assets_test_effect(flow, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert write.record.format_version == 1
+    assert write.record.path == staged.path && write.record.name == "note.txt"
+    assert write.record.mime_type == "text/plain"
+    assert write.record.has_data && !write.record.has_blob
+    assert write.record.data_is_view && write.record.data == bytes
+    assert write.record.blob_size == 0 && write.record.blob_type.is_empty()
+    assert write.deadline_ms == protocol.draft_assets_write_deadline_ms(8)
+    let stored = write.record.clone()
+    assert draft_assets_complete_write(mut assets, write.token, true, "")
+    let saved = draft_assets_save_outcome(assets, staged.save_token)
+    assert saved is .Some(outcome) && outcome.ok && outcome.failure.code.is_empty()
+    assert draft_assets_pending_save(assets, staged.path) is .None
+    assert draft_assets_staged_count(assets) == 0
+    let read_token = draft_assets_read_request(mut assets, staged.path)
+    let read_effects = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(read_effects, .ReadRecord) == 1
+    assert draft_assets_read_pending(assets, read_token)
+    assert draft_assets_read_outcome(assets, read_token) is .None
+    assert draft_assets_complete_read(mut assets, read_token, true, stored, "")
+    let restored = draft_assets_read_outcome(assets, read_token)
+    assert restored is .Some(read) && read.ok
+    let .Some(read) = restored else { assert false; return }
+    assert read.asset.path == staged.path && read.asset.name == "note.txt"
+    assert read.asset.mime_type == "text/plain" && read.asset.blob_type == "text/plain"
+    assert read.asset.size == 8 && read.asset.data == bytes
+    assert !read.asset.from_blob && !read.asset.retyped_blob
+    assert !draft_assets_complete_read(mut assets, read_token, true, stored, "")
+}
+
+test "draft assets store a larger file as a blob and read it back" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let bytes = da_assets_test_bytes([4, 4, 4, 4, 4, 4, 4, 4, 4])
+    let file = da_assets_test_file("asset-1", "clip.mp4", 9, "video/mp4", bytes)
+    let staged = draft_assets_stage(mut assets, file)
+    assert staged.ok
+    let effects = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(effects, .ReadInlineBytes) == 0
+    assert da_assets_test_count(effects, .WriteRecord) == 1
+    let .Some(write) = da_assets_test_effect(effects, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert write.record.has_blob && write.record.blob_valid
+    assert !write.record.has_data && write.record.data.is_empty()
+    assert write.record.blob_size == 9 && write.record.blob_type == "video/mp4"
+    assert write.record.mime_type == "video/mp4"
+    assert write.record.blob_same_realm && write.record.blob_data == bytes
+    assert write.deadline_ms == protocol.draft_assets_write_deadline_ms(9)
+    assert draft_assets_complete_write(mut assets, write.token, true, "")
+    let read_token = draft_assets_read_request(mut assets, staged.path)
+    let read_effects = draft_assets_take_effects(mut assets)
+    assert read_effects.len() == 1 && read_effects[0].kind == .ReadRecord
+    assert draft_assets_complete_read(mut assets, read_token, true, write.record, "")
+    let read = draft_assets_read_outcome(assets, read_token)
+    assert read is .Some(outcome) && outcome.ok
+    let .Some(outcome) = read else { assert false; return }
+    assert outcome.asset.mime_type == "video/mp4" && outcome.asset.blob_type == "video/mp4"
+    assert outcome.asset.from_blob && !outcome.asset.retyped_blob
+    assert outcome.asset.size == 9 && outcome.asset.data == bytes
+    // The production default limits keep the real single-request boundary.
+    let large = draft_assets_new("window-b")
+    let boundary = protocol.DRAFT_DELIVERY_SINGLE_REQUEST_ATTACHMENT_BYTES + 1
+    let empty: Vec<u8> = []
+    let big_file = da_assets_test_file("asset-2", "large.mp4", boundary, "video/mp4", empty)
+    let big_staged = draft_assets_stage(mut large, big_file)
+    assert big_staged.ok
+    let big_effects = draft_assets_take_effects(mut large)
+    assert da_assets_test_count(big_effects, .ReadInlineBytes) == 0
+    let .Some(big_write) = da_assets_test_effect(big_effects, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert big_write.record.has_blob && big_write.record.blob_size == boundary
+    assert big_write.deadline_ms == protocol.draft_assets_write_deadline_ms(boundary)
+}
+
+test "draft assets throw attachment_too_large and import leaves that error unwrapped" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let empty: Vec<u8> = []
+    let too_big = da_assets_test_file("asset-1", "huge.mp4", 33, "video/mp4", empty)
+    let staged = draft_assets_stage(mut assets, too_big)
+    assert staged.ok && staged.path == "poracode-draft-asset:asset-1/huge.mp4"
+    assert draft_assets_take_effects(mut assets).is_empty()
+    let outcome = draft_assets_save_outcome(assets, staged.save_token)
+    let .Some(saved) = outcome else { assert false; return }
+    assert !saved.ok && saved.failure.code == "attachment_too_large"
+    assert saved.failure.message == "\"huge.mp4\" is larger than 2 GB, the most you can attach."
+    assert !saved.failure.message.contains("Couldn't save this draft")
+    assert protocol.draft_assets_is_too_large(saved.failure)
+    let importing = draft_assets_new_with_limits("window-b", da_assets_test_limits())
+    let files: Vec<DraftAssetsFile> = []
+    files.push(da_assets_test_file("asset-2", "huge.mp4", 33, "video/mp4", []))
+    let imported = draft_assets_import(mut importing, files)
+    assert !imported.ok && imported.failure.code == "attachment_too_large"
+    assert !imported.failure.message.contains("Couldn't save this draft")
+    assert imported.paths.is_empty() && imported.save_tokens.is_empty()
+    assert draft_assets_staged_count(importing) == 0
+    assert draft_assets_take_effects(mut importing).is_empty()
+}
+
+test "draft assets return reserved paths before the device write finishes" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let bytes = da_assets_test_bytes([1, 2, 3, 4])
+    let files: Vec<DraftAssetsFile> = []
+    files.push(da_assets_test_file("asset-1", "clip.mp4", 4, "video/mp4", bytes))
+    let imported = draft_assets_import(mut assets, files)
+    assert imported.ok && imported.paths.len() == 1 && imported.save_tokens.len() == 1
+    let path = imported.paths[0].clone()
+    let save_token = imported.save_tokens[0]
+    assert path == "poracode-draft-asset:asset-1/clip.mp4"
+    assert draft_assets_pending_save(assets, path) is .Some(token) && token == save_token
+    let pending = draft_assets_pending_save_tokens(assets, imported.paths)
+    assert pending.len() == 1 && pending[0] == save_token
+    assert draft_assets_save_outcome(assets, save_token) is .None
+    let effects = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(effects, .ReadInlineBytes) == 1
+    assert da_assets_test_count(effects, .WriteRecord) == 0
+    let .Some(inline) = da_assets_test_effect(effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_inline_bytes(mut assets, inline.token, true, bytes, "")
+    let flow = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(flow, .WriteRecord) == 1
+    assert draft_assets_pending_save(assets, path) is .Some(token) && token == save_token
+    assert draft_assets_save_outcome(assets, save_token) is .None
+    let .Some(write) = da_assets_test_effect(flow, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_write(mut assets, write.token, true, "")
+    assert draft_assets_pending_save(assets, path) is .None
+    assert draft_assets_pending_save_tokens(assets, imported.paths).is_empty()
+    let saved = draft_assets_save_outcome(assets, save_token)
+    assert saved is .Some(outcome) && outcome.ok
+    assert !draft_assets_complete_write(mut assets, write.token, true, "")
+}
+
+test "draft assets reject an oversized import before staging any file" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let ok_bytes = da_assets_test_bytes([3, 3, 3, 3])
+    let files: Vec<DraftAssetsFile> = []
+    files.push(da_assets_test_file("asset-1", "ok.txt", 4, "text/plain", ok_bytes))
+    files.push(da_assets_test_file("asset-2", "huge.mp4", 33, "video/mp4", []))
+    let result = draft_assets_import(mut assets, files)
+    assert !result.ok && result.failure.code == "attachment_too_large"
+    assert result.failure.message.contains("huge.mp4")
+    assert result.paths.is_empty() && result.save_tokens.is_empty()
+    assert draft_assets_staged_count(assets) == 0
+    assert draft_assets_pending_save(assets, "poracode-draft-asset:asset-1/ok.txt") is .None
+    assert draft_assets_take_effects(mut assets).is_empty()
+    assert draft_assets_take_window_effects(mut assets).is_empty()
+    let retry: Vec<DraftAssetsFile> = []
+    retry.push(da_assets_test_file("asset-3", "ok.txt", 4, "text/plain", ok_bytes))
+    let accepted = draft_assets_import(mut assets, retry)
+    assert accepted.ok && accepted.paths.len() == 1
+    assert accepted.paths[0] == "poracode-draft-asset:asset-3/ok.txt"
+}
+
+test "draft assets settle saves without throwing when one fails" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let bytes = da_assets_test_bytes([5, 5, 5, 5])
+    let bad = da_assets_test_file("asset-1", "bad.bin", 4, "application/octet-stream", bytes)
+    let staged = draft_assets_stage(mut assets, bad)
+    assert staged.ok
+    let effects = draft_assets_take_effects(mut assets)
+    let .Some(inline) = da_assets_test_effect(effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_inline_bytes(mut assets, inline.token, false, [], "disk full")
+    let failed = draft_assets_save_outcome(assets, staged.save_token)
+    assert failed is .Some(outcome) && !outcome.ok && outcome.failure.message == "disk full"
+    assert draft_assets_take_effects(mut assets).is_empty()
+    assert draft_assets_pending_save(assets, staged.path) is .Some(token) &&
+        token == staged.save_token
+    let paths: Vec<str> = []
+    paths.push(staged.path.clone())
+    paths.push("not-staged")
+    assert draft_assets_pending_save_tokens(assets, paths).is_empty()
+    let unknown_paths: Vec<str> = []
+    unknown_paths.push("not-staged")
+    assert draft_assets_pending_save_tokens(assets, unknown_paths).is_empty()
+    // A failed device write settles the same way and leaves no pending wait token.
+    let second = draft_assets_stage(mut assets,
+        da_assets_test_file("asset-2", "second.bin", 4, "application/octet-stream", bytes))
+    let second_effects = draft_assets_take_effects(mut assets)
+    let .Some(second_inline) = da_assets_test_effect(second_effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_inline_bytes(mut assets, second_inline.token, true, bytes, "")
+    let flow = draft_assets_take_effects(mut assets)
+    let .Some(write) = da_assets_test_effect(flow, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_write(mut assets, write.token, false, "quota exceeded")
+    let write_failed = draft_assets_save_outcome(assets, second.save_token)
+    assert write_failed is .Some(outcome) && !outcome.ok &&
+        outcome.failure.message == "quota exceeded"
+    let second_paths: Vec<str> = []
+    second_paths.push(second.path.clone())
+    assert draft_assets_pending_save_tokens(assets, second_paths).is_empty()
+    // The staged asset promise resolved before the device write failed, so it is readable.
+    let read_token = draft_assets_read_request(mut assets, second.path)
+    let read = draft_assets_read_outcome(assets, read_token)
+    assert read is .Some(outcome) && outcome.ok && outcome.asset.data == bytes
+    let _ = draft_assets_take_effects(mut assets)
+}
+
+test "draft assets give the asset write a size-scaled deadline instead of the fixed 10 s" {
+    assert protocol.draft_assets_write_deadline_ms(0) == 10000
+    assert protocol.draft_assets_write_deadline_ms(32) > 10000
+    assert protocol.draft_assets_write_deadline_ms(512 * 1024 * 1024) >
+        protocol.draft_assets_write_deadline_ms(64 * 1024 * 1024)
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let blob = da_assets_test_fill(30, 6)
+    let file = da_assets_test_file("asset-1", "clip.mp4", 30, "video/mp4", blob)
+    let staged = draft_assets_stage(mut assets, file)
+    assert staged.ok
+    let effects = draft_assets_take_effects(mut assets)
+    let .Some(write) = da_assets_test_effect(effects, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert write.deadline_ms == protocol.draft_assets_write_deadline_ms(30)
+    assert write.deadline_ms != 10000 && write.deadline_ms > 10000
+    // The production default scales per MiB above the single-request limit.
+    let large = draft_assets_new("window-b")
+    let huge_size = 64 * protocol.DRAFT_ASSETS_MIB_BYTES
+    let empty: Vec<u8> = []
+    let big = draft_assets_stage(mut large,
+        da_assets_test_file("asset-2", "large.mp4", huge_size, "video/mp4", empty))
+    assert big.ok
+    let big_effects = draft_assets_take_effects(mut large)
+    let .Some(big_write) = da_assets_test_effect(big_effects, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert big_write.deadline_ms == protocol.draft_assets_write_deadline_ms(huge_size)
+    assert big_write.deadline_ms == 266000
+    assert big_write.deadline_ms > protocol.draft_assets_write_deadline_ms(30)
+}
+
+test "draft assets read small stored bytes back without changing them" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let bytes = da_assets_test_bytes([9, 8, 7, 6])
+    let file = da_assets_test_file("asset-1", "a.png", 4, "image/png", bytes)
+    let staged = draft_assets_stage(mut assets, file)
+    assert staged.ok
+    let effects = draft_assets_take_effects(mut assets)
+    let .Some(inline) = da_assets_test_effect(effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_inline_bytes(mut assets, inline.token, true, bytes, "")
+    let flow = draft_assets_take_effects(mut assets)
+    let .Some(write) = da_assets_test_effect(flow, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert write.record.has_data && write.record.data == bytes
+    assert write.record.mime_type == "image/png"
+    let stored = write.record.clone()
+    assert draft_assets_complete_write(mut assets, write.token, true, "")
+    let read_token = draft_assets_read_request(mut assets, staged.path)
+    assert draft_assets_read_outcome(assets, read_token).is_none() && stored.data == bytes
+    assert draft_assets_complete_read(mut assets, read_token, true, stored, "")
+    let restored = draft_assets_read_outcome(assets, read_token)
+    assert restored is .Some(outcome) && outcome.ok
+    let .Some(outcome) = restored else { assert false; return }
+    assert outcome.asset.mime_type == "image/png" && outcome.asset.blob_type == "image/png"
+    assert outcome.asset.data == bytes && outcome.asset.size == 4
+    assert !outcome.asset.from_blob && !outcome.asset.retyped_blob
+}
+
+test "draft assets read deferred loader sources and fail before writing on source errors" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let loader = DraftAssetsFile {
+        asset_id: "asset-1",
+        name: "native.bin",
+        source_kind: .Loader
+    }
+    let staged = draft_assets_stage(mut assets, loader)
+    assert staged.ok
+    let effects = draft_assets_take_effects(mut assets)
+    assert effects.len() == 1 && effects[0].kind == .LoadSource
+    let read_token = draft_assets_read_request(mut assets, staged.path)
+    assert draft_assets_read_pending(assets, read_token)
+    let bytes = da_assets_test_bytes([8, 8, 8, 8])
+    assert draft_assets_complete_source_load(mut assets, effects[0].token, true,
+        DraftAssetsInputBlob { size: 4, mime_type: "application/octet-stream", data: bytes.clone() }, "")
+    let waited = draft_assets_read_outcome(assets, read_token)
+    assert waited is .Some(outcome) && outcome.ok && outcome.asset.data == bytes
+    let flow = draft_assets_take_effects(mut assets)
+    assert da_assets_test_count(flow, .ReadInlineBytes) == 1
+    let _ = draft_assets_take_effects(mut assets)
+    // A failed loader rejects both asset and save without writing a record.
+    let failed = DraftAssetsFile {
+        asset_id: "asset-2",
+        name: "busy.bin",
+        source_kind: .Loader
+    }
+    let staged_failed = draft_assets_stage(mut assets, failed)
+    let failed_effects = draft_assets_take_effects(mut assets)
+    assert failed_effects.len() == 1 && failed_effects[0].kind == .LoadSource
+    assert draft_assets_complete_source_load(mut assets, failed_effects[0].token, false,
+        DraftAssetsInputBlob {}, "file busy")
+    let outcome = draft_assets_save_outcome(assets, staged_failed.save_token)
+    assert outcome is .Some(saved) && !saved.ok && saved.failure.message == "file busy"
+    assert draft_assets_take_effects(mut assets).is_empty()
+    let read_failed = draft_assets_read_request(mut assets, staged_failed.path)
+    let read = draft_assets_read_outcome(assets, read_failed)
+    assert read is .Some(failed_read) && !failed_read.ok
+    assert !draft_assets_complete_source_load(mut assets, failed_effects[0].token, true,
+        DraftAssetsInputBlob {}, "")
+}
+
+test "draft assets ignore late completions after retirement and preserve record boundaries" {
+    let assets = draft_assets_new_with_limits("window-a", da_assets_test_limits())
+    let bytes = da_assets_test_bytes([1, 1, 1, 1])
+    let staged = draft_assets_stage(mut assets,
+        da_assets_test_file("asset-1", "late.bin", 4, "application/octet-stream", bytes))
+    let effects = draft_assets_take_effects(mut assets)
+    let .Some(inline) = da_assets_test_effect(effects, .ReadInlineBytes) else {
+        assert false
+        return
+    }
+    assert draft_assets_complete_inline_bytes(mut assets, inline.token, true, bytes, "")
+    let flow = draft_assets_take_effects(mut assets)
+    let .Some(write) = da_assets_test_effect(flow, .WriteRecord) else {
+        assert false
+        return
+    }
+    assert draft_assets_retire_staged(mut assets, staged.path)
+    assert draft_assets_staged_count(assets) == 0
+    assert !draft_assets_complete_write(mut assets, write.token, true, "")
+    assert draft_assets_save_outcome(assets, staged.save_token) is .Some(outcome) && outcome.ok
+    // Every payload size selects exactly one shape at the small-limit boundary.
+    let matrix = draft_assets_new_with_limits("window-b", da_assets_test_limits())
+    for index in 0..12 {
+        let size = index
+        let name = "file-${index}.bin"
+        let file = da_assets_test_file("asset-${index}", name, size, "application/octet-stream", [])
+        let stage_result = draft_assets_stage(mut matrix, file)
+        assert stage_result.ok
+        let stage_effects = draft_assets_take_effects(mut matrix)
+        if size <= 8 {
+            assert da_assets_test_count(stage_effects, .ReadInlineBytes) == 1
+            assert da_assets_test_count(stage_effects, .WriteRecord) == 0
+        } else {
+            assert da_assets_test_count(stage_effects, .ReadInlineBytes) == 0
+            let .Some(record_effect) = da_assets_test_effect(stage_effects, .WriteRecord) else {
+                assert false
+                return
+            }
+            assert record_effect.record.has_blob && record_effect.record.blob_size == size
+            assert record_effect.deadline_ms == protocol.draft_assets_write_deadline_ms(size)
+        }
+    }
+}

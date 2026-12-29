@@ -1,0 +1,59 @@
+/// Project-command result negotiation shared by the paired command
+/// controller. The declaration header and value reuse the canonical wire
+/// constants; response parsing reuses the single project-command response
+/// validator so legacy and bounded replies cannot drift.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum ProjectCommandResultMode {
+    Complete
+    Bounded
+}
+
+/// Per-request bounded declaration the transport attaches while the command
+/// receipt is pending. Only an advertised v1 connection may declare it, and
+/// the declaration always needs the exact command id.
+pub struct ProjectCommandDeclaration {
+    pub header: str = ""
+    pub value: str = ""
+}
+
+pub fn project_command_result_declaration(
+    mode: ProjectCommandResultMode, command_id: str,
+) -> Option<ProjectCommandDeclaration> {
+    if mode != .Bounded || command_id.is_empty() { return .None }
+    .Some(ProjectCommandDeclaration {
+        header: SESSION_IMPORT_PROJECT_RESULT_HEADER.clone(),
+        value: SESSION_IMPORT_PROJECT_RESULT_BOUNDED.clone()
+    })
+}
+
+/// One validated project-command reply with its raw affected row and complete
+/// list field preserved for the owning state projection.
+pub struct ProjectCommandReply {
+    pub bounded: bool = false
+    pub has_project: bool = false
+    pub project_raw: str = ""
+    pub projects_present: bool = false
+    pub projects_raw: str = ""
+    pub created: Option<bool> = .None
+}
+
+/// Validate a project-command body in the mode negotiated for its request.
+/// Complete connections accept either arm of the response union; a declared
+/// bounded request refuses a complete catalog response as a post-effect
+/// invalid response rather than silently accepting the unhonored declaration.
+pub fn project_command_reply(
+    data: str, mode: ProjectCommandResultMode,
+) -> ProjectCommandReply fails { std.json.Bad, Rejection } {
+    let parsed = project_create_command_result(data)?
+    if mode == .Bounded {
+        if !parsed.bounded || parsed.projects_present { fail .Invalid }
+    }
+    let ProjectCreateCommandResult {
+        has_project, project_raw, created, projects_present, projects_raw, bounded
+    } = parsed
+    ProjectCommandReply {
+        bounded, has_project, project_raw, projects_present, projects_raw, created
+    }
+}

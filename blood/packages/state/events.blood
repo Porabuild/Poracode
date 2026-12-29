@@ -94,8 +94,10 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             s.demand.dirty = true
             s.thread_seq = seq
             s.controls[slot].request_seq=seq
+            let wall = s.wall_ms
             for thread in mut s.workspace.threads {
                 if thread.id == id {
+                    thread.enter_status(status, wall)
                     if has_ended {thread.last_ended=ended.clone()}
                     thread.status = status.clone()
                     thread.attention = attention.clone()
@@ -131,6 +133,9 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 s.workspace.threads.retain { thread => !ids.contains(thread.id) }
                 s.requests.retain { e => !ids.contains(e.thread) }
                 s.controls.retain { entry => !ids.contains(entry.thread) }
+                s.aux_threads.retain { tid => !ids.contains(tid) }
+                s.aux_events.retain { batch => !ids.contains(batch.thread) }
+                s.aux_overflow.retain { tid => !ids.contains(tid) }
                 if ids.contains(s.timeline.thread) { s.select_thread("")? }
             }
             return s.refresh_threads(seq)?
@@ -188,7 +193,15 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
         "thread-exited" | "thread-reset" => {
             s.demand.dirty = true
             let id = protocol.required(event, "threadId")?
-            if kind == "thread-exited" { let _ = protocol.exit_code(event)? }
+            if kind == "thread-exited" {
+                let _ = protocol.exit_code(event)?
+                let wall=std.num.max(0i64,s.wall_ms).to_f64()
+                task_progress_exit_thread(mut s.progress,id,wall)
+            } else {
+                task_progress_drop_live_thread(mut s.progress,id)
+            }
+            if id==s.timeline.thread {s.task_sequence=std.num.max(s.task_sequence,seq)}
+            else {s.progress.park(id,seq)}
             s.thread_seq = seq
             s.requests.retain { prior => prior.thread != id }
             s.controls.retain { prior => prior.thread != id }
@@ -241,8 +254,11 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
             if !s.timeline.thread.is_empty() {
                 let id = s.timeline.thread.clone()
                 s.select_thread(id)?
+            } else if !s.aux_threads.is_empty() {
+                s.follow("")?
             }
         }
+        s.restore_vision()
         s.continue_pages()?
         s.recovering = false
     }

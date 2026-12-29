@@ -1,0 +1,586 @@
+namespace state
+
+/// Connection-bound Git reconciliation: authoritative shell snapshots, live
+/// thread summaries and live host Git-state patches feed one host read model
+/// and the existing legacy cache through scoped receipt-backed reads.
+pub struct RemoteGitReconcile {
+    pub bound: bool = false
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub snapshot_epoch: str = ""
+    pub snapshot_seq: u64 = 0
+    pub model: GitReadModel = GitReadModel {}
+    pub summaries: GitSummaryTracker = GitSummaryTracker {}
+    pub members: std.OrderedMap<str, GitCacheMember> = std.OrderedMap.new<str, GitCacheMember>()
+    pub source_git: GitState = GitState {}
+    pub retired_epochs: Set<str> = Set.new<str>()
+    pub pending: bool = false
+    pub token: u64 = 0
+    pub request_seq: u64 = 0
+    pub failed: bool = false
+    pub error: str = ""
+    pub updated_at: str = ""
+    pub revision: u64 = 0
+}
+
+pub fn remote_git_reconcile_new() -> RemoteGitReconcile {
+    RemoteGitReconcile {}
+}
+
+priv fn rgr_owner(r: RemoteGitReconcile) -> CatalogAuthority {
+    CatalogAuthority {
+        client: r.client.clone(), endpoint: r.endpoint.clone(),
+        host: r.host.clone(), epoch: r.epoch
+    }
+}
+
+priv fn rgr_authority_matches(r: RemoteGitReconcile, c: Connection) -> bool {
+    r.bound && !r.host.is_empty() && !r.client.is_empty() && !r.endpoint.is_empty() &&
+        r.host == c.host_id && r.client == c.nonce && r.endpoint == c.endpoint && r.epoch == c.epoch
+}
+
+priv fn rgr_release_pending(mut r: RemoteGitReconcile, mut c: Connection) -> bool {
+    let held = r.pending && r.token != 0 && c.issued_to(r.token, rgr_owner(r))
+    if held { c.release_read(r.token) }
+    r.pending = false
+    r.token = 0
+    held
+}
+
+priv fn rgr_bind(mut r: RemoteGitReconcile, mut c: Connection) -> bool {
+    let live = c.phase == .Live && !c.host_id.is_empty() && !c.nonce.is_empty() && !c.endpoint.is_empty()
+    if !r.bound {
+        if !live { return false }
+        r.bound = true
+        r.host = c.host_id.clone()
+        r.client = c.nonce.clone()
+        r.endpoint = c.endpoint.clone()
+        r.epoch = c.epoch
+        r.generation += 1
+        return true
+    }
+    let same_identity = !c.host_id.is_empty() && !c.nonce.is_empty() && !c.endpoint.is_empty() &&
+        r.host == c.host_id && r.client == c.nonce && r.endpoint == c.endpoint
+    if !same_identity || c.phase == .Disconnected {
+        let _ = rgr_release_pending(mut r, mut c)
+        let generation = r.generation + 1
+        if live {
+            r = RemoteGitReconcile {
+                bound: true, host: c.host_id.clone(), client: c.nonce.clone(),
+                endpoint: c.endpoint.clone(), epoch: c.epoch, generation
+            }
+            return true
+        }
+        r = RemoteGitReconcile { generation }
+        return false
+    }
+    if r.epoch != c.epoch {
+        let _ = rgr_release_pending(mut r, mut c)
+        r.epoch = c.epoch
+        r.generation += 1
+        r.failed = false
+        r.error = ""
+    }
+    r.bound
+}
+
+/// Release any pending read and drop every host binding and projection.
+pub fn remote_git_reconcile_dispose(mut r: RemoteGitReconcile, mut c: Connection) {
+    let _ = rgr_release_pending(mut r, mut c)
+    let generation = r.generation + 1
+    r = RemoteGitReconcile { generation }
+}
+
+/// Forget one host's model, summary marks and source state so a replayed
+/// revision can land again while the connection binding is kept.
+pub fn remote_git_reconcile_forget(mut r: RemoteGitReconcile, mut c: Connection) {
+    let _ = rgr_release_pending(mut r, mut c)
+    r.model = GitReadModel {}
+    r.summaries = GitSummaryTracker {}
+    r.members = std.OrderedMap.new<str, GitCacheMember>()
+    r.source_git = GitState {}
+    r.snapshot_epoch = ""
+    r.snapshot_seq = 0
+    r.retired_epochs = Set.new<str>()
+    r.failed = false
+    r.error = ""
+    r.updated_at = ""
+    r.generation += 1
+    r.revision += 1
+}
+
+/// Issue a scoped shell snapshot read through `request_json`. A pending read
+/// is released first so superseded replies cannot update the model or cache.
+pub fn remote_git_reconcile_refresh(mut r: RemoteGitReconcile, mut c: Connection) -> bool {
+    let _ = rgr_release_pending(mut r, mut c)
+    if c.phase != .Live {
+        r.failed = true
+        r.error = "offline"
+        return false
+    }
+    let bound = rgr_bind(mut r, mut c)
+    if !bound || !rgr_authority_matches(r, c) {
+        r.failed = true
+        r.error = "scopes"
+        return false
+    }
+    if !c.permits("shell-snapshot") || c.contract.is_none() {
+        r.failed = true
+        r.error = "scopes"
+        return false
+    }
+    let issued: Option<u64> = try c.request_json("shell-snapshot", Command {})
+    let .Some(token) = issued else {
+        r.failed = true
+        r.error = "request_failed"
+        return false
+    }
+    r.pending = true
+    r.token = token
+    r.request_seq += 1
+    r.failed = false
+    r.error = ""
+    true
+}
+
+/// Consume the completed shell snapshot receipt on the same owner, endpoint,
+/// client and session epoch. Failed or malformed replies leave prior state
+/// untouched and can be retried by another refresh.
+pub fn remote_git_reconcile_poll(mut r: RemoteGitReconcile, mut c: Connection, mut store: GitCacheStore) -> bool {
+    if !rgr_authority_matches(r, c) {
+        if r.bound {
+            let _ = rgr_release_pending(mut r, mut c)
+            let generation = r.generation + 1
+            r = RemoteGitReconcile { generation }
+        }
+        return false
+    }
+    if !r.pending || r.token == 0 { return false }
+    if c.phase != .Live || !c.permits("shell-snapshot") {
+        let _ = rgr_release_pending(mut r, mut c)
+        r.failed = true
+        r.error = if c.phase != .Live { "offline" } else { "scopes" }
+        return false
+    }
+    let owner = rgr_owner(r)
+    if !c.issued_to(r.token, owner) {
+        r.pending = false
+        r.token = 0
+        return false
+    }
+    let reply_opt = c.receipt(r.token)
+    let .Some(reply) = reply_opt else {
+        if !(c.jobs.any { job => job.token == r.token }) {
+            r.pending = false
+            r.token = 0
+        }
+        return false
+    }
+    r.pending = false
+    r.token = 0
+    if !reply.ok() {
+        r.failed = true
+        r.error = if reply.error.is_empty() { "request_failed" } else { reply.error.clone() }
+        return false
+    }
+    let applied = remote_git_reconcile_apply_page(mut r, mut store, reply.data)
+    if !applied {
+        r.failed = true
+        r.error = "invalid-response"
+        return false
+    }
+    r.failed = false
+    r.error = ""
+    true
+}
+
+priv fn rgr_epoch_rejected(r: RemoteGitReconcile, epoch: str) -> bool {
+    if epoch.is_empty() { return false }
+    if r.retired_epochs.contains(epoch.clone()) { return true }
+    if !r.host.is_empty() &&
+        git_read_model_epoch_retired(r.model, r.host, epoch) { return true }
+    if !r.snapshot_epoch.is_empty() && epoch != r.snapshot_epoch { return true }
+    false
+}
+
+priv fn rgr_page_field_present(data: str, key: str) -> bool fails { std.json.Bad } {
+    let row = std.json.Cursor.new(data)
+    let .Some(value) = row.get_field(key)? else { return false }
+    !(value.kind()? is .Null)
+}
+
+/// Parse and install one authoritative shell snapshot page. The page supplies
+/// membership, optional summaries and optional host Git state.
+pub fn remote_git_reconcile_apply_page(mut r: RemoteGitReconcile, mut store: GitCacheStore, data: str) -> bool {
+    let outcome: Option<bool> = try rgr_apply_page_inner(mut r, mut store, data)
+    outcome ?? false
+}
+
+priv fn rgr_apply_page_inner(mut r: RemoteGitReconcile, mut store: GitCacheStore, data: str) -> bool
+    fails { std.json.Bad, protocol.Rejection } {
+    let page = snapshot(data)?
+    let has_git = rgr_page_field_present(data, "gitState")?
+    let has_summaries = rgr_page_field_present(data, "gitSummariesByThread")?
+    let host = r.host.clone()
+    remote_git_reconcile_apply_workspace(mut r, mut store, host, page, has_git, has_summaries)?
+}
+
+/// Install parsed membership, summaries and optional Git state from one
+/// authoritative page. Retired epochs and malformed rows are refused before
+/// any cache or model mutation.
+priv fn remote_git_reconcile_apply_workspace(
+    mut r: RemoteGitReconcile,
+    mut store: GitCacheStore,
+    host: str,
+    page: Workspace,
+    has_git: bool,
+    has_summaries: bool
+) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let effective_host = if r.host.is_empty() { host.clone() } else { r.host.clone() }
+    if effective_host.is_empty() { return false }
+    let page_epoch = page.origin.clone()
+    if !page_epoch.is_empty() &&
+        (r.retired_epochs.contains(page_epoch.clone()) ||
+         git_read_model_epoch_retired(r.model, effective_host, page_epoch)) {
+        return false
+    }
+    let members = std.OrderedMap.new<str, GitCacheMember>()
+    for thread in page.threads {
+        let _ = members.insert(thread.id.clone(), GitCacheMember {
+            project: thread.project.clone(), worktree_path: thread.worktree.clone()
+        })
+    }
+    let typed: Option<GitReadSnapshot> = if has_git {
+        .Some(rgr_snapshot_from_git(effective_host, page_epoch, page.git)?)
+    } else { .None }
+    let previous_page_epoch = r.snapshot_epoch.clone()
+    let page_epoch_changed = !page_epoch.is_empty() && !previous_page_epoch.is_empty() &&
+        page_epoch != previous_page_epoch
+    if page_epoch_changed {
+        let _ = r.retired_epochs.insert(previous_page_epoch)
+    }
+    let had_model = r.model.host_available
+    let previous_host = r.model.snapshot.host_id.clone()
+    let previous_epoch = r.model.snapshot.epoch.clone()
+    let typed_opt = typed
+    let identity_changed = false
+    if typed_opt is .Some(next_snapshot) {
+        identity_changed = !had_model ||
+            (!previous_host.is_empty() && !next_snapshot.host_id.is_empty() && previous_host != next_snapshot.host_id) ||
+            (!previous_epoch.is_empty() && !next_snapshot.epoch.is_empty() && previous_epoch != next_snapshot.epoch)
+        let previous_opt: Option<GitReadSnapshot> = if had_model && !identity_changed {
+            .Some(r.model.snapshot.clone())
+        } else { .None }
+        if git_read_model_replace_snapshot(mut r.model, next_snapshot) {
+            let _ = git_cache_remote_project_read_model(mut store, effective_host,
+                r.model.snapshot, previous_opt)
+            r.source_git = page.git.clone()
+        }
+    }
+    if page_epoch_changed || identity_changed {
+        r.summaries = GitSummaryTracker {}
+    }
+    if !page_epoch.is_empty() { r.snapshot_epoch = page_epoch }
+    if r.host.is_empty() { r.host = effective_host.clone() }
+    if has_summaries {
+        let _ = git_cache_apply_summaries(mut r.summaries, mut store, effective_host,
+            members, page.summaries)
+    } else {
+        git_cache_prune_summaries(mut r.summaries, members)
+    }
+    r.members = move members
+    r.snapshot_seq = page.seq
+    r.updated_at = page.updated.clone()
+    r.failed = false
+    r.error = ""
+    r.revision += 1
+    true
+}
+
+/// Apply a live thread-summary event to the current membership.
+pub fn remote_git_reconcile_apply_summaries(
+    mut r: RemoteGitReconcile,
+    mut store: GitCacheStore,
+    epoch: str,
+    summaries: std.OrderedMap<str, protocol.Summary>
+) -> bool {
+    if r.host.is_empty() || rgr_epoch_rejected(r, epoch) { return false }
+    let members = r.members.clone()
+    let _ = git_cache_apply_summaries(mut r.summaries, mut store, r.host.clone(), members, summaries)
+    r.failed = false
+    r.error = ""
+    r.revision += 1
+    true
+}
+
+/// Apply one monotonic host Git patch on the active owner and epoch.
+pub fn remote_git_reconcile_apply_patch(
+    mut r: RemoteGitReconcile,
+    mut store: GitCacheStore,
+    epoch: str,
+    patch: GitReadPatch
+) -> bool {
+    if r.host.is_empty() || rgr_epoch_rejected(r, epoch) { return false }
+    if !patch.epoch.is_empty() && rgr_epoch_rejected(r, patch.epoch) { return false }
+    if !patch.host_id.is_empty() && patch.host_id != r.host { return false }
+    let had_model = r.model.host_available
+    let previous: Option<GitReadSnapshot> = if had_model { .Some(r.model.snapshot.clone()) } else { .None }
+    if !git_read_model_apply_patch(mut r.model, patch) { return false }
+    let _ = git_cache_remote_project_read_model(mut store, r.host, r.model.snapshot, previous)
+    r.failed = false
+    r.error = ""
+    r.revision += 1
+    true
+}
+
+/// Apply a live host event (thread summaries or a Git-state patch) using the
+/// existing validated event shapes.
+pub fn remote_git_reconcile_apply_event(
+    mut r: RemoteGitReconcile,
+    mut store: GitCacheStore,
+    epoch: str,
+    event: std.json.Cursor
+) -> bool {
+    let outcome: Option<bool> = try rgr_apply_event_inner(mut r, mut store, epoch, event)
+    outcome ?? false
+}
+
+priv fn rgr_apply_event_inner(
+    mut r: RemoteGitReconcile,
+    mut store: GitCacheStore,
+    epoch: str,
+    event: std.json.Cursor
+) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let kind = protocol.required(event, "type")?
+    if kind == "remote-git-summaries" {
+        let summaries = protocol.summaries(event.field("summaries")?)?
+        return remote_git_reconcile_apply_summaries(mut r, mut store, epoch, summaries)
+    }
+    if kind == "remote-git-state" {
+        if r.host.is_empty() || rgr_epoch_rejected(r, epoch) { return false }
+        let patch_cursor = event.field("patch")?
+        let candidate = r.source_git.clone()
+        if !candidate.patch(patch_cursor)? { return false }
+        let active_epoch = if epoch.is_empty() { r.snapshot_epoch.clone() } else { epoch.clone() }
+        if !active_epoch.is_empty() && rgr_epoch_rejected(r, active_epoch) { return false }
+        let next = rgr_snapshot_from_git(r.host, active_epoch, candidate)?
+        let previous = r.model.snapshot.clone()
+        let diff = rgr_diff_patch(previous, next)
+        let applied = remote_git_reconcile_apply_patch(mut r, mut store, active_epoch.clone(), diff)
+        if applied {
+            r.source_git = candidate
+            if r.snapshot_epoch.is_empty() && !active_epoch.is_empty() {
+                r.snapshot_epoch = active_epoch
+            }
+        }
+        return applied
+    }
+    false
+}
+
+priv fn rgr_snapshot_from_git(host: str, epoch: str, git: GitState) -> GitReadSnapshot
+    fails { std.json.Bad, protocol.Rejection } {
+    let snapshot = GitReadSnapshot { host_id: host.clone(), epoch: epoch.clone(), revision: git.revision }
+    for key in git.projects.rows.keys() {
+        let .Some(raw_view) = git.projects.rows.get_view(key) else { continue }
+        let raw = raw_view.to_owned()
+        let row = std.json.Cursor.new(raw)
+        let ref_cursor = row.field("ref")?
+        let host_id = ref_cursor.field("hostId")?.as_str()?
+        let project_id = ref_cursor.field("projectId")?.as_str()?
+        if host_id.is_empty() || project_id.is_empty() { fail .Invalid }
+        let project = GitReadProject {
+            host_id, project_id, refreshed_at: row.str_or("refreshedAt", "")?
+        }
+        if row.get_field("status")? is .Some(status_cursor) {
+            if !(status_cursor.kind()? is .Null) {
+                let status_raw = std.text.from_utf8_slice(status_cursor.raw()?) ?? ""
+                let decoded = git_cache_decode_status(status_raw)
+                let .Some(status) = decoded else { fail .Invalid }
+                project.status = .Some(status)
+            }
+        }
+        if row.get_field("branches")? is .Some(branch_cursor) {
+            if !(branch_cursor.kind()? is .Null) {
+                let branch_raw = std.text.from_utf8_slice(branch_cursor.raw()?) ?? ""
+                let decoded = git_cache_decode_branches(branch_raw)
+                let .Some(branches) = decoded else { fail .Invalid }
+                project.branches = .Some(branches)
+            }
+        }
+        if row.get_field("worktrees")? is .Some(tree_cursor) {
+            if !(tree_cursor.kind()? is .Null) {
+                let tree_raw = std.text.from_utf8_slice(tree_cursor.raw()?) ?? ""
+                let decoded = git_cache_decode_worktrees(tree_raw)
+                let .Some(trees) = decoded else { fail .Invalid }
+                project.worktrees = .Some(trees)
+            }
+        }
+        if row.get_field("ghAvailable")? is .Some(gh) {
+            if !(gh.kind()? is .Null) { project.gh_available = .Some(gh.as_bool()?) }
+        }
+        if row.get_field("githubPollingProblem")? is .Some(problem) {
+            if !(problem.kind()? is .Null) {
+                project.polling_problem = .Some(GithubPollingProblem {
+                    kind: problem.field("kind")?.as_str()?,
+                    execution_host: problem.field("executionHost")?.as_str()?,
+                    retry_at: problem.str_or("retryAt", "")?
+                })
+            }
+        }
+        let _ = snapshot.projects.insert(key.clone(), project)
+    }
+    for key in git.targets.rows.keys() {
+        let .Some(raw_view) = git.targets.rows.get_view(key) else { continue }
+        let raw = raw_view.to_owned()
+        let row = std.json.Cursor.new(raw)
+        let ref_cursor = row.field("ref")?
+        let host_id = ref_cursor.field("hostId")?.as_str()?
+        let project_id = ref_cursor.field("projectId")?.as_str()?
+        if host_id.is_empty() || project_id.is_empty() { fail .Invalid }
+        let worktree_path = if ref_cursor.get_field("worktreePath")? is .Some(path) {
+            if path.kind()? is .Null { "" } else { path.as_str()? }
+        } else { "" }
+        let target = GitReadTarget {
+            host_id, project_id, worktree_path, refreshed_at: row.str_or("refreshedAt", "")?
+        }
+        if row.get_field("status")? is .Some(status_cursor) {
+            if !(status_cursor.kind()? is .Null) {
+                let status_raw = std.text.from_utf8_slice(status_cursor.raw()?) ?? ""
+                let decoded = git_cache_decode_status(status_raw)
+                let .Some(status) = decoded else { fail .Invalid }
+                target.status = .Some(status)
+            }
+        }
+        if row.get_field("sourceInfo")? is .Some(info_cursor) {
+            if !(info_cursor.kind()? is .Null) {
+                let info_raw = std.text.from_utf8_slice(info_cursor.raw()?) ?? ""
+                let decoded = git_cache_decode_source_info(info_raw)
+                let .Some(info) = decoded else { fail .Invalid }
+                target.source_info = .Some(info)
+            }
+        }
+        if row.get_field("pullRequestKey")? is .Some(link) {
+            if link.kind()? is .Null {
+                target.pull_request_key = .Cleared
+            } else {
+                target.pull_request_key = .Linked { key: link.as_str()? }
+            }
+        }
+        let _ = snapshot.targets.insert(key.clone(), target)
+    }
+    for key in git.requests.rows.keys() {
+        let .Some(raw_view) = git.requests.rows.get_view(key) else { continue }
+        let raw = raw_view.to_owned()
+        let row = std.json.Cursor.new(raw)
+        let ref_cursor = row.field("ref")?
+        let host_id = ref_cursor.field("hostId")?.as_str()?
+        let project_id = ref_cursor.field("projectId")?.as_str()?
+        let pr_number = ref_cursor.field("prNumber")?.as_u64()?
+        if host_id.is_empty() || project_id.is_empty() || pr_number == 0 || pr_number > 9007199254740991 {
+            fail .Invalid
+        }
+        let data_cursor = row.field("data")?
+        let data_raw = std.text.from_utf8_slice(data_cursor.raw()?) ?? ""
+        let decoded = git_cache_decode_pull_request(data_raw)
+        let .Some(data) = decoded else { fail .Invalid }
+        let details: Option<protocol.Details> = .None
+        if row.get_field("details")? is .Some(det_cursor) {
+            if !(det_cursor.kind()? is .Null) {
+                let det_raw = std.text.from_utf8_slice(det_cursor.raw()?) ?? ""
+                let wrapped = "{\"details\":$det_raw}"
+                let parsed: Option<protocol.DetailsResult> = try protocol.decode_details(wrapped)
+                let .Some(result) = parsed else { fail .Invalid }
+                details = .Some(result.details)
+            }
+        }
+        let refreshed_at = ""
+        if row.get_field("freshness")? is .Some(freshness) {
+            if !(freshness.kind()? is .Null) {
+                refreshed_at = freshness.str_or("core", "")?
+            }
+        }
+        let pr = GitReadPullRequest {
+            host_id, project_id, pr_number, data, details, refreshed_at
+        }
+        let _ = snapshot.pull_requests.insert(key.clone(), pr)
+    }
+    for key in git.branches.rows.keys() {
+        let .Some(raw_view) = git.branches.rows.get_view(key) else { continue }
+        let raw = raw_view.to_owned()
+        let pr_key = std.json.Cursor.new(raw).as_str()?
+        let _ = snapshot.pull_request_key_by_branch.insert(key.clone(), pr_key)
+    }
+    for key in git.lists.rows.keys() {
+        let .Some(raw_view) = git.lists.rows.get_view(key) else { continue }
+        let raw = raw_view.to_owned()
+        let row = std.json.Cursor.new(raw)
+        let project_cursor = row.field("project")?
+        let host_id = project_cursor.field("hostId")?.as_str()?
+        let project_id = project_cursor.field("projectId")?.as_str()?
+        if host_id.is_empty() || project_id.is_empty() { fail .Invalid }
+        let keys_cursor = row.field("pullRequestKeys")?
+        let pull_request_keys = keys_cursor.decode<Vec<str>>()?
+        let list = GitReadProjectPullRequestList {
+            host_id, project_id, pull_request_keys,
+            viewer_login: row.str_or("viewerLogin", "")?,
+            refreshed_at: row.str_or("refreshedAt", "")?
+        }
+        let _ = snapshot.project_pull_request_lists.insert(key.clone(), list)
+    }
+    move snapshot
+}
+
+priv fn rgr_diff_patch(previous: GitReadSnapshot, next: GitReadSnapshot) -> GitReadPatch {
+    let patch = GitReadPatch {
+        host_id: next.host_id.clone(), epoch: next.epoch.clone(), revision: next.revision
+    }
+    for key in next.projects.keys() {
+        if next.projects.get_view(key) is .Some(value) {
+            let _ = patch.projects.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in previous.projects.keys() {
+        if !next.projects.contains(key.clone()) { patch.remove_projects.push(key.clone()) }
+    }
+    for key in next.targets.keys() {
+        if next.targets.get_view(key) is .Some(value) {
+            let _ = patch.targets.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in previous.targets.keys() {
+        if !next.targets.contains(key.clone()) { patch.remove_targets.push(key.clone()) }
+    }
+    for key in next.pull_requests.keys() {
+        if next.pull_requests.get_view(key) is .Some(value) {
+            let _ = patch.pull_requests.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in previous.pull_requests.keys() {
+        if !next.pull_requests.contains(key.clone()) { patch.remove_pull_requests.push(key.clone()) }
+    }
+    for key in next.pull_request_key_by_branch.keys() {
+        if next.pull_request_key_by_branch.get_view(key) is .Some(value) {
+            let _ = patch.pull_request_key_by_branch.insert(key.clone(), .Some(value.to_owned()))
+        }
+    }
+    for key in previous.pull_request_key_by_branch.keys() {
+        if !next.pull_request_key_by_branch.contains(key.clone()) {
+            let _ = patch.pull_request_key_by_branch.insert(key.clone(), .None)
+        }
+    }
+    for key in next.project_pull_request_lists.keys() {
+        if next.project_pull_request_lists.get_view(key) is .Some(value) {
+            let _ = patch.project_pull_request_lists.insert(key.clone(), value.to_owned())
+        }
+    }
+    for key in previous.project_pull_request_lists.keys() {
+        if !next.project_pull_request_lists.contains(key.clone()) {
+            patch.remove_project_pull_request_lists.push(key.clone())
+        }
+    }
+    move patch
+}

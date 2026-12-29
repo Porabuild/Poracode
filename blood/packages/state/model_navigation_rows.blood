@@ -1,0 +1,228 @@
+namespace state
+
+/// Host-declared display metadata for one provider kind that the shared menu
+/// adapter needs beyond the model-choice descriptor itself.
+pub struct ModelNavigationProviderMeta {
+    pub kind: str = ""
+    pub icon: Option<str> = .None
+    pub show_sub_providers_before_ungrouped: bool = false
+    pub primary_models: Vec<str> = []
+    pub label_rules: protocol.ChoiceIndexLabelRules = protocol.ChoiceIndexLabelRules {}
+}
+
+priv fn mnr_spec_for(specs: Vec<protocol.ModelChoiceProviderSpec>, kind: str) -> protocol.ModelChoiceProviderSpec {
+    let base = base_identity(kind)
+    for spec in specs.clone() {
+        if spec.kind == kind || spec.kind == base { return spec.clone() }
+    }
+    protocol.ModelChoiceProviderSpec { kind: kind.clone() }
+}
+
+priv fn mnr_meta_for(meta: Vec<ModelNavigationProviderMeta>, kind: str) -> ModelNavigationProviderMeta {
+    let base = base_identity(kind)
+    for entry in meta.clone() {
+        if entry.kind == kind { return entry.clone() }
+    }
+    for entry in meta {
+        if entry.kind == base { return entry.clone() }
+    }
+    ModelNavigationProviderMeta { kind: kind.clone() }
+}
+
+/// Convert one auth/group-filtered menu provider into the row-builder provider
+/// shape, preserving explicit picker and visibility keys.
+pub fn model_navigation_choice_provider(
+    provider: ModelChoiceProvider,
+    specs: Vec<protocol.ModelChoiceProviderSpec>,
+    meta: Vec<ModelNavigationProviderMeta>,
+) -> ChoiceIndexProvider {
+    let spec = mnr_spec_for(specs, provider.kind)
+    let extra = mnr_meta_for(meta, provider.kind)
+    let presentation = provider.presentation_mode.clone()
+    let runtime = provider.runtime_variant.clone()
+    let picker_key = if provider.model_picker_key.is_empty() {
+        model_choice_provider_menu_key(
+            provider.kind, presentation, runtime
+        )
+    } else { provider.model_picker_key.clone() }
+    let hidden_key = if provider.hidden_models_key.is_empty() {
+        model_choice_visibility_key(
+            spec, provider.kind, presentation, runtime
+        )
+    } else { provider.hidden_models_key.clone() }
+    ChoiceIndexProvider {
+        kind: provider.kind.clone(),
+        label: provider.label.clone(),
+        icon: extra.icon.clone(),
+        presentation_mode: presentation,
+        runtime_variant: runtime,
+        grouped_runtime_label: provider.grouped_runtime_label.clone(),
+        model_picker_key: picker_key,
+        hidden_models_key: hidden_key,
+        capabilities: provider.capabilities.clone(),
+        legacy_terminal_runtime_label: spec.legacy_terminal_runtime_label.clone(),
+        legacy_gui_runtime_variant: spec.legacy_gui_runtime_variant.clone(),
+        show_sub_providers_before_ungrouped: extra.show_sub_providers_before_ungrouped,
+        primary_models: extra.primary_models.clone(),
+        label_rules: extra.label_rules.clone()
+    }
+}
+
+/// Convert a provider menu surface list without changing ordering or identity.
+pub fn model_navigation_providers_from_choice(
+    providers: Vec<ModelChoiceProvider>,
+    specs: Vec<protocol.ModelChoiceProviderSpec>,
+    meta: Vec<ModelNavigationProviderMeta>,
+) -> Vec<ChoiceIndexProvider> {
+    let out: Vec<ChoiceIndexProvider> = []
+    for provider in providers {
+        out.push(model_navigation_choice_provider(provider, specs, meta))
+    }
+    move out
+}
+
+/// Filter persisted favorite/recent refs to the composer presentation when one
+/// is pinned; an absent presentation keeps every ref.
+pub fn model_navigation_refs_for_presentation(
+    refs: Vec<protocol.ChoiceIndexRef>,
+    presentation_mode: Option<str>,
+) -> Vec<protocol.ChoiceIndexRef> {
+    let .Some(mode) = presentation_mode.clone() else { return refs.clone() }
+    let out: Vec<protocol.ChoiceIndexRef> = []
+    for reference in refs {
+        if reference.presentation_mode is .Some(value) && value == mode {
+            out.push(reference.clone())
+        }
+    }
+    move out
+}
+
+/// Build the shared provider/model menu rows from ready menu providers.
+pub fn model_navigation_rows_from_providers(
+    providers: Vec<ModelChoiceProvider>,
+    specs: Vec<protocol.ModelChoiceProviderSpec>,
+    meta: Vec<ModelNavigationProviderMeta>,
+    input: ChoiceIndexMenuInput,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let converted = model_navigation_providers_from_choice(providers, specs, meta)
+    let next = input.clone()
+    next.providers = converted
+    choice_index_build_provider_model_items(next, catalog)
+}
+
+/// Build the shared provider/model menu rows directly from host agent
+/// descriptors, reusing the auth/group/hidden visibility rules.
+pub fn model_navigation_rows_from_agents(
+    agents: Vec<str>,
+    options: ModelChoiceMenuOptions,
+    meta: Vec<ModelNavigationProviderMeta>,
+    input: ChoiceIndexMenuInput,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let providers = model_choice_build_provider_menu_providers(agents, options)
+    model_navigation_rows_from_providers(providers, options.specs, meta, input, catalog)
+}
+
+/// Resolve the Fast preference a model row advertises: explicit per-model
+/// preference first, then the normalized picked variant, then a compatible
+/// legacy provider config, then the host-declared default.
+pub struct ModelFastLookup {
+    pub provider_kind: str
+    pub model_id: str
+    pub caps_json: str
+    pub settings_json: str
+}
+
+pub fn model_navigation_row_fast_enabled(
+    lookup: ModelFastLookup,
+    spec: protocol.ModelChoiceProviderSpec,
+) -> bool {
+    let source = if protocol.trim_js(lookup.settings_json).is_empty() { "{}" } else { lookup.settings_json.clone() }
+    let picked_raw = protocol.model_choice_normalize_provider_config(
+        "{\"model\":${std.json.encode(lookup.model_id)}}",
+        lookup.provider_kind, lookup.caps_json, spec
+    )
+    let picked = protocol.model_choice_config_parse(picked_raw)
+    let prefs = protocol.model_preference(source, lookup.provider_kind) ?? ""
+    let preference = protocol.model_choice_preference_read(prefs, picked.model)
+    if preference is .Some(saved) {
+        if saved.fast is .Some(value) { return value }
+        if picked.fast is .Some(value) { return value }
+        return spec.default_fast_enabled
+    }
+    if picked.fast is .Some(value) { return value }
+    let legacy_raw = protocol.provider_preset(source, lookup.provider_kind) ?? ""
+    let legacy = protocol.model_choice_config_parse(legacy_raw)
+    if legacy.model.is_empty() { return spec.default_fast_enabled }
+    let normalized_raw = protocol.model_choice_normalize_provider_config(
+        legacy_raw, lookup.provider_kind, lookup.caps_json, spec
+    )
+    let normalized = protocol.model_choice_config_parse(normalized_raw)
+    if normalized.model != picked.model { return spec.default_fast_enabled }
+    normalized.fast ?? spec.default_fast_enabled
+}
+
+/// Crew picker inputs for the shared provider/model menu.
+pub struct ModelNavigationCrewSection {
+    pub only_crews: bool = false
+    pub entries: Vec<CrewPolicyPickerEntry> = []
+    pub current_crew_id: str = ""
+    pub can_create: bool = false
+    pub shortcut_crews: Vec<protocol.CrewPolicySaved> = []
+    pub search: str = ""
+}
+
+/// Merge crew rows and shortcuts into provider/model rows. Crew-only pickers
+/// drop model rows; search matches crew names and hides New crew unless its
+/// localized label matches; a non-creating lead never gets a New crew row.
+pub fn model_navigation_with_crew_section(
+    model_items: Vec<ChoiceIndexItem>,
+    section: ModelNavigationCrewSection,
+    catalog: Catalog,
+) -> Vec<ChoiceIndexItem> {
+    let base: Vec<ChoiceIndexItem> = if section.only_crews {
+        []
+    } else { model_items.clone() }
+    let query = std.text.lower(protocol.trim_js(section.search))
+    let crew_rows: Vec<ChoiceIndexItem> = []
+    for entry in section.entries.clone() {
+        if !query.is_empty() &&
+            !std.text.lower(entry.name).contains(query) { continue }
+        let favorite = for crew in section.shortcut_crews {
+            if crew.id == entry.crew_id && crew.favorite == .Some(true) {
+                break true
+            }
+        } else { false }
+        crew_rows.push(ChoiceIndexItem {
+            kind: .Crew,
+            id: "crew:${entry.crew_id}",
+            crew_id: entry.crew_id.clone(),
+            name: entry.name.clone(),
+            lead_label: entry.lead_label.clone(),
+            lead_kind: entry.lead_kind.clone(),
+            helper_kinds: entry.helper_kinds.clone(),
+            details: entry.details.clone(),
+            is_current: !section.current_crew_id.is_empty() &&
+                entry.crew_id == section.current_crew_id,
+            is_favorite: favorite
+        })
+    }
+    let new_crew_rows: Vec<ChoiceIndexItem> = []
+    if section.can_create {
+        let label = catalog.text("New crew").to_owned()
+        let matched = query.is_empty() ||
+            std.text.lower(label).contains(query)
+        if matched {
+            new_crew_rows.push(ChoiceIndexItem {
+                kind: .NewCrew,
+                id: "crew:new",
+                label: label.clone(),
+                meta: catalog.text("Lead + 1 helper").to_owned()
+            })
+        }
+    }
+    choice_index_with_crew_picker_items(
+        base, crew_rows, new_crew_rows, section.shortcut_crews, catalog
+    )
+}

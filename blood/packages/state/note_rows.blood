@@ -1,0 +1,200 @@
+/// Rows that mark an event in a conversation instead of a reply: a change of
+/// model or provider, a shortened context, a plan or answered questions.
+/// Each is worked out once per revision, so painting never parses a payload.
+namespace state
+
+@derive(Copy, Eq)
+pub enum NoteKind { Switch, Compaction, Steps, Proposal, Answers }
+
+/// One answered question. A typed answer is a run of blocks in `Item.rich`.
+pub struct NoteAnswer {
+    /// Empty when the provider only repeats the question here.
+    pub header: str = ""
+    pub question: str = ""
+    pub selected: Vec<protocol.MessageReplyAnswerSelection> = []
+    pub first: u64 = 0
+    pub last: u64 = 0
+}
+
+pub struct NoteRow {
+    pub kind: NoteKind = .Switch
+    pub text: str = ""
+    pub running: bool = false
+    pub steps: Vec<ContextRowsTodoStep> = []
+    pub active: u64 = 0
+    pub name: str = ""
+    pub folder: str = ""
+    pub answers: Vec<NoteAnswer> = []
+}
+
+/// Names the notes print. `models` belong to the thread's provider.
+pub struct NoteNames {
+    pub key: str = ""
+    pub agents: Vec<(str, str)> = []
+    pub models: Vec<(str, str)> = []
+}
+
+priv fn note_name(list: Vec<(str, str)>, id: str) -> str {
+    for i in 0..list.len() { if list[i].0 == id && !list[i].1.is_empty() { return list[i].1.clone() } }
+    id.clone()
+}
+
+pub fn Connection.note_names(s: Connection) -> NoteNames {
+    let names = NoteNames {}
+    let kind = ""
+    for row in s.workspace.threads { if row.id == s.timeline.thread { kind = row.provider.clone(); break } }
+    names.key = "$kind"
+    for agent in s.providers {
+        names.agents.push((agent.kind.clone(), agent.name.clone()))
+        names.key.push("|${agent.kind}=${agent.name}")
+        if agent.kind != kind { continue }
+        for surface in agent.surfaces {
+            if surface.presentation != "gui" { continue }
+            for choice in surface.choices {
+                names.models.push((choice.id.clone(), choice.label.clone()))
+                names.key.push(",${choice.id}=${choice.label}")
+            }
+        }
+    }
+    move names
+}
+
+priv fn note_tokens(args: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(field) = (args.opt_field(key) ?? .None) else { return .None }
+    let count = field.as_f64() ?? -1.0
+    if !count.is_finite() || count < 0.0 { return .None }
+    .Some(context_token_count(std.f64.round(count).to_u64()))
+}
+
+priv fn compaction_text(catalog: Catalog, payload: std.json.Cursor, running: bool) -> str {
+    if running { return catalog.text("Compacting context").to_owned() }
+    let plain = catalog.text("Context compacted").to_owned()
+    let .Some(args) = (payload.opt_field("args") ?? .None) else { return plain }
+    if !((args.kind() ?? .Null) is .Object) { return plain }
+    let .Some(before) = note_tokens(args, "pre_tokens") else { return plain }
+    let manual = call_string(args, "trigger") == "manual"
+    if note_tokens(args, "post_tokens") is .Some(after) {
+        let words = if manual { "Context manually compacted: {before} → {after} tokens" }
+            else { "Context compacted: {before} → {after} tokens" }
+        return catalog.text(words).to_owned().replace("{before}", before).replace("{after}", after)
+    }
+    let words = if manual { "Context manually compacted from {before} tokens" } else { "Context compacted from {before} tokens" }
+    catalog.text(words).to_owned().replace("{before}", before)
+}
+
+priv fn switch_text(words: str, from: str, to: str) -> str {
+    words.replace("{fromLabel}", from).replace("{toLabel}", to)
+}
+
+/// Append a document to another and return the blocks it now occupies.
+priv fn append_document(mut doc: Markdown, text: str, wrap: bool) -> (u64, u64) {
+    let first = doc.blocks.len()
+    let more = Markdown.parse(text)
+    for block in mut more.blocks { if block.kind == .Code { block.wrap = wrap } }
+    for block in more.blocks { doc.blocks.push(block.clone()) }
+    for link in more.links { doc.links.push(link.clone()) }
+    if !doc.raw.is_empty() { doc.raw.push("\n\n") }
+    doc.raw.push(text)
+    (first, doc.blocks.len())
+}
+
+/// Fill the row for an item that is one of these, and typeset its long text.
+priv fn Item.take_note(mut item: Item, catalog: Catalog, names: NoteNames, place: CallPlace, wrap: bool) {
+    let raw = if item.payload.is_empty() { "{}" } else { item.payload.clone() }
+    let payload = std.json.Cursor.new(raw)
+    let running = item.status != "completed"
+    match item.kind {
+        "provider_handoff" => {
+            let from = call_string(payload, "fromAgentKind")
+            let to = call_string(payload, "toAgentKind")
+            if from.is_empty() || to.is_empty() { return }
+            let words = catalog.text("Switched from {fromLabel} to {toLabel}").to_owned()
+            item.note = .Some(NoteRow { text: switch_text(words, note_name(names.agents, from), note_name(names.agents, to)) })
+        }
+        "model_switch" => {
+            let from = call_string(payload, "fromModel")
+            let to = call_string(payload, "toModel")
+            if from.is_empty() || to.is_empty() { return }
+            let words = catalog.text("Switched model from {fromLabel} to {toLabel}").to_owned()
+            item.note = .Some(NoteRow { text: switch_text(words, note_name(names.models, from), note_name(names.models, to)) })
+        }
+        "plan" => {
+            let found = context_rows_todo_dock_state_for_item(context_rows_item_from_state(item))
+            if found is .Some(dock) {
+                item.note = .Some(NoteRow { kind: .Steps, running, steps: dock.steps.clone(), active: dock.active_index })
+            }
+        }
+        "question_answer" => {
+            let .Some(record) = protocol.form_answers_read_record(raw) else { return }
+            if record.questions.is_empty() { return }
+            let doc = Markdown {}
+            let note = NoteRow { kind: .Answers }
+            for entry in record.questions {
+                let line = NoteAnswer { question: entry.question.clone(), selected: entry.selected.clone() }
+                if entry.header != entry.question { line.header = std.text.upper(entry.header) }
+                if entry.custom_answer is .Some(text) && !text.is_empty() {
+                    let (first, last) = append_document(mut doc, text, wrap)
+                    line.first = first
+                    line.last = last
+                }
+                note.answers.push(move line)
+            }
+            item.rich = if doc.blocks.is_empty() { .None } else { .Some(move doc) }
+            item.note = .Some(move note)
+        }
+        "tool_call" => {
+            let name = call_string(payload, "name")
+            if chat_window_compaction_tool(name) {
+                item.note = .Some(NoteRow { kind: .Compaction, running, text: compaction_text(catalog, payload, running) })
+                return
+            }
+            if name != "ExitPlanMode" && name != "exit_plan_mode" { return }
+            let note = NoteRow { kind: .Proposal, running, text: catalog.text("Proposed plan").to_owned() }
+            let plan = ""
+            if (payload.opt_field("args") ?? .None) is .Some(args) && ((args.kind() ?? .Null) is .Object) {
+                plan = call_string(args, "plan")
+                let path = call_string(args, "planFilePath")
+                if path.is_empty() { path = call_string(args, "plan_filename") }
+                let shown = if place.location is .Some(root) { chat_window_to_project_relative_display_path(path, root) } else { path.clone() }
+                let (file, folder) = split_folder(shown)
+                note.name = move file
+                note.folder = move folder
+            }
+            if plan.is_empty() { item.rich = .None } else {
+                let doc = Markdown {}
+                let _ = append_document(mut doc, plan, wrap)
+                item.rich = .Some(move doc)
+            }
+            item.note = .Some(move note)
+        }
+        _ => {}
+    }
+}
+
+/// Whether this item is drawn from its note, even when that leaves nothing.
+pub fn Item.is_note(item: Item) -> bool {
+    match item.kind {
+        "provider_handoff" | "model_switch" | "plan" | "question_answer" => true
+        _ => item.note.is_some()
+    }
+}
+
+/// A finished proposal without text or a file says nothing.
+pub fn Item.note_shown(item: Item) -> bool {
+    let .Some(note) = item.note else { return false }
+    note.kind != .Proposal || note.running || item.rich.is_some() || !note.name.is_empty()
+}
+
+/// Read every note that changed. Another language, checkout or renamed
+/// provider writes them all again.
+pub fn Timeline.write_notes(mut t: Timeline, catalog: Catalog, names: NoteNames, place: CallPlace, wrap: bool) {
+    let key = "${catalog.locale}|${place.key}|${names.key}"
+    let fresh = t.noted_for == key
+    if !fresh { t.noted_for = move key }
+    for item in mut t.items {
+        if fresh && item.noted_at == .Some(item.revision) { continue }
+        item.noted_at = .Some(item.revision)
+        item.note = .None
+        item.take_note(catalog, names, place, wrap)
+    }
+}

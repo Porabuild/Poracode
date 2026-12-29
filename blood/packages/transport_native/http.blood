@@ -15,6 +15,7 @@ pub struct Reply {
 priv struct Head {
     status: u64
     length: Option<u64> = .None
+    limit: u64 = BODY_LIMIT
     chunked: bool = false
     upgrade: bool = false
     connection_upgrade: bool = false
@@ -26,6 +27,8 @@ priv struct Input {
     start: u64 = 0
     end: u64 = 0
     deadline: u64 = 0
+    /// Most body bytes this reply may hold.
+    limit: u64 = BODY_LIMIT
 }
 
 priv fn Input.more(mut r: Input, mut stream: Stream) -> bool needs { Network, std.sys.Clock } fails { Failure } {
@@ -40,7 +43,7 @@ priv fn Input.more(mut r: Input, mut stream: Stream) -> bool needs { Network, st
 
 priv fn read_count(mut r: Input, mut stream: Stream, mut output: std.bytes.Bytes, count: u64)
     needs { Network, std.sys.Clock } fails { Failure } {
-    if count > BODY_LIMIT || output.len() > BODY_LIMIT - count { fail .Limit }
+    if count > r.limit || output.len() > r.limit - count { fail .Limit }
     let remaining = count
     while remaining > 0 {
         if !r.more(mut stream)? { fail .Closed }
@@ -97,7 +100,7 @@ priv fn parse_header_field(mut h: Head, line: str) fails { Failure } {
                 if value.byte(i) < 48 || value.byte(i) > 57 { fail .Invalid }
             }
             let n = std.num.parse_u64(value) ?? std.u64.MAX
-            if n > BODY_LIMIT { fail .Limit }
+            if n > h.limit { fail .Limit }
             h.length = .Some(n)
         }
         "transfer-encoding" => {
@@ -125,7 +128,7 @@ priv fn parse_header_field(mut h: Head, line: str) fails { Failure } {
 priv fn read_head(mut r: Input, mut stream: Stream) -> Head
     needs { Network, std.sys.Clock } fails { Failure } {
     let first = r.line(mut stream)?
-    let result = Head { status: status(first)? }
+    let result = Head { status: status(first)?, limit: r.limit }
     let size = first.len() + 2
     for _i in 0..256 {
         let field = r.line(mut stream)?
@@ -137,14 +140,14 @@ priv fn read_head(mut r: Input, mut stream: Stream) -> Head
     fail .Limit
 }
 
-priv fn chunk_size(line: str) -> u64 fails { Failure } {
+priv fn chunk_size(line: str, limit: u64 = BODY_LIMIT) -> u64 fails { Failure } {
     let count = line.find(";") ?? line.len()
     if count == 0 || count > 16 { fail .Invalid }
     let n = 0u64
     for i in 0..count {
         let .Some(digit) = std.enc.hex_nibble(line.byte(i)) else { fail .Invalid }
         n = n * 16 + digit.to_u64()
-        if n > BODY_LIMIT { fail .Limit }
+        if n > limit { fail .Limit }
     }
     n
 }
@@ -158,7 +161,7 @@ priv fn Input.body(mut r: Input, mut stream: Stream, h: Head) -> std.bytes.Bytes
     } else if h.chunked {
         let chunks = 0u64
         loop {
-            let count = chunk_size(r.line(mut stream)?)?
+            let count = chunk_size(r.line(mut stream)?, r.limit)?
             if count == 0 {
                 let size = 0u64
                 loop {
@@ -244,3 +247,41 @@ pub fn http_while(req:protocol.Request,content:[u8],allowed:() -> bool) -> Reply
     let body = reader.body(mut stream, head)?
     Reply { status: head.status, body: move body, fingerprint: stream.fingerprint(), version: stream.version() }
 }
+
+priv const PUBLIC_POLL_MS: u32 = 250
+
+/// One exchange with a fixed public HTTPS origin, verified by the system trust
+/// store. `head` ends with its blank line and names no credentials of ours.
+/// A redirect is a failure. `allowed` is asked while sending and while the
+/// reply is awaited, so a closing app does not wait for the deadline.
+pub fn https_public(host: str, head: str, body: [u8], timeout_ms: u64, limit: u64, allowed: () -> bool) -> Reply
+    needs { Network, std.sys.Clock } fails { Failure } {
+    if timeout_ms == 0 || limit > BODY_LIMIT || !allowed() { fail .Invalid }
+    let deadline = std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(1000000))
+    let stream = Stream.open(host, 443, true, [])?
+    defer { Stream.close(move stream) }
+    stream.write(head)?
+    let offset = 0u64
+    while offset < body.len() {
+        if !allowed() { fail .Closed }
+        if std.sys.Clock.now() >= deadline { fail .Timeout }
+        let end = std.num.min(body.len(), offset + 65536)
+        stream.write(body[offset..end])?
+        offset = end
+    }
+    let reader = Input { deadline, limit }
+    loop {
+        match try stream.read(mut reader.data, PUBLIC_POLL_MS) {
+            .Ok(count) => { reader.end = count; break }
+            .Err(error) => if error != .Timeout { fail error }
+        }
+        if !allowed() { fail .Closed }
+        if std.sys.Clock.now() >= deadline { fail .Timeout }
+    }
+    let answer = read_head(mut reader, mut stream)?
+    if redirected(answer.status) { fail .Invalid }
+    let data = reader.body(mut stream, answer)?
+    Reply { status: answer.status, body: move data, fingerprint: stream.fingerprint(), version: stream.version() }
+}
+
+priv fn redirected(code: u64) -> bool { code >= 300 && code < 400 }

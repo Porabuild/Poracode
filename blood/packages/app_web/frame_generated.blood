@@ -506,7 +506,7 @@ priv fn step_web_surface(
         && kind != ui.engine.EV_KEY && kind != ui.engine.EV_TEXT && kind != ui.engine.EV_HOTKEY {
         s.surface.win.eph.pointer_focus = true
     }
-    ui_app.advance_indicators(mut s.model.indicator_clock,mut s.surface.win)
+    ui_app.prepare_frame(mut s.model,mut s.surface.win)
     let frame_kind = s.surface.win.step(s.model, mut s.surface.shell, s.model.metrics)
     let passive_ev = kind == ui.engine.EV_MOVE || kind == ui.engine.EV_TICK || kind == ui.engine.EV_SCROLL
     let cur_ring = s.surface.win.slab.shown.focus_anchor != ui.NO_NODE

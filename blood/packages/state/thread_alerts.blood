@@ -61,29 +61,29 @@ pub fn thread_alert(source:ContextRowsErrorDockState,catalog:Catalog) -> ThreadA
     ThreadAlert {id:source.source_item_id.clone(),title,body,summary,expanded_text:full,warning,expandable}
 }
 
-/// Only the last user turn can own visible notices. Walk backward until
-/// that boundary. Do not copy transcript text, files or live delta buffers.
-fn timeline_alerts(t:Timeline) -> Vec<ContextRowsErrorDockState> {
-    let reversed:Vec<ContextRowsErrorDockState> = []
-    let cursor=t.items.len()
-    while cursor>0 {
-        cursor-=1
-        let item=t.items[cursor]
-        if item.kind=="user_message" {break}
-        if item.kind!="error" {continue}
-        let entry=ContextRowsItem {id:item.id.clone(),kind:"error",status:item.status.clone(),payload:item.payload.clone()}
-        let .Some(alert)=context_rows_error_state_for_item(entry) else {continue}
-        keep_latest_alert(mut reversed,move alert)
-    }
-    reversed.reverse()
-    move reversed
-}
-
 pub struct ThreadAlerts {
     pub rows:Vec<ThreadAlert> = []
+    pub records:Vec<ContextRowsErrorDockState> = []
+    pub auth:ContextRowsAuthState=ContextRowsAuthState {}
+    pub agent:Option<protocol.LoginSessionAgentStatus> = .None
+    pub provider_auth:Option<str> = .None
+    pub owner_runs_here:bool=true
+    pub last_error_cache_hit:bool=false
+    pub auth_pending:str=""
+    pub auth_feedback:str=""
+    pub auth_feedback_danger:bool=false
+    pub agent_auth:LoginSessionAgentState=LoginSessionAgentState.new()
+    /// Terminal sign-in this dock started. It outlives a thread switch, so
+    /// the agent and thread are kept with it.
+    priv login_shell:str=""
+    priv login_thread:str=""
+    priv login_agent:Option<protocol.LoginSessionAgentStatus> = .None
     pub version:u64=0
     priv owner:TreeAuthority=TreeAuthority {}
     priv thread:str=""
+    priv thread_project:str=""
+    priv thread_presentation:str=""
+    priv thread_runtime:str=""
     priv locale:str=""
     priv cut:u64=0
     priv structure:u64=0
@@ -91,7 +91,9 @@ pub struct ThreadAlerts {
     priv ended:str=""
     priv reason:str=""
     priv local:str=""
+    priv provider_key:str=""
     priv dismissed:Vec<str> = []
+    priv error_cache:ContextRowsErrorCache=ContextRowsErrorCache.new()
 }
 
 @derive(Copy,Eq)
@@ -113,7 +115,9 @@ pub fn ThreadAlerts.act(mut dock:ThreadAlerts,c:Connection,action:ThreadAlertAct
         action.version!=dock.version || action.index>=dock.rows.len() {return false}
     if action.dismiss {
         let .Some(old)=dock.rows.try_remove(action.index) else {return false}
+        if action.index<dock.records.len() {let _=dock.records.try_remove(action.index)}
         dock.dismissed.push(old.id)
+        dock.auth=context_rows_resolve_auth_state(dock.provider_auth,dock.records)
     } else {
         if !dock.rows[action.index].expandable {return false}
         dock.rows[action.index].expanded=!dock.rows[action.index].expanded
@@ -143,25 +147,49 @@ pub fn ThreadAlerts.refresh(mut dock:ThreadAlerts,c:Connection,catalog:Catalog) 
     let failed=source is .Some(row) && row.status=="error"
     let ended:view str=if source is .Some(row) && failed {row.last_ended} else {""}
     let reason:view str=if source is .Some(row) && failed {row.error} else {""}
+    let next_provider_key=thread_provider_key(c,source)
     let same=dock.thread==t.thread && tree_authority_matches(dock.owner,c)
     if same && dock.cut==t.cut && dock.structure==t.structural_version && dock.locale==catalog.locale &&
-        dock.status_error==failed && dock.ended==ended && dock.reason==reason && dock.local==t.last_error {return}
+        dock.status_error==failed && dock.ended==ended && dock.reason==reason && dock.local==t.last_error &&
+        dock.provider_key==next_provider_key {return}
     if !same {
         dock.clear()
         dock.owner=tree_authority_capture(c)
         dock.thread=t.thread.clone()
+    } else if dock.cut!=t.cut {
+        dock.error_cache=ContextRowsErrorCache.new()
     }
     let previous=std.mem.replace(mut dock.rows,[])
-    let errors=timeline_alerts(t)
-    let records=context_rows_with_status_error_dock(errors,status_alert(t,source,catalog))
+    dock.records.clear()
+    let selected=dock.error_cache.select_timeline(t)
+    dock.last_error_cache_hit=selected.cache_hit
+    let records=context_rows_with_status_error_dock(selected.states,status_alert(t,source,catalog))
     for record in records {
         if dock.dismissed.contains(record.source_item_id) {continue}
         let fresh=thread_alert(record,catalog)
         if fresh.expandable && (previous.any {old=>old.id==fresh.id && old.expanded && old.expanded_text==fresh.expanded_text}) {
             fresh.expanded=true
         }
+        dock.records.push(record.clone())
         dock.rows.push(move fresh)
     }
+    if source is .Some(row) {
+        dock.thread_project=row.project.clone()
+        dock.thread_presentation=row.presentation.clone()
+        dock.thread_runtime=thread_runtime_variant(row.config)
+        dock.owner_runs_here=thread_owner_runs_here(c,row.clone())
+        dock.agent=thread_agent_status(c,row.clone())
+    } else {
+        dock.thread_project=""
+        dock.thread_presentation=""
+        dock.thread_runtime=""
+        dock.owner_runs_here=true
+        dock.agent=.None
+    }
+    dock.provider_auth=if dock.agent is .Some(status) && !status.auth_state.is_empty() {
+        .Some(status.auth_state.clone())
+    } else {.None}
+    dock.auth=context_rows_resolve_auth_state(dock.provider_auth,dock.records)
     dock.version+=1
     dock.cut=t.cut
     dock.structure=t.structural_version
@@ -170,4 +198,5 @@ pub fn ThreadAlerts.refresh(mut dock:ThreadAlerts,c:Connection,catalog:Catalog) 
     dock.reason=reason.to_owned()
     dock.local=t.last_error.clone()
     dock.locale=catalog.locale.clone()
+    dock.provider_key=move next_provider_key
 }

@@ -30,7 +30,7 @@ priv fn approval_details(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32
     if a.long_summary {
         hero.text(mut v,"summary",p.summary,t,hero.Text {size:12.0,line_height:16.5,width:.Fill,face:ui.FACE_SEMIBOLD})
     }
-    if s.request_ui.source is .Some(doc) {render_markdown(s,mut v,doc,REQUEST_MARKDOWN,std.f32.max(1.0,width-44.0))}
+    if s.request_ui.source is .Some(doc) {let _=render_markdown(s,mut v,doc,REQUEST_MARKDOWN,std.f32.max(1.0,width-44.0))}
     if !a.detail.is_empty() {hero.text(mut v,"detail",a.detail,t,label)}
     for i in 0..a.patterns.len() {
         v.col_at("pattern",i,ui.Box {}) {mut v=>

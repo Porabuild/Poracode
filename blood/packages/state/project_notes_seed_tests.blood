@@ -1,0 +1,47 @@
+namespace state
+
+test "seeds the composer with trimmed text and opens a new thread" {
+    let seeds = ProjectNotesSeedStore.new()
+    let opened = project_notes_new_thread_from_text(
+        mut seeds, "p1", "  fix the flaky test  ", ProjectNotesSeedOptions {}
+    )
+    assert opened
+    let .Some(seed) = seeds.seed("p1") else { assert false; return }
+    assert seed.text == "fix the flaky test"
+    assert seed.nonce == 1
+}
+
+test "bumps the nonce on repeated seeds so the consumer re-fires" {
+    let seeds = ProjectNotesSeedStore.new()
+    assert seeds.set_composer_seed("p1", "first", ProjectNotesSeedOptions {})
+    let .Some(first) = seeds.seed("p1") else { assert false; return }
+    assert seeds.set_composer_seed("p1", "second", ProjectNotesSeedOptions {})
+    let .Some(seed) = seeds.seed("p1") else { assert false; return }
+    assert seed.text == "second" && seed.nonce > first.nonce
+}
+
+test "marks seeds whose leading skill should render as a chip" {
+    let seeds = ProjectNotesSeedStore.new()
+    let options = ProjectNotesSeedOptions {
+        bind_leading_skill: true,
+        leading_skill_plugin_id: "example-plugin",
+        enable_mcp_server_ids: ["example-tool"]
+    }
+    assert project_notes_new_thread_from_text(mut seeds, "p1", "/example-skill Create a skill.", options)
+    let .Some(seed) = seeds.seed("p1") else { assert false; return }
+    assert seed.bind_leading_skill && seed.leading_skill_plugin_id == "example-plugin"
+    assert seed.enable_mcp_server_ids == ["example-tool"]
+    assert seeds.clear_composer_seed("p1") && seeds.seed("p1").is_none()
+}
+
+test "ignores blank text" {
+    let seeds = ProjectNotesSeedStore.new()
+    let opened = project_notes_new_thread_from_text(
+        mut seeds, "p1", "   ", ProjectNotesSeedOptions {}
+    )
+    assert !opened && seeds.seed("p1").is_none()
+    assert seeds.set_composer_seed("p1", "kept", ProjectNotesSeedOptions {})
+    assert !seeds.set_composer_seed("p1", "   ", ProjectNotesSeedOptions {})
+    let .Some(seed) = seeds.seed("p1") else { assert false; return }
+    assert seed.text == "kept" && seed.nonce == 1
+}

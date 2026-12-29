@@ -1,0 +1,52 @@
+namespace protocol
+
+test "open intent: only an inactive row is eligible for an open-driven relaunch" {
+    assert open_intent_should_relaunch("inactive")
+    assert !open_intent_should_relaunch("idle")
+    assert !open_intent_should_relaunch("launching")
+    assert !open_intent_should_relaunch("working")
+    assert !open_intent_should_relaunch("needs_approval")
+    assert !open_intent_should_relaunch("needs_reply")
+    assert !open_intent_should_relaunch("error")
+    assert !open_intent_should_relaunch("finished")
+    assert !open_intent_should_relaunch("")
+}
+
+test "open intent: GUI reconnects stay idle while terminal reconnects launch" {
+    assert open_intent_presentation_is_gui("gui")
+    assert !open_intent_presentation_is_gui("terminal")
+    assert !open_intent_presentation_is_gui("")
+    assert open_intent_reopen_status("gui") == "idle"
+    assert open_intent_reopen_status("terminal") == "launching"
+    assert open_intent_reopen_status("") == "launching"
+    assert open_intent_reopen_allowed("gui", true)
+    assert !open_intent_reopen_allowed("gui", false)
+    assert open_intent_reopen_allowed("terminal", false)
+    assert open_intent_can_queue_reopen("inactive", false, false, "gui", true)
+    assert !open_intent_can_queue_reopen("idle", false, false, "gui", true)
+    assert !open_intent_can_queue_reopen("inactive", true, false, "gui", true)
+    assert !open_intent_can_queue_reopen("inactive", false, true, "gui", true)
+    assert !open_intent_can_queue_reopen("inactive", false, false, "gui", false)
+    assert open_intent_can_queue_reopen("inactive", false, false, "terminal", false)
+}
+
+test "open intent: composer focus follows opt-out and compact layout rules" {
+    assert open_intent_focus_requested(true, false)
+    assert !open_intent_focus_requested(false, false)
+    assert !open_intent_focus_requested(true, true)
+    assert !open_intent_focus_requested(false, true)
+}
+
+test "open intent: settings fallback parses new-thread mode and Home scope" {
+    assert open_intent_new_thread_mode("{\"newThreadMode\":\"panel\"}") == "panel"
+    assert open_intent_new_thread_mode("{\"newThreadMode\":\"page\"}") == "page"
+    assert open_intent_new_thread_mode("{\"newThreadMode\":\"other\"}") == "page"
+    assert open_intent_new_thread_mode("{}") == "page"
+    assert open_intent_new_thread_mode("") == "page"
+    assert open_intent_new_thread_mode("not-json") == "page"
+    assert !open_intent_home_scope_enabled("{\"homeScopeEnabled\":false}")
+    assert open_intent_home_scope_enabled("{\"homeScopeEnabled\":true}")
+    assert open_intent_home_scope_enabled("{}")
+    assert open_intent_home_scope_enabled("")
+    assert open_intent_home_scope_enabled("not-json")
+}

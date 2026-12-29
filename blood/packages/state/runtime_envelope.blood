@@ -92,7 +92,9 @@ priv fn runtime_capacity(s:Connection,rows:[protocol.RuntimeEvent],seq:u64) fail
 
 fn Connection.publish_envelope(mut s:Connection,seq:u64,move packet:RuntimeEnvelope)
     fails {std.json.Bad,protocol.Rejection} {
-    let active=packet.selected && !s.timeline.loading && seq>s.timeline.cut
+    let selected_live=packet.selected && seq>s.timeline.cut
+    let active=selected_live && !s.timeline.loading
+    let changes=PendingTaskChanges.prepare(packet.events,s.wall_ms)?
     runtime_capacity(s,packet.events,seq)?
     let rebaseline=false
     if packet.selected && seq>s.timeline.cut {
@@ -117,11 +119,31 @@ fn Connection.publish_envelope(mut s:Connection,seq:u64,move packet:RuntimeEnvel
         s.timeline.project_tools(s.tools)
     }
     if rebaseline {s.backlog.required_cut=std.num.max(s.backlog.required_cut,seq)}
+    changes.publish(mut s,seq)
     for event in packet.events {
         if runtime_observed(event) {s.observe(event,seq)?}
     }
     for frame in packet.waiting {
         if !s.backlog.append(frame.clone()) {fail .Stale}
+    }
+    // Track every live sequenced event for the selected thread, not only task
+    // events, so history snapshot staleness matches the reference rule.
+    if selected_live && seq>s.task_sequence {s.task_sequence=seq}
+    if !s.aux_threads.is_empty() {
+        for tid in s.aux_threads.clone() {
+            if tid == s.timeline.thread { continue }
+            let matched: Vec<protocol.RuntimeEvent> = []
+            for event in packet.events {
+                if event.thread == tid { matched.push(event.clone()) }
+            }
+            if matched.is_empty() { continue }
+            if s.aux_events.len() >= 512 {
+                s.aux_events.retain { batch => batch.thread != tid }
+                if !s.aux_overflow.contains(tid) { s.aux_overflow.push(tid.clone()) }
+            } else {
+                s.aux_events.push(AuxEventBatch { thread: tid.clone(), seq, events: move matched })
+            }
+        }
     }
 }
 

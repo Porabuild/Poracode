@@ -1,0 +1,390 @@
+namespace protocol
+
+/// Pure public-feedback delivery policy for the anonymous feedback endpoint.
+/// Only explicit draft fields and attachment metadata leave the client.
+/// Grants stay opaque in-memory upload handles and never become request URLs.
+pub const FEEDBACK_URL: str = "https://poracode.com/api/feedback"
+pub const FEEDBACK_VERSION: u64 = 1
+pub const FEEDBACK_CONFIG_TIMEOUT_MS: u64 = 10000
+pub const FEEDBACK_REQUEST_TIMEOUT_MS: u64 = 150000
+pub const FEEDBACK_MAX_FILES: u64 = 5
+pub const FEEDBACK_MIN_FILE_BYTES: u64 = 1
+pub const FEEDBACK_MAX_FILE_BYTES: u64 = 10000000
+pub const FEEDBACK_FILE_NAME_MAX: u64 = 150
+pub const FEEDBACK_TITLE_MIN: u64 = 5
+pub const FEEDBACK_TITLE_MAX: u64 = 160
+pub const FEEDBACK_DETAILS_MIN: u64 = 20
+pub const FEEDBACK_DETAILS_MAX: u64 = 5000
+pub const FEEDBACK_ERROR_MESSAGE_MAX: u64 = 1024
+
+pub struct FeedbackFile {
+    pub handle: u64 = 0
+    pub name: str = ""
+    pub size: u64 = 0
+}
+
+pub struct FeedbackDraft {
+    pub kind: str = "bug"
+    pub title: str = ""
+    pub details: str = ""
+    pub diagnostics: str = ""
+}
+
+pub struct FeedbackGrant {
+    pub path: str = ""
+    pub content_type: str = ""
+    pub token: str = ""
+}
+
+pub struct FeedbackDelivery {
+    pub receipt: str = ""
+    pub grants: Vec<FeedbackGrant> = []
+    pub uploaded: Vec<u64> = []
+}
+
+@derive(Copy, Eq)
+pub enum FeedbackReplyKind { Url, Pending, Delivery, Expired, Invalid }
+
+pub struct FeedbackResumeReply {
+    pub kind: FeedbackReplyKind = .Invalid
+    pub url: str = ""
+    pub delivery: FeedbackDelivery = FeedbackDelivery {}
+}
+
+pub struct FeedbackCompleteReply {
+    pub kind: FeedbackReplyKind = .Invalid
+    pub url: str = ""
+}
+
+pub fn feedback_kind_valid(kind: str) -> bool {
+    kind == "bug" || kind == "idea"
+}
+
+pub fn feedback_details_label(kind: str) -> str {
+    if kind == "idea" { "What would you like to see?" } else { "What happened?" }
+}
+
+pub fn feedback_title_valid(title: str) -> bool {
+    let trimmed = trim_js(title)
+    let n = utf16_len(trimmed)
+    n >= FEEDBACK_TITLE_MIN && n <= FEEDBACK_TITLE_MAX && utf16_len(title) <= FEEDBACK_TITLE_MAX
+}
+
+pub fn feedback_details_valid(details: str) -> bool {
+    let trimmed = trim_js(details)
+    let n = utf16_len(trimmed)
+    n >= FEEDBACK_DETAILS_MIN && n <= FEEDBACK_DETAILS_MAX &&
+        utf16_len(details) <= FEEDBACK_DETAILS_MAX
+}
+
+/// A chosen file may only contribute its basename and byte size. Path
+/// separators, control characters, unsupported extensions and oversized names
+/// are rejected before any request body is built.
+pub fn feedback_file_name_valid(name: str) -> bool {
+    let n = utf16_len(name)
+    if n == 0 || n > FEEDBACK_FILE_NAME_MAX { return false }
+    for cp in name.chars() {
+        if cp < 32 || cp == 127 || cp == 47 || cp == 92 { return false }
+    }
+    let lower = std.text.ascii_lower_str(name)
+    lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") ||
+        lower.ends_with(".webp") || lower.ends_with(".gif") || lower.ends_with(".mp4") ||
+        lower.ends_with(".webm")
+}
+
+pub fn feedback_file_valid(name: str, size: u64) -> bool {
+    size >= FEEDBACK_MIN_FILE_BYTES && size <= FEEDBACK_MAX_FILE_BYTES &&
+        feedback_file_name_valid(name)
+}
+
+pub fn feedback_files_valid(files: Vec<FeedbackFile>) -> bool {
+    if files.len() > FEEDBACK_MAX_FILES { return false }
+    for file in files {
+        if !feedback_file_valid(file.name, file.size) { return false }
+    }
+    true
+}
+
+/// Bearer receipts are the server's lowercase UUID-shaped identifiers.
+pub fn feedback_receipt_valid(receipt: str) -> bool {
+    if receipt.len() != 36 { return false }
+    for i in 0..receipt.len() {
+        let c = receipt.byte(i)
+        let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || c == 45
+        if !hex { return false }
+    }
+    true
+}
+
+pub fn feedback_issue_url_valid(url: str) -> bool {
+    let prefix = "https://github.com/Porabuild/Poracode/issues/"
+    if !url.starts_with(prefix) { return false }
+    let rest = url[prefix.len()..url.len()]
+    if rest.is_empty() { return false }
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+pub fn feedback_grant_type_valid(content_type: str) -> bool {
+    content_type == "image/png" || content_type == "image/jpeg" ||
+        content_type == "image/webp" || content_type == "image/gif" ||
+        content_type == "video/mp4" || content_type == "video/webm"
+}
+
+priv fn fd_grant_path_valid(path: str) -> bool {
+    let n = utf16_len(path)
+    if n == 0 || n > 1024 { return false }
+    for cp in path.chars() {
+        if cp < 32 || cp == 127 { return false }
+    }
+    true
+}
+
+priv fn fd_grant_token_safe(token: str) -> bool {
+    if token.len() > 8192 { return false }
+    for cp in token.chars() {
+        if cp < 32 || cp == 127 { return false }
+    }
+    true
+}
+
+/// Validate a complete in-memory delivery against the selected file count.
+/// Grants must align one-to-one with attachments, uploaded indices must be
+/// unique and in range, and every pending upload needs a non-empty token.
+pub fn feedback_delivery_valid(delivery: FeedbackDelivery, file_count: u64) -> bool {
+    if !feedback_receipt_valid(delivery.receipt) || file_count > FEEDBACK_MAX_FILES ||
+        delivery.grants.len() != file_count || delivery.uploaded.len() > file_count {
+        return false
+    }
+    for i in 0..delivery.uploaded.len() {
+        let index = delivery.uploaded[i]
+        if index >= file_count { return false }
+        for j in 0..i {
+            if delivery.uploaded[j] == index { return false }
+        }
+    }
+    for i in 0..delivery.grants.len() {
+        if !fd_grant_path_valid(delivery.grants[i].path) ||
+            !feedback_grant_type_valid(delivery.grants[i].content_type) ||
+            !fd_grant_token_safe(delivery.grants[i].token) {
+            return false
+        }
+        if !delivery.uploaded.contains(i) && delivery.grants[i].token.is_empty() {
+            return false
+        }
+    }
+    true
+}
+
+pub fn feedback_diagnostics(app_version: str, platform: str) -> str {
+    "Poracode ${app_version}; ${platform}"
+}
+
+pub fn feedback_draft_valid(draft: FeedbackDraft, files: Vec<FeedbackFile>) -> bool {
+    feedback_kind_valid(draft.kind) && feedback_title_valid(draft.title) &&
+        feedback_details_valid(draft.details) && feedback_files_valid(files)
+}
+
+/// Exact v1 prepare body: version, kind, title, details, diagnostics and
+/// basename/size attachment metadata only. No local path, file type,
+/// lastModified, profile or credential can enter the wire shape.
+pub fn feedback_prepare_json(draft: FeedbackDraft, files: Vec<FeedbackFile>) -> Option<str> {
+    if !feedback_draft_valid(draft, files) { return .None }
+    let out = "{\"version\":${FEEDBACK_VERSION},\"kind\":${std.json.encode(draft.kind)},\"title\":${std.json.encode(draft.title)},\"details\":${std.json.encode(draft.details)},\"diagnostics\":${std.json.encode(draft.diagnostics)},\"files\":["
+    let first = true
+    for file in files {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"name\":${std.json.encode(file.name)},\"size\":${file.size}}")
+    }
+    out.push("]}")
+    .Some(move out)
+}
+
+pub fn feedback_resume_json(receipt: str) -> Option<str> {
+    if !feedback_receipt_valid(receipt) { return .None }
+    .Some("{\"action\":\"resume\",\"receipt\":${std.json.encode(receipt)}}")
+}
+
+pub fn feedback_complete_json(receipt: str) -> Option<str> {
+    if !feedback_receipt_valid(receipt) { return .None }
+    .Some("{\"action\":\"complete\",\"receipt\":${std.json.encode(receipt)}}")
+}
+
+priv fn fd_root_object(raw: str) -> Option<std.json.Cursor> {
+    let trimmed = trim_js(raw)
+    if trimmed.is_empty() || raw.len() > 1048576 { return .None }
+    let check = std.json.Cursor.new(raw)
+    check.skip_value() catch { std.json.Bad { .. } => return .None }
+    if !check.at_end() { return .None }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    .Some(move row)
+}
+
+priv fn fd_has_field(row: std.json.Cursor, key: str) -> bool {
+    let found: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => return false }
+    found.is_some()
+}
+
+priv fn fd_string_field(row: std.json.Cursor, key: str) -> Option<str> {
+    let found: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = found else { return .None }
+    let kind = value.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Str) { return .None }
+    let text = value.as_str() catch { std.json.Bad { .. } => return .None }
+    .Some(move text)
+}
+
+priv fn fd_bool_field(row: std.json.Cursor, key: str) -> Option<bool> {
+    let found: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = found else { return .None }
+    let kind = value.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Bool) { return .None }
+    let flag = value.as_bool() catch { std.json.Bad { .. } => return .None }
+    .Some(flag)
+}
+
+priv fn fd_array_field(row: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let found: Option<std.json.Cursor> = row.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let .Some(value) = found else { return .None }
+    let kind = value.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Array) { return .None }
+    .Some(move value)
+}
+
+priv fn fd_parse_grant(item: std.json.Cursor) -> Option<FeedbackGrant> {
+    let kind = item.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let path_opt = fd_string_field(item, "path")
+    let .Some(path) = path_opt else { return .None }
+    let type_opt = fd_string_field(item, "type")
+    let .Some(content_type) = type_opt else { return .None }
+    let token_opt = fd_string_field(item, "token")
+    let .Some(token) = token_opt else { return .None }
+    .Some(FeedbackGrant { path: move path, content_type: move content_type, token: move token })
+}
+
+priv fn fd_parse_delivery(row: std.json.Cursor, file_count: u64, expected_receipt: str,
+    read_uploaded: bool) -> Option<FeedbackDelivery> {
+    if file_count > FEEDBACK_MAX_FILES { return .None }
+    let receipt_opt = fd_string_field(row, "receipt")
+    let .Some(receipt) = receipt_opt else { return .None }
+    if !feedback_receipt_valid(receipt) ||
+        (!expected_receipt.is_empty() && receipt != expected_receipt) {
+        return .None
+    }
+    let grants_opt = fd_array_field(row, "grants")
+    let .Some(grants_list) = grants_opt else { return .None }
+    let grants: Vec<FeedbackGrant> = []
+    while true {
+        let next = grants_list.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(item) = next else { break }
+        if grants.len() >= FEEDBACK_MAX_FILES { return .None }
+        let grant_opt = fd_parse_grant(item)
+        let .Some(grant) = grant_opt else { return .None }
+        grants.push(move grant)
+    }
+    if grants.len() != file_count { return .None }
+    let uploaded: Vec<u64> = []
+    if read_uploaded {
+        let uploaded_opt = fd_array_field(row, "uploaded")
+        let .Some(uploaded_list) = uploaded_opt else { return .None }
+        while true {
+            let next = uploaded_list.next_elem() catch { std.json.Bad { .. } => return .None }
+            let .Some(item) = next else { break }
+            let kind = item.kind() catch { std.json.Bad { .. } => return .None }
+            if !(kind is .Number) { return .None }
+            let index = item.as_u64() catch { std.json.Bad { .. } => return .None }
+            if index >= file_count || index >= grants.len() { return .None }
+            if uploaded.contains(index) { return .None }
+            uploaded.push(index)
+        }
+    }
+    let delivery = FeedbackDelivery { receipt, grants, uploaded }
+    if !feedback_delivery_valid(delivery, file_count) { return .None }
+    .Some(move delivery)
+}
+
+/// Successful prepare replies always start a fresh upload window with no
+/// uploads recorded, exactly matching the released client.
+pub fn feedback_parse_prepare_reply(body: str, file_count: u64) -> Option<FeedbackDelivery> {
+    let .Some(row) = fd_root_object(body) else { return .None }
+    let parsed = fd_parse_delivery(row, file_count, "", false)
+    parsed
+}
+
+/// Config must be a strict 200 JSON object with a boolean `enabled` when the
+/// field is present. A missing field follows the released disabled behavior.
+pub fn feedback_config_reply(status: u64, body: str) -> Option<bool> {
+    if status != 200 || body.len() > 65536 { return .None }
+    let .Some(row) = fd_root_object(body) else { return .None }
+    if !fd_has_field(row, "enabled") { return .Some(false) }
+    let flag_opt = fd_bool_field(row, "enabled")
+    let .Some(flag) = flag_opt else { return .None }
+    .Some(flag)
+}
+
+pub fn feedback_error_message(body: str) -> Option<str> {
+    let .Some(row) = fd_root_object(body) else { return .None }
+    let message_opt = fd_string_field(row, "error")
+    let .Some(message) = message_opt else { return .None }
+    if message.is_empty() || utf16_len(message) > FEEDBACK_ERROR_MESSAGE_MAX { return .None }
+    .Some(move message)
+}
+
+pub fn feedback_reply_is_object(body: str) -> bool {
+    fd_root_object(body).is_some()
+}
+
+/// Resume precedence matches the released client: a validated issue URL wins,
+/// then pending, then a grant window; no grant window means expired.
+pub fn feedback_resume_reply(body: str, expected_receipt: str, file_count: u64) -> FeedbackResumeReply {
+    let result = FeedbackResumeReply {}
+    let .Some(row) = fd_root_object(body) else { return result }
+    if !feedback_receipt_valid(expected_receipt) { return result }
+    if fd_has_field(row, "url") {
+        let url_opt = fd_string_field(row, "url")
+        let .Some(url) = url_opt else { return result }
+        if feedback_issue_url_valid(url) {
+            return FeedbackResumeReply { kind: .Url, url: move url }
+        }
+    }
+    if fd_has_field(row, "pending") {
+        let pending_opt = fd_bool_field(row, "pending")
+        let .Some(pending) = pending_opt else { return result }
+        if pending {
+            return FeedbackResumeReply { kind: .Pending }
+        }
+    }
+    if fd_has_field(row, "grants") {
+        let delivery_opt = fd_parse_delivery(row, file_count, expected_receipt, true)
+        let .Some(delivery) = delivery_opt else { return result }
+        return FeedbackResumeReply { kind: .Delivery, delivery: move delivery }
+    }
+    FeedbackResumeReply { kind: .Expired }
+}
+
+/// Complete precedence matches the released client: pending is checked before
+/// the issue URL, and any missing or invalid URL fails closed.
+pub fn feedback_complete_reply(body: str) -> FeedbackCompleteReply {
+    let result = FeedbackCompleteReply {}
+    let .Some(row) = fd_root_object(body) else { return result }
+    if fd_has_field(row, "pending") {
+        let pending_opt = fd_bool_field(row, "pending")
+        let .Some(pending) = pending_opt else { return result }
+        if pending { return FeedbackCompleteReply { kind: .Pending } }
+    }
+    if fd_has_field(row, "url") {
+        let url_opt = fd_string_field(row, "url")
+        let .Some(url) = url_opt else { return result }
+        if feedback_issue_url_valid(url) {
+            return FeedbackCompleteReply { kind: .Url, url: move url }
+        }
+    }
+    result
+}

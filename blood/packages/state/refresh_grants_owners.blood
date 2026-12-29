@@ -1,0 +1,203 @@
+namespace state
+
+priv fn refresh_next_owner(mut g: RefreshGrants) -> u64 {
+    g.next_owner += 1
+    if g.next_owner == 0 { g.next_owner = 1 }
+    g.next_owner
+}
+
+priv fn refresh_owner(g: RefreshGrants, key: str) -> u64 { g.owners.lookup(key) ?? 0 }
+
+priv fn refresh_authority(g: RefreshGrants, key: str) -> u64 { g.authorities.lookup(key) ?? 0 }
+
+priv fn refresh_revision(g: RefreshGrants, key: str) -> u64 { g.revisions.lookup(key) ?? 0 }
+
+priv fn refresh_revoked(g: RefreshGrants, key: str) -> bool { g.revoked.lookup(key) ?? false }
+
+priv fn refresh_owns_key(g: RefreshGrants, key: str, owner: u64) -> bool {
+    owner != 0 && refresh_owner(g, key) == owner
+}
+
+priv fn refresh_bump_authority(mut g: RefreshGrants, key: str) -> u64 {
+    let next = refresh_authority(g, key) + 1
+    g.authorities.insert(key.clone(), next)
+    next
+}
+
+priv fn refresh_bump_revision(mut g: RefreshGrants, key: str) -> u64 {
+    let next = refresh_revision(g, key) + 1
+    g.revisions.insert(key.clone(), next)
+    next
+}
+
+priv fn refresh_effective_epoch(g: RefreshGrants, key: str) -> u64 {
+    g.epochs.lookup(key) ?? 0
+}
+
+priv fn refresh_bump_epoch(mut g: RefreshGrants, key: str) -> u64 {
+    let next = refresh_effective_epoch(g, key) + 1
+    g.epochs.insert(key.clone(), next)
+    next
+}
+
+priv fn refresh_store_result(mut g: RefreshGrants, id: u64, outcome: RefreshWriteOutcome) {
+    if g.results.contains(id) {
+        let _ = g.results.remove(id)
+        g.result_order.retain { item => item != id }
+    }
+    while g.results.len() >= REFRESH_RESULT_LIMIT && !g.result_order.is_empty() {
+        let oldest = g.result_order.try_remove(0) ?? 0
+        let _ = g.results.remove(oldest)
+    }
+    g.results.insert(id, outcome)
+    g.result_order.push(id)
+}
+
+priv fn refresh_remove_effect(mut g: RefreshGrants, id: u64) -> bool {
+    let found = g.effects.find_index { effect => effect.id == id }
+    let .Some(index) = found else { return false }
+    let _ = g.effects.try_remove(index)
+    true
+}
+
+pub fn acquire_refresh_ownership(mut g: RefreshGrants, subject: protocol.RefreshSubject) -> u64 {
+    let key = protocol.refresh_subject_vault_key(subject)
+    let owner = refresh_next_owner(mut g)
+    g.owners.insert(key.clone(), owner)
+    let _ = refresh_bump_authority(mut g, key)
+    let _ = refresh_bump_revision(mut g, key)
+    let _ = refresh_bump_epoch(mut g, key)
+    let _ = g.revoked.remove(key.clone())
+    let _ = g.dead.remove(key.clone())
+    let _ = g.failed_reads.remove(key.clone())
+    refresh_retire_flows_for_key(mut g, key)
+    refresh_retire_jobs_for_key(mut g, key)
+    owner
+}
+
+pub fn release_refresh_ownership(mut g: RefreshGrants, subject: protocol.RefreshSubject, owner: u64) {
+    let key = protocol.refresh_subject_vault_key(subject)
+    if refresh_owner(g, key) == owner {
+        let _ = g.owners.remove(key.clone())
+        let _ = refresh_bump_authority(mut g, key)
+        refresh_retire_flows_for_key(mut g, key)
+    }
+}
+
+pub fn revoke_refresh_ownership(mut g: RefreshGrants, subject: protocol.RefreshSubject) {
+    let key = protocol.refresh_subject_vault_key(subject)
+    let _ = g.owners.remove(key.clone())
+    let _ = refresh_bump_authority(mut g, key)
+    let _ = refresh_bump_revision(mut g, key)
+    let _ = refresh_bump_epoch(mut g, key)
+    g.revoked.insert(key.clone(), true)
+    refresh_retire_flows_for_key(mut g, key)
+    refresh_retire_jobs_for_key(mut g, key)
+}
+
+pub fn owns_refresh_subject(g: RefreshGrants, subject: protocol.RefreshSubject, owner: u64) -> bool {
+    let key = protocol.refresh_subject_vault_key(subject)
+    refresh_owns_key(g, key, owner)
+}
+
+pub fn acquire_connection_incarnation(mut g: RefreshGrants, connection_id: str) -> u64 {
+    acquire_refresh_ownership(mut g, protocol.connection_refresh_subject(connection_id))
+}
+
+pub fn connection_incarnation_owner(g: RefreshGrants, connection_id: str) -> Option<u64> {
+    let key = protocol.refresh_subject_vault_key(protocol.connection_refresh_subject(connection_id))
+    g.owners.lookup(key)
+}
+
+pub fn ensure_connection_incarnation(mut g: RefreshGrants, connection_id: str) -> u64 {
+    let current = connection_incarnation_owner(g, connection_id)
+    if current is .Some(owner) { return owner }
+    acquire_connection_incarnation(mut g, connection_id)
+}
+
+pub fn owns_connection_incarnation(g: RefreshGrants, connection_id: str, owner: u64) -> bool {
+    owns_refresh_subject(g, protocol.connection_refresh_subject(connection_id), owner)
+}
+
+pub fn revoke_connection_incarnation(mut g: RefreshGrants, connection_id: str) {
+    revoke_refresh_ownership(mut g, protocol.connection_refresh_subject(connection_id))
+}
+
+pub fn remember_refresh_token(mut g: RefreshGrants, subject: protocol.RefreshSubject, token: str) {
+    refresh_remember_at(mut g,protocol.refresh_subject_vault_key(subject),token)
+}
+
+priv fn refresh_remember_at(mut g:RefreshGrants,key:str,token:str) {
+    let previous = g.tokens.lookup(key.clone()) ?? ""
+    if token.is_empty() || !protocol.header_value(token) {
+        if !previous.is_empty() {
+            let _ = g.tokens.remove(key.clone())
+            let _ = refresh_bump_revision(mut g, key)
+            refresh_retire_flows_for_key(mut g, key)
+        }
+        return
+    }
+    if previous != token {
+        g.tokens.insert(key.clone(), token.clone())
+        let _ = refresh_bump_revision(mut g, key)
+        refresh_retire_flows_for_key(mut g, key)
+    }
+}
+
+pub fn forget_refresh_token(mut g: RefreshGrants, subject: protocol.RefreshSubject) {
+    let key = protocol.refresh_subject_vault_key(subject)
+    if g.tokens.lookup(key.clone()) is .Some(_) {
+        let _ = g.tokens.remove(key.clone())
+        let _ = refresh_bump_revision(mut g, key)
+    }
+}
+
+pub fn refresh_token_for(g: RefreshGrants, subject: protocol.RefreshSubject) -> Option<str> {
+    g.tokens.lookup(protocol.refresh_subject_vault_key(subject))
+}
+
+pub fn remember_refresh_bearer(mut g: RefreshGrants, connection_id: str, access_token: str) {
+    if connection_id.is_empty() || access_token.is_empty() || !protocol.header_value(access_token) { return }
+    let previous = g.bearers.lookup(connection_id.clone()) ?? ""
+    if previous == access_token { return }
+    g.bearers.insert(connection_id.clone(), access_token.clone())
+    let key = protocol.refresh_subject_vault_key(protocol.connection_refresh_subject(connection_id))
+    let _ = refresh_bump_revision(mut g, key)
+    refresh_retire_flows_for_key(mut g, key)
+}
+
+pub fn refresh_bearer_for(g: RefreshGrants, connection_id: str) -> Option<str> {
+    g.bearers.lookup(connection_id)
+}
+
+/// A reconnect callback may retain a record captured before rotation. Read the
+/// current bearer only for the same endpoint; never send a replacement
+/// endpoint's bearer to a captured stale endpoint.
+pub fn refresh_captured_bearer(captured_endpoint: str, captured_access: str,
+    current_present: bool, current_endpoint: str, current_access: str) -> str {
+    if current_present && current_endpoint == captured_endpoint { current_access.clone() }
+    else { captured_access.clone() }
+}
+
+pub fn refresh_slot_marker(present: bool, digest: str) -> str {
+    if present { "p:${digest.clone()}" } else { "a:" }
+}
+
+pub fn refresh_slot_untouched(g: RefreshGrants, subject: protocol.RefreshSubject, present: bool, digest: str) -> bool {
+    let key = protocol.refresh_subject_vault_key(subject)
+    let marker = refresh_slot_marker(present, digest)
+    let seen = g.observed.lookup(key)
+    if seen is .Some(stored) { return stored == marker }
+    !present
+}
+
+pub fn observe_refresh_slot(mut g: RefreshGrants, subject: protocol.RefreshSubject, present: bool, digest: str) {
+    let key = protocol.refresh_subject_vault_key(subject)
+    let marker = refresh_slot_marker(present, digest)
+    g.observed.insert(key, marker)
+}
+
+pub fn refresh_slot_expected(g: RefreshGrants, subject: protocol.RefreshSubject) -> str {
+    let key = protocol.refresh_subject_vault_key(subject)
+    g.observed.lookup(key) ?? refresh_slot_marker(false, "")
+}

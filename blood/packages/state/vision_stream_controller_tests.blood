@@ -1,0 +1,374 @@
+namespace state
+
+priv fn vct_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let c = Connection.new()
+    let rules = std.sys.Fs.read_text("contracts/v3.schema")?
+    if !c.install_contract(rules) { fail .Invalid }
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.socket = 11
+    move c
+}
+
+priv fn vct_vision_json(target: str, stream: bool) -> str {
+    let stream_field = if stream { ",\"streamVersion\":1" } else { "" }
+    "{\"version\":1${stream_field},\"source\":\"browser\",\"toolName\":\"press\",\"status\":\"running\",\"updatedAt\":1,\"target\":${std.json.encode(target)},\"image\":\"data:image/jpeg;base64,aGVsbG8=\",\"capturedAt\":1}"
+}
+
+priv fn vct_error() -> str {
+    "{\"error\":{\"code\":\"unavailable\",\"message\":\"HTTP unavailable\"}}"
+}
+
+priv fn vct_watch_id(body: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    protocol.required(std.json.Cursor.new(body), "watchId")?
+}
+
+priv fn vct_frame(watch_id: str, vision: str) -> str {
+    "{\"type\":\"agent-vision-frame\",\"watchId\":${std.json.encode(watch_id)},\"vision\":${vision}}"
+}
+
+test "keeps an unchanged empty vision without publishing a change and clears it after grace" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "empty", "", "empty", true, true, mut c, mut hub, 0)
+    assert view.reads == 1 && view.revision == 0
+    for i in 0..4 {
+        let t = i * 1000
+        vision_stream_view_tick(mut view, mut c, mut hub, t)
+        let .Some(req) = c.take() else { assert false; return }
+        assert req.operation == "thread-agent-vision" && req.path == "/api/threads/empty/agent-vision?preview=1"
+        assert c.accept(req, 200, "null", "")
+        vision_stream_view_tick(mut view, mut c, mut hub, t)
+    }
+    assert view.reads == 4 && view.revision == 0 && view.vision.is_none() && !view.reconnecting
+    vision_stream_view_tick(mut view, mut c, mut hub, 4000)
+    let .Some(req_vision) = c.take() else { assert false; return }
+    assert c.accept(req_vision, 200, vct_vision_json("https://example.test", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 4000)
+    assert view.reads == 5 && view.revision == 1
+    let .Some(shown) = view.vision else { assert false; return }
+    assert shown.target == .Some("https://example.test") && !view.reconnecting
+    let t = 5000u64
+    for i in 0..11 {
+        vision_stream_view_tick(mut view, mut c, mut hub, t)
+        let .Some(req) = c.take() else { assert false; return }
+        assert c.accept(req, 500, vct_error(), "")
+        vision_stream_view_tick(mut view, mut c, mut hub, t)
+        if i == 0 { assert view.reconnecting && view.vision.is_some() }
+        t += 1000
+    }
+    assert view.vision.is_none() && !view.reconnecting && view.revision == 3
+    for _i in 0..2 {
+        vision_stream_view_tick(mut view, mut c, mut hub, t)
+        let .Some(req) = c.take() else { assert false; return }
+        assert c.accept(req, 200, "null", "")
+        vision_stream_view_tick(mut view, mut c, mut hub, t)
+        t += 1000
+    }
+    assert view.revision == 3 && view.vision.is_none() && !view.reconnecting
+}
+
+test "polls only without a stream and preserves a reconnected stream after a failed fallback" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_attach(mut hub, "", mut c)
+    vision_stream_view_bind(mut view, "a", "", "a", true, true, mut c, mut hub, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    assert initial.operation == "thread-agent-vision" && initial.path == "/api/threads/a/agent-vision?preview=1"
+    assert c.accept(initial, 200, vct_vision_json("https://example.test", true), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    assert view.reads == 1 && !view.reconnecting
+    let .Some(watch) = c.take() else { assert false; return }
+    assert watch.operation == "send" && watch.method == "SEND" && watch.serial == 11
+    let watch_id = vct_watch_id(watch.body)?
+    let frame = vct_frame(watch_id, vct_vision_json("https://example.test", false))
+    assert vision_stream_receive(mut hub, "", mut c, frame)
+    vision_stream_view_apply_stream(mut view, hub, 0)
+    let .Some(frame_vision) = view.vision else { assert false; return }
+    assert frame_vision.target == .Some("https://example.test") && frame_vision.stream_version.is_none()
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    assert view.reads == 1 && c.take().is_none()
+    vision_stream_detach(mut hub, "", 1000)
+    vision_stream_view_tick(mut view, mut c, mut hub, 2000)
+    assert view.reads == 2
+    vision_stream_attach(mut hub, "", mut c)
+    let .Some(restored) = c.take() else { assert false; return }
+    assert restored.operation == "send" && vct_watch_id(restored.body)? == watch_id
+    assert vision_stream_receive(mut hub, "", mut c, frame)
+    vision_stream_view_apply_stream(mut view, hub, 2000)
+    let .Some(fallback) = c.take() else { assert false; return }
+    assert fallback.operation == "thread-agent-vision"
+    assert c.accept(fallback, 500, vct_error(), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 2000)
+    let .Some(kept) = view.vision else { assert false; return }
+    assert kept.target == .Some("https://example.test") && !view.reconnecting
+    vision_stream_view_tick(mut view, mut c, mut hub, 3000)
+    assert view.reads == 2 && c.take().is_none()
+}
+
+test "keeps the last frame when a long-quiet stream drops, and recovers" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_attach(mut hub, "", mut c)
+    vision_stream_view_bind(mut view, "quiet", "", "quiet", true, true, mut c, mut hub, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    assert c.accept(initial, 200, vct_vision_json("https://example.test", true), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    let .Some(watch) = c.take() else { assert false; return }
+    assert vct_watch_id(watch.body)? != ""
+    let quiet_end = VISION_STREAM_GRACE_MS * 3
+    vision_stream_view_tick(mut view, mut c, mut hub, quiet_end)
+    assert view.reads == 1 && !view.reconnecting
+    let .Some(live) = view.vision else { assert false; return }
+    assert live.target == .Some("https://example.test")
+    vision_stream_detach(mut hub, "", quiet_end)
+    assert !view.reconnecting && view.vision.is_some()
+    vision_stream_view_tick(mut view, mut c, mut hub, quiet_end + 1000)
+    let .Some(failed) = c.take() else { assert false; return }
+    assert failed.operation == "thread-agent-vision"
+    assert c.accept(failed, 500, vct_error(), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, quiet_end + 1000)
+    assert view.reads == 2 && view.reconnecting && view.vision.is_some()
+    vision_stream_view_tick(mut view, mut c, mut hub, quiet_end + 2000)
+    let .Some(recovered) = c.take() else { assert false; return }
+    assert c.accept(recovered, 200, vct_vision_json("https://example.test", true), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, quiet_end + 2000)
+    assert view.reads == 3 && !view.reconnecting && view.vision.is_some()
+    c.phase = .Disconnected
+    let gone_end = quiet_end + 2000 + VISION_STREAM_GRACE_MS + 1000
+    vision_stream_advance(mut hub, gone_end)
+    vision_stream_view_tick(mut view, mut c, mut hub, gone_end)
+    assert view.vision.is_none() && !view.reconnecting
+}
+
+test "marks and then drops the last frame while a fallback request hangs" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_attach(mut hub, "", mut c)
+    vision_stream_view_bind(mut view, "hung", "", "hung", true, true, mut c, mut hub, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    assert c.accept(initial, 200, vct_vision_json("https://example.test", true), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    let .Some(watch) = c.take() else { assert false; return }
+    assert vct_watch_id(watch.body)? != ""
+    assert view.reads == 1 && view.vision.is_some() && !view.reconnecting
+    vision_stream_detach(mut hub, "", 0)
+    vision_stream_view_tick(mut view, mut c, mut hub, 5000)
+    assert view.reads == 2 && view.reconnecting && view.vision.is_some()
+    let .Some(hung) = c.take() else { assert false; return }
+    assert hung.operation == "thread-agent-vision"
+    vision_stream_view_tick(mut view, mut c, mut hub, 5000 + VISION_STREAM_GRACE_MS)
+    assert view.vision.is_none() && !view.reconnecting
+    vision_stream_view_close(mut view, mut c, mut hub)
+    assert c.jobs.len() == 1 && c.jobs[0].discarded
+}
+
+test "ignores old thread and connection replies" {
+    let first_c = provide { std.sys.Host } { vct_connection()? }
+    let second_c = provide { std.sys.Host } { vct_connection()? }
+    second_c.epoch = 2
+    second_c.host_id = "host-second"
+    second_c.endpoint = "https://host-second.example.test"
+    second_c.nonce = "client-second"
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, true, mut first_c, mut hub, 0)
+    let .Some(first_req) = first_c.take() else { assert false; return }
+    assert first_req.operation == "thread-agent-vision" && first_req.path == "/api/threads/a/agent-vision?preview=1"
+    vision_stream_view_bind(mut view, "b", "", "b", true, true, mut second_c, mut hub, 0)
+    let .Some(second_req) = second_c.take() else { assert false; return }
+    assert second_req.operation == "thread-agent-vision" && second_req.path == "/api/threads/b/agent-vision?preview=1"
+    assert second_c.accept(second_req, 200, vct_vision_json("thread-b", false), "")
+    vision_stream_view_tick(mut view, mut second_c, mut hub, 0)
+    let .Some(current) = view.vision else { assert false; return }
+    assert current.target == .Some("thread-b")
+    assert first_c.accept(first_req, 200, vct_vision_json("thread-a", false), "")
+    vision_stream_view_tick(mut view, mut second_c, mut hub, 0)
+    let .Some(kept) = view.vision else { assert false; return }
+    assert kept.target == .Some("thread-b")
+}
+
+test "ignores stale thread and epoch replies on one connection" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, true, mut c, mut hub, 0)
+    let .Some(req_a) = c.take() else { assert false; return }
+    vision_stream_view_bind(mut view, "b", "", "b", true, true, mut c, mut hub, 0)
+    assert c.jobs.len() == 2 && c.jobs[0].discarded
+    assert c.accept(req_a, 200, vct_vision_json("thread-a", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    assert view.vision.is_none()
+    let .Some(req_b) = c.take() else { assert false; return }
+    assert req_b.operation == "thread-agent-vision" && req_b.path == "/api/threads/b/agent-vision?preview=1"
+    assert c.accept(req_b, 200, vct_vision_json("thread-b", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    let .Some(shown) = view.vision else { assert false; return }
+    assert shown.target == .Some("thread-b")
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    let .Some(old_req) = c.take() else { assert false; return }
+    assert old_req.operation == "thread-agent-vision"
+    let old_epoch = c.epoch
+    c.disconnect()
+    assert c.epoch > old_epoch
+    assert !c.accept(old_req, 200, vct_vision_json("stale-host", false), "")
+    c.phase = .Live
+    c.grant.access = "test-access"
+    c.scopes = protocol.ALL_SCOPES
+    c.host_id = "host-second"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    c.socket = 22
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    assert !vision_stream_view_active(view) && c.take().is_none()
+    // A changed host needs an explicit bind before any new reads.
+    vision_stream_view_bind(mut view, "b", "", "b", true, true, mut c, mut hub, 2000)
+    vision_stream_view_tick(mut view, mut c, mut hub, 2000)
+    let .Some(new_req) = c.take() else { assert false; return }
+    assert new_req.operation == "thread-agent-vision" && new_req.epoch == c.epoch
+    assert c.accept(new_req, 200, vct_vision_json("new-host", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 2000)
+    let .Some(fresh) = view.vision else { assert false; return }
+    assert fresh.target == .Some("new-host")
+}
+
+test "polls metadata while collapsed and stops when hidden" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, false, mut c, mut hub, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-agent-vision" && req.path == "/api/threads/a/agent-vision?preview=0"
+    assert c.accept(req, 200, vct_vision_json("https://example.test", true), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    let .Some(shown) = view.vision else { assert false; return }
+    assert shown.target == .Some("https://example.test") && !view.preview && view.reads == 1
+    assert vision_stream_view_active(view)
+    vision_stream_view_bind(mut view, "a", "", "a", false, false, mut c, mut hub, 0)
+    assert !vision_stream_view_active(view)
+    vision_stream_view_tick(mut view, mut c, mut hub, 5000)
+    assert view.reads == 1 && c.take().is_none()
+}
+
+test "releases a pending fallback read when hidden and ignores its late reply" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, false, mut c, mut hub, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    vision_stream_view_bind(mut view, "a", "", "a", false, false, mut c, mut hub, 1000)
+    assert !vision_stream_view_active(view)
+    assert c.jobs.len() == 1 && c.jobs[0].discarded
+    assert c.accept(req, 200, vct_vision_json("late", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 2000)
+    assert view.vision.is_none() && c.receipts_idle()
+}
+
+test "retries a fallback read after a scope failure and recovers permissions" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    c.scopes = protocol.scope_bit("session:operate")
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, false, mut c, mut hub, 0)
+    assert view.reads == 0 && c.take().is_none() && view.vision.is_none() && !view.reconnecting
+    c.scopes = protocol.ALL_SCOPES
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    assert view.reads == 1
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-agent-vision" && req.path == "/api/threads/a/agent-vision?preview=0"
+    assert c.accept(req, 200, vct_vision_json("recovered", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    let .Some(shown) = view.vision else { assert false; return }
+    assert shown.target == .Some("recovered")
+}
+
+test "retries a malformed fallback response and accepts the next valid read" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, false, mut c, mut hub, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"version\":2,\"source\":\"browser\",\"toolName\":\"t\",\"status\":\"running\",\"updatedAt\":1}", "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    assert view.reads == 1 && view.vision.is_none() && !view.reconnecting
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 200, vct_vision_json("valid", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    let .Some(shown) = view.vision else { assert false; return }
+    assert shown.target == .Some("valid")
+}
+
+test "refreshes a rotated bearer for a pending fallback read" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    c.grant.refresh = "refresh-0"
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_view_bind(mut view, "a", "", "a", true, false, mut c, mut hub, 0)
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 401, "{}", "")
+    let .Some(rotate) = c.take() else { assert false; return }
+    assert rotate.operation == "token-exchange"
+    let grant = "{\"tokenType\":\"Bearer\",\"accessToken\":\"next-access\",\"expiresAt\":\"2099-01-01T00:00:00.000Z\",\"refreshToken\":\"refresh-1\",\"scopes\":[\"session:read\"]}"
+    assert c.accept(rotate, 200, grant, "")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "thread-agent-vision" && retry.bearer == "next-access"
+    assert c.accept(retry, 200, vct_vision_json("after-refresh", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    let .Some(shown) = view.vision else { assert false; return }
+    assert shown.target == .Some("after-refresh")
+}
+
+test "releases its shared watch when the view closes" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_attach(mut hub, "", mut c)
+    vision_stream_view_bind(mut view, "a", "", "a", true, true, mut c, mut hub, 0)
+    let .Some(initial) = c.take() else { assert false; return }
+    assert c.accept(initial, 200, vct_vision_json("https://example.test", true), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 0)
+    let .Some(watch) = c.take() else { assert false; return }
+    let watch_id = vct_watch_id(watch.body)?
+    vision_stream_view_close(mut view, mut c, mut hub)
+    assert !vision_stream_view_active(view)
+    let .Some(unwatch) = c.take() else { assert false; return }
+    assert unwatch.operation == "send" && unwatch.method == "SEND"
+    assert unwatch.body == "{\"type\":\"agent-vision-unwatch\",\"watchId\":${std.json.encode(watch_id)}}"
+}
+
+
+test "detaches an unused old owner before switching a view to another owner and isolates its stale receipt" {
+    let c = provide { std.sys.Host } { vct_connection()? }
+    let hub = VisionStreamHub.new()
+    let view = VisionStreamView.new()
+    vision_stream_attach(mut hub, "old", mut c)
+    vision_stream_view_bind(mut view, "a", "old", "a", true, false, mut c, mut hub, 0)
+    let .Some(old_req) = c.take() else { assert false; return }
+    assert old_req.operation == "thread-agent-vision" &&
+        old_req.path == "/api/threads/a/agent-vision?preview=0"
+    assert vision_stream_has_sender(hub, "old") && !vision_stream_owner_used(hub, "old")
+    vision_stream_view_bind(mut view, "b", "new", "b", true, false, mut c, mut hub, 1000)
+    assert !vision_stream_has_sender(hub, "old") && !vision_stream_owner_used(hub, "old")
+    assert view.reads == 2 && c.jobs.len() == 2 && c.jobs[0].discarded &&
+        !c.jobs[1].discarded
+    assert c.accept(old_req, 200, vct_vision_json("stale-old", false), "")
+    let .Some(new_req) = c.take() else { assert false; return }
+    assert new_req.operation == "thread-agent-vision" &&
+        new_req.path == "/api/threads/b/agent-vision?preview=0"
+    assert c.accept(new_req, 200, vct_vision_json("fresh-new", false), "")
+    vision_stream_view_tick(mut view, mut c, mut hub, 1000)
+    let .Some(fresh) = view.vision else { assert false; return }
+    assert fresh.target == .Some("fresh-new")
+    assert c.take().is_none() && c.receipts_idle()
+}

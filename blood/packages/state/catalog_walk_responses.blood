@@ -12,6 +12,7 @@ fn cw_handle_paint_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, co
         return false
     }
     if code != 200 {
+        cw_paint_recovery_failed(mut w, ci, kind)
         cw_paint_finish(mut w, ci, kind, attempt)
         return true
     }
@@ -24,6 +25,7 @@ fn cw_handle_paint_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, co
     let .Some(info) = info_result else {
         let echo_code = cw_echo_code(data)
         cw_report_protocol(mut w, ci, kind, echo_code, true)
+        cw_paint_recovery_failed(mut w, ci, kind)
         cw_paint_finish(mut w, ci, kind, attempt)
         return true
     }
@@ -32,6 +34,7 @@ fn cw_handle_paint_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, co
         let parsed: Option<Vec<Thread>> = try cw_parse_thread_rows(data)
         let .Some(rows) = parsed else {
             cw_report_protocol(mut w, ci, .Threads, "bounded_response_invalid", true)
+            cw_paint_recovery_failed(mut w, ci, .Threads)
             cw_paint_finish(mut w, ci, .Threads, attempt)
             return true
         }
@@ -60,6 +63,7 @@ fn cw_handle_paint_response(mut w: CatalogWalk, ci: u64, job: CatalogWalkJob, co
     let parsed: Option<Vec<Project>> = try cw_parse_project_rows(data)
     let .Some(rows) = parsed else {
         cw_report_protocol(mut w, ci, .Projects, "bounded_response_invalid", true)
+        cw_paint_recovery_failed(mut w, ci, .Projects)
         cw_paint_finish(mut w, ci, .Projects, attempt)
         return true
     }

@@ -1,12 +1,5 @@
 namespace ui_app
 
-priv fn tool_icon(category: protocol.Activity) -> hero.theme.IconName {
-    match category {
-        .View => .FileText, .Search => .Search, .Edit => .Pencil, .Command => .Terminal
-        .Plan => .ListChecks, .Thought => .Sparkles, .Mcp | .Tool => .Wrench
-    }
-}
-
 priv fn tool_title(s: Model, item: state.Item, tool: state.ToolView) -> view str from { s, item, tool } {
     if tool.advice(1) is .Some(header) && !header.heading.is_empty() { return header.heading }
     if tool.advice(2) is .Some(header) && !header.heading.is_empty() { return header.heading }
@@ -15,12 +8,10 @@ priv fn tool_title(s: Model, item: state.Item, tool: state.ToolView) -> view str
     s.catalog.text("Tool")
 }
 
-priv fn section_name(s: Model, key: str) -> view str from { s } {
-    match key {
-        "args" => s.catalog.text("Arguments"), "result" => s.catalog.text("Results")
-        "changes" => s.catalog.text("Changes"), "error" => s.catalog.text("Error")
-        "command" => s.catalog.text("Command"), _ => s.catalog.text("Output")
-    }
+/// Section names stay the short words agents use for them.
+priv fn section_name(kind: str, key: str) -> str {
+    if kind == "web_search" { return if key == "args" { "QUERY" } else { "RESULTS" } }
+    std.text.upper(key)
 }
 
 priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: hero.theme.Theme) {
@@ -34,7 +25,7 @@ priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: hero.
 
 priv fn more(s: Model, mut v: ui.View<Msg>, index: u64) {
     app_button(s,mut v, "more", s.catalog.text("Show more"), s.theme, hero.Button { variant: .Ghost, full_width: true },
-        Msg.ToolRows { position: index, revision: s.connection.timeline.revision, row: .None })
+        Msg.ToolRows { position: index, revision: s.feed_revision(index), row: .None })
 }
 
 priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.ToolView, body: protocol.DisplayBody) {
@@ -56,7 +47,7 @@ priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.To
                 v.col_at("entry", j, ui.Box { gap: 5.0 }) { mut v =>
                     action(mut v, "toggle", title, title, t, ActionStyle {
                         trailing: .Some(if selected { .ChevronUp } else { .ChevronDown }), active: selected
-                    }, .ToolRows { position: index, revision: s.connection.timeline.revision, row: .Some(id) })
+                    }, .ToolRows { position: index, revision: s.feed_revision(index), row: .Some(id) })
                     if selected {
                         if !row.detail.is_empty() { full_text(mut v,"detail",row.detail,false,t) }
                         else if !row.title.is_empty() { full_text(mut v,"summary",row.summary,false,t) }
@@ -77,96 +68,92 @@ priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.To
     }
 }
 
-priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
+/// Output reads like a terminal: quiet, wrapped, and bounded by its viewport.
+priv fn output_text(s: Model, mut v: ui.View<Msg>, key: str, text: str) {
+    if text.is_empty() { return }
     let t = page_theme(s)
-    if tool.plan is .Some(plan) {
-        full_text(mut v, "plan", plan.markdown, false,t)
-        full_text(mut v, "other", plan.extra, true,t)
-    }
-    let presented = false
-    for section in tool.display.sections {
-        if section.label == "args" && tool.plan.is_some() { continue }
-        v.col_at("section", section.index, ui.Box { gap: 4.0 }) { mut v =>
-            if section.label == "result" && tool.advice(5) is .Some(result) && result.body is .Some(body) {
-                display_blocks(s,mut v,index,tool,body)
-                return
-            }
-            if !section.label.is_empty() {
-                hero.text(mut v, "label", section_name(s, section.label), t, hero.Text {
-                    size: 11.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill
-                })
-            }
-            if section.part.language == "diff" && tool.patch is .Some(patch) && patch.doc.source == section.part.text {
-                let width=s.appearance.column(v.width())
-                let count=patch.doc.view.count(.Unified)
-                let metrics=poradiff.ui.Metrics {compact:width<640.0}
-                for i in 0..std.num.min(tool.shown,count) {
-                    v.row_ix(i,ui.Box {}) { mut v => poradiff.ui.diff_row(mut v,patch.doc,.Unified,i,width,t,metrics) }
-                }
-                if tool.shown < count { more(s,mut v,index) }
-            } else {
-                v.row("line", ui.Box { gap: 3.0, align: .Start }) { mut v =>
-                    if !section.prefix.is_empty() {
-                        hero.text(mut v, "prefix", section.prefix, t, hero.Text { size: 12.0, face: ui.FACE_MONO, muted: true })
-                    }
-                    full_text(mut v,"text",section.part.text,section.kind != "markdown",t)
-                }
-            }
-        }
-        presented = true
-    }
-    if !presented && tool.plan.is_none() { full_text(mut v, "fallback", item.body(), true,t) }
+    let size = call_size(s)
+    hero.text(mut v, key, text, t, hero.Text {
+        width: .Fill, size, line_height: size * 1.375, face: ui.FACE_MONO, muted: true
+    })
 }
 
-pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
-    let t = page_theme(s)
-    let small = compact(s.surface, v.width())
-    if tool.workflow() is .Some(advice) && advice.workflow is .Some(plan) {
-        let label = if plan.description.is_empty() { "Workflow" } else { plan.description }
-        action(mut v,"workflow",s.catalog.text("Workflow"),label,t,ActionStyle {
-            icon:.Some(.GitBranch),height:if small {44.0} else {28.0},trailing:.Some(.ChevronRight)
-        },.Workflow(.Show { index,revision:s.connection.timeline.revision }))
-        return
+priv fn command_contents(s: Model, mut v: ui.View<Msg>, tool: state.ToolView, line: str, grouped: bool) {
+    // A row inside a group already shows its command as the title.
+    if !grouped { output_text(s, mut v, "command", if line.is_empty() { "$$ (command)" } else { "$$ $line" }) }
+    for section in tool.display.sections {
+        if section.label == "command" { continue }
+        output_text(s, mut v, if section.label == "error" { "error" } else { "output" }, section.part.text)
     }
-    let open = tool.expanded
-    let title = tool_title(s, item, tool)
-    let top = if small { 44.0 } else { 28.0 }
-    let color = if open { hero.ink(t.surface) } else { ui.Color.clear() }
-    let style = ui.Style { bg: .Some(color), radius: 8.0, clip_children: true }
-    let indent = if item.parent.is_empty() { 8.0 } else { 30.0 }
-    v.col("tool", ui.Box { style: v.style(style), pad: ui.Insets { left: indent, right: 8.0 } }) { mut v =>
-        let clear = ui.Color.clear()
-        v.stack("header", ui.Box { h: .Fixed(top) }) { mut v =>
-            let button = ui.Style {
-                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 6.0
+}
+
+priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
+    let t = page_theme(s)
+    let shown = 0u64
+    if tool.plan is .Some(plan) {
+        full_text(mut v, "plan", plan.markdown, false, t)
+        output_text(s, mut v, "other", plan.extra)
+        shown += 1
+    }
+    for section in tool.display.sections {
+        if section.label == "args" && tool.plan.is_some() { continue }
+        if shown > 0 {
+            v.row_at("rule", section.index, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.separator)) }) }) { mut v => v.decorative() }
+        }
+        shown += 1
+        v.col_at("section", section.index, ui.Box { gap: 4.0 }) { mut v =>
+            if section.label == "result" && tool.advice(5) is .Some(result) && result.body is .Some(body) {
+                display_blocks(s, mut v, index, tool, body)
+                return
             }
-            v.button_box("show", title, .Fill, .Fill, v.style(button),
-                Msg.ExpandTool { position: index, revision: s.connection.timeline.revision })
-            v.describe(if open { ui.EXPANDED } else { 0u8 }, tool.display.context)
-            v.row("content", ui.Box { h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0,0.0) }) { mut v =>
-                v.decorative()
-                let category = if tool.advice(1) is .Some(header) {
-                    match header.category { "view" | "list" => protocol.Activity.View, "search" => protocol.Activity.Search, _ => tool.category }
-                } else { tool.category }
-                if category==.Plan {
-                    let busy=item.status=="started" || item.status=="streaming" || item.status=="running"
-                    plan_icon(mut v,"icon",busy,14.0,if busy {t.foreground} else {t.muted},s.indicator_clock)
-                } else {draw_icon(mut v,"icon",tool_icon(category),14.0,t.muted)}
-                if !tool.display.context.is_empty() && tool.advice(2).is_none() {
-                    hero.text(mut v, "context", tool.display.context,t,hero.Text { size: 11.0, muted: true })
+            if section.part.language == "diff" && tool.patch is .Some(patch) && patch.doc.source == section.part.text {
+                let width = s.appearance.column(v.width())
+                let count = patch.doc.view.count(.Unified)
+                let metrics = poradiff.ui.Metrics { compact: width < 640.0 }
+                for i in 0..std.num.min(tool.shown, count) {
+                    v.row_ix(i, ui.Box {}) { mut v => poradiff.ui.diff_row(mut v, patch.doc, .Unified, i, width, t, metrics) }
                 }
-                let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
-                v.text_box("title",title,.Fill,.Fixed(18.0),v.style(ui.Style { font, color: .Some(hero.ink(if open { t.foreground } else { t.muted })) }))
-                let failed = (tool.advice(1) is .Some(a) && a.failed) || (tool.advice(2) is .Some(b) && b.failed)
-                if failed { draw_icon(mut v,"warning",.TriangleAlert,14.0,t.danger,"") }
-                else if item.status != "completed" { draw_icon(mut v,"working",.Clock,13.0,t.muted,"") }
-                draw_icon(mut v,"arrow",if open { .ChevronDown } else { .ChevronRight },12.0,t.muted,"")
+                if tool.shown < count { more(s, mut v, index) }
+                return
             }
-        }
-        if open {
-            v.scroll("body",ui.Box { max_h: v.height() * 0.6, gap: 8.0, pad: ui.Insets.xy(8.0,8.0) }) { mut v =>
-                tool_contents(s,mut v,index,item,tool)
+            if !section.label.is_empty() && section.label != "changes" {
+                hero.text(mut v, "label", section_name(item.kind, section.label), t, hero.Text {
+                    size: 10.0, face: ui.FACE_MONO, color: .Some(hero.core.with_alpha(t.muted, 0.8)), width: .Fill
+                })
             }
+            if section.kind == "markdown" { full_text(mut v, "text", section.part.text, false, t) }
+            else { output_text(s, mut v, "text", section.part.text) }
         }
+    }
+    if shown == 0 { output_text(s, mut v, "fallback", item.body()) }
+}
+
+/// The open part of a call, under a hairline on its own or indented in a group.
+priv fn call_body(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView, row: state.CallRow, grouped: bool) {
+    let t = page_theme(s)
+    let pad = if grouped { ui.Insets { left: 16.0, top: 4.0, bottom: 4.0 } } else { ui.Insets { left: 8.0, right: 8.0, top: 10.0 } }
+    if !grouped {
+        v.spacer("air", .Fill, .Fixed(4.0))
+        v.rect("hairline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.separator)) }) })
+    }
+    v.scroll("body", ui.Box { max_h: std.f32.min(384.0, v.height() * 0.5) + pad.top + pad.bottom, gap: 8.0, pad }) { mut v =>
+        if item.kind == "command_execution" { command_contents(s, mut v, tool, row.command, grouped) }
+        else { tool_contents(s, mut v, index, item, tool) }
+    }
+}
+
+pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView, width: f32, grouped: bool) {
+    let .Some(row) = tool.row else { return }
+    let revision = s.feed_revision(index)
+    let nested: f32 = if item.parent.is_empty() || grouped { 0.0 } else { 22.0 }
+    let left: f32 = if grouped { 0.0 } else { 16.0 + nested }
+    let shape = CallShape { grouped, open: tool.expanded, width: std.f32.max(1.0, width - left) }
+    v.col("tool", ui.Box { pad: ui.Insets { left } }) { mut v =>
+        if tool.workflow().is_some() && feed_of(index) == FEED_MAIN {
+            call_line(s, mut v, "header", row, shape, .Some(.Workflow(.Show { index, revision })))
+            return
+        }
+        call_line(s, mut v, "header", row, shape, if row.body { .Some(.ExpandTool { position: index, revision }) } else { .None })
+        if tool.expanded { call_body(s, mut v, index, item, tool, row, grouped) }
     }
 }

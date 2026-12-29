@@ -1,0 +1,369 @@
+namespace protocol
+
+priv fn prf_tp_state(link: PrFlowThreadLink) -> str {
+    if link.state.is_empty() { "open" } else { link.state.clone() }
+}
+
+priv fn prf_tp_repo_key(link: PrFlowThreadLink) -> str {
+    std.text.lower(link.repository.trim())
+}
+
+priv fn prf_tp_branch_key(repo_key: str, branch: str) -> str {
+    "${repo_key}\x00$branch"
+}
+
+priv fn prf_tp_open_like(state: str) -> bool {
+    state == "open" || state == "draft"
+}
+
+priv fn prf_tp_status_rank(link: PrFlowThreadLink) -> u64 {
+    let state_value = prf_tp_state(link)
+    if link.is_in_merge_queue && state_value != "merged" && state_value != "closed" { return 0 }
+    if state_value == "open" { return 1 }
+    if state_value == "draft" || link.is_draft { return 2 }
+    if state_value == "merged" { return 3 }
+    if state_value == "closed" { return 4 }
+    1
+}
+
+priv fn prf_tp_sort_by_number(items_src: Vec<u64>, links: Vec<PrFlowThreadLink>) -> Vec<u64> {
+    let items = items_src.clone()
+    let count = items.len()
+    let i = 1u64
+    while i < count {
+        let current = items[i]
+        let current_number = links[current].number
+        let mut_j = i
+        while mut_j > 0 {
+            let prev = items[mut_j - 1]
+            if links[prev].number <= current_number { break }
+            items[mut_j] = prev
+            mut_j -= 1
+        }
+        items[mut_j] = current
+        i += 1
+    }
+    move items
+}
+
+priv fn prf_tp_resolve_stacks(links: Vec<PrFlowThreadLink>, repo_key: str) -> Vec<PrFlowThreadRowList> {
+    let stacks: Vec<PrFlowThreadRowList> = []
+    let placed: Vec<str> = []
+    let repo_indices: Vec<u64> = []
+    for i in 0..links.len() {
+        if prf_tp_repo_key(links[i].clone()) == repo_key { repo_indices.push(i) }
+    }
+    // Native stacks by explicit stack number.
+    let native_ids: Vec<u64> = []
+    let native_members: Vec<Vec<u64>> = []
+    for index in repo_indices.clone() {
+        let link = links[index].clone()
+        let .Some(membership) = link.stack else { continue }
+        if membership.kind != "native" || membership.number == 0 { continue }
+        let found = -1i64
+        for n in 0..native_ids.len() {
+            if native_ids[n] == membership.number { found = n.to_i64(); break }
+        }
+        if found >= 0 {
+            native_members[found.to_u64()].push(index)
+        } else {
+            native_ids.push(membership.number)
+            let list: Vec<u64> = [index]
+            native_members.push(move list)
+        }
+    }
+    for n in 0..native_ids.len() {
+        let members = native_members[n].clone()
+        if members.len() < 2 { continue }
+        // Sort by (stack position, number).
+        let count = members.len()
+        let i = 1u64
+        while i < count {
+            let current = members[i]
+            let current_link = links[current].clone()
+            let cur_pos = if current_link.stack is .Some(value) { value.position } else { 0 }
+            let cur_num = current_link.number
+            let mut_j = i
+            while mut_j > 0 {
+                let prev = members[mut_j - 1]
+                let prev_link = links[prev].clone()
+                let prev_pos = if prev_link.stack is .Some(value) { value.position } else { 0 }
+                let in_order = prev_pos < cur_pos || (prev_pos == cur_pos && prev_link.number <= cur_num)
+                if in_order { break }
+                members[mut_j] = prev
+                mut_j -= 1
+            }
+            members[mut_j] = current
+            i += 1
+        }
+        let layers: Vec<PrFlowThreadLink> = []
+        for index in members.clone() {
+            layers.push(links[index].clone())
+            let key = pr_flow_thread_identity(links[index].clone())
+            if !placed.contains(key) { placed.push(key) }
+        }
+        let first = layers[0].clone()
+        let base = if first.stack is .Some(value) { value.base.clone() } else { first.base_branch.clone() }
+        stacks.push(PrFlowThreadRowList { kind: "native", number: native_ids[n], base, layers })
+    }
+    // Derived branch chains from remaining links.
+    let remaining: Vec<u64> = []
+    for index in repo_indices {
+        let key = pr_flow_thread_identity(links[index].clone())
+        if !placed.contains(key) { remaining.push(index) }
+    }
+    let head_keys: Vec<str> = []
+    let head_members: Vec<Vec<u64>> = []
+    for index in remaining.clone() {
+        let head = links[index].head_branch.clone()
+        if head.is_empty() { continue }
+        let key = prf_tp_branch_key(repo_key, head)
+        let found = -1i64
+        for k in 0..head_keys.len() {
+            if head_keys[k] == key { found = k.to_i64(); break }
+        }
+        if found >= 0 {
+            head_members[found.to_u64()].push(index)
+        } else {
+            head_keys.push(move key)
+            let list: Vec<u64> = [index]
+            head_members.push(move list)
+        }
+    }
+    let parent_of: Vec<i64> = []
+    for _ in 0..links.len() { parent_of.push(-1) }
+    for k in 0..head_keys.len() {
+        let list = head_members[k].clone()
+        let chosen: Option<u64> = if list.len() == 1 {
+            .Some(list[0])
+        } else {
+            let open_like: Vec<u64> = []
+            for index in list.clone() {
+                if prf_tp_open_like(prf_tp_state(links[index].clone())) { open_like.push(index) }
+            }
+            if open_like.len() == 1 {
+                .Some(open_like[0])
+            } else {
+                let merged: Vec<u64> = []
+                for index in list.clone() {
+                    if prf_tp_state(links[index].clone()) == "merged" { merged.push(index) }
+                }
+                let best: Option<u64> = if open_like.is_empty() && !merged.is_empty() {
+                    let max_index = merged[0]
+                    let max_number = links[max_index].number
+                    let selected = max_index
+                    for candidate in merged.clone() {
+                        if links[candidate].number > max_number { selected = candidate }
+                    }
+                    .Some(selected)
+                } else { .None }
+                best
+            }
+        }
+        let .Some(owner) = chosen else { continue }
+        let owner_key = prf_tp_branch_key(repo_key, links[owner].head_branch.clone())
+        // Resolve every child whose base points at this head.
+        for index in remaining.clone() {
+            if index == owner { continue }
+            let link = links[index].clone()
+            if link.base_branch.is_empty() || link.base_branch == link.head_branch { continue }
+            let base_key = prf_tp_branch_key(repo_key, link.base_branch)
+            if base_key == owner_key {
+                // Only attach if this owner is the unique parent for the branch.
+                let parent_branch_key = base_key
+                let .Some(found_k) = head_keys.find_index { item => item == parent_branch_key } else { continue }
+                let parent_list = head_members[found_k].clone()
+                let parent_owner = if parent_list.len() == 1 { parent_list[0] } else {
+                    let opens: Vec<u64> = []
+                    for candidate in parent_list.clone() {
+                        if prf_tp_open_like(prf_tp_state(links[candidate].clone())) { opens.push(candidate) }
+                    }
+                    if opens.len() == 1 { opens[0] } else {
+                        let merged: Vec<u64> = []
+                        for candidate in parent_list.clone() {
+                            if prf_tp_state(links[candidate].clone()) == "merged" { merged.push(candidate) }
+                        }
+                        if opens.is_empty() && !merged.is_empty() {
+                            let selected = merged[0]
+                            for candidate in merged.clone() {
+                                if links[candidate].number > links[selected].number { selected = candidate }
+                            }
+                            selected
+                        } else { 999999u64 }
+                    }
+                }
+                if parent_owner == owner { parent_of[index] = owner.to_i64() }
+            }
+        }
+    }
+    let child_keys: Vec<u64> = []
+    let child_rows: Vec<Vec<u64>> = []
+    for index in remaining.clone() {
+        let parent = parent_of[index]
+        if parent < 0 { continue }
+        let p = parent.to_u64()
+        let found = -1i64
+        for c in 0..child_keys.len() {
+            if child_keys[c] == p { found = c.to_i64(); break }
+        }
+        if found >= 0 {
+            child_rows[found.to_u64()].push(index)
+        } else {
+            child_keys.push(p)
+            let list: Vec<u64> = [index]
+            child_rows.push(move list)
+        }
+    }
+    for c in 0..child_keys.len() {
+        child_rows[c] = prf_tp_sort_by_number(child_rows[c].clone(), links)
+    }
+    for root in remaining.clone() {
+        if parent_of[root] >= 0 { continue }
+        if placed.contains(pr_flow_thread_identity(links[root].clone())) { continue }
+        let chain: Vec<u64> = []
+        let queue: Vec<u64> = [root]
+        let head = 0u64
+        while head < queue.len() && chain.len() < 30 {
+            let current = queue[head]
+            head += 1
+            let key = pr_flow_thread_identity(links[current].clone())
+            if chain.contains(current) || placed.contains(key) { continue }
+            chain.push(current)
+            for c in 0..child_keys.len() {
+                if child_keys[c] == current {
+                    for child in child_rows[c].clone() { queue.push(child) }
+                }
+            }
+        }
+        if chain.len() < 2 { continue }
+        let layers: Vec<PrFlowThreadLink> = []
+        for index in chain.clone() {
+            layers.push(links[index].clone())
+            let key = pr_flow_thread_identity(links[index].clone())
+            if !placed.contains(key) { placed.push(key) }
+        }
+        let root_link = links[root].clone()
+        stacks.push(PrFlowThreadRowList {
+            kind: "derived", number: 0, base: root_link.base_branch.clone(), layers
+        })
+    }
+    move stacks
+}
+
+struct PrFlowThreadRowList {
+    kind: str
+    number: u64
+    base: str
+    layers: Vec<PrFlowThreadLink>
+}
+
+struct PrFlowThreadGroup {
+    rank: u64
+    updated_ms: i64
+    primary_number: u64
+    rows: Vec<PrFlowThreadOrderedRow>
+}
+
+pub fn pr_flow_order_thread_links(links: Vec<PrFlowThreadLink>) -> Vec<PrFlowThreadOrderedRow> {
+    let deduped = pr_flow_dedupe_thread_links(links)
+    if deduped.is_empty() { return [] }
+    let repo_order: Vec<str> = []
+    for link in deduped.clone() {
+        let key = prf_tp_repo_key(link)
+        if !repo_order.contains(key) { repo_order.push(move key) }
+    }
+    let placed: Vec<str> = []
+    let groups: Vec<PrFlowThreadGroup> = []
+    for repo_key in repo_order.clone() {
+        let stacks = prf_tp_resolve_stacks(deduped, repo_key)
+        for stack in stacks {
+            let member_links: Vec<PrFlowThreadLink> = []
+            for layer in stack.layers {
+                let layer_key = pr_flow_thread_identity(layer)
+                for li in 0..deduped.len() {
+                    let link = deduped[li].clone()
+                    if placed.contains(pr_flow_thread_identity(link)) { continue }
+                    if prf_tp_repo_key(link) != repo_key { continue }
+                    if link.number == layer.number && link.head_branch == layer.head_branch &&
+                        pr_flow_thread_identity(link) == layer_key {
+                        member_links.push(link.clone())
+                        placed.push(layer_key.clone())
+                        break
+                    }
+                }
+            }
+            if member_links.is_empty() { continue }
+            let rows: Vec<PrFlowThreadOrderedRow> = []
+            let size = member_links.len()
+            for i in 0..size {
+                let link = member_links[i].clone()
+                rows.push(PrFlowThreadOrderedRow {
+                    link: link,
+                    depth: i,
+                    is_in_stack: size > 1,
+                    stack_position: .Some(i + 1),
+                    stack_size: .Some(size)
+                })
+            }
+            let mut_rank = 99u64
+            let mut_updated = 0i64
+            let mut_primary = 0u64
+            for i in 0..rows.len() {
+                let link = rows[i].link.clone()
+                let rank = prf_tp_status_rank(link)
+                if rank < mut_rank { mut_rank = rank }
+                let updated = prf_tp_time_ms(link.updated_at)
+                if updated > mut_updated { mut_updated = updated }
+                if i == 0 { mut_primary = link.number }
+            }
+            groups.push(PrFlowThreadGroup { rank: mut_rank, updated_ms: mut_updated, primary_number: mut_primary, rows })
+        }
+    }
+    for link in deduped.clone() {
+        let key = pr_flow_thread_identity(link)
+        if placed.contains(key) { continue }
+        let row = PrFlowThreadOrderedRow { link: link.clone(), depth: 0, is_in_stack: false }
+        let rows: Vec<PrFlowThreadOrderedRow> = [row]
+        groups.push(PrFlowThreadGroup {
+            rank: prf_tp_status_rank(link), updated_ms: prf_tp_time_ms(link.updated_at),
+            primary_number: link.number, rows
+        })
+    }
+    // Stable insertion sort by rank asc, updated desc, primary number desc.
+    let count = groups.len()
+    let i = 1u64
+    while i < count {
+        let current = groups[i].clone()
+        let mut_j = i
+        while mut_j > 0 {
+            let prev = groups[mut_j - 1].clone()
+            let left_first = prev.rank < current.rank ||
+                (prev.rank == current.rank && prev.updated_ms > current.updated_ms) ||
+                (prev.rank == current.rank && prev.updated_ms == current.updated_ms &&
+                    prev.primary_number >= current.primary_number)
+            if left_first { break }
+            groups[mut_j] = prev
+            mut_j -= 1
+        }
+        groups[mut_j] = current
+        i += 1
+    }
+    let out: Vec<PrFlowThreadOrderedRow> = []
+    for group in groups {
+        for row in group.rows { out.push(row.clone()) }
+    }
+    move out
+}
+
+pub fn pr_flow_thread_stack_display(row: PrFlowThreadOrderedRow) -> Option<StackMembership> {
+    let link = row.link.clone()
+    if link.stack is .Some(value) {
+        if value.size > 1 { return .Some(value.clone()) }
+    }
+    let .Some(position) = row.stack_position else { return .None }
+    let .Some(size) = row.stack_size else { return .None }
+    if size <= 1 { return .None }
+    let kind = if link.stack is .Some(value) { value.kind.clone() } else { "derived" }
+    let base = if link.stack is .Some(value) { value.base.clone() } else { link.base_branch.clone() }
+    .Some(StackMembership { kind, position, size, base, number: 0 })
+}

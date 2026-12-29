@@ -12,6 +12,7 @@ pub fn release_document(handle:u64,mode:u32,input:[u8]) -> bool {
         let version=std.json.Cursor.new(text).str_or("current","") ?? ""
         if version.is_empty() || !s.model.releases.replace(text) { return false }
         s.model.releases.boot(version,"")
+        s.model.feedback_ui.app_version = version
     } else if mode==2 {
         let version=s.model.releases.current.clone()
         s.model.releases.boot(version,text)

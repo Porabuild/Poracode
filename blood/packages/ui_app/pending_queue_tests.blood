@@ -344,6 +344,20 @@ test "follow-up queue renders rows, strips canvas headers, pauses, resumes, stee
     h.redraw()
     assert pqt_visible_ids(h) == ["first"]
     assert h.scene.focused() == hero.scene.id("$root/queue/list/row/#0/edit/action")
+
+    // Steering the last row hands focus back to the composer once the queue empties.
+    pqt_press(mut h, "$root/queue/list/row/#0/steer/action")
+    let .Some(steer_last) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(steer_last.body)? == "steerQueuedThreadFollowUp"
+    let steer_last_payload = std.json.Cursor.new(steer_last.body).field("payload")?
+    assert steer_last_payload.field("id")?.as_str()? == "first"
+    assert h.model.connection.accept(steer_last, 200, "{}", "")
+    h.model.reconcile()
+    assert pqt_apply_queue(mut h, "null", 7)
+    h.frame(16000000u64)
+    h.redraw()
+    assert h.find("$root/queue") is .None
+    assert h.scene.focused() == h.model.prompt_id()
 }
 
 test "follow-up queue reorders optimistically from the keyboard, snaps back on failure and disables single rows" {

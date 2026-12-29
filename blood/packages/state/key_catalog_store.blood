@@ -1,0 +1,59 @@
+/// Device-local keybinding document state with optimistic save rollback and
+/// late-reply fencing. The desktop adapter persists through its
+/// atomic profile writer; the renderer/browser adapter persists its local
+/// document. No host connection or token authority is involved.
+namespace state
+
+pub struct KeyCatalogSaveToken {
+    pub revision: u64 = 0
+    pub previous: Vec<protocol.Shortcut> = []
+}
+
+pub struct KeyCatalogStore {
+    pub path: str = ""
+    pub bindings: Vec<protocol.Shortcut> = []
+    pub loaded: bool = false
+    pub revision: u64 = 0
+    pub last_error: str = ""
+    priv pending: u64 = 0
+}
+
+pub fn KeyCatalogStore.new() -> KeyCatalogStore { KeyCatalogStore {} }
+
+pub fn key_catalog_store_loaded(path: str, bindings: Vec<protocol.Shortcut>) -> KeyCatalogStore {
+    KeyCatalogStore { path: path.clone(), bindings:bindings.clone(), loaded: true }
+}
+
+/// Apply the optimistic bindings immediately and return the rollback token.
+pub fn KeyCatalogStore.begin_save(mut s: KeyCatalogStore, next: Vec<protocol.Shortcut>) -> KeyCatalogSaveToken {
+    let token = KeyCatalogSaveToken { revision: s.revision + 1, previous: s.bindings.clone() }
+    s.revision += 1
+    s.pending = s.revision
+    s.bindings = next.clone()
+    s.last_error = ""
+    move token
+}
+
+/// Reconcile the canonical path and file returned by persistence. A stale
+/// reply cannot overwrite a newer save or edit.
+pub fn KeyCatalogStore.resolve_save(mut s: KeyCatalogStore, token: KeyCatalogSaveToken, path: str, bindings: Vec<protocol.Shortcut>) -> bool {
+    if token.revision == 0 || token.revision != s.revision || s.pending != token.revision { return false }
+    s.path = path.clone()
+    s.bindings = bindings.clone()
+    s.loaded = true
+    s.pending = 0
+    s.last_error = ""
+    s.revision += 1
+    true
+}
+
+/// Restore the pre-save bindings after persistence rejects and record the
+/// failure reason. A newer save or reconcile wins over a stale failure.
+pub fn KeyCatalogStore.rollback_save(mut s: KeyCatalogStore, token: KeyCatalogSaveToken, error: str) -> bool {
+    if token.revision == 0 || token.revision != s.revision || s.pending != token.revision { return false }
+    s.bindings = token.previous.clone()
+    s.pending = 0
+    s.last_error = error.clone()
+    s.revision += 1
+    true
+}

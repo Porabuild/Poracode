@@ -1,0 +1,258 @@
+namespace state
+
+/// Explicitly confirm the pending power-off dialog action.
+pub fn devices_surface_workspace_confirm_power_off(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if !w.confirm_power_off { return false }
+    devices_surface_workspace_apply_control(mut w, mut c, .PowerOff)
+}
+
+/// Retry live preview or toggle snapshot mode, matching the header control.
+pub fn devices_surface_workspace_toggle_live(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    if !w.live_available { return false }
+    if devices_surface_preview_error(w.preview) is .Some(_) {
+        let _ = devices_surface_preview_retry(mut w.preview);
+        let _ = devices_surface_preview_sync(
+            mut w.preview, mut c, w.thread_id.clone(), w.host_thread.clone(),
+            w.session.clone(), devices_surface_workspace_live_requested(w), w.capabilities.clone(), now_ms,
+        );
+        let _ = devices_surface_preview_poll(mut w.preview, mut c, now_ms);
+        return true;
+    }
+    w.snapshot_mode = !w.snapshot_mode;
+    w.revision += 1;
+    let _ = devices_surface_preview_sync(
+        mut w.preview, mut c, w.thread_id.clone(), w.host_thread.clone(),
+        w.session.clone(), devices_surface_workspace_live_requested(w), w.capabilities.clone(), now_ms,
+    );
+    let _ = devices_surface_preview_poll(mut w.preview, mut c, now_ms);
+    true
+}
+
+/// Choose snapshots after a live failure; the explicit selection persists.
+pub fn devices_surface_workspace_use_snapshots(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    if w.snapshot_mode { return false }
+    w.snapshot_mode = true;
+    w.revision += 1;
+    let _ = devices_surface_preview_sync(
+        mut w.preview, mut c, w.thread_id.clone(), w.host_thread.clone(),
+        w.session.clone(), devices_surface_workspace_live_requested(w), w.capabilities.clone(), now_ms,
+    );
+    let _ = devices_surface_preview_poll(mut w.preview, mut c, now_ms);
+    true
+}
+
+/// Retry the live attempt explicitly without changing consent.
+pub fn devices_surface_workspace_retry_live(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    if !w.mounted || !w.live_available { return false }
+    let _ = devices_surface_preview_retry(mut w.preview);
+    let _ = devices_surface_preview_sync(
+        mut w.preview, mut c, w.thread_id.clone(), w.host_thread.clone(),
+        w.session.clone(), devices_surface_workspace_live_requested(w), w.capabilities.clone(), now_ms,
+    );
+    let _ = devices_surface_preview_poll(mut w.preview, mut c, now_ms);
+    true
+}
+
+/// Unmount cleanup: cancel reads, release the leased session on its creating
+/// host, retire late attaches and close live media.
+pub fn devices_surface_workspace_dispose(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+) -> bool {
+    if !w.mounted { return false }
+    w.mounted = false
+    w.operation_active = false
+    w.busy = false
+    w.operation_seq += 1
+    let inv = std.mem.replace(mut w.inventory_pending, .None)
+    if inv is .Some(value) {
+        if devices_surface_authority_matches(value.authority, c) { c.release_read(value.token) }
+    }
+    let stale = std.mem.replace(mut w.stale, [])
+    for entry in stale {
+        if devices_surface_authority_matches(entry.authority, c) { c.release_read(entry.token) }
+    }
+    let pending_attach = std.mem.replace(mut w.attach_pending, .None)
+    if pending_attach is .Some(value) {
+        w.retired_attaches.push(value)
+    }
+    let action = std.mem.replace(mut w.action_pending, .None)
+    if action is .Some(value) {
+        if devices_surface_authority_matches(value.authority, c) { c.release_read(value.token) }
+    }
+    let inspect = std.mem.replace(mut w.inspect_pending, .None)
+    if inspect is .Some(value) {
+        if devices_surface_authority_matches(value.authority, c) { c.release_read(value.token) }
+    }
+    if w.frame_token != 0 {
+        if devices_surface_authority_matches(w.frame_authority, c) { c.release_read(w.frame_token) }
+        w.frame_token = 0
+        w.frame_op = 0
+        w.captures_cancelled += 1
+    }
+    if w.pose_token != 0 {
+        if devices_surface_authority_matches(w.pose_authority, c) { c.release_read(w.pose_token) }
+        w.pose_token = 0
+    }
+    if w.adopt_token != 0 {
+        if devices_surface_authority_matches(w.adopt_authority, c) { c.release_read(w.adopt_token) }
+        w.adopt_token = 0
+    }
+    let _ = devices_surface_preview_dispose(mut w.preview, mut c);
+    let _ = ds_detach_current(mut w, mut c);
+    w.pending_open = .None
+    w.live_stall_ms = 0
+    w.revision += 1
+    true
+}
+
+/// Consume receipts and drive polling, preview lifecycle, capture, pose and
+/// adoption. Safe to call at any cadence; returns true when state changed.
+pub fn devices_surface_workspace_poll(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    now_ms: u64,
+) -> bool {
+    let before = w.revision
+    if !protocol.devices_surface_supports_workspace(w.capabilities) ||
+        (c.phase == .Live && (!c.permits("device-inventory") || !c.permits("device-action"))) {
+        w.adopt_due_ms = 0
+        w.starting_due_ms = 0
+        w.frame_due_ms = 0
+        w.pose_due_ms = 0
+        w.live_stall_ms = 0
+        return false
+    }
+    // Hidden auto-capture is cancelled; a visible lease is preserved.
+    if (w.paused || !w.visible || !w.mounted) && w.frame_token != 0 && w.frame_op == 0 {
+        if devices_surface_authority_matches(w.frame_authority, c) { c.release_read(w.frame_token) }
+        w.frame_token = 0
+        w.frame_due_ms = 0
+        w.captures_cancelled += 1
+        w.revision += 1
+    }
+    // Drain stale operation receipts without publishing effects.
+    ds_drain_stale(mut w, mut c);
+    // Consume releases and retired late attaches.
+    ds_poll_releases(mut w, mut c);
+    ds_poll_retired_attaches(mut w, mut c);
+    // Active receipts.
+    ds_poll_inventory(mut w, mut c, now_ms);
+    ds_poll_create_duo(mut w, mut c);
+    ds_poll_attach(mut w, mut c, now_ms);
+    ds_poll_action(mut w, mut c, now_ms);
+    ds_poll_inspect(mut w, mut c);
+    ds_poll_frame(mut w, mut c, now_ms);
+    ds_poll_pose(mut w, mut c, now_ms);
+    ds_poll_adopt(mut w, mut c, now_ms);
+    // Preview lifecycle is derived from the current lease and visibility.
+    ds_poll_preview(mut w, mut c, now_ms);
+    // Background work that depends on the updated lease/error state.
+    if w.mounted {
+        ds_poll_pending_open(mut w, mut c, now_ms);
+        ds_poll_capture_schedule(mut w, mut c, now_ms);
+        ds_poll_pose_schedule(mut w, mut c, now_ms);
+        ds_poll_starting(mut w, mut c, now_ms);
+        ds_poll_adopt_schedule(mut w, mut c, now_ms);
+    }
+    w.revision != before
+}
+
+priv fn ds_drain_stale(mut w: DevicesSurfaceWorkspace, mut c: Connection) {
+    let kept: Vec<DevicesSurfaceStaleReceipt> = []
+    let items = std.mem.replace(mut w.stale, [])
+    for entry in move items {
+        let found = c.receipt(entry.token)
+        if found is .Some(reply) {
+            let _ = reply
+            if entry.kind == "action" {
+                let temp = std.mem.replace(mut w.start_temp, .None)
+                if temp is .Some(value) {
+                    if value.op == entry.op && value.session_id == entry.session_id {
+                        let _ = ds_release_session(mut w, mut c, value.authority.clone(), value.session_id);
+                    } else {
+                        w.start_temp = .Some(value)
+                    }
+                }
+            }
+        } else {
+            kept.push(entry)
+        }
+    }
+    w.stale = kept
+}
+
+priv fn ds_poll_releases(mut w: DevicesSurfaceWorkspace, mut c: Connection) {
+    let kept: Vec<DevicesSurfaceReleasePending> = []
+    let items = std.mem.replace(mut w.releases, [])
+    for entry in move items {
+        if devices_surface_authority_matches(entry.authority, c) {
+            let found = c.receipt(entry.token)
+            if found is .None {
+                kept.push(entry)
+            } else {
+                w.revision += 1
+            }
+        } else {
+            kept.push(entry)
+        }
+    }
+    w.releases = kept
+}
+
+priv fn ds_poll_retired_attaches(mut w: DevicesSurfaceWorkspace, mut c: Connection) {
+    let kept: Vec<DevicesSurfaceAttachPending> = []
+    let items = std.mem.replace(mut w.retired_attaches, [])
+    for entry in move items {
+        let found = c.receipt(entry.token)
+        if found is .None {
+            kept.push(entry)
+        } else if found is .Some(reply) {
+            if reply.ok() {
+                let session = protocol.devices_surface_session(reply.data) catch { std.json.Bad { .. } => .None }
+                if session is .Some(value) {
+                    let _ = ds_release_session(mut w, mut c, entry.authority, value.id);
+                }
+            }
+        }
+    }
+    w.retired_attaches = kept
+}
+
+fn ds_session_has(session: protocol.DeviceSession, action: str) -> bool {
+    if session.device.controls is .Some(caps) { return caps.actions.contains(action) }
+    false
+}
+
+fn ds_issue_adopt(
+    mut w: DevicesSurfaceWorkspace,
+    mut c: Connection,
+    authority: DevicesSurfaceAuthority,
+) -> bool {
+    if w.adopt_token != 0 || !devices_surface_authority_matches(authority, c) { return false }
+    let path = protocol.devices_surface_adopt_path(authority.host_thread) ?? ""
+    if path.is_empty() { return false }
+    let token = devices_surface_request(mut c, "device-adopt-session", Command { path })
+    if token is .Some(value) {
+        w.adopt_token = value
+        w.adopt_authority = authority.clone()
+        w.revision += 1
+        return true
+    }
+    false
+}

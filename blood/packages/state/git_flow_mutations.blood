@@ -1,0 +1,172 @@
+namespace state
+
+@derive(Eq)
+priv struct GitFlowStatusMutationCall {
+    pub operation: str = ""
+    pub payload: str = ""
+}
+
+priv fn gf_status_mutation_call(kind: str, location: str, file_path: Option<str>) -> Option<GitFlowStatusMutationCall> {
+    if kind == "revert-all" {
+        return .Some(GitFlowStatusMutationCall { operation: "gitRevertAll", payload: "{\"projectLocation\":$location}" })
+    }
+    if kind == "stage-all" {
+        return .Some(GitFlowStatusMutationCall { operation: "gitStageAll", payload: "{\"projectLocation\":$location}" })
+    }
+    if kind == "unstage-all" {
+        return .Some(GitFlowStatusMutationCall { operation: "gitUnstageAll", payload: "{\"projectLocation\":$location}" })
+    }
+    let .Some(path) = file_path else { return .None }
+    if path.is_empty() { return .None }
+    let encoded = std.json.encode(path)
+    if kind == "revert" { return .Some(GitFlowStatusMutationCall { operation: "gitRevert", payload: "{\"projectLocation\":$location,\"filePath\":$encoded}" }) }
+    if kind == "stage" { return .Some(GitFlowStatusMutationCall { operation: "gitStage", payload: "{\"projectLocation\":$location,\"filePath\":$encoded}" }) }
+    if kind == "unstage" { return .Some(GitFlowStatusMutationCall { operation: "gitUnstage", payload: "{\"projectLocation\":$location,\"filePath\":$encoded}" }) }
+    .None
+}
+
+priv fn gf_status_mutation_start(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    kind: str,
+    key: str,
+    location: str,
+    is_worktree: bool,
+    file_path: Option<str>,
+) -> bool {
+    if location.is_empty() { return false }
+    let valid: Option<bool> = try gf_status_location_object(location)
+    if !(valid ?? false) { return false }
+    let .Some(call) = gf_status_mutation_call(kind, location, file_path) else { return false }
+    let _ = r.sync_authority(mut c)
+    let has_key = !key.is_empty()
+    let previous: Option<protocol.GitStatus> = if has_key {
+        git_flow_status_cache_get(r.status, key, is_worktree)
+    } else { .None }
+    if has_key {
+        if previous is .Some(current) {
+            let transformed = gf_transform_status(current, kind, file_path)
+            if transformed is .Some(next) {
+                if git_flow_status_cache_set(mut r.status, key, next, is_worktree) { r.revision += 1 }
+            }
+        }
+    }
+    let painted_version = if has_key {
+        git_flow_status_cache_version(r.status, key, is_worktree)
+    } else { 0 }
+    let issued = gf_issue_call(mut c, call.operation, call.payload)
+    if issued.token == 0 {
+        gf_status_job_failure(mut r, GitFlowStatusJob {
+            kind: kind.clone(), key: key.clone(), location: location.clone(), is_worktree
+            file_path: file_path.clone(), previous: previous.clone(), painted_version
+        }, issued.error)
+        return false
+    }
+    r.status_jobs.push(GitFlowStatusJob {
+        kind: kind.clone(), token: issued.token, host_id: r.host_id.clone(), epoch: r.epoch
+        key: key.clone(), location: location.clone(), is_worktree, file_path: file_path.clone()
+        previous: previous.clone(), painted_version
+    })
+    r.revision += 1
+    true
+}
+
+/// Explicit revert: file path removes one unstaged row optimistically; `.None`
+/// reverts every unstaged row. Success reconciles full status through the
+/// coalesced fetch; failure restores the previous snapshot and refreshes.
+pub fn GitFlowReview.revert_changes(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: Option<str>,
+    location: str,
+    is_worktree: bool,
+    file_path: Option<str>,
+) -> bool {
+    let key_text = key ?? ""
+    if file_path is .Some(path) {
+        if path.is_empty() { return false }
+        return gf_status_mutation_start(mut r, mut c, "revert", key_text, location, is_worktree, .Some(path.clone()))
+    }
+    gf_status_mutation_start(mut r, mut c, "revert-all", key_text, location, is_worktree, .None)
+}
+
+pub fn GitFlowReview.revert_file(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+    file_path: str,
+) -> bool {
+    gf_status_mutation_start(mut r, mut c, "revert", key, location, is_worktree, .Some(file_path.clone()))
+}
+
+pub fn GitFlowReview.revert_all(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+) -> bool {
+    gf_status_mutation_start(mut r, mut c, "revert-all", key, location, is_worktree, .None)
+}
+
+pub fn GitFlowReview.stage_file(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+    file_path: str,
+) -> bool {
+    gf_status_mutation_start(mut r, mut c, "stage", key, location, is_worktree, .Some(file_path.clone()))
+}
+
+pub fn GitFlowReview.unstage_file(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+    file_path: str,
+) -> bool {
+    gf_status_mutation_start(mut r, mut c, "unstage", key, location, is_worktree, .Some(file_path.clone()))
+}
+
+pub fn GitFlowReview.stage_all(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+) -> bool {
+    gf_status_mutation_start(mut r, mut c, "stage-all", key, location, is_worktree, .None)
+}
+
+pub fn GitFlowReview.unstage_all(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+) -> bool {
+    gf_status_mutation_start(mut r, mut c, "unstage-all", key, location, is_worktree, .None)
+}
+
+/// Toggle one file row using its current staged flag, matching the existing
+/// staging contract (`gitUnstage` when staged, otherwise `gitStage`).
+pub fn GitFlowReview.toggle_stage(
+    mut r: GitFlowReview,
+    mut c: Connection,
+    key: str,
+    location: str,
+    is_worktree: bool,
+    file: protocol.FileChange,
+) -> bool {
+    if file.path.is_empty() { return false }
+    if file.staged {
+        gf_status_mutation_start(mut r, mut c, "unstage", key, location, is_worktree, .Some(file.path.clone()))
+    } else {
+        gf_status_mutation_start(mut r, mut c, "stage", key, location, is_worktree, .Some(file.path.clone()))
+    }
+}

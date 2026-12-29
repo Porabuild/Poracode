@@ -1,0 +1,394 @@
+namespace ui_app
+
+priv fn notes_doc(text: str) -> str {
+    "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}]}"
+}
+
+priv fn notes_read_body(doc: str, todos: str, revision: str) -> str {
+    let rev = if revision.is_empty() { "" } else { ",\"revision\":${std.json.encode(revision)}" }
+    "{\"notes\":{\"projectId\":\"project-fixture-001\",\"doc\":$doc,\"todos\":$todos,\"updatedAt\":\"2026-08-12T10:00:00.000Z\"$rev},\"guardedWrites\":1}"
+}
+
+priv fn notes_saved_body(doc: str, revision: str) -> str {
+    let rev = if revision.is_empty() { "" } else { ",\"revision\":${std.json.encode(revision)}" }
+    "{\"result\":{\"status\":\"saved\",\"notes\":{\"projectId\":\"project-fixture-001\",\"doc\":$doc,\"todos\":[],\"updatedAt\":\"2026-08-12T10:02:00.000Z\"$rev}}}"
+}
+
+priv fn notes_error_body(code: str, message: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn notes_ready(surface: Surface, mobile: bool, doc: str, todos: str) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = prepared_composer_model(surface, true)?
+    model.connection.scopes = protocol.ALL_SCOPES
+    if mobile { model.open_project_notes_mobile() } else { model.open_project_notes() }
+    let taken = model.connection.take()
+    let .Some(req) = taken else { return move model }
+    if req.operation == "project-notes-read" {
+        assert model.connection.accept(req, 200, notes_read_body(doc, todos, "rev-1"), "")
+        model.update_project_notes()
+    }
+    // Keep the fixture focused on Notes RPCs: a visible sidebar quota rail
+    // would otherwise queue an unrelated background provider-usage read.
+    model.usage_rail.visible = false
+    move model
+}
+
+priv fn notes_draw(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(90)
+    h.model.track_controls(h.scene)
+    h.redraw()
+    let _ = h.settle(90)
+}
+
+priv fn notes_todo_json(id: str, text: str, done: bool) -> str {
+    "{\"id\":${std.json.encode(id)},\"text\":${std.json.encode(text)},\"done\":$done,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}"
+}
+
+test "commits consecutive touch-entered to-dos with the visible add button" {
+    let model = provide { std.sys.Host } { notes_ready(.Desktop, false, "null", "[]")? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    notes_draw(mut h)
+    let root = "surface/workspace/notes-panel/sheet/todos/rows"
+    let input = "$root/add/input"
+    let add = "$root/add/submit/action"
+    assert h.find(input).is_some() && h.find(add).is_some()
+    assert (h.flags(add) ?? 0u8) & ui.DISABLED != 0u8
+    let _ = h.click(add)
+    h.redraw()
+    let .Some(blank) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert blank.todos.is_empty()
+    h.input(.Focus(hero.scene.id(input)))
+    h.redraw()
+    h.input(.Commit { text: "First task" })
+    h.redraw()
+    assert h.model.notes.todo_input.value() == "First task"
+    assert (h.flags(add) ?? 0u8) & ui.DISABLED == 0u8
+    assert h.click(add)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.notes.todo_input.value().is_empty()
+    let .Some(one) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert one.todos.len() == 1u64 && one.todos[0].text == "First task"
+    assert (h.flags(add) ?? 0u8) & ui.DISABLED != 0u8
+    assert h.scene.focused() == project_notes_todo_add_id(h.model)
+    h.input(.Commit { text: "Second task" })
+    h.redraw()
+    assert h.click(add)
+    h.redraw()
+    let .Some(two) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert two.todos.len() == 2u64
+    assert two.todos[0].text == "First task" && two.todos[1].text == "Second task"
+    assert h.model.notes.store.is_dirty("project-fixture-001")
+    // Enter in the add input commits without touching the visible button.
+    h.input(.Commit { text: "Third task" })
+    h.redraw()
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    let .Some(three) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert three.todos.len() == 3u64 && three.todos[2].text == "Third task"
+    assert h.model.notes.todo_input.value().is_empty()
+}
+
+test "opens the mobile action menu from a touch hold on the to-do text" {
+    let todos = "[${notes_todo_json("todo-1", "Fix the flaky test", false)}]"
+    let model = provide { std.sys.Host } { notes_ready(.Browser, true, "null", todos)? }
+    model.remote_session = true
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    notes_draw(mut h)
+    assert h.find("surface/notes-page").is_some()
+    let text = "surface/notes-page/body/notes-panel/sheet/todos/rows/#0/text/action"
+    let .Some(box) = h.find(text) else { assert false; return }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    h.input(.Down { x, y })
+    h.redraw()
+    assert h.model.notes.todo_press is .Some(press) && press.todo_id == "todo-1"
+    let _ = h.frame(300000000)
+    assert h.model.notes.todo_menu is .None
+    let _ = h.frame(150000000)
+    let .Some(menu) = h.model.notes.todo_menu else { assert false; return }
+    assert menu.todo_id == "todo-1" && menu.long_press
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    let menu_root = "surface/todo-actions/place/panel/items"
+    assert h.find("$menu_root/rename/action").is_some()
+    assert h.find("$menu_root/new-thread/action").is_some()
+    assert h.find("$menu_root/delete/action").is_some()
+    assert h.speak("$menu_root/rename/action").contains("Rename")
+    assert h.speak("$menu_root/new-thread/action").contains("New thread from this to-do")
+    assert h.speak("$menu_root/delete/action").contains("Delete")
+    // Releasing the finger ends the hold before tapping a menu action.
+    h.input(.Up { x, y })
+    h.redraw()
+    assert h.model.notes.todo_press is .None
+    assert h.click("$menu_root/rename/action")
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.notes.todo_edit.todo_id == "todo-1"
+    assert h.model.notes.todo_edit.doc.value() == "Fix the flaky test"
+    assert h.scene.focused() == project_notes_todo_edit_id(h.model, 0)
+    let edit_path = "surface/notes-page/body/notes-panel/sheet/todos/rows/#0/edit/input"
+    assert h.find(edit_path).is_some()
+    // Typing replaces the preselected text, and Enter commits it.
+    h.input(.Commit { text: "Fix the focused test" })
+    h.redraw()
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    let .Some(entry) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert entry.todos[0].text == "Fix the focused test"
+    assert h.model.notes.todo_edit.todo_id.is_empty()
+}
+
+test "editor fields edit prose, toggle marks over a selection and seed a new thread" {
+    let doc = notes_doc("Notes example")
+    let model = provide { std.sys.Host } { notes_ready(.Desktop, false, doc, "[]")? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    notes_draw(mut h)
+    let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
+    assert h.find(field).is_some()
+    h.input(.Focus(hero.scene.id(field)))
+    h.redraw()
+    assert h.model.notes.has_active && h.model.notes.active_block == 0u64
+    h.input(.Commit { text: " edited" })
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Notes example edited"
+    let .Some(entry) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert entry.doc.contains("Notes example edited")
+    assert h.model.notes.store.is_dirty("project-fixture-001")
+    let cmds = ui.Cmds.new<Msg>()
+    let selection = ui.FieldChange {
+        operation: .Select,
+        selection: ui.FieldSelection { anchor: 0u64, caret: 5u64 }
+    }
+    h.model.project_notes_action(.FieldEdit {
+        index: 0u64, generation: h.model.notes.generation, change: move selection
+    }, mut cmds)
+    h.redraw()
+    let _ = h.settle(90)
+    let bubble = "surface/workspace/notes-panel/sheet/editor/bubble-wrap/bubble"
+    assert h.find("$bubble/bold/action").is_some()
+    assert h.find("$bubble/italic/action").is_some()
+    assert h.find("$bubble/new-thread/action").is_some()
+    assert h.click("$bubble/bold/action")
+    h.redraw()
+    let bold_doc = h.model.notes.doc_root
+    assert bold_doc.content[0].content.len() == 2u64
+    assert bold_doc.content[0].content[0].text == "Notes"
+    assert bold_doc.content[0].content[0].marks.len() == 1u64
+    assert bold_doc.content[0].content[0].marks[0].kind == "bold"
+    assert h.model.notes.blocks[0].text == "Notes example edited"
+    assert h.click("$bubble/italic/action")
+    h.redraw()
+    assert h.model.notes.doc_root.content[0].content[0].marks.len() == 2u64
+    assert h.click("$bubble/new-thread/action")
+    h.redraw()
+    assert h.model.page == .Draft
+    assert h.model.composer.current.doc.value() == "Notes"
+    let seed = h.model.notes.seeds.seed("project-fixture-001")
+    assert seed is .Some(value) && value.text == "Notes"
+}
+
+test "conflict banner keeps the draft and reload restores saved notes" {
+    let doc = notes_doc("Saved note")
+    let model = provide { std.sys.Host } { notes_ready(.Desktop, false, doc, "[]")? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    notes_draw(mut h)
+    let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
+    h.input(.Focus(hero.scene.id(field)))
+    h.redraw()
+    h.input(.Commit { text: " local" })
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Saved note local"
+    h.model.notes.store.flush(mut h.model.connection, "project-fixture-001")
+    let taken = h.model.connection.take()
+    let .Some(req) = taken else { assert false; return }
+    assert req.operation == "project-notes-write"
+    let conflict = notes_error_body("project_notes_conflict", "Project notes changed elsewhere.")
+    assert h.model.connection.accept(req, 409, conflict, "")
+    h.model.update_project_notes()
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Saved note local"
+    let banner = "surface/workspace/notes-panel/sheet/conflict/banner"
+    assert h.find("$banner/reload/action").is_some()
+    assert h.speak("$banner/message").contains("changed elsewhere")
+    assert h.click("$banner/reload/action")
+    h.redraw()
+    let read = h.model.connection.take()
+    let .Some(reload) = read else { assert false; return }
+    assert reload.operation == "project-notes-read" && reload.method == "GET"
+    assert h.model.connection.accept(reload, 200,
+        notes_read_body(notes_doc("Fresh saved note"), "[]", "rev-2"), "")
+    h.model.update_project_notes()
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Fresh saved note"
+    assert h.find("surface/workspace/notes-panel/sheet/conflict").is_none()
+    let .Some(entry) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert !entry.conflict && entry.doc.contains("Fresh saved note")
+}
+
+test "model ticks persist debounced edits and failed saves surface dismissible toasts" {
+    let doc = notes_doc("Draft")
+    let model = provide { std.sys.Host } { notes_ready(.Desktop, false, doc, "[]")? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    notes_draw(mut h)
+    let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
+    h.input(.Focus(hero.scene.id(field)))
+    h.redraw()
+    h.input(.Commit { text: " saved" })
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Draft saved"
+    assert h.model.notes.store.is_dirty("project-fixture-001")
+    let due = h.model.notes_deadline()
+    assert due != 0u64
+    h.model.tick_reads(due)
+    let taken = h.model.connection.take()
+    let .Some(req) = taken else { assert false; return }
+    assert req.operation == "project-notes-write" && req.method == "POST"
+    assert h.model.connection.accept(req, 200, notes_saved_body(notes_doc("Draft saved"), "rev-2"), "")
+    h.model.update_project_notes()
+    assert !h.model.notes.store.is_dirty("project-fixture-001")
+    h.redraw()
+    h.input(.Focus(hero.scene.id(field)))
+    h.redraw()
+    h.input(.Commit { text: " fails" })
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Draft saved fails"
+    h.model.notes.store.flush(mut h.model.connection, "project-fixture-001")
+    let second = h.model.connection.take()
+    let .Some(write) = second else { assert false; return }
+    assert h.model.connection.accept(write, 500, notes_error_body("database_error", "save failed"), "")
+    h.model.update_project_notes()
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.model.notes.toasts.len() == 1u64
+    assert h.model.notes.toasts[0].title == "save failed"
+    let toast = "surface/notes-toast/messages/project-notes-1"
+    assert h.find("$toast/close/action").is_some()
+    assert h.click("$toast/close/action")
+    h.redraw()
+    assert h.model.notes.toasts.is_empty()
+    // The failed draft stays local and editable.
+    let .Some(entry) = h.model.notes.store.entry("project-fixture-001") else { assert false; return }
+    assert entry.doc.contains("Draft saved fails")
+    assert h.model.notes.store.is_dirty("project-fixture-001")
+}
+
+test "compact notes page exposes the header, project picker and back action" {
+    let model = provide { std.sys.Host } { notes_ready(.Browser, true, "null", "[]")? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    notes_draw(mut h)
+    assert h.find("surface/notes-page").is_some()
+    assert h.find("surface/workspace").is_none()
+    let back = "surface/notes-page/header/back/action"
+    assert h.speak(back).contains("Return to app")
+    assert h.speak("surface/notes-page/header/title").contains("Notes")
+    let picker = "surface/notes-page/picker-bar/picker/action"
+    assert h.find(picker).is_some()
+    assert h.speak(picker).contains("Project")
+    assert h.click(picker)
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    assert h.model.notes.project_picker
+    assert h.find("surface/notes-picker/place/panel/list/#0/choose/action").is_some()
+    assert h.speak("surface/notes-picker/place/panel/list/#0/choose/action").contains("Fixture Project")
+    h.key(.Escape)
+    h.redraw()
+    let _ = h.settle(90)
+    assert !h.model.notes.project_picker && h.model.notes.open
+    assert h.click(back)
+    h.redraw()
+    assert !h.model.notes.open && !h.model.notes.mobile
+}
+
+test "notes panel docks at wide desktop sizes, overlays when narrower, swaps and resizes" {
+    let model = provide { std.sys.Host } { notes_ready(.Desktop, false, notes_doc("Section"), "[]")? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    notes_draw(mut h)
+    assert h.find("surface/workspace/notes-panel").is_some()
+    assert h.find("surface/notes-overlay/place/panel/notes-panel").is_none()
+    let divider = "surface/workspace/notes-panel/sheet/divider"
+    let swap = "$divider/center/swap/action"
+    assert h.find(swap).is_some()
+    let .Some(before) = h.find(divider) else { assert false; return }
+    h.input(.Move { x: before.x + before.w * 0.25, y: before.y + before.h * 0.5 })
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.click(swap)
+    h.redraw()
+    let _ = h.settle(120)
+    assert !h.model.notes.notes_first
+    let ratio_after_swap = h.model.notes.top_ratio
+    assert ratio_after_swap > 0.35 && ratio_after_swap < 0.45
+    let .Some(split) = h.find(divider) else { assert false; return }
+    let x = split.x + split.w * 0.25
+    let y = split.y + split.h * 0.5
+    h.input(.Down { x, y })
+    h.redraw()
+    h.input(.Move { x, y: y + 80.0 })
+    h.redraw()
+    h.input(.Up { x, y: y + 80.0 })
+    h.redraw()
+    assert h.model.notes.top_ratio > ratio_after_swap
+    let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
+    h.input(.Focus(hero.scene.id(field)))
+    h.redraw()
+    h.input(.Commit { text: " edited" })
+    h.redraw()
+    assert h.model.notes.store.is_dirty("project-fixture-001")
+    // A narrower desktop can no longer fit the docked 520pt panel beside main.
+    h.input(.Resize { width: 1280.0, height: 800.0 })
+    notes_draw(mut h)
+    assert h.find("surface/workspace/notes-panel").is_none()
+    assert h.find("surface/notes-overlay/place/panel/notes-panel/sheet").is_some()
+    assert h.model.notes.live_root == hero.scene.id("surface/notes-overlay/place/panel/notes-panel")
+    // Closing flushes through the scheduled write and returns focus state.
+    h.key(.Escape)
+    h.redraw()
+    assert !h.model.notes.open
+    let written = h.model.connection.take()
+    let .Some(req) = written else { assert false; return }
+    assert req.operation == "project-notes-write"
+}
+
+test "scope and permission guards stop stale edits and surface save failures" {
+    let model = provide { std.sys.Host } { notes_ready(.Desktop, false, notes_doc("Scoped"), "[]")? }
+    let stale_generation = model.notes.generation
+    model.connection.scopes = protocol.scope_bit("session:read")
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    notes_draw(mut h)
+    let field = "surface/workspace/notes-panel/sheet/editor/blocks/#0/line/input"
+    h.input(.Focus(hero.scene.id(field)))
+    h.redraw()
+    h.input(.Commit { text: " changed" })
+    h.redraw()
+    assert h.model.notes.blocks[0].text == "Scoped changed"
+    h.model.notes.store.flush(mut h.model.connection, "project-fixture-001")
+    h.model.update_project_notes()
+    h.redraw()
+    let _ = h.settle(90)
+    assert h.model.notes.toasts.len() == 1u64
+    assert h.model.notes.toasts[0].title == "Couldn't save project notes."
+    let cmds = ui.Cmds.new<Msg>()
+    let change = ui.FieldChange {
+        operation: .Type, text: " stale",
+        selection: ui.FieldSelection { anchor: 15u64, caret: 15u64 }
+    }
+    // Wrong generation is ignored even while the same project stays open.
+    h.model.reset_project_notes_editor()
+    h.model.project_notes_action(.FieldEdit {
+        index: 0u64, generation: stale_generation, change: move change
+    }, mut cmds)
+    assert h.model.notes.blocks.is_empty()
+    h.model.sync_notes_from_store()
+    assert h.model.notes.blocks[0].text == "Scoped changed"
+}
