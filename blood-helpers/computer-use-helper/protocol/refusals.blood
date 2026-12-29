@@ -1,0 +1,24 @@
+namespace computer_use
+
+// Wire text which the MCP client presents verbatim.
+priv const BACKGROUND_RECOVERY_HINT: str = "Use find_elements + invoke_element / set_element_value instead: element actions stay in the background and reach this window without focusing, raising, or activating it. If no element here can do the job, stop and tell the user what you need rather than taking over their desktop."
+priv const CONTEXT_MENU_HINT: str = "Open the menu through the element instead: find_elements for the node under this point, then invoke_element with action \"context_menu\" only if that node's actions list includes it. If it does not, say so rather than taking over the user's desktop."
+priv const ELEMENT_SCROLL_HINT: str = "On macOS, scroll by revealing an element: find_elements for the node you want in view, then invoke_element with action \"scroll\" on that node even if its actions list omits it — the host walks up to whatever can actually scroll. Do not call it on the scroll container, where it does nothing and reports verified:\"unchanged\". On Windows and Linux, use a node whose find_elements actions list includes scroll. If nothing here can be revealed that way, say so instead of taking over the user's desktop."
+
+priv fn window_minimized() -> Refusal {
+    Refusal { code: "window_minimized",
+        reason: "The target window is minimized; background input cannot reach it.",
+        hint: "Use invoke_element / set_element_value, which work on a minimized window wherever the app exposes accessibility and keep the desktop untouched. Restoring the window takes the user's focus, so ask them for it rather than doing it." }
+}
+
+priv fn stale_snapshot() -> Refusal {
+    Refusal { code: "stale_snapshot",
+        reason: "The element id belongs to a snapshot that is no longer cached.",
+        hint: "Call find_elements (or get_window_state with include_text:true) again and use the fresh element ids." }
+}
+
+priv fn screen_locked() -> Refusal {
+    Refusal { code: "screen_locked",
+        reason: "The desktop is locked, so foreground input would land on the lock screen instead of the target window.",
+        hint: "Ask the user to unlock the screen and wait; do not retry until they do. A locked desktop exposes no window content or controls, so no background action can substitute: captures come back blank and the accessibility tree is reduced to an app proxy with only the menu bar. Background coordinate events are still accepted by the OS, but their effect cannot be observed." }
+}

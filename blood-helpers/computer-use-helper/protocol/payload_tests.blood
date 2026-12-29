@@ -1,0 +1,73 @@
+namespace computer_use
+
+test "screenshots up to four MiB are inline and the very next byte streams" {
+    let tiny = image_payload("x",[0xffu8,0,1],"y")
+    assert tiny.prefix == "x/wABy" && tiny.image.is_empty() && tiny.suffix.is_empty()
+    let exact = image_payload("[",Vec.filled<u8>(4194304,0),"]")
+    assert exact.image.is_empty() && exact.suffix.is_empty()
+    assert exact.prefix.len() == 5592410 && exact.prefix.ends_with("==]")
+    let large = image_payload("[",Vec.filled<u8>(4194305,17),"]")
+    assert large.prefix == "[" && large.image.len() == 4194305 && large.suffix == "]"
+    let output = wrap_payload("before",move large,"after")
+    assert output.prefix == "before[" && output.suffix == "]after"
+    assert payload_size(output) == 5592421
+    let frame = framed_reply(move output,false)
+    assert frame.body.suffix == "]after\n" && payload_size(frame.body) == 5592422
+    let small = framed_reply(Payload { prefix: "hello" },false)
+    assert small.body.prefix == "hello\n" && payload_size(small.body) == 6
+}
+
+test "screen chunks use complete base64 triples and only pad at the end" {
+    for padding in 0u64..3 {
+        let bytes = Vec.filled<u8>(786432+padding,255)
+        bytes[786431] = 3
+        if padding > 0 { bytes[786432] = 128 }
+        // The writer reuses one buffer, so a short tail leaves old bytes behind it.
+        let block = block_buffer(bytes)
+        assert block.len() == 1048576
+        let (used,size) = encode_block(bytes,0,mut block.slice_mut(0,block.len()))
+        assert used == 786432 && size == 1048576 && block[1048575] != '='
+        let actual = std.text.from_utf8_lossy(block[0..size])
+        if used < bytes.len() {
+            let (last,tail) = encode_block(bytes,used,mut block.slice_mut(0,block.len()))
+            assert last == padding && tail == 4 && block[3] == '='
+            actual.push(std.text.from_utf8_lossy(block[0..tail]))
+        }
+        let expected = ""
+        std.enc.push_base64(mut expected,bytes,bytes.len(),.Standard)
+        assert actual == expected
+    }
+}
+
+test "image output accounting includes metadata and the NDJSON terminator" {
+    assert image_fits(0,0) && image_fits(1,67108859)
+    assert !image_fits(1,67108860) && !image_fits(2,67108860)
+    assert image_fits(50331645,3) && !image_fits(50331645,4)
+    assert !image_fits(50331648,0) && !image_fits(std.u64.MAX,1)
+}
+
+test "a screenshot that cannot fit the host buffer fails before emitting its prefix" {
+    let data = Vec.filled<u8>(50331645,0)
+    let item = Payload { prefix: "\"", image: move data, suffix: "\"" }
+    let reply = response(87,move item)
+    assert reply.image.is_empty() && reply.suffix.is_empty()
+    assert reply.prefix == error_line(.Some(87),oversized_image())
+    assert reply.prefix.contains("\"code\":\"capture_failed\"")
+}
+
+test "the host limit covers the envelope, image, tree and newline exactly" {
+    for extra in 0u64..2 {
+        // The accessibility tree follows the image, so it lives in suffix.
+        let image = Vec.filled<u8>(50331000,0)
+        let used = success_prefix(87).len() + base64_size(50331000) + 1
+        let tree = " ".repeat(REPLY_BYTES - 1 - used + extra)
+        let reply = response(87,Payload { image: move image, suffix: tree })
+        if extra == 0 {
+            let line = framed_reply(move reply,false)
+            assert payload_size(line.body) == REPLY_BYTES
+        } else {
+            assert reply.prefix == error_line(.Some(87),oversized_image())
+            assert reply.image.is_empty() && reply.suffix.is_empty()
+        }
+    }
+}

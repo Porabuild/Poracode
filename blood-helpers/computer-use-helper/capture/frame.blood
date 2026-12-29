@@ -1,0 +1,71 @@
+namespace computer_use
+
+priv const LOCK_MESSAGE: str = "The desktop is locked, so macOS renders no window content and every capture path returns a blank image. The accessibility tree is no substitute while locked: it is reduced to an app proxy exposing only the menu bar. Ask the user to unlock the screen and retry then."
+priv const SCK_TIMEOUT: str = "screen_capture_kit_unavailable: ScreenCaptureKit did not respond within the capture timeout, so this window was captured with the legacy CGWindowListCreateImage path. Later captures in this helper process skip ScreenCaptureKit entirely."
+priv const RECORDING_MESSAGE: str = "Screen Recording permission is required to capture macOS windows."
+
+priv struct Frame {
+    handle: u64, size: Rect = Rect {}, method: str = "", notes: Vec<str> = []
+}
+
+priv fn capture_error(message: str) -> Failure {
+    Failure { code: "capture_failed", message: message.clone() }
+}
+
+priv fn frame_error(handle: u64, status: i32) -> Failure needs { Desktop } {
+    if status == -3 { return stale_window() }
+    let text = [0u8;1024]
+    let n = Desktop.frame_error(handle,mut text)
+    let message = if n > 0 { std.text.from_utf8_lossy(text[0..n]) }
+        else if status == -4 { RECORDING_MESSAGE } else { "Window capture failed." }
+    Failure { code: if status == -4 { "permission_denied" } else { "capture_failed" }, message }
+}
+
+priv fn capture_path(info: Session, healthy: bool, mac: bool) -> i32 fails { Failure } {
+    if !mac { return 0 }
+    if !info.recording { fail Failure { code: "permission_denied", message: RECORDING_MESSAGE } }
+    if info.locked { fail capture_error(LOCK_MESSAGE) }
+    if healthy { 1 } else { 2 }
+}
+
+priv fn capture_frame(b: Backend, w: Window, token: u64) -> Frame needs { Desktop, Tokens } fails { Failure } {
+    check_cancel(token)?
+    let mac = w.source == "cg"
+    let path = capture_path(probe(b.persistent),!b.sck_timeout.load(.Acquire),mac)?
+    let handle = Desktop.frame()
+    if handle == 0 { fail capture_error("Cannot allocate frame.") }
+    errdefer Desktop.drop_frame(handle)
+    let f = Frame { handle }
+    let status = Desktop.grab(handle,w.info,path,token,mut f.size)
+    check_cancel(token)?
+    if path == 1 && status < 0 && status != -4 {
+        let first = frame_error(handle,status)
+        let timeout = status == -2
+        let absent = status == -5
+        if timeout { b.sck_timeout.store(true,.Release) }
+        check_cancel(token)?
+        status = Desktop.grab(handle,w.info,2,token,mut f.size)
+        check_cancel(token)?
+        if !absent && !timeout {
+            if status < 0 { fail first }
+            f.notes.push("screen_capture_kit_failed: ${first.message}")
+        }
+    }
+    if status < 1 { fail frame_error(handle,status) }
+    if status == 2 && b.sck_timeout.load(.Acquire) { f.notes.push(SCK_TIMEOUT.clone()) }
+    if status == 6 { f.notes.push("visible_region_only") }
+    f.method = match status {
+        1 => "screen_capture_kit", 2 => "cg_window", 3 => "print_window",
+        4 => "windows_graphics_capture", 5 => "x_composite", _ => "portal"
+    }
+    f
+}
+
+priv fn load_frame(width: i32, height: i32, bgra: [u8]) -> Frame needs { Desktop } fails { Failure } {
+    let handle = Desktop.frame()
+    if handle == 0 || Desktop.load(handle,width,height,bgra) != 1 {
+        Desktop.drop_frame(handle)
+        fail capture_error("frame buffer size mismatch")
+    }
+    Frame { handle, size: Rect { width, height }, method: "test" }
+}

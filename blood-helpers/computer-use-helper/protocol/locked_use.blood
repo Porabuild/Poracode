@@ -1,0 +1,35 @@
+namespace computer_use
+
+priv struct GuardOptions {
+    thread: str = "", title: str = TITLE, subtitle: str = SUBTITLE,
+    dim: bool = false, limit_ms: f64 = 900000.0, reason: str = ""
+}
+
+priv fn valid_thread(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 { continue }
+        if c != 95 && c != 46 && c != 58 && c != 45 { return false }
+    }
+    true
+}
+
+priv fn overlay(value: str, fallback: str) -> str {
+    let cleaned = ""
+    let count: u64 = 0
+    for scalar in value.chars() {
+        if scalar < 32 || (scalar >= 127 && scalar <= 159) { continue }
+        cleaned.push(std.text.from_scalar(scalar))
+        count += 1
+        if count == 200 { break }
+    }
+    let text = wire.trim(cleaned)
+    if text.is_empty() { fallback.clone() } else { text[0..text.len()].clone() }
+}
+
+priv fn validate_begin(mut opt: GuardOptions) fails { wire.Invalid } {
+    if !valid_thread(opt.thread) { fail wire.Invalid { reason: "threadId must be 1-128 characters of [A-Za-z0-9_.:-]" } }
+    if opt.limit_ms <= 0.0 { fail wire.Invalid { reason: "maxSessionMs must be a positive number" } }
+    opt.limit_ms = std.num.clamp(opt.limit_ms.to_u64(), 5000, 3600000).to_f64()
+}

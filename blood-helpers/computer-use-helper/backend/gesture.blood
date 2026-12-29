@@ -1,0 +1,111 @@
+namespace computer_use
+
+@repr(C)
+priv struct Gesture {
+    window: WindowInfo, start: Point,
+    x: f64, y: f64, dx: f64, dy: f64,
+    kind: u32, foreground: u32, button: u32, count: u32, modifiers: u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Report { target: i64 = 0, notes: u32 = 0, detail: u32 = 0 }
+
+priv fn token_code(key: str) -> u32 {
+    let names = ["return","tab","escape","space","backspace","delete","insert","capslock",
+        "left","up","right","down","home","end","pageup","pagedown","period","comma","slash","minus","plus"]
+    for i in 0..names.len() {
+        if key == names[i] { return 0x110000 + i.to_u32() }
+    }
+    if key.starts_with("kp_") { return 0x110040 + (key.byte(3) - 48).to_u32() }
+    if key.starts_with("f") && key.len() > 1 { return 0x110020 + (std.num.parse_u64(key[1..key.len()]) ?? 1).to_u32() - 1 }
+    std.text.decode_char(key,0).c
+}
+
+priv fn gesture(w: WindowInfo, action: str, i: Input) -> Gesture {
+    let p = i.pointer
+    Gesture {
+        window: w, start: screen_point(w.frame,p.x,p.y),
+        x: p.x, y: p.y, dx: p.dx, dy: p.dy,
+        kind: match action {
+            "click" => 1, "scroll" => 2, "drag" => 3, "type_text" => 4, "press_key" => 5, _ => 0
+        },
+        foreground: if i.foreground || action == "activate_window" { 1 } else { 0 },
+        button: if p.button == "right" { 1 } else if p.button == "middle" { 2 } else { 0 },
+        count: p.count.to_u32(), modifiers: i.chord.modifiers
+    }
+}
+
+priv fn single_left(action: str, p: Pointer) -> bool {
+    action == "click" && p.button == "left" && p.count == 1.0
+}
+
+priv fn pointer_operation(action: str) -> bool {
+    action == "click" || action == "scroll" || action == "drag"
+}
+
+priv fn preflight(w: Window, action: str, i: Input, info: Session) -> Option<Refusal> {
+    let active = i.foreground || action == "activate_window"
+    if active && (info.locked || info.active) { return .Some(screen_locked()) }
+    if w.source == "cg" && action != "activate_window" && !info.accessible { return .Some(permission_refusal(false)) }
+    if w.source == "atspi" && !active {
+        let kind = if pointer_operation(action) { "pointer" } else { "keyboard" }
+        return .Some(background_unavailable("This window requires foreground $kind input."))
+    }
+    .None
+}
+
+priv fn event_delivery(w: Window, g: Gesture, report: Report, info: Session, verify: str) -> Delivery {
+    let d = if g.foreground != 0 { Delivery { route: "input", foreground: true } }
+        else if w.source == "win32" { Delivery { route: "message" } }
+        else { Delivery { route: "event", target: .Some(Target { kind: w.source.clone(), id: "${report.target}" }) } }
+    if report.notes & 1 != 0 { d.notes.push("in_app_focus_changed") }
+    if report.notes & 4 != 0 { d.notes.push("focus_unknown") }
+    if report.notes & 8 != 0 { d.notes.push("context_menu_position_unreliable") }
+    if report.notes & 2 != 0 { d.notes.push("chromium_synthetic_input_may_be_ignored") }
+    if report.notes & 16 != 0 { d.notes.push("modifiers_in_event_only") }
+    if report.notes & 32 != 0 {
+        d.route = "accessibility"
+        if w.source == "win32" { d.target = .Some(Target { kind: "uia", id: "focused" }) }
+    }
+    if report.notes & 64 != 0 { d.verified = "confirmed" }
+    if report.notes & 128 != 0 { d.notes.push("wayland_portal_fallback") }
+    if info.locked { d.notes.push("screen_locked") }
+    if w.source == "x11" && g.kind >= 4 && verify == "effect" { d.notes.push("effect_verification_unavailable") }
+    d
+}
+
+priv fn raw_event(w: Window, action: str, i: Input, info: Session, token: u64) -> Delivery
+    needs { Desktop, Tokens } fails { Failure, Refusal } {
+    let g = gesture(w.info,action,i)
+    let path: Vec<Point> = []
+    if action == "drag" {
+        // The portal resolves the live window origin after consent. Its
+        // drag path stays window-relative until that point.
+        let frame = if w.source == "atspi" { Rect {} } else { w.info.frame }
+        let start = screen_point(frame,i.pointer.x,i.pointer.y)
+        let end = screen_point(frame,i.pointer.to_x,i.pointer.to_y)
+        path = interpolate(start,end,drag_steps(start,end,i.pointer.steps))
+    }
+    let keys: Vec<u32> = []
+    for key in i.chord.keys { keys.push(token_code(key)) }
+    check_cancel(token)?
+    let result = Report {}
+    let status = Desktop.send(g,w.title,i.text,keys,path,token,mut result)
+    if status != 0 {
+        check_cancel(token)?
+        if status == -1 { fail stale_window() }
+        if status == -6 { fail invalid(key_problem(i.chord.keys,result.detail)) }
+        if status == -15 && w.source == "win32" {
+            fail Failure { code: "permission_denied", message: "Focus did not reach the target window. The desktop may be locked or another secure surface may be active." }
+        }
+        if status == -16 { fail Failure { code: "internal", message: "Input delivery failed." } }
+        if status == -17 { fail invalid("pointer coordinate is outside the window") }
+        if w.source == "atspi" && (status == -3 || status == -14) {
+            let detail = native_detail(token)
+            if !detail.is_empty() { fail portal_refusal(status,detail) }
+        }
+        fail input_refusal(status,w.source)
+    }
+    event_delivery(w,g,result,info,i.verify)
+}

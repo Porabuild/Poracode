@@ -1,0 +1,23 @@
+namespace computer_use
+
+priv fn unavailable_action(what: str) -> Refusal {
+    Refusal { code: "capability_unavailable",
+        reason: "$what is not available on this platform.",
+        hint: "Use coordinate actions from the latest get_window_state screenshot instead." }
+}
+
+// Keep a provider declining a supported action distinct from a failed
+// transport. Status values are paired with the native declarations in tree.h.
+priv fn action_failure(status: i32, operation: str, detail: str) -> Refusal fails { Failure } {
+    match status {
+        -2 => unavailable_action("non-numeric value assignment for this AT-SPI element"),
+        -3 => fail Failure { code: "internal", message: detail.clone() },
+        -4 => Refusal { code: "element_action_unsupported",
+            reason: "UI Automation could not perform ${action_label(operation)}: $detail",
+            hint: "Refresh the accessibility tree and check the element's actions, or use a coordinate click." },
+        -5 => fail Failure { code: "permission_denied", message: "SetValue failed: $detail" },
+        -6 => fail Failure { code: "internal", message: "ValuePattern unavailable: $detail" },
+        -7 => unsupported(operation),
+        _ => stale_snapshot()
+    }
+}

@@ -10,6 +10,8 @@ const slots = [
   { slot: "credstore", dir: "credstore", platforms: everywhere },
   { slot: "usage-scanner", dir: "wsl-helpers/usage-scanner", platforms: everywhere },
   { slot: "relay", dir: "relay", platforms: everywhere },
+  // Staged for qualification only. The Rust host retains its existing default.
+  { slot: "computer-use", dir: "computer-use-helper", platforms: everywhere },
   { slot: "git-helper", dir: "wsl-helpers/git-helper", platforms: everywhere },
   { slot: "mcp-relay", dir: "wsl-helpers/mcp-relay", platforms: everywhere },
   { slot: "execd", dir: "execd", platforms: everywhere },

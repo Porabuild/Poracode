@@ -1,0 +1,101 @@
+namespace computer_use
+
+test "host reports unknown actions and preserves the exact recovery sentence" {
+    let .Err(error) = try input_of("unsupported","null") else { assert false; return }
+    assert error.code == "unknown_action" && error.message == "unknown action: unsupported"
+    assert stale_window().message == "Window is no longer available. Call list_windows or get_window for a fresh id and retry."
+    assert success(7,"true") == "{\"id\":7,\"ok\":true,\"result\":true}"
+    let r = error_line(.Some(4),cancelled())
+    assert r == "{\"id\":4,\"ok\":false,\"error\":\"request cancelled\",\"code\":\"cancelled\"}"
+}
+
+test "canonical input names and action enum spellings" {
+    let input = input_of("scroll","{\"window\":{\"id\":2},\"x\":0,\"y\":1,\"scrollX\":\"4\",\"scrollY\":-7}")?
+    assert input.pointer.dx == 4.0 && input.pointer.dy == -7.0
+    assert reason_of("scroll","{\"window\":{\"id\":2},\"x\":0,\"y\":1,\"scroll_x\":4,\"scroll_y\":-7}").contains("scrollX")
+    let actions = action_list(511)
+    assert std.text.join(action_list(319),",") == "invoke,toggle,select,expand,collapse,set_value,click"
+    assert std.text.join(action_list(3),",") == "invoke,toggle"
+    assert std.text.join(actions,",") == "invoke,toggle,select,expand,collapse,set_value,scroll,context_menu,click"
+    let labels = ["Invoke","Toggle","Select","Expand","Collapse","SetValue","Scroll","ContextMenu","Click"]
+    for j in 0..actions.len() {
+        assert action_label(actions[j]) == labels[j]
+        let raw = "{\"window\":{\"id\":17},\"action\":\"${actions[j]}\",\"element_id\":\"s1:1\"}"
+        assert action_mask(input_of("invoke_element",raw)?.operation) == (1u32 << j.to_u8())
+    }
+    let i = input_of("drag","{\"window\":{\"id\":7},\"from_x\":1,\"from_y\":2,\"to_x\":3,\"to_y\":4,\"steps\":6}")?
+    assert i.pointer.steps == .Some(6) && i.pointer.to_y == 4.0
+    assert input_of("type_text","{\"window\":{\"id\":1},\"text\":\"a\",\"mode\":\"foreground\"}")?.foreground
+    assert !input_of("type_text","{\"window\":{\"id\":1},\"text\":\"a\"}")?.foreground
+}
+
+test "key identity codes and modifier order are platform independent" {
+    assert token_code("F") == 70 && token_code("💡") == 0x1f4a1
+    assert token_code("return") == 0x110000 && token_code("plus") == 0x110014
+    assert token_code("f24") == 0x110037 && token_code("kp_9") == 0x110049
+    let c = chord("shift+CTRL+alt+super+a")?
+    assert c.modifiers == 15 && c.keys[0] == "a"
+}
+
+test "window resolution treats process boundaries, ambiguity and path separators explicitly" {
+    let windows: Vec<Window> = [example_window(1,"Editor"),example_window(2,"Dialog")]
+    assert (select_window(windows,WindowRef { id: 8, title: "Editor" },"darwin") ?? Window {}).info.id == 1
+    assert select_window(windows,WindowRef { id: 8, title: "Edit" },"darwin").is_none()
+    assert select_window(windows,WindowRef { id: 8, title: "editor" },"darwin").is_none()
+    assert app_leaf("C:\\Windows\\notepad.exe") == "notepad" && app_leaf("/Apps/Code.app") == "Code"
+    assert matches_app(windows[0],"") && matches_app(windows[0],"sample.app")
+    assert !matches_app(windows[0],"Another.app")
+}
+
+test "App catalog merges an installed name without mistaking a window title for an id" {
+    let active = group_apps([example_window(1,"Other App")])
+    let catalog: Vec<App> = [
+        App { id: "org.test.Editor", display: "Sample", running: false },
+        App { id: "org.test.Unique", display: "Other App", running: false }
+    ]
+    let result = merge_apps(move active,move catalog)
+    assert result.len() == 2 && result[0].id == "org.test.Editor" && result[0].windows.len() == 1
+    assert !result[1].running && result[1].windows.is_empty()
+    assert catalog_matches(result,"unique").len() == 1
+}
+
+test "native names retain distinct accessibility control roles" {
+    assert node_role("text",128) == "edit" && node_role("text",0) == "text"
+    assert node_role("entry",128) == "edit" && node_role("push button",0) == "button"
+    assert node_role("static text",128) == "edit"
+    for role in ["document web","document frame"] {
+        assert page_role("atspi",node_role(role,0))
+    }
+    for role in ["button","switch","group","pane","dialog","passwordtext","link","tree","tab","document"] {
+        assert canonical_role(role) == role
+    }
+    assert canonical_role("page tab") == "tab" && canonical_role("AXOutline") == "tree"
+    assert canonical_role("AXStaticText") == "text" && canonical_role("push button") == "button"
+    assert canonical_role("AXPopupButton") == "combobox" && canonical_role("check button") == "checkbox"
+}
+
+test "monitor and semantic flags cannot silently promote background delivery" {
+    let w = example_window(1,"Text")
+    let g = gesture(w.info,"press_key",Input {})
+    let result = event_delivery(w,g,Report { notes: 1, target: 1 },Session {},"fast")
+    assert result.notes.len() == 1
+    assert !result.foreground && result.notes[0] == "in_app_focus_changed"
+    w.source = "win32"
+    let posted = event_delivery(w,g,Report { notes: 2 },Session {},"fast")
+    assert posted.notes.len() == 1
+    assert posted.route == "message" && posted.notes[0] == "chromium_synthetic_input_may_be_ignored"
+    w.source = "atspi"
+    let portal = event_delivery(w,gesture(w.info,"press_key",Input { foreground: true }),Report { notes: 128 },Session {},"fast")
+    assert portal.notes.len() == 1
+    assert portal.foreground && portal.notes[0] == "wayland_portal_fallback"
+}
+
+test "click, scroll and drag refusals never replace a delivery with a takeover hint" {
+    assert BACKGROUND_RECOVERY_HINT.contains("find_elements") && BACKGROUND_RECOVERY_HINT.contains("invoke_element")
+    assert ELEMENT_SCROLL_HINT.contains("scroll") && CONTEXT_MENU_HINT.contains("context_menu")
+    for result in [screen_locked(),window_minimized(),stale_snapshot(),background_unavailable("dropped"),unsupported("invoke")] {
+        assert !result.hint.contains("activate_window") && !result.hint.contains("mode:\"foreground\"")
+    }
+    let r = refused(example_window(1,"T"),background_unavailable("dropped"))
+    assert r.contains("\"mode\":\"interactive\"") && r.contains("\"code\":\"background_unavailable\"")
+}

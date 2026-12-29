@@ -1,0 +1,10 @@
+namespace computer_use
+
+test "Start menu identities preserve Unicode and refuse blank names" {
+    let .Some(app) = start_app("{\"Name\":\"修正 🙂\",\"AppID\":\" Microsoft.Example!App \"}") else { assert false; return }
+    assert app.display == "修正 🙂" && app.id == "shell:AppsFolder\\Microsoft.Example!App"
+    assert !app.running && app.windows.is_empty()
+    assert start_app("{\"Name\":\" \",\"AppID\":\"n\"}").is_none()
+    assert start_app("{\"AppID\":2,\"Name\":\"example\"}").is_none()
+    assert start_app("malformed").is_none()
+}

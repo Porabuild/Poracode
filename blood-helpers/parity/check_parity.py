@@ -329,6 +329,13 @@ def main():
     parser.add_argument("--recorded", action="store_true", help="check the archived source-bound receipts without local binaries")
     parser.add_argument("helpers", nargs="*")
     args = parser.parse_args()
+    # This desktop helper has an ambient permission handshake, a pair of
+    # native Linux profiles, and a mutation-verified ledger. Keep those
+    # checks next to its source and leave the Rust host selection unchanged.
+    desktop = HERE.parent / "computer-use-helper/tests/parity.py"
+    if args.inventory and args.helpers == ["computer-use"]:
+        sp.run([sys.executable, desktop, "--inventory"], check=True)
+        return
     ledger = read_json(LEDGER) if LEDGER.exists() else {"version": 1, "helpers": {}}
     if args.inventory:
         update(ledger)
@@ -339,8 +346,19 @@ def main():
     evidence = args.evidence or (HERE / "evidence" if recorded else TMP / "evidence")
     print("Checking archived receipts against source" if recorded else "Checking run receipts and local binaries")
     platforms = args.platform or PLATFORMS
+    if not args.helpers or "computer-use" in args.helpers:
+        command = [sys.executable, desktop]
+        for system in platforms:
+            command.extend(["--platform", system])
+        if args.evidence:
+            command.extend(["--evidence", args.evidence])
+        if not recorded and SYSTEM in platforms:
+            command.extend(["--live", executable(RUST, "computer-use"), executable(BIN, "computer-use")])
+        sp.run(command, check=True)
+        if args.helpers and set(args.helpers) == {"computer-use"}:
+            return
     results = [check(h, ledger["helpers"][h], platforms, evidence, live=not recorded)
-               for h in args.helpers or HELPERS if set(platforms) & set(TARGETS[h])]
+               for h in args.helpers or HELPERS if h != "computer-use" and set(platforms) & set(TARGETS[h])]
     if not all(results):
         raise SystemExit("parity incomplete")
     print("100% of mapped obligations wired, tested and differentially verified on " + ", ".join(platforms))

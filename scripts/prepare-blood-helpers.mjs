@@ -40,6 +40,7 @@ import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { gitSha, isMain } from "./lib/native-helper-prepare.mjs";
 import { hello as verifyExecdHello } from "./prepare-execd.mjs";
 import { spec as chrome } from "./prepare-chrome-native-host.mjs";
+import { spec as computerUse } from "./prepare-computer-use-helper.mjs";
 import { spec as credstore } from "./prepare-credstore.mjs";
 import { spec as git } from "./prepare-git-helper.mjs";
 import { spec as hook } from "./prepare-hook.mjs";
@@ -79,6 +80,28 @@ function wslSpec(name, constant) {
 }
 
 const specs = {
+  // The v4 handshake omits the program name. Keep the helper's bare wire
+  // intact and include the identity only in the Blood artifact manifest.
+  "computer-use": {
+    ...computerUse,
+    verifyManifest(manifest, version) {
+      computerUse.verifyManifest(manifest, version);
+      assert.equal(manifest.helperVersion, readHelperCrateVersion(computerUse));
+      assert.equal(manifest.minClientProtocolVersion, 1);
+    },
+    validateHello(hello, path, version) {
+      computerUse.validateHello(hello, path, version);
+      assert.equal(hello.minClientProtocolVersion, 1);
+      assert.equal(hello.lockedUse?.supported, hello.platform === "darwin");
+      assert.equal(hello.lockedUse.active, false);
+      for (const flag of [hello.screenLocked, hello.lockedUse.signed, hello.lockedUse.paused])
+        assert.equal(typeof flag, "boolean");
+    },
+    manifestFields: (hello, version) => ({
+      helper: computerUse.binaryName,
+      ...computerUse.manifestFields(hello, version),
+    }),
+  },
   credstore,
   "git-helper": git,
   "mcp-relay": mcp,
@@ -110,6 +133,11 @@ export const pinnedManifests = {
 const hostArches = process.platform === "darwin" ? ["arm64", "x64"] : [process.arch];
 const destination = join(repoRoot, "resources/blood-helpers");
 
+function readHelperCrateVersion(spec) {
+  const crate = readFileSync(join(spec.crateRoot, "Cargo.toml"), "utf8");
+  return /^version\s*=\s*"([^"]+)"/mu.exec(crate)?.[1];
+}
+
 export function validateBloodHello(slot, hello, path, platform, arch) {
   const spec = specs[slot];
   const version = spec.expectedVersion();
@@ -119,8 +147,7 @@ export function validateBloodHello(slot, hello, path, platform, arch) {
     assert.equal(hello.platform, platform);
     assert.equal(hello.arch, arch);
   }
-  const crate = readFileSync(join(spec.crateRoot, "Cargo.toml"), "utf8");
-  assert.equal(hello.helperVersion, /^version\s*=\s*"([^"]+)"/mu.exec(crate)?.[1]);
+  assert.equal(hello.helperVersion, readHelperCrateVersion(spec));
   return spec.manifestFields(hello, version);
 }
 
@@ -137,12 +164,10 @@ export function checkLinks(path, platform, arch, slot) {
         { cwd: join(source, "scripts"), encoding: "utf8" },
       ),
     );
-    assert.deepEqual(
-      details,
-      { arch, static: slot !== "execd" },
-      "Invalid Linux linkage for " + slot,
-    );
-    if (slot === "execd") {
+    // The desktop backend links against the system display and accessibility libraries.
+    const gnu = slot === "execd" || slot === "computer-use";
+    assert.deepEqual(details, { arch, static: !gnu }, "Invalid Linux linkage for " + slot);
+    if (gnu) {
       const headers = execFileSync("readelf", ["-lW", path], { encoding: "utf8" });
       assert.match(
         headers,
@@ -352,13 +377,18 @@ if (isMain(import.meta.url)) {
   } else if (args[0] === "--check-host") {
     checkHostSelection(resolve(args[1]));
   } else if (blood.includeBlood(process.env, process.platform, process.arch)) {
-    if (!args.length)
+    if (!args.length) {
       execFileSync(
         process.execPath,
         ["scripts/heavy-run-gate.mjs", "--", python, "scripts/build-blood-helpers.py"],
         { cwd: repoRoot, stdio: "inherit" },
       );
-    else assert.deepEqual(args, ["--from-bin"]);
+      execFileSync(
+        process.execPath,
+        ["scripts/heavy-run-gate.mjs", "--", python, "blood-helpers/computer-use-helper/stage.py"],
+        { cwd: repoRoot, stdio: "inherit" },
+      );
+    } else assert.deepEqual(args, ["--from-bin"]);
     publishBlood(join(repoRoot, "resources"), assemble);
     console.log("Verified Blood helpers in " + destination);
   }

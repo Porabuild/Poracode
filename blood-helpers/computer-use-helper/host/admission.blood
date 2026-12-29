@@ -1,0 +1,56 @@
+namespace computer_use
+
+priv const REQUEST_BYTES: u64 = 67108864
+priv const QUEUED_REQUESTS: u64 = 2048
+priv const END_BYTES: u64 = 1024
+
+@derive(Copy)
+priv enum Admission { Input, Passive, ReservedEnd }
+
+priv struct Registry {
+    active: Map<u64,u64> = Map.new(), serial: u64 = 0,
+    disconnected: bool = false, bytes: u64 = 0, reserved_end: Option<Job> = .None,
+    input: std.VecDeque<Job> = std.VecDeque.new<Job>(),
+    passive: std.VecDeque<Job> = std.VecDeque.new<Job>()
+}
+
+priv fn request_bytes(r: Request) -> u64 { r.action.len().saturating_add(r.input.len()) }
+
+// Check under the registry lock before assigning a sequence or allocating
+// a token. The reader must still be able to reach cancel and shutdown when
+// both workers are busy. One compact end request can bypass a full queue.
+priv fn admission(state: Registry, r: Request) -> Admission fails { Failure } {
+    let id = r.id
+    if state.disconnected { fail cancelled() }
+    if state.active.contains(id) { fail invalid("request id $id is already active") }
+    if state.input.len() + state.passive.len() >= QUEUED_REQUESTS ||
+        request_bytes(r) > REQUEST_BYTES - state.bytes {
+        if r.action == "locked_use_end" && r.input.len() <= END_BYTES && state.reserved_end.is_none() {
+            return .ReservedEnd
+        }
+        fail Failure { code: "internal",
+            message: "Computer-use request queue is full. Retry after a pending request completes." }
+    }
+    if changing(r.action) { .Input } else { .Passive }
+}
+
+priv fn queue_request(mut state: Registry, move request: Request, token: u64, guard_epoch: u64, target: Admission) {
+    state.active.insert(request.id,token)
+    state.serial += 1
+    if !(target is .ReservedEnd) { state.bytes += request_bytes(request) }
+    let job = Job { request: move request, token, serial: state.serial, guard_epoch }
+    match target {
+        .Input => state.input.push_back(move job),
+        .Passive => state.passive.push_back(move job),
+        .ReservedEnd => { state.reserved_end = .Some(move job) }
+    }
+}
+
+priv fn next_job(mut state: Registry, input: bool) -> Option<Job> {
+    if !input && state.reserved_end.is_some() {
+        return std.mem.replace(mut state.reserved_end,Option<Job>.None)
+    }
+    let next = if input { state.input.pop_front() } else { state.passive.pop_front() }
+    if next is .Some(job) { state.bytes -= request_bytes(job.request) }
+    next
+}

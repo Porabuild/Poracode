@@ -1,0 +1,75 @@
+namespace computer_use
+
+priv struct Entry {
+    name: str = "", command: str = "", class_name: str = "", try_exec: str = "",
+    application: bool = false, hidden: bool = false, dbus: bool = false
+}
+
+priv fn desktop_entry(text: str) -> Option<Entry> {
+    let found = false
+    let entry = Entry {}
+    for raw in std.text.split(text,"\n") {
+        let line = trimmed(raw)
+        if line.starts_with("[") && line.ends_with("]") {
+            if found { break }
+            found = line == "[Desktop Entry]"
+            continue
+        }
+        if !found || line.starts_with("#") { continue }
+        let eq = std.bytes.find_byte(line,0,line.len(),61)
+        if eq == line.len() { continue }
+        let value = trimmed(line[eq+1..line.len()].clone())
+        match line[0..eq] {
+            "Name" => { entry.name = move value },
+            "Type" => { entry.application = value == "Application" },
+            "NoDisplay" | "Hidden" => { entry.hidden = entry.hidden || ascii_lower(value) == "true" },
+            "DBusActivatable" => { entry.dbus = ascii_lower(value) == "true" },
+            "Exec" => { entry.command = move value },
+            "StartupWMClass" => { entry.class_name = move value },
+            "TryExec" => { entry.try_exec = move value },
+            _ => {}
+        }
+    }
+    if entry.name.is_empty() || entry.hidden || !entry.application || (!entry.dbus && entry.command.is_empty()) { return .None }
+    .Some(entry)
+}
+
+priv fn desktop_app(path: str, mut buffer: Vec<u8>) -> Option<Entry> needs { Desktop } {
+    if buffer.is_empty() { buffer = Vec.filled<u8>(1048576,0) }
+    let size = Desktop.app_file(path,mut buffer.slice_mut(0,buffer.len()))
+    if size <= 0 || size > 1048576 { return .None }
+    let text = std.text.from_utf8_slice(buffer[0..size.to_u64()]) catch { std.Malformed { .. } => return .None }
+    let entry = desktop_entry(text)?
+    if !entry.try_exec.is_empty() && Desktop.executable(entry.try_exec) == 0 { return .None }
+    .Some(entry)
+}
+
+priv fn application_hints(path: str, entry: Entry) -> Vec<str> {
+    let result: Vec<str> = [wire.lowercase(entry.name),wire.lowercase(app_leaf(path))]
+    if !entry.class_name.is_empty() { result.push(wire.lowercase(entry.class_name)) }
+    if !entry.command.is_empty() {
+        let command = entry.command
+        if command.starts_with("\"") {
+            let end = std.bytes.find_byte(command,1,command.len(),34)
+            if end < command.len() { result.push(wire.lowercase(app_leaf(command[1..end]))) }
+        } else {
+            let words = wire.words(command)
+            if !words.is_empty() { result.push(wire.lowercase(app_leaf(words[0]))) }
+        }
+    }
+    result
+}
+
+priv fn launch_hints(path: str) -> Vec<str> needs { Desktop } {
+    if wire.platform() != "linux" || !path.starts_with("/") || !path.ends_with(".desktop") { return [] }
+    let buffer: Vec<u8> = []
+    let .Some(entry) = desktop_app(path,mut buffer) else { return [] }
+    application_hints(path,entry)
+}
+
+priv fn matches_hints(w: Window, hints: Vec<str>) -> bool {
+    for name in hints {
+        if !name.is_empty() && (matches_app(w,name) || wire.lowercase(w.name) == name) { return true }
+    }
+    false
+}

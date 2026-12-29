@@ -1,0 +1,148 @@
+namespace computer_use
+
+priv fn permission_refusal(element: bool) -> Refusal {
+    Refusal { code: "permission_denied",
+        reason: if element { "Accessibility permission is required to control macOS apps." }
+                else { "Accessibility permission is required to send macOS input." },
+        hint: "Grant Accessibility permission to Poracode in System Settings, then retry." }
+}
+
+priv fn unsupported(operation: str) -> Refusal {
+    let name = action_label(operation)
+    Refusal { code: "element_action_unsupported",
+        reason: "The element does not support the $name action.",
+        hint: "find_elements reports each node's real \u{60}actions\u{60} list — the tree text omits some of them — so check there for an action this node does support, or for a nearby node that supports the one you want." }
+}
+
+priv fn same_element(cached: Node, live: Node) -> bool {
+    if cached.role != live.role { return false }
+    if !cached.automation.is_empty() { cached.automation == live.automation } else { cached.name == live.name }
+}
+
+priv fn effect_seen(before: Node, after: Node, operation: str, value: str) -> bool {
+    match operation {
+        "scroll" => before.bounds.x != after.bounds.x || before.bounds.y != after.bounds.y,
+        "set_value" => after.flags & 64 != 0 && after.value == value,
+        "toggle" => before.value != after.value,
+        "expand" | "collapse" => after.flags & 16 != 0 && (after.flags & 8 != 0) == (operation == "expand"),
+        "invoke" | "select" | "click" => before.focused != after.focused || before.value != after.value || before.name != after.name,
+        _ => false
+    }
+}
+
+priv fn watchable(operation: str, before: Node, advertised: bool) -> bool {
+    match operation {
+        "context_menu" => false, "toggle" => advertised && before.flags & 64 != 0,
+        "scroll" => before.flags & 32 == 0,
+        _ => true
+    }
+}
+
+priv fn no_effect(operation: str, before: Node, after: Node) -> str {
+    match operation {
+        "toggle" | "scroll" => "unchanged",
+        "expand" | "collapse" => if after.flags & 16 != 0 { "unchanged" } else { "unverified" },
+        "set_value" => if before.value == after.value { "unchanged" } else { "unverified" },
+        _ => "unverified"
+    }
+}
+
+priv fn observe_element(tree: u64, before: Node, operation: str, value: str, advertised: bool, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } {
+    if !watchable(operation,before,advertised) { return "unverified" }
+    let deadline = wire.milliseconds() + 600
+    let buffer = Vec.filled<u8>(256,0)
+    // The operation has already succeeded. An immediate effect remains
+    // evidence even if the request was cancelled during that operation.
+    // Only the first read is unconditional. All retries are interruptible.
+    let sample_token: u64 = 0
+    loop {
+        let .Some(after) = read_node(tree,before.slot,true,sample_token,mut buffer) else { return "unverified" }
+        if effect_seen(before,after,operation,value) { return "confirmed" }
+        if Tokens.stopped(token) != 0 { return "unverified" }
+        if wire.milliseconds() >= deadline { return no_effect(operation,before,after) }
+        sample_token = token
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+priv fn allowed_operation(n: Node, op: str, source: str) -> bool {
+    if source == "ax" && op == "scroll" { return true }
+    if op == "click" && source == "atspi" && n.actions.contains("invoke") { return true }
+    if op == "toggle" && source == "ax" && n.actions.contains("invoke") { return true }
+    n.actions.contains(op)
+}
+
+priv fn element_action(b: Backend, w: Window, i: Input, setting: bool, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let source = source_for(w)
+    if source == "ax" && !probe(b.persistent).accessible { return refused(w,permission_refusal(true)) }
+    if source == "uia" {
+        let security = Desktop.win_probe(w.info)
+        if security == -1 { return refused(w,stale_snapshot()) }
+        if security != 0 { return refused(w,input_refusal(security,w.source)) }
+    }
+    let .Some(item) = pin_node(b,w.info,i.element) else { return refused(w,stale_snapshot()) }
+    defer Desktop.release_tree(item.handle)
+    let op = if setting { "set_value" } else { i.operation.clone() }
+    if !allowed_operation(item.node,op,source) || (!setting && op == "set_value") { return refused(w,unsupported(op)) }
+    let buffer = Vec.filled<u8>(256,0)
+    let .Some(live) = read_node(item.handle,item.node.slot,true,token,mut buffer) else {
+        check_cancel(token)?
+        return refused(w,stale_snapshot())
+    }
+    if source != "ax" && !same_element(item.node,live) { return refused(w,stale_snapshot()) }
+    let d = Delivery { route: "accessibility", target: .Some(Target { kind: source.clone(), id: i.element.clone(),
+        name: live.name.clone(), role: live.role.clone() }) }
+    let moved = live.bounds != item.node.bounds
+    if moved && (source != "uia" || op == "click") { d.notes.push("element_moved") }
+    if source == "uia" && op == "click" {
+        if live.actions.contains("invoke") { op = "invoke" }
+        else {
+            let frame = live.bounds
+            let click = Input { pointer: Pointer { x: frame.x.to_f64() + (frame.width/2).to_f64(),
+                y: frame.y.to_f64() + (frame.height/2).to_f64() } }
+            check_pointer(w.info.frame,"click",click.pointer)?
+            let result = raw_event(w,"click",click,session(b),token) catch {
+                Refusal { code, reason, hint } => return refused(w,Refusal { code, reason, hint }),
+                Failure { code, message } => fail Failure { code, message }
+            }
+            result.target = d.target
+            if moved { result.notes.push("element_moved") }
+            return delivered(updated(w,token),result)
+        }
+    }
+    // Each attempt samples the origin immediately before the action. Only a
+    // declined scroll may move on to a different, still in-window ancestor.
+    let before = move live
+    let climb = op == "scroll" && source == "ax"
+    for step in 0..8 {
+        check_cancel(token)?
+        let status = Desktop.apply(item.handle,before.slot,action_mask(op),i.value,token)
+        if status < 0 {
+            check_cancel(token)?
+            if status == -1 { return refused(w,stale_snapshot()) }
+            return refused(w,action_failure(status,op,native_detail(token))?)
+        }
+        if status > 0 {
+            if step > 0 { d.notes.push("scrolled_ancestor") }
+            if source == "ax" {
+                d.verified = observe_element(item.handle,before,op,i.value,item.node.actions.contains(op),token)
+            } else if source == "uia" && setting && status == 2 { d.verified = "confirmed" }
+            return delivered(updated(w,token),d)
+        }
+        if !climb || before.parent == std.u32.MAX { break }
+        let .Some(parent) = read_node(item.handle,before.parent,true,token,mut buffer) else { break }
+        before = move parent
+    }
+    if setting && source == "ax" {
+        return refused(w,unavailable_action("setting this accessibility value"))
+    }
+    if source == "atspi" {
+        return refused(w,Refusal { code: "element_action_unsupported",
+            reason: if setting { "The application declined the AT-SPI value change." } else { "The application declined the AT-SPI action." },
+            hint: if setting { "Refresh the accessibility tree and retry with a current editable element." }
+                else { "Refresh the accessibility tree and check the element's actions, or use a coordinate click." } })
+    }
+    refused(w,unsupported(op))
+}

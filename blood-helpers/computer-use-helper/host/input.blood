@@ -1,0 +1,77 @@
+namespace computer_use
+
+priv fn same_generation(a: Window, b: Window) -> bool {
+    a.info.id == b.info.id && ascii_lower(a.app) == ascii_lower(b.app) && a.title == b.title &&
+        (a.info.flags & 16 != 0 || (b.info.flags & 16 == 0 && a.info.pid == b.info.pid))
+}
+
+// Iconic Win32 handles report placeholder bounds until restoration. The
+// backend either refuses background delivery or validates the restored rect.
+priv fn validate_pointer(w: Window, action: str, p: Pointer) fails { Failure } {
+    let win = w.source == "win32"
+    let pointer = pointer_operation(action)
+    if pointer && !(win && w.info.flags & 1 != 0) { check_pointer(w.info.frame,action,p)? }
+}
+
+priv fn refresh_win32(w: Window, token: u64) -> Option<Window> needs { Desktop, Tokens, std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(50))
+    let rows = enumerate(false,w.info.id,token) ?? []
+    for candidate in rows { if same_generation(w,candidate) { return .Some(candidate.clone()) } }
+    .None
+}
+
+priv fn updated(w: Window, token: u64) -> Window needs { Desktop, Tokens, std.sys.Clock } {
+    if w.source == "win32" && refresh_win32(w,token) is .Some(row) { return row }
+    w.clone()
+}
+
+priv fn event(b: Backend, original: Window, action: str, i: Input, token: u64) -> str
+    needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
+    let w = original.clone()
+    let pointer = pointer_operation(action)
+    let win = w.source == "win32"
+    let mac = w.source == "cg"
+    validate_pointer(w,action,i.pointer)?
+    let info = session(b)
+    if preflight(w,action,i,info) is .Some(r) { return refused(w,r) }
+    if win && !i.foreground && action != "activate_window" {
+        let security = Desktop.win_probe(w.info)
+        if security == -1 { fail stale_window() }
+        if security != 0 { return refused(w,input_refusal(security,w.source)) }
+    }
+    // Activation can move any window. Project and sample from the live
+    // bounds, and never retry with the old rectangle if identity changed.
+    if win && i.foreground && pointer {
+        let _ = raw_event(w,"activate_window",i,info,token) catch {
+            Refusal { code, reason, hint } => return refused(w,Refusal { code, reason, hint }),
+            Failure { code, message } => fail Failure { code, message }
+        }
+        let .Some(current) = refresh_win32(w,token) else { check_cancel(token)?; fail stale_window() }
+        w = move current
+        if w.info.flags & 1 != 0 { return refused(w,window_minimized()) }
+        check_pointer(w.info.frame,action,i.pointer)?
+    }
+    let can_press = !i.foreground && single_left(action,i.pointer)
+    let shell = mac && pointer && !i.foreground && chromium(b,w)
+    if mac && can_press {
+        if semantic_click(b,w,i.pointer,shell,token)? is .Some(d) {
+            if info.locked { d.notes.push("screen_locked") }
+            return delivered(w,d)
+        }
+    }
+    if shell { return refused(w,browser_refusal(action,i.pointer)) }
+    let drag = action == "drag"
+    let baseline: Option<Baseline> = if pointer && i.verify == "effect" && w.source != "atspi" {
+        sample(b,w,i.pointer,drag,token)
+    } else { .None }
+    if win && can_press && semantic_click(b,w,i.pointer,false,token)? is .Some(d) {
+        verify_pointer(b,w,i.pointer,drag,token,baseline,mut d)
+        return delivered(updated(w,token),d)
+    }
+    let result = raw_event(w,action,i,info,token) catch {
+        Refusal { code, reason, hint } => return refused(w,Refusal { code, reason, hint }),
+        Failure { code, message } => fail Failure { code, message }
+    }
+    verify_pointer(b,w,i.pointer,drag,token,baseline,mut result)
+    delivered(updated(w,token),result)
+}

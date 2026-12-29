@@ -1,0 +1,64 @@
+namespace computer_use
+
+priv fn offer_fixture(mut queue: Registry, move r: Request) fails { Failure } {
+    let lane = admission(queue,r)?
+    let token = r.id
+    queue_request(mut queue,move r,token,0,lane)
+}
+
+test "admission preserves large and tiny requests and keeps end on the passive lane" {
+    let queue = Registry {}
+    let payload = std.text.repeat("x",65536)
+    offer_fixture(mut queue,Request { id: 1, action: "type_text", input: payload.clone() })?
+    for id in 2u64..2049 {
+        offer_fixture(mut queue,Request { id, action: "type_text" })?
+    }
+    let excess = Request { id: 2049, action: "type_text" }
+    assert (try offer_fixture(mut queue,excess.clone())).is_err()
+    assert queue.serial == 2048 && !queue.active.contains(2049)
+    offer_fixture(mut queue,Request { id: 2051, action: "locked_use_end" })?
+    assert (try offer_fixture(mut queue,Request { id: 2052, action: "locked_use_end" })).is_err()
+    let .Some(control) = next_job(mut queue,false) else { assert false; return }
+    assert control.request.id == 2051 && control.serial == 2049
+    assert queue.active.len() == 2049 && queue.passive.is_empty()
+    let .Some(first) = next_job(mut queue,true) else { assert false; return }
+    assert first.request.input == payload
+    offer_fixture(mut queue,move excess)?
+    for id in 2u64..2049 {
+        let .Some(job) = next_job(mut queue,true) else { assert false; return }
+        assert job.request.id == id && job.serial == id && job.token == id
+    }
+    offer_fixture(mut queue,Request { id: 2050, action: "type_text" })?
+    for id in 2049u64..2051 {
+        let .Some(job) = next_job(mut queue,true) else { assert false; return }
+        assert job.request.id == id && job.serial == id+1 && job.token == id
+    }
+    assert queue.input.is_empty() && queue.bytes == 0
+}
+
+test "queue bytes charge both lanes and release once on dequeue" {
+    let queue = Registry { bytes: 67108864 - 7 }
+    let r = Request { id: 1, action: "hello", input: "{}" }
+    offer_fixture(mut queue,r)?
+    assert queue.bytes == 67108864
+    let blocked = Request { id: 2, action: "click", input: "{}" }
+    let .Err(error) = try offer_fixture(mut queue,blocked.clone()) else { assert false; return }
+    assert error.code == "internal" && error.message.contains("queue is full")
+    assert !queue.active.contains(2) && queue.serial == 1
+    assert next_job(mut queue,true).is_none() && queue.bytes == 67108864
+    assert next_job(mut queue,false).is_some() && queue.bytes == 67108864 - 7
+    offer_fixture(mut queue,move blocked)?
+    assert queue.bytes == 67108864
+    let zero = Registry {}
+    assert next_job(mut zero,false).is_none() && zero.bytes == 0
+}
+
+test "oversized lines recover only a complete top-level id from the retained prefix" {
+    assert oversized_id("{\"action\":\"click\",\"id\":29,\"input\":{") == .Some(29)
+    assert oversized_id("{\"input\":{\"id\":4}, \"id\":5, \"padding\":") == .Some(5)
+    assert oversized_id(" [18446744073709551615, \"click\",") == .Some(std.u64.MAX)
+    assert oversized_id("{\"input\":{\"id\":4,").is_none()
+    assert oversized_id("{\"id\":123").is_none()
+    assert oversized_id("{\"id\":-1,").is_none()
+    assert oversized_id("bogus").is_none()
+}
