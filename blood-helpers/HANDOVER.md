@@ -14,7 +14,7 @@ The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker w
 - `scripts/differential_verify.py` passed 2,182 paired comparisons. `check_parity.py --platform darwin` verified 814 of 814 obligations.
 - `scripts/macos_universal.py`, `scripts/hardening.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed for both architectures.
 
-**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons there.
+**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and `test_check_parity.py` report them as stale. The storage writer changed shared scripts and sources, so the macOS receipts of the other helpers are stale as well. They are recorded again once, after the pull requests that change the same files are merged. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons there.
 
 **What changed in the sources.**
 
@@ -339,11 +339,12 @@ cp -R /usr/include/linux /usr/include/asm-generic "/usr/include/$cpu-linux-gnu/a
   export "CFLAGS_${cpu}_unknown_linux_musl=-I$scratch/kernel -O2 -fPIC"
   upper="$(printf %s "$cpu" | tr '[:lower:]' '[:upper:]')"
   export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc"
-  cargo build --locked --release --target "$triple" -p poracode-git-helper
+  cargo build --locked --release --target "$triple" -p poracode-git-helper -p poracode-execd
   deps="$CARGO_TARGET_DIR/$triple/release/build"
   cp -R "$deps"/libgit2-sys/*/out/include/git2* "$M/include/"
   cp "$deps"/libgit2-sys/*/out/build/libgit2.a "$deps"/libz-sys/*/out/lib/libz.a "$M/lib/"
   cp "$deps"/libz-sys/*/out/include/z*.h "$M/include/"
+  cp "$deps"/libsqlite3-sys/*/out/libsqlite3.a "$M/lib/"
 )
 ulimit -Sn 131072
 python3 scripts/build.py --verify --linux-musl-prefix "$M"
@@ -394,6 +395,75 @@ python scripts/hardening.py
 Blood 0.0.25 normally passes DLL runtime arguments to Clang. The build driver selects the [static runtime](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library?view=msvc-170) through a [small compiler driver](scripts/windows_clang.c), which sets `CCC_OVERRIDE_OPTIONS` for exactly those flags. Blood 0.0.25 removes that variable when it is set outside the driver. The affected C adapters undefine `_DLL` before including the CRT headers. That aligns their import declarations with the static libraries and resolves linker warning LNK4217. The build uses a separate object cache, verifies x64 PE headers and inspects every final import table with `dumpbin /DEPENDENTS`. Build libgit2, zlib, SQLite and cURL with the same static runtime. An archive compiled for the DLL runtime can retain unresolved `dllimport` references.
 
 A separate Ubuntu test distribution was imported as WSL 1 according to [Microsoft's WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) in a disposable copy of the QA VM. The WSL installer passed its Microsoft Authenticode signature and release SHA-256 checks. The Ubuntu base archive passed the signed Ubuntu checksum checks. The original QA guest's optional features were left unchanged.
+
+## Storage writer (`hostdb-writer`)
+
+`blood-helpers/hostdb-writer` is a second implementation of `native/hostdb-writer`: the 83 schema migrations, 225 storage operations over `--batch` and `--serve`, compaction, session export, thread transfer and the browser import. **Rust stays the default.** The host links the Rust writer as a library, and the desktop starts `resources/hostdb-writer` for a browser import. The Blood program ships under `resources/blood-helpers/hostdb-writer`, and nothing starts it.
+
+**Both writers use the same data.** Each opens a database of any schema version that the other left behind, writes the same bytes, and refuses a newer version without touching the file. Only a transfer package differs: its gzip stream comes from another zlib, so packages are compared by their content and imported by both writers.
+
+### Calling it from Blood
+
+The program in `cli/` only reads arguments. A Blood host can call the modules in its own process:
+
+| Entry                                                                  | Use                                                             |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `hostdb.migrations.open_and_migrate(path)`                             | Open a database for the host and bring it to the current schema |
+| `hostdb.migrations.validate_profile(conn)`                             | Refuse a schema that differs from the expected one              |
+| `hostdb.ops.execute(conn, op, params)`                                 | Every operation, with the parameters and results of the wire    |
+| `hostdb.writes.RuntimeEpoch`, `subscribe_activity`, `activity_changes` | State that `--serve` keeps between requests                     |
+| `hostdb.custody.ManagedSession`                                        | The execution custody journal for the host                      |
+| `hostdb.exports.export_session`, `hostdb.imports`                      | The file formats                                                |
+
+`hostdb.Engine` bundles the services that these need. A connection belongs to one thread. Some entries wait for that host and have only tests today, so [blood-lint.json](blood-lint.json) allows `unwired_export`.
+
+### Verification
+
+`python3 scripts/verify_hostdb_writer.py [part ...]` starts both programs with the same input and compares replies, exit codes, stored rows and files. On macOS arm64 it made **153,201 comparisons in 1,633 cases** without a difference. CI runs it on all four targets (`scripts/build-blood-helpers.py --verify-hostdb`).
+
+Windows runs less, because programs start slowly there. It upgrades from fewer versions and runs the custody cases in one server mode. It skips what the system lacks: arguments that are not text, a file size limit, links, pipes as files, folders without write permission, and closed standard streams.
+
+- **Migrations:** databases of every version, empty and with four sets of data, in both directions. Also damaged version markers, a full disk, a busy database, and several writers that create one file at the same time.
+- **Operations:** every case runs in both server modes. A full run fails unless 223 of the 225 operations are accepted at least once. `migrate` and `stage_thread_transfer` have checks of their own.
+- **Library:** the guarded tests cover what no request can show, such as an interrupted migration.
+- **Tables:** `nfkc_tables.py`, `hostdb_word_tables.py` and `hostdb_pricing.py` generate the Unicode, pattern and price data from the locked Rust crates and sources. `hostdb_letter_tables.py` checks that both toolchains agree on letters and numbers.
+
+The comparison found 17 defects in the Rust writer, which are fixed there in #1920. Both writers have the correct behavior, and the comparison needs a Rust writer with these fixes.
+
+### Speed and memory
+
+Medians of nine interleaved runs of `scripts/hostdb_benchmark.py` on an Apple M5 Pro while other work was running. The Rust writer already has the same faster queries as this one. The program has 5,952,115 bytes, and the Rust one 9,061,072.
+
+| Work                            | Rust ms | Blood ms | Blood / Rust | Rust MiB | Blood MiB |
+| ------------------------------- | ------: | -------: | -----------: | -------: | --------: |
+| handshake                       |    10.2 |      7.2 |         0.71 |        3 |         3 |
+| new database, 83 migrations     |    35.3 |     33.9 |         0.96 |        8 |         7 |
+| open a current database         |    10.6 |     10.3 |         0.97 |        6 |         6 |
+| index 4,000 messages for search |   234.2 |    180.3 |         0.77 |       10 |        10 |
+| 4,000 runtime events            |   144.9 |    115.0 |         0.79 |        9 |         8 |
+| 3,000 settings                  |    87.5 |     90.7 |         1.04 |        7 |         7 |
+| thread list, 2,000 threads      |    46.9 |     30.5 |         0.65 |       23 |        11 |
+| transcript, 6,000 items         |    80.7 |     55.6 |         0.69 |       44 |        33 |
+| transcript pages                |    39.1 |     24.7 |         0.63 |       10 |         9 |
+| conversation search             |    54.2 |     53.9 |         1.00 |       10 |        10 |
+| export a session                |    70.3 |     34.4 |         0.49 |        8 |         8 |
+
+Search reads the index in the order of the results and ends at its limit. In a history of 60,000 messages a common word takes 1 ms, and before it took 200 ms, because SQLite sorted every match. Keep these rules for a repeated query:
+
+- Write a limit and a flag into the SQL text. SQLite plans with their values, so it compiles a cached statement again whenever one of them is bound.
+- Order search results by the row of `conversation_search_fts`, not by the id of the document.
+- Ask once for all threads or items which ones have extra rows, and then read only these.
+
+A JSON object compares up to 16 names one by one and has an ordered index above that. Its names come from tools and imported files. `Map` hashes without a seed, so 40,000 chosen names that collide took seconds.
+
+### Known limits
+
+- **A new migration needs both writers.** A schema change in `native/hostdb-writer` fails the Blood job until `blood-helpers/hostdb-writer/migrations` has it too.
+- **A new or renamed Rust test needs a ledger row.** The comparison fails until `parity/ledger.json` names the cases that cover it, and a full run fails when one of these cases did not run. A changed operation is only noticed when a case sends a request that shows the difference, so add that case too.
+- **New prices need a regeneration.** After a change of `usage_pricing.json`, run `python3 blood-helpers/scripts/hostdb_pricing.py`. The comparison fails until then. The other generators are checked the same way.
+- An upgrade is refused with `malformed JSON` when the stored settings of a thread are damaged. Both writers do this. A trigger of the stored schema causes it, so the fix needs a new schema version.
+- Other maps use `Map` with names from the database, such as thread and item ids. Chosen ids that collide can still make a request slow, but not wrong.
+- An import holds the transcript in memory once, in both writers, because SQLite does.
 
 ## Host paths
 

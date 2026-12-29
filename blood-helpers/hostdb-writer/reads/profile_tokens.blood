@@ -1,0 +1,86 @@
+namespace hostdb.reads
+
+// Tokens of one day, account and model.
+pub struct Spent { day: i64, provider: Option<str>, model: str, cost_model: str, totals: Totals, prices: Vec<hostdb.J> }
+// One event of today. It stays apart, because a page can ask for an earlier
+// moment of the day.
+pub struct Sample { at: i64, day: i64, provider: Option<str>, model: str, cost_model: str, value: i64, cost: hostdb.J }
+pub struct Usage {
+    first_exact: Option<i64> = .None, active: Map<str, i64> = Map.new(), exact: Set<str> = Set.new(), buckets: Map<str, Spent> = Map.new(), recent: Vec<Sample> = []
+}
+
+priv fn sized(text: str) -> str { "${text.len()}:$text" }
+priv fn put_price(mut all: Vec<hostdb.J>, price: hostdb.J) {
+    let id = price.str_at("id") ?? ""
+    for i in 0..all.len() { if all[i].is_text("id", id) { all[i] = price.clone(); return } }
+    all.push(price.clone())
+}
+priv fn price_of(cost: hostdb.J) -> Option<view hostdb.J> from { cost } {
+    if cost.get("estimate") is .Some(estimate) { estimate.get("pricing") } else { .None }
+}
+priv fn Usage.settle(mut u: Usage, s: Sample) {
+    let provider = if s.provider is .Some(name) { sized(name) } else { "-" }
+    let i = u.buckets.ensure("${s.day} $provider ${sized(s.model)} ${s.cost_model}", Spent {
+        day: s.day, provider: s.provider.clone(), model: s.model.clone(), cost_model: s.cost_model.clone(), totals: Totals {}, prices: []
+    })
+    u.buckets.with_value_mut(i) { mut bucket =>
+        bucket.totals.add(s.value, s.cost)
+        if price_of(s.cost) is .Some(price) { put_price(mut bucket.prices, price) }
+    }
+}
+
+// Add the events after the row `after` up to the row `last`.
+@overflow(wrap)
+pub fn Usage.fold(mut u: Usage, conn: hostdb.Db, after: i64, last: i64, offset: i64, today: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query("SELECT ts, kind, provider, model, value, cost_details FROM usage_events WHERE id > ? AND id <= ? ORDER BY id", [.Int(after), .Int(last)])?
+    defer r.end()
+    while r.next()? {
+        let at = r.int(0)?
+        let kind = r.text(1)?
+        let provider = r.text_opt(2)?
+        let model = r.text_opt(3)?
+        let value = r.int(4)?
+        let details = r.text_opt(5)?
+        if filled(provider) is .Some(name) {
+            let base = base_kind(name)
+            if kind == "tokens_v2" {
+                u.first_exact = .Some(std.num.min(at, u.first_exact ?? at))
+                let _ = u.exact.insert(base)
+            } else if kind == "thread_started" || kind == "turn" {
+                let i = u.active.ensure(base, at)
+                u.active.with_value_mut(i) { mut first => first = std.num.min(first, at) }
+            }
+        }
+        if (kind != "tokens" && kind != "tokens_v2") || value < 0 { continue }
+        let cost = cost_record(details ?? "") ?? hostdb.J.Null
+        with_estimate(mut cost, at, model)
+        if value == 0 && !cost.has("observed") { continue }
+        let name = if filled(model) is .Some(m) { model_key(provider, m) } else { "" }
+        let priced = cost.text_at("model")
+        let cost_model = if priced.is_empty() { name.clone() } else { model_key(provider, priced) }
+        let sample = Sample { at, day: local_day(at, offset), provider, model: name, cost_model, value, cost }
+        if sample.day < today { u.settle(sample) } else { u.recent.push(sample) }
+    }
+}
+
+// The whole rollup, for a host that projects it itself.
+pub fn Usage.snapshot(u: Usage, offset: i64, today: i64, first: i64, last: i64) -> hostdb.J {
+    let active = hostdb.J.array()
+    u.active.for_each { name, at => active.push(.Arr([.string(name), .Int(at)])) }
+    let v = hostdb.record([("offset", .Int(offset)), ("scanTodayIndex", .Int(today)), ("firstRowId", .Int(first)), ("lastRowId", .Int(last)),
+                           ("activityFirstTs", active), ("exactTokenProviders", .strings(u.exact.items_view()))])
+    if u.first_exact is .Some(at) { v.set("firstExactTs", .Int(at)) }
+    v.set("historicalBuckets", .Arr([
+        hostdb.record([("dayIndex", .Int(b.day)), ("provider", .maybe(b.provider)), ("tokenModelKey", .string(b.model)), ("costModelKey", .string(b.cost_model)),
+                       ("totals", b.totals.value()), ("pricing", .Arr(b.prices.clone()))]) for b in u.buckets.values_view()
+    ]))
+    let recent = hostdb.J.array()
+    for s in u.recent {
+        let sample = hostdb.record([("ts", .Int(s.at)), ("dayIndex", .Int(s.day)), ("provider", .maybe(s.provider)), ("tokenModelKey", .string(s.model)),
+                                    ("costModelKey", .string(s.cost_model)), ("value", .Int(s.value))])
+        if !s.cost.is_null() { sample.set("costDetails", s.cost.clone()) }
+        recent.push(sample)
+    }
+    v.set("recentSamples", recent)
+    v
+}

@@ -1,0 +1,111 @@
+namespace hostdb.writes
+
+// A state change of the supervisor, stored together with the turn it ends.
+// Only the columns that the supervisor owns change, since a catalog edit may
+// overtake a queued event.
+pub fn is_active(status: str) -> bool { status == "working" || status == "launching" || status == "needs_approval" || status == "needs_reply" }
+
+priv struct Timing { status: str, updated: str, start: Option<str>, last_start: Option<str>, last_end: Option<str> }
+priv fn read_timing(conn: hostdb.Db, id: str) -> Timing needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT status, updated_at, active_turn_started_at, last_turn_started_at, last_turn_ended_at FROM threads WHERE id = ?", [.Text(id)])?
+    defer rows.end()
+    rows.expect()?
+    Timing { status: rows.text(0)?, updated: rows.text(1)?, start: rows.text_opt(2)?, last_start: rows.text_opt(3)?, last_end: rows.text_opt(4)? }
+}
+
+// Move to the next state. True when it closes a turn that was not recorded yet.
+priv fn Timing.advance(mut t: Timing, status: str, updated: Option<str>, now: str) -> bool {
+    let running = is_active(t.status)
+    let closing = running && !is_active(status)
+    let start = t.start.clone() ?? t.updated.clone()
+    let record = closing && !(hostdb.says(t.last_start, start) && hostdb.says(t.last_end, now))
+    if closing {
+        t.last_start = .Some(start.clone())
+        t.last_end = .Some(now.clone())
+        t.start = .None
+    } else if is_active(status) { t.start = .Some(if running { start.clone() } else { now.clone() }) }
+    // Opening or closing a session is not activity. Only work is, and clients
+    // apply the same rule to live events.
+    let entering = status == "working" && t.status != "working"
+    if updated is .Some(stamp) {
+        if status == "working" && hostdb.is_after(stamp, t.updated) { t.updated = stamp.clone(); return record }
+    }
+    if entering && hostdb.is_after(now, t.updated) { t.updated = now.clone() }
+    record
+}
+
+pub fn persist_thread_state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    // A queued batch of states brings its own transaction.
+    if !conn.is_autocommit() { return .Bool(apply_state(conn, params)?) }
+    conn.begin()?
+    defer conn.finish()
+    let applied = apply_state(conn, params)?
+    conn.commit()?
+    .Bool(applied)
+}
+
+priv fn next_config(owner: StoredThread, event: hostdb.J) -> Option<str> fails { hostdb.Fault } {
+    let .Some(config) = event.object_at("config") else { return .None }
+    let selection = normalized_selection(hostdb.record([("agentKind", .string(owner.kind)), ("config", config.to_owned())]), false)
+    let next = selection.copy_at("config")
+    hostdb.pin_crew(mut next)
+    hostdb.guard_incoming(.Some(next))?
+    .Some(next.script())
+}
+// A reference to another session or execution replaces the stored one.
+priv fn next_session(owner: StoredThread, event: hostdb.J) -> Option<str> fails { hostdb.Fault } {
+    let .Some(next) = event.object_at("sessionRef") else { return .None }
+    if owner.session is .Some(raw) {
+        let before = hostdb.parse_json(raw) catch { hostdb.Unreadable { .. } => fail hostdb.failed("Invalid saved session reference") }
+        if before.same_at(next, "providerSessionId") && before.same_at(next, "executionIdentity") { return .None }
+    }
+    .Some(next.script())
+}
+
+priv fn apply_state(conn: hostdb.Db, event: hostdb.J) -> bool needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let id = hostdb.need_text(event, "threadId")?
+    let status = hostdb.need_text(event, "status")?
+    let attention = hostdb.need_text(event, "attention")?
+    let .Some(owner) = read_stored_thread(conn, id)? else { return false }
+    if event.str_at("agentKind") is .Some(kind) { if kind != owner.kind { return false } }
+    let timing = read_timing(conn, id)?
+    let before = timing.status.clone()
+    let now = event.owned_at("now") ?? hostdb.now_iso()
+    let record = timing.advance(status, event.owned_at("updatedAt"), now)
+    guard_stored(owner.config)?
+    let open = !is_blocked(owner)
+    let config: Option<str> = if open { next_config(owner, event)? } else { .None }
+    let session: Option<str> = if open { next_session(owner, event)? } else { .None }
+    let resumable = if open && event.bool_at("canResumeWithConfig") is .Some(yes) { if yes { 1 } else { 0 } } else { owner.resumable }
+    let _ = conn.run_cached(r#"UPDATE threads SET status=?1, attention=?2,
+           error_message=CASE WHEN ?1='error' THEN coalesce(?3,error_message) END,
+           can_resume_with_config=?4, config=coalesce(?5,config),
+           session_ref=coalesce(?6,session_ref), thread_status_source=coalesce(?7,thread_status_source),
+           updated_at=?8, active_turn_started_at=?9, last_turn_started_at=?10,
+           last_turn_ended_at=?11 WHERE id=?12"#,
+                            [.Text(status), .Text(attention), event.text_arg("errorMessage"), .Int(resumable), hostdb.text_or_null(config), hostdb.text_or_null(session),
+                             event.text_arg("threadStatusSource"), .Text(timing.updated), hostdb.text_or_null(timing.start), hostdb.text_or_null(timing.last_start),
+                             hostdb.text_or_null(timing.last_end), .Text(id)])?
+    let stopped = hostdb.J.string("stopped")
+    if event.is_true("turnStopRequested") { set_interrupted_turn(conn, id, if is_active(status) { .Some(stopped) } else { .None })? }
+    else if event.has("interruptedTurn") { set_interrupted_turn(conn, id, event.get("interruptedTurn"))? }
+    else if status == "working" && before != "working" { set_interrupted_turn(conn, id, .None)? }
+    if record { if timing.last_start is .Some(begin) { record_turn(conn, id, begin, now)? } }
+    true
+}
+
+// The turn belongs to the last item of the agent. A turn is recorded once.
+priv fn record_turn(conn: hostdb.Db, id: str, begin: str, end: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(started) = hostdb.parse_date_ms(begin) else { return }
+    let .Some(ended) = hostdb.parse_date_ms(end) else { return }
+    let anchor = conn.find_text(r#"SELECT item_id FROM thread_runtime_items WHERE thread_id = ?
+             AND type NOT IN ('user_message','plan','goal','error','provider_handoff','model_switch','pending_request')
+             AND parent_item_id IS NULL ORDER BY position DESC LIMIT 1"#, [.Text(id)])?
+    let from = hostdb.format_iso(started.to_i64())
+    let to = hostdb.format_iso(ended.to_i64())
+    let _ = conn.run(r#"INSERT INTO thread_completed_turns (thread_id,idx,started_at,ended_at,anchor_item_id)
+             SELECT ?1, (SELECT coalesce(max(idx),-1)+1 FROM thread_completed_turns WHERE thread_id=?1), ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM thread_completed_turns WHERE thread_id=?1
+               AND ((started_at=?2 AND ended_at=?3) OR anchor_item_id=?4))"#,
+                     [.Text(id), .Text(from), .Text(to), hostdb.text_or_null(anchor)])?
+}

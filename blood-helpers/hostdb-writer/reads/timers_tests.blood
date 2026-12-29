@@ -1,0 +1,54 @@
+namespace hostdb.reads
+
+priv fn asked(text: str) -> hostdb.J { hostdb.read_json(text) ?? .Null }
+priv fn timer_of(text: str) -> str { try { let c = timer_change(asked(text))?; "${c.op} ${c.id}" } catch { hostdb.Fault { message, .. } => message } }
+priv fn watch_of(text: str) -> str { try { let c = watch_change(asked(text))?; "${c.op} ${c.project} ${c.number}" } catch { hostdb.Fault { message, .. } => message } }
+
+test "a timer change names the timer of its receipt" {
+    let cases = [
+        (r#"{"op":"upsert_schedule_reviewed","params":{"task":{"id":"a"},"id":"b"}}"#, "upsert_schedule_reviewed a"),
+        (r#"{"op":"patch_schedule_runtime","params":{"task":{"id":"a"},"id":"b"}}"#, "patch_schedule_runtime b"),
+        (r#"{"op":"delete_schedule","params":{"id":"b"}}"#, "delete_schedule b"),
+        (r#"{"op":"delete_schedule","params":{"id":5}}"#, "params.id must be a string"),
+        (r#"{"op":"delete_schedule"}"#, "params must be an object"),
+        (r#"{"op":"upsert_schedule_reviewed","params":{"id":"b"}}"#, "params must be an object"),
+        (r#"{"op":"upsert_schedule","params":{"id":"b"}}"#, "Unknown timer operation"),
+        (r#"{"params":{"id":"b"}}"#, "params.op must be a string"),
+        ("5", "params must be an object")
+    ]
+    for (text, want) in cases { assert timer_of(text) == want }
+}
+
+test "a watch change names the watch of its receipt" {
+    let cases = [
+        (r#"{"op":"upsert_pr_watch_reviewed","params":{"watch":{"projectId":"a","prNumber":7},"projectId":"b","prNumber":8}}"#, "upsert_pr_watch_reviewed a 7"),
+        (r#"{"op":"patch_pr_watch_runtime","params":{"projectId":"b","prNumber":8}}"#, "patch_pr_watch_runtime b 8"),
+        (r#"{"op":"delete_pr_watch","params":{"projectId":"b","prNumber":-1}}"#, "delete_pr_watch b -1"),
+        (r#"{"op":"delete_pr_watch","params":{"projectId":"b","prNumber":1.0}}"#, "Invalid review number"),
+        (r#"{"op":"delete_pr_watch","params":{"prNumber":1.0}}"#, "params.projectId must be a string"),
+        (r#"{"op":"upsert_pr_watch_reviewed","params":{"projectId":"b","prNumber":8}}"#, "params must be an object"),
+        (r#"{"op":"upsert_pr_watch","params":{}}"#, "Unknown review watch operation")
+    ]
+    for (text, want) in cases { assert watch_of(text) == want }
+}
+
+test "a receipt is the stored row, or null after a removal" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = hostdb.migrations.migrate(conn, false)?
+        conn.batch(r#"INSERT INTO projects(id,name,location_kind,created_at) VALUES('p1','p','posix','a');
+            INSERT INTO scheduled_tasks(id,name,prompt,agent_kind,config,recurrence,created_at,updated_at) VALUES('s','n','p','claude','{ "mode":"old", "n":1.0 }','{"kind":"once"}','a','b');
+            INSERT INTO pr_watches(project_id,pr_number,head_branch,config) VALUES('p1',7,'h','{ "a":1.0 }'),('p1',8,'x',NULL)"#)?
+        let timer = committed_timer(conn, "s")?
+        // The raw config guards the next change. The task is what a client may see.
+        assert timer.is_text("config", "{ \"mode\":\"old\", \"n\":1.0 }")
+        assert timer.copy_at("task").copy_at("config").serde() == "{\"n\":1.0}"
+        assert timer.same(timers(conn)?.at(0) ?? hostdb.J.Null)
+        assert committed_timer(conn, "none")?.is_null()
+        let watch = committed_watch(conn, "p1", 7)?
+        assert watch.is_text("head_branch", "h") && watch.is_text("config", "{ \"a\":1.0 }") && watch.int_at("watch_enabled") == .Some(1)
+        assert watch.same(watches(conn)?.at(0) ?? hostdb.J.Null)
+        assert committed_watch(conn, "p1", 9)?.is_null() && committed_watch(conn, "p2", 7)?.is_null()
+    }
+}

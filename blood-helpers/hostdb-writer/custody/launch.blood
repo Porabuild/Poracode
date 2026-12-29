@@ -1,0 +1,182 @@
+namespace hostdb.custody
+
+priv const CONFLICT: str = "Execution operation identity conflict"
+
+// The distro of a WSL launch, or none for the Windows executor.
+priv fn wsl_distro(input: hostdb.J) -> Option<str> fails { hostdb.Fault } {
+    if !input.has("executorKind") && !input.has("wslDistro") { return .None }
+    if input.is_text("executorKind", "wslexec-v2") {
+        if input.str_at("wslDistro") is .Some(s) { if is_distro(s) { return .Some(hostdb.own(s)) } }
+    }
+    fail hostdb.failed("Invalid WSL recovery distro")
+}
+pub fn is_distro(s: str) -> bool { !s.is_empty() && hostdb.js_len(s) <= 256 && !has_nul(s) }
+
+// Claim the scope and take the next operation number in one transaction.
+pub fn admit_launch(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = input.copy_at("authority")
+    let root = text_or(authority, "rootId", "Missing execution root")?
+    let .Some(root_epoch) = authority.int_at("rootEpoch") else { fail hostdb.failed("Missing execution epoch") }
+    let id = loose_uuid(input, "operationId")?
+    let scope = input.text_at("scopeKey")
+    if !is_scope(scope) { fail hostdb.failed("Invalid execution scope") }
+    let digest = input.text_at("requestDigest")
+    if !is_digest(std.text.ascii_lower_str(digest)) { fail hostdb.failed("Invalid launch digest") }
+    let distro = wsl_distro(input)?
+    let kind: Option<str> = if distro is .Some(_) { .Some("wslexec-v2") } else { .None }
+    let executor: Option<str> = if input.has("executorInstanceId") { .Some(loose_uuid(input, "executorInstanceId")?) } else { .None }
+    let incarnation = input.int_at("openedIncarnation")
+    if kind is .None { require_open(db, authority, if executor is .Some(x) { x.clone() } else { "" }, incarnation)? }
+    if executor is .Some(instance) {
+        if kind is .Some(_) { fail hostdb.failed(CONFLICT) }
+        let witness = db.find_int(r#"SELECT highest_admitted_operation_seq FROM executor_instances
+            WHERE executor_instance_id=?1 AND root_id=?2 AND highest_accepted_epoch=?3
+            AND (control_key IS NULL OR highest_minted_controller_incarnation=?4)"#, [.Text(instance), .Text(root), .Int(root_epoch), hostdb.int_or_null(incarnation)])?
+        let .Some(seen) = witness else { fail hostdb.failed("Executor has not accepted the current authority") }
+        if seen < db.int(r#"SELECT COALESCE((SELECT o.operation_seq FROM execution_operations o
+            JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
+            WHERE c.executor_instance_id IS NOT NULL AND o.kind='launch' AND o.state<>'rejected'
+            ORDER BY o.operation_seq DESC LIMIT 1),0)"#, [])? { fail hostdb.failed("Executor store witness does not cover dispatched claims") }
+    }
+    let known = false
+    let prepared = false
+    let matches = false
+    let lease = ""
+    {
+        let rows = db.query(r#"SELECT o.state,c.state,c.lease_id,
+            (o.kind='launch' AND o.execution_generation_id=?1 AND c.root_id=?2 AND o.scope_key=?3 AND c.scope_key=?3
+            AND o.request_digest=?4 AND c.launch_digest=?4 AND c.executor_kind IS ?5 AND c.wsl_distro IS ?6
+            AND o.lease_id IS c.lease_id AND c.desired_state='run' AND o.operation_seq IS NULL)
+            FROM execution_operations o JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
+            WHERE o.operation_id=?1"#,
+            [.Text(id), .Text(root), .Text(scope), .Text(digest), hostdb.text_or_null(kind), hostdb.text_or_null(distro)])?
+        defer rows.end()
+        if rows.next()? {
+            known = true
+            prepared = rows.text(0)? == "prepared" && rows.text(1)? == "prepared"
+            lease = rows.text_opt(2)? ?? ""
+            matches = rows.flag(3)?
+        }
+    }
+    refuse_quarantined(db, scope)?
+    let now = hostdb.now_ms()
+    if known {
+        if !prepared { fail hostdb.failed("Controlled launch was already dispatched or retired.") }
+        if !matches { fail hostdb.failed(CONFLICT) }
+        lease = uuid_of(lease)?
+    } else {
+        if db.holds("SELECT EXISTS(SELECT 1 FROM execution_claims INDEXED BY execution_claims_live_scope WHERE scope_key=?1 AND state<>'retired')",
+            [.Text(scope)])? { fail hostdb.failed("Execution scope is already claimed") }
+        lease = hostdb.new_uuid()?
+        let _ = db.run(r#"INSERT INTO execution_claims(execution_generation_id,root_id,scope_kind,scope_key,launch_digest,
+            launch_schema_version,lease_id,executor_kind,wsl_distro,state,desired_state,created_at,updated_at)
+            VALUES(?1,?2,'controlled-windows-terminal',?3,?4,1,?5,?6,?7,'prepared','run',?8,?8)"#,
+            [.Text(id), .Text(root), .Text(scope), .Text(digest), .Text(lease), hostdb.text_or_null(kind), hostdb.text_or_null(distro), .Int(now)])?
+        let _ = db.run(r#"INSERT INTO execution_operations(operation_id,execution_generation_id,scope_kind,scope_key,kind,request_digest,lease_id,state,created_at,updated_at)
+            VALUES(?1,?1,'controlled-windows-terminal',?2,'launch',?3,?4,'prepared',?5,?5)"#,
+            [.Text(id), .Text(scope), .Text(digest), .Text(lease), .Int(now)])?
+    }
+    let next = db.find_int(r#"UPDATE execution_sequence SET highest_assigned=highest_assigned+1
+        WHERE id=1 AND highest_assigned<?1 RETURNING highest_assigned"#, [.Int(hostdb.MAX_SAFE)])?
+    let .Some(sequence) = next else { fail hostdb.failed("Execution operation sequence exhausted") }
+    let accepted: Option<i64> = if executor is .Some(_) { .Some(root_epoch) } else { .None }
+    let _ = db.run("UPDATE execution_operations SET state='dispatching',operation_seq=?1,root_epoch=?2,updated_at=?3 WHERE operation_id=?4",
+        [.Int(sequence), hostdb.int_or_null(accepted), .Int(now), .Text(id)])?
+    let _ = db.run("UPDATE execution_claims SET state='dispatching',root_epoch=?1,executor_instance_id=?2,updated_at=?3 WHERE execution_generation_id=?4",
+        [hostdb.int_or_null(accepted), hostdb.text_or_null(executor), .Int(now), .Text(id)])?
+    let result = hostdb.J.object()
+    result.set("operationSeq", .Int(sequence))
+    result.set_text("leaseId", lease)
+    result.set_text("executionGenerationId", id)
+    result.set_text("scopeKey", scope)
+    result
+}
+
+priv const IDENTITY: str = "Invalid execution process identity"
+
+// What happened to one launch since its dispatch. Every update names the exact
+// generation, so an old exit can not affect its successor.
+pub fn follow_launch(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = loose_uuid(input, "operationId")?
+    let authority = input.copy_at("authority")
+    let generation = ""
+    let scope = ""
+    let operation = ""
+    let state = ""
+    let desired = ""
+    {
+        let rows = db.query(r#"SELECT c.execution_generation_id,c.scope_key,o.state,c.state,c.desired_state
+            FROM execution_operations o JOIN execution_claims c USING(execution_generation_id)
+            WHERE o.operation_id=?1 AND o.kind='launch' AND c.root_id=?2 AND c.scope_key=o.scope_key"#, [.Text(id), authority.text_arg("rootId")])?
+        defer rows.end()
+        if !rows.next()? { fail hostdb.failed("Unknown execution launch") }
+        generation = rows.text(0)?
+        scope = rows.text(1)?
+        operation = rows.text(2)?
+        state = rows.text(3)?
+        desired = rows.text(4)?
+    }
+    let now = hostdb.now_ms()
+    let next_operation = ""
+    let next_state = ""
+    let changed = false
+    let dispatching = hostdb.listed(["dispatching", "acknowledged"], operation)
+    match input.text_at("action") {
+        "recordExecutionIdentity" => { record_identity(db, id, authority, input, now)?; changed = true },
+        // A late reply can not undo a cancellation or an exit that came first.
+        "completeLaunch" => if dispatching && state == "dispatching" && desired == "run" { next_operation = "completed"; next_state = "running" },
+        "markLaunchAmbiguous" => if dispatching && state == "dispatching" && desired == "run" { next_operation = "ambiguous"; next_state = "reconciling" },
+        "observeScopeExit" => {
+            if !input.is_text("scopeKey", scope) { fail hostdb.failed("Exit scope does not match launch") }
+            if state == "running" { next_state = "exit_observed" } else if state == "dispatching" && dispatching {
+                next_operation = "ambiguous"
+                next_state = "reconciling"
+            }
+        },
+        _ => {
+            if dispatching { next_operation = "ambiguous" }
+            let retirement = retirement_id(id)
+            changed = db.run(r#"UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'ambiguous' END,updated_at=?1
+                WHERE execution_generation_id=?2 AND ((kind='re-adopt' AND state IN ('prepared','dispatching','acknowledged'))
+                OR (kind='retire' AND operation_id=?3 AND state IN ('dispatching','acknowledged')))"#, [.Int(now), .Text(generation), .Text(retirement)])? > 0
+            if hostdb.listed(["dispatching", "running", "exit_observed", "retiring"], state) { next_state = "reconciling" }
+        }
+    }
+    if !next_operation.is_empty() {
+        let _ = db.run("UPDATE execution_operations SET state=?1,updated_at=?2 WHERE operation_id=?3", [.Text(next_operation), .Int(now), .Text(id)])?
+        changed = true
+    }
+    if !next_state.is_empty() {
+        let _ = db.run("UPDATE execution_claims SET state=?1,updated_at=?2 WHERE execution_generation_id=?3", [.Text(next_state), .Int(now), .Text(generation)])?
+        changed = true
+    }
+    let result = hostdb.J.object()
+    result.set_text("scopeKey", scope)
+    result.set("changed", .Bool(changed))
+    result.set("retired", .Bool(state == "retired"))
+    result
+}
+
+priv fn record_identity(db: hostdb.Db, id: str, authority: hostdb.J, input: hostdb.J, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let instance = loose_uuid(input, "executorInstanceId")?
+    let lease = loose_uuid(input, "leaseId")?
+    let pid = int_in(input, "pid", 1, MAX_PID, IDENTITY)?
+    let ticks = input.text_at("creationTicks")
+    if !is_ticks(ticks) { fail hostdb.failed(IDENTITY) }
+    let job = text_or(input, "jobName", IDENTITY)?
+    let root = authority.text_at("rootId")
+    if !input.is_text("currentExecutorInstanceId", instance) || !is_expected_job(root, id, job, .Some(pid)) {
+        fail hostdb.failed("Execution identity does not match the dispatched claim")
+    }
+    let .Some(sequence) = db.find_int(r#"SELECT operation_seq FROM execution_operations WHERE operation_id=?1
+        AND execution_generation_id=?1 AND operation_seq IS NOT NULL"#, [.Text(id)])? else { fail hostdb.failed("Missing execution dispatch sequence") }
+    let changed = db.run(r#"UPDATE execution_claims SET os_pid=?1,os_creation_time=?2,job_name=?3,updated_at=?4
+        WHERE execution_generation_id=?5 AND executor_instance_id=?6 AND lease_id=?7 AND state NOT IN ('prepared','retired')
+        AND (os_pid IS NULL OR os_pid=?1) AND (os_creation_time IS NULL OR os_creation_time=?2) AND (job_name IS NULL OR job_name=?3)"#,
+        [.Int(pid), .Text(ticks), .Text(job), .Int(now), .Text(id), .Text(instance), .Text(lease)])?
+    if changed != 1 { fail hostdb.failed("Execution process identity conflict") }
+    let bound = db.run(r#"UPDATE executor_instances SET highest_admitted_operation_seq=MAX(highest_admitted_operation_seq,?1),updated_at=?2
+        WHERE executor_instance_id=?3 AND root_id=?4 AND authority_instance_id=?5"#,
+        [.Int(sequence), .Int(now), .Text(instance), .Text(root), authority.text_arg("authorityInstanceId")])?
+    if bound != 1 { fail hostdb.failed("Execution identity has no exact executor binding") }
+}

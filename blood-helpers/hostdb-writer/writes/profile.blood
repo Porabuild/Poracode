@@ -1,0 +1,60 @@
+namespace hostdb.writes
+
+// Register this device and update the profile in one transaction. Other
+// installs and unknown members of a record survive.
+pub fn profile_snapshot(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let label = hostdb.need_text(params, "label")?
+    let platform = hostdb.need_text(params, "platform")?
+    let now = hostdb.need_int(params, "now", "Missing device activity time.")?
+    conn.begin()?
+    defer conn.finish()
+    let id = filled(conn.stored_state("profile.deviceId")?) ?? ""
+    if id.is_empty() {
+        id = hostdb.need_text(params, "candidateId")?
+        if id.is_empty() { fail hostdb.failed("Empty device id.") }
+        put_state(conn, "profile.deviceId", id)?
+    }
+    let devices = hostdb.J.object()
+    if conn.stored_state("profile.devices")? is .Some(raw) { devices = hostdb.read_json(raw) ?? .Null }
+    if !devices.is_object() { fail hostdb.failed("Invalid profile device registry.") }
+    if params.is_true("active") || !devices.has(id) {
+        let record = if devices.get(id) is .Some(v) { v.to_owned() } else { hostdb.J.object() }
+        if !record.is_object() { fail hostdb.failed("Invalid profile device record.") }
+        record.set_text("id", id)
+        record.set_text("label", label)
+        record.set_text("platform", platform)
+        if !record.has("firstSeenAt") { record.set("firstSeenAt", .Int(now)) }
+        record.set("lastActiveAt", .Int(now))
+        devices.set(id, record)
+        put_state(conn, "profile.devices", devices.serde())?
+    }
+    let identity: hostdb.J = .Null
+    if params.get("identity") is .Some(value) {
+        if !value.is_object() { fail hostdb.failed("Invalid profile identity.") }
+        put_state(conn, "profile.identity", value.serde())?
+        identity = value.to_owned()
+    } else if conn.stored_state("profile.identity")? is .Some(raw) { identity = hostdb.read_json(raw) ?? .Null }
+    let device = hostdb.record([("id", .string(id)), ("label", .Str(label)), ("platform", .Str(platform))])
+    conn.commit()?
+    hostdb.record([("device", device), ("devices", .Arr(known_devices(devices, id))), ("identity", identity)])
+}
+
+// This device first, then the ones that were active last.
+priv fn known_devices(devices: hostdb.J, current: str) -> Vec<hostdb.J> {
+    let found: Vec<hostdb.J> = []
+    for key in devices.keys() {
+        let record = devices.copy_at(key)
+        let .Some(name) = record.str_at("label") else { continue }
+        let .Some(platform) = record.str_at("platform") else { continue }
+        let .Some(at) = record.int_at("lastActiveAt") else { continue }
+        found.push(hostdb.record([("id", .string(key)), ("label", .Str(name.to_owned())), ("platform", .Str(platform.to_owned())), ("lastActiveAt", .Int(at)), ("isCurrent", .Bool(key == current))]))
+    }
+    found.sort_by { a, b =>
+        let mine = a.is_true("isCurrent")
+        let x = a.int_at("lastActiveAt") ?? 0
+        let y = b.int_at("lastActiveAt") ?? 0
+        if mine != b.is_true("isCurrent") { if mine { std.Ordering.Less } else { std.Ordering.Greater } }
+        else if x > y { std.Ordering.Less } else if x < y { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    found
+}

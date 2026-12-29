@@ -1,0 +1,20 @@
+namespace hostdb.writes
+
+// Terminal output and stream heads are stored as UTF-16LE. Everything here
+// counts units; one unit is two bytes.
+pub fn utf16_bytes(s: str) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(s.len() * 2)
+    let at: u64 = 0
+    let b = hostdb.raw(s)
+    while at < b.len() {
+        let c = b[at]
+        if c < 0x80 { out.push_u16_le(c.to_u16()); at += 1; continue }
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        if d.c < 0x10000 { out.push_u16_le(d.c.to_u16()); continue }
+        let rest = d.c - 0x10000
+        out.push_u16_le((0xd800 + (rest >> 10)).to_u16())
+        out.push_u16_le((0xdc00 + (rest & 0x3ff)).to_u16())
+    }
+    out
+}

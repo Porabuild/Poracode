@@ -1,0 +1,204 @@
+namespace hostdb.memory
+
+// The patterns that tell a lasting rule from the talk of one turn.
+priv struct Speech {
+    label: hostdb.Pattern
+    explicit: hostdb.Pattern
+    directive: hostdb.Pattern
+    negative: hostdb.Pattern
+    about_user: hostdb.Pattern
+    everywhere: hostdb.Pattern
+    in_repo: hostdb.Pattern
+    signal: hostdb.Pattern
+    question: hostdb.Pattern
+    next: hostdb.Pattern
+}
+priv fn Speech.new() -> Speech {
+    Speech {
+        label: hostdb.Pattern.new(r#"(?i)^user:\s*(.*)$"#),
+        explicit: hostdb.Pattern.new(r#"(?i)(?:^\s*(?:always|never|stop\s+using|do\s+not\s+use|don't\s+use|i\s+prefer|i\s+always|i\s+never|we\s+use|we\s+prefer|we\s+don't\s+use|remember\s+to|remember\s+that)\b|\b(?:always\s+use|never\s+use|i\s+prefer|we\s+use|we\s+don't\s+use|stop\s+using)\b)"#),
+        directive: hostdb.Pattern.new(r#"(?i)\b(reply\s+(only\s+|exactly\s+)?|without\s+running|do\s+not\s+(run|use\s+any\s+tools|stop|change\s+our\s+logic)|don't\s+(run|use\s+any\s+tools|stop|think|like)|do\s+not\s+like|if\s+you\s+don't|don't\s+know|never\s+mind|answer\s+concisely|just\s+fix\s+bug|improve\s+it|keep\s+going|continue\s+(iterate|through|thogh)|for\s+now|this\s+time)\b"#),
+        negative: hostdb.Pattern.new(r#"(?i)\b(never|do not|don't|stop using)\b"#),
+        about_user: hostdb.Pattern.new(r#"(?i)\b(i prefer|i always|i never|i don't)\b"#),
+        everywhere: hostdb.Pattern.new(r#"(?i)\b(across\s+all\s+projects|in\s+every\s+project|globally|for\s+all\s+projects)\b"#),
+        in_repo: hostdb.Pattern.new(r#"(?i)\b(this (repo|repository|project|codebase|app|service|panel|modal|sidebar|row|icon|section|page)|we use|we don't|our (api|db|database|schema|stack|tests?))\b|(?:^|\s)[a-z0-9._-]+/[a-z0-9._-]+"#),
+        signal: hostdb.Pattern.new(r#"(?i)\b(?:always|never|prefer|don'?t|do\s+not|stop\s+using|instead|avoid|remember|make\s+sure|from\s+now\s+on|going\s+forward|in\s+future|next\s+time|every\s+time|should(?:n'?t|\s+not)?|must(?:n'?t|\s+not)?|rule|convention|style|workflow|better\s+to|let'?s\s+not|doesn'?t\s+make\s+sense|does\s+not\s+make\s+sense|wrong|not\s+like\s+that|actually|evidence|need\s+to\s+be\s+sure|i\s+like|i\s+want|i\s+would\s+like|i\s+hate|i\s+use|we\s+use|we\s+don'?t|my\s+(?:mac|pc|setup|account|machine|env|shell|workflow|team|work|monitor|display|keychain)|too\s+(?:big|small|loud|verbose|long|short|many|much|bright|dark|translucent)|more\s+\w|less\s+\w|keep\s+it|keep\s+them|combine|without\s+\w|only\s+if|unless|account|profile|keychain|port\s+\d|localhost|proxy|vpn|worktree|branch|slack|jira|linear|github|dotenv|\.env|token|credential|oauth|cli|brew|bun|cargo|xcode|simulator)\b"#),
+        question: hostdb.Pattern.new(r#"[^.!?\n]*\?"#),
+        next: hostdb.Pattern.new(r#"[.!?]\s+\S"#)
+    }
+}
+// What the user said on a line of the transcript, or none for other lines.
+priv fn Speech.said(p: Speech, line: str) -> Option<str> {
+    let body = hostdb.own(hostdb.trim(line))
+    let .Some(hit) = p.label.find(body, 0) else { return .None }
+    .Some(hostdb.own(hostdb.trim(body[hit.open..hit.close])))
+}
+
+pub fn analyze(params: hostdb.J) -> hostdb.J fails { hostdb.Fault } {
+    let request = "Invalid memory analysis request"
+    let .Some(kind) = params.str_at("kind") else { fail hostdb.failed(request) }
+    let .Some(given) = params.str_at("text") else { fail hostdb.failed(request) }
+    if kind == "model" { return model_observations(given) }
+    if kind != "user" { fail hostdb.failed("Invalid memory analysis kind") }
+    let privacy = Privacy.new()
+    let speech = Speech.new()
+    let blockless = privacy.without_blocks(given)
+    let clean = hostdb.trim(blockless)
+    let found = user_observations(speech, privacy.redact(clean), params.bool_at("hasProject") ?? false)
+    let worth = is_worth_a_model(speech, clean, found.len())
+    let result = hostdb.J.object()
+    result.set("valid", .Bool(true))
+    result.set("observations", .Arr(found))
+    result.set("retireIds", hostdb.J.array())
+    result.set("shouldCallModel", .Bool(worth))
+    result
+}
+
+priv fn join_line(mut body: str, line: str) {
+    if !body.is_empty() { body.push("\n") }
+    body.push(line)
+}
+
+// A model call costs money, and only the user's own words justify it. A long
+// reply or tool output must not turn a short question into one.
+priv fn is_worth_a_model(p: Speech, s: str, count: u64) -> bool {
+    let user = ""
+    let substance = ""
+    let length: u64 = 0
+    let commands = true
+    let noise = true
+    for line in s.split("\n") {
+        // str::lines drops one carriage return, and the label is matched on trimmed text anyway.
+        let .Some(body) = p.said(line) else { continue }
+        if body.is_empty() { continue }
+        if !body.starts_with("/") { commands = false }
+        let empty = is_turn_noise(body)
+        if !empty { noise = false }
+        length += hostdb.js_len(body) + (if user.is_empty() { 0 } else { 1 })
+        join_line(mut user, body)
+        // Look at each line alone: a question may neither hide a later rule
+        // nor erase an earlier one.
+        if !empty {
+            let statements = if body.contains("?") { p.question.replace(body, "") } else { body.clone() }
+            let rest = hostdb.trim(statements)
+            if !rest.is_empty() && !is_turn_noise(rest) && (p.next.matches(rest) || !is_low_signal(rest)) { join_line(mut substance, rest) }
+        }
+        if length > 4000 { break }
+    }
+    if length < 20 || noise { return false }
+    // One clear rule was found without a model.
+    if count == 1 && length <= 80 && !p.next.matches(user) { return false }
+    let substantial = hostdb.js_len(substance)
+    if substantial < 20 && !(user.contains("?") && p.explicit.matches(user)) { return false }
+    let judged = if substantial >= 20 { substance } else { user }
+    let size = if substantial >= 20 { substantial } else { length }
+    let signal = p.signal.matches(judged)
+    if commands && !signal { return false }
+    // The signals are English words, so a longer text in another language passes.
+    size > 140 || signal || (!std.text.is_ascii(judged) && size >= 40)
+}
+
+priv fn user_observations(p: Speech, s: str, in_project: bool) -> Vec<hostdb.J> {
+    let seen: Set<str> = Set.new()
+    let found: Vec<hostdb.J> = []
+    for raw in s.split("\n") {
+        let .Some(line) = p.said(raw) else { continue }
+        let size = hostdb.js_len(line)
+        if size < 8 || size > 200 || line.contains("?") || is_low_signal(line) || p.directive.matches(line) || !p.explicit.matches(line) { continue }
+        if !seen.insert(normal_words(line)) { continue }
+        let about_user = p.about_user.matches(line)
+        let in_repo = p.in_repo.matches(line)
+        // A rule that a project thread leaves open must not leak into all projects.
+        let local = in_repo || (in_project && !about_user && !p.everywhere.matches(line))
+        let v = hostdb.J.object()
+        v.set_text("scope", if local { "project" } else { "global" })
+        v.set_text("category", if about_user { "user" } else if in_repo { "project" } else { "feedback" })
+        v.set_text("statement", line)
+        v.set_text("quote", line)
+        v.set_text("polarity", if p.negative.matches(line) { "negative" } else { "positive" })
+        v.set("explicit", .Bool(true))
+        found.push(v)
+    }
+    found
+}
+
+priv fn invalid() -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set("valid", .Bool(false))
+    v.set("observations", hostdb.J.array())
+    v.set("retireIds", hostdb.J.array())
+    v
+}
+
+// The JSON object inside the answer of a model, with only what fits.
+priv fn model_observations(raw: str) -> hostdb.J {
+    let start = std.text.find(raw, "{") ?? raw.len()
+    let end = std.text.rfind(raw, "}") ?? 0
+    if end <= start { return invalid() }
+    let .Some(parsed) = hostdb.read_json(raw[start..end + 1]) else { return invalid() }
+    if !parsed.is_object() { return invalid() }
+    let any = false
+    for key in ["observations", "retireIds", "skillSuggestions"] {
+        if parsed.get(key) is .Some(v) {
+            if !v.is_array() { return invalid() }
+            any = true
+        }
+    }
+    if !any { return invalid() }
+    let privacy = Privacy.new()
+    let inventory = Inventory.new()
+    let observations: Vec<hostdb.J> = []
+    for item in parsed.array_at("observations") ?? [] {
+        let v = model_observation(privacy, inventory, item)
+        if move v is .Some(kept) { observations.push(kept) }
+    }
+    let retired: Vec<hostdb.J> = []
+    for item in parsed.array_at("retireIds") ?? [] { if item.as_str() is .Some(id) { if !id.is_empty() { retired.push(item.clone()) } } }
+    let skills: Vec<hostdb.J> = []
+    for item in parsed.array_at("skillSuggestions") ?? [] {
+        if skills.len() == 3 { break }
+        let v = skill_suggestion(privacy, item)
+        if move v is .Some(kept) { skills.push(kept) }
+    }
+    let result = hostdb.J.object()
+    result.set("valid", .Bool(true))
+    result.set("observations", .Arr(observations))
+    result.set("retireIds", .Arr(retired))
+    result.set("skillSuggestions", .Arr(skills))
+    result
+}
+
+priv fn skill_suggestion(p: Privacy, item: hostdb.J) -> Option<hostdb.J> {
+    let slug = skill_slug(item.str_at("name")?)
+    let description = p.clean(item.str_at("description")?)
+    if slug.len() < 3 || hostdb.js_len(description) < 8 { return .None }
+    let why = p.clean(item.str_at("why") ?? "")
+    let v = hostdb.J.object()
+    v.set_text("name", slug)
+    v.set_text("description", hostdb.prefix(description, 180))
+    v.set_text("why", hostdb.prefix(if why.is_empty() { "Repeated across saved workflow notes." } else { why }, 200))
+    let body = hostdb.own(hostdb.trim(p.redact(item.str_at("body") ?? "")))
+    v.set("body", if body.len() >= 20 { .Str(hostdb.prefix(body, 4000)) } else { .Null })
+    .Some(v)
+}
+
+priv fn known(s: Option<view str>, names: [str], other: str) -> str {
+    if s is .Some(given) { for name in names { if name == given { return hostdb.own(name) } } }
+    hostdb.own(other)
+}
+priv fn model_observation(p: Privacy, inventory: Inventory, item: hostdb.J) -> Option<hostdb.J> {
+    if !item.is_object() { return .None }
+    let statement = p.clean(item.str_at("statement") ?? "")
+    let size = hostdb.js_len(statement)
+    if size < 8 || size > 400 || is_low_signal(statement) || inventory.finds(statement) { return .None }
+    let local = item.is_text("scope", "project")
+    let v = hostdb.J.object()
+    v.set_text("scope", if local { "project" } else { "global" })
+    v.set_text("category", known(item.str_at("category"), ["user", "feedback", "project", "reference"], "project"))
+    v.set_text("statement", statement)
+    v.set("quote", if item.str_at("quote") is .Some(quote) { .Str(hostdb.prefix(p.redact(quote), 400)) } else { .Null })
+    v.set_text("polarity", known(item.str_at("polarity"), ["negative", "positive", "fact"], "fact"))
+    v.set("explicit", .Bool(item.is_true("explicit")))
+    if local { for key in ["projectId", "repoKey"] { if item.str_at(key) is .Some(s) { if !s.is_empty() { v.set_text(key, s) } } } }
+    .Some(v)
+}

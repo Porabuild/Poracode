@@ -1,0 +1,187 @@
+namespace hostdb.reads
+
+// The tokens of one range of days.
+priv struct Period {
+    tokens: i64 = 0, estimated: f64 = 0.0, observed: Vec<Money> = [], input: i64 = 0, output: i64 = 0, cache_read: i64 = 0, cache_write: i64 = 0,
+    providers: Map<str, i64> = Map.new(), costs: Map<str, f64> = Map.new(), models: Map<str, i64> = Map.new()
+}
+@overflow(wrap)
+priv fn Period.add(mut p: Period, provider: Option<str>, model: str, t: Totals) {
+    if t.tokens > 0 {
+        p.tokens += t.tokens
+        if provider is .Some(name) {
+            let base = base_kind(name)
+            count(mut p.providers, base, t.tokens)
+            if t.estimated_samples > 0 {
+                let i = p.costs.ensure(base, 0.0)
+                p.costs.with_value_mut(i) { mut cost => cost += finite(t.estimated) }
+            }
+        }
+        if !model.is_empty() { count(mut p.models, model, t.tokens) }
+    }
+    p.estimated += finite(t.estimated)
+    p.input += t.input
+    p.output += t.output
+    p.cache_read += t.cache_read
+    p.cache_write += t.cache_write
+    for m in t.observed { if std.f64.is_finite(m.amount) { add_money(mut p.observed, m.currency, m.amount) } }
+}
+priv fn Period.value(p: Period) -> hostdb.J {
+    let observed = p.observed.clone()
+    observed.sort_by { a, b => std.text.cmp(a.currency, b.currency) }
+    let providers = token_ranks(p.providers, p.tokens, .Provider) { name => p.costs.get_cloned_str(name) }
+    hostdb.record([("tokens", .Int(p.tokens)), ("estimatedUsd", .real(p.estimated)),
+                   ("observed", .Arr([hostdb.record([("currency", .string(m.currency)), ("amount", .real(m.amount))]) for m in observed])),
+                   ("inputTokens", .Int(p.input)), ("outputTokens", .Int(p.output)), ("cacheReadTokens", .Int(p.cache_read)), ("cacheWriteTokens", .Int(p.cache_write)),
+                   ("providers", providers), ("models", ranks(p.models, .Model, p.tokens))])
+}
+
+priv fn token_ranks(counts: Map<str, i64>, whole: i64, names: Names, cost: |str| -> Option<f64>) -> hostdb.J {
+    let found = hostdb.J.array()
+    for e in ranked(counts) {
+        let key = if names == .Provider { base_kind(e.key) } else { e.key.clone() }
+        let v = hostdb.record([("provider", .string(key)), ("label", .Str(shown_name(key, names))), ("tokens", .Int(e.count)), ("percent", percent(e.count, whole))])
+        if cost(key) is .Some(usd) { v.set("estimatedCostUsd", .real(usd)) }
+        found.push(v)
+    }
+    found
+}
+
+// Costs by day, provider, account and model, in every combination that the page
+// draws.
+priv struct DayPart { day: str, name: str, totals: Totals }
+priv struct Costs {
+    all: Totals = Totals {}, days: Map<str, Totals> = Map.new(), providers: Map<str, Totals> = Map.new(), accounts: Map<str, Totals> = Map.new(),
+    models: Map<str, Totals> = Map.new(), day_providers: Map<str, DayPart> = Map.new(), day_models: Map<str, DayPart> = Map.new(),
+    prices: Map<str, hostdb.J> = Map.new(), first_day: i64
+}
+priv fn merge_into(mut all: Map<str, Totals>, key: str, more: Totals) {
+    let i = all.ensure_str(key, Totals {})
+    all.with_value_mut(i) { mut t => t.merge(more) }
+}
+priv fn merge_part(mut all: Map<str, DayPart>, day: str, name: str, more: Totals) {
+    if name.is_empty() { return }
+    let i = all.ensure("$day\0$name", DayPart { day: day.clone(), name: name.clone(), totals: Totals {} })
+    all.with_value_mut(i) { mut part => part.totals.merge(more) }
+}
+priv fn Costs.add(mut c: Costs, day: i64, provider: Option<str>, model: str, t: Totals) {
+    c.first_day = std.num.min(c.first_day, day)
+    let date = day_text(day)
+    let base = base_kind(provider ?? "")
+    c.all.merge(t)
+    merge_into(mut c.days, date, t)
+    merge_into(mut c.providers, base, t)
+    merge_into(mut c.accounts, provider ?? "", t)
+    merge_into(mut c.models, model, t)
+    merge_part(mut c.day_providers, date, base, t)
+    merge_part(mut c.day_models, date, model, t)
+}
+priv fn Costs.add_price(mut c: Costs, price: hostdb.J) { if price.str_at("id") is .Some(id) { c.prices.insert(id.to_owned(), price.clone()) } }
+
+priv fn cost_ranks(all: Map<str, Totals>, names: Names) -> hostdb.J {
+    let rows = all.entries()
+    rows.sort_by { a, b => if a.1.tokens == b.1.tokens { std.text.cmp(a.0, b.0) } else { b.1.tokens.cmp(a.1.tokens) } }
+    .Arr([hostdb.record([("key", .string(r.0)), ("label", .Str(if r.0.is_empty() { "" } else { shown_name(r.0, names) })), ("totals", r.1.value())]) for r in rows])
+}
+priv fn part_values(all: Map<str, DayPart>, member: str) -> hostdb.J {
+    let rows = all.values()
+    rows.sort_by { a, b => if a.day == b.day { std.text.cmp(a.name, b.name) } else { std.text.cmp(a.day, b.day) } }
+    .Arr([hostdb.record([("day", .string(r.day)), (member.clone(), .string(r.name)), ("totals", r.totals.value())]) for r in rows])
+}
+priv fn Costs.value(c: Costs, today: i64) -> hostdb.J {
+    let days = hostdb.J.array()
+    for day in std.num.max(c.first_day, std.i64.saturating_sub(today, MAX_SHOWN_DAYS - 1))..=today {
+        let date = day_text(day)
+        let totals = if c.days.get_view_str(date) is .Some(t) { t.value() } else { Totals {}.value() }
+        days.push(hostdb.record([("day", .Str(date)), ("totals", totals)]))
+    }
+    let prices = c.prices.values()
+    prices.sort_by { a, b => std.text.cmp(a.str_at("id") ?? "", b.str_at("id") ?? "") }
+    hostdb.record([("totals", c.all.value()), ("days", days), ("providers", cost_ranks(c.providers, .Provider)), ("models", cost_ranks(c.models, .Model)),
+                   ("accounts", cost_ranks(c.accounts, .Account)), ("pricing", .Arr(prices)), ("dayProviders", part_values(c.day_providers, "provider")),
+                   ("dayModels", part_values(c.day_models, "model"))])
+}
+priv fn estimate_of(all: Map<str, Totals>, name: str) -> Option<f64> {
+    let .Some(t) = all.get_view_str(name) else { return .None }
+    if t.estimated_samples > 0 && std.f64.is_finite(t.estimated) { .Some(t.estimated) } else { .None }
+}
+
+priv struct Projection {
+    today: i64, start: Option<i64>, spans: [Span; 6], periods: Vec<Period>, costs: Costs, lifetime: i64 = 0, daily: Map<i64, i64> = Map.new(),
+    providers: Map<str, i64> = Map.new(), accounts: Map<str, i64> = Map.new(), models: Map<str, i64> = Map.new()
+}
+// True when the sample counts for the window of the page. The recent periods
+// are always filled.
+@overflow(wrap)
+priv fn Projection.add(mut p: Projection, day: i64, provider: Option<str>, model: str, cost_model: str, t: Totals) -> bool {
+    for i in 0..6u64 { if day >= p.spans[i].from && day <= p.spans[i].to { p.periods[i].add(provider, model, t) } }
+    if p.start is .Some(start) { if day < start || day > p.today { return false } }
+    p.costs.add(day, provider, cost_model, t)
+    if t.tokens > 0 {
+        p.lifetime += t.tokens
+        count_number(mut p.daily, day, t.tokens)
+        if provider is .Some(account) {
+            count(mut p.providers, base_kind(account), t.tokens)
+            count(mut p.accounts, account, t.tokens)
+        }
+        if !model.is_empty() { count(mut p.models, model, t.tokens) }
+    }
+    true
+}
+
+priv fn is_other(provider: Option<str>, only: Option<str>) -> bool {
+    let .Some(want) = only else { return false }
+    if provider is .Some(name) { name != want } else { true }
+}
+
+@overflow(wrap)
+pub fn token_stats(u: Usage, params: hostdb.J) -> hostdb.J fails { hostdb.Fault } {
+    let today = int_param(params, "todayIndex")?
+    let now = params.int_at("nowMs") ?? std.i64.MAX
+    let asked = params.int_at("windowDays") ?? 0
+    let limited = asked == 7 || asked == 30
+    let only = params.owned_at("provider")
+    let start = Option<i64>.None
+    if limited { start = .Some(today - asked + 1) }
+    let p = Projection { today, start, spans: recent_spans(today), periods: [Period {} for _ in 0..6], costs: Costs { first_day: today - (if limited { asked } else { 30 }) + 1 } }
+    for b in u.buckets.values_view() {
+        if is_other(b.provider, only) { continue }
+        if p.add(b.day, b.provider, b.model, b.cost_model, b.totals) { for price in b.prices { p.costs.add_price(price) } }
+    }
+    let valid_until = std.i64.MAX
+    for s in u.recent {
+        if is_other(s.provider, only) { continue }
+        if s.at > now {
+            valid_until = std.num.min(valid_until, s.at)
+            continue
+        }
+        let totals = Totals {}
+        totals.add(s.value, s.cost)
+        if p.add(s.day, s.provider, s.model, s.cost_model, totals) { if price_of(s.cost) is .Some(price) { p.costs.add_price(price) } }
+    }
+
+    let window: i64 = if limited { asked } else { 364 }
+    let heat = heatmap(p.daily, today, window)
+    // The first of the days with the greatest count.
+    let peak: i64 = 0
+    let most: i64 = 0
+    p.daily.for_each { day, n => if n > most || (n == most && day < peak) { most = n; peak = day } }
+    // Providers that were active since exact counts exist, but never sent any.
+    let missing: Vec<str> = []
+    if u.first_exact is .Some(first) {
+        u.active.for_each { name, at => if at >= first && !u.exact.contains_str(name) { missing.push(name.clone()) } }
+    }
+    missing.sort()
+    let recent = hostdb.J.object()
+    for i in 0..6u64 { recent.set(SPAN_NAMES[i], p.periods[i].value()) }
+    let v = hostdb.record([("todayIndex", .Int(today)), ("costs", p.costs.value(today)), ("recent", recent), ("available", .Bool(p.lifetime > 0)), ("windowDays", .Int(window)),
+                           ("lifetimeTokens", .Int(p.lifetime)), ("peakDayTokens", .Int(most)),
+                           ("providers", token_ranks(p.providers, p.lifetime, .Provider) { name => estimate_of(p.costs.providers, name) }),
+                           ("accounts", token_ranks(p.accounts, p.lifetime, .Account) { name => estimate_of(p.costs.accounts, name) }),
+                           ("models", ranks(p.models, .Model, p.lifetime)),
+                           ("tokenHeatmap", hostdb.record([("metric", .Str("tokens")), ("windowDays", .Int(window)), ("cells", heat.cells.clone()), ("max", .Int(heat.most))])),
+                           ("unavailableProviders", .strings(missing))])
+    if valid_until != std.i64.MAX { v.set("validUntil", .Int(valid_until)) }
+    if most > 0 { v.set("peakDay", .Str(day_text(peak))) }
+    v
+}

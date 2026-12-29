@@ -1,0 +1,77 @@
+namespace hostdb.custody
+
+priv const CLOSED: str = "Inventory does not match the current closed-barrier authority"
+priv const BAD_ITEM: str = "Invalid executor inventory item"
+pub const PROOFS: [str; 4] = ["executorConfirmed", "kernelEmpty", "resourcesJoined", "launchEffectsFenced"]
+
+// The request with normal ids and items. Members that it does not know stay.
+pub fn normal_inventory(input: hostdb.J) -> hostdb.J fails { hostdb.Fault } {
+    let .Some(authority) = input.object_at("authority") else { fail hostdb.failed(CLOSED) }
+    let authority_root = uuid_or(authority, "rootId", CLOSED)?
+    let authority_epoch = epoch(authority, "rootEpoch")?
+    let authority_instance = uuid_or(authority, "authorityInstanceId", CLOSED)?
+    let current = optional_uuid(input, "currentExecutorInstanceId")?
+    let root = uuid_or(input, "rootId", CLOSED)?
+    let instance = uuid_or(input, "authorityInstanceId", CLOSED)?
+    let executor = uuid_or(input, "executorInstanceId", CLOSED)?
+    let store = uuid_or(input, "executorStoreId", CLOSED)?
+    let root_epoch = epoch(input, "rootEpoch")?
+    let highest = epoch(input, "highestAcceptedEpoch")?
+    let witness = epoch(input, "highestAdmittedOperationSeq")?
+    if root != authority_root || root_epoch != authority_epoch || instance != authority_instance || !hostdb.says(current, executor)
+        || highest > root_epoch { fail hostdb.failed(CLOSED) }
+    let .Some(items) = input.array_at("items") else { fail hostdb.failed("Invalid executor inventory size") }
+    if items.len() > 4096 { fail hostdb.failed("Invalid executor inventory size") }
+    let normal: Vec<hostdb.J> = []
+    for item in items { normal.push(normal_item(item, witness)?) }
+    let result = input.clone()
+    result.set_text("rootId", root)
+    result.set_text("authorityInstanceId", instance)
+    result.set_text("executorInstanceId", executor)
+    result.set_text("executorStoreId", store)
+    result.set("rootEpoch", .Int(root_epoch))
+    result.set("highestAcceptedEpoch", .Int(highest))
+    result.set("highestAdmittedOperationSeq", .Int(witness))
+    result.set("items", .Arr(normal))
+    result
+}
+
+pub fn normal_item(item: hostdb.J, witness: i64) -> hostdb.J fails { hostdb.Fault } {
+    let result = hostdb.J.object()
+    let generation = uuid_or(item, "executionGenerationId", BAD_ITEM)?
+    let operation = uuid_or(item, "operationId", BAD_ITEM)?
+    let lease = uuid_or(item, "leaseId", BAD_ITEM)?
+    let sequence = int_in(item, "operationSeq", 1, std.num.min(witness, hostdb.MAX_SAFE), BAD_ITEM)?
+    let scope = text_or(item, "scopeKey", BAD_ITEM)?
+    if !is_scope(scope) || has_nul(scope) { fail hostdb.failed(BAD_ITEM) }
+    let state = text_or(item, "state", BAD_ITEM)?
+    if !hostdb.listed(["starting", "running", "orphaned", "exited", "retiring", "retired", "unresolved", "not-admitted"], state) { fail hostdb.failed(BAD_ITEM) }
+    // These members may be null but not absent.
+    for key in ["pid", "creationTicks", "jobName", "proof"] { if !item.has(key) { fail hostdb.failed(BAD_ITEM) } }
+    result.set_text("executionGenerationId", generation)
+    result.set_text("operationId", operation)
+    result.set("operationSeq", .Int(sequence))
+    result.set_text("scopeKey", scope)
+    result.set_text("leaseId", lease)
+    result.set_text("state", state)
+    result.set("pid", if is_blank(item, "pid") { .Null } else { .Int(int_in(item, "pid", 1, MAX_PID, BAD_ITEM)?) })
+    if !is_blank(item, "creationTicks") && !is_ticks(item.text_at("creationTicks")) { fail hostdb.failed(BAD_ITEM) }
+    result.set("creationTicks", item.copy_at("creationTicks"))
+    let job = item.text_at("jobName")
+    if !is_blank(item, "jobName") && (job.is_empty() || hostdb.js_len(job) > 512 || has_nul(job)) { fail hostdb.failed(BAD_ITEM) }
+    result.set("jobName", item.copy_at("jobName"))
+    if item.has("remainingLeaseMs") {
+        if !is_blank(item, "remainingLeaseMs") { let _ = int_in(item, "remainingLeaseMs", 0, hostdb.MAX_SAFE, BAD_ITEM)? }
+        result.set("remainingLeaseMs", item.copy_at("remainingLeaseMs"))
+    }
+    let proof: hostdb.J = .Null
+    if item.present("proof") is .Some(given) {
+        for key in PROOFS {
+            let .Some(yes) = given.bool_at(key) else { fail hostdb.failed(BAD_ITEM) }
+            proof.set(key, .Bool(yes))
+        }
+    }
+    result.set("proof", proof)
+    if state == "orphaned" && (is_blank(item, "pid") || is_blank(item, "creationTicks") || is_blank(item, "remainingLeaseMs")) { fail hostdb.failed(BAD_ITEM) }
+    result
+}

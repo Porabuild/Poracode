@@ -1,0 +1,243 @@
+namespace hostdb.migrations
+
+pub fn column_names(conn: hostdb.Db, table: str) -> Vec<str> needs { hostdb.Sqlite } {
+    try {
+        let names: Vec<str> = []
+        let rows = conn.query("PRAGMA table_info($table)", [])?
+        defer rows.end()
+        while rows.next()? { names.push(rows.text(1)?) }
+        names
+    } catch { hostdb.Fault { .. } => [] }
+}
+
+pub fn add_column(conn: hostdb.Db, table: str, column: str, definition: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !column_names(conn, table).contains(column) { conn.batch("ALTER TABLE $table ADD COLUMN $column $definition")? }
+}
+
+pub fn create_parent_index(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    add_column(conn, "thread_runtime_items", "parent_item_id", "TEXT")?
+    conn.batch("CREATE INDEX IF NOT EXISTS idx_runtime_items_thread_parent ON thread_runtime_items (thread_id, parent_item_id)")?
+}
+
+priv fn write_version(conn: hostdb.Db, version: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let text = "$version"
+    let _ = conn.run("INSERT INTO app_state (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [.Text(text)])?
+}
+
+// None for an invalid marker. A database from before versions may lack the
+// row, but then it cannot have the runtime epoch table of schema 48.
+pub fn stored_version(conn: hostdb.Db) -> Option<i64> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT value FROM app_state WHERE key = 'schema_version'", [])?
+    defer rows.end()
+    let version: i64 = 0
+    if rows.next()? {
+        match rows.cell(0) {
+            .Int(n) => { version = n },
+            .Text(raw) => { version = hostdb.parse_int(hostdb.trim(raw))? },
+            .Null | .Real(_) | .Blob(_) | .Broken(_) => return .None
+        }
+    }
+    let epoch = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'runtime_persistence_epoch' COLLATE NOCASE"
+    if version < 0 || (version < 48 && conn.exists(epoch, [])?) { return .None }
+    .Some(version)
+}
+
+pub fn checked_version(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(version) = stored_version(conn)? else { fail hostdb.failed("Invalid database schema version.") }
+    version
+}
+
+priv fn assert_supported(stored: i64) fails { hostdb.Fault } {
+    if stored < 0 { fail hostdb.failed("Invalid database schema version.") }
+    if stored > LATEST_SCHEMA_VERSION {
+        fail hostdb.failed("Database schema $stored is newer than supported schema $LATEST_SCHEMA_VERSION.")
+    }
+}
+
+// Version 57 only marks a boundary between writers, so nothing handles it.
+priv fn apply_one(conn: hostdb.Db, version: i64) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    if !apply_transform(conn, version)? { let _ = apply_sql(conn, version)? }
+}
+
+// Every migration has a transaction that already holds the write lock. Startup
+// shares the file with a running host, and a transaction that reads before it
+// writes fails at once when another connection commits in between.
+pub fn run_migrations(conn: hostdb.Db, stored: i64) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    assert_supported(stored)?
+    for m in migrations() { if m.version > stored { run_one(conn, m.version)? } }
+}
+priv fn run_one(conn: hostdb.Db, version: i64) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    // Another connection may have migrated while this one waited.
+    let current = checked_version(conn)?
+    assert_supported(current)?
+    if version <= current { return }
+    apply_one(conn, version)?
+    write_version(conn, version)?
+    conn.commit()?
+}
+
+// Build what an older app left behind, for tests. The caller made the base schema.
+pub fn apply_until(conn: hostdb.Db, wanted: i64) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    for m in migrations() {
+        if m.version > wanted { return }
+        apply_one(conn, m.version)?
+        write_version(conn, m.version)?
+    }
+}
+
+// Add columns that a divergent development build may have left out. The caller
+// holds a transaction.
+pub fn repair_drift(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = grants_preflight(conn)?
+    let columns: Map<str, Vec<str>> = Map.new()
+    repair_projects(conn, mut columns)?
+    repair(conn, mut columns, "threads", "done", "INTEGER NOT NULL DEFAULT 0")?
+    repair(conn, mut columns, "threads", "done_at", "TEXT")?
+    repair(conn, mut columns, "threads", "group_id", "TEXT")?
+    repair(conn, mut columns, "threads", "group_name", "TEXT")?
+    repair(conn, mut columns, "threads", "starred", "INTEGER NOT NULL DEFAULT 0")?
+    repair(conn, mut columns, "threads", "presentation_mode", "TEXT NOT NULL DEFAULT 'terminal'")?
+    repair(conn, mut columns, "threads", "agent_instance_id", "TEXT")?
+    repair(conn, mut columns, "threads", "thread_status_source", "TEXT")?
+    repair(conn, mut columns, "threads", "parent_thread_id", "TEXT")?
+    repair(conn, mut columns, "threads", "archived_at", "TEXT")?
+    repair(conn, mut columns, "threads", "active_turn_started_at", "TEXT")?
+    repair(conn, mut columns, "threads", "last_turn_started_at", "TEXT")?
+    repair(conn, mut columns, "threads", "last_turn_ended_at", "TEXT")?
+    repair(conn, mut columns, "thread_runtime_items", "parent_item_id", "TEXT")?
+    repair(conn, mut columns, "scheduled_tasks", "project_id", "TEXT")?
+    repair(conn, mut columns, "pr_watches", "blocked_reason", "TEXT")?
+    create_parent_index(conn)?
+    let schema = checked_version(conn) ?? 0
+    if schema >= 58 {
+        conn.batch("CREATE INDEX IF NOT EXISTS idx_runtime_items_thread_goal ON thread_runtime_items (thread_id, position) WHERE type = 'goal'")?
+    }
+    if schema >= 70 { repair(conn, mut columns, "threads", "interrupted_turn", "TEXT")? }
+    if schema >= 74 { repair(conn, mut columns, "threads", "error_message", "TEXT")? }
+    if schema >= 80 { repair(conn, mut columns, "thread_terminal_scrollback", "column_changes", "TEXT")? }
+    if schema >= 82 { repair(conn, mut columns, "thread_terminal_scrollback", "generation_boundaries", "TEXT")? }
+    if schema >= 86 { repair(conn, mut columns, "scheduled_tasks", "repositories", "TEXT")? }
+    conn.batch("UPDATE threads SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL")?
+}
+priv fn repair_projects(conn: hostdb.Db, mut known: Map<str, Vec<str>>) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    repair(conn, mut known, "projects", "search_settings", "TEXT")?
+    repair(conn, mut known, "projects", "icon", "TEXT")?
+    repair(conn, mut known, "projects", "worktree_location", "TEXT")?
+    repair(conn, mut known, "projects", "mcp_servers", "TEXT")?
+    repair(conn, mut known, "projects", "gh_account", "TEXT")?
+    repair(conn, mut known, "projects", "worktree_base_branch", "TEXT")?
+    repair(conn, mut known, "projects", "pinned_branches", "TEXT")?
+    repair(conn, mut known, "projects", "plugin_overrides", "TEXT")?
+    repair(conn, mut known, "projects", "workspace_id", "TEXT")?
+    repair(conn, mut known, "projects", "disabled", "INTEGER NOT NULL DEFAULT 0")?
+}
+// Before a merge at schema 50. The merge writes every current column, and a
+// database of that age gets some of them only from later migrations.
+pub fn complete_projects(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let known: Map<str, Vec<str>> = Map.new()
+    repair_projects(conn, mut known)?
+}
+priv fn repair(conn: hostdb.Db, mut known: Map<str, Vec<str>>, table: str, column: str, definition: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !known.contains(table) { known.insert(table.clone(), column_names(conn, table)) }
+    if known.get_view_str(table) is .Some(names) { if names.contains(column) { return } }
+    conn.batch("ALTER TABLE $table ADD COLUMN $column $definition")?
+    known.push_entry(table.clone(), column.clone())
+}
+
+// Other connections usually stay open on the same file, so a shutdown only
+// checkpoints. SQLite removes the sidecars itself on the last close.
+pub fn clean_shutdown(conn: hostdb.Db) needs { hostdb.Sqlite } { conn.attempt("PRAGMA wal_checkpoint='TRUNCATE'") }
+
+pub fn configure(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.register_search_text()?
+    conn.batch("PRAGMA foreign_keys='ON'")?
+    conn.busy_timeout(5000)?
+    conn.attempt("PRAGMA cache_size = -2048; PRAGMA mmap_size = 0;")
+}
+
+priv const STARTUP_INDEXES: str = r#"
+        CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events (ts);
+        CREATE INDEX IF NOT EXISTS idx_runtime_items_tool_calls
+          ON thread_runtime_items (thread_id) WHERE type = 'tool_call';
+        CREATE INDEX IF NOT EXISTS idx_runtime_inline_image_blob_hash
+          ON runtime_inline_image_blobs (blob_hash);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_updated ON threads(updated_at, id);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_created ON threads(created_at, id);
+    "#
+
+pub fn migrate(conn: hostdb.Db, wal: bool) -> i64 needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    configure(conn)?
+    let known = conn.int("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='app_state' COLLATE NOCASE)", [])? != 0
+    if known { assert_supported(checked_version(conn)?)? }
+    let pages = conn.int("PRAGMA page_count", []) ?? 0
+    if pages == 0 { conn.attempt("PRAGMA auto_vacuum='INCREMENTAL'") }
+    if wal {
+        conn.attempt("PRAGMA journal_mode='WAL'")
+        conn.attempt("PRAGMA synchronous='NORMAL'")
+    }
+    if !known && pages == 0 && bootstrap(conn)? { return checked_version(conn)? }
+    conn.batch(BASE_SCHEMA)?
+    let stored = checked_version(conn)?
+    assert_supported(stored)?
+    let _ = grants_preflight(conn)?
+    run_migrations(conn, stored)?
+    repair_once(conn)?
+    ensure_search_generation(conn)?
+    conn.attempt(STARTUP_INDEXES)
+    checked_version(conn)?
+}
+priv fn repair_once(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    repair_drift(conn)?
+    conn.commit()?
+}
+
+// A new database has no version in between to preserve, so it is built in one
+// transaction. False when another opener filled the file first.
+priv fn bootstrap(conn: hostdb.Db) -> bool needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    conn.begin()?
+    defer conn.finish()
+    if conn.int("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [])? == 0 { return false }
+    conn.batch(BASE_SCHEMA)?
+    let stored = checked_version(conn)?
+    assert_supported(stored)?
+    let _ = grants_preflight(conn)?
+    for m in migrations() {
+        apply_one(conn, m.version)?
+        write_version(conn, m.version)?
+    }
+    repair_drift(conn)?
+    rebuild_search(conn)?
+    conn.batch(STARTUP_INDEXES)?
+    conn.commit()?
+    true
+}
+
+priv fn open_created(path: str) -> hostdb.Db needs { hostdb.Sqlite, hostdb.Os, std.sys.Fs } fails { hostdb.Fault } {
+    let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    hostdb.make_dirs(parent)?
+    hostdb.Db.open(path, hostdb.READ_WRITE)?
+}
+
+// Migrate a file and close it. Without a pending migration the file must stay
+// byte-identical, so the journal mode returns to what it was.
+pub fn migrate_file(path: str) -> i64 needs { hostdb.Sqlite, hostdb.Os, oscrypto.Native, std.sys.Fs } fails { hostdb.Fault } {
+    let conn = open_created(path)?
+    defer conn.close()
+    let mode = conn.text("PRAGMA journal_mode", []) ?? "delete"
+    let version = migrate(conn, false)?
+    clean_shutdown(conn)
+    conn.attempt("PRAGMA journal_mode='$mode'")
+    version
+}
+
+pub fn open_and_migrate(path: str) -> hostdb.Db needs { hostdb.Sqlite, hostdb.Os, oscrypto.Native, std.sys.Fs } fails { hostdb.Fault } {
+    let conn = open_created(path)?
+    errdefer conn.close()
+    let _ = migrate(conn, true)?
+    conn.attempt("PRAGMA shrink_memory;")
+    conn
+}

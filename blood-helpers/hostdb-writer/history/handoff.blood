@@ -1,0 +1,180 @@
+namespace hostdb.history
+
+// A thread as plain text for another agent. It keeps the original request and
+// the newest turns, and marks what it leaves out.
+const EARLIER: str = "[earlier turns omitted]"
+const GAP: str = "[turns omitted]"
+
+// A limit in UTF-16 units that never cuts a character.
+priv fn clip(text: str, limit: u64, tail: bool) -> str {
+    if hostdb.js_len(text) <= limit { return hostdb.own(text) }
+    if tail { "[message truncated]\n${hostdb.suffix(text, limit)}" } else { "${hostdb.prefix(text, limit)}\n[message truncated]" }
+}
+
+priv fn block_text(block: hostdb.J, with_text: bool) -> str {
+    let name = block.str_at("name")
+    let path = block.str_at("path")
+    match block.str_at("kind") ?? "" {
+        "text" => if with_text { block.text_at("text") } else { "" },
+        "file" => if path is .Some(p) { "@$p" } else { "" },
+        "mcp" => if name is .Some(n) { "@$n" } else { "" },
+        "thread" => {
+            let .Some(id) = block.str_at("threadId") else { return "" }
+            let .Some(title) = block.str_at("title") else { return "" }
+            "@${if title.is_empty() { id } else { title }}"
+        },
+        "image" => if path is .Some(p) { "@$p" } else if name is .Some(n) { "[image: $n]" } else { "[image]" },
+        _ => ""
+    }
+}
+// What a message shows. A reply brings its own text.
+priv fn message_text(payload: hostdb.J, reply: Option<str>) -> str {
+    let parts: Vec<str> = []
+    if reply is .Some(text) { parts.push(text.clone()) }
+    for block in payload.array_at("content") ?? [] { parts.push(block_text(block, reply is .None)) }
+    parts.retain { part => !part.is_empty() }
+    std.text.join(parts, "\n")
+}
+priv fn plan_text(payload: hostdb.J) -> str {
+    let lines: Vec<str> = []
+    for step in payload.array_at("steps") ?? [] {
+        if step.str_at("step") is .Some(text) { lines.push("- [${step.str_at("status") ?? "pending"}] $text") }
+    }
+    std.text.join(lines, "\n")
+}
+
+
+// One item as text, or none when it has nothing to say.
+priv fn rendered(kind: str, payload: hostdb.J, reply: Option<str>, limit: u64) -> Option<str> {
+    match kind {
+        "user_message" | "assistant_message" => {
+            let text = message_text(payload, reply)
+            if text.is_empty() { return .None }
+            .Some(if kind == "user_message" { "User:\n${clip(text, limit, false)}" } else { "Assistant:\n${clip(text, limit, true)}" })
+        },
+        "plan" => {
+            let text = plan_text(payload)
+            if text.is_empty() { .None } else { .Some("Plan:\n${clip(text, limit, true)}") }
+        },
+        "goal" => {
+            let goal = payload.text_at("objective")
+            if goal.is_empty() { return .None }
+            let status = if payload.str_at("status") is .Some(s) { " ($s)" } else { "" }
+            .Some("Goal$status:\n${clip(goal, limit, false)}")
+        },
+        "error" => { let text = payload.text_at("message"); if text.is_empty() { .None } else { .Some("Error:\n${clip(text, limit, false)}") } },
+        "provider_handoff" => switch_text("provider", payload.text_at("fromAgentKind"), payload.text_at("toAgentKind")),
+        "model_switch" => switch_text("model", payload.text_at("fromModel"), payload.text_at("toModel")),
+        "command_execution" => { let text = payload.text_at("command"); if text.is_empty() { .None } else { .Some(clip("Command: $text", 500, false)) } },
+        "file_change" => {
+            let path = payload.text_at("path")
+            if path.is_empty() { .None } else { .Some(clip("File ${payload.str_at("changeKind") ?? "change"}: $path", 500, false)) }
+        },
+        _ => .None
+    }
+}
+priv fn switch_text(what: str, from: str, to: str) -> Option<str> {
+    if from.is_empty() || to.is_empty() { .None } else { .Some("[Thread switched $what: $from → $to]") }
+}
+
+// A part of the transcript. An empty text stands for a gap.
+priv struct Segment { text: str, activity: bool = false }
+// Pay for a text and the separators around it.
+priv fn afford(mut left: u64, text: str) -> bool {
+    let cost = hostdb.js_len(text) + 4 + EARLIER.len()
+    if cost > left { return false }
+    left -= cost
+    true
+}
+priv struct First { key: i64, text: str }
+priv fn first_request(conn: hostdb.Db, thread: str, limit: u64) -> Option<First> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT rowid,payload FROM thread_runtime_items WHERE thread_id=? AND parent_item_id IS NULL AND type='user_message' ORDER BY position", [.Text(thread)])?
+    defer rows.end()
+    while rows.next()? {
+        let .Some(payload) = parsed(rows.text_opt(1)?) else { continue }
+        if rendered("user_message", payload, .None, limit) is .Some(text) { return .Some(First { key: rows.int(0)?, text: text.clone() }) }
+    }
+    .None
+}
+
+priv fn join_segments(move newest: Vec<Segment>, left: u64) -> hostdb.J {
+    // The tool calls were collected before the cost of the conversation was
+    // known. Only the newest of them that still fit stay.
+    let room = left
+    for part in mut newest { if part.activity && !afford(mut room, part.text) { room = 0; part.text = "" } }
+    let out = ""
+    let gap = false
+    for i in 0..newest.len() {
+        let text = newest[newest.len() - 1 - i].text.clone()
+        if text.is_empty() { gap = true; continue }
+        let first = out.is_empty()
+        if !first { out.push("\n\n") }
+        if gap { out.push(if first { EARLIER } else { GAP }); out.push("\n\n") }
+        gap = false
+        out.push(text)
+    }
+    if out.is_empty() { .Null } else { .Str(out) }
+}
+
+// Without an index anywhere in the thread the seed is the whole stream.
+priv fn item_text(conn: hostdb.Db, thread: str, key: i64, kind: str, indexed: bool, limit: u64) -> Option<str> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT item_id,state,payload,CASE WHEN type='assistant_message' THEN streams END FROM thread_runtime_items WHERE rowid=?", [.Int(key)])?
+    defer rows.end()
+    rows.expect()?
+    let id = rows.text(0)?
+    let completed = rows.text(1)? == "completed"
+    let payload = parsed(rows.text_opt(2)?) ?? hostdb.J.Null
+    let seed = rows.text_opt(3)?
+    let reply: Option<str> = .None
+    if kind == "assistant_message" {
+        let stream = if indexed { assistant_stream(conn, thread, id, seed)? } else { stream_in(seed) }
+        reply = .Some(display_text(payload, stream, completed))
+    }
+    rendered(kind, payload, reply, limit)
+}
+
+priv fn transcript(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let budget = params.unsigned_at("maxChars") ?? 4000001
+    if budget > 4000000 { fail hostdb.failed("Invalid handoff transcript budget") }
+    if budget == 0 { return .Null }
+    let limit = if budget < 100 { 0 } else { std.num.min(budget - 100, 6000) }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let indexed = conn.exists("SELECT 1 FROM thread_runtime_item_stream_heads WHERE thread_id=? LIMIT 1", [.Text(thread)])?
+    let talk = budget
+    let original = first_request(conn, thread, limit)?
+    if original is .Some(first) { if !afford(mut talk, first.text) { original = .None } }
+    let tools = talk
+    let talk_full = false
+    let tools_full = false
+    let newest: Vec<Segment> = []
+    // Only the kinds are read here, so what is left out is never loaded.
+    let rows = conn.cached(r#"SELECT rowid,type FROM thread_runtime_items
+        WHERE thread_id=? AND parent_item_id IS NULL AND type IN (
+          'user_message','assistant_message','plan','goal','error','provider_handoff',
+          'model_switch','command_execution','file_change')
+        ORDER BY position DESC"#, [.Text(thread)])?
+    defer rows.end()
+    while rows.next()? {
+        let key = rows.int(0)?
+        if original is .Some(first) {
+            if first.key == key { newest.push(Segment { text: first.text.clone() }); original = .None; continue }
+        }
+        let kind = rows.text(1)?
+        let activity = kind == "command_execution" || kind == "file_change"
+        let full = if activity { tools_full } else { talk_full }
+        let after_gap = !newest.is_empty() && newest[newest.len() - 1].text.is_empty()
+        if full && after_gap { continue }
+        let found = item_text(conn, thread, key, kind, indexed, limit)?
+        let .Some(text) = found else { continue }
+        if !full && (if activity { afford(mut tools, text) } else { afford(mut talk, text) }) {
+            newest.push(Segment { text: text.clone(), activity })
+            continue
+        }
+        if activity { tools_full = true } else { talk_full = true }
+        if !after_gap { newest.push(Segment { text: "" }) }
+        if original is .None && tools_full && talk_full { break }
+    }
+    join_segments(newest, talk)
+}

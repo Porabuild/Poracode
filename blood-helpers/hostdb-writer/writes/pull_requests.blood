@@ -1,0 +1,168 @@
+namespace hostdb.writes
+
+// Links between threads and pull requests. A dismissed link stays as a row, so
+// that finding the same pull request again does not bring it back.
+priv fn need_number(v: hostdb.J, key: str, name: str) -> i64 fails { hostdb.Fault } {
+    let n = v.int_at(key) ?? 0
+    if n <= 0 { fail hostdb.failed("$name must be a positive integer") }
+    n
+}
+priv fn repository_name(raw: str) -> str { std.text.ascii_lower_str(hostdb.trim(raw).to_owned()) }
+priv fn need_thread(conn: hostdb.Db, id: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !conn.has_thread(id)? { fail hostdb.Fault { code: "not-found", message: "thread not found: $id" } }
+}
+
+// The state of a pull request as columns. None keeps what is stored.
+priv struct PullState {
+    state: Option<str>, draft: Option<i64>, queued: Option<i64>, sets_queue: bool, queue: Option<str>, added: Option<i64>, removed: Option<i64>,
+    checks: Option<str>, review: Option<str>, mergeable: Option<str>, merge: Option<str>, stack: Option<str>, head: Option<str>, base: Option<str>, title: Option<str>
+}
+priv fn flag_at(v: hostdb.J, key: str) -> Option<i64> { if v.bool_at(key) is .Some(b) { .Some(if b { 1 } else { 0 }) } else { .None } }
+priv fn count_at(v: hostdb.J, key: str) -> Option<i64> {
+    if v.int_at(key) is .Some(n) { if n >= 0 { return .Some(n) } }
+    .None
+}
+priv fn object_text(v: hostdb.J, key: str) -> Option<str> { if v.object_at(key) is .Some(x) { .Some(x.serde()) } else { .None } }
+priv fn pull_state(v: hostdb.J) -> PullState {
+    let state = filled_at(v, "state")
+    if !hostdb.listed(["open", "draft", "merged", "closed"], state ?? "") { state = .None }
+    // A pull request that is done is in no queue.
+    let ended = (state ?? "") == "merged" || (state ?? "") == "closed"
+    let empty = ended || v.bool_at("isInMergeQueue") == .Some(false)
+    PullState {
+        state, draft: flag_at(v, "isDraft"), queued: if ended { .Some(0) } else { flag_at(v, "isInMergeQueue") }, sets_queue: empty || v.has("mergeQueue"),
+        queue: if empty { .None } else { object_text(v, "mergeQueue") }, added: count_at(v, "additions"), removed: count_at(v, "deletions"),
+        checks: filled_at(v, "checksStatus"), review: filled_at(v, "reviewDecision"), mergeable: filled_at(v, "mergeable"), merge: filled_at(v, "mergeStateStatus"),
+        stack: object_text(v, "stack"), head: filled_at(v, "headBranch"), base: filled_at(v, "baseBranch"), title: v.owned_at("title")
+    }
+}
+priv fn links_reply(conn: hostdb.Db, thread: str, move v: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    v.set("pullRequests", .Arr(hostdb.reads.thread_pull_requests(conn, thread)?))
+    v
+}
+
+pub fn link_pull_request(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let link = params.copy_at("link")
+    if !link.is_object() { fail hostdb.failed("params.link must be an object") }
+    let project = hostdb.need_text(link, "projectId")?
+    let repository = repository_name(hostdb.need_text(link, "repository")?)
+    let number = need_number(link, "number", "link.number")?
+    let url = hostdb.need_text(link, "url")?
+    let source = hostdb.need_text(link, "source")?
+    if !hostdb.listed(["manual", "created", "agent", "branch", "stack"], source) { fail hostdb.failed("invalid thread PR link source: $source") }
+    let linked = hostdb.need_text(link, "linkedAt")?
+    let updated = hostdb.need_text(link, "updatedAt")?
+    need_thread(conn, thread)?
+    let dismissed = conn.find_int("SELECT dismissed FROM thread_pull_requests WHERE thread_id = ? AND project_id = ? AND repository = ? AND pr_number = ?",
+                                  [.Text(thread), .Text(project), .Text(repository), .Int(number)])? == .Some(1)
+    if dismissed && !params.is_true("force") && source != "manual" && source != "created" {
+        return hostdb.record([("ok", .Bool(true)), ("linked", .Bool(false)), ("dismissed", .Bool(true))])
+    }
+    let s = pull_state(link)
+    let _ = conn.run_cached(r#"INSERT INTO thread_pull_requests (
+            thread_id, project_id, repository, pr_number, url, source, head_branch, base_branch,
+            title, state, is_draft, is_in_merge_queue, merge_queue_json, additions, deletions,
+            checks_status, review_decision, mergeable, merge_state_status, stack_json,
+            dismissed, linked_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, COALESCE(?11, 0), COALESCE(?12, 0), ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 0, ?22, ?23)
+         ON CONFLICT(thread_id, project_id, repository, pr_number) DO UPDATE SET
+            url = excluded.url,
+            source = CASE WHEN excluded.source IN ('manual', 'created') THEN excluded.source ELSE thread_pull_requests.source END,
+            head_branch = COALESCE(excluded.head_branch, thread_pull_requests.head_branch),
+            base_branch = COALESCE(excluded.base_branch, thread_pull_requests.base_branch),
+            title = COALESCE(excluded.title, thread_pull_requests.title),
+            state = COALESCE(excluded.state, thread_pull_requests.state),
+            is_draft = COALESCE(?11, thread_pull_requests.is_draft),
+            is_in_merge_queue = COALESCE(?12, thread_pull_requests.is_in_merge_queue),
+            merge_queue_json = CASE WHEN ?13 THEN ?14 ELSE thread_pull_requests.merge_queue_json END,
+            additions = COALESCE(excluded.additions, thread_pull_requests.additions),
+            deletions = COALESCE(excluded.deletions, thread_pull_requests.deletions),
+            checks_status = COALESCE(excluded.checks_status, thread_pull_requests.checks_status),
+            review_decision = COALESCE(excluded.review_decision, thread_pull_requests.review_decision),
+            mergeable = COALESCE(excluded.mergeable, thread_pull_requests.mergeable),
+            merge_state_status = COALESCE(excluded.merge_state_status, thread_pull_requests.merge_state_status),
+            stack_json = COALESCE(excluded.stack_json, thread_pull_requests.stack_json),
+            dismissed = 0,
+            linked_at = CASE WHEN thread_pull_requests.linked_at = '' OR thread_pull_requests.dismissed = 1 THEN excluded.linked_at ELSE thread_pull_requests.linked_at END,
+            updated_at = excluded.updated_at"#, [
+        .Text(thread), .Text(project), .Text(repository), .Int(number), .Text(url), .Text(source), hostdb.text_or_null(s.head), hostdb.text_or_null(s.base),
+        hostdb.text_or_null(s.title), hostdb.text_or_null(s.state), hostdb.int_or_null(s.draft), hostdb.int_or_null(s.queued), hostdb.flag(s.sets_queue), hostdb.text_or_null(s.queue),
+        hostdb.int_or_null(s.added), hostdb.int_or_null(s.removed), hostdb.text_or_null(s.checks), hostdb.text_or_null(s.review), hostdb.text_or_null(s.mergeable),
+        hostdb.text_or_null(s.merge), hostdb.text_or_null(s.stack), .Text(linked), .Text(updated)
+    ])?
+    // Older clients read the number of the latest open pull request here.
+    let state = s.state ?? "open"
+    if state == "open" || state == "draft" { let _ = conn.run("UPDATE threads SET pr_number = ? WHERE id = ?", [.Int(number), .Text(thread)])? }
+    links_reply(conn, thread, hostdb.record([("ok", .Bool(true)), ("linked", .Bool(true))]))?
+}
+
+pub fn unlink_pull_request(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let project = hostdb.need_text(params, "projectId")?
+    let repository = repository_name(hostdb.need_text(params, "repository")?)
+    let number = need_number(params, "prNumber", "params.prNumber")?
+    need_thread(conn, thread)?
+    let url = filled_at(params, "url") ?? ""
+    let now = filled_at(params, "updatedAt") ?? ""
+    let _ = conn.run(r#"INSERT INTO thread_pull_requests (
+            thread_id, project_id, repository, pr_number, url, source, dismissed, linked_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'manual', 1, ?6, ?6)
+         ON CONFLICT(thread_id, project_id, repository, pr_number) DO UPDATE SET
+            dismissed = 1,
+            updated_at = CASE WHEN excluded.updated_at != '' THEN excluded.updated_at ELSE thread_pull_requests.updated_at END"#,
+                     [.Text(thread), .Text(project), .Text(repository), .Int(number), .Text(url), .Text(now)])?
+    let next = conn.find_int(r#"SELECT pr_number FROM thread_pull_requests
+             WHERE thread_id = ? AND dismissed = 0 AND (state IS NULL OR state IN ('open', 'draft'))
+             ORDER BY updated_at DESC, linked_at DESC, pr_number DESC LIMIT 1"#, [.Text(thread)])?
+    let _ = conn.run("UPDATE threads SET pr_number = ? WHERE id = ?", [hostdb.int_or_null(next), .Text(thread)])?
+    links_reply(conn, thread, hostdb.record([("ok", .Bool(true))]))?
+}
+
+// Store fresh states for the links that show these pull requests.
+pub fn sync_pull_requests(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let snapshots = hostdb.need_array(params, "snapshots", "params.snapshots must be an array")?
+    if snapshots.len() > 200 { fail hostdb.failed("params.snapshots exceeds batch limit") }
+    let updated: Set<str> = Set.new()
+    for snapshot in snapshots {
+        let project = hostdb.need_text(snapshot, "projectId")?
+        let number = need_number(snapshot, "prNumber", "snapshot.prNumber")?
+        let thread = filled_at(snapshot, "threadId")
+        let repository: Option<str> = if filled_at(snapshot, "repository") is .Some(name) { .Some(repository_name(name)) } else { .None }
+        let ids = conn.texts(r#"SELECT DISTINCT thread_id FROM thread_pull_requests
+             WHERE dismissed = 0 AND project_id = ?1 AND pr_number = ?2 AND (?3 IS NULL OR thread_id = ?3) AND (?4 IS NULL OR repository = ?4)"#,
+                             [.Text(project), .Int(number), hostdb.text_or_null(thread), hostdb.text_or_null(repository)])?
+        if ids.is_empty() { continue }
+        let s = pull_state(snapshot)
+        let _ = conn.run_cached(r#"UPDATE thread_pull_requests SET
+                head_branch = COALESCE(?1, head_branch),
+                base_branch = COALESCE(?2, base_branch),
+                title = COALESCE(?3, title),
+                state = COALESCE(?4, state),
+                is_draft = COALESCE(?5, is_draft),
+                is_in_merge_queue = COALESCE(?6, is_in_merge_queue),
+                merge_queue_json = CASE WHEN ?7 THEN ?8 ELSE merge_queue_json END,
+                additions = COALESCE(?9, additions),
+                deletions = COALESCE(?10, deletions),
+                checks_status = COALESCE(?11, checks_status),
+                review_decision = COALESCE(?12, review_decision),
+                mergeable = COALESCE(?13, mergeable),
+                merge_state_status = COALESCE(?14, merge_state_status),
+                stack_json = CASE WHEN ?15 THEN ?16 ELSE stack_json END,
+                updated_at = COALESCE(?17, updated_at)
+             WHERE dismissed = 0 AND project_id = ?18 AND pr_number = ?19 AND (?20 IS NULL OR thread_id = ?20) AND (?21 IS NULL OR repository = ?21)"#, [
+            hostdb.text_or_null(s.head), hostdb.text_or_null(s.base), hostdb.text_or_null(s.title), hostdb.text_or_null(s.state), hostdb.int_or_null(s.draft), hostdb.int_or_null(s.queued),
+            hostdb.flag(s.sets_queue), hostdb.text_or_null(s.queue), hostdb.int_or_null(s.added), hostdb.int_or_null(s.removed), hostdb.text_or_null(s.checks), hostdb.text_or_null(s.review),
+            hostdb.text_or_null(s.mergeable), hostdb.text_or_null(s.merge), hostdb.flag(snapshot.has("stack")), hostdb.text_or_null(s.stack), filled_text(snapshot, "updatedAt"),
+            .Text(project), .Int(number), hostdb.text_or_null(thread), hostdb.text_or_null(repository)
+        ])?
+        for id in ids { let _ = updated.insert(id.clone()) }
+    }
+    let all = updated.items()
+    sort_texts(mut all)
+    hostdb.record([("ok", .Bool(true)), ("threadIds", .strings(all))])
+}
+priv fn filled_text(v: hostdb.J, key: str) -> hostdb.Arg from { v } {
+    if v.str_at(key) is .Some(s) { if !s.is_empty() { return .Text(s) } }
+    .Null
+}

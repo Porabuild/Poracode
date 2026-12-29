@@ -1,0 +1,130 @@
+namespace hostdb.history
+
+// Older versions repeated the provider in the title of a tool call that ran on
+// another agent: "task — provider · model · model · effort". Drop the repeat.
+pub fn shorten_route(mut item: hostdb.J) {
+    if !item.is_text("type", "tool_call") || !(item.str_at("id") ?? "").starts_with("sub:") { return }
+    let name = ""
+    if item.get("payload") is .Some(payload) {
+        if !payload.is_true("isCrossagent") { return }
+        name = payload.text_at("name")
+    }
+    let mark = " — "
+    let start = if std.bytes.rfind(name, mark) is .Some(at) { at + mark.len() } else { 0 }
+    let parts = name[start..name.len()].clone().split(" · ")
+    if parts.len() < 4 || parts.len() > 5 { return }
+    let fast = parts.len() == 5
+    if parts[1].is_empty() || parts[1] != parts[2] || parts[3].is_empty() || (if fast { parts[4] != "Fast" } else { parts[3] == "Fast" }) { return }
+    let next = "${name[0..start]}${parts[0]} · ${parts[2]} · ${parts[3]}${if fast { " · Fast" } else { "" }}"
+    item.edit("payload") { mut payload => payload.set_text("name", next) }
+}
+priv fn page_items(conn: hostdb.Db, thread: str, move rows: Vec<Row>) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found = materialize(conn, thread, rows, Parts {})?
+    for i in 0..found.len() { found.edit_item(i) { mut item => shorten_route(mut item) } }
+    found
+}
+priv fn newest_page(conn: hostdb.Db, thread: str, before: Option<i64>, limit: i64, target: Option<i64>) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let source = full_source(conn, thread)?
+    let page = select_page(conn, mut source, before, limit, target)?
+    page.rows.reverse()
+    let Selection { rows, more } = move page
+    let oldest = first_position(rows)
+    page_value(page_items(conn, thread, rows)?, oldest, more)
+}
+priv fn runtime_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let before = int_or_none(params, "beforePosition")?
+    let limit = hostdb.reads.int_param(params, "limit")?
+    if limit < 0 { fail hostdb.failed("params.limit must be a non-negative integer") }
+    let target = int_or_none(params, "targetTimelineEntryCount")?
+    if (target ?? 0) < 0 { fail hostdb.failed("params.targetTimelineEntryCount must be a non-negative integer") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let page = newest_page(conn, thread, before, limit, target)?
+    conn.commit()?
+    page
+}
+
+const OLD_PAGE_ROWS: i64 = 500
+const OLD_PAGE_ENTRIES: i64 = 40
+
+pub fn stored_bytes(column: str) -> str {
+    "CASE WHEN typeof($column) IN ('integer', 'real') THEN 0 ELSE length(CAST(COALESCE($column, '') AS BLOB)) END"
+}
+// A sum over the newest `limit` items, or over all of them.
+priv fn chosen_sum(conn: hostdb.Db, thread: str, sql: str, limit: Option<i64>) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(n) = limit else { return conn.int(sql, [.Text(thread)])? }
+    if n == 0 { return 0 }
+    conn.int("$sql AND r.item_id IN (SELECT item_id FROM thread_runtime_items WHERE thread_id=?1 ORDER BY position DESC LIMIT ?2)", [.Text(thread), .Int(n)])?
+}
+// The stored bytes that a read of the whole history certainly loads.
+priv fn reserved_bytes(conn: hostdb.Db, thread: str, paged: bool, target: Option<i64>, no_scrollback: bool) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let newest: Option<i64> = if paged { .Some(std.num.max(target ?? OLD_PAGE_ENTRIES, 0)) } else { .None }
+    let total = hostdb.exports.origin_bytes(conn, thread, newest)?
+    let sizes = [stored_bytes(c) for c in ["item_id", "type", "state", "payload", "streams", "parent_item_id"]]
+    let size = std.text.join(sizes, " + ")
+    total += if paged {
+        conn.int("SELECT COALESCE(SUM($size),0) FROM (SELECT item_id,type,state,payload,streams,parent_item_id FROM thread_runtime_items
+          WHERE thread_id=? ORDER BY position DESC LIMIT ?)", [.Text(thread), .Int(OLD_PAGE_ROWS + 1)])?
+    } else { conn.int("SELECT COALESCE(SUM($size),0) FROM thread_runtime_items WHERE thread_id=?", [.Text(thread)])? }
+    total += chosen_sum(conn, thread, r#"SELECT COALESCE(SUM(length(CAST(r.thread_id AS BLOB)) + length(CAST(r.item_id AS BLOB)) +
+        length(CAST(r.stream_key AS BLOB)) + (SELECT COALESCE(SUM(length(b.data)),0)
+        FROM thread_runtime_item_stream_head_blocks b WHERE b.head_id=r.head_id)),0)
+        FROM thread_runtime_item_stream_heads r WHERE r.thread_id=?1"#, newest)?
+    total += chosen_sum(conn, thread, r#"SELECT COALESCE(SUM(length(b.raw_bytes) + length(CAST(b.header AS BLOB))),0)
+        FROM thread_runtime_item_image_refs r JOIN runtime_inline_image_blobs b ON b.blob_hash=r.blob_hash WHERE r.thread_id=?1"#, newest)?
+    total += chosen_sum(conn, thread, r#"SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + length(CAST(stream AS BLOB)) + length(CAST(text AS BLOB))),0)
+        FROM thread_runtime_item_stream_chunks r WHERE thread_id=?1"#, newest)?
+    total += chosen_sum(conn, thread, r#"SELECT COALESCE(SUM(length(CAST(item_id AS BLOB)) + length(CAST(stream AS BLOB))),0)
+        FROM thread_runtime_item_stream_state r WHERE thread_id=?1 AND elided_chars>0"#, newest)?
+    total += conn.int(r#"SELECT COALESCE(SUM(length(CAST(started_at AS BLOB)) +
+           length(CAST(ended_at AS BLOB)) + length(CAST(COALESCE(anchor_item_id, '') AS BLOB))), 0)
+         FROM thread_completed_turns WHERE thread_id = ?"#, [.Text(thread)])?
+    if !no_scrollback {
+        total += conn.int("SELECT COALESCE(SUM(${stored_bytes("transcript")}), 0) FROM thread_terminal_scrollback WHERE thread_id = ?", [.Text(thread)])?
+        total += conn.int(r#"SELECT COALESCE(SUM(length(data)), 0) FROM thread_terminal_scrollback_chunks
+             WHERE thread_id = ? AND EXISTS (SELECT 1 FROM thread_terminal_scrollback
+               WHERE thread_id = ? AND chunked = 1)"#, [.Text(thread), .Text(thread)])?
+    }
+    total + conn.int("SELECT COALESCE(SUM(${stored_bytes("usage")}), 0) FROM thread_context_usage WHERE thread_id = ?", [.Text(thread)])?
+}
+
+// The terminal output that is kept, whole or as chunks of UTF-16.
+pub fn scrollback(conn: hostdb.Db, thread: str) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT transcript, chunked FROM thread_terminal_scrollback WHERE thread_id = ?", [.Text(thread)])?
+    defer rows.end()
+    if !rows.next()? { return "" }
+    let whole = rows.text_opt(0)?
+    if rows.int(1)? == 0 { return whole ?? "" }
+    hostdb.exports.to_text(hostdb.exports.chunked_output(conn, thread)?)
+}
+
+// Everything about a thread in one reply, as the first clients read it.
+priv fn committed_snapshot(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let options = params.copy_at("options")
+    let paged = options.is_true("runtimePage")
+    let target = options.int_at("targetTimelineEntryCount")
+    if (target ?? 0) < 0 { target = .None }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let reserved = reserved_bytes(conn, thread, paged, target, options.is_true("omitScrollback"))?
+    if reserved > hostdb.reads.LEGACY_LIMIT { return hostdb.reads.legacy_refusal("thread-history", reserved) }
+    let v = hostdb.J.object()
+    if paged {
+        let page = newest_page(conn, thread, .None, OLD_PAGE_ROWS, .Some(target ?? OLD_PAGE_ENTRIES))?
+        let same = page.copy_at("items")
+        v.set("runtimePage", page)
+        v.set("runtimeItems", same)
+        v.set("latestGoal", goal_in_snapshot(conn, thread)?)
+    } else {
+        v.set("runtimePage", .Null)
+        v.set("runtimeItems", page_items(conn, thread, items(conn, "ORDER BY position ASC", [.Text(thread)])?)?)
+        v.set("latestGoal", .Null)
+    }
+    v.set("completedTurns", completed_turns(conn, thread)?)
+    v.set("contextUsage", context_usage(conn, thread)?)
+    v.set("terminalScrollback", .Str(if options.is_true("terminalScrollback") { scrollback(conn, thread)? } else { "" }))
+    conn.commit()?
+    v
+}

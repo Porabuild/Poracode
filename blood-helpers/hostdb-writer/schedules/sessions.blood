@@ -1,0 +1,92 @@
+namespace hostdb.schedules
+
+priv fn create_fork_context(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let given = hostdb.need(params, "content")?
+    let content = if given.as_str() is .Some(s) { s.to_owned() } else { given.script() }
+    let _ = conn.run("INSERT INTO thread_fork_contexts (thread_id, version, content) VALUES (?, ?, ?)", [.Text(thread), int_of(params, "version", 1), .Text(content)])?
+    .Null
+}
+priv fn acknowledge_fork(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let _ = conn.run("UPDATE thread_fork_contexts SET delivered = 1 WHERE thread_id = ?", [.Text(thread)])?
+    .Null
+}
+
+// Who owns the workspace of a thread: one text that changes when any part of
+// the owner does, and the revision of its grants.
+pub struct GrantOwner { pub text: str, pub revision: i64 }
+pub fn grant_owner(conn: hostdb.Db, thread: str) -> GrantOwner needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.query(r#"SELECT t.workspace_owner_incarnation, t.workspace_grant_revision,
+             json_array(t.id, t.created_at, t.project_id, p.created_at,
+               p.location_kind, p.location_path, p.location_distro, p.location_linux_path,
+               p.location_unc_path, t.worktree_path, t.agent_kind, t.agent_instance_id,
+               t.presentation_mode, json_extract(t.config, '$.executionEnvironment'),
+               t.workspace_owner_incarnation, t.workspace_grant_revision) AS owner,
+             t.workspace_grants_initialized, t.additional_directories
+             FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = ?"#, [.Text(thread)])?
+    defer r.end()
+    if !r.next()? { fail hostdb.failed("Workspace grant owner does not exist") }
+    let incarnation = r.text(0)?
+    let revision = r.int(1)?
+    let text = r.text(2)?
+    let initialized = r.int(3)?
+    let valid = incarnation.len() == 32 && (initialized == 0 || initialized == 1) && hostdb.is_lower_hex(incarnation)
+    if !valid { fail hostdb.failed("Invalid workspace grant owner metadata") }
+    GrantOwner { text, revision }
+}
+
+// A thread that moves to another host, and the owner of its workspace. The
+// source has to own the same workspace after every wait.
+priv fn transfer_source(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.begin_deferred()?
+    defer conn.finish()
+    let thread = hostdb.reads.thread(conn, params)?
+    let result: hostdb.J = .Null
+    if !thread.is_null() {
+        let owner = grant_owner(conn, hostdb.need_text(params, "id")?)?
+        result = hostdb.record([("thread", thread), ("owner", .string(owner.text))])
+    }
+    conn.commit()?
+    result
+}
+
+// A resume has to see the stored selection, because the thread that clients see
+// hides one of a newer format.
+priv fn saved_session(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let thread = hostdb.reads.thread(conn, params)?
+    if thread.is_null() { return .Null }
+    let owner = grant_owner(conn, id)?
+    let r = conn.query("SELECT workspace_grants_initialized,additional_directories,config FROM threads WHERE id=?1", [.Text(id)])?
+    defer r.end()
+    r.expect()?
+    let initialized = r.flag(0)?
+    let directories = r.text(1)?
+    let .Some(config) = hostdb.read_json(r.text(2)?) else { fail hostdb.failed("Invalid saved session configuration") }
+    let unsupported = if config.get("selectionBinding") is .Some(binding) { !hostdb.is_known_binding(binding) } else { false }
+    conn.commit()?
+    hostdb.record([("thread", thread), ("owner", .string(owner.text)), ("revision", .Int(owner.revision)), ("initialized", .Bool(initialized)),
+                   ("directories", .string(directories)), ("unsupported", .Bool(unsupported))])
+}
+
+priv fn workspace_launch(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = hostdb.need_text(params, "id")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let owner = grant_owner(conn, id)?
+    let r = conn.query(r#"SELECT workspace_grants_initialized,EXISTS(SELECT 1 FROM thread_workspace_grant_operations WHERE thread_id=?1 AND state IN ('pending','dispatched','ambiguous')),
+             additional_directories FROM threads WHERE id=?1"#, [.Text(id)])?
+    defer r.end()
+    r.expect()?
+    let initialized = r.flag(0)?
+    let unresolved = r.flag(1)?
+    let directories = r.text(2)?
+    let thread = hostdb.reads.thread(conn, params)?
+    let project = hostdb.reads.project(conn, hostdb.record([("id", thread.copy_at("projectId"))]))?
+    conn.commit()?
+    hostdb.record([("owner", .string(owner.text)), ("revision", .Int(owner.revision)), ("initialized", .Bool(initialized)), ("unresolved", .Bool(unresolved)),
+                   ("thread", thread), ("project", project), ("directories", .string(directories))])
+}

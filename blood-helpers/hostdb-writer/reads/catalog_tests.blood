@@ -1,0 +1,136 @@
+namespace hostdb.reads
+
+priv const CATALOG: str = r#"
+    INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p1','P','posix','/p','2026-01-01');
+    INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) VALUES
+      ('t1','p1','1','claude','{}','inactive','none',0,'a','a'),('t2','p1','2','claude','{}','inactive','none',1,'a','a'),('t3','p1','3','claude','{}','inactive','none',2,'a','a');"#
+priv fn request(caps: str) -> hostdb.J {
+    hostdb.read_json("{\"projection\":{\"seq\":3,\"snapshotEpoch\":\"e\",\"gitSummaries\":{\"t3\":{\"b\":3},\"t2\":{\"b\":2},\"t1\":{\"b\":1}}},\"negotiation\":{\"mode\":\"page\",\"order\":\"manual\",\"limit\":2,\"projectLimit\":10,\"summaries\":true,\"caps\":$caps}}") ?? .Null
+}
+priv const WIDE: str = r#"{"maxWireBytes":1000000,"maxDecodeBytes":2000000,"softPackWireBytes":500000}"#
+
+test "a host is asked for the Git state of the threads of a page only" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = hostdb.migrations.migrate(conn, false)?
+        conn.batch(CATALOG)?
+        let params = request(WIDE)
+        let projection = params.copy_at("projection")
+        let asked = ""
+        let page = catalog_thread_page_with(conn, params) { ids =>
+            asked.push(std.text.join(ids.to_vec(), ","))
+            pick_git(projection, ids)
+        }?
+        assert asked == "t1,t2"
+        assert page.script() == catalog_thread_page(conn, params)?.script()
+        let shell = catalog_shell_with(conn, params) { ids =>
+            asked.push(std.text.join(ids.to_vec(), ","))
+            pick_git(projection, ids)
+        }?
+        assert asked == "t1,t2t1,t2"
+        assert shell.script() == catalog_shell(conn, params)?.script()
+        assert (shell.str_at("jsonPrefix") ?? "").contains("\"gitSummariesByThread\":{\"t2\":{\"b\":2},\"t1\":{\"b\":1}}")
+        // A host that answers itself does not have to send its Git state along.
+        let own = params.clone()
+        own.edit("projection") { mut p => let _ = p.remove("gitSummaries") }
+        let answered = catalog_shell_with(conn, own) { _ => hostdb.J.object() }?
+        assert (answered.str_at("jsonPrefix") ?? "").contains("\"gitSummariesByThread\":{}")
+        let refused: Result<hostdb.J, hostdb.Fault> = try catalog_shell(conn, own)
+        assert refused is .Err(_)
+        assert conn.is_autocommit()
+    }
+}
+
+test "every thread arrives when the caps cut each page" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = hostdb.migrations.migrate(conn, false)?
+        conn.batch(CATALOG)?
+        for mode in ["page", "inventory"] {
+            let params = request(r#"{"maxWireBytes":640,"maxDecodeBytes":2000,"softPackWireBytes":500000}"#)
+            params.edit("negotiation") { mut n => n.set_text("mode", mode); n.set("limit", .Int(10)) }
+            let seen = ""
+            let pages: u64 = 0
+            while pages < 9 {
+                pages += 1
+                let body = catalog_thread_page(conn, params)?
+                let page = hostdb.read_json(body.as_str() ?? "") ?? .Null
+                for row in page.array_at("threads") ?? [] { seen.push(row.str_at("id") ?? "?") }
+                let next = page.copy_at("nextCursor")
+                if next.is_null() { break }
+                params.set("cursor", next)
+            }
+            assert seen == "t1t2t3"
+            assert pages > 1
+        }
+    }
+}
+
+test "cache writes that last an hour have their own price" {
+    for (hour, expected) in [("", 200.0f64), (",\"cacheWrite1h\":25", 250.0), (",\"cacheWrite1h\":200", 400.0)] {
+        let cost = hostdb.read_json("{\"tokens\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":100$hour},\"estimate\":{\"amount\":1.0,\"pricing\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":2,\"cacheWrite1h\":4}}}") ?? hostdb.J.Null
+        let totals = Totals {}
+        totals.add(100, cost)
+        let sum = totals.by_category ?? [0.0, 0.0, 0.0, 0.0]
+        let off = sum[3] - expected / 1000000.0
+        assert off < 0.000000000001 && off > 0.0 - 0.000000000001
+    }
+}
+
+test "every row of a mixed order arrives once" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = hostdb.migrations.migrate(conn, false)?
+        conn.batch(r#"CREATE TEMP TABLE mixed(o,id);
+            INSERT INTO mixed VALUES (9007199254740993,'a'),(2.5,'b'),(2,'c'),(2.5,'d'),(3,'e'),(0.30000000000000004,'f'),(-1.5,'g'),(-9007199254740995,'h'),(2,'i'),(1e300,'j'),(5e-324,'k'),(0,'l'),(9e999,'m'),(-9e999,'n');
+            INSERT INTO projects(id,name,location_kind,location_path,sort_order,created_at) SELECT id,id,'posix','/',o,'a' FROM mixed;
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,sort_order,created_at,updated_at) SELECT id,'a',id,'claude','{}','idle','none',o,'a','a' FROM mixed"#)?
+        let order = std.text.join(conn.texts("SELECT id FROM threads ORDER BY sort_order,id", [])?, "")
+        assert order == "nhglkfcibdeajm"
+        for limit in 1..6i64 {
+            for table in ["threads", "projects", "legacy"] {
+                let params = request(WIDE)
+                params.edit("negotiation") { mut n => n.set("limit", .Int(limit)); n.set("projectLimit", .Int(limit)) }
+                let query = hostdb.record([("limit", .Int(limit))])
+                let seen = ""
+                let pages: u64 = 0
+                while pages < 20 {
+                    pages += 1
+                    params.set("query", query.clone())
+                    let page = match table {
+                        "threads" => asked_page(catalog_thread_page(conn, params)?),
+                        "projects" => asked_page(catalog_project_page(conn, params)?),
+                        _ => threads_page(conn, params)?
+                    }
+                    for row in page.array_at(if table == "projects" { "projects" } else { "threads" }) ?? [] { seen.push(row.str_at("id") ?? "?") }
+                    let next = page.copy_at(if table == "projects" { "projectsNextCursor" } else { "nextCursor" })
+                    if next.is_null() { break }
+                    params.set("cursor", next.clone())
+                    query.set("cursor", next)
+                }
+                assert seen == order
+            }
+        }
+    }
+}
+priv fn asked_page(body: hostdb.J) -> hostdb.J { hostdb.read_json(body.as_str() ?? "") ?? .Null }
+
+test "absurd days and offsets give a bounded reply" {
+    provide { hostdb.Sqlite } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        conn.batch("CREATE TABLE usage_events(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, provider TEXT, model TEXT, mode TEXT, fast INTEGER DEFAULT 0, effort TEXT, name TEXT, value INTEGER, cost_details TEXT)")?
+        conn.batch("INSERT INTO usage_events(ts,kind,provider,value) VALUES (1798200000000,'turn','a',9223372036854775807),(1798200000000,'turn','a',9223372036854775807),(1798200000000,'tokens','a',5),(9223372036854775807,'turn','a',1),(-9223372036854775808,'tokens','a',1)")?
+        let day: i64 = 20812
+        for (today, offset, window) in [(std.i64.MIN, 0i64, 7i64), (std.i64.MIN + 40, 0, 7), (std.i64.MAX, 0, 7), (100000000, 0, 7), (day, std.i64.MIN, 7), (day, std.i64.MAX, 7), (std.i64.MAX, std.i64.MIN, 7)] {
+            let params = hostdb.record([("todayIndex", .Int(today)), ("offset", .Int(offset)), ("windowDays", .Int(window))])
+            let live = Rollups.new()
+            let core = live.read(conn, "read_profile_core_stats", params)?
+            assert (core.copy_at("promptHeatmap").array_at("cells") ?? []).len() == (if today < std.i64.MIN + 6 { 0u64 } else { 7u64 })
+        }
+        // Longer replies end at 40,000 days. That takes minutes under the guard, so the comparison checks it.
+    }
+}

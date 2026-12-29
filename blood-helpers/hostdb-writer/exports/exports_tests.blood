@@ -1,0 +1,61 @@
+namespace hostdb.exports
+
+// One surrogate half, as a JSON escape gives it.
+priv fn half(escape: str) -> str {
+    let v = parse("\"$escape\"") ?? hostdb.J.Null
+    hostdb.own(v.as_str() ?? "")
+}
+
+test "halves of pairs survive and join" {
+    let high = half("\\ud83d")
+    let low = half("\\ude00")
+    assert units(high) == 1 && last_unit(high) == 0xd83d && last_unit(low) == 0xde00
+    assert to_text(high) == "\u{fffd}" && json_of(high) == "\"\\ud83d\""
+    let out = std.text.Builder.new()
+    append(mut out, "a$high")
+    append(mut out, "${low}b")
+    assert std.text.Builder.finish(move out) == "a😀b"
+    let wrong = std.text.Builder.new()
+    append(mut wrong, low)
+    append(mut wrong, high)
+    assert json_of(std.text.Builder.finish(move wrong)) == "\"\\ude00\\ud83d\""
+    assert half("\\ud83d\\ude00") == "😀" && half("\\uD83Dx") == "${high}x"
+}
+
+test "the characters that stand for halves keep their meaning" {
+    for text in ["\u{10f800}", "\u{10ffff}", "a\u{10fabc}b😀\u{10f7ff}", "", "é"] {
+        let kept = from_text(text)
+        assert to_text(kept) == text
+        assert units(kept) == hostdb.js_len(text).to_i64()
+        assert json_of(kept) == hostdb.J.string(text).script()
+        let data = std.bytes.Bytes.new()
+        for c in text.chars() {
+            if c >= 0x10000 { data.push_u16_le((0xd800 + ((c - 0x10000) >> 10)).to_u16()); data.push_u16_le((0xdc00 + ((c - 0x10000) & 0x3ff)).to_u16()) }
+            else { data.push_u16_le(c.to_u16()) }
+        }
+        let out = std.text.Builder.new()
+        push_utf16(mut out, data)
+        assert std.text.Builder.finish(move out) == kept
+    }
+    assert half("\\udbfe\\udc00") == from_text("\u{10f800}")
+    assert last_unit(from_text("\u{10f800}")) == 0xdc00
+}
+
+test "the JSON of an export allows what JavaScript allows" {
+    for raw in ["-0", "1e999", "-1e999", "18446744073709551615", "18446744073709551616", "-9223372036854775809", "[1.50,1E2,0.1e-6]", "{\"a\":1,\"b\":2,\"a\":3}", " [ ] ", "\"\\/\\b\\f\\n\\r\\t\\\"\\\\\"", "true"] {
+        assert parse(raw) is .Some(_)
+    }
+    assert written(parse("[-0,1e999,1.50,{\"a\":1,\"b\":2,\"a\":3}]") ?? hostdb.J.Null) == "[0,null,1.5,{\"a\":3,\"b\":2}]"
+    for raw in ["", "01", "1.", ".5", "-", "1e", "+1", "[1,]", "{\"a\":1,}", "{a:1}", "\"\n\"", "\"\\x\"", "\"\\u12g4\"", "\"abc", "nul", "[1 2]", "1 2", "{\"a\" 1}"] { assert parse(raw) is .None }
+    assert parse("${std.text.repeat("[", 513)}${std.text.repeat("]", 513)}") is .Some(_)
+    assert parse("${std.text.repeat("[", 514)}${std.text.repeat("]", 514)}") is .None
+}
+
+test "the count of a file without text stays as it is stored" {
+    let empty = parse(r#"{"changeKind":"create","path":"a.txt","diffSummary":{"added":1,"removed":0},"result":{"changes":[{"path":"a.txt","kind":{"type":"add"},"diff":""}]}}"#) ?? hostdb.J.Null
+    assert !recount(mut empty, 10)
+    let filled = parse(r#"{"changeKind":"create","path":"a.txt","diffSummary":{"added":0,"removed":5},"result":{"changes":[{"path":"a.txt","kind":{"type":"add"},"diff":"line\n"}]}}"#) ?? hostdb.J.Null
+    assert recount(mut filled, 10)
+    assert written(filled).contains("{\"added\":1,\"removed\":0}")
+    assert !recount(mut filled, 10) && !recount(mut filled, -1)
+}

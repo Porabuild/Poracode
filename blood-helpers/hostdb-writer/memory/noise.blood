@@ -1,0 +1,73 @@
+namespace hostdb.memory
+
+// The patterns that find code inventory. Build them once for each request.
+pub struct Inventory { priv url: hostdb.Pattern, priv path: hostdb.Pattern, priv file: hostdb.Pattern, priv machine: hostdb.Pattern, priv history: hostdb.Pattern }
+pub fn Inventory.new() -> Inventory {
+    Inventory {
+        url: hostdb.Pattern.new(r#"(?i)https?://\S+"#),
+        // A slash pair such as `native/web` is no path. A path has two slashes or a file extension.
+        path: hostdb.Pattern.new(r#"(?i)(?:^|[\s(`"'@])(?:\./)?(?:src|native|apps|packages|ios/App|android/app|protocol|scripts|tests|tui|website|\.agents|\.github)/(?:[A-Za-z0-9._@-]+/[A-Za-z0-9._/@-]+|[A-Za-z0-9._-]+\.[a-z0-9]{1,6}\b)"#),
+        file: hostdb.Pattern.new(r#"(?i)(?:^|[\s(`"'/])([A-Za-z0-9._-]+)\.(?:tsx?|jsx|rs|swift|kt|kts|test\.[a-z]+|spec\.[a-z]+)\b"#),
+        machine: hostdb.Pattern.new(r#"(?i)(?:~/|/Users/|/home/|%USERPROFILE%|\$HOME/|C:\\Users\\)"#),
+        history: hostdb.Pattern.new(r#"(?i)(?:\b(?:PR|pull\s+request)\s*#\d+\b|\bcommit\s+[0-9a-f]{7,40}\b|\b\d+\s+(?:of|/)\s+\d+\s+tests?\b)"#)
+    }
+}
+
+// Source paths, test files, and the history of pull requests and test runs go
+// stale at once, and the repository always has them. Paths of the user's
+// machine and documentation sites stay.
+pub fn Inventory.finds(p: Inventory, s: str) -> bool {
+    if p.history.matches(s) { return true }
+    if p.machine.matches(s) { return false }
+    let rest = p.url.replace(s, " ")
+    if p.path.matches(rest) { return true }
+    for hit in p.file.find_all(rest) {
+        let full = std.text.ascii_lower_str(rest[hit.start..hit.end].clone())
+        let stem = std.text.ascii_lower_str(rest[hit.open..hit.close].clone())
+        let site = full.ends_with(".rs") && (match stem {
+            "docs" | "serde" | "tokio" | "axum" | "actix" | "clap" | "wasm" | "rust" => true,
+            _ => false
+        })
+        if !site { return true }
+    }
+    false
+}
+
+priv const PLATITUDES: [str; 5] = [
+    "placeholder", "the user communicates in english", "user communicates in english", "keep api keys and other credentials out of chat",
+    "keep secrets out of chat"
+]
+priv const TURN_NOISE: [str; 15] = [
+    "reply only with", "reply exactly", "do not use any tools", "don t use any tools", "do not run tools", "don t run tools", "skip tools",
+    "without running tools", "do not stop after", "don t stop after", "continue iterate do not stop", "continue thogh wave do not stop",
+    "continue through wave do not stop", "do not change our logic just fix bug", "nightly remote qa"
+]
+priv const QUESTIONS: [str; 21] = [
+    "why i ", "why do ", "why does ", "why is ", "why are ", "why did ", "why can ", "why won ", "how do ", "how does ", "how can ", "how should ",
+    "what is ", "what are ", "what would ", "should i ", "should we ", "should project ", "can you ", "could you ", "would you "
+]
+
+// Nothing but punctuation, a platitude, or an instruction for one turn.
+pub fn is_turn_noise(s: str) -> bool {
+    let body = hostdb.trim(s)
+    if body.is_empty() { return true }
+    let words = normal_words(body)
+    if words.is_empty() {
+        for c in body.chars() {
+            let mark = (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+            if !mark && !hostdb.is_space(c) { return false }
+        }
+        return true
+    }
+    for phrase in PLATITUDES { if words == phrase { return true } }
+    for phrase in TURN_NOISE { if words.contains(phrase) { return true } }
+    false
+}
+pub fn is_low_signal(s: str) -> bool {
+    let body = hostdb.trim(s)
+    if body.ends_with("?") || is_turn_noise(body) { return true }
+    // A question may lack its mark.
+    let words = normal_words(body)
+    for start in QUESTIONS { if words.starts_with(start) { return true } }
+    false
+}

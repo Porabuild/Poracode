@@ -1,0 +1,51 @@
+namespace hostdb.cli
+
+pub const HELPER: str = "poracode-hostdb-writer"
+pub const VERSION: str = "0.2.0"
+
+pub fn hello() -> str needs { oscrypto.Native } {
+    let v = hostdb.J.object()
+    v.set_text("helper", HELPER)
+    v.set_text("helperVersion", VERSION)
+    v.set("protocolVersion", .Int(1))
+    v.set("latestSchemaVersion", .Int(hostdb.migrations.LATEST_SCHEMA_VERSION))
+    v.set_text("registryDigest", hostdb.migrations.registry_digest())
+    v.serde()
+}
+
+// println!: a closed pipe ends the program with the code of a Rust panic.
+priv fn say(line: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; 0 } catch { std.sys.IoError { .. } => 101 }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { hostdb.imports.ImportEngine, hostdb.Engine, std.sys.Stdio, std.tasks.Tasks } {
+    let o = parse_options(args) catch { Misused { message } => return hostdb.complain("bad-request", message, 2) }
+    if o.hello { return say(hello()) }
+    if o.chromium { return hostdb.imports.chromium_status() }
+    if o.package is .Some(package) {
+        return hostdb.imports.import_status(package, o.parse_only, o.items_out, o.database, o.thread_file)
+    }
+    let .Some(database) = o.database else { return hostdb.complain("bad-request", "--database <path> is required", 2) }
+    if o.export {
+        let .Some(thread) = o.thread else { return hostdb.complain("bad-request", "--thread-id <id> is required for --export-session", 2) }
+        return hostdb.exports.export_session(database, thread, o.notice)
+    }
+    if o.migrate {
+        let version = hostdb.migrations.migrate_file(database) catch { hostdb.Fault { message, .. } => return hostdb.complain("migration-failed", message, 1) }
+        return say("{\"helper\":\"$HELPER\",\"schemaVersion\":$version}")
+    }
+    if o.compact {
+        let result = hostdb.writes.compact_database(database) catch { hostdb.Fault { message, .. } => return hostdb.complain("compact-failed", message, 1) }
+        result.set_text("helper", HELPER)
+        return say(result.serde())
+    }
+    if o.batch {
+        hostdb.server.batch(database) catch { hostdb.Fault { message, .. } => return hostdb.complain("serve-failed", message, 1) }
+        return 0
+    }
+    if o.serve {
+        hostdb.server.serve(database) catch { hostdb.Fault { message, .. } => return hostdb.complain("serve-failed", message, 1) }
+        return 0
+    }
+    hostdb.complain("bad-request", "one of --hello, --migrate, --compact, --batch, --serve, --export-session, --import-transfer, or --chromium-import-stdio is required", 2)
+}

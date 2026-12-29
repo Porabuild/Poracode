@@ -1,0 +1,53 @@
+namespace hostdb.reads
+
+pub fn execute(conn: hostdb.Db, op: str, params: hostdb.J) -> Option<hostdb.J> needs { hostdb.Engine } fails { hostdb.Fault } {
+    let result = match op {
+        "integrity_check" => check(conn, "integrity_check")?,
+        "quick_check" => check(conn, "quick_check")?,
+        "get_state" => state(conn, params)?,
+        "read_state_keys" => state_keys(conn, params)?,
+        "read_projects" => projects(conn, params)?,
+        "read_project" => project(conn, params)?,
+        "read_catalog_project_summaries" => project_summaries(conn, params)?,
+        "read_threads" => threads(conn)?,
+        "read_thread" => thread(conn, params)?,
+        "read_tray_snapshot" => tray_snapshot(conn)?,
+        "read_project_notes" => project_notes(conn, params)?,
+        "read_location_registry" => location_registry(conn, params)?,
+        "read_project_thread_ids" => project_thread_ids(conn, params)?,
+        "read_notification_info" => notification_info(conn, params)?,
+        "read_history_revision" => history_revision(conn, params)?,
+        "read_wsl_distros" => wsl_distros(conn)?,
+        "read_catalog_membership" => membership(conn, params)?,
+        "read_thread_context" => thread_context(conn, params)?,
+        "read_worktree_threads" => worktree_threads(conn, params)?,
+        "select_purge_candidate_thread_ids" => purge_candidates(conn, params)?,
+        "read_prompt_index" => prompt_index(conn, params)?,
+        "read_schedules" => schedules(conn)?,
+        "read_schedule_runs" => schedule_runs(conn, params)?,
+        "read_threads_page" => threads_page(conn, params)?,
+        "read_legacy_thread_catalog" => legacy_thread_catalog(conn, params)?,
+        "read_catalog_thread_page" => catalog_thread_page(conn, params)?,
+        "read_catalog_project_page" => catalog_project_page(conn, params)?,
+        "read_catalog_project_phase1" => catalog_project_rows(conn, params)?,
+        "read_catalog_shell" => catalog_shell(conn, params)?,
+        "read_legacy_shell_catalog" => legacy_shell(conn, params)?,
+        "read_profile_core_stats" | "read_profile_token_stats" => {
+            let rollups = Rollups.new()
+            rollups.read(conn, op, params)?
+        },
+        "read_schedule_run_result_items" => run_results(conn, params)?,
+        "read_thread_launch" => fork_context(conn, params, true)?,
+        "read_checkpoint_context" => fork_context(conn, params, false)?,
+        "plan_thread_fork" => prepare_fork(conn, params)?,
+        "read_presentation_sources" => presentation_sources(conn, params)?,
+        "read_schedule_run" => schedule_run_by_id(conn, hostdb.need_text(params, "id")?)?,
+        "read_schedule_inbox" => schedule_inbox(conn, params, false)?,
+        "read_automations_snapshot" => schedule_inbox(conn, params, true)?,
+        "read_schedule_timer" => timers(conn)?,
+        "admit_schedule_execution" => admit_timer(conn, params)?,
+        "read_review_watches" => watches(conn)?,
+        _ => return .None
+    }
+    .Some(result)
+}

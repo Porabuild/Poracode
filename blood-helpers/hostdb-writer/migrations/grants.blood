@@ -1,0 +1,238 @@
+namespace hostdb.migrations
+
+// Custody of workspace grants: the schema 55 journal and its triggers, and the
+// owner fencing of schema 56. Startup compares the stored definitions.
+priv const UNRESOLVED: str = "state IN ('pending', 'dispatched', 'ambiguous')"
+
+priv struct Entry { name: str, kind: str, sql: str }
+
+priv fn schema55() -> Vec<Entry> {
+    let WORKSPACE_UNRESOLVED = UNRESOLVED
+    let protected_thread = "(OLD.additional_directories != '[]' OR EXISTS (
+  SELECT 1 FROM thread_workspace_grant_operations WHERE thread_id = OLD.id AND ${WORKSPACE_UNRESOLVED}
+))"
+    let project_has_custody = "EXISTS (SELECT 1 FROM threads t WHERE t.project_id = OLD.id AND (
+  t.additional_directories != '[]' OR EXISTS (SELECT 1 FROM thread_workspace_grant_operations o
+    WHERE o.thread_id = t.id AND ${WORKSPACE_UNRESOLVED})))"
+    [
+        Entry { name: "thread_workspace_grant_operations", kind: "table", sql: r#"CREATE TABLE IF NOT EXISTS thread_workspace_grant_operations (
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+      operation_token TEXT NOT NULL CHECK(length(operation_token) BETWEEN 1 AND 128 AND instr(operation_token, char(0)) = 0),
+      expected_revision INTEGER NOT NULL CHECK(typeof(expected_revision) = 'integer' AND expected_revision BETWEEN 0 AND 9007199254740990),
+      owner_json TEXT NOT NULL CHECK(length(owner_json) BETWEEN 1 AND 32768 AND json_valid(owner_json)),
+      candidate_json TEXT NOT NULL CHECK(length(candidate_json) <= 32768 AND json_valid(candidate_json) AND json_type(candidate_json) = 'array'),
+      state TEXT NOT NULL CHECK(state IN ('pending', 'dispatched', 'committed', 'ambiguous', 'failed')),
+      PRIMARY KEY(thread_id, operation_token)
+    ) WITHOUT ROWID;"# },
+        Entry { name: "workspace_grant_one_unresolved", kind: "index", sql: "CREATE UNIQUE INDEX IF NOT EXISTS workspace_grant_one_unresolved
+      ON thread_workspace_grant_operations(thread_id) WHERE ${WORKSPACE_UNRESOLVED};" },
+        Entry { name: "workspace_grant_journal_bound", kind: "trigger", sql: r#"CREATE TRIGGER IF NOT EXISTS workspace_grant_journal_bound
+      BEFORE INSERT ON thread_workspace_grant_operations
+      WHEN (SELECT count(*) FROM thread_workspace_grant_operations WHERE thread_id = NEW.thread_id) >= 32
+      BEGIN SELECT RAISE(ABORT, 'Workspace grant journal is full'); END;"# },
+        Entry { name: "workspace_grant_thread_delete", kind: "trigger", sql: "CREATE TRIGGER IF NOT EXISTS workspace_grant_thread_delete BEFORE DELETE ON threads
+      WHEN ${protected_thread}
+      BEGIN SELECT RAISE(ABORT, 'Workspace grant custody prevents thread deletion'); END;" },
+        Entry { name: "workspace_grant_thread_retarget", kind: "trigger", sql: "CREATE TRIGGER IF NOT EXISTS workspace_grant_thread_retarget BEFORE UPDATE ON threads
+      WHEN ${protected_thread} AND (
+        NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id OR NEW.created_at IS NOT OLD.created_at
+        OR NEW.worktree_path IS NOT OLD.worktree_path OR NEW.agent_kind IS NOT OLD.agent_kind
+        OR NEW.agent_instance_id IS NOT OLD.agent_instance_id OR NEW.presentation_mode IS NOT OLD.presentation_mode
+        OR json_extract(NEW.config, '$$.executionEnvironment') IS NOT json_extract(OLD.config, '$$.executionEnvironment'))
+      BEGIN SELECT RAISE(ABORT, 'Workspace grant custody prevents thread retarget'); END;" },
+        Entry { name: "workspace_grant_project_delete", kind: "trigger", sql: "CREATE TRIGGER IF NOT EXISTS workspace_grant_project_delete BEFORE DELETE ON projects
+      WHEN ${project_has_custody}
+      BEGIN SELECT RAISE(ABORT, 'Workspace grant custody prevents project deletion'); END;" },
+        Entry { name: "workspace_grant_project_retarget", kind: "trigger", sql: "CREATE TRIGGER IF NOT EXISTS workspace_grant_project_retarget BEFORE UPDATE ON projects
+      WHEN ${project_has_custody} AND (
+        NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.location_kind IS NOT OLD.location_kind
+        OR NEW.location_path IS NOT OLD.location_path OR NEW.location_distro IS NOT OLD.location_distro
+        OR NEW.location_linux_path IS NOT OLD.location_linux_path OR NEW.location_unc_path IS NOT OLD.location_unc_path)
+      BEGIN SELECT RAISE(ABORT, 'Workspace grant custody prevents project retarget'); END;" }
+    ]
+}
+
+pub fn create_grants55(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let columns = column_names(conn, "threads")
+    if !columns.contains("additional_directories") {
+        conn.batch("ALTER TABLE threads ADD COLUMN additional_directories TEXT NOT NULL DEFAULT '[]'")?
+    }
+    if !columns.contains("workspace_grant_revision") {
+        conn.batch("ALTER TABLE threads ADD COLUMN workspace_grant_revision INTEGER NOT NULL DEFAULT 0")?
+    }
+    for entry in schema55() { conn.batch(entry.sql)? }
+}
+
+priv const THREAD_OWNER_CHANGED: str = r#"NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id
+  OR NEW.created_at IS NOT OLD.created_at OR NEW.worktree_path IS NOT OLD.worktree_path
+  OR NEW.agent_kind IS NOT OLD.agent_kind OR NEW.agent_instance_id IS NOT OLD.agent_instance_id
+  OR NEW.presentation_mode IS NOT OLD.presentation_mode
+  OR json_extract(NEW.config, '$.executionEnvironment') IS NOT json_extract(OLD.config, '$.executionEnvironment')"#
+priv const PROJECT_OWNER_CHANGED: str = r#"NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at
+  OR NEW.location_kind IS NOT OLD.location_kind OR NEW.location_path IS NOT OLD.location_path
+  OR NEW.location_distro IS NOT OLD.location_distro OR NEW.location_linux_path IS NOT OLD.location_linux_path
+  OR NEW.location_unc_path IS NOT OLD.location_unc_path"#
+
+priv fn valid_revision(row: str) -> str {
+    "typeof(${row}.workspace_grant_revision) = 'integer' AND ${row}.workspace_grant_revision BETWEEN 0 AND 9007199254740991"
+}
+
+// The stored SQL is `CREATE TRIGGER <name> <body>`.
+priv fn schema56() -> Vec<NamedSql> {
+    [
+        NamedSql { name: "workspace_grant_owner_insert", sql: r#"AFTER INSERT ON threads BEGIN
+    UPDATE threads SET workspace_owner_incarnation = lower(hex(randomblob(16))) WHERE id = NEW.id;
+  END"# },
+        NamedSql { name: "workspace_grant_owner_immutable", sql: r#"BEFORE UPDATE OF workspace_owner_incarnation ON threads
+    WHEN OLD.workspace_owner_incarnation != '' AND NEW.workspace_owner_incarnation IS NOT OLD.workspace_owner_incarnation
+    BEGIN SELECT RAISE(ABORT, 'Workspace owner incarnation is immutable'); END"# },
+        NamedSql { name: "workspace_grant_metadata_insert", sql: r#"BEFORE INSERT ON threads
+    WHEN NEW.workspace_owner_incarnation != '' OR NEW.workspace_grants_initialized != 0
+      OR NEW.workspace_grant_revision != 0 OR NEW.additional_directories != '[]'
+    BEGIN SELECT RAISE(ABORT, 'Workspace grant metadata must be host minted'); END"# },
+        NamedSql { name: "workspace_grant_metadata_update", sql: "BEFORE UPDATE OF workspace_grant_revision, workspace_grants_initialized ON threads
+    WHEN NOT (${valid_revision("NEW")}) OR NEW.workspace_grant_revision < OLD.workspace_grant_revision
+      OR typeof(NEW.workspace_grants_initialized) != 'integer' OR NEW.workspace_grants_initialized NOT IN (0, 1)
+      OR NEW.workspace_grants_initialized < OLD.workspace_grants_initialized
+      OR (NEW.workspace_grants_initialized = 1 AND NEW.workspace_grant_revision = 0)
+    BEGIN SELECT RAISE(ABORT, 'Invalid workspace grant metadata'); END" },
+        NamedSql { name: "workspace_grant_thread_owner_advance", sql: "AFTER UPDATE ON threads WHEN ${THREAD_OWNER_CHANGED}
+    BEGIN
+      SELECT CASE WHEN NOT (${valid_revision("OLD")}) OR OLD.workspace_grant_revision >= 9007199254740991
+        THEN RAISE(ABORT, 'Workspace grant revision exhausted or invalid') END;
+      UPDATE threads SET workspace_grant_revision = OLD.workspace_grant_revision + 1 WHERE id = NEW.id;
+    END" },
+        NamedSql { name: "workspace_grant_project_owner_advance", sql: "AFTER UPDATE ON projects WHEN ${PROJECT_OWNER_CHANGED}
+    BEGIN
+      SELECT CASE WHEN EXISTS (SELECT 1 FROM threads t WHERE t.project_id IN (OLD.id, NEW.id)
+        AND (NOT (${valid_revision("t")}) OR t.workspace_grant_revision >= 9007199254740991))
+        THEN RAISE(ABORT, 'Workspace grant revision exhausted or invalid') END;
+      UPDATE threads SET workspace_grant_revision = workspace_grant_revision + 1 WHERE project_id IN (OLD.id, NEW.id);
+    END" }
+    ]
+}
+
+priv fn name_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == 95 }
+
+// Compare definitions without IF NOT EXISTS, spacing or a final semicolon.
+pub fn normalize_schema_sql(sql: str) -> str {
+    let upper = std.text.ascii_upper_str(sql)
+    let mark = "IF NOT EXISTS"
+    let kept = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < sql.len() {
+        at = upper.find_from(mark, at) catch { NotFound { .. } => break }
+        let after = at + mark.len()
+        if (at == 0 || !name_byte(sql.byte(at - 1))) && (after >= sql.len() || !name_byte(sql.byte(after))) {
+            kept.push(sql[from..at])
+            from = after
+            at = after
+        } else { at += 1 }
+    }
+    kept.push(sql[from..sql.len()])
+    let text = std.text.join(wire.words(kept), " ")
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 59 { end -= 1 }
+    hostdb.trim(text[0..end]).to_owned()
+}
+
+priv fn assert_trigger_inventory(conn: hostdb.Db, version: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let expected = [entry.name.clone() for entry in schema55() if entry.kind == "trigger"]
+    if version == 56 { for trigger in schema56() { expected.push(trigger.name.clone()) } }
+    let rows = conn.query("SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND tbl_name COLLATE NOCASE IN ('threads', 'projects', 'thread_workspace_grant_operations')", [])?
+    defer rows.end()
+    while rows.next()? {
+        let name = rows.text(0)?
+        if !expected.contains(name) {
+            fail hostdb.failed("Database workspace grant custody schema has unexpected trigger: $name")
+        }
+    }
+}
+
+priv fn assert_object(conn: hostdb.Db, name: str, kind: str, sql: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT type, sql FROM sqlite_master WHERE name = ?", [.Text(name)])?
+    defer rows.end()
+    if rows.next()? {
+        let actual = rows.text(0)?
+        if rows.text_opt(1)? is .Some(stored) {
+            if actual == kind && normalize_schema_sql(stored) == normalize_schema_sql(sql) { return }
+        }
+    }
+    fail hostdb.failed("Database workspace grant custody schema is incomplete or invalid: $name")
+}
+
+priv fn assert_column(conn: hostdb.Db, name: str, kind: str, initial: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("PRAGMA table_xinfo(threads)", [])?
+    defer rows.end()
+    while rows.next()? {
+        let column = rows.text(1)?
+        let actual = rows.text(2)?
+        let required = rows.int(3)?
+        let fallback = rows.text_opt(4)?
+        if column != name { continue }
+        if actual == kind && required == 1 && (fallback ?? "") == initial { return }
+        break
+    }
+    fail hostdb.failed("Invalid workspace grant column: $name")
+}
+
+pub fn assert_grants55(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for entry in schema55() { assert_object(conn, entry.name, entry.kind, entry.sql)? }
+    assert_column(conn, "additional_directories", "TEXT", "'[]'")?
+    assert_column(conn, "workspace_grant_revision", "INTEGER", "0")?
+}
+
+pub fn assert_grants56(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    assert_grants55(conn)?
+    assert_column(conn, "workspace_owner_incarnation", "TEXT", "''")?
+    assert_column(conn, "workspace_grants_initialized", "INTEGER", "0")?
+    for trigger in schema56() {
+        assert_object(conn, trigger.name, "trigger", "CREATE TRIGGER ${trigger.name} ${trigger.sql}")?
+    }
+    assert_trigger_inventory(conn, 56)?
+}
+
+// The custody schema that the database already has: 55, 56 or none (0). A
+// partial one is refused before anything is changed.
+pub fn grants_preflight(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let columns = [std.text.ascii_lower_str(name) for name in column_names(conn, "threads")]
+    let version = marker_version(conn)
+    let objects = [std.text.ascii_lower_str(name) for name in conn.texts("SELECT name FROM main.sqlite_master", [])?]
+    let current = version >= 56 || columns.contains("workspace_owner_incarnation")
+        || columns.contains("workspace_grants_initialized")
+    for trigger in schema56() { if objects.contains(trigger.name) { current = true } }
+    if current {
+        assert_grants56(conn)?
+        return 56
+    }
+    let legacy = version >= 55 || columns.contains("additional_directories") || columns.contains("workspace_grant_revision")
+        || objects.contains("thread_workspace_grant_operations")
+    for name in objects { if name.starts_with("workspace_grant_") { legacy = true } }
+    if !legacy { return 0 }
+    assert_grants55(conn)?
+    assert_trigger_inventory(conn, 55)?
+    55
+}
+
+// The stored version when it is readable text, and zero otherwise.
+pub fn marker_version(conn: hostdb.Db) -> i64 needs { hostdb.Sqlite } {
+    let known = conn.exists("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'", []) ?? false
+    if !known { return 0 }
+    let text = conn.find_text("SELECT value FROM app_state WHERE key = 'schema_version'", []) ?? .None
+    if text is .Some(value) { hostdb.parse_int(value) ?? 0 } else { 0 }
+}
+
+pub fn create_grants56(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let boundary = grants_preflight(conn)?
+    if boundary == 56 { return }
+    if boundary == 0 { assert_grants55(conn)? }
+    if conn.int("SELECT count(*) FROM threads t WHERE NOT (${valid_revision("t")})", [])? > 0 {
+        fail hostdb.failed("Invalid workspace grant revision before migration56")
+    }
+    conn.batch(r#"ALTER TABLE threads ADD COLUMN workspace_owner_incarnation TEXT NOT NULL DEFAULT '';
+    ALTER TABLE threads ADD COLUMN workspace_grants_initialized INTEGER NOT NULL DEFAULT 0;
+    UPDATE threads SET workspace_owner_incarnation = lower(hex(randomblob(16))),
+      workspace_grants_initialized = CASE WHEN workspace_grant_revision > 0 OR json_array_length(additional_directories) > 0 THEN 1 ELSE 0 END;"#)?
+    for trigger in schema56() { conn.batch("CREATE TRIGGER ${trigger.name} ${trigger.sql}")? }
+}

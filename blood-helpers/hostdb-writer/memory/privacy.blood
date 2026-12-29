@@ -1,0 +1,135 @@
+namespace hostdb.memory
+
+// The patterns that protect secrets and the memory block of a prompt. Only
+// text that went through them may leave this module. Build them once for each
+// request.
+pub struct Privacy { priv secret: hostdb.Pattern, priv block: hostdb.Pattern, priv tag: hostdb.Pattern }
+pub fn Privacy.new() -> Privacy {
+    Privacy {
+        secret: hostdb.Pattern.new(r#"(?i)(sk-[A-Za-z0-9_-]{10,}|github_pat_[A-Za-z0-9_]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*|(?:password|passwd|token|secret|api[_-]?key|aws_secret_access_key)\s*[:=]\s*\S+|-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----)"#),
+        block: hostdb.Pattern.new("(?is)<poracode_memory>.*?</poracode_memory>"),
+        tag: hostdb.Pattern.new("(?i)</?poracode_memory>")
+    }
+}
+pub fn Privacy.redact(p: Privacy, s: str) -> str { p.secret.replace(s, "[REDACTED]") }
+pub fn Privacy.without_blocks(p: Privacy, s: str) -> str { p.block.replace(s, "") }
+
+// A note without secrets and memory tags, on one line. A space takes the place
+// of a tag, so that its surroundings never join into a new one. They can still
+// become a secret with a space in it, which the second look finds.
+pub fn Privacy.clean(p: Privacy, s: str) -> str {
+    let safe = p.redact(s)
+    if p.tag.matches(safe) { safe = p.redact(p.tag.replace(safe, " ")) }
+    std.text.join(wire.words(safe), " ")
+}
+// The same, up to a number of scalars.
+pub fn Privacy.shown(p: Privacy, s: str, most: u64) -> str { hostdb.own(hostdb.take_scalars(p.clean(s), most)) }
+
+// Every text of a stored message, in order.
+priv fn collect(v: hostdb.J, mut out: Vec<str>) {
+    match v {
+        .Str(s) => out.push(s.clone()),
+        .Arr(items) => { for item in items { collect(item, mut out) } },
+        .Obj(_) => {
+            if v.str_at("text") is .Some(s) { out.push(hostdb.own(s)); return }
+            for key in ["content", "parts", "delta", "message"] { if v.get(key) is .Some(x) { collect(x, mut out) } }
+        },
+        _ => {}
+    }
+}
+
+priv const LONGEST: u64 = 16000
+priv struct Line { user: bool, body: str }
+pub struct Transcript { priv lines: Vec<Line> }
+pub fn Transcript.new() -> Transcript { Transcript { lines: [] } }
+pub fn Transcript.push(mut t: Transcript, kind: str, payload: Option<str>, stream: Option<str>) {
+    let raw = payload ?? ""
+    let parts: Vec<str> = []
+    if hostdb.read_json(raw) is .Some(v) { collect(v, mut parts) } else { parts.push(raw.clone()) }
+    let words = wire.words(std.text.join(parts, " "))
+    if words.is_empty() { words = wire.words(stream ?? "") }
+    if !words.is_empty() { t.lines.push(Line { user: kind == "user_message", body: std.text.join(words, " ") }) }
+}
+// Protect the text before it is cut: a part of a secret no longer looks like
+// one. A reply is only context for the user's words, so it stays short.
+pub fn Transcript.finish(t: Transcript, p: Privacy) -> str {
+    let shown: Vec<str> = []
+    let size: u64 = 0
+    // Only the end is kept, so begin there and stop when there is enough.
+    for i in 0..t.lines.len() {
+        if size > LONGEST { break }
+        let line = t.lines[t.lines.len() - 1 - i]
+        let safe = p.redact(line.body)
+        let rest = p.without_blocks(safe)
+        // Removing a block joins its surroundings, which can form a secret.
+        if rest.len() != safe.len() { rest = p.redact(rest) }
+        let body = hostdb.trim(rest)
+        if body.is_empty() { continue }
+        let text = if line.user { "User: $body" } else { "Assistant: ${short_reply(body)}" }
+        size += hostdb.js_len(text) + 1
+        shown.push(text)
+    }
+    shown.reverse()
+    hostdb.suffix(std.text.join(shown, "\n"), LONGEST)
+}
+priv fn short_reply(s: str) -> str {
+    if hostdb.js_len(s) <= 360 { return hostdb.own(s) }
+    let head = hostdb.prefix(s, 220)
+    let tail = hostdb.suffix(s, 120)
+    "${hostdb.trim_end(head)} … ${hostdb.trim_start(tail)}"
+}
+
+// A stored message as payload or shown reply. A row is position, item id,
+// type, state, payload and streams.
+pub struct Message { pub kind: str, pub payload: Option<str>, pub stream: Option<str> }
+pub fn read_message(conn: hostdb.Db, thread: str, r: hostdb.Rows) -> Message needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let kind = r.text(2)?
+    let payload = r.text_opt(4)?
+    if kind != "assistant_message" { return Message { kind, payload, stream: .None } }
+    let id = r.text(1)?
+    let completed = r.text(3)? == "completed"
+    let stream = hostdb.history.assistant_stream(conn, thread, id, r.text_opt(5)?)?
+    let parsed = if payload is .Some(raw) { hostdb.read_json(raw) ?? hostdb.J.Null } else { hostdb.J.Null }
+    let shown = hostdb.history.display_text(parsed, stream, completed)
+    // An old record can have its text in the payload. An authoritative empty
+    // text is a decision to show nothing.
+    if parsed.is_true("displayAuthoritative") || !shown.is_empty() { return Message { kind, payload: .None, stream: .Some(shown) } }
+    Message { kind, payload, stream: .None }
+}
+
+// Threads are about to be deleted. Keep what they still have to teach.
+pub fn spool_deletions(conn: hostdb.Db, input: hostdb.J, deleted: [str]) needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let .Some(given) = input.str_at("memorySpoolAt") else { return }
+    if deleted.len() == 0 { return }
+    let at = hostdb.own(given)
+    let privacy = Privacy.new()
+    for id in deleted {
+        let project = ""
+        let cursor: i64 = 0
+        {
+            let rows = conn.cached(r#"SELECT t.project_id,COALESCE(s.last_item_position,-1)
+                FROM threads t LEFT JOIN memory_thread_state s ON s.thread_id=t.id WHERE t.id=?1
+                AND t.parent_thread_id IS NULL AND COALESCE(s.mode,'learn')='learn'
+                AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.thread_id=t.id)
+                AND NOT COALESCE(unixepoch(COALESCE(t.last_turn_ended_at,t.updated_at),'subsec') <
+                (SELECT unixepoch(value,'subsec') FROM memory_meta WHERE key='captureCutoffAt'),0)"#, [.Text(id)])?
+            defer rows.end()
+            if !rows.next()? { continue }
+            project = rows.text(0)?
+            cursor = rows.int(1)?
+        }
+        let transcript = Transcript.new()
+        {
+            let rows = conn.cached(r#"SELECT position,item_id,type,state,payload,CASE WHEN type='assistant_message' THEN streams END
+                FROM thread_runtime_items WHERE thread_id=?1 AND position>?2 AND parent_item_id IS NULL
+                AND type IN ('user_message','assistant_message') ORDER BY position"#, [.Text(id), .Int(cursor)])?
+            defer rows.end()
+            while rows.next()? {
+                let m = read_message(conn, id, rows)?
+                transcript.push(m.kind, m.payload, m.stream)
+            }
+        }
+        let body = transcript.finish(privacy)
+        if hostdb.js_len(body) >= 8 { spool(conn, hostdb.new_uuid()?, id, .Some(project), body, at)? }
+    }
+}

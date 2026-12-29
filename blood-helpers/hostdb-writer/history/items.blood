@@ -1,0 +1,165 @@
+namespace hostdb.history
+
+pub const IMAGE_BUDGET: i64 = 256 * 1024 * 1024
+
+// What of an item to read. Without `streams` there is an empty object, and
+// without `tails` only the stored head, not what was appended behind it.
+@derive(Copy)
+pub struct Parts { pub streams: bool = true, pub tails: bool = true, pub images: bool = true }
+
+// One item as clients see it.
+pub fn item_value(conn: hostdb.Db, thread: str, row: Row, parts: Parts) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let streams = if parts.streams { hostdb.exports.live_streams(conn, thread, row.id, row.streams, parts.tails)? } else { Option.Some(hostdb.J.object()) }
+    let item = hostdb.J.object()
+    item.set_text("id", row.id)
+    item.set_text("type", row.kind)
+    item.set_text("state", if row.state == "completed" || row.state == "updated" { row.state } else { "started" })
+    let stored = parsed(row.payload)
+    if move stored is .Some(payload) {
+        if row.kind == "user_message" { name_attachments(mut payload) }
+        item.set("payload", payload)
+    }
+    if move streams is .Some(v) { item.set("streams", v) }
+    if row.parent is .Some(parent) { if !parent.is_empty() { item.set_text("parentItemId", parent) } }
+    item
+}
+// Older hosts dropped the source. Only attachments carried a MIME type.
+priv fn name_attachments(mut payload: hostdb.J) {
+    if payload.array_at("content") is .None { return }
+    payload.edit("content") { mut blocks =>
+        for i in 0..blocks.len() {
+            blocks.edit_item(i) { mut block =>
+                if block.is_text("kind", "file") && !block.has("source") && (block.str_at("mimeType") ?? "").starts_with("image/") {
+                    block.set_text("source", "attachment")
+                }
+            }
+        }
+    }
+}
+
+// Whether an item of the thread has output after its stored head. Only streams
+// of more than 256,000 characters do, and without one no item needs its own
+// lookups. For one or two items these cost no more than the check.
+priv fn has_tails(conn: hostdb.Db, thread: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT EXISTS(SELECT 1 FROM thread_runtime_item_stream_chunks WHERE thread_id = ?1)
+         OR EXISTS(SELECT 1 FROM thread_runtime_item_stream_state WHERE thread_id = ?1)"#, [.Text(thread)])?
+    defer rows.end()
+    rows.expect()?
+    rows.flag(0)?
+}
+
+// Items with their images put back, all from one snapshot. Each row is freed
+// once its item is made, so that a transcript is not in memory twice.
+pub fn materialize(conn: hostdb.Db, thread: str, move rows: Vec<Row>, parts: Parts) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let budget = IMAGE_BUDGET
+    let found = hostdb.J.array()
+    let wanted = Parts { tails: parts.tails && (rows.len() < 3 || has_tails(conn, thread)?), ..parts }
+    for row in move rows {
+        let item = item_value(conn, thread, row, wanted)?
+        if item.has("payload") {
+            let raw = row.payload ?? ""
+            let payload = item.lift("payload")
+            let delta: i64 = 0
+            if parts.images && raw.contains(hostdb.images.STUB_MARKER) {
+                let .Some(added) = rehydrate(conn, thread, row.id, mut payload, mut budget)? else {
+                    fail hostdb.failed("Expanded image data exceeds the native response limit. Read a smaller page or request image references.")
+                }
+                delta = added
+            }
+            hostdb.exports.project_for_read(conn, thread, row.id, row.kind, mut payload, raw, delta)?
+            item.set("payload", payload)
+        }
+        found.push(item)
+    }
+    found
+}
+priv fn only_item(move items: hostdb.J) -> hostdb.J { if items.len() == 0 { .Null } else { items.lift_item(items.len() - 1) } }
+
+priv fn thread_items(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let found = materialize(conn, thread, items(conn, "ORDER BY position ASC", [.Text(thread)])?, Parts {})?
+    conn.commit()?
+    found
+}
+// Only the requests that still wait for an answer.
+priv fn open_requests(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let rows = items(conn, "AND type GLOB '*request*' AND state <> 'completed' ORDER BY position ASC", [.Text(thread)])?
+    let found = materialize(conn, thread, rows, Parts {})?
+    conn.commit()?
+    found
+}
+priv fn newer_items(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let cursor = hostdb.reads.int_param(params, "cursor")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let found = materialize(conn, thread, items_after(conn, thread, cursor)?, Parts {})?
+    conn.commit()?
+    found
+}
+
+priv fn single_item(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let item = hostdb.need_text(params, "itemId")?
+    let options = params.copy_at("options")
+    let with_streams = options.bool_at("includeStreams") != .Some(false)
+    let with_images = options.bool_at("rehydrateInlineImages") != .Some(false)
+    conn.begin_deferred()?
+    defer conn.finish()
+    if params.get("previewSource") is .Some(request) { return preview_source(conn, thread, item, request)? }
+    let .Some(row) = item_by_id(conn, thread, item)? else { return .Null }
+    // Checked metadata travels beside the payload, which is not trusted.
+    if with_images && options.is_true("preserveExternalizedImageStubs") && (row.payload ?? "").contains(hostdb.images.STUB_MARKER) && has_image_refs(conn, thread)? {
+        return preserved_item(conn, thread, row, with_streams)?
+    }
+    only_item(materialize(conn, thread, [row], Parts { streams: with_streams, images: with_images })?)
+}
+
+priv fn goal_in_snapshot(conn: hostdb.Db, thread: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = items(conn, "AND type = 'goal' ORDER BY position DESC LIMIT 1", [.Text(thread)])?
+    only_item(materialize(conn, thread, rows, Parts { tails: false })?)
+}
+priv fn latest_goal(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    conn.begin_deferred()?
+    defer conn.finish()
+    let goal = goal_in_snapshot(conn, thread)?
+    conn.commit()?
+    goal
+}
+
+// {"items", "nextCursor"} of a page. The position of the oldest row, which is
+// the first one, continues the walk.
+priv fn first_position(rows: [Row]) -> Option<i64> { if rows.is_empty() { .None } else { .Some(rows[0].position) } }
+priv fn page_value(move items: hostdb.J, oldest: Option<i64>, more: bool) -> hostdb.J {
+    let page = hostdb.J.object()
+    page.set("items", items)
+    page.set("nextCursor", if more { hostdb.J.maybe_int(oldest) } else { .Null })
+    page
+}
+// The messages of the two speakers.
+priv fn conversation_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let before = int_or_none(params, "beforePosition")?
+    let limit = params.int_at("limit") ?? -1
+    if limit < 0 { fail hostdb.failed("params.limit must be a non-negative integer") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    // Rust wraps the largest limit to a negative one, which SQLite reads as no limit.
+    let most = if limit == std.i64.MAX { std.i64.MIN } else { limit + 1 }
+    let rows = if before is .Some(at) {
+        items(conn, "AND position < ? AND $TOP_LEVEL ORDER BY position DESC LIMIT ?", [.Text(thread), .Int(at), .Int(most)])?
+    } else { items(conn, "AND $TOP_LEVEL ORDER BY position DESC LIMIT ?", [.Text(thread), .Int(most)])? }
+    let more = rows.len().to_i64() > limit
+    if more { rows.truncate(limit.to_u64()) }
+    rows.reverse()
+    let oldest = first_position(rows)
+    let found = materialize(conn, thread, rows, Parts {})?
+    conn.commit()?
+    page_value(found, oldest, more)
+}

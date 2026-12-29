@@ -1,0 +1,145 @@
+namespace hostdb.writes
+
+// Bring the threads of a stopped supervisor into a state that the next one can
+// start from.
+priv fn state_shape() -> Record {
+    Record { name: "AdmittedState", strict: true, fields: [
+        field("id", .Borrowed), field("agentKind", .Borrowed), field("status", .Borrowed), field("canResumeWithConfig", .Flag)
+    ] }
+}
+priv fn recovery_shape() -> Record {
+    Record { name: "Recovery", strict: true, fields: [
+        field("pendingStopThreadIds", list(.Borrowed)), field("custodyBlockedThreadIds", list(.Borrowed)),
+        maybe("onlyThreadIds", list(.Borrowed)), fallback("admittedStates", list(.Row(state_shape())))
+    ] }
+}
+
+pub fn mark_threads_inactive(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if params.has("projection") { return project_recovery(conn, params)? }
+    let input = decode(params, .Row(recovery_shape())) catch { hostdb.Fault { message, .. } => fail hostdb.failed("Invalid recovery scope: $message") }
+    conn.begin()?
+    defer conn.finish()
+    apply_recovery(conn, input)?
+    conn.commit()?
+    .Null
+}
+
+priv const LIVE: str = "('launching', 'working', 'needs_approval', 'needs_reply')"
+
+priv fn apply_recovery(conn: hostdb.Db, input: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let stopped = input.copy_at("pendingStopThreadIds").serde()
+    let blocked = input.copy_at("custodyBlockedThreadIds").serde()
+    let only: Option<str> = if input.get("onlyThreadIds") is .Some(ids) { .Some(ids.serde()) } else { .None }
+    for row in input.array_at("admittedStates") ?? [] {
+        if !hostdb.listed(["inactive", "launching", "working", "idle", "finished", "needs_approval", "needs_reply", "error"], row.str_at("status") ?? "") {
+            fail hostdb.failed("Invalid recovery status")
+        }
+        let _ = conn.run_cached("UPDATE threads SET status = ?1, can_resume_with_config = ?2,
+               active_turn_started_at = CASE WHEN ?1 IN $LIVE THEN active_turn_started_at ELSE NULL END
+             WHERE id = ?3 AND agent_kind = ?4",
+                                [row.text_arg("status"), hostdb.flag(row.is_true("canResumeWithConfig")), row.text_arg("id"), row.text_arg("agentKind")])?
+    }
+    // Nobody can answer a question of a stopped supervisor. This runs before
+    // the states below change, and also covers what an older app left open.
+    let _ = conn.run(r#"UPDATE thread_runtime_items SET state = 'completed'
+         WHERE type = 'pending_request' AND state != 'completed' AND thread_id IN (
+           SELECT id FROM threads
+           WHERE (status NOT IN ('inactive', 'error') OR (status = 'error' AND error_message = ?1)
+               OR (status = 'inactive' AND interrupted_turn = 'restart'))
+             AND id NOT IN (SELECT value FROM json_each(?2))
+             AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3))))"#,
+                     [.Text(CUSTODY_ERROR), .Text(blocked), hostdb.text_or_null(only)])?
+    // A stop by the user must never look like a turn that can be resumed. A
+    // blocked thread keeps that wish until its custody is resolved.
+    let _ = conn.run("UPDATE threads
+         SET status = 'inactive', attention = 'none', active_turn_started_at = NULL,
+             error_message = CASE WHEN error_message = ?1 THEN NULL ELSE error_message END,
+             interrupted_turn = CASE
+               WHEN interrupted_turn = 'stopped' OR id IN (SELECT value FROM json_each(?2)) THEN NULL
+               WHEN status IN $LIVE THEN 'restart'
+               WHEN status = 'error' AND error_message = ?1 AND active_turn_started_at IS NOT NULL THEN 'restart'
+               ELSE interrupted_turn END
+         WHERE (status NOT IN ('inactive', 'error') OR (status = 'error' AND error_message = ?1))
+           AND id NOT IN (SELECT value FROM json_each(?3))
+           AND (?4 IS NULL OR id IN (SELECT value FROM json_each(?4)))",
+                     [.Text(CUSTODY_ERROR), .Text(stopped), .Text(blocked), hostdb.text_or_null(only)])?
+    if input.copy_at("custodyBlockedThreadIds").len() == 0 { return }
+    let _ = conn.run("UPDATE threads SET status = 'error', attention = 'error', error_message = ?1,
+           interrupted_turn = CASE
+             WHEN interrupted_turn = 'stopped' OR id IN (SELECT value FROM json_each(?2)) THEN 'stopped'
+             WHEN status IN $LIVE THEN 'restart'
+             ELSE interrupted_turn END
+         WHERE id IN (SELECT value FROM json_each(?3))",
+                     [.Text(CUSTODY_ERROR), .Text(stopped), .Text(blocked)])?
+}
+
+priv struct Prior { id: str, agent: str, status: str, custody: bool, resumable: bool }
+priv fn prior_threads(conn: hostdb.Db, scopes: Option<str>) -> Vec<Prior> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let source = if scopes is .Some(_) { "json_each(?1) s JOIN threads t ON t.id=s.value ORDER BY s.key" } else { "threads t WHERE ?1 IS NULL ORDER BY t.sort_order,t.rowid" }
+    let rows = conn.cached("SELECT t.id,t.agent_kind,t.status,t.error_message,t.can_resume_with_config FROM $source", [hostdb.text_or_null(scopes)])?
+    defer rows.end()
+    let found: Vec<Prior> = []
+    while rows.next()? {
+        let status = rows.text(2)?
+        let custody = status == "error" && hostdb.says(rows.text_opt(3)?, CUSTODY_ERROR)
+        found.push(Prior { id: rows.text(0)?, agent: rows.text(1)?, status, custody, resumable: rows.flag(4)? })
+    }
+    found
+}
+
+// Decide about every thread, apply it, and return only the rows that clients
+// must hear about, all in the transaction that locks the old supervisor out.
+priv fn project_recovery(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let pending = Record { name: "Pending", strict: true, fields: [maybe("agentKind", .Text), maybe("status", .Text), maybe("canResumeWithConfig", .Flag), maybe("stoppedBy", .Text)] }
+    let input = decode(params, .Row(Record { name: "Projection", strict: true, fields: [
+        field("projection", .Word(["reset", "custody"])), maybe("scopes", list(.Text)), field("blocked", list(.Text)), field("pending", mapped(.Row(pending)))
+    ] }))?
+    let reset = input.is_text("projection", "reset")
+    let scopes: Option<str> = if input.get("scopes") is .Some(ids) { .Some(ids.serde()) } else { .None }
+    if reset && scopes is .Some(_) { fail hostdb.failed("Cannot scope a generation reset") }
+    let held: Set<str> = Set.new()
+    for id in texts_in(input.copy_at("blocked")) { let _ = held.insert(id.clone()) }
+    conn.begin()?
+    defer conn.finish()
+    let blocked: Vec<hostdb.J> = []
+    let released: Vec<hostdb.J> = []
+    let queue: Vec<hostdb.J> = []
+    let stopped: Vec<hostdb.J> = []
+    let admitted: Vec<hostdb.J> = []
+    let publish: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let wishes = input.copy_at("pending")
+    for thread in prior_threads(conn, scopes)? {
+        let block = held.contains_str(thread.id)
+        if !seen.insert(thread.id.clone()) || (!reset && block == thread.custody) { continue }
+        if wishes.get(thread.id) is .Some(p) {
+            if p.is_text("stoppedBy", thread.agent) { stopped.push(.string(thread.id)) }
+            let same = !p.has("agentKind") || p.is_text("agentKind", thread.agent)
+            if (block || !reset) && same {
+                if p.str_at("status") is .Some(status) {
+                    admitted.push(hostdb.record([("id", .string(thread.id)), ("agentKind", .string(thread.agent)), ("status", .Str(status.to_owned())),
+                                                 ("canResumeWithConfig", .Bool(p.bool_at("canResumeWithConfig") ?? thread.resumable))]))
+                }
+            }
+        }
+        if block { blocked.push(.string(thread.id)) } else if reset { queue.push(.string(thread.id)) } else { released.push(.string(thread.id)) }
+        if !reset || block || thread.custody || is_active(thread.status) { publish.push(thread.id.clone()) }
+    }
+    let plan = hostdb.record([("pendingStopThreadIds", .Arr(stopped)), ("custodyBlockedThreadIds", .Arr(blocked)), ("admittedStates", .Arr(admitted))])
+    if !reset { plan.set("onlyThreadIds", .Arr(released)) }
+    apply_recovery(conn, plan)?
+    let updates: Vec<hostdb.J> = []
+    for id in publish { updates.push(published_state(conn, id)?) }
+    conn.commit()?
+    hostdb.record([("queue", .Arr(queue)), ("updates", .Arr(updates))])
+}
+priv fn published_state(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT agent_kind,status,attention,can_resume_with_config,error_message,updated_at,interrupted_turn FROM threads WHERE id=?", [.Text(id)])?
+    defer rows.end()
+    rows.expect()?
+    let v = hostdb.record([("id", .string(id)), ("agentKind", .Str(rows.text(0)?)), ("status", .Str(rows.text(1)?)), ("attention", .Str(rows.text(2)?)),
+                           ("canResumeWithConfig", .Bool(rows.flag(3)?)), ("updatedAt", .Str(rows.text(5)?))])
+    if v.is_text("status", "error") { v.set_some("errorMessage", rows.text_opt(4)?) }
+    if rows.text_opt(6)? is .Some(turn) { if turn == "restart" || turn == "error" { v.set_text("interruptedTurn", turn) } }
+    v
+}

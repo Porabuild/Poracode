@@ -1,0 +1,221 @@
+namespace hostdb.migrations
+
+priv const OPENCODE2: str = "opencode2"
+
+// Rename the provider in a selection and in the crew inside it.
+priv fn rename_opencode(mut v: hostdb.J) -> bool {
+    if !v.is_object() { return false }
+    let changed = v.is_text("agentKind", OPENCODE2)
+    if changed { v.set_text("agentKind", "opencode") }
+    let bound = false
+    if v.object_at("selectionBinding") is .Some(binding) {
+        if binding.object_at("owner") is .Some(owner) { bound = owner.is_text("agentKind", OPENCODE2) }
+    }
+    if bound {
+        v.edit("selectionBinding") { mut b => b.edit("owner") { mut o => o.set_text("agentKind", "opencode") } }
+        changed = true
+    }
+    if v.object_at("crew") is .None { return changed }
+    let crew = v.lift("crew")
+    if rename_member(mut crew, "lead") { changed = true }
+    if crew.array_at("roles") is .Some(_) {
+        let roles = crew.lift("roles")
+        for i in 0..roles.len() {
+            let role = roles.lift_item(i)
+            if rename_member(mut role, "selection") { changed = true }
+            if role.array_at("fallbacks") is .Some(_) {
+                let others = role.lift("fallbacks")
+                for k in 0..others.len() {
+                    let other = others.lift_item(k)
+                    if rename_opencode(mut other) { changed = true }
+                    others.put_item(k, mut other)
+                }
+                role.set("fallbacks", others)
+            }
+            roles.put_item(i, mut role)
+        }
+        crew.set("roles", roles)
+    }
+    v.set("crew", crew)
+    changed
+}
+priv fn rename_member(mut v: hostdb.J, key: str) -> bool {
+    if !v.has(key) { return false }
+    let member = v.lift(key)
+    let changed = rename_opencode(mut member)
+    v.set(key, member)
+    changed
+}
+
+priv fn cell_text(cell: hostdb.Cell) -> str {
+    match cell {
+        .Text(s) => s.clone(),
+        .Int(n) => "$n",
+        .Real(n) => wire.float_display(n),
+        .Null | .Blob(_) | .Broken(_) => ""
+    }
+}
+priv fn rename_opencode_column(conn: hostdb.Db, table: str, column: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if !column_names(conn, table).contains(column) { return }
+    let found: Vec<Keyed> = []
+    {
+        let rows = conn.query("SELECT id AS id, $column AS raw FROM $table WHERE $column IS NOT NULL AND $column LIKE '%' || ? || '%'", [.Text(OPENCODE2)])?
+        defer rows.end()
+        while rows.next()? { found.push(Keyed { id: cell_text(rows.cell(0)), text: rows.text(1)? }) }
+    }
+    for row in found {
+        let .Some(parsed) = read_object(row.text) else { continue }
+        if !rename_opencode(mut parsed) { continue }
+        let _ = conn.run("UPDATE $table SET $column = ? WHERE id = ?", [.Text(parsed.script()), .Text(row.id)])?
+    }
+}
+
+priv struct WatchRow { project: str, number: i64, text: str }
+priv fn watch_rows(conn: hostdb.Db) -> Vec<WatchRow> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT project_id, pr_number, config AS raw FROM pr_watches WHERE config IS NOT NULL AND config LIKE '%' || ? || '%'", [.Text(OPENCODE2)])?
+    defer rows.end()
+    let found: Vec<WatchRow> = []
+    while rows.next()? { found.push(WatchRow { project: rows.text(0)?, number: rows.int(1)?, text: rows.text(2)? }) }
+    found
+}
+
+// Version 79.
+priv fn migrate_opencode(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for table in ["threads", "scheduled_tasks", "pr_watches"] {
+        if column_names(conn, table).contains("agent_kind") {
+            let _ = conn.run("UPDATE $table SET agent_kind = ? WHERE agent_kind = ?", [.Text("opencode"), .Text(OPENCODE2)])?
+        }
+    }
+    rename_opencode_column(conn, "projects", "last_draft_config")?
+    rename_opencode_column(conn, "threads", "config")?
+    rename_opencode_column(conn, "scheduled_tasks", "config")?
+    if column_names(conn, "pr_watches").contains("config") {
+        for row in watch_rows(conn)? {
+            let .Some(parsed) = read_object(row.text) else { continue }
+            if !rename_opencode(mut parsed) { continue }
+            let _ = conn.run("UPDATE pr_watches SET config = ? WHERE project_id = ? AND pr_number = ?",
+                             [.Text(parsed.script()), .Text(row.project), .Int(row.number)])?
+        }
+    }
+    if column_names(conn, "usage_events").contains("provider") {
+        let _ = conn.run("UPDATE usage_events SET provider = ? WHERE provider = ?", [.Text("opencode"), .Text(OPENCODE2)])?
+    }
+    let ledger = column_names(conn, "usage_token_ledger")
+    if ledger.contains("provider") {
+        let sql = if ledger.contains("cost_details") {
+            r#"INSERT INTO usage_token_ledger (provider, scope_id, epoch, last_counter, cost_details)
+                 SELECT ?, scope_id, epoch, last_counter, cost_details
+                 FROM usage_token_ledger
+                 WHERE provider = ?
+                 ON CONFLICT(provider, scope_id, epoch) DO UPDATE SET
+                   cost_details = CASE
+                     WHEN excluded.last_counter > usage_token_ledger.last_counter
+                       THEN excluded.cost_details
+                     ELSE usage_token_ledger.cost_details
+                   END,
+                   last_counter = MAX(usage_token_ledger.last_counter, excluded.last_counter)"#
+        } else {
+            r#"INSERT INTO usage_token_ledger (provider, scope_id, epoch, last_counter)
+                 SELECT ?, scope_id, epoch, last_counter
+                 FROM usage_token_ledger
+                 WHERE provider = ?
+                 ON CONFLICT(provider, scope_id, epoch) DO UPDATE SET
+                   last_counter = MAX(usage_token_ledger.last_counter, excluded.last_counter)"#
+        }
+        let _ = conn.run(sql, [.Text("opencode"), .Text(OPENCODE2)])?
+        let _ = conn.run("DELETE FROM usage_token_ledger WHERE provider = ?", [.Text(OPENCODE2)])?
+    }
+    if column_names(conn, "thread_token_usage").contains("provider") {
+        let _ = conn.run(r#"INSERT INTO thread_token_usage
+                (thread_id, member, provider, model, input, output, cache_read, cache_write, total,
+                 cost_usd, priced_total, updated_at)
+              SELECT thread_id, member, ?, model, input, output, cache_read, cache_write, total,
+                     cost_usd, priced_total, updated_at
+              FROM thread_token_usage
+              WHERE provider = ?
+              ON CONFLICT(thread_id, member, provider, model) DO UPDATE SET
+                input = thread_token_usage.input + excluded.input,
+                output = thread_token_usage.output + excluded.output,
+                cache_read = thread_token_usage.cache_read + excluded.cache_read,
+                cache_write = thread_token_usage.cache_write + excluded.cache_write,
+                total = thread_token_usage.total + excluded.total,
+                cost_usd = thread_token_usage.cost_usd + excluded.cost_usd,
+                priced_total = thread_token_usage.priced_total + excluded.priced_total,
+                updated_at = MAX(thread_token_usage.updated_at, excluded.updated_at)"#, [.Text("opencode"), .Text(OPENCODE2)])?
+        let _ = conn.run("DELETE FROM thread_token_usage WHERE provider = ?", [.Text(OPENCODE2)])?
+    }
+}
+
+// cursor and cursor:<instance> become grok and grok:<instance>.
+pub fn legacy_grok_target(kind: str) -> Option<str> {
+    if kind == "cursor" || kind.starts_with("cursor:") { .Some("grok${kind[6..kind.len()]}") } else { .None }
+}
+
+// The session decides which runtime can continue the thread. Returns the new
+// agent kind, or none for another provider.
+pub struct GrokThread { pub session: bool = false, pub provider_session: Option<str> = .None, pub history: bool = false }
+pub fn migrate_grok(kind: str, mut config: hostdb.J, had: GrokThread) -> Option<str> {
+    let target = legacy_grok_target(kind)?
+    let runtime = if had.session {
+        if (had.provider_session ?? "").starts_with("sdk:") { "sdk" } else { "retired" }
+    } else if had.history { "history-without-session" } else { "sdk" }
+    config.set_text("runtimeVariant", runtime)
+    let bound = false
+    if config.object_at("selectionBinding") is .Some(binding) {
+        if binding.int_at("version") == .Some(1) {
+            if binding.object_at("owner") is .Some(owner) { bound = owner.is_text("agentKind", kind) }
+        }
+    }
+    if bound { config.edit("selectionBinding") { mut b => b.edit("owner") { mut o => o.set_text("agentKind", target) } } }
+    .Some(target)
+}
+
+priv const GROK_HISTORY: str = r#"(
+    active_turn_started_at IS NOT NULL OR last_turn_started_at IS NOT NULL
+    OR last_turn_ended_at IS NOT NULL OR interrupted_turn IS NOT NULL
+    OR NULLIF(terminal_prompt, '') IS NOT NULL
+    OR EXISTS (SELECT 1 FROM thread_runtime_items WHERE thread_id = threads.id)
+    OR EXISTS (SELECT 1 FROM thread_completed_turns WHERE thread_id = threads.id)
+    OR EXISTS (SELECT 1 FROM thread_terminal_scrollback WHERE thread_id = threads.id AND output_length > 0)
+  )"#
+
+// Version 81.
+priv fn migrate_grok_selections(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for table in ["threads", "scheduled_tasks", "pr_watches"] {
+        let watch = table == "pr_watches"
+        let keys = if watch { "project_id, pr_number" } else { "id" }
+        let session = if table == "threads" { "session_ref" } else { "NULL AS session_ref" }
+        let history = if table == "threads" { GROK_HISTORY } else { "0" }
+        let sql = "SELECT $keys, agent_kind, config, $session, $history AS has_saved_history FROM $table WHERE agent_kind = ? OR agent_kind GLOB ?"
+        for row in star_rows(conn, sql, [.Text("cursor"), .Text("cursor:*")])? {
+            let .Some(raw) = row.str_at("config") else { continue }
+            let .Some(config) = read_object(raw) else { continue }
+            let saved = row.str_at("session_ref")
+            let id: Option<str> = if saved is .Some(text) {
+                if read_object(text) is .Some(s) { if s.str_at("providerSessionId") is .Some(v) { .Some(v.to_owned()) } else { .None } } else { .None }
+            } else { .None }
+            let kind = row.text_at("agent_kind")
+            let .Some(next) = migrate_grok(kind, mut config, GrokThread { session: saved is .Some(_), provider_session: id, history: row.int_at("has_saved_history") == .Some(1) }) else { continue }
+            let text = config.script()
+            if watch {
+                let _ = conn.run("UPDATE pr_watches SET agent_kind = ?, config = ? WHERE project_id = ? AND pr_number = ?",
+                                 [.Text(next), .Text(text), row.text_arg("project_id"), hostdb.int_or_null(row.int_at("pr_number"))])?
+            } else {
+                let _ = conn.run("UPDATE $table SET agent_kind = ?, config = ? WHERE id = ?", [.Text(next), .Text(text), row.text_arg("id")])?
+            }
+        }
+    }
+    let drafts: Vec<Keyed> = []
+    {
+        let rows = conn.query("SELECT id, last_draft_config FROM projects WHERE last_draft_config LIKE '%' || ? || '%'", [.Text("cursor")])?
+        defer rows.end()
+        while rows.next()? { drafts.push(Keyed { id: rows.text(0)?, text: rows.text(1)? }) }
+    }
+    for row in drafts {
+        let .Some(draft) = read_object(row.text) else { continue }
+        let kind = draft.text_at("agentKind")
+        let .Some(next) = migrate_grok(kind, mut draft, GrokThread {}) else { continue }
+        draft.set_text("agentKind", next)
+        let _ = conn.run("UPDATE projects SET last_draft_config = ? WHERE id = ?", [.Text(draft.script()), .Text(row.id)])?
+    }
+}

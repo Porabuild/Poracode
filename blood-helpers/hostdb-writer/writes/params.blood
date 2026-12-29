@@ -1,0 +1,32 @@
+namespace hostdb.writes
+
+// A text that is there and not empty.
+pub fn filled_at(v: hostdb.J, key: str) -> Option<str> {
+    if v.str_at(key) is .Some(s) { if !s.is_empty() { return .Some(s.to_owned()) } }
+    .None
+}
+pub fn filled(text: Option<str>) -> Option<str> {
+    if text is .Some(s) { if !s.is_empty() { return .Some(hostdb.own(s)) } }
+    .None
+}
+
+// The texts of an array, without its other items.
+pub fn texts_in(v: hostdb.J) -> Vec<str> {
+    let found: Vec<str> = []
+    if v.as_array() is .Some(items) { for item in items { if item.as_str() is .Some(s) { found.push(s.to_owned()) } } }
+    found
+}
+pub fn texts_at(params: hostdb.J, key: str) -> Vec<str> fails { hostdb.Fault } {
+    hostdb.need_object(params)?
+    if params.get(key) is .Some(v) { texts_in(v) } else { [] }
+}
+
+pub fn is_safe(n: i64) -> bool { n >= 0 && n <= hostdb.MAX_SAFE }
+pub fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return x == y } else { return false } }
+    b is .None
+}
+pub fn sort_texts(mut items: Vec<str>) { items.sort_by { a, b => std.text.cmp(a, b) } }
+
+// The time that the caller gives, or the clock.
+pub fn now_of(params: hostdb.J) -> i64 needs { std.sys.Clock } { params.int_at("now") ?? hostdb.now_ms() }

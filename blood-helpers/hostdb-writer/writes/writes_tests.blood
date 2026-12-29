@@ -1,0 +1,334 @@
+namespace hostdb.writes
+
+// What no request of the batch protocol can show: the sessions of the server,
+// `--compact`, and functions for a host that calls this library itself. The
+// rest is compared with the reference writer by scripts/hostdb_cases_writes.py.
+
+priv const SEED: str = r#"
+    INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES('p1','P','posix','/p','2026-01-01');
+    INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at) VALUES('t1','p1','T','claude','{"model":"m"}','inactive','none','a','a');"#
+priv fn seeded() -> hostdb.Db needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+    let _ = hostdb.migrations.migrate(conn, false)?
+    conn.batch(SEED)?
+    conn
+}
+priv fn json(raw: str) -> hostdb.J { hostdb.read_json(raw) ?? .Null }
+priv fn problem_of(r: Result<hostdb.J, hostdb.Fault>) -> str { match r { .Ok(_) => "", .Err(f) => f.message.clone() } }
+priv fn count(conn: hostdb.Db, sql: str) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } { conn.int("SELECT count(*) FROM $sql", [])? }
+
+priv fn epoch_state(conn: hostdb.Db) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    conn.text(r#"SELECT epoch||','||armed||','||(SELECT count(*) FROM thread_runtime_epoch_touches)||','||(SELECT coalesce(sum(refused_events),0) FROM thread_runtime_gaps)
+        FROM runtime_persistence_epoch WHERE id=1"#, [])?
+}
+
+test "a new session reopens after a crash, and only closes its own epoch" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let conn = seeded()?
+        defer conn.close()
+        let first = RuntimeEpoch.new()
+        let touch = json(r#"{"currentEpoch":1,"threadIds":["t1","missing","t1"]}"#)
+        assert problem_of(try first.touch(conn, touch)) == "Runtime owner is not armed"
+        for _ in 0..2 {
+            assert first.arm(conn)?.serde() == "1"
+            assert first.touch(conn, touch)?.serde() == "[\"missing\"]"
+        }
+        assert epoch_state(conn)? == "1,1,1,0"
+        assert problem_of(try first.touch(conn, json(r#"{"currentEpoch":2,"threadIds":[]}"#))) == "Runtime epoch mismatch"
+        assert problem_of(try first.touch(conn, json("{}"))) == "Missing runtime thread ids"
+        assert problem_of(try first.touch(conn, json(r#"{"currentEpoch":1,"threadIds":["t1",5]}"#))) == "Invalid runtime thread id"
+        let next = RuntimeEpoch.new()
+        assert next.arm(conn)?.serde() == "2"
+        assert problem_of(try first.touch(conn, touch)) == "Runtime owner changed"
+        let close = json(r#"{"currentEpoch":1,"pending":[]}"#)
+        assert problem_of(try first.close(conn, close)) == "Runtime owner changed"
+        // A refused session leaves no transaction behind.
+        assert conn.is_autocommit()
+        let _ = next.touch(conn, json(r#"{"currentEpoch":2,"threadIds":["t1"]}"#))?
+        assert epoch_state(conn)? == "2,1,2,0"
+        assert next.close(conn, json(r#"{"currentEpoch":2,"pending":[]}"#))?.serde() == "2"
+        assert epoch_state(conn)? == "2,0,1,0"
+        assert problem_of(try next.arm(conn)) == "Runtime epoch is closed"
+        assert problem_of(try next.record(conn, json(r#"{"currentEpoch":2,"threadId":"t1","reason":"r","refusedEvents":1,"refusedBytes":1}"#))) == "Runtime owner is not armed"
+    }
+}
+
+test "a close stores the pending loss and the end of the epoch together" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let conn = seeded()?
+        defer conn.close()
+        let owner = RuntimeEpoch.new()
+        let _ = owner.arm(conn)?
+        let _ = owner.touch(conn, json(r#"{"currentEpoch":1,"threadIds":["t1"]}"#))?
+        let gap = json(r#"{"currentEpoch":1,"threadId":"t1","reason":"age","refusedEvents":2,"refusedBytes":15}"#)
+        assert owner.record(conn, gap)?.serde() == "1"
+        let first = conn.text("SELECT episode_id FROM thread_runtime_gaps", [])?
+        let _ = owner.record(conn, gap)?
+        assert conn.text("SELECT episode_id FROM thread_runtime_gaps", [])? == first
+        let _ = owner.record(conn, json(r#"{"currentEpoch":1,"threadId":"t1","reason":"age","refusedEvents":0,"refusedBytes":0,"renewEpisode":true}"#))?
+        assert conn.text("SELECT episode_id FROM thread_runtime_gaps", [])? != first
+        for bad in [r#"{"currentEpoch":1,"threadId":"","reason":"r","refusedEvents":1,"refusedBytes":1}"#, r#"{"currentEpoch":1,"threadId":"t1","reason":"","refusedEvents":1,"refusedBytes":1}"#,
+                    r#"{"currentEpoch":1,"threadId":"t1","reason":"r","refusedEvents":-1,"refusedBytes":1}"#, r#"{"currentEpoch":1,"threadId":"t1","reason":"r","refusedEvents":1,"refusedBytes":9007199254740992}"#] {
+            assert problem_of(try owner.record(conn, json(bad))) == "Invalid gap evidence"
+        }
+        assert problem_of(try owner.record(conn, json(r#"{"currentEpoch":1,"threadId":"t1","reason":"r","refusedEvents":9007199254740991,"refusedBytes":1}"#))) == "Runtime gap counters out of range"
+        assert problem_of(try owner.record(conn, json(r#"{"currentEpoch":1,"threadId":"t1","reason":"r","refusedEvents":1}"#))) == "Invalid runtime gap"
+        assert problem_of(try owner.close(conn, json(r#"{"currentEpoch":1}"#))) == "Invalid pending gap evidence"
+        conn.batch("CREATE TRIGGER deny BEFORE UPDATE ON runtime_persistence_epoch BEGIN SELECT RAISE(ABORT,'late refusal'); END")?
+        let close = json(r#"{"currentEpoch":1,"pending":[{"threadId":"t1","reason":"age","refusedEvents":2,"refusedBytes":15}]}"#)
+        assert problem_of(try owner.close(conn, close)) == "late refusal"
+        assert epoch_state(conn)? == "1,1,1,4"
+        conn.batch("DROP TRIGGER deny")?
+        let _ = owner.close(conn, close)?
+        assert epoch_state(conn)? == "1,0,0,6"
+    }
+}
+
+test "a new owner cleans up once, and all of it or nothing" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let conn = seeded()?
+        defer conn.close()
+        conn.batch(r#"INSERT INTO usage_events(ts,kind,value) VALUES (1,'tokens_v2',1);
+            INSERT INTO thread_cross_host_read_grants VALUES('t1','r','h','s','i','g','pending','a'),('t1','r','h','s','i','g2','active','a');
+            INSERT INTO remote_command_receipts(command_id,route,state,created_at,updated_at) VALUES
+              ('expired','r','completed',1,1),('live','r','in_progress',1,unixepoch()*1000);
+            INSERT INTO checkpoint_revert_operations(operation_key,thread_id,checkpoint_item_id,num_turns,provider_phase,files_phase,truncate_phase,outcome,created_at,updated_at)
+              VALUES ('running','t1','item',1,'pending','pending','pending','running',1,1), ('finished','t1','item',1,'failed','failed','pending','failed',1,1);
+            CREATE TRIGGER fail_epoch BEFORE UPDATE ON runtime_persistence_epoch BEGIN SELECT RAISE(ABORT,'denied'); END;"#)?
+        let owner = RuntimeEpoch.new()
+        assert problem_of(try owner.arm(conn)) == "denied"
+        assert count(conn, "usage_events")? == 1 && count(conn, "remote_command_receipts")? == 2 && count(conn, "checkpoint_revert_operations")? == 2
+        assert count(conn, "thread_cross_host_read_grants")? == 2
+        conn.batch("DROP TRIGGER fail_epoch")?
+        let _ = owner.arm(conn)?
+        assert count(conn, "usage_events")? == 0
+        assert conn.text("SELECT group_concat(command_id||state) FROM remote_command_receipts", [])? == "liveuncertain"
+        assert conn.text("SELECT group_concat(operation_key) FROM checkpoint_revert_operations", [])? == "running"
+        assert conn.text("SELECT group_concat(state) FROM thread_cross_host_read_grants", [])? == "active"
+        // The owner is armed, so a second call changes nothing.
+        conn.batch("UPDATE remote_command_receipts SET state='in_progress'")?
+        let _ = owner.arm(conn)?
+        assert count(conn, "remote_command_receipts WHERE state='in_progress'")? == 1
+    }
+}
+
+priv struct Leftover { marker: str, config: str, item: str, kept: i64 }
+test "recovery of imports keeps reused ids and continued threads" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let whole = r#"{"importedFrom":{"importedAt":"today"}}"#
+        let cases: Vec<Leftover> = [
+            Leftover { marker: "today", config: whole.clone(), item: "import-a", kept: 0 }, Leftover { marker: "today", config: whole.clone(), item: "actual-user", kept: 1 },
+            Leftover { marker: "old", config: whole.clone(), item: "import-a", kept: 1 }, Leftover { marker: "today", config: r#"{"importedFrom":{"importedAt":"old"}}"#, item: "import-a", kept: 1 },
+            Leftover { marker: "today", config: "{}", item: "import-a", kept: 1 }
+        ]
+        for version in ["v1", "v2"] {
+            for c in cases {
+                let conn = seeded()?
+                defer conn.close()
+                let _ = conn.run("UPDATE threads SET created_at='today', config=?", [.Text(c.config)])?
+                let _ = conn.run("INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state) VALUES('t1',?,0,'user_message','completed')", [.Text(c.item)])?
+                let key = "host-session-import-pending:$version:t1"
+                let marker = if version == "v1" || c.marker == "old" { c.marker.clone() } else { conn.text("SELECT workspace_owner_incarnation FROM threads", [])? }
+                let _ = conn.run("INSERT INTO app_state(key,value) VALUES(?,?)", [.Text(key), .Text(marker)])?
+                let owner = RuntimeEpoch.new()
+                let _ = owner.arm(conn)?
+                assert count(conn, "threads")? == c.kept
+                assert count(conn, "app_state WHERE key GLOB 'host-session-import-pending:*'")? == 0
+            }
+        }
+    }
+}
+
+test "activity follows committed changes only" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let conn = seeded()?
+        defer conn.close()
+        let snapshot = subscribe_activity(conn)?
+        let row = snapshot.array_at("threads") ?? []
+        assert row.len() == 1 && row[0].is_text("agentKind", "claude") && !row[0].has("config")
+        assert snapshot.int_at("version") == .Some(2) && snapshot.keys() == ["version", "evidence", "threads", "projects"]
+        assert activity_changes(conn)? is .None
+        conn.batch("BEGIN;DELETE FROM threads;UPDATE projects SET name='ignored';ROLLBACK;")?
+        assert activity_changes(conn)? is .None
+        conn.batch(r#"UPDATE threads SET status='error',error_message='failure',interrupted_turn='stopped',pr_number=5,workspace_id='';
+            UPDATE threads SET agent_kind='codex',sort_order=1.5,config=json_set(config,'$.pluginOverrides.devices',json('false'));"#)?
+        let .Some(update) = activity_changes(conn)? else { fail hostdb.failed("no changes") }
+        assert update.serde().contains(r#""threads":[{"id":"t1","projectId":"p1","agentKind":"codex","status":"error","attention":"none","updatedAt":"a","createdAt":"a","archived":false,"done":false,"canResumeWithConfig":false,"order":1.5,"sequence":1,"errorMessage":"failure","prNumber":5,"config":{"pluginOverrides":{"devices":false}}}],"removed":[]}"#)
+        conn.batch("DELETE FROM threads;DELETE FROM projects;")?
+        let .Some(after) = activity_changes(conn)? else { fail hostdb.failed("no changes") }
+        assert after.serde() == r#"{"threads":[],"removed":["t1"],"projects":[]}"#
+        assert activity_changes(conn)? is .None
+    }
+}
+
+test "activity reports lost history, its acknowledgement and its removal" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let conn = seeded()?
+        defer conn.close()
+        conn.batch("INSERT INTO thread_runtime_gaps(thread_id,reason,refused_events,refused_bytes,epoch,created_at) VALUES('t1','age',2,5,1,7)")?
+        let snapshot = subscribe_activity(conn)?
+        assert snapshot.copy_at("evidence").serde() == r#"[{"id":"t1","gap":{"reason":"age","refused_events":2,"refused_bytes":5,"epoch":1,"created_at":7,"episode_id":null}}]"#
+        conn.batch("BEGIN;DELETE FROM thread_runtime_gaps;INSERT INTO thread_runtime_gap_notices VALUES('t1','gap2:s5','suspect','age',2,5,1,50,51);COMMIT;")?
+        let .Some(patch) = activity_changes(conn)? else { fail hostdb.failed("no changes") }
+        assert patch.serde() == r#"{"evidence":[{"id":"t1","notice":{"acknowledged_token":"gap2:s5","source":"suspect","reason":"age","refused_events":2,"refused_bytes":5,"acknowledged_count":1,"first_acknowledged_at":50,"last_acknowledged_at":51}}]}"#
+        conn.batch("DELETE FROM thread_runtime_gap_notices")?
+        let .Some(last) = activity_changes(conn)? else { fail hostdb.failed("no changes") }
+        assert last.serde() == r#"{"evidence":[{"id":"t1"}]}"#
+    }
+}
+
+priv fn pragma_text(path: str, name: str) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let conn = hostdb.Db.open(path, hostdb.READ_WRITE)?
+    defer conn.close()
+    conn.text("SELECT ''||$name FROM pragma_$name", [])?
+}
+priv const FILLED: str = r#"INSERT INTO usage_events(ts,kind,value)
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=2000) SELECT i, 'tokens_v2', i FROM n;"#
+// A file of an old app, without auto_vacuum and with free pages.
+priv fn old_file(path: str) needs { hostdb.Engine } fails { hostdb.Fault } {
+    let conn = hostdb.Db.open(path, hostdb.READ_WRITE)?
+    defer conn.close()
+    conn.batch("PRAGMA auto_vacuum = NONE; CREATE TABLE _old(id INTEGER); DROP TABLE _old;")?
+    let _ = hostdb.migrations.migrate(conn, false)?
+    conn.batch("$FILLED; INSERT INTO app_state(key,value) VALUES ('keep_key','keep_value'); DELETE FROM usage_events;")?
+}
+
+test "compacting an old file turns on incremental vacuum and keeps the rest" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        std.test.with_temp_dir("compact") { dir =>
+            let path = "$dir/old.sqlite"
+            old_file(path)?
+            {
+                // A running host only reports. It never starts a full VACUUM.
+                let conn = hostdb.migrations.open_and_migrate(path)?
+                defer conn.close()
+                assert reclaim_space(conn)?.serde() == r#"{"deletedOrphanBlobs":0,"reclaimedFreelistPages":0}"#
+                assert conn.int("PRAGMA auto_vacuum", [])? == 0
+                conn.batch("PRAGMA journal_mode=DELETE")?
+            }
+            let report = compact_database(path)?
+            assert report.int_at("autoVacuum") == .Some(2) && report.bool_at("checkpointBusy") == .Some(false)
+            assert (report.int_at("reclaimedPages") ?? 0) > 0 && (report.int_at("afterBytes") ?? 0) < (report.int_at("beforeBytes") ?? 0)
+            assert report.keys() == ["beforeBytes", "afterBytes", "reclaimedPages", "autoVacuum", "deletedOrphanBlobs", "checkpointBusy"]
+            assert pragma_text(path, "auto_vacuum")? == "2" && pragma_text(path, "freelist_count")? == "0" && pragma_text(path, "journal_mode")? == "delete"
+            let again = compact_database(path)?
+            assert again.int_at("autoVacuum") == .Some(2) && again.int_at("reclaimedPages") == .Some(0)
+        }?
+    }
+}
+
+test "compacting drains every unused image and all free pages" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        std.test.with_temp_dir("compact") { dir =>
+            let path = "$dir/images.sqlite"
+            {
+                let conn = hostdb.migrations.open_and_migrate(path)?
+                defer conn.close()
+                conn.batch("$SEED
+                    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<601)
+                    INSERT INTO runtime_inline_image_blobs(blob_hash,encoding,mime,raw_bytes,inline_utf8_bytes) SELECT printf('%064d',i),'raw_base64','image/png',zeroblob(4096),4096 FROM n;
+                    INSERT INTO thread_runtime_items(thread_id,item_id,type,position,state) VALUES('t1','one','tool_call',1,'completed');
+                    INSERT INTO thread_runtime_item_image_refs(thread_id,item_id,path_json,blob_hash) VALUES('t1','one','[1]',printf('%064d',1));")?
+            }
+            let report = compact_database(path)?
+            assert report.int_at("deletedOrphanBlobs") == .Some(600) && (report.int_at("reclaimedPages") ?? 0) > 0
+            assert pragma_text(path, "freelist_count")? == "0" && pragma_text(path, "journal_mode")? == "wal"
+            let conn = hostdb.Db.open(path, hostdb.READ_WRITE)?
+            defer conn.close()
+            assert count(conn, "runtime_inline_image_blobs")? == 1
+        }?
+    }
+}
+
+test "compacting refuses a missing file and a newer schema without a change" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        std.test.with_temp_dir("compact") { dir =>
+            assert problem_of(try compact_database("$dir/nope/state.sqlite")) == "database file not found: $dir/nope/state.sqlite"
+            assert problem_of(try compact_database(dir)) == "database file not found: $dir"
+            assert !std.sys.Fs.exists("$dir/nope")?
+            let path = "$dir/newer.sqlite"
+            {
+                let conn = hostdb.Db.open(path, hostdb.READ_WRITE)?
+                defer conn.close()
+                conn.batch("CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO app_state VALUES ('schema_version','9999');")?
+            }
+            let before = std.sys.Fs.read(path)?
+            assert problem_of(try compact_database(path)) != ""
+            assert std.sys.Fs.read(path)? == before
+        }?
+    }
+}
+
+test "compacting reports a reader that is in the way" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        std.test.with_temp_dir("compact") { dir =>
+            let path = "$dir/busy.sqlite"
+            let writer = hostdb.migrations.open_and_migrate(path)?
+            writer.batch(FILLED)?
+            let reader = hostdb.Db.open(path, hostdb.READ_WRITE)?
+            defer reader.close()
+            reader.batch("BEGIN; SELECT count(*) FROM usage_events;")?
+            writer.batch("DELETE FROM usage_events")?
+            writer.close()
+            assert compact_database(path)?.bool_at("checkpointBusy") == .Some(true)
+        }?
+    }
+}
+
+test "a saved session decides about the runtime of a Grok thread" {
+    let legacy = json(r#"{"agentKind":"cursor:team","config":{},"sessionRef":{"providerSessionId":"sdk:123"}}"#)
+    let saved = json(r#"{"agentKind":"grok:team","config":{"runtimeVariant":"acp"},"sessionRef":{"providerSessionId":"sdk:123"}}"#)
+    assert normalized_selection(legacy, false).same(normalized_selection(saved, false))
+    assert normalized_selection(saved, false).copy_at("config").is_text("runtimeVariant", "sdk")
+    assert normalized_selection(saved, true).same(saved)
+    let retired = json(r#"{"agentKind":"cursor","config":{},"sessionRef":{"providerSessionId":"old"}}"#)
+    assert normalized_selection(retired, false).copy_at("config").is_text("runtimeVariant", "retired")
+}
+
+test "batches lend the events of the request" {
+    let params = json(r#"{"batches":[{"threadId":"t1","events":[{"n":1}]},{"threadId":"t2","events":[{"n":2},{"n":3}]}]}"#)
+    let batches = batches_of(params)?
+    assert batches.len() == 2 && batches[0].thread == "t1" && batches[1].events.len() == 2 && batches[1].events[1].int_at("n") == .Some(3)
+}
+
+test "SQLite failures carry the code that the host sorts them by" {
+    provide { hostdb.Sqlite } {
+        for pair in [(5i32, "SQLITE_BUSY"), (6, "SQLITE_LOCKED"), (13, "SQLITE_FULL"), (8, "SQLITE_READONLY"), (14, "SQLITE_CANTOPEN"), (10, "SQLITE_IOERR"), (11, "SQLITE_CORRUPT"), (26, "SQLITE_NOTADB"),
+                     (19, "SQLITE_CONSTRAINT"), (1811, "SQLITE_CONSTRAINT_TRIGGER"), (19 + 99 * 256, "SQLITE_CONSTRAINT")] {
+            assert hostdb.result_name(pair.0) == pair.1
+        }
+    }
+    let busy = hostdb.server.fault_json(hostdb.Fault { code: "SQLITE_BUSY", message: "database is locked" })
+    assert busy.serde() == r#"{"message":"database is locked","code":"SQLITE_BUSY","name":"SqliteError"}"#
+    assert !hostdb.server.fault_json(hostdb.Fault { code: "project_notes_conflict", message: "conflict" }).has("name")
+}
+
+priv fn plain_tokens(input: i64) -> Tokens { Tokens { input, output: 100000, cache_read: 500000, cache_write: 0, cache_write_1h: .None } }
+priv fn price_id(model: str, at: i64) -> str { if estimate_cost(.Some(model.clone()), plain_tokens(1000000), at) is .Some(e) { estimate_json(e).copy_at("pricing").owned_at("id") ?? "" } else { "none" } }
+test "a price counts from its day, and never falls back for a listed model" {
+    assert price_id("claude-sonnet-4-6", 1792152000000) == "claude-sonnet-4-6:2026-10-16"
+    assert price_id("claude-sonnet-4-6", 1792108799000) == "none"
+    assert price_id("claude-sonnet-future", 1792152000000) == "none"
+    assert price_id("grok-4-fast", 1793491200000) == "none"
+    assert price_id("gpt-6-2-astra-medium", 1798200000000).starts_with("gpt-6.2-astra:")
+    if estimate_cost(.Some("claude-sonnet-4-6"), plain_tokens(1000000), 1792152000000) is .Some(e) { assert e.amount > 4.649999999 && e.amount < 4.650000001 } else { assert false }
+}
+
+test "an old receipt matches only the revert that it was made for" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native } {
+        let conn = seeded()?
+        defer conn.close()
+        conn.batch(r#"INSERT INTO checkpoint_revert_operations(operation_key,thread_id,checkpoint_item_id,num_turns,provider_phase,files_phase,truncate_phase,outcome,created_at,updated_at)
+            VALUES ('k','t1','i',1,'pending','pending','pending','running',1,1)"#)?
+        let target = json(r#"{"operationKey":"k","threadId":"t1","checkpointItemId":"i"}"#)
+        assert is_revert_target(conn, "checkpoint-revert:k", target)?
+        assert is_revert_target(conn, "another-form", target)?
+        assert !is_revert_target(conn, "checkpoint-revert:z", target)?
+        assert !is_revert_target(conn, "checkpoint-revert:k", json(r#"{"operationKey":"k","threadId":"t2","checkpointItemId":"i"}"#))?
+        assert !is_revert_target(conn, "checkpoint-revert:k", json(r#"{"operationKey":"k","threadId":"t1","checkpointItemId":"j"}"#))?
+        // Without a journal, the key alone decides.
+        assert is_revert_target(conn, "checkpoint-revert:gone", json(r#"{"operationKey":"gone","threadId":"x","checkpointItemId":"y"}"#))?
+        let refused: Result<bool, hostdb.Fault> = try is_revert_target(conn, "c", json("{}"))
+        assert refused is .Err(_)
+    }
+}

@@ -1,0 +1,61 @@
+namespace hostdb.imports
+
+priv fn misused(message: str) -> hostdb.Fault { hostdb.Fault { code: "bad-request", message: hostdb.own(message) } }
+priv fn store_fault(f: hostdb.Fault) -> hostdb.Fault { hostdb.Fault { code: "database-failed", message: f.message.clone() } }
+priv fn store_failure(message: str) -> hostdb.Fault { hostdb.Fault { code: "database-failed", message: hostdb.own(message) } }
+
+// Text that goes to a file as it is made.
+priv fn append(fd: std.os.Fd, mut held: std.bytes.Bytes, all: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if held.is_empty() || (!all && held.len() < GIVE) { return }
+    std.sys.Fs.write_all(fd, held)?
+    held.clear()
+}
+
+// What was read, for the caller.
+pub struct Summary { pub items: u64, pub bytes: u64, pub last: str, pub written: Option<u64> }
+pub fn Summary.json(s: Summary) -> hostdb.J needs { hostdb.Os } {
+    let v = hostdb.record([("itemCount", .unsigned(s.items)), ("decompressedBytes", .unsigned(s.bytes)), ("throughItemId", .string(s.last)),
+                           ("peakRssBytes", .Int(hostdb.Os.peak()))])
+    if s.written is .Some(n) { v.set("itemsOutBytes", .unsigned(n)) }
+    v
+}
+priv fn last_item(p: Package) -> str fails { hostdb.Fault } {
+    let last = hostdb.own((p.header.get("transcript") ?? hostdb.J.Null).str_at("throughItemId") ?? "")
+    if last.is_empty() { fail invalid("unreadable header") }
+    last
+}
+
+// Check a package. With `out`, write each item as one line of JSON.
+pub fn check_package(path: str, out: Option<str>, limits: Limits) -> Summary needs { ImportEngine } fails { hostdb.Fault } {
+    let fd = open_package(path)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let package = read_layout(fd, limits)?
+    let _ = package.part("items")?
+    let last = last_item(package)?
+    let written: Option<u64> = .None
+    let items = Transcript.of(package, limits)?
+    defer items.close()
+    if out is .Some(place) { written = .Some(write_lines(fd, mut items, place)?) } else { while items.next(fd)? is .Some(_) {} }
+    items.finish(fd, last)?
+    Summary { items: items.count(), bytes: items.bytes(), last, written }
+}
+// The lines before a problem are written too.
+priv fn write_lines(fd: std.os.Fd, mut items: Transcript, place: str) -> u64 needs { ImportEngine } fails { hostdb.Fault } {
+    let lines = std.sys.Fs.open(place, .Truncate) catch { e => fail invalid(hostdb.io_text(e)) }
+    defer std.sys.Fs.close_quiet(move lines)
+    let held = std.bytes.Bytes.new()
+    let written: u64 = 0
+    let result = try {
+        while items.next(fd)? is .Some(item) {
+            let before = held.len()
+            hostdb.put_json(mut held, item, .Script)
+            held.push_byte(10)
+            written += held.len() - before
+            append(lines, mut held, false) catch { e => fail invalid(hostdb.io_text(e)) }
+        }
+    }
+    let flushed = try append(lines, mut held, true)
+    if result is .Err(fault) { fail hostdb.Fault { code: fault.code.clone(), message: fault.message.clone() } }
+    if flushed is .Err(e) { fail invalid(hostdb.io_text(e)) }
+    written
+}

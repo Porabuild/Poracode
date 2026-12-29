@@ -1,0 +1,152 @@
+namespace hostdb.custody
+
+priv const BAD_ENTRY: str = "Invalid WSL recovery inventory item"
+priv const BAD_SOURCE: str = "Invalid WSL recovery inventory identity"
+
+priv struct WslItem { state: str, pid: i64, start: Option<str>, retired: bool }
+priv fn read_entries(items: [hostdb.J]) -> Map<str, WslItem> fails { hostdb.Fault } {
+    let found: Map<str, WslItem> = Map.new()
+    for item in items {
+        let generation = uuid_or(item, "executionId", BAD_ENTRY)?
+        let state = text_or(item, "state", BAD_ENTRY)?
+        if !hostdb.listed(["running", "exited", "retired", "unresolved"], state) { fail hostdb.failed(BAD_ENTRY) }
+        let pid = int_in(item, "pid", 1, MAX_PID, BAD_ENTRY)?
+        let from = int_in(item, "retainedFrom", 0, hostdb.MAX_SAFE, BAD_ENTRY)?
+        let _ = int_in(item, "retainedTo", from, hostdb.MAX_SAFE, BAD_ENTRY)?
+        let start: Option<str> = .None
+        if !is_blank(item, "processStart") {
+            let text = text_or(item, "processStart", BAD_ENTRY)?
+            if text.is_empty() || text.len() > 20 || !is_digits(text) { fail hostdb.failed(BAD_ENTRY) }
+            start = .Some(hostdb.own(text))
+        }
+        if found.contains_str(generation) { fail hostdb.failed("Duplicate WSL execution identity") }
+        found.insert(generation, WslItem { state: hostdb.own(state), pid, start, retired: item.is_true("retired") || state == "retired" })
+    }
+    found
+}
+
+priv struct WslClaim { body: hostdb.J, launch: Option<str>, launch_state: Option<str>, sequence: Option<i64> }
+priv fn load_claims(db: hostdb.Db, root: str, distro: str) -> Vec<WslClaim> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = db.query(CLAIMS, [.Text(root), .Text(distro)])?
+    defer rows.end()
+    let names = [rows.name(i) for i in 0..20u64]
+    let found: Vec<WslClaim> = []
+    while rows.next()? { found.push(WslClaim { body: cells(rows, names)?, launch: rows.text_opt(20)?, sequence: rows.int_opt(21)?, launch_state: rows.text_opt(22)? }) }
+    found
+}
+priv const CLAIMS: str = "SELECT c.execution_generation_id AS executionGenerationId,
+    c.root_id AS rootId,c.scope_kind AS scopeKind,c.scope_key AS scopeKey,
+    c.launch_digest AS launchDigest,c.root_epoch AS rootEpoch,c.lease_id AS leaseId,
+    c.executor_instance_id AS executorInstanceId,c.os_pid AS pid,c.os_creation_time AS creationTicks,
+    c.job_name AS jobName,c.executor_kind AS executorKind,c.wsl_distro AS wslDistro,
+    c.wsl_pid AS wslPid,c.wsl_process_start AS wslProcessStart,
+    c.wsl_daemon_instance_id AS wslDaemonInstanceId,c.stream_generation_id AS streamGenerationId,
+    c.output_byte_high_water AS outputByteHighWater,c.state,c.desired_state AS desiredState,
+    o.operation_id AS launchOperationId,o.operation_seq AS operationSeq,o.state AS launchState
+    FROM execution_claims c LEFT JOIN execution_operations o
+    ON o.execution_generation_id=c.execution_generation_id AND o.kind='launch'
+    WHERE c.root_id=?1 AND c.state IN ('dispatching','running','exit_observed','reconciling','retiring','retired')
+    AND c.executor_kind='wslexec-v2' AND c.wsl_distro=?2 ORDER BY c.created_at,c.rowid"
+
+// The scopes that a daemon's inventory changes, blocks or may free.
+priv struct Scopes { changed: Set<str>, blocked: Set<str>, freed: Set<str> }
+priv fn Scopes.fence(mut s: Scopes, db: hostdb.Db, claim: hostdb.J, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run_cached(r#"UPDATE execution_claims SET state='unresolved',desired_state='run',updated_at=?1
+        WHERE execution_generation_id=?2 AND (state<>'unresolved' OR desired_state<>'run')"#, [.Int(now), .Text(generation_of(claim))])?
+    let scope = claim.text_at("scopeKey")
+    let _ = s.blocked.insert(scope.clone())
+    let _ = s.changed.insert(scope.clone())
+}
+priv fn listed(s: Set<str>) -> hostdb.J {
+    let items = s.items()
+    items.sort()
+    hostdb.J.strings(items)
+}
+
+// The process, its start and the daemon must be those that the claim knows.
+priv fn is_other_process(claim: hostdb.J, entry: WslItem, daemon: str) -> bool {
+    if claim.int_at("wslPid") is .Some(pid) { if pid != entry.pid { return true } }
+    if claim.str_at("wslProcessStart") is .Some(start) { if entry.start is .Some(now) { if now != start { return true } } }
+    if claim.str_at("wslDaemonInstanceId") is .Some(id) { id != daemon } else { false }
+}
+
+pub fn reconcile_wsl(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = input.copy_at("authority")
+    let owner = text_or(authority, "rootId", "Missing execution root")?
+    let root = uuid_or(input, "rootId", "Missing execution root")?
+    if root != owner { fail hostdb.failed("WSL inventory does not match the current authority") }
+    let distro = text_or(input, "distro", BAD_SOURCE)?
+    if !is_distro(distro) { fail hostdb.failed(BAD_SOURCE) }
+    let daemon = text_or(input, "daemonInstanceId", BAD_SOURCE)?
+    if daemon.is_empty() || hostdb.js_len(daemon) > 256 { fail hostdb.failed(BAD_SOURCE) }
+    let .Some(items) = input.array_at("items") else { fail hostdb.failed("Invalid WSL recovery inventory items") }
+    let entries = read_entries(items)?
+    let restarted = false
+    {
+        let rows = db.query("SELECT daemon_instance_id FROM wsl_recovery_distros WHERE root_id=?1 AND distro=?2", [.Text(root), .Text(distro)])?
+        defer rows.end()
+        if rows.next()? { if rows.text_opt(0)? is .Some(known) { restarted = known != daemon } }
+    }
+    let claims = load_claims(db, root, distro)?
+    let now = hostdb.now_ms()
+    let _ = db.run(r#"INSERT INTO wsl_recovery_distros(root_id,distro,daemon_instance_id,updated_at)
+        VALUES(?1,?2,?3,?4) ON CONFLICT(root_id,distro) DO UPDATE SET
+        daemon_instance_id=excluded.daemon_instance_id,updated_at=excluded.updated_at"#,
+        [.Text(root), .Text(distro), .Text(daemon), .Int(now)])?
+    let scopes = Scopes { changed: Set.new(), blocked: Set.new(), freed: Set.new() }
+    let live: Vec<hostdb.J> = []
+    let finals: Vec<hostdb.J> = []
+    for claim in claims {
+        let body = claim.body
+        let ended = body.is_text("state", "retired")
+        // A new daemon does not know the processes of the old one.
+        if restarted { if !ended { scopes.fence(db, body, now)? }; continue }
+        let generation = generation_of(body)
+        let .Some(entry) = entries.get_view_str(generation) else {
+            if !ended && body.is_text("desiredState", "run") { scopes.fence(db, body, now)? }
+            continue
+        }
+        let is_final = entry.retired || entry.state == "unresolved"
+        if !ended && ((!is_final && entry.start is .None) || is_other_process(body, entry, daemon)) { scopes.fence(db, body, now)?; continue }
+        let updated = db.run_cached(r#"UPDATE execution_claims SET wsl_pid=?1,wsl_process_start=COALESCE(?2,wsl_process_start),
+            wsl_daemon_instance_id=?3,updated_at=?4 WHERE execution_generation_id=?5"#,
+            [.Int(entry.pid), hostdb.text_or_null(entry.start), .Text(daemon), .Int(now), .Text(generation)])?
+        let scope = body.text_at("scopeKey")
+        if updated > 0 { let _ = scopes.changed.insert(scope.clone()) }
+        let shown = body.clone()
+        shown.set("wslPid", .Int(entry.pid))
+        shown.set_some("wslProcessStart", entry.start)
+        shown.set_text("wslDaemonInstanceId", daemon)
+        let answer = hostdb.J.object()
+        answer.set("claim", shown)
+        answer.set_text("launchOperationId", hostdb.peek(claim.launch) ?? generation)
+        answer.set("operationSeq", hostdb.J.maybe_int(claim.sequence))
+        if entry.retired {
+            if !ended {
+                if claim.launch is .None || hostdb.says(claim.launch_state, "rejected") { scopes.fence(db, body, now)?; continue }
+                let _ = db.run_cached(r#"UPDATE execution_claims SET state='retired',desired_state='retire',updated_at=?1
+                    WHERE execution_generation_id=?2"#, [.Int(now), .Text(generation)])?
+                let _ = db.run_cached(r#"UPDATE execution_operations SET state='completed',outcome='wslexec-inventory-retired-v1',updated_at=?1
+                    WHERE operation_id=?2 AND kind='launch'"#, [.Int(now), hostdb.text_or_null(claim.launch)])?
+                let _ = scopes.changed.insert(scope.clone())
+            }
+            let _ = scopes.freed.insert(scope.clone())
+            finals.push(answer)
+        } else if is_final {
+            if !ended { scopes.fence(db, body, now)? }
+            finals.push(answer)
+        } else if !ended { live.push(answer) }
+    }
+    let cleared: Set<str> = Set.new()
+    for scope in scopes.freed.items_view() {
+        let busy = db.holds("SELECT EXISTS(SELECT 1 FROM execution_claims WHERE root_id=?1 AND scope_key=?2 AND state<>'retired')", [.Text(root), .Text(scope)])?
+        if !busy && !scopes.blocked.contains_str(scope) { let _ = cleared.insert(scope.clone()) }
+    }
+    let result = hostdb.J.object()
+    result.set("live", .Arr(live))
+    result.set("finals", .Arr(finals))
+    result.set("changed", listed(scopes.changed))
+    result.set("blocked", listed(scopes.blocked))
+    result.set("cleared", listed(cleared))
+    result
+}
