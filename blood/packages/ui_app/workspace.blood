@@ -132,6 +132,11 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let panel=if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
             else if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) }
             else { panel_width(s, v.width(), sidebar) }
+        let panels=s.terminal_hub_open()
+        let right_terminal=panels && !small && s.terminal_prefs.values.position=="right"
+        if right_terminal {
+            panel=std.f32.min(std.f32.max(1.0,v.width()-sidebar),if panel>0.0 {panel} else {380.0})
+        }
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
         let bg = if small { phone_theme(s).background } else { t.background }
@@ -141,25 +146,46 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             if !small { rail(s, mut v) }
             if content > 1.0 {
                 v.col("body", ui.Box { h: .Fill }) { mut v =>
-                    if editing {
-                        editor_inline(s,mut v,t,content)
+                    if small && panels {
+                        terminal_hub_compact_header(s,mut v)
+                        v.col("terminal-hub",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                            terminal_hub_view_for(s,mut v,.Mobile)
+                        }
                         return
                     }
-                    if mobile { mobile_home(s, mut v); return }
-                    if browser_home || (!small && s.page==.Home && !s.terminal_open) { web_overview(s, mut v, content); return }
-                    if !draft { chat_header(s, mut v, content) }
-                    let visible = if s.terminal_open {
-                        for pane in s.connection.terminals {
-                            if pane.id == s.connection.active_terminal { terminal(s, mut v, pane.tape); break true }
+                    if editing {editor_inline(s,mut v,t,content)}
+                    else if mobile {mobile_home(s,mut v)}
+                    else if browser_home || (!small && s.page==.Home && !s.terminal_open) {
+                        web_overview(s,mut v,content)
+                    } else {
+                        if !draft {chat_header(s,mut v,content)}
+                        let visible = if s.terminal_open {
+                            for pane in s.connection.terminals {
+                                if pane.id == s.connection.active_terminal { terminal(s, mut v, pane.tape); break true }
+                            } else { false }
                         } else { false }
-                    } else { false }
-                    if !visible {
-                        if draft || s.page == .Conversation { chat_stage(s, mut v, sidebar + panel, draft) }
-                        else { home(s, mut v) }
+                        if !visible {
+                            if !draft && terminal_thread_presentation(s) {terminal_thread_content(s,mut v)}
+                            else if draft || s.page==.Conversation {chat_stage(s,mut v,sidebar+panel,draft)}
+                            else {home(s,mut v)}
+                        }
+                    }
+                    if panels && !right_terminal {
+                        let height=std.f32.min(v.height()*0.5,std.f32.clamp(v.height()*0.42,180.0,360.0))
+                        v.col("terminal-hub",ui.Box {h:.Fixed(height),w:.Fill}) {mut v=>
+                            terminal_hub_view_for(s,mut v,.Bottom)
+                        }
                     }
                 }
             }
-            if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
+            if right_terminal {
+                v.col("panel",ui.Box {w:.Fixed(panel),h:.Fill}) {mut v=>
+                    v.col("terminal-hub",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+                        terminal_hub_view_for(s,mut v,.Right)
+                    }
+                }
+            }
+            else if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
             else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
             else if s.ports.open && panel>0.0 {ports_content(s,mut v,panel)}
             else if panel > 0.0 { git_panel(s, mut v, panel) }
@@ -175,6 +201,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         if !small && s.usage_hint.visible {usage_hover(s,mut v)}
         if !small && s.context_hover.visible {context_hover_card(s,mut v)}
     }
+    terminal_hub_toast(s,mut v)
     if s.workspaces_ui.switcher_open {workspace_switcher_overlay(s,mut v)}
     if small && !s.workflow.open && !s.git.visible && !s.terminal_open && s.mobile_pages.page==.None && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)

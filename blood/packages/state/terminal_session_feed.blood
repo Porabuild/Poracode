@@ -31,6 +31,7 @@ fn Connection.present_terminal(mut s:Connection,index:u64,effects:[TerminalFeedE
         s.terminals[index].due_ms=0
     }
     for effect in effects {
+        s.terminals[index].route_effect(effect)
         match effect {
             .Watch(w)=>{
                 s.next_id=std.num.max(s.next_id,s.terminals[index].watch_serial)

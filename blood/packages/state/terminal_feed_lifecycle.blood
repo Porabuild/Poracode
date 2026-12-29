@@ -108,6 +108,7 @@ pub struct TerminalFeed {
     pub due_ms: u64 = 0
     priv limits: TerminalFeedLimits = TerminalFeedLimits {}
     priv watch_serial: u64 = 0
+    priv routed:RoutedTerminalOutput=RoutedTerminalOutput {}
     priv watch_active: bool = false
     priv pending_frames: Vec<protocol.TerminalFrame> = []
     priv pending_units: u64 = 0

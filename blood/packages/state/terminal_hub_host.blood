@@ -1,0 +1,236 @@
+namespace state
+
+/// Only active host receipts settle a start. In particular a retained VT
+/// surface is not proof that the selected owner accepted the new request.
+fn shell_command(c:Connection,start:TerminalTabsStartShell) -> Command fails {protocol.Rejection} {
+    if c.phase!=.Live || c.socket==0 || c.awaiting_baseline() || !c.permits("terminal-start") ||
+        (c.scopes&protocol.scope_bit("terminal:read"))==0 || c.nonce.is_empty() {fail .Scopes}
+    if start.shell_id.is_empty() || start.project_location.is_empty() {fail .Invalid}
+    let body="{\"shellId\":${std.json.encode(start.shell_id)},\"projectLocation\":${start.project_location}"
+    if start.worktree_path is .Some(path) && !path.is_empty() {
+        body.push(",\"worktreePath\":${std.json.encode(path)}")
+    }
+    if start.initial_size is .Some(size) {
+        if !protocol.valid_size(size.cols,size.rows) {fail .Invalid}
+        body.push(",\"initialSize\":{\"cols\":${size.cols},\"rows\":${size.rows}}")
+    }
+    if start.start_in_home {body.push(",\"startInHome\":true")}
+    body.push("}")
+    Command {body:move body}
+}
+
+pub fn Connection.start_shell(mut c:Connection,id:str,location:str,worktree:Option<str>,
+    size:Option<TerminalTabsSize>,home:bool) -> bool {
+    let start=TerminalTabsStartShell {shell_id:id.clone(),project_location:location.clone(),
+        worktree_path:worktree.clone(),initial_size:size,start_in_home:home}
+    let .Ok(command)=try shell_command(c,start) else {return false}
+    if (c.terminals.any {pane=>pane.id==id}) {return true}
+    if c.terminals.len()>=24 {return false}
+    (try c.enqueue("terminal-start",command)).is_ok()
+}
+
+pub fn Connection.retry_terminal(mut c:Connection,id:str) -> bool {
+    if c.phase!=.Live || (c.scopes&protocol.scope_bit("terminal:read"))==0 {return false}
+    if !(c.terminals.any {pane=>pane.id==id}) {return false}
+    (try c.watch_terminal(id,false)).is_ok()
+}
+
+pub fn Connection.terminal_write_ready(c:Connection,id:str) -> bool {
+    if c.phase!=.Live || !c.permits("terminal-write") || id.is_empty() {return false}
+    for pane in c.terminals {
+        if pane.id==id {return !pane.tape.input.failed && !pane.tape.input.disposed}
+    }
+    false
+}
+
+fn TerminalHub.home(h:TerminalHub,c:Connection) -> str {
+    if !h.home_location.is_empty() {return h.home_location.clone()}
+    for project in c.workspace.projects {
+        if memory_is_home_project(project.id) {return project.location.clone()}
+    }
+    ""
+}
+
+/// Namespace client-created shell IDs by the per-boot random nonce. A
+/// reconnect to the same authority retains tabs, never another owner's runs.
+pub fn TerminalHub.bind(mut h:TerminalHub,c:Connection) {
+    if h.last_host==c.host_id && h.nonce==c.nonce && h.endpoint==c.endpoint {
+        h.last_epoch=c.epoch
+        return
+    }
+    if !h.last_host.is_empty() {h.reset_host()}
+    h.nonce=c.nonce.clone()
+    h.last_host=c.host_id.clone()
+    h.endpoint=c.endpoint.clone()
+    h.last_epoch=c.epoch
+    h.owner_serial+=1
+    let suffix="${c.nonce}-${h.owner_serial}"
+    h.tabs.dev.id_prefix="dev-$suffix"
+    h.tabs.global.id_prefix="global-$suffix"
+    h.tabs.actions.completion_seed=move suffix
+}
+
+fn TerminalHub.owns(h:TerminalHub,c:Connection) -> bool {
+    !h.last_host.is_empty() && h.last_host==c.host_id && h.nonce==c.nonce && h.endpoint==c.endpoint
+}
+
+priv fn TerminalHub.issued(h:TerminalHub,flight:TerminalHubStartPending) -> bool {
+    if flight.kind==.Action {
+        return tt_token_index(h.tabs.launches.eager_tokens,flight.shell_id,flight.token).is_some()
+    }
+    tt_token_index(h.tabs.launches.tokens,flight.shell_id,flight.token).is_some()
+}
+
+/// Layout runs on every input and frame. A rejected launch must wait for
+/// an explicit retry, without hiding or removing the tab.
+pub fn TerminalHub.start_blocked(h:TerminalHub,id:str)->bool {
+    h.start_errors.any {old=>old==id}
+}
+
+pub fn TerminalHub.retry_start(mut h:TerminalHub,id:str)->bool {
+    let .Some(index)=h.start_errors.find_index {entry=>entry==id} else {return false}
+    let _=h.start_errors.try_remove(index)
+    true
+}
+
+priv fn TerminalHub.block_start(mut h:TerminalHub,id:str) {
+    if !h.start_blocked(id) {h.start_errors.push(id.clone())}
+}
+
+priv fn TerminalHub.settle(mut h:TerminalHub,flight:TerminalHubStartPending,
+    result:TerminalTabsStartOutcome,mut follow:Vec<TerminalTabsEffect>) -> bool {
+    let id=flight.shell_id
+    if flight.kind==.Global {
+        let settled=terminal_tabs_global_start_result(mut h.tabs.global,mut h.tabs.launches,
+            flight.request,result,mut follow)
+        if settled.settled && !settled.removed && !settled.success {h.block_start(id)}
+        return settled.settled && !settled.removed && settled.success
+    }
+    if !h.issued(flight) {return false}
+    if flight.kind==.Action {
+        let settled=terminal_tabs_action_start_result(mut h.tabs.dev,mut h.tabs.actions,
+            mut h.tabs.launches,flight.request,result,h.labels,mut follow)
+        return settled.current && settled.success
+    }
+    if !result.success {h.block_start(id)}
+    terminal_tabs_panel_start_result(mut h.tabs.launches,id,flight.token,result,h.labels,mut follow)
+}
+
+priv fn TerminalHub.cannot_start(h:TerminalHub) -> str {
+    h.labels.unable_start.replace("{label}",h.labels.terminal)
+}
+
+priv fn TerminalHub.start(mut h:TerminalHub,mut c:Connection,start:TerminalTabsStartShell,
+    mut follow:Vec<TerminalTabsEffect>) {
+    let kind:TerminalHubStartKind=if start.mode==.Eager {.Action}
+        else if start.start_in_home {.Global} else {.Panel}
+    let flight=TerminalHubStartPending {
+        shell_id:start.shell_id.clone(),request:start.request,token:start.token,kind,epoch:c.epoch
+    }
+    if !h.issued(flight) || (h.pending_starts.any {row=>row.token==flight.token}) {return}
+    if h.pending_starts.len()+c.terminals.len()<24 {
+        if (try shell_command(c,start)) is .Ok(command) {
+            if (try c.request_json("terminal-start",command)) is .Ok(receipt) {
+                flight.receipt=receipt
+                h.pending_starts.push(move flight)
+                return
+            }
+        }
+    }
+    let failure=TerminalTabsStartOutcome {error:h.cannot_start()}
+    let _=h.settle(flight,failure,mut follow)
+}
+
+pub fn TerminalHub.dispatch(mut h:TerminalHub,mut c:Connection,effects:Vec<TerminalTabsEffect>) {
+    if effects.is_empty() || !h.owns(c) {return}
+    let follow:Vec<TerminalTabsEffect>=[]
+    for effect in effects {
+        match effect {
+            .StartShell(start)=>h.start(mut c,start,mut follow)
+            .CloseShell(id)=>{
+                let _=h.retry_start(id)
+                if (try c.terminal_close(id)).is_err() {h.push_toast(h.labels.close_failed)}
+            }
+            .WriteShell(write)=>{
+                if !h.owned_run(write.shell_id,write.request) {continue}
+                if (try c.terminal_input(write.shell_id,write.data)).is_err() {
+                    let _=terminal_tabs_action_write_failed(mut h.tabs.dev,mut h.tabs.actions,
+                        mut h.tabs.launches,write.shell_id,h.labels.input_failed,mut follow)
+                }
+            }
+            .ToastDanger(message)=>h.push_toast(message)
+            .FetchHomeLocation(request)=>{
+                let location=h.home(c)
+                if location.is_empty() {
+                    let blocked:Vec<str> = []
+                    for flight in h.tabs.global.flights {
+                        if flight.stage==.WaitingHome && !flight.removed {blocked.push(flight.shell_id.clone())}
+                    }
+                    for id in blocked {h.block_start(id)}
+                }
+                let home=TerminalTabsHomeOutcome {success:!location.is_empty(),error:if location.is_empty() {h.cannot_start()} else {""},location}
+                let _=terminal_tabs_global_home_result(mut h.tabs.global,mut h.tabs.launches,request,home,mut follow)
+            }
+        }
+    }
+    if !follow.is_empty() {h.dispatch(mut c,follow)}
+}
+
+pub fn TerminalHub.settle_starts(mut h:TerminalHub,mut c:Connection) {
+    if h.pending_starts.is_empty() || !h.owns(c) {return}
+    let follow:Vec<TerminalTabsEffect>=[]
+    let index=0u64
+    while index<h.pending_starts.len() {
+        let token=h.pending_starts[index].receipt
+        let epoch=h.pending_starts[index].epoch
+        let owner=CatalogAuthority {host:h.last_host.clone(),client:h.nonce.clone(),endpoint:h.endpoint.clone(),epoch}
+        if epoch!=c.epoch || !c.issued_to(token,owner) {
+            if c.issued_to(token,owner) {c.retire_epoch(token,epoch)}
+            let .Some(flight)=h.pending_starts.try_remove(index) else {break}
+            let failure=TerminalTabsStartOutcome {error:h.cannot_start()}
+            let _=h.settle(flight,failure,mut follow)
+            continue
+        }
+        let .Some(reply)=c.receipt(token) else {index+=1;continue}
+        let .Some(flight)=h.pending_starts.try_remove(index) else {break}
+        let ok=reply.ok() && (std.json.Cursor.new(reply.data).bool_or("ok",false) ?? false)
+        let error=if ok {""} else if !reply.explanation().is_empty() {reply.explanation().to_owned()} else {h.cannot_start()}
+        let result=TerminalTabsStartOutcome {success:ok,error}
+        if !h.settle(flight,result,mut follow) {continue}
+        if (try c.watch_terminal(flight.shell_id,true)).is_err() {
+            // A successful host launch is never retried. Close an unwatchable
+            // shell through the same authority before the user can launch again.
+            terminal_tabs_launches_forget(mut h.tabs.launches,flight.shell_id)
+            terminal_tabs_launches_clear_eager(mut h.tabs.launches,flight.shell_id)
+            h.block_start(flight.shell_id)
+            h.push_toast(h.cannot_start())
+            if (try c.terminal_close(flight.shell_id)).is_err() {h.push_toast(h.labels.close_failed)}
+        } else if flight.kind==.Action {
+            let run=tt_run_index(h.tabs.actions.runs,flight.shell_id)
+            if run is .Some(i) {
+                let token=h.tabs.actions.runs[i].run_token
+                for pane in mut c.terminals {
+                    if pane.id==flight.shell_id {pane.bind_run(token);break}
+                }
+            }
+        }
+    }
+    h.dispatch(mut c,follow)
+}
+
+pub fn TerminalHub.next_wakeup(h:TerminalHub) -> u64 {
+    let next=h.status_deadline()
+    for due in [terminal_tabs_dev_next_streaming_deadline(h.tabs.dev),terminal_tabs_action_next_deadline(h.tabs.actions)] {
+        if due is .Some(time) && time!=0 && (next==0 || time<next) {next=time}
+    }
+    next
+}
+
+pub fn TerminalHub.advance(mut h:TerminalHub,mut c:Connection,now:u64) {
+    if !h.owns(c) {return}
+    h.tick_statuses(now)
+    let _=terminal_tabs_dev_expire_streaming(mut h.tabs.dev,now)
+    let effects:Vec<TerminalTabsEffect>=[]
+    let _=terminal_tabs_action_tick(mut h.tabs.dev,mut h.tabs.actions,mut h.tabs.launches,now,mut effects)
+    h.dispatch(mut c,effects)
+}

@@ -34,6 +34,7 @@ pub enum Msg {
     ToggleFiles
     CycleOption { menu: Menu }
     ToggleTerminal
+    TerminalHub {action:TerminalHubAction}
     NewTerminal
     CloseTerminal
     TerminalInput { data: str }
@@ -237,6 +238,7 @@ pub struct Model {
     pub selected_project: str = ""
     pub preferences: str = ""
     pub terminal_open: bool = false
+    pub terminal_hub: state.TerminalHub = state.TerminalHub.new()
     pub clone_tabs:Vec<hero.Item>=[]
     pub project_form:state.ProjectForm=state.ProjectForm.new()
     pub project_anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
@@ -365,7 +367,7 @@ impl ui.App<Msg> for Model {
         if s.deferred_thread.is_some() && (msg is .Home | .Settings | .NewThread | .Project {..} |
             .Edit {..} | .ToggleFiles | .ToggleTerminal | .Git {..} | .Navigate {..} | .Show {..} |
             .SidebarLink {..} | .Dismiss | .OpenFolder | .AddProject | .Submit) {s.deferred_thread=.None}
-        if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal) {
+        if s.explorer.session.active() && (msg is .Thread { .. } | .Home | .Settings | .NewThread) {
             s.editor_action(.Back {small:false})
             if s.explorer.session.active() {return}
         }
@@ -423,11 +425,10 @@ impl ui.App<Msg> for Model {
             .Manual => s.manual = true
             .ToggleTerminal => {
                 s.close_navigation()
-                s.git.visible = false
-                if s.terminal_open { s.terminal_open = false }
-                else if !s.connection.active_terminal.is_empty() { s.terminal_open = true }
-                else { s.open_terminal() }
+                if s.terminal_open {s.terminal_open=false}
+                else {s.terminal_hub_toggle()}
             }
+            .TerminalHub(action)=>s.terminal_hub_action(action,mut cmds)
             .NewTerminal => s.open_terminal()
             .CloseTerminal => {
                 let id = s.connection.active_terminal.clone()

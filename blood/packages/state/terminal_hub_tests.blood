@@ -1,0 +1,238 @@
+namespace state
+
+priv fn th_live() -> Connection {
+    let s = Connection.new()
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    s.nonce = "terminal-hub"
+    s.host_id = "host-a"
+    s.epoch = 1
+    s.socket = 7
+    s.grant.access = "access"
+    move s
+}
+
+test "terminal-hub: status cards hide connecting states through grace and recover without leftovers" {
+    let hub = TerminalHub.new()
+    hub.set_status("shell:a", "not-found", FeedCondition {}, 100)
+    assert hub.status_visible("shell:a") == false && hub.status_index("shell:a") == .Some(0)
+    assert hub.status_deadline() == 2100
+    hub.tick_statuses(2099)
+    assert !hub.status_visible("shell:a")
+    hub.tick_statuses(2100)
+    assert hub.status_visible("shell:a") && hub.status_message("shell:a") == "Terminal output is unavailable. Reconnect to try again."
+    hub.set_status("shell:a", "forbidden", FeedCondition {}, 2200)
+    assert hub.status_visible("shell:a") && hub.status_message("shell:a") == "Terminal access denied."
+    assert hub.status_card_bottom("shell:a") == 2
+    hub.set_scroll_button("shell:a", true)
+    assert hub.status_card_bottom("shell:a") == 14
+    hub.set_status("shell:a", "", FeedCondition {}, 2300)
+    assert hub.status_index("shell:a").is_none() && !hub.status_visible("shell:a")
+    let hub2 = TerminalHub.new()
+    hub2.set_status("shell:b", "unavailable", FeedCondition { retryable: true }, 0)
+    assert !hub2.status_visible("shell:b") && hub2.status_pending("shell:b")
+    hub2.tick_statuses(2000)
+    assert hub2.status_visible("shell:b") && hub2.status_message("shell:b") == "Reconnecting to terminal…"
+    hub2.set_status("shell:b", "", FeedCondition { loading: true, input_failed: true }, 2000)
+    assert hub2.status_visible("shell:b") && !hub2.status_pending("shell:b")
+    assert hub2.status_message("shell:b") ==
+        "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+}
+
+test "terminal-hub: persisted sidebar and split sizes clamp and round-trip" {
+    let hub = TerminalHub.new()
+    hub.read_layout(.Some("164"), .Some("42.5"))
+    assert hub.sidebar_width == 164 && hub.split_percent == 42.5
+    hub.read_layout(.Some("abc"), .Some("14.9"))
+    assert hub.sidebar_width == 140 && hub.split_percent == 50.0
+    hub.set_sidebar_width(500)
+    assert hub.sidebar_width == 360 && hub.sidebar_raw == .Some("360")
+    hub.set_sidebar_width(20)
+    assert hub.sidebar_width == 100 && hub.sidebar_raw == .Some("100")
+    hub.set_split_percent(100.0)
+    assert hub.split_percent == 85.0 && hub.split_raw == .Some("85")
+    hub.set_split_percent(14.0)
+    assert hub.split_percent == 15.0 && hub.split_raw == .Some("15")
+    hub.set_split_percent(47.5)
+    assert hub.split_raw == .Some("47.5")
+    assert terminal_tabs_sidebar_key_width(hub.sidebar_width, "ArrowRight") == .Some(124)
+    assert terminal_tabs_split_key(hub.split_percent, "ArrowLeft") == .Some(45.5)
+}
+
+test "terminal-hub: host shell start uses the terminal-start contract with scope, worktree and size" {
+    let s = th_live()
+    assert s.start_shell("shell:one", r#"{"kind":"posix","path":"/repo"}"#, .None, .Some(TerminalTabsSize { cols: 88, rows: 24 }), false)
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.operation == "terminal-start" && req.method == "POST"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("shellId")?.as_str()? == "shell:one"
+    assert body.field("projectLocation")?.field("path")?.as_str()? == "/repo"
+    assert body.field("initialSize")?.field("cols")?.as_u64()? == 88
+    assert body.field("initialSize")?.field("rows")?.as_u64()? == 24
+    assert body.get_field("worktreePath")?.is_none() && body.get_field("startInHome")?.is_none()
+    assert !s.start_shell("", r#"{"kind":"posix","path":"/repo"}"#, .None, .None, false)
+    s.scopes = 0
+    assert !s.start_shell("shell:two", r#"{"kind":"posix","path":"/repo"}"#, .None, .None, false)
+    s.scopes = protocol.ALL_SCOPES
+    s.phase = .Disconnected
+    assert !s.start_shell("shell:two", r#"{"kind":"posix","path":"/repo"}"#, .None, .None, false)
+    s.phase = .Live
+    s.terminals.push(TerminalFeed.open("shell:one"))
+    assert s.start_shell("shell:one", r#"{"kind":"posix","path":"/repo"}"#, .None, .None, false)
+    assert s.take().is_none()
+}
+
+test "terminal-hub: home scope start flag, retry watch and terminal write readiness stay scoped" {
+    let s = th_live()
+    assert s.start_shell("shell:home", r#"{"kind":"posix","path":"/home/user"}"#, .None, .None, true)
+    let .Some(req) = s.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    assert body.bool_or("startInHome", false)?
+    assert !s.terminal_write_ready("shell:home")
+    let pane = TerminalFeed.open("shell:home")
+    assert pane.attach_visual().is_empty()
+    s.terminals.push(move pane)
+    assert s.terminal_write_ready("shell:home")
+    s.terminals[0].tape.input.failed = true
+    assert !s.terminal_write_ready("shell:home")
+    s.terminals[0].tape.input.failed = false
+    s.scopes = 0
+    assert !s.terminal_write_ready("shell:home")
+    assert !s.retry_terminal("shell:home")
+    s.scopes = protocol.ALL_SCOPES
+    s.descriptor = .Some(protocol.Environment {
+        id: "host-a", label: "Host", mode: "desktop", version: "1", platform: "darwin"
+        scopes: [], terminal_input: false, terminal_sync: 0, tool_presentation: ""
+    })
+    assert !s.retry_terminal("missing")
+    assert s.retry_terminal("shell:home")
+    let .Some(watch) = s.take() else { assert false; return }
+    assert watch.operation == "send" && watch.body.contains("terminal-watch") && watch.body.contains("shell:home")
+    assert s.terminals[0].tape.ready == false && s.terminals[0].tape.watch == ""
+}
+
+test "terminal-hub: connection sync derives loading, forbidden, retryable and input-failed cards" {
+    let s = th_live()
+    s.terminals.push(TerminalFeed.open("shell:a"))
+    let hub = TerminalHub.new()
+    hub.sync_connection(s, 0)
+    assert hub.status_index("shell:a") == .Some(0) && !hub.status_visible("shell:a")
+    hub.tick_statuses(2000)
+    assert hub.status_visible("shell:a") && hub.status_message("shell:a") == "Loading terminal…"
+    s.terminals[0].tape.error = "forbidden"
+    hub.sync_connection(s, 3000)
+    assert hub.status_visible("shell:a") && hub.status_message("shell:a") == "Terminal access denied."
+    s.terminals[0].tape.error = "unavailable"
+    s.terminals[0].tape.error_retryable = true
+    hub.sync_connection(s, 3100)
+    assert hub.status_pending("shell:a") && hub.status_message("shell:a") == "Reconnecting to terminal…"
+    s.terminals[0].tape.input.failed = true
+    hub.sync_connection(s, 3200)
+    assert !hub.status_pending("shell:a")
+    assert hub.status_message("shell:a") ==
+        "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    s.terminals[0].tape.input.failed = false
+    s.terminals[0].tape.error = ""
+    s.terminals[0].tape.error_retryable = false
+    s.terminals[0].tape.ready = true
+    hub.sync_connection(s, 3300)
+    assert hub.status_index("shell:a").is_none()
+    s.terminals.clear()
+    hub.sync_connection(s, 3400)
+    assert hub.statuses.is_empty()
+}
+
+test "terminal sessions share one watch across Home and release the stream without closing the agent" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.scopes=protocol.ALL_SCOPES
+    let h=TerminalHub.new()
+    h.bind(c)
+    let id=c.workspace.threads[0].id.clone()
+    c.workspace.threads[0].presentation="terminal"
+    c.workspace.threads[0].archived=false
+    c.workspace.threads[0].done=false
+    h.follow_thread(mut c,id)
+    let .Some(watch)=c.take() else {assert false;return}
+    assert watch.operation=="send" && watch.body.contains("terminal-watch")
+    h.follow_thread(mut c,"")
+    h.follow_thread(mut c,id)
+    assert c.take().is_none() && c.terminals.len()==1
+    c.workspace.threads[0].done=true
+    h.follow_thread(mut c,"")
+    let .Some(stop)=c.take() else {assert false;return}
+    assert stop.operation=="send" && stop.body.contains("terminal-unwatch")
+    assert !stop.body.contains("terminal-close") && c.terminals.is_empty() && c.take().is_none()
+}
+
+test "terminal tab identities are independent between clients and survive a same-owner socket reconnect" {
+    let a=th_live()
+    let b=th_live()
+    b.nonce="second-client"
+    let first=TerminalHub.new()
+    let second=TerminalHub.new()
+    first.bind(a)
+    second.bind(b)
+    let left=terminal_tabs_dev_add_tab(mut first.tabs.dev,"project","Project",.None,.None)
+    let right=terminal_tabs_dev_add_tab(mut second.tabs.dev,"project","Project",.None,.None)
+    assert left.id!=right.id
+    assert left.id.starts_with("shell:") && right.id.starts_with("shell:")
+    a.epoch+=1
+    first.bind(a)
+    assert first.tabs.dev.tabs.len()==1 && first.tabs.dev.tabs[0].id==left.id
+    a.host_id="replacement"
+    first.bind(a)
+    assert first.tabs.dev.tabs.is_empty()
+    let next=terminal_tabs_dev_add_tab(mut first.tabs.dev,"project","Project",.None,.None)
+    assert next.id!=left.id
+}
+
+test "a stale terminal start cannot register a feed on a replacement tab or duplicate its latest watch" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.scopes=protocol.ALL_SCOPES
+    let hub=TerminalHub.new()
+    hub.bind(c)
+    let id="shell:receipt"
+    let token=terminal_tabs_launches_begin(mut hub.tabs.launches,id)
+    let first=TerminalTabsStartShell {shell_id:id.clone(),request:token,token,project_location:r#"{"kind":"posix","path":"/tmp"}"#}
+    hub.dispatch(mut c,[TerminalTabsEffect.StartShell(first.clone())])
+    let .Some(old)=c.take() else {assert false;return}
+    terminal_tabs_launches_forget(mut hub.tabs.launches,id)
+    let fresh=terminal_tabs_launches_begin(mut hub.tabs.launches,id)
+    assert fresh!=token
+    hub.dispatch(mut c,[TerminalTabsEffect.StartShell(TerminalTabsStartShell {token:fresh,request:fresh,..first})])
+    assert c.accept(old,200,r#"{"ok":true}"#,"")
+    hub.settle_starts(mut c)
+    assert c.terminals.is_empty() && hub.pending_starts.len()==1 && hub.toast.is_empty()
+    let .Some(next)=c.take() else {assert false;return}
+    assert next.operation=="terminal-start" && next.serial!=old.serial
+    assert c.accept(next,200,r#"{"ok":true}"#,"")
+    hub.settle_starts(mut c)
+    assert c.terminals.len()==1 && hub.pending_starts.is_empty() && c.receipts_idle()
+    let .Some(accepted)=c.take() else {assert false;return}
+    assert accepted.operation=="send" && accepted.body.contains("terminal-watch")
+    hub.settle_starts(mut c)
+    assert c.take().is_none()
+}
+
+test "legacy live output arms the terminal tab deadline and quiet time retires it exactly once" {
+    let c=th_live()
+    let hub=TerminalHub.new()
+    hub.bind(c)
+    let row=terminal_tabs_dev_add_tab(mut hub.tabs.dev,"project","Project",.None,.None)
+    let id=row.id.clone()
+    c.descriptor=.Some(protocol.Environment {id:"host-a",label:"Host",mode:"desktop",
+        version:"1",platform:"darwin",scopes:[],terminal_input:false,terminal_sync:0,tool_presentation:""})
+    c.watch_terminal(id,true)?
+    let .Some(watch)=c.take() else {assert false;return}
+    assert watch.body.contains("terminal-watch")
+    c.advance(5000)
+    c.terminal_message("{\"type\":\"terminal-output\",\"id\":${std.json.encode(id)},\"data\":\"a\"}")?
+    hub.reconcile_feeds(mut c,PaneFocusActionEnv {})
+    assert terminal_tabs_dev_is_streaming(hub.tabs.dev,id)
+    assert hub.next_wakeup()==5700
+    hub.advance(mut c,5699)
+    assert hub.next_wakeup()==5700
+    hub.advance(mut c,5700)
+    assert hub.next_wakeup()==0 && !terminal_tabs_dev_is_streaming(hub.tabs.dev,id)
+    assert c.take().is_none()
+}

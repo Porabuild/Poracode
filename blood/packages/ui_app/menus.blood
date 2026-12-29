@@ -87,7 +87,10 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
         else if scene.rect_of(short) is .Some(rect) {s.workspaces_ui.switcher_anchor=rect}
         else {s.workspaces_ui.switcher_open=false}
     }
-    if !s.quick_drawing {s.news_focus(scene)}
+    if !s.quick_drawing {
+        s.news_focus(scene)
+        s.terminal_hub_track(scene)
+    }
     s.keys.focus = scene.focused()
     s.keys.input = scene.field_route(s.keys.focus).is_some()
     if s.composer.menu != .Closed { return }

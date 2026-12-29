@@ -111,7 +111,7 @@ priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
     let composer = s.is_prompt(id)
     let editor = s.explorer.session.active()
     let editing = editor && s.explorer.is_document(id)
-    let terminal = s.terminal_open && id == screen_id()
+    let terminal = s.terminal_focus(id)
     let context = match s.page {
         .Conversation => "thread", .Settings => "settings", .Home => "home", .Draft => "draft"
         .Start => if s.surface == .Desktop { "draft" } else { "home" }
@@ -126,7 +126,7 @@ priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
     } else { false }
     let fields = "{\"paletteOpen\":false,\"inputFocus\":${input || composer || editing},\"editorFocus\":$editing"
     fields.push(",\"markdownActive\":$markdown,\"editorSurfaceOpen\":$editor,\"composerFocus\":$composer")
-    fields.push(",\"editorOpen\":$editor,\"terminalFocus\":$terminal,\"terminalOpen\":${s.terminal_open}")
+    fields.push(",\"editorOpen\":$editor,\"terminalFocus\":$terminal,\"terminalOpen\":${s.terminal_open || s.terminal_hub_open()}")
     fields.push(",\"panelFocus\":${is_commit_field(id.bits) || editing},\"sidebarFocus\":$sidebar,\"browserFocus\":false")
     fields.push(",\"hasProject\":$has_project,\"hasThread\":$has_thread,\"view\":\"$context\"")
     fields.push(",\"homeView\":${context == "home"},\"draftView\":${context == "draft"},\"threadView\":$has_thread")
@@ -190,7 +190,7 @@ priv fn command(s: Model, name: str) -> Option<Msg> {
         "thread.previousInWorkspace" => ordered_thread(s, true, false)
         "thread.recent.next" => recent_thread(s, true)
         "thread.recent.previous" => recent_thread(s, false)
-        "terminal.toggle" => if repo || s.terminal_open { .Some(.ToggleTerminal) } else { .None }
+        "terminal.toggle" => if repo || s.terminal_open || s.terminal_hub_open() { .Some(.ToggleTerminal) } else { .None }
         "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
         "git.open" => if repo { .Some(.Git(.OpenReview)) } else { .None }
         "pane.close" => if s.page == .Conversation { .Some(.Home) } else { .None }

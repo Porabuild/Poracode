@@ -54,6 +54,13 @@ priv fn launch() -> u8
     }
     let paths = Paths.local()?
     model.managed = true
+    // Like getHomeScopeLocation, resolve only for the managed owner. A
+    // remote link must never inherit a local user's home path.
+    let home=std.sys.Env.var(if platform=="win32" {"USERPROFILE"} else {"HOME"})??""
+    if !home.is_empty() {
+        let kind=if platform=="win32" {"windows"} else {"posix"}
+        model.terminal_hub.home_location="{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(home)}}"
+    }
     serve(mut model, paths)?
 }
 

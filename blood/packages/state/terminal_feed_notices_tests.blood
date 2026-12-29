@@ -51,3 +51,22 @@ test "terminal-feed-notices: collapses consecutive duplicate warnings and ends t
     notices.note_user_message("t")
     assert notices.visible_count("u") == 1 && notices.visible("u")[0].source == other
 }
+
+test "terminal-hub: notices require explicit notice presentation and reset dismissals per thread" {
+    let hub = TerminalFeedNotices.new()
+    assert hub.apply_warning("t1", "A server was left out.", "").is_none()
+    assert hub.visible_count("t1") == 0
+    assert hub.apply_warning("t1", "A server was left out.", "notice").is_some()
+    assert hub.visible_count("t1") == 1
+    assert hub.apply_warning("t1", "A server was left out.", "notice").is_some()
+    assert hub.visible_count("t1") == 1
+    let items = hub.visible("t1")
+    assert items.len() == 1 && items[0].message == "A server was left out."
+    assert hub.dismiss(items[0].source.clone()) && hub.visible_count("t1") == 0
+    assert !hub.dismiss(items[0].source.clone())
+    hub.reset_dismissals()
+    assert hub.apply_warning("t2", "A server was left out.", "notice").is_some()
+    assert hub.visible_count("t2") == 1
+    assert hub.visible_count("t1") == 1
+    assert hub.visible("t2")[0].thread == "t2"
+}

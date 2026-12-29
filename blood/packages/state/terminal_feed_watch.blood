@@ -81,6 +81,7 @@ pub fn TerminalFeed.close_connection(mut f: TerminalFeed) -> Vec<TerminalFeedEff
     let effects: Vec<TerminalFeedEffect> = []
     if !f.connected { return effects }
     f.connected = false
+    f.bind_run(f.routed.run)
     f.due_ms = 0
     f.awaiting_baseline = false
     f.retrying = false
@@ -143,6 +144,7 @@ priv fn terminal_feed_after_detach(mut f: TerminalFeed) -> Vec<TerminalFeedEffec
     // including queued replies, only when the last consumer unsubscribes.
     // Preserve the negotiated version, watch serial and measured grid size.
     terminal_feed_reset_watched(mut f)
+    f.routed=RoutedTerminalOutput {}
     if had_watch { effects.push(.Unwatch) }
     effects
 }

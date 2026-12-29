@@ -67,7 +67,7 @@ priv fn alert_buttons(s:Model,mut v:ui.View<Msg>,item:state.ThreadAlert,t:hero.t
     }
 }
 
-fn thread_alerts(s:Model,mut v:ui.View<Msg>) {
+fn thread_alerts(s:Model,mut v:ui.View<Msg>,advisories:bool=false) {
     let dock=s.alerts
     if dock.rows.is_empty() {return}
     let t=page_theme(s)
@@ -76,6 +76,7 @@ fn thread_alerts(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
     for i in 0..dock.rows.len() {
         let item=dock.rows[i]
+        if advisories && !item.warning {continue}
         let target=state.ThreadAlertAction {index:i,version:dock.version}
         let active=s.alert_hint.target==.Some(target)
         let tone=if item.warning {t.warning} else {t.danger}

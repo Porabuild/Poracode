@@ -205,7 +205,8 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                     s.watch_terminal(id, true)?
                 } else {
                     let code=protocol.exit_code(event)?
-                    let _=s.terminals[i].mark_exited(code)
+                    let effects=s.terminals[i].mark_exited(code)
+                    for effect in effects {s.terminals[i].route_effect(effect)}
                     s.terminals[i].due_ms=0
                 }
                 break

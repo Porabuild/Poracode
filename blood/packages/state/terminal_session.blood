@@ -21,8 +21,7 @@ pub fn Connection.request_terminal(mut s: Connection, project_id: str) -> bool {
     }
     if location.is_empty() { return false }
     let shell = "shell-${s.nonce}-${s.epoch}-${s.next_id + 1}"
-    let body = "{\"shellId\":${std.json.encode(shell)},\"projectLocation\":$location,\"initialSize\":{\"cols\":120,\"rows\":30}}"
-    (try s.enqueue("terminal-start", Command { body: move body })).is_ok()
+    s.start_shell(shell,location,.None,.Some(TerminalTabsSize {cols:120,rows:30}),false)
 }
 
 pub fn Connection.restore_terminals(mut s: Connection) fails { protocol.Rejection } {

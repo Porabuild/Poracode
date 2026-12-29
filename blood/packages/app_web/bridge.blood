@@ -253,8 +253,8 @@ pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
             }
         }
     }
-    if !s.model.terminal_open || s.surface.win.focused() != ui_app.screen_id() ||
-        s.surface.win.rect_of(ui_app.screen_id()).is_none() || s.model.add_project { return false }
+    let grid=s.surface.win.focused()
+    if !s.model.terminal_focus(grid) || s.surface.win.rect_of(grid).is_none() {return false}
     if code == 0 {
         if bytes.is_empty() || bytes.len() > 262144 { return false }
         let text = std.text.from_utf8_slice(bytes) ?? ""

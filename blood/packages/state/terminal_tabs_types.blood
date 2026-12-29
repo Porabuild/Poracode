@@ -82,6 +82,7 @@ pub struct TerminalTabsLabels {
     pub idle_pattern: str = "{0}, Idle"
     pub running_pattern: str = "{0}, Running"
     pub unable_start: str = "Unable to start {label}."
+    pub close_failed:str="Device operation failed."
 }
 
 pub fn terminal_tabs_labels_default() -> TerminalTabsLabels { TerminalTabsLabels {} }
@@ -90,6 +91,7 @@ pub fn terminal_tabs_labels_default() -> TerminalTabsLabels { TerminalTabsLabels
 pub fn terminal_tabs_labels_from_catalog(catalog: Catalog) -> TerminalTabsLabels {
     TerminalTabsLabels {
         terminal: catalog.text("Terminal").to_owned()
+        close_failed:catalog.text("Device operation failed.").to_owned()
         terminal_tabs: catalog.text("Terminal tabs").to_owned()
         new_terminal: catalog.text("New terminal").to_owned()
         new_label: catalog.text("New").to_owned()

@@ -1,0 +1,247 @@
+namespace state
+
+/// One mounted terminal surface's status card. The UI timer ticks elapsed
+/// milliseconds from the connection clock; clearing removes the entry so the
+/// next status restarts the grace window.
+pub struct TerminalHubStatus {
+    pub terminal_id: str = ""
+    pub status: TerminalFeedStatus = TerminalFeedStatus.new()
+    pub started_ms: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum TerminalHubStartKind { Panel, Global, Action }
+
+/// A host start request awaiting its terminal-start reply. A changed epoch or
+/// settled shell removes the entry; stale results stay fenced by launch tokens.
+pub struct TerminalHubStartPending {
+    pub shell_id: str = ""
+    pub request: u64 = 0
+    pub token: u64 = 0
+    pub kind: TerminalHubStartKind = .Panel
+    pub receipt:u64=0
+    pub epoch: u64 = 0
+    pub label: str = ""
+}
+
+/// Pure client UI state for the terminal hub: the shared tab/panel controller,
+/// status-card timers, advisory notices, compact accessory state, persisted
+/// sidebar/split sizes, layout overrides and hostile/late reply tracking.
+pub struct TerminalHub {
+    pub tabs: TerminalTabsController = terminal_tabs_controller_new()
+    pub panel: PaneFocusPanelState = PaneFocusPanelState.new()
+    priv agents:Vec<str>=[]
+    pub statuses: Vec<TerminalHubStatus> = []
+    pub accessory: TerminalTabsAccessoryModel = TerminalTabsAccessoryModel {}
+    pub prewarm: TerminalFeedPrewarm = TerminalFeedPrewarm.new()
+    pub labels: TerminalTabsLabels = terminal_tabs_labels_default()
+    pub labels_locale: str = ""
+    pub sidebar_width: u64 = TERMINAL_TABS_SIDEBAR_DEFAULT_WIDTH
+    pub split_percent: f64 = TERMINAL_TABS_SPLIT_DEFAULT_PERCENT
+    pub sidebar_raw: Option<str> = .None
+    pub split_raw: Option<str> = .None
+    pub sidebar_drag: Option<TerminalTabsSidebarDrag> = .None
+    pub split_drag: Option<TerminalTabsSplitDrag> = .None
+    pub menu_tab: str = ""
+    pub menu_x: f32 = 0.0
+    pub menu_y: f32 = 0.0
+    pub toast: str = ""
+    pub toast_serial: u64 = 0
+    pub home_location: str = ""
+    pub pending_starts: Vec<TerminalHubStartPending> = []
+    priv start_errors:Vec<str> =[]
+    pub viewport_width: f32 = 1280.0
+    pub compact_layout: bool = false
+    pub focus_scheduler: TerminalTabsFocusScheduler = terminal_tabs_focus_new()
+    pub restore_focus_before: str = TERMINAL_TABS_FOCUS_BODY
+    pub restore_shell: str = ""
+    pub last_host: str = ""
+    pub last_epoch: u64 = 0
+    priv nonce:str=""
+    priv endpoint:str=""
+    priv owner_serial:u64=0
+}
+
+pub fn TerminalHub.new() -> TerminalHub { TerminalHub {} }
+
+/// Resolve localized tab labels once per catalog identity. Exact msgids stay
+/// readable without a catalog so tests and pre-catalog stores keep the same
+/// accessible names.
+pub fn TerminalHub.refresh_labels(mut h: TerminalHub, catalog: Catalog) {
+    if h.labels_locale == catalog.locale && !h.labels_locale.is_empty() { return }
+    h.labels = terminal_tabs_labels_from_catalog(catalog)
+    h.labels_locale = catalog.locale.clone()
+}
+
+/// Read persisted sidebar width and split percent from caller-provided storage
+/// strings. Missing or invalid values keep the documented defaults.
+pub fn TerminalHub.read_layout(mut h: TerminalHub, sidebar_raw: Option<str>, split_raw: Option<str>) {
+    h.sidebar_raw = sidebar_raw.clone()
+    h.split_raw = split_raw.clone()
+    h.sidebar_width = terminal_tabs_sidebar_read(sidebar_raw)
+    h.split_percent = terminal_tabs_split_read(split_raw)
+}
+
+pub fn TerminalHub.set_sidebar_width(mut h: TerminalHub, width: u64) {
+    let next = terminal_tabs_sidebar_clamp(width.to_f64())
+    h.sidebar_width = next
+    h.sidebar_raw = .Some(terminal_tabs_sidebar_encode(next))
+}
+
+pub fn TerminalHub.set_split_percent(mut h: TerminalHub, percent: f64) {
+    if !std.f64.is_finite(percent) { return }
+    h.split_percent = std.f64.min(TERMINAL_TABS_SPLIT_MAX_PERCENT,
+        std.f64.max(TERMINAL_TABS_SPLIT_MIN_PERCENT, percent))
+    h.split_raw = .Some(terminal_tabs_split_encode(h.split_percent))
+}
+
+fn th_status_index(h: TerminalHub, terminal_id: str) -> Option<u64> {
+    for i in 0..h.statuses.len() {
+        if h.statuses[i].terminal_id == terminal_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Update one surface status card. `now_ms` starts the grace window only when
+/// a status appears from a clean state; recovered surfaces drop their entry.
+pub fn TerminalHub.set_status(mut h: TerminalHub, terminal_id: str, error: str, condition: FeedCondition, now_ms: u64) -> bool {
+    if th_status_index(h, terminal_id) is .Some(index) {
+        let was = h.statuses[index].status.has_status()
+        let status = h.statuses[index].status.clone()
+        status.update(error, condition)
+        if !status.has_status() {
+            let _ = h.statuses.try_remove(index)
+            return true
+        }
+        h.statuses[index].status = move status
+        if !was { h.statuses[index].started_ms = now_ms }
+        return false
+    }
+    let entry = TerminalHubStatus { terminal_id: terminal_id.clone() }
+    entry.status.update(error, condition)
+    if !entry.status.has_status() { return false }
+    entry.started_ms = now_ms
+    h.statuses.push(move entry)
+    true
+}
+
+pub fn TerminalHub.status_index(h: TerminalHub, terminal_id: str) -> Option<u64> {
+    th_status_index(h, terminal_id)
+}
+
+pub fn TerminalHub.status_visible(h: TerminalHub, terminal_id: str) -> bool {
+    let .Some(index) = th_status_index(h, terminal_id) else { return false }
+    h.statuses[index].status.visible()
+}
+
+pub fn TerminalHub.status_message(h: TerminalHub, terminal_id: str) -> str {
+    let .Some(index) = th_status_index(h, terminal_id) else { return "" }
+    h.statuses[index].status.message()
+}
+
+pub fn TerminalHub.status_pending(h: TerminalHub, terminal_id: str) -> bool {
+    let .Some(index) = th_status_index(h, terminal_id) else { return false }
+    h.statuses[index].status.pending()
+}
+
+pub fn TerminalHub.status_card_bottom(h: TerminalHub, terminal_id: str) -> u64 {
+    let .Some(index) = th_status_index(h, terminal_id) else { return 2 }
+    h.statuses[index].status.card_bottom()
+}
+
+pub fn TerminalHub.set_scroll_button(mut h: TerminalHub, terminal_id: str, visible: bool) {
+    if th_status_index(h, terminal_id) is .Some(index) {
+        h.statuses[index].status.clear_scroll_button = visible
+    }
+}
+
+/// Advance every mounted status timer from the connection clock.
+pub fn TerminalHub.tick_statuses(mut h: TerminalHub, now_ms: u64) {
+    for i in 0..h.statuses.len() {
+        let current = h.statuses[i].status.clone()
+        if !current.has_status() || current.grace_elapsed || now_ms <= h.statuses[i].started_ms { continue }
+        let target = now_ms - h.statuses[i].started_ms
+        if target > current.elapsed_ms {
+            current.tick(target - current.elapsed_ms)
+            h.statuses[i].status = move current
+        }
+    }
+}
+
+/// Earliest pending grace deadline (0 when no connecting status is waiting).
+pub fn TerminalHub.status_deadline(h: TerminalHub) -> u64 {
+    let due = 0u64
+    for entry in h.statuses {
+        let status = entry.status
+        if !status.has_status() || status.grace_elapsed || status.grace_ms == 0 { continue }
+        let when = entry.started_ms.saturating_add(status.grace_ms)
+        if due == 0 || when < due { due = when }
+    }
+    due
+}
+
+/// Reconcile status cards from the authoritative connection tapes. Missing,
+/// recovered or closed terminals lose their card; failed input wins over feed
+/// connecting states.
+pub fn TerminalHub.sync_connection(mut h: TerminalHub, connection: Connection, now_ms: u64) {
+    let keep: Vec<TerminalHubStatus> = []
+    for entry in h.statuses {
+        let found = for pane in connection.terminals {
+            if pane.id == entry.terminal_id { break true }
+        } else { false }
+        if found { keep.push(entry.clone()) }
+    }
+    h.statuses = move keep
+    for pane in connection.terminals {
+        let error = pane.tape.error.clone()
+        let failed = pane.tape.input.failed
+        if !failed && !connection.permits("terminal-write") {
+            for entry in h.statuses {
+                if entry.terminal_id == pane.id && entry.status.input_failed { failed = true; break }
+            }
+        }
+        let loading = !pane.tape.ready && error.is_empty() && !failed
+        let condition = FeedCondition {
+            retryable: pane.tape.error_retryable, loading, input_failed: failed
+        }
+        let _ = h.set_status(pane.id, error, condition, now_ms)
+    }
+}
+
+/// Keep compact accessory input scoped to the active terminal; switching
+/// terminals clears pressed modifiers and closes the keyboard toggle.
+pub fn TerminalHub.set_accessory_terminal(mut h: TerminalHub, terminal_id: str) {
+    if h.accessory.terminal_id == terminal_id { return }
+    h.accessory.terminal_id = terminal_id.clone()
+    h.accessory.modifiers = TerminalTabsModifierState {}
+    h.accessory.keyboard_open = false
+}
+
+pub fn TerminalHub.toggle_accessory_modifier(mut h: TerminalHub, modifier: TerminalTabsModifier) {
+    terminal_tabs_accessory_toggle_modifier(mut h.accessory, modifier)
+}
+
+/// Record a shell-only toast and bump its serial so repeated failures still
+/// announce once per occurrence.
+pub fn TerminalHub.push_toast(mut h: TerminalHub, message: str) {
+    if message.is_empty() { return }
+    h.toast = message.clone()
+    h.toast_serial += 1
+}
+
+/// Reset per-host transcription when the selected host or epoch changes.
+pub fn TerminalHub.reset_host(mut h: TerminalHub) {
+    h.tabs = terminal_tabs_controller_new()
+    h.panel = PaneFocusPanelState.new()
+    h.agents.clear()
+    h.statuses.clear()
+    h.accessory = TerminalTabsAccessoryModel {}
+    h.pending_starts.clear()
+    h.start_errors.clear()
+    h.menu_tab = ""
+    h.home_location=""
+    h.restore_shell=""
+    h.restore_focus_before=TERMINAL_TABS_FOCUS_BODY
+    h.toast = ""
+    h.focus_scheduler = terminal_tabs_focus_new()
+}

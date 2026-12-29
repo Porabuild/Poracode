@@ -623,9 +623,15 @@ test "a terminal thread never reads the chat follow-up queue and switching to ch
     m.connection.timeline=state.Timeline.new(row,"")
     m.composer.switch("thread:$row")
     m.reconcile()
+    let .Some(watch)=m.connection.take() else {assert false;return}
+    assert watch.operation=="send" && std.json.Cursor.new(watch.body).field("type")?.as_str()?=="terminal-watch"
+    assert std.json.Cursor.new(watch.body).field("id")?.as_str()?==row
     assert m.connection.take().is_none() && m.pending_ui.queue.thread.is_empty()
     m.connection.workspace.threads[0].presentation="gui"
     m.reconcile()
+    let .Some(stop)=m.connection.take() else {assert false;return}
+    assert stop.operation=="send" && std.json.Cursor.new(stop.body).field("type")?.as_str()?=="terminal-unwatch"
+    assert std.json.Cursor.new(stop.body).field("id")?.as_str()?==row
     expect_queue_hydration(mut m)?
     m.reconcile()
     assert m.connection.take().is_none()

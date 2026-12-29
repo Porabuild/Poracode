@@ -24,12 +24,19 @@ await test("Wasm opens a real shell, accepts focused keys and returns an ACK bef
       });
       const received = Promise.withResolvers();
       const names = [];
+      const acknowledged = Promise.withResolvers();
+      const starts = [];
+      page.on("request", (req) => {
+        if (new URL(req.url()).pathname === "/api/terminal/start") starts.push(req.postDataJSON());
+      });
       const failures = [];
       let output = "";
       page.on("pageerror", (e) => failures.push(e.name));
       page.on("websocket", (ws) => {
         ws.on("framesent", ({ payload }) => {
-          names.push(JSON.parse(payload).type);
+          const message = JSON.parse(payload);
+          names.push(message.type);
+          if (message.type === "terminal-watch-baseline-ack") acknowledged.resolve(message.id);
         });
         ws.on("framereceived", ({ payload }) => {
           const value = JSON.parse(payload);
@@ -43,12 +50,47 @@ await test("Wasm opens a real shell, accepts focused keys and returns an ACK bef
       await chooseFolder(page);
       await page.getByRole("textbox", { name: "Folder path on the server" }).fill(project);
       await registerFolder(page, project, () => activate(page, "Add Project"));
-      const resize = page.waitForResponse((r) => r.url().endsWith("/terminal/resize"));
       await activate(page, "Open terminal");
-      assert.equal((await resize).status(), 200);
+      const tab = page.getByRole("button", { name: "Close tab", exact: true });
+      await tab.waitFor();
+      let ackDeadline;
+      try {
+        const owner = await Promise.race([
+          acknowledged.promise,
+          new Promise((_, reject) => {
+            ackDeadline = setTimeout(
+              () => reject(Error("The host did not receive a terminal baseline ACK")),
+              10000,
+            );
+          }),
+        ]);
+        assert.equal(starts.length, 1);
+        assert.equal(owner, starts[0].shellId);
+      } finally {
+        clearTimeout(ackDeadline);
+      }
       assert.ok(names.includes("terminal-watch"));
-      assert.ok(names.includes("terminal-watch-baseline-ack"));
-      await page.mouse.click(645, 225);
+      assert.ok(names.indexOf("terminal-watch-baseline-ack") > names.indexOf("terminal-watch"));
+      assert.ok(starts[0].initialSize.cols > 20 && starts[0].initialSize.rows > 5);
+      // The panel starts at its measured size. Change both axes so the
+      // host must process a real resize after the initial snapshot.
+      const resize = page.waitForResponse((r) => r.url().endsWith("/terminal/resize"));
+      const viewport = { width: 1120, height: 704 };
+      await page.setViewportSize(viewport);
+      const resized = await resize;
+      assert.equal(resized.status(), 200);
+      const size = resized.request().postDataJSON();
+      assert.equal(
+        new URL(resized.url()).pathname,
+        "/api/threads/" + encodeURIComponent(starts[0].shellId) + "/terminal/resize",
+      );
+      assert.ok(size.cols < starts[0].initialSize.cols && size.rows < starts[0].initialSize.rows);
+      const position = await tab.boundingBox();
+      assert.ok(position && position.y > viewport.height / 2);
+      await page.mouse.click(
+        Math.floor(viewport.width * 0.7),
+        Math.floor(position.y + position.height / 2),
+      );
       const command =
         process.platform === "win32" ? "Write-Output ('WASM-'+'OK')" : "printf 'WASM-%s\\n' OK";
       await page.keyboard.type(command);
@@ -66,9 +108,15 @@ await test("Wasm opens a real shell, accepts focused keys and returns an ACK bef
       }
       assert.ok(names.includes("terminal-input"));
       const closed = page.waitForResponse((r) => r.url().endsWith("/terminal/close"));
-      await activate(page, "Close terminal");
-      assert.equal((await closed).status(), 200);
-      await page.getByRole("button", { name: "Close terminal" }).waitFor({ state: "detached" });
+      await activate(page, "Close tab");
+      const end = await closed;
+      assert.equal(end.status(), 200);
+      assert.equal(
+        new URL(end.url()).pathname,
+        "/api/threads/" + encodeURIComponent(starts[0].shellId) + "/terminal/close",
+      );
+      await tab.waitFor({ state: "detached" });
+      assert.equal(starts.length, 1);
       assert.deepEqual(failures, []);
     } finally {
       await browser.close();

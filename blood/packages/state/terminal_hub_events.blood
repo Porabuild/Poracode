@@ -1,0 +1,144 @@
+namespace state
+
+/// Visual output is already in Tape. Keep only a dirty bit for tab activity.
+/// A live Run action also observes a bounded copy of the exact accepted
+/// suffix for its prompt gate. A different launch token cannot consume it.
+struct RoutedTerminalOutput {
+    run:u64=0
+    epoch:u64=0
+    watch:u64=0
+    bytes:u64=0
+    events:Vec<TerminalFeedEffect>=[]
+    overflow:bool=false
+    activity:bool=false
+    exited:bool=false
+    exit_code:Option<i64> = .None
+}
+
+pub fn TerminalFeed.has_tab_activity(f:TerminalFeed) -> bool {
+    f.routed.activity || f.routed.exited || f.routed.overflow || !f.routed.events.is_empty()
+}
+
+fn TerminalFeed.bind_run(mut f:TerminalFeed,token:u64) {
+    f.routed=RoutedTerminalOutput {run:token,epoch:f.connection_epoch,watch:f.watch_serial}
+}
+
+fn TerminalFeed.route_effect(mut f:TerminalFeed,event:TerminalFeedEffect) {
+    if f.routed.epoch!=f.connection_epoch || f.routed.watch!=f.watch_serial {
+        f.bind_run(f.routed.run)
+    }
+    let bytes=0u64
+    match event {
+        .Output(data)=>{f.routed.activity=true;bytes=data.len()}
+        .Snapshot(snapshot)=>{if !snapshot.authority {return};bytes=snapshot.data.len()}
+        .Exited(code)=>{f.routed.exited=true;f.routed.exit_code=code;return}
+        .Reset | .GenerationBoundary {..}=>{}
+        _=>return
+    }
+    if f.routed.run==0 || f.routed.overflow {return}
+    if f.routed.events.len()>=256 || bytes>4194304-f.routed.bytes {
+        f.routed.events.clear()
+        f.routed.overflow=true
+        return
+    }
+    f.routed.bytes+=bytes
+    f.routed.events.push(event.clone())
+}
+
+/// The visible terminal thread and parked live terminals share a single
+/// watch. Releasing a view never closes an agent's PTY.
+pub fn TerminalHub.follow_thread(mut h:TerminalHub,mut c:Connection,id:str) {
+    if !h.owns(c) || c.phase!=.Live || c.awaiting_baseline() || c.socket==0 {return}
+    if id.is_empty() && h.agents.is_empty() {return}
+    let read=(c.scopes&protocol.scope_bit("terminal:read"))!=0
+    let current=false
+    let pos=h.agents.len()
+    while pos>0 {
+        pos-=1
+        let key=h.agents[pos]
+        let index=c.terminals.find_index {f=>f.id==key}
+        let keep=read && index.is_some() && (c.workspace.threads.any {row=>
+            row.id==key && row.presentation=="terminal" && (row.id==id || (!row.archived && !row.done))
+        })
+        if keep {
+            if key==id {current=true}
+            continue
+        }
+        if index is .Some(i) {
+            if c.terminals[i].watch_active {
+                let frame="{\"type\":\"terminal-unwatch\",\"id\":${std.json.encode(c.terminals[i].id)}}"
+                // Backpressure keeps the registration queued for release on
+                // the next pump. Never close the PTY to cancel a subscription.
+                if (try c.send_frame(move frame)).is_err() {continue}
+            }
+            let _=c.terminals.try_remove(i)
+        }
+        let _=h.agents.try_remove(pos)
+    }
+    if !read || current || id.is_empty() || (c.terminals.any {feed=>feed.id==id}) {return}
+    if !(c.workspace.threads.any {row=>row.id==id && row.presentation=="terminal"}) {return}
+    if (try c.watch_terminal(id,true)).is_ok() {h.agents.push(id.clone())}
+}
+
+fn TerminalHub.owned_run(h:TerminalHub,id:str,run:u64) -> bool {
+    if run==0 {return false}
+    h.tabs.actions.runs.any {item=>item.shell_id==id && item.run_token==run && !item.start_pending}
+}
+
+priv fn TerminalHub.deliver(mut h:TerminalHub,id:str,row:RoutedTerminalOutput,now:u64,
+    mut work:Vec<TerminalTabsEffect>) {
+    if !h.owned_run(id,row.run) {return}
+    if row.overflow {
+        // Never feed an incomplete prompt into a command or retransmit a
+        // write on failure. The VT still displays the original full stream.
+        let _=terminal_tabs_action_write_failed(mut h.tabs.dev,mut h.tabs.actions,
+            mut h.tabs.launches,id,h.labels.input_failed,mut work)
+        return
+    }
+    for event in row.events {
+        if !h.owned_run(id,row.run) {break}
+        match event {
+            .Output(data)=>{
+                let _=terminal_tabs_action_shell_output(mut h.tabs.dev,mut h.tabs.actions,
+                    mut h.tabs.launches,id,data,now,mut work)
+            }
+            .Snapshot(snapshot)=>{
+                let _=terminal_tabs_action_shell_snapshot(mut h.tabs.dev,mut h.tabs.actions,
+                    mut h.tabs.launches,id,snapshot.data,snapshot.running,now,mut work)
+            }
+            .Reset | .GenerationBoundary {..}=>{
+                let _=terminal_tabs_action_shell_reset(mut h.tabs.actions,id)
+            }
+            _=>{}
+        }
+    }
+    if row.exited && h.owned_run(id,row.run) {
+        let _=terminal_tabs_action_shell_exit(mut h.tabs.dev,mut h.tabs.actions,
+            mut h.tabs.launches,id,row.exit_code,mut work)
+    }
+}
+
+pub fn TerminalHub.reconcile_feeds(mut h:TerminalHub,mut c:Connection,env:PaneFocusActionEnv) {
+    if !h.owns(c) {return}
+    let effects:Vec<TerminalTabsEffect>=[]
+    let now=c.clock()
+    let epoch=c.epoch
+    for feed in mut c.terminals {
+        if !feed.has_tab_activity() {continue}
+        let token=feed.routed.run
+        let row=std.mem.replace(mut feed.routed,RoutedTerminalOutput {
+            run:token,epoch:feed.connection_epoch,watch:feed.watch_serial
+        })
+        if row.epoch!=epoch || row.watch!=feed.watch_serial {continue}
+        if row.activity && (h.tabs.dev.tabs.any {tab=>tab.id==feed.id || tab.split_id is .Some(split) && split==feed.id}) {
+            terminal_tabs_dev_note_shell_output(mut h.tabs.dev,feed.id,now)
+        }
+        if row.run!=0 {
+            h.deliver(feed.id,row,now,mut effects)
+        } else if row.exited && !h.agents.contains(feed.id) {
+            let _=terminal_tabs_close_exited_shell(mut h.tabs.dev,mut h.tabs.global,mut h.tabs.launches,
+                mut h.tabs.actions,mut h.panel,env,feed.id,mut effects)
+        }
+    }
+    h.dispatch(mut c,effects)
+}

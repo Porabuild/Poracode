@@ -22,10 +22,15 @@ pub fn Model.terminal_metrics(mut s:Model,agent:f32,panel:f32) -> bool {
     true
 }
 
+priv fn view_terminal_id(s:Model,id:str)->view str from {s,id} {
+    if id.is_empty() {s.connection.active_terminal} else {id}
+}
+
 /// Painting, caret projection and host resize share the same cell metrics.
-priv fn terminal_cell(s:Model) -> TerminalCell {
+priv fn terminal_cell(s:Model,terminal_id:str="") -> TerminalCell {
     let prefs=s.terminal_prefs.values
-    let agent=!s.connection.timeline.thread.is_empty() && s.connection.active_terminal==s.connection.timeline.thread
+    let current=view_terminal_id(s,terminal_id)
+    let agent=!current.is_empty() && current==s.connection.timeline.thread
     let size=(if agent {prefs.agent_font_size} else {prefs.panel_font_size}).to_f32()
     let registered=s.surface!=.Desktop || s.terminal_ui.device_face
     let pitch=if agent {s.terminal_ui.agent_advance} else {s.terminal_ui.panel_advance}
