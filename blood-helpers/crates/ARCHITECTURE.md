@@ -27,17 +27,17 @@ the directory name with hyphens changed to underscores unless shown.
 
 ## Embedded supervisor
 
-| Directory under `supervisor/`              | Ownership                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `streams`                                  | `lines` and `utf8` handle bounded reads. `rpc`, `fields`, `normalize` and `exchange` construct and move envelopes. `waiters` routes out-of-band replies. `backlog` charges bytes and count for retained notifications.                                                                                                               |
-| `core` (package `supervisor`)              | `admission` alone mints an execution spec. `session_registry` checks generations. `event_buffer`, `event_limits` and `event_size` enforce per-thread and global limits before transferring ownership. `hook_coordinator` applies the hook contract. `acp_manifest` and `dispatcher` validate launch plans.                           |
-| `skills`, `tool-filter`                    | `scanner` and `frontmatter` inspect bounded skill files through `paths`. `policy` evaluates MCP tool access.                                                                                                                                                                                                                         |
-| `subagents`, `workflow`                    | `registry`, `runs` and `transcript` retain child state. `validation`, `graph` and `execution` validate scopes, select ready stages and propagate failures.                                                                                                                                                                           |
-| `sidecar`                                  | `lifecycle` owns idle and drain transitions. `requests`, `request_writer`, `events`, `fields`, `tags` and `usage` own protocol v6.                                                                                                                                                                                                   |
-| `child` (package `provider_child`)         | `child` owns one process group or Windows job until retirement. `pipes` supports partial writes. `environment` merges validated keys in sorted order before launch. `windows` and `job.c` preserve full exit status and keep blocked children off the service loop.                                                                  |
-| `acp`, `acp-process`                       | `rpc`, `envelopes`, `legacy` and `transport` handle wire compatibility. `client`, `requests`, `responses`, `inbound`, `updates` and `handler` own the session. Typed content, MCP, launch, capability and diagnostic files stay independent. The optional process package supplies `owner` and `pump`.                               |
-| `transport` (package `provider_transport`) | `adapter` defines the typed protocol hooks and launch policy. `host`, `envelopes` and `session` handle versioned frames and backpressure. `launch`, `process`, `pump`, `lifecycle` and `errors` manage a single child. `stdio` and `output` drive the independent framed endpoint. The ACP terminal uses this transport in raw mode. |
-| `providers/registry`, `providers/router`   | The registry supplies lane profiles. The router binds a mode to an adapter and forwards typed operations. Wire parsing stays in the corresponding package.                                                                                                                                                                           |
+| Directory under `supervisor/`              | Ownership                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `streams`                                  | `lines` and `utf8` handle bounded reads. A split line can be wrapped in its outgoing envelope without another copy. `notifications` decides which validated messages can be forwarded unchanged. `rpc`, `fields`, `normalize` and `exchange` construct and move envelopes. `waiters` routes out-of-band replies. `backlog` charges bytes and count for retained notifications.                                                                             |
+| `core` (package `supervisor`)              | `admission` alone mints an execution spec. `session_registry` checks generations. `event_buffer`, `event_limits` and `event_size` enforce per-thread and global limits before transferring ownership. `fanout` shares one immutable batch between independently bounded subscriber queues. `hook_coordinator` applies the hook contract. `acp_manifest` and `dispatcher` validate launch plans.                                                            |
+| `skills`, `tool-filter`                    | `scanner` and `frontmatter` inspect bounded skill files through `paths`. `policy` evaluates MCP tool access.                                                                                                                                                                                                                                                                                                                                               |
+| `subagents`, `workflow`                    | `registry`, `runs` and `transcript` retain child state. `validation`, `graph` and `execution` validate scopes, select ready stages and propagate failures.                                                                                                                                                                                                                                                                                                 |
+| `sidecar`                                  | `lifecycle` owns idle and drain transitions. `requests`, `request_writer`, `events`, `fields`, `tags` and `usage` own protocol v6.                                                                                                                                                                                                                                                                                                                         |
+| `child` (package `provider_child`)         | `child` owns one process group or Windows job until retirement. `pipes` supports partial writes. `environment` merges validated keys in sorted order before launch. `native` binds the platform code and `ready` waits for the pipes, the host and the exit event together. `launch_posix.c` starts the admitted executable without unrelated descriptors. `windows` and `job.c` preserve full exit status and keep blocked children off the service loop. |
+| `acp`, `acp-process`                       | `rpc`, `envelopes`, `legacy` and `transport` handle wire compatibility. `client`, `requests`, `responses`, `inbound`, `updates` and `handler` own the session. Typed content, MCP, launch, capability and diagnostic files stay independent. The optional process package supplies `owner` and `pump`.                                                                                                                                                     |
+| `transport` (package `provider_transport`) | `adapter` defines the typed protocol hooks and launch policy. `host`, `envelopes` and `session` handle versioned frames and backpressure. `launch`, `process`, `pump`, `lifecycle` and `errors` manage a single child. `wait` selects the events worth waking for. `storage` releases oversized idle buffers. `stdio` and `output` drive the independent framed endpoint. The ACP terminal uses this transport in raw mode.                                |
+| `providers/registry`, `providers/router`   | The registry supplies lane profiles. The router binds a mode to an adapter and forwards typed operations. Wire parsing stays in the corresponding package.                                                                                                                                                                                                                                                                                                 |
 
 The owner provides `watch.Live` at its entry point together with
 `watch.Inotify`, `paths.Native` and the filesystem. The registration layer
@@ -55,6 +55,18 @@ Cancellation and expiry suppress unstarted requests. A partially written
 line must finish before the next one. A receipt releases the write ID even
 when the adapter handled an expired request locally. Once the queue is
 empty, the child can receive EOF while the host still holds output.
+
+An idle framed endpoint has no polling timer. It sleeps until input, output,
+child exit or a deadline. A host with many transports keeps calling
+`Running.poll` and can use `Running.wait_ready` and `next_deadline` when one
+child is all it waits for. Buffers above 256 KiB are released after 500 ms
+without progress. Partial lines, incomplete frames and unsent output are
+never released.
+
+On macOS and Linux the launcher resolves a bare program name in the provider's
+own `PATH` and working directory, never the owner's. Only descriptors 0, 1 and
+2 reach the child. A wrapper script without an interpreter line runs through
+`/bin/sh`, as `execvp` would do.
 
 The direct ACP owner receives only the admitted environment. The framed
 service uses an isolated environment for one-shot commands and ACP terminals.
@@ -137,8 +149,8 @@ mutation and a clean run after restoration. Portable cases stay distinct
 from native Windows and Linux execution.
 
 The [macOS receipt](evidence/darwin-arm64.json) covers 479 native Rust tests,
-723 guarded Blood tests, 38 properties with 150 seeds each, 32 fuzz tests
-with 250 inputs each and 9,505 paired comparisons. All 410 runtime
+758 guarded Blood tests, 40 properties with 150 seeds each, 32 fuzz tests
+with 250 inputs each and 9,517 paired comparisons. All 432 runtime
 mutations and seven resource mutations were detected. Of 496 runtime
 contracts, 472 ran on their native platform and 23 exercised portable
 counterparts. The Windows probe and two loader cases require Windows.
