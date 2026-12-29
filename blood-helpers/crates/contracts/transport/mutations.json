@@ -106,5 +106,71 @@
     "before": "peer.drain_by ?? now.saturating_add(DRAIN_MS)",
     "after": "now.saturating_add(DRAIN_MS)",
     "tests": ["a terminal failure cannot restart the host drain timer"]
+  },
+  {
+    "path": "supervisor/transport/storage.blood",
+    "before": "if progress || deadline.is_none()",
+    "after": "if deadline.is_none()",
+    "tests": ["idle storage wakes once per large burst and never discards unflushed output"]
+  },
+  {
+    "path": "supervisor/transport/storage.blood",
+    "before": "peer.input.decoder.release_idle(KEEP_BYTES)",
+    "after": "peer.input.decoder.release_idle(std.u64.MAX)",
+    "tests": ["an idle host releases its receive window and retains incomplete input"]
+  },
+  {
+    "path": "supervisor/transport/wait.blood",
+    "before": "let open = s.discard || s.output.is_empty()",
+    "after": "let open = s.output.is_empty()",
+    "tests": ["wait interests keep deadlines and control visible under backpressure"]
+  },
+  {
+    "path": "supervisor/child/ready.blood",
+    "before": "if w.host_input { mask = mask | 16 }",
+    "after": "if w.host_input { mask = mask | 8 }",
+    "tests": ["readiness for each host and child endpoint uses its own native bit"]
+  },
+  {
+    "path": "supervisor/transport/session.blood",
+    "before": "write_message(mut s.output, kind, line)?",
+    "after": "write_message(mut s.output, kind, raw)?",
+    "tests": ["pass through notifications retain every original JSONL byte"]
+  },
+  {
+    "path": "supervisor/streams/notifications.blood",
+    "before": "node.get(\"id\").is_some()",
+    "after": "node.get(\"id\").is_none()",
+    "tests": ["only uncorrelated notifications qualify for the document relay"]
+  },
+  {
+    "path": "supervisor/providers/pi/notifications.blood",
+    "before": "!streams.has_text(item, \"delta\")",
+    "after": "!streams.has_text(item, \"type\")",
+    "tests": ["typed stream events take the same validation path on malformed fields"]
+  },
+  {
+    "path": "supervisor/providers/muse/notifications.blood",
+    "before": "!id.is_null()",
+    "after": "id.is_null()",
+    "tests": ["only uncorrelated notifications qualify for the document relay"]
+  },
+  {
+    "path": "supervisor/transport/session.blood",
+    "before": "s.output_start = begin",
+    "after": "s.output_start = begin + 1",
+    "tests": ["large split notifications keep their exact frame, order and later output"]
+  },
+  {
+    "path": "supervisor/transport/session.blood",
+    "before": "s.output.consume(s.output_start + sent)",
+    "after": "s.output.consume(sent)",
+    "tests": ["a partly sent wrapped frame keeps its unsent bytes before a command"]
+  },
+  {
+    "path": "supervisor/transport/session.blood",
+    "before": "line.len() > KEEP_BYTES && s.output.is_empty()",
+    "after": "line.len() > KEEP_BYTES",
+    "tests": ["large split notifications keep their exact frame, order and later output"]
   }
 ]

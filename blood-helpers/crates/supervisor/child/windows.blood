@@ -1,20 +1,5 @@
 namespace provider_child
 
-// UPSTREAM(blood/windows-pipe-write): the standard Win32 write_some waits
-// for completion. Keep all pending bytes in the Blood caller instead.
-// UPSTREAM(blood/windows-child-exit): preserve the job and the raw DWORD.
-pub shareable extern service Native {
-    fn launch(data: [u8], argc: u64, envc: u64, mode: u8, inherit_env: u8) -> i64 = "pc_sup_launch"
-    fn pid(job: i64) -> u32 = "pc_sup_pid"
-    fn peek(job: i64, stderr: u8, ms: u32) -> i64 = "pc_sup_peek"
-    fn read(job: i64, stderr: u8, mut out: [u8]) -> i64 = "pc_sup_read"
-    fn write(job: i64, data: [u8]) -> i64 = "pc_sup_write"
-    fn end(job: i64) = "pc_sup_end"
-    fn status(job: i64) -> i64 = "pc_sup_status"
-    fn kill(job: i64) = "pc_sup_kill"
-    fn close(job: i64) = "pc_sup_close"
-}
-
 @budget(max_heap_allocs: 0)
 pub fn Exit.from_windows(code: u32) -> Exit {
     let n = code.to_i64()
@@ -31,12 +16,6 @@ priv fn win_error(status: i64) -> std.sys.IoError {
         _ => .Invalid
     }
     std.sys.io(kind, "")
-}
-
-priv fn field(mut data: std.bytes.Bytes, text: str) fails { std.sys.IoError } {
-    if text.contains("\0") { fail std.sys.io(.Invalid, "") }
-    data.push_str(text)
-    data.push_byte(0)
 }
 
 // Match the executor's counted UTF-8 argument format and its Windows argv

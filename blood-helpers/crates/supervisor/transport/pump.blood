@@ -51,29 +51,28 @@ priv fn pump_write<A: Adapter>(mut r: Running<A>, paused: bool) -> bool needs { 
 priv fn pump_stdout<A: Adapter>(mut r: Running<A>, now: u64) -> bool needs { provider_child.Native }
     fails { std.sys.IoError, wire.Invalid } {
     if r.session.stdout_closed { return false }
-    if r.cursor == r.stdout.len() {
-        r.stdout.clear()
-        r.cursor = 0
-        let n = r.child.read_stdout_within(mut r.stdout, 0) catch {
+    if r.cursor == r.filled {
+        let n = r.child.read_available(false, mut r.stdout.slice_mut(0, r.stdout.len())) catch {
             std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => return false,
             other => fail other
         }
+        r.cursor = 0
+        r.filled = n
         if n == 0 {
             r.session.stdout(mut r.adapter, "", mut r.cursor, true, now)?
             return true
         }
     }
-    let end = if r.session.profile.mode == .Structured { r.stdout.len() }
-        else { std.num.min(r.stdout.len(), r.cursor + 48 * 1024) }
-    r.session.stdout(mut r.adapter, r.stdout.view_range(0, end), mut r.cursor, false, now)?
+    let end = if r.session.profile.mode == .Structured { r.filled }
+        else { std.num.min(r.filled, r.cursor + 48 * 1024) }
+    r.session.stdout(mut r.adapter, r.stdout[0..end], mut r.cursor, false, now)?
     true
 }
 
 priv fn pump_stderr<A: Adapter>(mut r: Running<A>) -> bool needs { provider_child.Native }
     fails { std.sys.IoError, wire.Invalid } {
     if r.session.stderr_closed { return false }
-    r.stderr.clear()
-    let n = r.child.read_stderr_within(mut r.stderr, 0) catch {
+    let n = r.child.read_available(true, mut r.stderr.slice_mut(0, r.stderr.len())) catch {
         std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => return false,
         other => fail other
     }
@@ -81,7 +80,7 @@ priv fn pump_stderr<A: Adapter>(mut r: Running<A>) -> bool needs { provider_chil
     let start: u64 = 0
     while start < n {
         let end = std.num.min(start + size, n)
-        r.session.stderr(r.stderr.view_range(start, end), false)?
+        r.session.stderr(r.stderr[start..end], false)?
         start = end
     }
     if n == 0 { r.session.stderr("", true)? }
@@ -91,6 +90,13 @@ priv fn pump_stderr<A: Adapter>(mut r: Running<A>) -> bool needs { provider_chil
 // A host runs one bounded turn for each ready transport. It consumes output
 // before asking for another turn. No read waits on one particular child.
 pub fn Running.poll<A: Adapter>(mut r: Running<A>, now: u64) -> bool
+    needs { std.sys.Process, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError, wire.Invalid } {
+    let progress = pump(mut r, now)?
+    reclaim_session(mut r.session, mut r.reclaim_at, now, progress)
+    progress
+}
+
+priv fn pump<A: Adapter>(mut r: Running<A>, now: u64) -> bool
     needs { std.sys.Process, std.sys.ProcSys, provider_child.Native } fails { std.sys.IoError, wire.Invalid } {
     let before = r.session.output.len()
     let progress = false

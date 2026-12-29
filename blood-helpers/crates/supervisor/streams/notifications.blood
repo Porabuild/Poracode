@@ -1,0 +1,15 @@
+namespace streams
+
+// The document parser already validated every scalar, including escaped
+// text. Only an empty string has exactly the two JSON quotes as its token.
+pub fn has_text(node: std.json.DocNode, key: str) -> bool {
+    node.get(key) is .Some(v) && v.is_str() && v.raw_bytes().len() > 2
+}
+
+// This variant accepts a missing version and opaque ids on requests. All
+// requests, replies and diagnostics stay with the stateful wire adapter.
+pub fn rpc_notification(node: std.json.DocNode) -> Option<str> {
+    if !node.is_object() || node.get("id").is_some() || !has_text(node, "method") { return .None }
+    if node.get("jsonrpc") is .Some(version) && !std.bytes.eq(version.raw_bytes(), r#""2.0""#) { return .None }
+    .Some("notification")
+}

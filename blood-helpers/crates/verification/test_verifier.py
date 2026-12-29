@@ -30,12 +30,75 @@ from evidence import (
 )
 from guarded import mutations
 from inventory import all_groups, resolve, rust_tests
-from measurements import check_benchmarks, check_sample
+from live_evidence import PHASES, check_live
+from measurements import check_benchmarks, check_delivery, check_sample
 from reference import CRATES, EXE, NATIVE, RUSTC, staged_manifest
 from workspace import VERSION, build_environment
 
 
 class Contracts(TestCase):
+    def test_previous_receipts_cannot_certify_the_new_delivery_workloads(self):
+        data = json.loads((CRATES / "evidence/darwin-arm64.json").read_text(encoding="utf-8"))
+        data["format"] = 2
+        data["benchmarks"].pop("delivery", None)
+        data["benchmarks"].pop("live", None)
+        with self.assertRaisesRegex(ValueError, "obsolete receipt format"):
+            check_result(data, archive=True)
+        with self.assertRaisesRegex(ValueError, "incomplete delivery benchmark"):
+            check_delivery({"runs": 1})
+        with self.assertRaisesRegex(ValueError, "incomplete transport timings"):
+            check_live(data)
+
+    def test_delivery_benchmarks_select_both_apis_and_verify_alternate_content(self):
+        suite = runpy.run_path(str(CRATES / "bench/delivery.py"))
+        variants = suite["MODES"]
+        warmups = list(suite["fixtures"]("w"))
+        alternate = list(suite["fixtures"]("z"))
+        self.assertEqual(len(warmups), 6)
+        self.assertEqual({case.name for case in warmups}, set(variants))
+        for case, other in zip(warmups, alternate, strict=True):
+            with self.subTest(case.name):
+                self.assertEqual(len(set(variants[case.name])), 2)
+                self.assertEqual(case.size, other.size)
+                self.assertNotEqual(case.payload, other.payload)
+                if case.name.startswith("relay_"):
+                    size = int(case.name.removeprefix("relay_"))
+                    self.assertEqual(len(case.payload), case.items * size)
+                    self.assertTrue(all(len(line) == size for line in case.payload.splitlines(True)))
+
+    def test_live_transport_receipt_binds_samples_and_drivers(self):
+        protocol = runpy.run_path(str(CRATES / "bench/transport.py"))
+        samples = {
+            phase: {"cpu_ms": i, "clock_ns": i, "interrupt_wakeups": 0, "rss": 1024, "footprint": 512}
+            for i, phase in enumerate(PHASES, 1)
+        }
+        rows = [
+            {"seed": i, "quiet_ns": [4] * protocol["QUIET"], "stream_ns": [3] * protocol["STREAM"],
+             "large_ns": [7] * protocol["BURST"], "samples": samples}
+            for i in range(300, 303)
+        ]
+        images = {"blood": "1" * 64, "rust": "2" * 64}
+        summary = protocol["summarize"](rows)
+        live = {
+            "runs": 3, "platform": "macOS", "arch": "arm64", "images": images,
+            "samples": dict.fromkeys(images, rows), "summary": dict.fromkeys(images, summary),
+        }
+        record = {
+            "cpu": "arm64", "reference": images["rust"], "drivers": {"transport": images["blood"]},
+            "benchmarks": {"platform": "macOS", "live": live},
+        }
+        check_live(record)
+        for altered in (
+            {"images": {**images, "blood": "3" * 64}},
+            {"summary": {**live["summary"], "rust": {**summary, "quiet_p95_ms": 42}}},
+            {"samples": {**live["samples"], "blood": rows[1:]}},
+            {"runs": 1},
+        ):
+            with patch.dict(live, altered), self.assertRaises(ValueError):
+                check_live(record)
+        with patch.dict(rows[0], {"stream_ns": [0] * protocol["STREAM"]}), self.assertRaises(ValueError):
+            check_live(record)
+
     def test_linux_distro_cli_must_accept_the_documented_flag(self):
         blood = Mock(env={})
         blood.build.return_value = Path("candidate")

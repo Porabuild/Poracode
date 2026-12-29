@@ -10,20 +10,27 @@ priv fn header(mut out: std.bytes.Bytes, length: u64, limit: framing.FrameLimit)
 // Accept only JSON already parsed by the line decoder. Preserve number tokens,
 // unknown fields, whitespace and Unicode escapes in hot streaming messages.
 pub fn write_message(mut out: std.bytes.Bytes, classification: str, raw: [u8]) fails { wire.Invalid } {
+    begin_message(mut out, classification, raw.len())?
+    out.push_bytes(raw)
+    out.push_byte(MESSAGE_END)
+}
+
+// The caller owes exactly length payload bytes and MESSAGE_END.
+priv const MESSAGE_END: u8 = 125
+
+priv fn begin_message(mut out: std.bytes.Bytes, classification: str, length: u64) fails { wire.Invalid } {
     let start = out.len()
     out.push_u32_be(0)
     out.push_byte(framing.FRAME_KIND_JSON)
     out.push_str(r#"{"kind":"message","classification":"#)
     std.json.push_str(mut out, classification)
     out.push_str(r#","raw":"#)
-    let len = out.len() - start - 5 + raw.len() + 1
+    let len = out.len() - start - 5 + length + 1
     if len > streams.MAX_JSON_LINE_BYTES + 1024 {
         out.truncate(start)
         fail wire.Invalid { reason: "Provider envelope too large" }
     }
     out.put_u32_be(start, len.to_u32())
-    out.push_bytes(raw)
-    out.push_byte(125)
 }
 
 priv fn append_payload(mut out: std.bytes.Bytes, limit: framing.FrameLimit, payload: [u8]) fails { wire.Invalid } {

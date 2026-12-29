@@ -1,0 +1,104 @@
+namespace provider_transport
+
+// A drained frame buffer can move back to the line reader for reuse.
+priv fn retained(s: Session) -> u64 { std.num.max(s.output.cap(), s.lines.reclaimable_bytes()) }
+
+test "idle storage wakes once per large burst and never discards unflushed output" {
+    let s = Session.new(Profile.one_shot(), .{}, 0)
+    let due: Option<u64> = .None
+    reclaim_session(mut s, mut due, 0, true)
+    assert due.is_none()
+    s.output.reserve(KEEP_BYTES + 1)
+    s.output.push_byte(9)
+    reclaim_session(mut s, mut due, 50, true)
+    assert due == .Some(550)
+    reclaim_session(mut s, mut due, 550, false)
+    assert due.is_none() && s.output.len() == 1 && s.output.byte(0) == 9
+    s.clear_output()
+    let capacity = retained(s)
+    assert capacity > KEEP_BYTES
+    reclaim_session(mut s, mut due, 600, false)
+    assert due == .Some(1100)
+    reclaim_session(mut s, mut due, 1000, true)
+    assert due == .Some(1500)
+    reclaim_session(mut s, mut due, 1499, false)
+    assert retained(s) == capacity
+    reclaim_session(mut s, mut due, 1500, false)
+    assert retained(s) <= KEEP_BYTES && due.is_none()
+    reclaim_session(mut s, mut due, 2000, false)
+    assert due.is_none()
+}
+
+test "an idle host releases its receive window and retains incomplete input" {
+    let p = Profile.one_shot()
+    let peer = Endpoint { input: HostInput.new(p) }
+    let raw = std.text.repeat(" ", KEEP_BYTES + 1)
+    let packet = framing.encode_json_frame(p.limit(), "$raw{}")?
+    peer.input.push(packet.view_range(0, packet.len() - 1))
+    reclaim_host(mut peer, 0, false)
+    assert peer.reclaim_at.is_none() && peer.input.pending() == packet.len() - 1
+    peer.input.push(packet.view_range(packet.len() - 1, packet.len()))
+    assert peer.input.next()? is .Some(value) && value.is_object()
+    reclaim_host(mut peer, 10, true)
+    assert peer.reclaim_at == .Some(510)
+    reclaim_host(mut peer, 510, false)
+    assert peer.input.decoder.reclaimable_bytes() == 0 && peer.reclaim_at.is_none()
+}
+
+test "wait interests keep deadlines and control visible under backpressure" {
+    assert wait_ms(.None, 10) == -1
+    assert wait_ms(.Some(30), 10) == 20
+    assert wait_ms(.Some(10), 30) == 0
+    assert wait_ms(.Some(std.u64.MAX), 0) == 2147483647
+    let s = Session.new(Profile.one_shot(), .{}, 0)
+    let ready = interests(s, true, true)
+    assert ready.stdout && ready.stderr && ready.exit && ready.host_input && !ready.host_output && !ready.stdin
+    s.writes.push_back(Write { data: std.bytes.Bytes.new() })
+    assert interests(s, false, false).stdin
+    s.output.push_byte(1)
+    let blocked = interests(s, true, true)
+    assert blocked.host_input && blocked.host_output && blocked.exit
+    assert !blocked.stdin && !blocked.stdout && !blocked.stderr
+    s.exited(.Code(0), 0)
+    s.discard = true
+    s.stderr_closed = true
+    s.closed = true
+    let final = interests(s, false, true)
+    assert final.stdout && !final.exit && !final.stderr && !final.host_output && !final.stdin
+}
+
+test "a partly sent wrapped frame keeps its unsent bytes before a command" {
+    let p = Profile.one_shot()
+    let peer = Endpoint { input: HostInput.new(p) }
+    let s = Session.new(move p, .{}, 0)
+    s.output_start = 100
+    for i in 0..200100 { s.output.push_byte((i % 251).to_u8()) }
+    assert s.output().len() == 200000 && s.output()[0] == 100
+    for sent in [65535u64, 99999] {
+        peer.sent = sent
+        compact(mut peer, mut s)
+        assert peer.sent == sent && s.output_start == 100
+    }
+    peer.sent = 150000
+    compact(mut peer, mut s)
+    assert peer.sent == 0 && s.output().len() == 50000 && s.output()[0] == (150100u64 % 251).to_u8()
+    s.output_start = 7
+    s.clear_output()
+    s.output.push_byte(9)
+    assert std.bytes.eq(s.output(), [9u8])
+}
+
+test "a drained frame buffer is released while a partial line is waiting" {
+    let s = Session.new(Profile.one_shot(), .{}, 0)
+    let at = 0u64
+    assert s.lines.read("partial", mut at, false)?.is_none()
+    s.output.reserve(KEEP_BYTES + 1)
+    s.output.push_byte(9)
+    s.clear_output()
+    assert s.output.cap() > KEEP_BYTES && s.lines.buffered_len() == 7
+    let due: Option<u64> = .None
+    reclaim_session(mut s, mut due, 0, false)
+    assert due == .Some(500)
+    reclaim_session(mut s, mut due, 500, false)
+    assert s.output.cap() <= KEEP_BYTES && s.lines.buffered_len() == 7 && due.is_none()
+}

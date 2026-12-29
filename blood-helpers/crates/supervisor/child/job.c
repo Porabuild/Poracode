@@ -4,10 +4,12 @@
 // Reuse the executor’s single implementation of Win32 quoting and the
 // sorted Unicode environment block. The build stages these files together.
 #include "argv_windows.c"
+#include "receiver_windows.h"
 
 typedef struct {
     DWORD pid;
     HANDLE job, process, input, output, errors;
+    pc_receiver *readers[RECEIVERS];
 } pc_provider;
 
 static int64_t last_error(void) {
@@ -22,6 +24,7 @@ void pc_sup_kill(pc_provider *p) {
 void pc_sup_close(pc_provider *p) {
     if (!p) return;
     if (p->process) pc_sup_kill(p);
+    stop_receivers(p->readers);
     pc_close_handle(&p->input);
     pc_close_handle(&p->output);
     pc_close_handle(&p->errors);
@@ -147,28 +150,81 @@ int64_t pc_sup_write(pc_provider *p, const uint8_t *data, size_t size) {
     return WriteFile(p->input, data, take, &sent, NULL) ? (int64_t)sent : last_error();
 }
 
-static int64_t read_error(void) {
-    DWORD code = GetLastError();
-    if (code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED) return 0;
-    return -(int64_t)(code ? code : ERROR_INVALID_PARAMETER);
-}
-
 int64_t pc_sup_peek(pc_provider *p, uint8_t errors, uint32_t ms) {
     HANDLE pipe = errors ? p->errors : p->output;
     if (!pipe) return 0;
-    ULONGLONG start_time = ms ? GetTickCount64() : 0;
-    for (;;) {
+    pc_receiver **slot = &p->readers[errors ? CHILD_ERRORS : CHILD_OUTPUT];
+    if (!*slot || !(*slot)->armed) {
+        // The owner can read an already available burst directly. Never
+        // peek on a handle while a synchronous read is outstanding.
         DWORD available = 0;
-        if (!PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL)) return read_error();
+        if (!PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL)) return read_result(GetLastError());
         if (available) return available;
-        if (!ms || GetTickCount64() - start_time >= ms) return -(int64_t)ERROR_SEM_TIMEOUT;
-        Sleep(1);
+        if (!ms) return -(int64_t)ERROR_SEM_TIMEOUT;
+        if (!arm_receiver(slot, pipe)) return last_error();
     }
+    return pending_bytes(*slot, ms);
 }
 
 int64_t pc_sup_read(pc_provider *p, uint8_t errors, uint8_t *out, size_t size) {
+    pc_receiver *r = p->readers[errors ? CHILD_ERRORS : CHILD_OUTPUT];
+    if (r && r->armed) return consume_receiver(r, out, size);
     HANDLE pipe = errors ? p->errors : p->output;
     DWORD count = 0;
     // The linear owner is the sole reader. Never ask for more than peeked.
-    return ReadFile(pipe, out, (DWORD)size, &count, NULL) ? (int64_t)count : read_error();
+    return ReadFile(pipe, out, (DWORD)size, &count, NULL) ? (int64_t)count : read_result(GetLastError());
+}
+
+// Only the dedicated framed service consumes host input, after bootstrap.
+// Neither host input nor a pending child read waits for the other to finish.
+int64_t pc_sup_host_read(pc_provider *p, uint8_t *out, size_t size) {
+    if (!size) return -1;
+    pc_receiver **slot = &p->readers[HOST_INPUT];
+    HANDLE source = GetStdHandle(STD_INPUT_HANDLE);
+    // Keep an already available burst on the same thread. A dormant worker
+    // cannot consume bytes between this peek and read.
+    if ((!*slot || !(*slot)->armed) && GetFileType(source) == FILE_TYPE_PIPE) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(source, NULL, 0, NULL, &available, NULL))
+            return read_result(GetLastError()) == 0 ? 0 : -1;
+        if (!available) return -2;
+        DWORD take = size < available ? (DWORD)size : available;
+        DWORD count = 0;
+        if (!ReadFile(source, out, take, &count, NULL))
+            return read_result(GetLastError()) == 0 ? 0 : -1;
+        return count;
+    }
+    if (!arm_receiver(slot, source)) return -1;
+    int64_t result = consume_receiver(*slot, out, size);
+    if (result == -(int64_t)ERROR_SEM_TIMEOUT) return -2;
+    return result < 0 ? -1 : result;
+}
+
+// UPSTREAM(blood/io-child-readiness): wake on requested streams and leader
+// exit. PIPE_NOWAIT writers have no event of their own, so retry a short
+// write after at most one timer tick. An idle reader has no periodic timer.
+int32_t pc_sup_wait(pc_provider *p, uint32_t interests, int32_t timeout_ms) {
+    if (!p || timeout_ms < -1 || (interests & ~63u)) return -ERROR_INVALID_PARAMETER;
+    const uint32_t bits[] = {1, 2, 16};
+    HANDLE source[] = {p->output, p->errors, GetStdHandle(STD_INPUT_HANDLE)};
+    HANDLE events[RECEIVERS + 1];
+    DWORD count = 0;
+    for (DWORD i = 0; i < RECEIVERS; ++i) {
+        if (!(interests & bits[i])) continue;
+        if (!source[i]) return 1;
+        if (!arm_receiver(&p->readers[i], source[i])) return (int32_t)last_error();
+        events[count++] = p->readers[i]->ready;
+    }
+    if (interests & 8) events[count++] = p->process;
+    DWORD delay = timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms;
+    BOOL retry = (interests & (4 | 32)) != 0;
+    if (retry && delay > 1) delay = 1;
+    if (!count) {
+        if (delay == INFINITE) return -ERROR_INVALID_PARAMETER;
+        if (delay) Sleep(delay);
+        return retry;
+    }
+    DWORD result = WaitForMultipleObjects(count, events, FALSE, delay);
+    if (result == WAIT_FAILED) return (int32_t)last_error();
+    return result == WAIT_TIMEOUT ? retry : 1;
 }

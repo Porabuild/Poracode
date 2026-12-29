@@ -173,10 +173,7 @@ priv fn classify(raw: std.json.Value) -> str fails { PiClientError } {
             let _ = required(raw, "toolName", "toolName")?
             kind.to_owned()
         },
-        "agent_end" | "message_end" | "tool_execution_update" | "agent_start" |
-        "compaction_start" | "compaction_end" | "auto_retry_start" | "auto_retry_end" |
-        "agent_settled" | "extension_ui_request" | "entry_appended" => kind.to_owned(),
-        _ => "other"
+        _ => plain_class(kind)
     }
 }
 

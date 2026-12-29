@@ -1,0 +1,133 @@
+namespace supervisor
+
+// Only an admitted, drained batch can be offered. All recipients see the
+// publisher's sequence numbers and byte charges, including after a retry.
+pub linear struct SharedRuntimeBatch {
+    priv payload: std.sync.Shared<RuntimeEventBatch>
+}
+
+// The owner chooses subscribers with the same visibility, in commit order.
+// Keep the original drain_ready for persistence and private projections.
+pub fn RuntimeEventBuffer.drain_shared(buffer: RuntimeEventBuffer, max_events: u64,
+    max_bytes: u64) -> Vec<SharedRuntimeBatch> {
+    let ready = buffer.drain_ready(max_events, max_bytes)
+    let result = Vec.with_capacity<SharedRuntimeBatch>(ready.len())
+    for batch in move ready {
+        result.push_linear(SharedRuntimeBatch { payload: std.sync.Shared.new(move batch) })
+    }
+    result
+}
+
+pub fn SharedRuntimeBatch.read<T>(item: SharedRuntimeBatch, visit: RuntimeEventBatch -> T from {}) -> T from { visit } {
+    item.payload.with(visit)
+}
+
+pub fn SharedRuntimeBatch.close(move item: SharedRuntimeBatch) {
+    let SharedRuntimeBatch { payload } = move item
+    std.sync.Shared.release(move payload)
+}
+
+@derive(Copy)
+priv struct Pending {
+    events: u64 = 0,
+    bytes: u64 = 0
+}
+
+// Two linear stacks make a FIFO without cloning payloads or shifting an
+// array on each take. Transfer a burst only when the older stack is empty.
+priv linear struct Deliveries {
+    threads: Map<str, Pending> = Map.new(),
+    total: Pending = Pending {},
+    incoming: Vec<SharedRuntimeBatch> = Vec.new_linear<SharedRuntimeBatch>(),
+    outgoing: Vec<SharedRuntimeBatch> = Vec.new_linear<SharedRuntimeBatch>()
+}
+
+pub linear struct RuntimeEventSubscription {
+    priv bounds: RuntimeEventBufferLimits,
+    priv state: std.sync.Mutex<Deliveries>
+}
+
+pub fn RuntimeEventSubscription.new(bounds: RuntimeEventBufferLimits) -> RuntimeEventSubscription {
+    RuntimeEventSubscription { bounds, state: std.sync.Mutex.new(Deliveries {}) }
+}
+
+// Disconnect releases unread references without a lock or a wait on the
+// publisher. Already taken batches remain valid until the consumer closes them.
+pub fn RuntimeEventSubscription.close(move subscription: RuntimeEventSubscription) {
+    let RuntimeEventSubscription { state, .. } = move subscription
+    let Deliveries { incoming, outgoing, .. } = std.sync.Mutex.into_inner(move state)
+    Vec.drain_with(move incoming) { move item => SharedRuntimeBatch.close(move item) }
+    Vec.drain_with(move outgoing) { move item => SharedRuntimeBatch.close(move item) }
+}
+
+priv fn reserve_delivery(mut q: Deliveries, limits: RuntimeEventBufferLimits, batch: RuntimeEventBatch)
+    fails { EventBufferError } {
+    let count = batch.events.len()
+    let bytes = batch.estimated_bytes
+    let thread = batch.thread_id
+    let current = q.threads.lookup(thread) ?? Pending {}
+    check_capacity(thread, .Thread, count, bytes, current.events, current.bytes,
+        limits.max_pending_events_per_thread, limits.max_pending_bytes_per_thread)?
+    check_capacity(thread, .Global, count, bytes, q.total.events, q.total.bytes,
+        limits.max_pending_events_global, limits.max_pending_bytes_global)?
+    current.events += count
+    current.bytes += bytes
+    q.threads.insert_str_view(thread, move current)
+    q.total.events += count
+    q.total.bytes += bytes
+}
+
+// Either the entire batch fits or this subscriber stays untouched. The
+// caller retains its original handle and can retry or evict this subscriber.
+pub fn RuntimeEventSubscription.offer(sub: RuntimeEventSubscription, item: SharedRuntimeBatch)
+    fails { EventBufferError } {
+    let result = item.payload.with { batch =>
+        sub.state.with { mut q =>
+            let accepted = try reserve_delivery(mut q, sub.bounds, batch)
+            if accepted.is_ok() {
+                q.incoming.push_linear(SharedRuntimeBatch { payload: item.payload.share() })
+            }
+            accepted
+        }
+    }
+    result?
+}
+
+priv fn debit_delivery(mut q: Deliveries, batch: RuntimeEventBatch) {
+    let count = batch.events.len()
+    let bytes = batch.estimated_bytes
+    q.total.events -= count
+    q.total.bytes -= bytes
+    if q.threads.index_of_str_opt(batch.thread_id) is .Some(index) {
+        let current = q.threads.values_view_mut()
+        current[index].events -= count
+        current[index].bytes -= bytes
+        if current[index].events == 0 { let _ = q.threads.remove(batch.thread_id) }
+    }
+}
+
+priv fn take_delivery(mut q: Deliveries) -> Option<SharedRuntimeBatch> {
+    if q.outgoing.is_empty_linear() {
+        while q.incoming.len_linear() > 0 {
+            let item = q.incoming.pop_linear() catch { NotFound { .. } => break }
+            q.outgoing.push_linear(move item)
+        }
+    }
+    let item = q.outgoing.pop_linear() catch { NotFound { .. } => return .None }
+    item.payload.with { batch => debit_delivery(mut q, batch) }
+    .Some(move item)
+}
+
+pub fn RuntimeEventSubscription.take(sub: RuntimeEventSubscription) -> Option<SharedRuntimeBatch> {
+    sub.state.with { mut q => take_delivery(mut q) }
+}
+
+pub fn RuntimeEventSubscription.pending_events(sub: RuntimeEventSubscription) -> u64 {
+    sub.state.with { mut q => q.total.events }
+}
+
+pub fn RuntimeEventSubscription.pending_bytes(sub: RuntimeEventSubscription) -> u64 {
+    sub.state.with { mut q => q.total.bytes }
+}
+
+pub fn RuntimeEventSubscription.is_empty(sub: RuntimeEventSubscription) -> bool { sub.pending_events() == 0 }

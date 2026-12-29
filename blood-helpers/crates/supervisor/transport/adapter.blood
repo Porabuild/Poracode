@@ -16,6 +16,9 @@ pub struct Profile {
     pub object_lines_only: bool = false,
     pub ignore_malformed: bool = false,
     pub parse_error_reply: Option<str> = .None,
+    // A validated, stateless notification can reuse its original wire line.
+    // None selects normal owned decoding for stateful and rewritten frames.
+    pub relay: Option<fn(std.json.DocNode) -> Option<str>> = .None,
     pub write_failure: str = "provider stdin"
 }
 

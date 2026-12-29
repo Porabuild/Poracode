@@ -11,12 +11,13 @@ from campaign import check_campaign, guards, selected_plan
 from cross import FOREIGN, UNIVERSAL_HOST
 from eligibility import selection
 from inventory import all_groups, resolve, rust_tests
+from live_evidence import check_live
 from measurements import check_benchmarks, check_dispatch_trial, verified_hash
 from native_objects import sources
 from reference import CRATES, RUSTC
 from workspace import VERSION, digest, source_digest
 
-FORMAT = 2
+FORMAT = 3
 
 
 def coverage(links, caught, baseline, *, staged):
@@ -118,8 +119,9 @@ def check_result(result, *, archive=False):
             raise ValueError("benchmark host differs from the qualification host")
     if type(result["staged"]) is not bool:
         raise ValueError("invalid staged-resource declaration")
-    if (result["format"], result["source"], result["blood"], result["rust"]) != (
-        FORMAT,
+    if result.get("format") != FORMAT:
+        raise ValueError("obsolete receipt format, regenerate delivery and latency measurements")
+    if (result["source"], result["blood"], result["rust"]) != (
         source_digest(),
         VERSION,
         RUSTC,
@@ -156,6 +158,8 @@ def check_result(result, *, archive=False):
         check_native(result["native"])
     if result["benchmarks"]:
         check_benchmarks(result["benchmarks"])
+        if result["platform"] == "darwin":
+            check_live(result)
 
 
 def unique_fields(pairs):

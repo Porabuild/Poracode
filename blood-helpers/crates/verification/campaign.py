@@ -85,7 +85,7 @@ def minimum_pairs(group, platform, staged):
         "terminal": 1468,
         "webstream": 355,
         "workflow": 667,
-        "transport": 40 + posix,
+        "transport": 44 + 9 * posix,
         "trees": 735 + 7 * posix,
         # Includes 12 invocations of the independent distro executable.
         "helpers": 46 + 3 * posix + (5 + 2 * posix) * staged,

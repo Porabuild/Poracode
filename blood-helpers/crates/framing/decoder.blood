@@ -17,6 +17,18 @@ pub fn FrameDecoder.limit(d: FrameDecoder) -> FrameLimit { d.limit }
 @budget(max_heap_allocs: 0)
 pub fn FrameDecoder.buffered_len(d: FrameDecoder) -> u64 { d.buffer.len() - d.start }
 
+// Do not invalidate an unread suffix, even a single byte of the next header.
+@budget(max_heap_allocs: 0)
+pub fn FrameDecoder.reclaimable_bytes(d: FrameDecoder) -> u64 {
+    if d.buffered_len() == 0 { d.buffer.cap() } else { 0 }
+}
+
+pub fn FrameDecoder.release_idle(mut d: FrameDecoder, keep: u64) {
+    if d.reclaimable_bytes() <= keep { return }
+    d.buffer = std.bytes.Bytes.new()
+    d.start = 0
+}
+
 pub fn FrameDecoder.push(mut d: FrameDecoder, bytes: [u8]) {
     // When reading and draining at different rates, compact only once the
     // consumed prefix covers the cost of moving the remaining tail.

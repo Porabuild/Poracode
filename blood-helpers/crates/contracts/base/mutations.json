@@ -127,5 +127,47 @@
     "before": "w.closed = true",
     "after": "w.closed = false",
     "tests": ["EOF does not release charges for completed out-of-band replies"]
+  },
+  {
+    "path": "framing/decoder.blood",
+    "before": "if d.reclaimable_bytes() <= keep",
+    "after": "if d.reclaimable_bytes() < keep",
+    "tests": ["a decoder releases idle capacity only after draining all frame bytes"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if b.reclaimable_bytes() <= keep",
+    "after": "if b.reclaimable_bytes() < keep",
+    "tests": ["partial lines survive reclamation and completed lines release reusable scratch"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "let at = b.headroom - head.len()",
+    "after": "let at = b.headroom.saturating_sub(head.len() + 1)",
+    "tests": ["a split line and its envelope become one buffer at every split"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if start == end { return .None }",
+    "after": "if start == end && complete { return .None }",
+    "tests": ["headroom never counts as input and an empty read leaves none behind"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if need <= cap || cap < LARGE_LINE { return }",
+    "after": "if need > 0 { return }",
+    "tests": ["large split lines grow in few steps within the line limit"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": "if drained.is_empty() && b.tail.is_empty()",
+    "after": "if drained.is_empty()",
+    "tests": ["a drained owner buffer returns only when it saves an allocation"]
+  },
+  {
+    "path": "supervisor/streams/lines.blood",
+    "before": ".saturating_add(FIELD_ROOM)",
+    "after": "",
+    "tests": ["the fields around a power-of-two payload take no extra block"]
   }
 ]

@@ -1,0 +1,45 @@
+namespace bench
+
+priv struct Relay {
+    owner: provider_transport.Session,
+    adapter: router.Protocol
+}
+
+priv fn open_relay(name: str, borrowed: bool) -> Relay fails { Invalid } {
+    let binding = router.bind(name) catch { error => fail Invalid { reason: error.reason } }
+    if !borrowed { binding.profile.relay = .None }
+    Relay { owner: provider_transport.Session.new(move binding.profile, .{}, 0), adapter: move binding.protocol }
+}
+
+priv fn forward(mut state: Relay, line: [u8], mut out: Totals) fails { Invalid } {
+    state.owner.line(mut state.adapter, line, 0) catch { error => fail Invalid { reason: error.reason } }
+    let frame = state.owner.output()
+    if frame.len() < line.len() + 5 || std.bytes.load_u32_be(frame, 0).to_u64() + 5 != frame.len() {
+        fail Invalid { reason: "missing relay frame" }
+    }
+    out.sample(frame)
+    out.mix(frame[frame.len() - 6].to_u64())
+    out.items += 1
+    out.bytes += line.len()
+    state.owner.clear_output()
+}
+
+// Four interleaved JSONL streams, each with its own correlation state.
+// Include full validation, dispatch and writing the framed host message.
+priv fn relay_lines(input: [u8], passes: u64, borrowed: bool) -> Totals fails { Invalid } {
+    let owners = [open_relay("acp", borrowed)?, open_relay("codex", borrowed)?,
+        open_relay("muse", borrowed)?, open_relay("pi", borrowed)?]
+    let out = Totals {}
+    for _ in 0..passes {
+        let start = 0u64
+        while start < input.len() {
+            let at = std.bytes.find_byte(input, start, input.len(), 10)
+            if at == input.len() { fail Invalid { reason: "partial relay fixture" } }
+            let i = out.items % 4
+            forward(mut owners[i], input[start..at + 1], mut out)?
+            start = at + 1
+        }
+        if out.items % 4 != 0 { fail Invalid { reason: "partial relay group" } }
+    }
+    out
+}

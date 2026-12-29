@@ -205,7 +205,13 @@ def launch(path: Path, env: dict, case: Fixture | None, passes: int):
     }
 
 
-def evaluate(paths: dict, env: dict, case: Fixture | None, alternate: Fixture | None, runs: int):
+def evaluate(paths: dict, env: dict, case: Fixture | None, alternate: Fixture | None, runs: int, *, modes=None):
+    arms = tuple(modes) if modes else ARMS
+
+    def run(side, sample, count):
+        fixture = sample._replace(name=modes[side]) if modes else sample
+        return launch(paths[side], env, fixture, count)
+
     passes = case.passes if case else 1
     samples = {side: [] for side in paths}
     expected = None
@@ -213,15 +219,15 @@ def evaluate(paths: dict, env: dict, case: Fixture | None, alternate: Fixture | 
     # For each workload, the second warmup changes data without changing shape or length.
     # Require both implementations to notice, even on purely read-only paths.
     for fixture in (case, alternate):
-        pair = [launch(paths[side], env, fixture, 1)["checksum"] for side in ARMS]
+        pair = [run(side, fixture, 1)["checksum"] for side in arms]
         if pair[0] != pair[1] or (case and pair[0] in probes):
             raise ValueError(
                 f"{case.name if case else 'startup'}: unmatched or insensitive warmup checksums {pair}"
             )
         probes.append(pair[0])
     for i in range(runs):
-        for side in ARMS if i % 2 == 0 else ARMS[::-1]:
-            sample = launch(paths[side], env, case, passes)
+        for side in arms if i % 2 == 0 else arms[::-1]:
+            sample = run(side, case, passes)
             if expected is None:
                 expected = sample["checksum"]
             if expected != sample["checksum"]:

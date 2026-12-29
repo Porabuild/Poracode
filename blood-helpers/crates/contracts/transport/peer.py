@@ -78,6 +78,29 @@ while not os.path.exists("release") and time.monotonic() < deadline:
 elif mode == "close":
     source.read()
     Path(sys.argv[2]).write_bytes(b"observed-eof")
+elif mode in {"wake-stdout", "wake-stderr"}:
+    # Remain silent until the owner has parked. The host cannot submit
+    # the next write until it sees this marker from exactly one stream.
+    stream = into if mode == "wake-stdout" else sys.stderr.buffer
+    time.sleep(0.08)
+    stream.write(b"ready")
+    stream.flush()
+    data = source.read()
+    if data != b"x" * (1024 * 1024):
+        sys.exit(4)
+    into.write(b"complete")
+    into.flush()
+elif mode == "exit-only":
+    # A leader can close both pipes before exiting. Keep the host open
+    # until it gets the exit notification, with no command deadline.
+    os.close(1)
+    os.close(2)
+    time.sleep(0.08)
+    os._exit(7)
+elif mode == "wide-stderr":
+    time.sleep(0.08)
+    os.write(2, b"a" * 4095 + "🌙".encode())
+    source.read()
 elif mode == "acp-parse":
     into.write(b"banner\r\n{broken}\n")
     into.flush()

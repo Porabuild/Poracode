@@ -1,0 +1,28 @@
+namespace provider_child
+
+test "readiness for each host and child endpoint uses its own native bit" {
+    assert flags(.{}) == 0
+    assert flags(.{ stdout: true }) == 1
+    assert flags(.{ stderr: true }) == 2
+    assert flags(.{ stdin: true }) == 4
+    assert flags(.{ exit: true }) == 8
+    assert flags(.{ host_input: true }) == 16
+    assert flags(.{ host_output: true }) == 32
+    assert flags(.{ stdout: true, stderr: true, stdin: true, exit: true, host_input: true, host_output: true }) == 63
+}
+
+@target(os: "macos", os: "linux")
+test "a non-native process layer cannot open a readiness transport" {
+    provide { Native, std.sys.Process.Test } {
+        let request = std.sys.command("/bin/false")
+        request.env = .Some([])
+        let result = try StreamChild.spawn(request)
+        match move result {
+            .Err(error) => assert error.kind == .Denied,
+            .Ok(child) => {
+                StreamChild.abort(move child)
+                assert false
+            }
+        }
+    }
+}

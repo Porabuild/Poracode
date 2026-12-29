@@ -61,9 +61,13 @@
   },
   {
     "path": "supervisor/core/event_limits.blood",
-    "before": "pending_events >= max_events",
-    "after": "pending_events > max_events",
-    "tests": ["per_thread_count_cap_refuses_without_queueing", "global_caps_refuse_across_threads"]
+    "before": "count > max_events.saturating_sub(pending_events)",
+    "after": "count > max_events",
+    "tests": [
+      "per_thread_count_cap_refuses_without_queueing",
+      "global_caps_refuse_across_threads",
+      "published batches are admitted atomically with independent thread and global limits"
+    ]
   },
   {
     "path": "supervisor/core/event_limits.blood",
@@ -301,5 +305,11 @@
     "before": "text.byte(first) == 48 || !std.text.is_ascii_digit",
     "after": "!std.text.is_ascii_digit",
     "tests": ["malformed integer spellings cannot enter a serialized event"]
+  },
+  {
+    "path": "supervisor/core/fanout.blood",
+    "before": "if q.outgoing.is_empty_linear()",
+    "after": "if !q.incoming.is_empty_linear()",
+    "tests": ["per subscriber FIFO survives interleaved takes and offers"]
   }
 ]

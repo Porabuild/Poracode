@@ -6,6 +6,7 @@ import os
 import runpy
 import struct
 import subprocess as sp
+import sys
 import tempfile
 from pathlib import Path
 
@@ -123,6 +124,31 @@ def interact(command, scenario, root):
             p.start("wait", timeoutMs=200)
             result = p.through_exit()
             assert result[0]["code"] == "ETIMEDOUT"
+        elif scenario in {"wake-stdout", "wake-stderr"}:
+            p.start(scenario)
+            marker = p.recv()
+            assert marker["kind"] == "terminalOutput" and marker["stream"] == scenario.removeprefix("wake-")
+            assert base64.b64decode(marker["data"], validate=True) == b"ready"
+            p.send({"kind": "write", "writeId": 1, "data": "x" * (1024 * 1024)})
+            assert equivalent(p.recv(), {"kind": "written", "writeId": 1})
+            p.send({"kind": "stdinEnd"})
+            result = grouped([marker, *p.through_exit()])
+            assert result[0]["stdout"].endswith(b"complete")
+            assert result[1] == [{"kind": "exit", "code": 0, "signal": None}]
+        elif scenario == "exit-only":
+            p.start("exit-only")
+            result = p.through_exit()
+            assert result == [{"kind": "exit", "code": 7, "signal": None}]
+        elif scenario == "wide-stderr":
+            p.start("wide-stderr")
+            text = ""
+            while len(text) < 4096:
+                row = p.recv()
+                assert row["kind"] == "stderr" and row["data"]
+                text += row["data"]
+            assert text == "a" * 4095 + "🌙"
+            p.send({"kind": "stdinEnd"})
+            result = [text, *p.through_exit()]
         elif scenario == "descendant":
             p.start("descendant")
             result = p.through_exit()
@@ -242,9 +268,12 @@ def broken_output(command, root):
 
 def check(rust: Path, blood: Path) -> int:
     cases = {
-        "one-shot": ["echo", "graceful", "timeout", "reject", "blocked", "reject-input", "sequence", "descendant"],
+        "one-shot": [
+            "echo", "graceful", "timeout", "reject", "blocked", "reject-input", "sequence", "descendant",
+            "wake-stdout", "wake-stderr", "exit-only",
+        ],
         "acp-terminal": ["terminal"],
-        "acp": ["acp-parse", "acp-duplicate", "acp-stream", "partial"],
+        "acp": ["acp-parse", "acp-duplicate", "acp-stream", "partial", "wide-stderr"],
         "codex": ["codex", "cancel", "expire", "invalid"],
         "pi": ["pi"],
         "muse": ["muse"],
@@ -258,6 +287,17 @@ def check(rust: Path, blood: Path) -> int:
         # Additional owner liveness contract. Do not count as a paired trace.
         stalled_reader = runpy.run_path(str(Path(__file__).with_name("pressure.py")))["stalled_reader"]
         stalled_reader(right, root)
+        if os.name == "posix":
+            launch = runpy.run_path(str(Path(__file__).with_name("launch.py")))
+            launch["isolated"](right, root)
+            launch["script"](left, root, forms=("named", "direct")[: 1 + (sys.platform == "darwin")])
+            launch["script"](right, root)
+            for expected, actual in zip(launch["lookup"](left, root), launch["lookup"](right, root), strict=True):
+                assert expected == actual
+                count += 1
+            for expected, actual in zip(launch["refusals"](left, root), launch["refusals"](right, root), strict=True):
+                assert expected == actual, (expected, actual)
+                count += 1
         for n, data in enumerate(errors()):
             expected, actual = malformed(left, root, data), malformed(right, root, data)
             if not equivalent(expected, actual):

@@ -1,0 +1,69 @@
+namespace bench
+
+// Keep the same observer order, sequence, byte and content checks as the
+// independent queues in routing.blood. Acquire one reference per delivery.
+priv fn deliver_all(owner: supervisor.RuntimeEventBuffer, subs: [supervisor.RuntimeEventSubscription],
+    mut out: Totals) fails { Invalid } {
+    let batches = owner.drain_shared(1000, 1048576)
+    defer Vec.drain_with(move batches) { move item => supervisor.SharedRuntimeBatch.close(move item) }
+    for i in 0..subs.len() {
+        for j in 0..batches.len_linear() {
+            subs[i].offer(batches.view_linear()[j]) catch { error => fail Invalid { reason: error.message() } }
+        }
+    }
+    if !owner.is_empty() { fail Invalid { reason: "pending events" } }
+    for i in 0..subs.len() {
+        while subs[i].take() is .Some(delivery) {
+            defer supervisor.SharedRuntimeBatch.close(move delivery)
+            let valid = delivery.read { batch =>
+                out.sample(batch.thread_id)
+                let present = true
+                for item in batch.events {
+                    out.mix(item.seq)
+                    out.mix(item.bytes)
+                    if streams.str_field(item.event, "delta") is .Some(text) { out.sample(text) }
+                    else { present = false }
+                    out.items += 1
+                }
+                out.bytes += batch.estimated_bytes
+                present
+            }
+            if !valid { fail Invalid { reason: "invalid delta" } }
+        }
+        if !subs[i].is_empty() { fail Invalid { reason: "pending deliveries" } }
+    }
+}
+
+priv fn shared_fanout(input: [u8], passes: u64) -> Totals fails { Invalid } {
+    let fixture = streams.decode_line(input, .Any) catch { error => fail Invalid { reason: error.message } }
+    let .Some(root) = fixture else { fail Invalid { reason: "missing fixture" } }
+    let dispatcher = provider_registry.dispatcher(wire.string(root, "manifests"), false) catch {
+        error => fail Invalid { reason: error.message() }
+    }
+    let .Some(names) = root.get_view("targets") else { fail Invalid { reason: "missing targets" } }
+    let .Some(events) = root.get_view("events") else { fail Invalid { reason: "missing events" } }
+    if names.len() != 64 || events.len() != 64 { fail Invalid { reason: "expected 64 threads" } }
+    let targets = Vec.with_capacity<str>(64)
+    for i in 0..64 {
+        let .Some(name) = names.at_view(i) else { fail Invalid { reason: "missing thread" } }
+        targets.push(name.as_str() ?? "")
+    }
+    let out = Totals {}
+    let owner = supervisor.RuntimeEventBuffer.new(.{})
+    defer supervisor.RuntimeEventBuffer.close(move owner)
+    let subs = Vec.new_linear<supervisor.RuntimeEventSubscription>()
+    defer Vec.drain_with(move subs) { move sub => supervisor.RuntimeEventSubscription.close(move sub) }
+    for _ in 0..4 { subs.push_linear(supervisor.RuntimeEventSubscription.new(.{})) }
+    for round in 0..passes {
+        for index in 0..1000 {
+            let slot = (round * 1000 + index) % 64
+            let name = targets[slot]
+            resolve(dispatcher, name, mut out)?
+            let event = events.at(slot) catch { NotFound { .. } => fail Invalid { reason: "missing event" } }
+            owner.enqueue(name, mut event) catch { error => fail Invalid { reason: error.message() } }
+            if !event.is_null() { fail Invalid { reason: "event not consumed" } }
+        }
+        deliver_all(owner, subs.view_linear(), mut out)?
+    }
+    out
+}

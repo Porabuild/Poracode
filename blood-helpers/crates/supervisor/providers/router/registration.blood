@@ -14,7 +14,8 @@ pub struct Binding { pub profile: provider_transport.Profile, pub protocol: Prot
 
 pub fn bind_acp(move compatibility: acp.Compatibility) -> Binding {
     let profile = provider_transport.Profile { name: "acp", max_line_bytes: streams.MAX_JSON_LINE_BYTES,
-        parse_error_reply: .Some(acp.TRANSPORT_PARSE_ERROR), object_lines_only: true }
+        parse_error_reply: .Some(acp.TRANSPORT_PARSE_ERROR), object_lines_only: true,
+        relay: .Some(streams.rpc_notification) }
     Binding { profile, protocol: .Acp { requests: acp.RequestRegistry.new(), compatibility } }
 }
 
@@ -27,11 +28,12 @@ pub fn bind(name: str) -> Binding fails { wire.Invalid } {
         "acp" => bind_acp(grok.compatibility()),
         "codex" => Binding {
             profile: .{ name: "codex", max_line_bytes: codex.MAX_INPUT_BYTES,
+                relay: .Some(streams.rpc_notification),
                 queue_capacity: codex.MAX_PENDING_REQUESTS, write_failure: "Codex app-server stdin write failed" },
             protocol: .Codex(codex.RpcRegistry.new())
         },
-        "muse" => Binding { profile: .{ name: "muse" }, protocol: .Muse(muse.Transport.new()) },
-        "pi" => Binding { profile: .{ name: "pi", ignore_malformed: true }, protocol: .Pi(pi.Transport.new()) },
+        "muse" => Binding { profile: .{ name: "muse", relay: .Some(muse.notification_class) }, protocol: .Muse(muse.Transport.new()) },
+        "pi" => Binding { profile: .{ name: "pi", ignore_malformed: true, relay: .Some(pi.notification_class) }, protocol: .Pi(pi.Transport.new()) },
         _ => fail wire.Invalid { reason: "Unknown provider" }
     }
 }

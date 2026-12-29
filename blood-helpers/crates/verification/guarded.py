@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import runpy
 import shutil
+import subprocess as sp
 import sys
 from pathlib import Path
 
@@ -172,11 +173,29 @@ def platform_smoke(blood, transport):
     interact = runpy.run_path(str(CRATES / "contracts/transport/cases.py"))["interact"]
     root = blood.root.parent / "pipe-smoke"
     root.mkdir()
-    for action in ("echo", "reject-input", "blocked", "graceful", "timeout", "descendant"):
+    for action in (
+        "echo", "reject-input", "blocked", "graceful", "timeout", "descendant",
+        "wake-stdout", "wake-stderr", "exit-only",
+    ):
         interact([transport, "one-shot"], action, root)
+    interact([transport, "acp"], "wide-stderr", root)
+    if sys.platform in ("darwin", "linux"):
+        launch = runpy.run_path(str(CRATES / "contracts/transport/launch.py"))
+        launch["isolated"]([transport, "one-shot"], root)
+        launch["script"]([transport, "one-shot"], root)
+        if len(list(launch["lookup"]([transport, "one-shot"], root))) != 3:
+            raise ValueError("missing admitted PATH checks")
+        verify_exit_fallback(root)
     stalled_reader = runpy.run_path(str(CRATES / "contracts/transport/pressure.py"))["stalled_reader"]
     stalled_reader([transport, "one-shot"], root)
     print(
-        f"{sys.platform}: stdin EOF, broken pipe, stalled output, timeout and descendant cleanup passed",
+        f"{sys.platform}: pipe and exit readiness, EOF, broken pipe, stalled output, timeout and descendant cleanup passed",
         flush=True,
     )
+
+
+def verify_exit_fallback(root):
+    source = CRATES / "contracts/transport/wait_fallback.c"
+    exe = root / "exit-fallback"
+    sp.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(exe)], check=True)
+    sp.run([exe], check=True, timeout=5)

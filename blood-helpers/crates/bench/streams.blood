@@ -38,10 +38,11 @@ priv fn lines(input: [u8], passes: u64, protocol: bool) -> Totals fails { Invali
     out
 }
 
-priv fn chunks(input: [u8], passes: u64, ansi: bool) -> Totals fails { Invalid } {
+priv fn chunks(input: [u8], passes: u64, ansi: bool, reuse: bool) -> Totals fails { Invalid } {
     let out = Totals {}
     let decoder = terminal.Utf8StreamDecoder.new()
     let strip = terminal.AnsiStripper.new_preserving_layout()
+    let chunk = terminal.AnsiChunk {}
     let text = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => fail Invalid { reason: "invalid UTF-8" } }
     for _ in 0..passes {
         let start = 0u64
@@ -49,7 +50,8 @@ priv fn chunks(input: [u8], passes: u64, ansi: bool) -> Totals fails { Invalid }
             let end = std.num.min(start + 4093, input.len())
             if ansi {
                 end = std.text.floor_char_boundary(text, end)
-                let chunk = strip.push(text[start..end])
+                if reuse { strip.push_reusing(text[start..end], mut chunk) }
+                else { chunk = strip.push(text[start..end]) }
                 out.sample(chunk.text)
                 out.mix(chunk.events.len())
                 for event in chunk.events {

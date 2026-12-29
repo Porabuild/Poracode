@@ -51,12 +51,15 @@ def read_packets(stdout, replies):
 
 
 class Channel:
-    def __init__(self, command, root):
+    def __init__(self, command, root, *, path=None, pass_fds=()):
         self.command = command
         self.mode = command[-1]
         self.root = root
+        env = environment(root)
+        if path is not None:
+            env["PATH"] = str(path)
         self.child = sp.Popen(
-            command, cwd=root, env=environment(root), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE
+            command, cwd=root, env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, pass_fds=pass_fds
         )
         self.replies = queue.Queue(maxsize=32)
         self.thread = threading.Thread(target=read_packets, args=(self.child.stdout, self.replies), daemon=True)
@@ -80,7 +83,7 @@ class Channel:
         self.raw.append(raw)
         return msg
 
-    def start(self, action, *, private=False, **kw):
+    def request(self, action, *, private=False, **kw):
         raw = packet(HELLO)
         for part in (raw[:1], raw[1:4], raw[4:]):
             self.child.stdin.write(part)
@@ -98,8 +101,11 @@ class Channel:
             # Windows Python needs its system directory even in isolated mode.
             value["env"]["SystemRoot"] = os.environ["SystemRoot"]
         if not private:
-            value["cwd"] = str(self.root)
+            value.setdefault("cwd", str(self.root))
         self.send(value)
+
+    def start(self, action, **kw):
+        self.request(action, **kw)
         ready = self.recv()
         assert ready["kind"] == "ready" and type(ready["pid"]) is int and ready["pid"] > 1, ready
         self.ready_pid = ready["pid"]
@@ -158,8 +164,8 @@ def assert_gone(pid):
 
 
 @contextlib.contextmanager
-def exchange(command, root):
-    peer = Channel(command, root)
+def exchange(command, root, **options):
+    peer = Channel(command, root, **options)
     try:
         yield peer
     finally:

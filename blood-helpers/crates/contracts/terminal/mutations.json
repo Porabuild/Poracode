@@ -122,5 +122,23 @@
       "a_peer_reaped_during_stat_does_not_abort_the_session_scan",
       "an_unresolved_session_still_blocks_retirement"
     ]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "else { out.text.clear() }",
+    "after": "else { out.text = \"\" }",
+    "tests": ["warm reusable printable reads allocate no additional heap storage"]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "else { out.events.clear() }",
+    "after": "else { let _ = out.events.len() }",
+    "tests": ["reusable output matches owned chunks across every split and empty read"]
+  },
+  {
+    "path": "terminal/ansi.blood",
+    "before": "if out.events.cap() > 1024",
+    "after": "if out.events.cap() > 8388608",
+    "tests": ["reusable output releases burst storage without truncation"]
   }
 ]

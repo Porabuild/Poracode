@@ -64,6 +64,23 @@ def check_benchmarks(data):
     if images["blood"]["sha256"] == images["rust"]["sha256"]:
         raise ValueError("benchmark images are identical")
     check_workloads(bench, data, bench["ARMS"])
+    check_delivery(data.get("delivery", {}))
+
+
+def check_delivery(data):
+    suite = runpy.run_path(str(CRATES / "bench/delivery.py"))
+    if type(data.get("runs")) is not int or data["runs"] < 13:
+        raise ValueError("incomplete delivery benchmark")
+    verified_hash(data["image_sha256"])
+    arms = suite["ARMS"]
+    modes = suite["MODES"]
+    fixtures = {f.name: f for f in suite["fixtures"]("w")}
+    if set(modes) != set(fixtures):
+        raise ValueError("delivery fixtures differ from available modes")
+    check_workloads(suite["BENCH"], data, arms, expected=set(modes), fixtures=fixtures)
+    for label, run in data["workloads"].items():
+        if run["modes"] != dict(zip(arms, modes[label], strict=True)):
+            raise ValueError(f"{label}: wrong delivery comparison")
 
 
 def check_dispatch_trial(data):
@@ -87,8 +104,9 @@ def check_dispatch_trial(data):
     check_workloads(bench, data, names, expected={"dispatch", "fanout"})
 
 
-def check_workloads(bench, data, arms, expected=None):
-    fixtures = {f.name: f for f in bench["fixtures"]("w")}
+def check_workloads(bench, data, arms, expected=None, *, fixtures=None):
+    if fixtures is None:
+        fixtures = {f.name: f for f in bench["fixtures"]("w")}
     if set(data["workloads"]) != (expected or {"startup", *fixtures}):
         raise ValueError("incomplete set of timed workloads")
     for name, run in data["workloads"].items():

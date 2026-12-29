@@ -14,7 +14,12 @@ def sources(machine):
     if machine == 0x8664:
         project += ["supervisor/child/job.c", "paths/windows.c", "contracts/winres/loader.c"]
     else:
-        project += ["paths/posix.c", "terminal/session_linux.c"]
+        project += [
+            "supervisor/child/launch_posix.c",
+            "supervisor/child/ready_posix.c",
+            "paths/posix.c",
+            "terminal/session_linux.c",
+        ]
     shared = ("tls/http.c", "process/input.c", "crypto/platform.c")
     return [CRATES / src for src in project] + [HELPERS / src for src in shared]
 

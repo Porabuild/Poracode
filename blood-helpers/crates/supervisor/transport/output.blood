@@ -46,11 +46,16 @@ priv fn flush<A: Adapter>(mut peer: Endpoint, mut r: Running<A>) -> bool needs {
     if peer.sent == end {
         r.clear_output()
         peer.sent = 0
-    } else if peer.sent >= 65536 && peer.sent >= end - peer.sent {
-        r.session.output.consume(peer.sent)
-        peer.sent = 0
     }
     true
+}
+
+// Child reads pause until the host drains. Only replies to host commands can
+// grow a partly sent queue, so compact before a command and never per write.
+priv fn compact(mut peer: Endpoint, mut s: Session) {
+    if peer.sent < 65536 || peer.sent < s.output().len() - peer.sent { return }
+    consume_output(mut s, peer.sent)
+    peer.sent = 0
 }
 
 // On terminal failure stop the owned group first. A temporarily full host

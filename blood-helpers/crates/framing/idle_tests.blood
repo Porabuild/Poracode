@@ -1,0 +1,22 @@
+namespace framing
+
+test "a decoder releases idle capacity only after draining all frame bytes" {
+    let d = FrameDecoder.new(.{ max_bytes: 4096 })
+    let packet = encode_json_frame(d.limit(), "{}")?
+    d.push(packet)
+    d.push(packet.view_range(0, 3))
+    assert d.next()? is .Some(.Json(_))
+    assert d.buffered_len() == 3 && d.reclaimable_bytes() == 0
+    d.release_idle(0)
+    assert d.buffered_len() == 3
+    d.push(packet.view_range(3, packet.len()))
+    assert d.next()? is .Some(.Json(data)) && std.bytes.eq(data, b"{}")
+    let before = d.reclaimable_bytes()
+    assert before >= 4096
+    d.release_idle(before)
+    assert d.reclaimable_bytes() == before
+    d.release_idle(before - 1)
+    assert d.buffered_len() == 0 && d.reclaimable_bytes() == 0
+    d.push(packet)
+    assert d.next()? is .Some(.Json(data)) && std.bytes.eq(data, b"{}")
+}

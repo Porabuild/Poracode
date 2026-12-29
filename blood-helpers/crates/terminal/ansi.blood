@@ -139,6 +139,17 @@ pub fn AnsiStripper.push_into(mut s: AnsiStripper, chunk: str, mut out: AnsiChun
     }
 }
 
+// Produce one chunk at a time in caller-owned storage. Discard the previous
+// output, preserving the parser's partial control sequences. Use push_into
+// instead when accumulating several reads into one batch.
+pub fn AnsiStripper.push_reusing(mut s: AnsiStripper, chunk: str, mut out: AnsiChunk) {
+    // Bound the retained scratch after exceptional bursts. Neither threshold
+    // limits the output of the current read.
+    if out.text.len() > 64 * 1024 { out.text = "" } else { out.text.clear() }
+    if out.events.cap() > 1024 { out.events = [] } else { out.events.clear() }
+    s.push_into(chunk, mut out)
+}
+
 pub fn AnsiStripper.push(mut s: AnsiStripper, chunk: str) -> AnsiChunk {
     let out = AnsiChunk {}
     s.push_into(chunk, mut out)

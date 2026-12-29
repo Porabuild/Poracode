@@ -42,9 +42,9 @@ pub fn EventBufferError.message(error: EventBufferError) -> str {
 }
 
 // Compare against remaining room to avoid overflow on custom limits.
-priv fn check_capacity(thread: str, scope: BackpressureScope, bytes: u64,
+priv fn check_capacity(thread: str, scope: BackpressureScope, count: u64, bytes: u64,
     pending_events: u64, pending_bytes: u64, max_events: u64, max_bytes: u64) fails { EventBufferError } {
-    if pending_events >= max_events || bytes > max_bytes.saturating_sub(pending_bytes) {
+    if count > max_events.saturating_sub(pending_events) || bytes > max_bytes.saturating_sub(pending_bytes) {
         fail .Backpressure { thread_id: thread.clone(), scope, pending_events, pending_bytes, max_events, max_bytes }
     }
 }

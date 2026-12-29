@@ -1,0 +1,125 @@
+namespace supervisor
+
+test "batch delivery shares one payload and releases every reference on disconnect" {
+    let owner = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move owner)
+    let _ = owner.append("t", .Bool(true))?
+    let batches = owner.drain_shared(1, 20)
+    defer Vec.drain_with(move batches) { move frame => SharedRuntimeBatch.close(move frame) }
+    assert batches.len_linear() == 1 && owner.is_empty()
+    let item = batches.view_linear()[0]
+    assert item.payload.strong_count() == 1
+    let b = RuntimeEventSubscription.new(.{})
+    defer RuntimeEventSubscription.close(move b)
+    b.offer(item)?
+    {
+        let a = RuntimeEventSubscription.new(.{})
+        defer RuntimeEventSubscription.close(move a)
+        a.offer(item)?
+        assert item.payload.strong_count() == 3
+    }
+    assert item.payload.strong_count() == 2
+    let .Some(got) = b.take() else { assert false; return }
+    assert item.payload.strong_count() == 2
+    assert got.read({ row => row.events[0].seq }) == 1
+    SharedRuntimeBatch.close(move got)
+    assert item.payload.strong_count() == 1
+}
+
+test "published batches are admitted atomically with independent thread and global limits" {
+    let owner = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move owner)
+    for name in ["a", "a", "b"] { let _ = owner.append(name, .Bool(true))? }
+    let batches = owner.drain_shared(10, 64)
+    defer Vec.drain_with(move batches) { move frame => SharedRuntimeBatch.close(move frame) }
+    let a = batches.view_linear()[0]
+    let b = batches.view_linear()[1]
+    let crowded = RuntimeEventSubscription.new(.{ max_pending_events_per_thread: 1 })
+    defer RuntimeEventSubscription.close(move crowded)
+    assert (try crowded.offer(a)) is .Err(.Backpressure { scope: .Thread, pending_events: 0, .. })
+    assert crowded.is_empty()
+    let count = RuntimeEventSubscription.new(.{ max_pending_events_global: 2 })
+    defer RuntimeEventSubscription.close(move count)
+    count.offer(a)?
+    assert (try count.offer(b)) is .Err(.Backpressure { scope: .Global, pending_events: 2, .. })
+    assert count.pending_events() == 2 && count.pending_bytes() == 8
+    let small = RuntimeEventSubscription.new(.{ max_pending_bytes_per_thread: 7 })
+    defer RuntimeEventSubscription.close(move small)
+    assert (try small.offer(a)) is .Err(.Backpressure { scope: .Thread, pending_bytes: 0, .. })
+    let cutoff = RuntimeEventSubscription.new(.{ max_pending_bytes_global: 11 })
+    defer RuntimeEventSubscription.close(move cutoff)
+    cutoff.offer(a)?
+    assert (try cutoff.offer(b)) is .Err(.Backpressure { scope: .Global, pending_bytes: 8, .. })
+    assert cutoff.pending_bytes() == 8 && cutoff.pending_events() == 2
+    let .Some(first) = cutoff.take() else { assert false; return }
+    defer SharedRuntimeBatch.close(move first)
+    assert first.read({ row => row.events[1].seq }) == 2
+    assert cutoff.is_empty()
+    cutoff.offer(b)?
+    assert cutoff.pending_bytes() == 4 && cutoff.pending_events() == 1
+}
+
+test "no receivers still lets the owner retire all committed events" {
+    let owner = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move owner)
+    let _ = owner.append("t", .Null)?
+    let batches = owner.drain_shared(3, 0)
+    assert batches.len_linear() == 1 && owner.pending_bytes() == 0
+    Vec.drain_with(move batches) { move frame => SharedRuntimeBatch.close(move frame) }
+    assert owner.append("t", .Null)?.seq == 2
+}
+
+test "per subscriber FIFO survives interleaved takes and offers" {
+    let owner = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move owner)
+    let sub = RuntimeEventSubscription.new(.{ max_pending_events_per_thread: 2 })
+    defer RuntimeEventSubscription.close(move sub)
+    for i in 1..=4 {
+        let _ = owner.append("t", std.json.Value.from_u64(i))?
+        let batches = owner.drain_shared(1, 1)
+        defer Vec.drain_with(move batches) { move frame => SharedRuntimeBatch.close(move frame) }
+        sub.offer(batches.view_linear()[0])?
+        if i > 1 {
+            let .Some(held) = sub.take() else { assert false; return }
+            defer SharedRuntimeBatch.close(move held)
+            assert held.read({ row => row.events[0].seq }) == i - 1
+            assert sub.pending_events() == 1 && sub.pending_bytes() == 1
+        }
+    }
+    let .Some(last) = sub.take() else { assert false; return }
+    defer SharedRuntimeBatch.close(move last)
+    assert last.read({ row => row.events[0].seq }) == 4 && sub.is_empty()
+}
+
+test "subscriber refusals conserve bytes and references across disconnect" (seed: u64) {
+    let owner = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move owner)
+    let limit = seed % 9
+    let sub = RuntimeEventSubscription.new(.{ max_pending_events_global: limit, max_pending_bytes_global: 72 })
+    defer RuntimeEventSubscription.close(move sub)
+    let pending = std.VecDeque.new<(u64, u64)>()
+    let bytes = 0u64
+    for i in 0..48 {
+        let thread = if i % 2 == 0 { "first" } else { "second" }
+        let queued = owner.append(thread, .Str("🌊-$i"))?
+        let batches = owner.drain_shared(1, 1)
+        defer Vec.drain_with(move batches) { move frame => SharedRuntimeBatch.close(move frame) }
+        let item = batches.view_linear()[0]
+        let accepted = try sub.offer(item)
+        if pending.len() < limit && bytes + queued.bytes <= 72 {
+            assert accepted.is_ok() && item.payload.strong_count() == 2
+            pending.push_back((queued.seq, queued.bytes))
+            bytes += queued.bytes
+        } else {
+            assert accepted is .Err(.Backpressure { scope: .Global, .. }) && item.payload.strong_count() == 1
+        }
+        if i % (seed % 4 + 1) == 0 && pending.pop_front() is .Some(expected) {
+            let .Some(held) = sub.take() else { assert false; return }
+            defer SharedRuntimeBatch.close(move held)
+            let got = held.read { row => (row.events[0].seq, row.estimated_bytes) }
+            assert got == expected
+            bytes -= expected.1
+        }
+        assert sub.pending_events() == pending.len() && sub.pending_bytes() == bytes
+    }
+}

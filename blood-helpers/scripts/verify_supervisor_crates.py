@@ -60,6 +60,9 @@ def parse():
     cli.add_argument(
         "--bench", action="store_true", help="compare optimized binaries on identical generated input"
     )
+    cli.add_argument(
+        "--prior-transport", type=Path, help="also measure an earlier Blood transport driver on macOS"
+    )
     cli.add_argument("--runs", type=int, default=7)
     cli.add_argument("--resources", type=Path, help="resources directory containing the packaged Blood helpers")
     cli.add_argument("--report", type=Path, help="write JSON after successful qualification")
@@ -80,6 +83,8 @@ def parse():
         cli.error("--c-headers requires --cross")
     if args.group and args.bench:
         cli.error("benchmarks require the full package set")
+    if args.prior_transport and (not args.bench or sys.platform != "darwin" or not args.prior_transport.is_file()):
+        cli.error("--prior-transport requires --bench on macOS and an existing release driver")
     if (args.smoke or args.inventory or args.recorded) and (
         args.mutate or args.bench or args.cross or args.report
     ):
@@ -159,7 +164,18 @@ def run(args, work, profile):
         rust = driver(work, [], env, bench=True)
         candidate = b.build("bench.main", work / ("bench-blood" + EXE))
         benchmarks = run_comparison(rust, candidate, args.runs, binary=b.binary)
-        print(json.dumps(benchmarks, indent=2))
+        variants = b.build("bench_delivery.main", work / ("bench-delivery" + EXE))
+        compare_modes = runpy.run_path(str(CRATES / "bench/delivery.py"))["compare"]
+        benchmarks["delivery"] = compare_modes(variants, env, max(13, args.runs))
+        if sys.platform == "darwin":
+            paths = {"rust": reference, "blood": drivers["transport"]}
+            if args.prior_transport:
+                paths["prior"] = args.prior_transport.resolve(strict=True)
+            compare_live = runpy.run_path(str(CRATES / "bench/transport.py"))["compare"]
+            benchmarks["live"] = compare_live(paths, 3)
+            print(json.dumps(benchmarks["live"]["summary"], indent=2))
+        for suite in (benchmarks, benchmarks["delivery"]):
+            print(json.dumps({k: v["median"] for k, v in suite["workloads"].items()}, indent=2))
     if args.mutate:
         selected = selected_plan(links, plan, sys.platform, bool(resources))
         caught = mutations(b, selected, report)

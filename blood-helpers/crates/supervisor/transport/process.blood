@@ -3,12 +3,14 @@ namespace provider_transport
 // A live owner is linear. Closing it always reaps the process group or job,
 // releases unconsumed writer reservations and removes any private cwd.
 pub linear struct Running<A: Discard> {
-    priv child: provider_child.Child,
+    priv child: provider_child.StreamChild,
     priv adapter: A,
     priv session: Session,
     priv temporary: str,
-    priv stdout: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536),
-    priv stderr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192),
+    priv stdout: Vec<u8> = Vec.filled<u8>(65536, 0),
+    priv stderr: Vec<u8> = Vec.filled<u8>(8192, 0),
+    priv reclaim_at: Option<u64> = .None,
+    priv filled: u64 = 0,
     priv cursor: u64 = 0
 }
 
@@ -28,7 +30,7 @@ priv fn launch<A: Adapter>(move cmd: std.sys.Command, move profile: Profile, mov
         }
         cmd.cwd = temporary.clone()
     }
-    let child = provider_child.Child.spawn(cmd, true) catch {
+    let child = provider_child.StreamChild.spawn(cmd) catch {
         error => { cleanup(temporary); fail error }
     }
     let session = Session.new(move profile, options, now)
@@ -60,13 +62,13 @@ pub fn Running.done<A: Adapter>(r: Running<A>) -> bool { r.session.done() }
 pub fn Running.output<A: Adapter>(r: Running<A>) -> [u8] from { r } { r.session.output() }
 pub fn Running.clear_output<A: Adapter>(mut r: Running<A>) { r.session.clear_output() }
 pub fn Running.next_deadline<A: Adapter>(r: Running<A>) -> Option<u64> {
-    r.session.next_deadline(r.adapter)
+    earlier(r.session.next_deadline(r.adapter), r.reclaim_at)
 }
 
 pub fn Running.close<A: Adapter>(move r: Running<A>) needs { std.sys.Process, std.sys.Fs, provider_child.Native } {
     let Running { child, session, adapter, temporary, .. } = move r
     session.release(mut adapter)
-    provider_child.Child.abort(move child)
+    provider_child.StreamChild.abort(move child)
     cleanup(temporary)
 }
 

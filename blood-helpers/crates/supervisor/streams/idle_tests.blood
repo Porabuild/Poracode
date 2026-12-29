@@ -1,0 +1,20 @@
+namespace streams
+
+test "partial lines survive reclamation and completed lines release reusable scratch" {
+    let reader = LineBuffer.new(8192)
+    let at = 0u64
+    let text = std.text.repeat("A", 4096)
+    assert reader.read(text, mut at, false)?.is_none()
+    assert reader.buffered_len() == 4096 && reader.reclaimable_bytes() == 0
+    reader.release_idle(0)
+    at = 0
+    let .Some(line) = reader.read("\nnext\n", mut at, false)? else { assert false; return }
+    assert at == 1 && line.len() == 4097 && line[0] == 65 && line[4096] == 10
+    let before = reader.reclaimable_bytes()
+    assert before >= 4097
+    reader.release_idle(before)
+    assert reader.reclaimable_bytes() == before
+    reader.release_idle(1024)
+    assert reader.reclaimable_bytes() == 0 && reader.buffered_len() == 0
+    assert reader.read("\nnext\n", mut at, false)? is .Some(rest) && std.bytes.eq(rest, b"next\n")
+}

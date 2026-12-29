@@ -1,0 +1,33 @@
+namespace provider_transport
+
+// Retain ordinary bursts. A large message schedules one housekeeping wake
+// after the burst, with no recurring timer on an idle transport.
+priv const KEEP_BYTES: u64 = 256 * 1024
+priv const QUIET_MS: u64 = 500
+
+@budget(max_heap_allocs: 0)
+priv fn due_to_release(mut deadline: Option<u64>, now: u64, progress: bool, large: bool) -> bool {
+    if !large { deadline = .None; return false }
+    if progress || deadline.is_none() {
+        deadline = .Some(now.saturating_add(QUIET_MS))
+        return false
+    }
+    if !reached(deadline, now) { return false }
+    deadline = .None
+    true
+}
+
+priv fn reclaim_session(mut s: Session, mut deadline: Option<u64>, now: u64, progress: bool) {
+    let output = s.output.cap() > KEEP_BYTES && (progress || s.output.is_empty())
+    let large = output || s.lines.reclaimable_bytes() > KEEP_BYTES
+    if !due_to_release(mut deadline, now, progress, large) { return }
+    s.lines.release_idle(KEEP_BYTES)
+    if s.output.is_empty() && s.output.cap() > KEEP_BYTES { s.output = std.bytes.Bytes.new() }
+}
+
+priv fn reclaim_host(mut peer: Endpoint, now: u64, progress: bool) {
+    let large = peer.input.decoder.reclaimable_bytes() > KEEP_BYTES
+    if due_to_release(mut peer.reclaim_at, now, progress, large) {
+        peer.input.decoder.release_idle(KEEP_BYTES)
+    }
+}

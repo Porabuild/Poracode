@@ -62,11 +62,14 @@ pub fn Child.abort(move child: Child) needs { std.sys.Process, Native } {
 }
 
 pub fn Child.signal(child: Child, code: i32) needs { std.sys.ProcSys, Native } {
+    signal_group(child.process_id, child.job, code)
+}
+
+priv fn signal_group(pid: u32, job: i64, code: i32) needs { std.sys.ProcSys, Native } {
     if std.os.target() is .Windows {
-        Native.kill(child.job)
+        Native.kill(job)
         return
     }
-    let pid = child.pid()
     if pid <= 1 || pid > 2147483647 { return }
     let _ = std.sys.ProcSys.send_signal(0 - pid.to_i32(), code) catch { std.os.Errno { .. } => return }
 }
@@ -74,13 +77,17 @@ pub fn Child.signal(child: Child, code: i32) needs { std.sys.ProcSys, Native } {
 // Peek, never reap. The leader must pin its identity until the final group
 // signal, even if a descendant is the only writer on either pipe.
 pub fn Child.status(child: Child) -> Option<Exit> needs { Native, std.sys.ProcSys } fails { std.sys.IoError } {
+    process_status(child.process_id, child.job)?
+}
+
+priv fn process_status(pid: u32, job: i64) -> Option<Exit> needs { Native, std.sys.ProcSys } fails { std.sys.IoError } {
     if std.os.target() is .Windows {
-        let code = Native.status(child.job)
+        let code = Native.status(job)
         if code == -1 { return .None }
         if code < 0 { fail std.sys.io(.Invalid, "child status") }
         return .Some(Exit.from_windows(code.to_u32()))
     }
-    let .Some(status) = std.sys.peek_child_exit(child.process_id.to_i32())? else { return .None }
+    let .Some(status) = std.sys.peek_child_exit(pid.to_i32())? else { return .None }
     let exit: Exit = match status {
         .Code(n) => .Code(n.to_i64()),
         .Signal(n) => .Signal(n),

@@ -3,34 +3,42 @@ namespace provider_transport
 // One dedicated stdin/stdout endpoint per child. A multi-child host calls
 // Running.poll directly and multiplexes its own framed I/O instead.
 priv struct Endpoint {
-    decoder: HostInput,
+    input: HostInput,
     bytes: Vec<u8> = Vec.filled<u8>(65536, 0),
     sent: u64 = 0,
     drain_by: Option<u64> = .None,
+    reclaim_at: Option<u64> = .None,
     ended: bool = false
 }
 
-priv fn receive(mut peer: Endpoint, delay: i32) -> Option<std.json.Value>
-    needs { childio.Input } fails { wire.Invalid } {
-    if peer.ended { return .None }
-    if peer.decoder.next()? is .Some(message) { return .Some(message) }
-    let count = childio.Input.read(delay, mut peer.bytes.slice_mut(0, peer.bytes.len()))
+priv fn feed_host(mut peer: Endpoint, count: i64) -> Option<std.json.Value> fails { wire.Invalid } {
     if count == -2 { return .None }
     if count < 0 { fail bad_frame("stdin read failed") }
     if count == 0 {
         peer.ended = true
-        if peer.decoder.pending() > 0 { fail bad_frame("failed to fill whole buffer") }
+        if peer.input.pending() > 0 { fail bad_frame("failed to fill whole buffer") }
         return .None
     }
-    peer.decoder.push(peer.bytes[0..count.to_u64()])
-    peer.decoder.next()?
+    peer.input.push(peer.bytes[0..count.to_u64()])
+    peer.input.next()?
 }
 
 priv fn read_bootstrap(mut peer: Endpoint) -> Option<std.json.Value> needs { childio.Input } fails { wire.Invalid } {
+    if peer.input.next()? is .Some(message) { return .Some(message) }
     while !peer.ended {
-        if receive(mut peer, -1)? is .Some(message) { return .Some(message) }
+        let n = childio.Input.read(-1, mut peer.bytes.slice_mut(0, peer.bytes.len()))
+        if feed_host(mut peer, n)? is .Some(message) { return .Some(message) }
     }
     .None
+}
+
+priv fn receive(mut peer: Endpoint, mut child: provider_child.StreamChild) -> Option<std.json.Value>
+    needs { childio.Input, provider_child.Native } fails { wire.Invalid } {
+    if peer.input.next()? is .Some(message) { return .Some(message) }
+    let bytes = peer.bytes.slice_mut(0, peer.bytes.len())
+    let n = if std.os.target() is .Windows { child.read_host_windows(mut bytes) }
+        else { childio.Input.read(0, mut bytes) }
+    feed_host(mut peer, n)?
 }
 
 priv fn send(limit: framing.FrameLimit, value: std.json.Value) needs { std.sys.Stdio }
@@ -51,7 +59,6 @@ priv fn refuse(limit: framing.FrameLimit, reply: std.json.Value) -> u8 needs { s
 priv fn transfer<A: Adapter>(mut peer: Endpoint, mut r: Running<A>)
     needs { std.sys.Clock, std.sys.Process, HostOutput, childio.Input, std.sys.ProcSys, provider_child.Native }
     fails { std.sys.IoError, wire.Invalid } {
-    let idle: u64 = 0
     loop {
         let now = wire.milliseconds()
         let moved = !r.done() && r.poll(now)?
@@ -59,19 +66,14 @@ priv fn transfer<A: Adapter>(mut peer: Endpoint, mut r: Running<A>)
         if wrote { moved = true }
         if r.done() && r.output().is_empty() { break }
         if drain_expired(mut peer, r.session, wrote, now) { fail std.sys.io(.TimedOut, "host output") }
-        // Never delay an already available child event. The polling interval
-        // is capped by the next RPC expiry, even without outside traffic.
-        let delay = if moved { 0u64 } else { idle }
-        if earlier(r.next_deadline(), peer.drain_by) is .Some(deadline) {
-            delay = std.num.min(delay, deadline.saturating_sub(wire.milliseconds()))
-        }
-        if peer.ended {
-            if delay > 0 { std.sys.Clock.sleep(std.time.millis(delay.to_i64())) }
-        } else {
-            let item = receive(mut peer, delay.to_i32())?
+        // A complete command may already be buffered from the previous read.
+        // Consume one per turn, then let the child and its timers run again.
+        if peer.ended { reclaim_host(mut peer, now, false) }
+        else {
+            let item = receive(mut peer, mut r.child)?
+            reclaim_host(mut peer, now, item.is_some())
             if peer.ended {
                 if r.host_closed(wire.milliseconds()) { break }
-                idle = 0
                 continue
             }
             if move item is .Some(command) {
@@ -84,12 +86,12 @@ priv fn transfer<A: Adapter>(mut peer: Endpoint, mut r: Running<A>)
                         fail wire.Invalid { reason: "provider output queue is full" }
                     }
                 }
+                compact(mut peer, mut r.session)
                 r.command(move command, wire.milliseconds())?
-                idle = 0
                 continue
             }
         }
-        idle = if moved { 0 } else { std.num.min(16u64, 1 + idle * 2) }
+        if !moved { wait_endpoint(mut r, peer)? }
     }
 }
 
@@ -97,7 +99,7 @@ pub fn serve<A: Adapter>(move profile: Profile, move adapter: A) -> u8
     needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process,
         childio.Input, std.sys.ProcSys, std.os.Libc, provider_child.Native, HostOutput } {
     let limit = profile.limit()
-    let peer = Endpoint { decoder: HostInput.new(profile) }
+    let peer = Endpoint { input: HostInput.new(profile) }
     let .Some(hello) = (read_bootstrap(mut peer) catch { wire.Invalid { .. } => return 1 }) else { return 0 }
     if !valid_hello(hello) {
         return refuse(limit, error_frame("invalid host hello"))

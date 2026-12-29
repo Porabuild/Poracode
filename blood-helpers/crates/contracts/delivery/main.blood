@@ -1,0 +1,5 @@
+namespace bench_delivery
+
+// UPSTREAM(blood/entry-capabilities): a release entry can use capabilities
+// only when its function is called main, so this image has its own package.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } { bench.delivery() }

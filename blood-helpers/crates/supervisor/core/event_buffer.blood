@@ -51,9 +51,9 @@ priv fn admit_event<T>(mut state: BufferState, bounds: RuntimeEventBufferLimits,
         let q = state.threads.values_view()[i]
         (q.events.len(), q.bytes)
     } else { (0u64, 0u64) }
-    check_capacity(thread, .Thread, bytes, count, used,
+    check_capacity(thread, .Thread, 1, bytes, count, used,
         bounds.max_pending_events_per_thread, bounds.max_pending_bytes_per_thread)?
-    check_capacity(thread, .Global, bytes, state.pending_events, state.pending_bytes,
+    check_capacity(thread, .Global, 1, bytes, state.pending_events, state.pending_bytes,
         bounds.max_pending_events_global, bounds.max_pending_bytes_global)?
     if state.sequence == std.u64.MAX { fail .Unserializable("event sequence is exhausted") }
     let slot = if index is .Some(i) { i } else {
