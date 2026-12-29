@@ -1,0 +1,266 @@
+/// Session state, host effects, and pending async request bookkeeping for edit
+/// context-menu actions. Effects are data for the desktop/web adapter; the
+/// engine never touches the DOM, system clipboard, or client bridge.
+namespace state
+
+priv const EA_PENDING_CUT: str = "cut"
+priv const EA_PENDING_COPY_EDITABLE: str = "copy-editable"
+priv const EA_PENDING_COPY_PAGE: str = "copy-page"
+priv const EA_PENDING_PASTE_INPUT: str = "paste-input"
+priv const EA_PENDING_PASTE_RICH: str = "paste-rich"
+priv const EA_PENDING_DELETE_INPUT: str = "delete-input"
+priv const EA_PENDING_DELETE_RICH: str = "delete-rich"
+priv const EA_PENDING_CLEAR_INPUT: str = "clear-input"
+priv const EA_PENDING_CLEAR_RICH: str = "clear-rich"
+priv const EA_PENDING_SELECT_ALL_RICH: str = "select-all-rich"
+priv const EA_PENDING_RICH_INSERT: str = "rich-insert"
+priv const EA_PENDING_PASTE_EVENT: str = "paste-event"
+priv const EA_PENDING_CLIPBOARD_INPUT_PASTE: str = "clipboard-input-paste"
+priv const EA_PENDING_CLIPBOARD_RICH_PASTE: str = "clipboard-rich-paste"
+priv const EA_PENDING_CLIPBOARD_INPUT_PASTE_PLAIN: str = "clipboard-input-paste-plain"
+priv const EA_PENDING_CLIPBOARD_RICH_PASTE_PLAIN: str = "clipboard-rich-paste-plain"
+priv const EA_PENDING_HOST_EMOJI: str = "host-emoji"
+priv const EA_PENDING_HOST_APP_BROWSER: str = "host-app-browser"
+priv const EA_PENDING_HOST_SYSTEM_BROWSER: str = "host-system-browser"
+priv const EA_PENDING_HOST_SIDE_CHAT: str = "host-side-chat"
+
+/// Connection/owner identity that fences pending asynchronous edit actions.
+pub struct EditActionsOwner {
+    pub host: str = ""
+    pub endpoint: str = ""
+    pub nonce: str = ""
+    pub epoch: u64 = 0
+}
+
+/// User-visible notice produced by a rejected asynchronous action.
+pub struct EditActionsNotice {
+    pub danger: bool = true
+    pub text: str = ""
+}
+
+/// Ordered host/DOM operations emitted for actions.
+pub enum EditActionEffect {
+    /// Execute a native editing command (`undo`, `redo`, `cut`, `copy`, `paste`,
+    /// `delete`, `selectAll`, or `insertText` with a value).
+    Command { ticket: u64, command: str, value: str, has_value: bool }
+    /// Copy text through the clipboard adapter (with its own hidden-field fallback).
+    WriteClipboard { text: str }
+    /// Ask the clipboard adapter to read text and reply with `edit_actions_complete_clipboard`.
+    ReadClipboard { ticket: u64 }
+    /// Focus an editable owner.
+    FocusEditable { key: str }
+    /// Restore an input/textarea selection from the menu snapshot; offsets are UTF-16 code units.
+    RestoreInputSelection { key: str, start: u64, end: u64, direction: str }
+    /// Restore a contenteditable selection range from the menu snapshot; offsets are UTF-16 code units.
+    RestoreRichSelection { key: str, start: u64, end: u64 }
+    /// Collapse a contenteditable selection at the end of its text; offset is UTF-16 code units.
+    CollapseRichSelection { key: str, offset: u64 }
+    /// Restore the page selection before copying page text; keyed by generation and opaque Range handle.
+    RestorePageSelection { generation: u64, handle: str, text: str }
+    /// Replace an input/textarea UTF-16 range, dispatch a bubbling `input` event, and set the UTF-16 caret.
+    ReplaceInputRange { key: str, start: u64, end: u64, insert: str, value: str, caret: u64 }
+    /// Select all input/textarea text and set the UTF-16 selection range.
+    SelectAllInput { key: str, start: u64, end: u64 }
+    /// Select all contents of a contenteditable owner.
+    SelectRichContents { key: str }
+    /// Select all contents of the page text block; keyed by generation and root handle.
+    SelectPageContents { generation: u64, handle: str, text: str }
+    /// Delegate undo to the registered rich-editor controller.
+    ControllerUndo { key: str }
+    /// Delegate redo to the registered rich-editor controller.
+    ControllerRedo { key: str }
+    /// Delegate selected-range deletion to the registered controller.
+    ControllerDeleteSelection { key: str, start: u64, end: u64 }
+    /// Delegate plain-text paste to the registered controller.
+    ControllerPastePlainText { key: str, text: str }
+    /// Delegate clearing to the registered controller.
+    ControllerClear { key: str }
+    /// Delegate voice-input toggling to the registered controller.
+    ControllerToggleVoice { key: str }
+    /// Delete a contenteditable UTF-16 range with an input event.
+    DeleteRichRange { key: str, start: u64, end: u64, value: str, input_type: str }
+    /// Insert text into a contenteditable UTF-16 range with an input event.
+    InsertRichText { key: str, start: u64, end: u64, text: str, value: str, input_type: str }
+    /// Replace contenteditable children with empty content and dispatch an input event.
+    ClearRichContent { key: str, input_type: str }
+    /// Dispatch a cancelable clipboard `paste` event carrying plain text.
+    DispatchPasteEvent { ticket: u64, key: str, text: str }
+    /// Ask the native shell bridge to open the OS emoji panel.
+    ShowEmojiPanel { ticket: u64 }
+    /// Ask the native browser bridge to create and reveal a tab.
+    OpenInAppBrowser { ticket: u64, url: str, activate: bool, reveal: bool }
+    /// Open a URL through the browser client (`openExternal`) or native shell (`openExternalNative`).
+    OpenInSystemBrowser { ticket: u64, url: str, method: str }
+    /// Open the linked review-pull-request view for a thread.
+    OpenReviewPullRequest { url: str, thread_id: str }
+    /// Ask the side-chat action owner to append the quote to the side composer.
+    AddSelectionToSideChat { ticket: u64, thread_id: str, text: str }
+    /// Signal that a selection quote was queued for the thread composer.
+    EnqueueComposer { thread_id: str, text: str }
+    /// Request keyboard focus for a thread composer.
+    FocusComposer { thread_id: str }
+    /// Show a danger toast for a rejected host action.
+    ToastDanger { message: str }
+}
+
+/// One pending asynchronous request or native-command continuation.
+pub struct EditActionsPending {
+    pub ticket: u64 = 0
+    pub kind: str = ""
+    pub owner: EditActionsOwner = EditActionsOwner {}
+    pub target_key: str = ""
+    /// Snapshot selection/range start in UTF-16 code units.
+    pub start: u64 = 0
+    /// Snapshot selection/range end in UTF-16 code units.
+    pub end: u64 = 0
+    pub direction: str = "none"
+    pub range_present: bool = false
+    pub before_value: str = ""
+    pub before_html: str = ""
+    pub text: str = ""
+    pub thread_id: str = ""
+    pub url: str = ""
+    pub controller: protocol.EditControllerSnapshot = protocol.EditControllerSnapshot {}
+}
+
+/// Portable edit-menu session across one or more right-clicks and replies.
+pub struct EditActionsSession {
+    pub owner: EditActionsOwner = EditActionsOwner {}
+    pub request: Option<protocol.EditContextMenu> = .None
+    pub live: Option<protocol.EditEditableState> = .None
+    pub effects: Vec<EditActionEffect> = []
+    pub pending: Vec<EditActionsPending> = []
+    pub notices: Vec<EditActionsNotice> = []
+    pub inbox: ComposerInbox = ComposerInbox {}
+    pub page_selection_text: str = ""
+    pub focused_composer: str = ""
+    pub menu_generation: u64 = 0
+    pub page_selection_handle: str = ""
+    pub select_all_root_handle: str = ""
+    pub next_ticket: u64 = 1
+    pub revision: u64 = 0
+}
+
+/// True when two owner identities have equal host, endpoint, nonce, and epoch.
+pub fn edit_actions_owner_matches(a: EditActionsOwner, b: EditActionsOwner) -> bool {
+    a.host == b.host && a.endpoint == b.endpoint && a.nonce == b.nonce && a.epoch == b.epoch
+}
+
+/// True when the owner identity carries a host, endpoint, nonce, and nonzero epoch.
+pub fn edit_actions_owner_valid(owner: EditActionsOwner) -> bool {
+    !owner.host.is_empty() && !owner.endpoint.is_empty() && !owner.nonce.is_empty() &&
+        owner.epoch > 0
+}
+
+/// Binds the session to its current connection identity. Replacing the owner
+/// drops pending receipts so no stale completion can run against the new client.
+pub fn edit_actions_bind(mut s: EditActionsSession, owner: EditActionsOwner) -> bool {
+    if !edit_actions_owner_matches(s.owner, owner) {
+        s.pending.clear()
+        s.owner = owner.clone()
+        s.revision += 1
+    }
+    edit_actions_owner_valid(s.owner)
+}
+
+/// True when a live editable can be mutated by an action.
+pub fn edit_actions_live_mutable(live: protocol.EditEditableState) -> bool {
+    if !live.connected { return false }
+    if live.kind == "input" { return !live.disabled && !live.read_only }
+    if live.kind == "contenteditable" {
+        return live.contenteditable != "false" && !live.aria_disabled && !live.aria_readonly
+    }
+    false
+}
+
+priv fn ea_live_from_input(
+    input: protocol.EditContextInput,
+    menu: protocol.EditContextMenu,
+) -> Option<protocol.EditEditableState> {
+    let .Some(target) = menu.editable.clone() else { return .None }
+    let .Some(candidate) = input.editable.clone() else { return .None }
+    if target.kind == "input" {
+        return .Some(protocol.EditEditableState {
+            key: target.key, kind: "input", field_kind: target.field_kind,
+            input_type: target.input_type, value: candidate.value, html: "",
+            connected: candidate.connected, disabled: candidate.disabled,
+            read_only: candidate.read_only, aria_disabled: false, aria_readonly: false,
+            contenteditable: "true", start: target.start, end: target.end,
+            direction: target.direction, selection_inside: true, focused: candidate.focused,
+        })
+    }
+    .Some(protocol.EditEditableState {
+        key: target.key, kind: "contenteditable", field_kind: "contenteditable",
+        input_type: "text", value: candidate.text, html: candidate.html,
+        connected: candidate.connected, disabled: false, read_only: false,
+        aria_disabled: candidate.aria_disabled, aria_readonly: candidate.aria_readonly,
+        contenteditable: candidate.contenteditable, start: target.start, end: target.end,
+        direction: "none", selection_inside: target.range_present, focused: candidate.focused,
+    })
+}
+
+/// Resolves and opens the context menu for `input`, capturing the live editable
+/// mirror used by subsequent actions. Returns false and leaves the current menu
+/// untouched when the target should keep its own menu.
+pub fn edit_actions_open(mut s: EditActionsSession, input: protocol.EditContextInput) -> bool {
+    let .Some(menu) = edit_actions_resolve(input) else { return false }
+    let live = ea_live_from_input(input, menu)
+    s.live = live
+    s.menu_generation = menu.generation
+    s.select_all_root_handle = menu.select_all_root_handle.clone()
+    if menu.page_selection is .Some(selection) {
+        s.page_selection_text = selection.text.clone()
+        s.page_selection_handle = selection.handle.clone()
+    } else {
+        s.page_selection_text = ""
+        s.page_selection_handle = ""
+    }
+    s.request = .Some(menu)
+    s.revision += 1
+    true
+}
+
+/// Removes and returns the accumulated adapter effects.
+pub fn edit_actions_take_effects(mut s: EditActionsSession) -> Vec<EditActionEffect> {
+    std.mem.replace(mut s.effects, [])
+}
+
+/// Removes and returns the accumulated danger notices.
+pub fn edit_actions_take_notices(mut s: EditActionsSession) -> Vec<EditActionsNotice> {
+    std.mem.replace(mut s.notices, [])
+}
+
+/// Number of unresolved pending requests.
+pub fn edit_actions_pending_count(s: EditActionsSession) -> u64 {
+    s.pending.len()
+}
+
+/// Allocates the next request ticket for this session.
+pub fn edit_actions_next_ticket(mut s: EditActionsSession) -> u64 {
+    let ticket = s.next_ticket
+    s.next_ticket += 1
+    ticket
+}
+
+/// Takes a pending request after checking ticket ownership and target identity.
+pub fn edit_actions_take_pending(
+    mut s: EditActionsSession,
+    ticket: u64,
+) -> Option<EditActionsPending> {
+    let index = s.pending.find_index { item => item.ticket == ticket }
+    let .Some(at) = index else { return .None }
+    let .Some(pending) = s.pending.try_remove(at) else { return .None }
+    if !edit_actions_owner_matches(pending.owner, s.owner) { return .None }
+    if !pending.target_key.is_empty() {
+        let .Some(live) = s.live.clone() else { return .None }
+        if live.key != pending.target_key { return .None }
+    }
+    .Some(pending)
+}
+
+/// Appends a danger notice and its toast effect.
+pub fn edit_actions_push_danger(mut s: EditActionsSession, message: str) {
+    s.notices.push(EditActionsNotice { danger: true, text: message.clone() })
+    s.effects.push(EditActionEffect.ToastDanger { message: message.clone() })
+    s.revision += 1
+}

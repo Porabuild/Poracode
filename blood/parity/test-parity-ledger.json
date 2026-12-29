@@ -5091,9 +5091,15 @@
         "does not replace a menu that already handled the click",
         "does not open from a touch-only pointer"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["edit-actions-EditContextMenuHost-2-integration"],
+        "2": ["edit-actions-EditContextMenuHost-2-integration"],
+        "3": ["edit-actions-EditContextMenuHost-2-integration"],
+        "4": ["edit-actions-EditContextMenuHost-2-integration"],
+        "6": ["edit-actions-EditContextMenuHost-2-integration"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/EffortContextMenu/EffortContextMenu.test.tsx",
@@ -5893,9 +5899,36 @@
         "shows a toast when opening the OS emoji panel rejects",
         "copies a page selection and opens a link"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["edit-actions-editContextMenu-1-covered"],
+        "2": ["edit-actions-editContextMenu-1-covered"],
+        "3": ["edit-actions-editContextMenu-1-covered"],
+        "4": ["edit-actions-editContextMenu-1-covered"],
+        "5": ["edit-actions-editContextMenu-1-covered"],
+        "6": ["edit-actions-editContextMenu-1-covered"],
+        "7": ["edit-actions-editContextMenu-1-covered"],
+        "8": ["edit-actions-editContextMenu-1-covered"],
+        "9": ["edit-actions-editContextMenu-1-covered"],
+        "10": ["edit-actions-editContextMenu-1-covered"],
+        "11": ["edit-actions-editContextMenu-1-covered"],
+        "12": ["edit-actions-editContextMenu-1-covered"],
+        "13": ["edit-actions-editContextMenu-1-covered"],
+        "14": ["edit-actions-editContextMenu-1-covered"],
+        "15": ["edit-actions-editContextMenu-1-covered"],
+        "16": ["edit-actions-editContextMenu-1-covered"],
+        "17": ["edit-actions-editContextMenu-1-covered"],
+        "18": ["edit-actions-editContextMenu-1-covered"],
+        "19": ["edit-actions-editContextMenu-1-covered"],
+        "20": ["edit-actions-editContextMenu-1-covered"],
+        "21": ["edit-actions-editContextMenu-1-covered"],
+        "22": ["edit-actions-editContextMenu-1-covered"],
+        "23": ["edit-actions-editContextMenu-1-covered"],
+        "24": ["edit-actions-editContextMenu-1-covered"],
+        "25": ["edit-actions-editContextMenu-1-covered"],
+        "26": ["edit-actions-editContextMenu-1-covered"]
+      },
+      "verifiedCases": 26,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/effortLabel.test.ts",

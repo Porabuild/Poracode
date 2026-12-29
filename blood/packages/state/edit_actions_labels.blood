@@ -1,0 +1,107 @@
+/// Exact localized labels, shortcut hints, and menu-item projection for the
+/// edit context menu. Msgids mirror the renderer host and resolve through the
+/// supplied catalog.
+namespace state
+
+/// Exact localized msgid for one edit action; active voice input uses the stop label.
+pub fn edit_actions_label_key(action_id: str, active: bool) -> str {
+    match action_id {
+        "emoji" => "Emoji",
+        "voice-input" => if active { "Stop voice input" } else { "Start voice input" },
+        "undo" => "Undo",
+        "redo" => "Redo",
+        "cut" => "Cut",
+        "copy" => "Copy",
+        "paste" => "Paste",
+        "paste-plain" => "Paste as plain text",
+        "delete" => "Delete",
+        "select-all" => "Select all",
+        "clear" => "Clear",
+        "review-pr" => "Review PR",
+        "open-in-app-browser" => "Open in Poracode browser",
+        "open-in-system-browser" => "Open in system browser",
+        "copy-link" => "Copy link",
+        "add-to-chat" => "Add to chat",
+        "add-to-side-chat" => "Add to side chat",
+        _ => ""
+    }
+}
+
+/// Resolves the localized label for an action, or an empty string for unknown ids.
+pub fn edit_actions_menu_label(action_id: str, active: bool, catalog: Catalog) -> str {
+    let key = edit_actions_label_key(action_id, active)
+    if key.is_empty() { return "" }
+    catalog.text(key).to_owned()
+}
+
+/// Formats the shortcut hint shown on the trailing side of an action row.
+pub fn edit_actions_shortcut(
+    action_id: str,
+    platform: str,
+    keybindings: Vec<protocol.Shortcut>,
+) -> str {
+    if action_id == "emoji" {
+        if platform == "darwin" { return "⌃⌘Space" }
+        if platform == "win32" { return "Win+." }
+        return ""
+    }
+    if action_id == "voice-input" {
+        return protocol.command_hint(keybindings, "composer.start-dictation", platform)
+    }
+    if action_id == "undo" { return protocol.display_shortcut("Mod+Z", platform) }
+    if action_id == "redo" {
+        if platform == "win32" { return protocol.display_shortcut("Ctrl+Y", platform) }
+        return protocol.display_shortcut("Mod+Shift+Z", platform)
+    }
+    if action_id == "cut" { return protocol.display_shortcut("Mod+X", platform) }
+    if action_id == "copy" { return protocol.display_shortcut("Mod+C", platform) }
+    if action_id == "paste" { return protocol.display_shortcut("Mod+V", platform) }
+    if action_id == "paste-plain" {
+        return protocol.display_shortcut("Mod+Shift+V", platform)
+    }
+    if action_id == "select-all" { return protocol.display_shortcut("Mod+A", platform) }
+    ""
+}
+
+/// One resolved menu row ready for rendering.
+pub struct EditActionsMenuItem {
+    pub separator: bool = false,
+    pub id: str = "",
+    pub label_key: str = "",
+    pub label: str = "",
+    pub shortcut: str = "",
+    pub enabled: bool = false,
+    pub active: bool = false,
+    pub has_active: bool = false,
+}
+
+/// Projects resolved menu entries into localized rows with shortcuts and
+/// active-toggle labels for the shared context menu surface.
+pub fn edit_actions_menu_items(
+    entries: Vec<protocol.EditMenuEntry>,
+    platform: str,
+    keybindings: Vec<protocol.Shortcut>,
+    catalog: Catalog,
+) -> Vec<EditActionsMenuItem> {
+    let items: Vec<EditActionsMenuItem> = []
+    for entry in entries {
+        if entry.separator || entry.id.is_empty() {
+            items.push(EditActionsMenuItem { separator: true })
+            continue
+        }
+        let active = entry.active ?? false
+        let has_active = entry.active.is_some()
+        let label_key = edit_actions_label_key(entry.id, active)
+        let label = if label_key.is_empty() {
+            ""
+        } else {
+            catalog.text(label_key).to_owned()
+        }
+        let shortcut = edit_actions_shortcut(entry.id, platform, keybindings)
+        items.push(EditActionsMenuItem {
+            id: entry.id.clone(), label_key, label, shortcut, enabled: entry.enabled,
+            active, has_active,
+        })
+    }
+    move items
+}

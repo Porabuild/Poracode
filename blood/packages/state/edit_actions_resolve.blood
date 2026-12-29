@@ -1,0 +1,369 @@
+/// Pure resolution of the shared edit context menu from a target snapshot.
+/// DOM, clipboard, and bridge effects stay with the caller; this module only
+/// decides which rows exist, their order, and their enabled/active state.
+namespace state
+
+/// True for HTML input types that accept editable text.
+pub fn edit_actions_is_textual_input_type(input_type: str) -> bool {
+    input_type == "text" || input_type == "search" || input_type == "url" ||
+        input_type == "tel" || input_type == "password" || input_type == "email" ||
+        input_type == "number"
+}
+
+/// True when a coarse pointer is the only available pointer type.
+pub fn edit_actions_coarse_pointer_only(media: protocol.EditPointerMedia) -> bool {
+    if !media.supported { return false }
+    media.coarse && !media.fine
+}
+
+/// Builds the validated editable snapshot captured when the menu opens.
+pub fn edit_actions_snapshot_editable(
+    candidate: protocol.EditEditableCandidate,
+    selection: protocol.EditSelectionSnapshot,
+) -> Option<protocol.EditEditableTarget> {
+    if candidate.kind == "input" {
+        if candidate.disabled { return .None }
+        if candidate.field_kind == "input" {
+            if !edit_actions_is_textual_input_type(candidate.input_type) { return .None }
+        } else if candidate.field_kind != "textarea" {
+            return .None
+        }
+        let password = candidate.field_kind == "input" && candidate.input_type == "password"
+        let has_selection = candidate.start != candidate.end
+        let selected_text = if password {
+            ""
+        } else {
+            let lo = std.num.min(candidate.start, candidate.end)
+            let hi = std.num.max(candidate.start, candidate.end)
+            protocol.edit_actions_slice(candidate.value, lo, hi)
+        }
+        return .Some(protocol.EditEditableTarget {
+            key: candidate.key.clone(), kind: "input", field_kind: candidate.field_kind.clone(),
+            input_type: candidate.input_type.clone(), start: candidate.start, end: candidate.end,
+            direction: candidate.direction.clone(), range_present: false, has_selection,
+            selected_text, read_only: candidate.read_only, password,
+            has_text: candidate.value.len() > 0, controller: candidate.controller,
+        })
+    }
+    if candidate.kind == "contenteditable" {
+        if candidate.contenteditable != "true" && candidate.contenteditable != "plaintext-only" {
+            return .None
+        }
+        let inside = selection.present && selection.range_count &&
+            selection.anchor_inside_editable && selection.end_inside_editable
+        let selected_text = if inside { selection.text.clone() } else { "" }
+        let has_selection = (inside && !selection.collapsed) || !selected_text.is_empty()
+        let read_only = candidate.aria_disabled || candidate.aria_readonly
+        let has_text = if candidate.controller.registered {
+            candidate.controller.has_content
+        } else {
+            !protocol.trim_js(candidate.text).is_empty()
+        }
+        let start = if inside { selection.range_start } else { 0 }
+        let end = if inside { selection.range_end } else { 0 }
+        return .Some(protocol.EditEditableTarget {
+            key: candidate.key.clone(), kind: "contenteditable", field_kind: "contenteditable",
+            input_type: "text", start, end, direction: "none", range_present: inside,
+            has_selection, selected_text, read_only, password: false, has_text,
+            controller: candidate.controller,
+        })
+    }
+    .None
+}
+
+/// True when the native emoji panel is offered on this platform and bridge.
+pub fn edit_actions_supports_os_emoji_panel(
+    platform: str,
+    capabilities: protocol.EditClientCapabilities,
+) -> bool {
+    if !capabilities.has_bridge || !capabilities.native_shell ||
+        !capabilities.bridge_show_emoji_panel { return false }
+    platform == "darwin" || platform == "win32"
+}
+
+/// True when a thread's quote action may open or append to side chat.
+pub fn edit_actions_can_add_to_side_chat(
+    threads: Vec<protocol.EditThreadInfo>,
+    thread_id: str,
+    capabilities: protocol.EditClientCapabilities,
+) -> bool {
+    if !capabilities.has_bridge || !capabilities.native_shell { return false }
+    for thread in threads {
+        if thread.id == thread_id {
+            return thread.presentation_mode == "gui" && thread.side_chat_openable
+        }
+    }
+    false
+}
+
+/// Validates and normalizes an anchor target, attaching opener availability.
+pub fn edit_actions_resolve_link(
+    link: protocol.EditLinkSnapshot,
+    capabilities: protocol.EditClientCapabilities,
+) -> Option<protocol.EditLinkTarget> {
+    let raw = protocol.trim_js(link.raw_href)
+    if !protocol.edit_actions_link_href_supported(raw) { return .None }
+    let url = if !link.resolved_href.is_empty() {
+        if !protocol.edit_actions_url_absolute(link.resolved_href) { return .None }
+        link.resolved_href.clone()
+    } else {
+        let .Some(normalized) = protocol.edit_actions_normalize_url(raw) else { return .None }
+        normalized
+    }
+    let http = protocol.edit_actions_url_http(url)
+    let app_browser = http && capabilities.has_bridge &&
+        capabilities.native_browser_web_contents
+    let system_browser = capabilities.has_bridge && (if capabilities.browser_client {
+        capabilities.bridge_open_external
+    } else {
+        capabilities.bridge_open_external_native
+    })
+    .Some(protocol.EditLinkTarget {
+        url, review_thread_id: link.review_thread_id.clone(), app_browser, system_browser,
+    })
+}
+
+priv fn ea_action(id: str, enabled: bool) -> protocol.EditMenuEntry {
+    protocol.EditMenuEntry { id: id.clone(), enabled }
+}
+
+priv fn ea_action_active(id: str, enabled: bool, active: bool) -> protocol.EditMenuEntry {
+    protocol.EditMenuEntry { id: id.clone(), enabled, active: .Some(active) }
+}
+
+priv fn ea_has_enabled(entries: Vec<protocol.EditMenuEntry>) -> bool {
+    for entry in entries {
+        if !entry.separator && entry.enabled { return true }
+    }
+    false
+}
+
+priv fn ea_join_groups(groups: Vec<Vec<protocol.EditMenuEntry>>) -> Vec<protocol.EditMenuEntry> {
+    let out: Vec<protocol.EditMenuEntry> = []
+    let first = true
+    for group in groups {
+        if group.is_empty() { continue }
+        if !first { out.push(protocol.EditMenuEntry { separator: true }) }
+        first = false
+        for entry in group { out.push(entry.clone()) }
+    }
+    move out
+}
+
+priv fn ea_can_run_history(
+    target: protocol.EditEditableTarget,
+    candidate: protocol.EditEditableCandidate,
+    command: str,
+) -> bool {
+    if target.read_only { return false }
+    if target.controller.registered {
+        return if command == "undo" { target.controller.can_undo } else { target.controller.can_redo }
+    }
+    if !candidate.history_query_available { return false }
+    if !candidate.focused { return false }
+    if command == "undo" { candidate.history_undo_enabled } else { candidate.history_redo_enabled }
+}
+
+priv fn ea_editable_groups(
+    target: protocol.EditEditableTarget,
+    candidate: protocol.EditEditableCandidate,
+    platform: str,
+    capabilities: protocol.EditClientCapabilities,
+) -> Vec<Vec<protocol.EditMenuEntry>> {
+    let can_change = !target.read_only
+    let can_copy = target.selected_text.len() > 0 && !(target.kind == "input" && target.password)
+    let helpers: Vec<protocol.EditMenuEntry> = []
+    if can_change {
+        if edit_actions_supports_os_emoji_panel(platform, capabilities) {
+            helpers.push(ea_action(protocol.EDIT_ACTION_EMOJI, true))
+        }
+        if target.controller.registered && target.controller.has_voice &&
+            target.controller.voice_can_toggle {
+            helpers.push(ea_action_active(
+                protocol.EDIT_ACTION_VOICE_INPUT, true, target.controller.voice_active,
+            ))
+        }
+    }
+    let history: Vec<protocol.EditMenuEntry> = []
+    history.push(ea_action(
+        protocol.EDIT_ACTION_UNDO, ea_can_run_history(target, candidate, "undo"),
+    ))
+    history.push(ea_action(
+        protocol.EDIT_ACTION_REDO, ea_can_run_history(target, candidate, "redo"),
+    ))
+    let clipboard: Vec<protocol.EditMenuEntry> = []
+    clipboard.push(ea_action(protocol.EDIT_ACTION_CUT, can_change && can_copy))
+    clipboard.push(ea_action(protocol.EDIT_ACTION_COPY, can_copy))
+    clipboard.push(ea_action(protocol.EDIT_ACTION_PASTE, can_change))
+    if target.kind == "contenteditable" {
+        clipboard.push(ea_action(protocol.EDIT_ACTION_PASTE_PLAIN, can_change))
+    }
+    clipboard.push(ea_action(protocol.EDIT_ACTION_DELETE, can_change && target.has_selection))
+    let selection: Vec<protocol.EditMenuEntry> = []
+    selection.push(ea_action(protocol.EDIT_ACTION_SELECT_ALL, target.has_text))
+    if can_change {
+        selection.push(ea_action(protocol.EDIT_ACTION_CLEAR, target.has_text))
+    }
+    let groups: Vec<Vec<protocol.EditMenuEntry>> = []
+    groups.push(helpers)
+    groups.push(history)
+    groups.push(clipboard)
+    groups.push(selection)
+    move groups
+}
+
+priv fn ea_page_editing(
+    page_selection: Option<protocol.EditPageSelection>,
+    select_all_root: bool,
+) -> Vec<protocol.EditMenuEntry> {
+    if !select_all_root && page_selection.is_none() { return [] }
+    let copy_enabled = match page_selection {
+        .Some(selection) => selection.text.len() > 0,
+        .None => false
+    }
+    let items: Vec<protocol.EditMenuEntry> = []
+    items.push(ea_action(protocol.EDIT_ACTION_CUT, false))
+    items.push(ea_action(protocol.EDIT_ACTION_COPY, copy_enabled))
+    items.push(ea_action(protocol.EDIT_ACTION_PASTE, false))
+    items.push(ea_action(protocol.EDIT_ACTION_SELECT_ALL, select_all_root))
+    move items
+}
+
+priv fn ea_link_actions(link: Option<protocol.EditLinkTarget>) -> Vec<protocol.EditMenuEntry> {
+    let items: Vec<protocol.EditMenuEntry> = []
+    let .Some(target) = link else { return move items }
+    if target.review_thread_id.is_some() {
+        items.push(ea_action(protocol.EDIT_ACTION_REVIEW_PR, true))
+    }
+    if target.app_browser {
+        items.push(ea_action(protocol.EDIT_ACTION_OPEN_IN_APP_BROWSER, true))
+    }
+    if target.system_browser {
+        items.push(ea_action(protocol.EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER, true))
+    }
+    items.push(ea_action(protocol.EDIT_ACTION_COPY_LINK, true))
+    move items
+}
+
+priv fn ea_quote_actions(
+    quote: Option<protocol.EditThreadQuote>,
+    threads: Vec<protocol.EditThreadInfo>,
+    capabilities: protocol.EditClientCapabilities,
+) -> Vec<protocol.EditMenuEntry> {
+    let items: Vec<protocol.EditMenuEntry> = []
+    let .Some(target) = quote else { return move items }
+    items.push(ea_action(protocol.EDIT_ACTION_ADD_TO_CHAT, true))
+    if edit_actions_can_add_to_side_chat(threads, target.thread_id, capabilities) {
+        items.push(ea_action(protocol.EDIT_ACTION_ADD_TO_SIDE_CHAT, true))
+    }
+    move items
+}
+
+priv fn ea_thread_quote(
+    selection: protocol.EditSelectionSnapshot,
+    pane_id: str,
+) -> Option<protocol.EditThreadQuote> {
+    if !selection.present || selection.collapsed { return .None }
+    if !selection.has_anchor || !selection.has_focus { return .None }
+    if pane_id.is_empty() || !selection.anchor_inside_thread ||
+        !selection.focus_inside_thread { return .None }
+    let text = protocol.trim_js(selection.text)
+    if text.is_empty() { return .None }
+    .Some(protocol.EditThreadQuote { thread_id: pane_id.clone(), text })
+}
+
+priv fn ea_page_selection(
+    selection: protocol.EditSelectionSnapshot,
+    has_editable: bool,
+    handle: str,
+) -> Option<protocol.EditPageSelection> {
+    if !selection.present || selection.collapsed || !selection.range_count { return .None }
+    if selection.text.is_empty() { return .None }
+    if has_editable && selection.anchor_inside_editable { return .None }
+    .Some(protocol.EditPageSelection {
+        text: selection.text.clone(), has_range: true, handle: handle.clone(),
+    })
+}
+
+priv fn ea_select_all_root(input: protocol.EditContextInput, has_editable: bool) -> bool {
+    if has_editable { return false }
+    let style = if !input.user_select.is_empty() {
+        input.user_select.clone()
+    } else {
+        input.webkit_user_select.clone()
+    }
+    if style == "none" { return false }
+    if input.text_block_is_root { return false }
+    if protocol.trim_js(input.text_block_text).is_empty() { return false }
+    true
+}
+
+/// Resolves the menu request for a right-click snapshot, or `.None` when the
+/// target should keep its own menu or has no enabled action.
+pub fn edit_actions_resolve(input: protocol.EditContextInput) -> Option<protocol.EditContextMenu> {
+    if input.default_prevented { return .None }
+    if !input.target_present || input.foreign_surface { return .None }
+
+    let editable: Option<protocol.EditEditableTarget> = if input.editable is .Some(candidate) {
+        edit_actions_snapshot_editable(candidate, input.selection)
+    } else {
+        .None
+    }
+    let has_editable = editable.is_some()
+    let link: Option<protocol.EditLinkTarget> = if input.link is .Some(candidate) {
+        edit_actions_resolve_link(candidate, input.capabilities)
+    } else {
+        .None
+    }
+    let quote: Option<protocol.EditThreadQuote> = if has_editable {
+        .None
+    } else {
+        ea_thread_quote(input.selection, input.thread_pane_id)
+    }
+    let page_selection = ea_page_selection(
+        input.selection, has_editable, input.page_selection_handle,
+    )
+    let select_all_root = ea_select_all_root(input, has_editable)
+
+    if !has_editable && link.is_none() && quote.is_none() && input.chrome_control &&
+        page_selection.is_none() { return .None }
+    if !has_editable && link.is_none() && quote.is_none() && !select_all_root &&
+        page_selection.is_none() { return .None }
+
+    let entries: Vec<protocol.EditMenuEntry> = []
+    if has_editable {
+        let .Some(target) = editable.clone() else { return .None }
+        let .Some(candidate) = input.editable.clone() else { return .None }
+        let all_groups = ea_editable_groups(
+            target, candidate, input.platform, input.capabilities,
+        )
+        all_groups.push(ea_link_actions(link))
+        all_groups.push(ea_quote_actions(
+            quote, input.threads, input.capabilities,
+        ))
+        entries = ea_join_groups(all_groups)
+    } else {
+        let page_editing = ea_page_editing(page_selection, select_all_root)
+        let useful: Vec<protocol.EditMenuEntry> = if ea_has_enabled(page_editing) {
+            page_editing
+        } else {
+            []
+        }
+        let all_groups: Vec<Vec<protocol.EditMenuEntry>> = []
+        all_groups.push(ea_link_actions(link))
+        all_groups.push(ea_quote_actions(
+            quote, input.threads, input.capabilities,
+        ))
+        all_groups.push(useful)
+        entries = ea_join_groups(all_groups)
+    }
+    if !ea_has_enabled(entries) { return .None }
+
+    .Some(protocol.EditContextMenu {
+        x: input.x, y: input.y, entries, editable, link, thread_quote: quote,
+        page_selection, select_all_root, select_all_root_text: input.text_block_text.clone(),
+        generation: input.menu_generation,
+        select_all_root_handle: input.select_all_root_handle.clone(),
+        platform: input.platform.clone(), capabilities: input.capabilities,
+    })
+}

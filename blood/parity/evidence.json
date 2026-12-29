@@ -19252,5 +19252,78 @@
         "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
       }
     }
+  },
+  "edit-actions-editContextMenu-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/edit_actions.blood",
+      "packages/protocol/edit_actions_url.blood",
+      "packages/state/edit_actions_resolve.blood",
+      "packages/state/edit_actions_session.blood",
+      "packages/state/edit_actions_edit.blood",
+      "packages/state/edit_actions_paste.blood",
+      "packages/state/edit_actions_actions.blood",
+      "packages/state/edit_actions_complete.blood",
+      "packages/state/edit_actions_labels.blood"
+    ],
+    "checks": [
+      "packages/state/edit_actions_tests.blood#offers the grouped editing commands for a text field",
+      "packages/state/edit_actions_tests.blood#enables undo and redo when native history commands are available on a focused field",
+      "packages/state/edit_actions_tests.blood#disables mutating commands in a read-only field",
+      "packages/state/edit_actions_tests.blood#does not offer copy or cut for a password while allowing delete and clear",
+      "packages/state/edit_actions_tests.blood#offers paste as plain text, undo/redo, emoji, and voice input on a registered contenteditable composer",
+      "packages/state/edit_actions_tests.blood#hides emoji on Linux and on desktop browser clients",
+      "packages/state/edit_actions_tests.blood#offers cut, copy, paste, and select all on selected page text",
+      "packages/state/edit_actions_tests.blood#puts link actions ahead of the editing commands",
+      "packages/state/edit_actions_tests.blood#offers the Poracode browser and the system browser when both can open the link",
+      "packages/state/edit_actions_tests.blood#opens links through the browser client without offering a native browser panel",
+      "packages/state/edit_actions_tests.blood#adds selected thread text to its own composer, including a side chat",
+      "packages/state/edit_actions_tests.blood#leaves a button, a foreign editor, and an already-handled click alone",
+      "packages/state/edit_actions_tests.blood#ignores text the user cannot select",
+      "packages/state/edit_actions_tests.blood#cuts a field selection when the browser command is unavailable",
+      "packages/state/edit_actions_tests.blood#deletes a selection and clears an input field with fallback editing",
+      "packages/state/edit_actions_tests.blood#runs native undo and redo on a standard text field",
+      "packages/state/edit_actions_tests.blood#delegates undo, redo, plain paste, delete, clear, voice, and emoji to a registered composer controller",
+      "packages/state/edit_actions_tests.blood#pastes clipboard text into a field when the browser command is unavailable",
+      "packages/state/edit_actions_tests.blood#delivers fallback paste to the contenteditable handler at the saved selection",
+      "packages/state/edit_actions_tests.blood#shows a side chat failure instead of leaving a rejected action unhandled",
+      "packages/state/edit_actions_tests.blood#keeps unfocused contenteditable plain paste inside the target editor",
+      "packages/state/edit_actions_tests.blood#rejects cross-boundary contenteditable selections for delete, cut, and copy",
+      "packages/state/edit_actions_tests.blood#does not mutate an input that becomes disabled before sync or async actions complete",
+      "packages/state/edit_actions_tests.blood#delegates contenteditable cut deletion to a registered controller",
+      "packages/state/edit_actions_tests.blood#shows a toast when opening the OS emoji panel rejects",
+      "packages/state/edit_actions_tests.blood#copies a page selection and opens a link"
+    ],
+    "suites": {
+      "src/renderer/components/common/editContextMenu.test.ts": {
+        "digest": "27358a05545f7713dc6e745110e7d15d09ebcbc04335ff77eeb01cfc910e64ac",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26
+        ]
+      }
+    }
+  },
+  "edit-actions-EditContextMenuHost-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/edit_actions_labels.blood",
+      "packages/state/edit_actions_resolve.blood"
+    ],
+    "checks": [
+      "packages/state/edit_actions_host_tests.blood#edit actions host menu labels and Windows shortcuts match the shared context menu",
+      "packages/state/edit_actions_host_tests.blood#edit actions host menu projects controller state, active voice label, and separators",
+      "packages/state/edit_actions_host_tests.blood#edit actions host uses Linux redo and rebound voice shortcuts with separators",
+      "packages/state/edit_actions_host_tests.blood#edit actions host shows platform-native emoji shortcuts on desktop clients",
+      "packages/state/edit_actions_host_tests.blood#edit actions host ignores touch-only pointers"
+    ],
+    "suites": {
+      "src/renderer/components/common/EditContextMenuHost.test.tsx": {
+        "digest": "acdd7adcd82b1749212b2e807ebc888033f8119042e17e38836660b70fb5cfa1",
+        "cases": [1, 2, 3, 4, 6]
+      }
+    }
   }
 }

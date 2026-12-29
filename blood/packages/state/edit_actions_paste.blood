@@ -1,0 +1,75 @@
+/// Start flows for paste and plain-text paste. Fallback clipboard reads and
+/// paste-event/insertText continuations live in `edit_actions_complete.blood`.
+namespace state
+
+/// Starts a native paste attempt for a mutable target, capturing the value or
+/// HTML guard used by the async fallback.
+pub fn edit_actions_start_paste(
+    mut s: EditActionsSession,
+    target: protocol.EditEditableTarget,
+) -> bool {
+    if !edit_actions_restore_editable(mut s, target) { return false }
+    if target.kind == "contenteditable" {
+        let .Some(live) = edit_actions_ensure_rich_selection(mut s) else { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.Command {
+            ticket, command: "paste", value: "", has_value: false,
+        })
+        s.pending.push(EditActionsPending {
+            ticket, kind: EA_PENDING_PASTE_RICH, owner: s.owner.clone(),
+            target_key: target.key.clone(), start: target.start, end: target.end,
+            direction: target.direction.clone(), range_present: target.range_present,
+            before_value: live.value.clone(), before_html: live.html.clone(),
+            controller: target.controller,
+        })
+        s.revision += 1
+        return true
+    }
+    let .Some(live) = s.live.clone() else { return false }
+    let ticket = edit_actions_next_ticket(mut s)
+    s.effects.push(EditActionEffect.Command {
+        ticket, command: "paste", value: "", has_value: false,
+    })
+    s.pending.push(EditActionsPending {
+        ticket, kind: EA_PENDING_PASTE_INPUT, owner: s.owner.clone(),
+        target_key: target.key.clone(), start: target.start, end: target.end,
+        direction: target.direction.clone(), range_present: false,
+        before_value: live.value, controller: target.controller,
+    })
+    s.revision += 1
+    true
+}
+
+/// Starts a clipboard read for paste-as-plain-text, capturing the guard and
+/// snapshot range needed when the read resolves.
+pub fn edit_actions_start_paste_plain(
+    mut s: EditActionsSession,
+    target: protocol.EditEditableTarget,
+) -> bool {
+    if !edit_actions_restore_editable(mut s, target) { return false }
+    if target.kind == "contenteditable" {
+        let .Some(live) = s.live.clone() else { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.ReadClipboard { ticket })
+        s.pending.push(EditActionsPending {
+            ticket, kind: EA_PENDING_CLIPBOARD_RICH_PASTE_PLAIN, owner: s.owner.clone(),
+            target_key: target.key.clone(), start: target.start, end: target.end,
+            direction: target.direction.clone(), range_present: target.range_present,
+            before_value: live.value.clone(), before_html: live.html.clone(),
+            controller: target.controller,
+        })
+        s.revision += 1
+        return true
+    }
+    let .Some(live) = s.live.clone() else { return false }
+    let ticket = edit_actions_next_ticket(mut s)
+    s.effects.push(EditActionEffect.ReadClipboard { ticket })
+    s.pending.push(EditActionsPending {
+        ticket, kind: EA_PENDING_CLIPBOARD_INPUT_PASTE_PLAIN, owner: s.owner.clone(),
+        target_key: target.key.clone(), start: target.start, end: target.end,
+        direction: target.direction.clone(), range_present: false,
+        before_value: live.value, controller: target.controller,
+    })
+    s.revision += 1
+    true
+}

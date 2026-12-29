@@ -1,0 +1,319 @@
+/// Completion handlers for native commands, clipboard reads, dispatched paste
+/// events, and asynchronous host calls. Every reply consumes its pending ticket
+/// once, verifies owner and target identity, and re-checks live mutability and
+/// value/HTML guards before touching the target or writing clipboard fallback.
+namespace state
+
+priv fn ea_complete_guard_input(
+    live: protocol.EditEditableState,
+    before_value: str,
+) -> bool {
+    live.kind == "input" && edit_actions_live_mutable(live) &&
+        live.value == before_value
+}
+
+priv fn ea_complete_guard_rich(
+    live: protocol.EditEditableState,
+    before_value: str,
+    before_html: str,
+) -> bool {
+    live.kind == "contenteditable" && edit_actions_live_mutable(live) &&
+        live.value == before_value && live.html == before_html
+}
+
+priv fn ea_complete_restore_pending_input(
+    mut s: EditActionsSession,
+    pending: EditActionsPending,
+) {
+    let .Some(live) = s.live.clone() else { return }
+    s.effects.push(EditActionEffect.FocusEditable { key: pending.target_key.clone() })
+    s.effects.push(EditActionEffect.RestoreInputSelection {
+        key: pending.target_key.clone(), start: pending.start, end: pending.end,
+        direction: pending.direction.clone(),
+    })
+    live.start = pending.start
+    live.end = pending.end
+    live.direction = pending.direction.clone()
+    s.live = .Some(live)
+}
+
+priv fn ea_complete_restore_pending_rich(
+    mut s: EditActionsSession,
+    pending: EditActionsPending,
+) {
+    let .Some(live) = s.live.clone() else { return }
+    s.effects.push(EditActionEffect.FocusEditable { key: pending.target_key.clone() })
+    if pending.range_present {
+        s.effects.push(EditActionEffect.RestoreRichSelection {
+            key: pending.target_key.clone(), start: pending.start, end: pending.end,
+        })
+        live.start = pending.start
+        live.end = pending.end
+        live.selection_inside = true
+        s.live = .Some(live)
+    }
+}
+
+priv fn ea_complete_input_clipboard(
+    mut s: EditActionsSession,
+    pending: EditActionsPending,
+    text: str,
+) -> bool {
+    if text.is_empty() { return false }
+    let .Some(live) = s.live.clone() else { return false }
+    if !ea_complete_guard_input(live, pending.before_value) { return false }
+    ea_complete_restore_pending_input(mut s, pending)
+    edit_actions_replace_input_range(mut s, pending.start, pending.end, text)
+}
+
+priv fn ea_complete_rich_paste(
+    mut s: EditActionsSession,
+    pending: EditActionsPending,
+    text: str,
+) -> bool {
+    if text.is_empty() { return false }
+    let .Some(live) = s.live.clone() else { return false }
+    if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+        return false
+    }
+    ea_complete_restore_pending_rich(mut s, pending)
+    let .Some(selected) = edit_actions_ensure_rich_selection(mut s) else { return false }
+    let ticket = edit_actions_next_ticket(mut s)
+    let key = selected.key.clone()
+    s.effects.push(EditActionEffect.DispatchPasteEvent {
+        ticket, key: key.clone(), text: text.clone(),
+    })
+    s.pending.push(EditActionsPending {
+        ticket, kind: EA_PENDING_PASTE_EVENT, owner: s.owner.clone(),
+        target_key: key, before_value: selected.value, before_html: selected.html,
+        text: text.clone(),
+    })
+    s.revision += 1
+    true
+}
+
+priv fn ea_complete_rich_paste_plain(
+    mut s: EditActionsSession,
+    pending: EditActionsPending,
+    text: str,
+) -> bool {
+    if text.is_empty() { return false }
+    let .Some(live) = s.live.clone() else { return false }
+    if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+        return false
+    }
+    ea_complete_restore_pending_rich(mut s, pending)
+    if pending.controller.registered {
+        s.effects.push(EditActionEffect.ControllerPastePlainText {
+            key: pending.target_key.clone(), text: text.clone(),
+        })
+        s.revision += 1
+        return true
+    }
+    let .Some(selected) = edit_actions_ensure_rich_selection(mut s) else { return false }
+    let ticket = edit_actions_next_ticket(mut s)
+    s.effects.push(EditActionEffect.Command {
+        ticket, command: "insertText", value: text.clone(), has_value: true,
+    })
+    s.pending.push(EditActionsPending {
+        ticket, kind: EA_PENDING_RICH_INSERT, owner: s.owner.clone(),
+        target_key: selected.key, start: selected.start, end: selected.end,
+        range_present: true, before_value: selected.value, before_html: selected.html,
+        text: text.clone(), controller: pending.controller,
+    })
+    s.revision += 1
+    true
+}
+
+/// Applies a native-command boolean reply to the pending action continuation.
+/// Mutating fallbacks require the live target to remain mutable and unchanged.
+pub fn edit_actions_complete_command(
+    mut s: EditActionsSession,
+    ticket: u64,
+    ok: bool,
+) -> bool {
+    let .Some(pending) = edit_actions_take_pending(mut s, ticket) else { return false }
+    if pending.kind == EA_PENDING_CUT {
+        if ok { return true }
+        let .Some(live) = s.live.clone() else { return false }
+        if live.kind == "input" {
+            if !ea_complete_guard_input(live, pending.before_value) { return false }
+            s.effects.push(EditActionEffect.WriteClipboard { text: pending.text.clone() })
+            return edit_actions_replace_input_range(mut s, pending.start, pending.end, "")
+        }
+        if live.kind != "contenteditable" { return false }
+        if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+            return false
+        }
+        s.effects.push(EditActionEffect.WriteClipboard { text: pending.text.clone() })
+        if !pending.range_present { return true }
+        if pending.controller.registered {
+            s.effects.push(EditActionEffect.ControllerDeleteSelection {
+                key: pending.target_key.clone(), start: pending.start, end: pending.end,
+            })
+            s.revision += 1
+            return true
+        }
+        if !live.value.contains(pending.text) { return true }
+        if !edit_actions_delete_rich_range(
+            mut s, pending.start, pending.end, "deleteByCut",
+        ) { return false }
+        s.revision += 1
+        return true
+    }
+    if pending.kind == EA_PENDING_COPY_EDITABLE || pending.kind == EA_PENDING_COPY_PAGE {
+        if ok { return true }
+        s.effects.push(EditActionEffect.WriteClipboard { text: pending.text })
+        s.revision += 1
+        return true
+    }
+    if pending.kind == EA_PENDING_PASTE_INPUT {
+        if ok { return true }
+        let .Some(live) = s.live.clone() else { return false }
+        if !ea_complete_guard_input(live, pending.before_value) { return false }
+        let next = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.ReadClipboard { ticket: next })
+        s.pending.push(EditActionsPending {
+            ticket: next, kind: EA_PENDING_CLIPBOARD_INPUT_PASTE, owner: s.owner.clone(),
+            target_key: pending.target_key, start: pending.start, end: pending.end,
+            direction: pending.direction, range_present: false,
+            before_value: pending.before_value, controller: pending.controller,
+        })
+        s.revision += 1
+        return true
+    }
+    if pending.kind == EA_PENDING_PASTE_RICH {
+        if ok { return true }
+        let .Some(live) = s.live.clone() else { return false }
+        if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+            return false
+        }
+        let next = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.ReadClipboard { ticket: next })
+        s.pending.push(EditActionsPending {
+            ticket: next, kind: EA_PENDING_CLIPBOARD_RICH_PASTE, owner: s.owner.clone(),
+            target_key: pending.target_key, start: pending.start, end: pending.end,
+            direction: pending.direction, range_present: pending.range_present,
+            before_value: pending.before_value, before_html: pending.before_html,
+            controller: pending.controller,
+        })
+        s.revision += 1
+        return true
+    }
+    if pending.kind == EA_PENDING_DELETE_INPUT {
+        let .Some(live) = s.live.clone() else { return false }
+        if ok && live.value != pending.before_value { return true }
+        if !ea_complete_guard_input(live, pending.before_value) { return false }
+        return edit_actions_replace_input_range(mut s, pending.start, pending.end, "")
+    }
+    if pending.kind == EA_PENDING_DELETE_RICH {
+        let .Some(live) = s.live.clone() else { return false }
+        if ok && live.html != pending.before_html { return true }
+        if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+            return false
+        }
+        if !pending.range_present { return true }
+        return edit_actions_delete_rich_range(
+            mut s, pending.start, pending.end, "deleteContentBackward",
+        )
+    }
+    if pending.kind == EA_PENDING_CLEAR_INPUT {
+        let .Some(live) = s.live.clone() else { return false }
+        if ok && live.value.len() == 0 { return true }
+        if !ea_complete_guard_input(live, pending.before_value) { return false }
+        let end = protocol.edit_actions_utf16_len(live.value)
+        return edit_actions_replace_input_range(mut s, 0, end, "")
+    }
+    if pending.kind == EA_PENDING_CLEAR_RICH {
+        let .Some(live) = s.live.clone() else { return false }
+        if ok && protocol.trim_js(live.value).is_empty() { return true }
+        if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+            return false
+        }
+        return edit_actions_clear_rich_content(mut s)
+    }
+    if pending.kind == EA_PENDING_SELECT_ALL_RICH {
+        if ok { return true }
+        return edit_actions_select_rich_contents(mut s)
+    }
+    if pending.kind == EA_PENDING_RICH_INSERT {
+        if ok { return true }
+        let .Some(live) = s.live.clone() else { return false }
+        if !ea_complete_guard_rich(live, pending.before_value, pending.before_html) {
+            return false
+        }
+        return edit_actions_insert_rich_text(
+            mut s, pending.start, pending.end, pending.text, "insertFromPaste",
+        )
+    }
+    false
+}
+
+/// Applies an asynchronous clipboard read reply to paste/plain-paste fallback.
+pub fn edit_actions_complete_clipboard(
+    mut s: EditActionsSession,
+    ticket: u64,
+    text: str,
+) -> bool {
+    let .Some(pending) = edit_actions_take_pending(mut s, ticket) else { return false }
+    if pending.kind == EA_PENDING_CLIPBOARD_INPUT_PASTE ||
+        pending.kind == EA_PENDING_CLIPBOARD_INPUT_PASTE_PLAIN {
+        return ea_complete_input_clipboard(mut s, pending, text)
+    }
+    if pending.kind == EA_PENDING_CLIPBOARD_RICH_PASTE {
+        return ea_complete_rich_paste(mut s, pending, text)
+    }
+    if pending.kind == EA_PENDING_CLIPBOARD_RICH_PASTE_PLAIN {
+        return ea_complete_rich_paste_plain(mut s, pending, text)
+    }
+    false
+}
+
+/// Applies the outcome of a dispatched cancelable paste event. A prevented
+/// event adopts the handler-updated live target and skips `insertText`.
+pub fn edit_actions_complete_paste_event(
+    mut s: EditActionsSession,
+    ticket: u64,
+    prevented: bool,
+    live_after: protocol.EditEditableState,
+) -> bool {
+    let .Some(pending) = edit_actions_take_pending(mut s, ticket) else { return false }
+    if pending.kind != EA_PENDING_PASTE_EVENT { return false }
+    if live_after.key != pending.target_key { return false }
+    s.live = .Some(live_after.clone())
+    if !prevented {
+        if !ea_complete_guard_rich(
+            live_after, pending.before_value, pending.before_html,
+        ) {
+            s.revision += 1
+            return false
+        }
+        let next = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.Command {
+            ticket: next, command: "insertText", value: pending.text, has_value: true,
+        })
+    }
+    s.revision += 1
+    true
+}
+
+/// Applies an asynchronous host-call result. A nonempty error pushes a danger
+/// toast notice; an empty error is a no-op success.
+pub fn edit_actions_complete_host(
+    mut s: EditActionsSession,
+    ticket: u64,
+    error: str,
+) -> bool {
+    let .Some(pending) = edit_actions_take_pending(mut s, ticket) else { return false }
+    let host_kind = pending.kind == EA_PENDING_HOST_EMOJI ||
+        pending.kind == EA_PENDING_HOST_APP_BROWSER ||
+        pending.kind == EA_PENDING_HOST_SYSTEM_BROWSER ||
+        pending.kind == EA_PENDING_HOST_SIDE_CHAT
+    if !host_kind { return false }
+    if error.is_empty() {
+        s.revision += 1
+        return true
+    }
+    edit_actions_push_danger(mut s, error)
+    true
+}

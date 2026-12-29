@@ -1,0 +1,320 @@
+/// Start flow for every edit-menu action. Each action validates the snapshot
+/// against the live target, emits ordered adapter effects, and records pending
+/// continuations for native commands and asynchronous host/clipboard replies.
+namespace state
+
+priv fn ea_mutable_target(s: EditActionsSession) -> Option<protocol.EditEditableTarget> {
+    let .Some(request) = s.request.clone() else { return .None }
+    let .Some(target) = request.editable.clone() else { return .None }
+    let .Some(live) = s.live.clone() else { return .None }
+    if !edit_actions_target_mutable(request, live) { return .None }
+    .Some(target)
+}
+
+priv fn ea_editable_target_live(s: EditActionsSession) -> Option<protocol.EditEditableTarget> {
+    let .Some(request) = s.request.clone() else { return .None }
+    let .Some(target) = request.editable.clone() else { return .None }
+    let .Some(live) = s.live.clone() else { return .None }
+    if live.key != target.key { return .None }
+    .Some(target)
+}
+
+priv fn ea_host_pending(
+    ticket: u64,
+    kind: str,
+    owner: EditActionsOwner,
+) -> EditActionsPending {
+    EditActionsPending { ticket, kind: kind.clone(), owner: owner.clone(), target_key: "" }
+}
+
+/// Runs one action against the open request snapshot and live target mirror.
+/// Returns false when the action does not apply or the target is no longer
+/// mutable (or still read-only from the menu snapshot).
+pub fn edit_actions_run(mut s: EditActionsSession, action_id: str) -> bool {
+    if action_id == protocol.EDIT_ACTION_EMOJI {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        let .Some(request) = s.request.clone() else { return false }
+        if !edit_actions_supports_os_emoji_panel(request.platform, request.capabilities) {
+            return false
+        }
+        if !edit_actions_restore_editable(mut s, target) { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.ShowEmojiPanel { ticket })
+        s.pending.push(ea_host_pending(ticket, EA_PENDING_HOST_EMOJI, s.owner.clone()))
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_VOICE_INPUT {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        if !edit_actions_restore_editable(mut s, target) { return false }
+        if target.controller.registered && target.controller.has_voice {
+            s.effects.push(EditActionEffect.ControllerToggleVoice { key: target.key.clone() })
+        }
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_UNDO || action_id == protocol.EDIT_ACTION_REDO {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        let undo = action_id == protocol.EDIT_ACTION_UNDO
+        if target.controller.registered {
+            let key = target.key.clone()
+            s.effects.push(EditActionEffect.FocusEditable { key: key.clone() })
+            if undo {
+                s.effects.push(EditActionEffect.ControllerUndo { key })
+            } else {
+                s.effects.push(EditActionEffect.ControllerRedo { key })
+            }
+            s.revision += 1
+            return true
+        }
+        if !edit_actions_restore_editable(mut s, target) { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.Command {
+            ticket, command: if undo { "undo" } else { "redo" }, value: "", has_value: false,
+        })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_CUT {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        if target.kind == "input" && target.password { return false }
+        if target.selected_text.is_empty() { return false }
+        if !edit_actions_restore_editable(mut s, target) { return false }
+        let .Some(live) = s.live.clone() else { return false }
+        let before_value = live.value.clone()
+        let before_html = if target.kind == "contenteditable" { live.html.clone() } else { "" }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.Command {
+            ticket, command: "cut", value: "", has_value: false,
+        })
+        s.pending.push(EditActionsPending {
+            ticket, kind: EA_PENDING_CUT, owner: s.owner.clone(), target_key: target.key.clone(),
+            start: target.start, end: target.end, direction: target.direction.clone(),
+            range_present: target.range_present, before_value,
+            before_html, text: target.selected_text.clone(),
+            controller: target.controller,
+        })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_COPY {
+        let .Some(request) = s.request.clone() else { return false }
+        if request.editable.is_some() {
+            let .Some(target) = ea_editable_target_live(s) else { return false }
+            if target.selected_text.is_empty() { return false }
+            if !edit_actions_restore_editable(mut s, target) { return false }
+            let ticket = edit_actions_next_ticket(mut s)
+            s.effects.push(EditActionEffect.Command {
+                ticket, command: "copy", value: "", has_value: false,
+            })
+            s.pending.push(EditActionsPending {
+                ticket, kind: EA_PENDING_COPY_EDITABLE, owner: s.owner.clone(),
+                target_key: target.key, text: target.selected_text,
+            })
+            s.revision += 1
+            return true
+        }
+        let .Some(page) = request.page_selection.clone() else { return false }
+        if page.text.is_empty() { return false }
+        let page_text = page.text.clone()
+        s.effects.push(EditActionEffect.RestorePageSelection {
+            generation: request.generation, handle: page.handle.clone(), text: page_text.clone(),
+        })
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.Command {
+            ticket, command: "copy", value: "", has_value: false,
+        })
+        s.pending.push(EditActionsPending {
+            ticket, kind: EA_PENDING_COPY_PAGE, owner: s.owner.clone(), text: page_text,
+        })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_PASTE {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        return edit_actions_start_paste(mut s, target)
+    }
+    if action_id == protocol.EDIT_ACTION_PASTE_PLAIN {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        return edit_actions_start_paste_plain(mut s, target)
+    }
+    if action_id == protocol.EDIT_ACTION_DELETE {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        if !target.has_selection { return false }
+        if !edit_actions_restore_editable(mut s, target) { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        if target.kind == "contenteditable" {
+            if target.controller.registered && target.range_present {
+                s.effects.push(EditActionEffect.ControllerDeleteSelection {
+                    key: target.key.clone(), start: target.start, end: target.end,
+                })
+                s.revision += 1
+                return true
+            }
+            let .Some(live) = s.live.clone() else { return false }
+            s.effects.push(EditActionEffect.Command {
+                ticket, command: "delete", value: "", has_value: false,
+            })
+            s.pending.push(EditActionsPending {
+                ticket, kind: EA_PENDING_DELETE_RICH, owner: s.owner.clone(),
+                target_key: target.key, start: target.start, end: target.end,
+                range_present: target.range_present, before_value: live.value.clone(),
+                before_html: live.html.clone(), controller: target.controller,
+            })
+            s.revision += 1
+            return true
+        }
+        let .Some(live) = s.live.clone() else { return false }
+        s.effects.push(EditActionEffect.Command {
+            ticket, command: "delete", value: "", has_value: false,
+        })
+        s.pending.push(EditActionsPending {
+            ticket, kind: EA_PENDING_DELETE_INPUT, owner: s.owner.clone(),
+            target_key: target.key, start: target.start, end: target.end,
+            direction: target.direction, before_value: live.value, controller: target.controller,
+        })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_CLEAR {
+        let .Some(target) = ea_mutable_target(s) else { return false }
+        if !target.has_text { return false }
+        if target.controller.registered {
+            let key = target.key.clone()
+            s.effects.push(EditActionEffect.FocusEditable { key: key.clone() })
+            s.effects.push(EditActionEffect.ControllerClear { key })
+            s.revision += 1
+            return true
+        }
+        if target.kind == "input" {
+            if !edit_actions_select_all_input(mut s) { return false }
+            let .Some(live) = s.live.clone() else { return false }
+            let ticket = edit_actions_next_ticket(mut s)
+            s.effects.push(EditActionEffect.Command {
+                ticket, command: "delete", value: "", has_value: false,
+            })
+            s.pending.push(EditActionsPending {
+                ticket, kind: EA_PENDING_CLEAR_INPUT, owner: s.owner.clone(),
+                target_key: target.key, before_value: live.value.clone(),
+            })
+            s.revision += 1
+            return true
+        }
+        s.effects.push(EditActionEffect.FocusEditable { key: target.key.clone() })
+        if !edit_actions_select_rich_contents(mut s) { return false }
+        let .Some(live) = s.live.clone() else { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.Command {
+            ticket, command: "delete", value: "", has_value: false,
+        })
+        s.pending.push(EditActionsPending {
+            ticket, kind: EA_PENDING_CLEAR_RICH, owner: s.owner.clone(), target_key: target.key,
+            before_value: live.value.clone(), before_html: live.html.clone(),
+        })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_SELECT_ALL {
+        let .Some(request) = s.request.clone() else { return false }
+        if request.editable.is_some() {
+            let .Some(target) = ea_editable_target_live(s) else { return false }
+            if target.kind == "input" {
+                return edit_actions_select_all_input(mut s)
+            }
+            s.effects.push(EditActionEffect.FocusEditable { key: target.key.clone() })
+            let ticket = edit_actions_next_ticket(mut s)
+            s.effects.push(EditActionEffect.Command {
+                ticket, command: "selectAll", value: "", has_value: false,
+            })
+            s.pending.push(EditActionsPending {
+                ticket, kind: EA_PENDING_SELECT_ALL_RICH, owner: s.owner.clone(),
+                target_key: target.key,
+            })
+            s.revision += 1
+            return true
+        }
+        if request.select_all_root {
+            let text = request.select_all_root_text.clone()
+            s.effects.push(EditActionEffect.SelectPageContents {
+                generation: request.generation,
+                handle: request.select_all_root_handle.clone(), text: text.clone(),
+            })
+            s.page_selection_text = text
+            s.revision += 1
+            return true
+        }
+        return false
+    }
+    if action_id == protocol.EDIT_ACTION_REVIEW_PR {
+        let .Some(request) = s.request.clone() else { return false }
+        let .Some(link) = request.link.clone() else { return false }
+        let .Some(thread_id) = link.review_thread_id.clone() else { return false }
+        s.effects.push(EditActionEffect.OpenReviewPullRequest {
+            url: link.url, thread_id,
+        })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_OPEN_IN_APP_BROWSER {
+        let .Some(request) = s.request.clone() else { return false }
+        let .Some(link) = request.link.clone() else { return false }
+        if !link.app_browser { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.OpenInAppBrowser {
+            ticket, url: link.url, activate: true, reveal: true,
+        })
+        s.pending.push(ea_host_pending(ticket, EA_PENDING_HOST_APP_BROWSER, s.owner.clone()))
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_OPEN_IN_SYSTEM_BROWSER {
+        let .Some(request) = s.request.clone() else { return false }
+        let .Some(link) = request.link.clone() else { return false }
+        if !link.system_browser { return false }
+        let method = if request.capabilities.browser_client {
+            "openExternal"
+        } else {
+            "openExternalNative"
+        }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.OpenInSystemBrowser {
+            ticket, url: link.url, method: method.clone(),
+        })
+        s.pending.push(ea_host_pending(ticket, EA_PENDING_HOST_SYSTEM_BROWSER, s.owner.clone()))
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_COPY_LINK {
+        let .Some(request) = s.request.clone() else { return false }
+        let .Some(link) = request.link.clone() else { return false }
+        s.effects.push(EditActionEffect.WriteClipboard { text: link.url })
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_ADD_TO_CHAT {
+        let .Some(request) = s.request.clone() else { return false }
+        let .Some(quote) = request.thread_quote.clone() else { return false }
+        let thread_id = quote.thread_id.clone()
+        let text = quote.text.clone()
+        s.inbox.enqueue(thread_id, [protocol.side_chat_selection(text)])
+        s.effects.push(EditActionEffect.EnqueueComposer {
+            thread_id: thread_id.clone(), text: text.clone(),
+        })
+        s.effects.push(EditActionEffect.FocusComposer { thread_id: thread_id.clone() })
+        s.focused_composer = thread_id
+        s.revision += 1
+        return true
+    }
+    if action_id == protocol.EDIT_ACTION_ADD_TO_SIDE_CHAT {
+        let .Some(request) = s.request.clone() else { return false }
+        let .Some(quote) = request.thread_quote.clone() else { return false }
+        let ticket = edit_actions_next_ticket(mut s)
+        s.effects.push(EditActionEffect.AddSelectionToSideChat {
+            ticket, thread_id: quote.thread_id, text: quote.text,
+        })
+        s.pending.push(ea_host_pending(ticket, EA_PENDING_HOST_SIDE_CHAT, s.owner.clone()))
+        s.revision += 1
+        return true
+    }
+    false
+}

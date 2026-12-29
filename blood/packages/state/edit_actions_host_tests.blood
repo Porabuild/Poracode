@@ -1,0 +1,243 @@
+namespace state
+
+priv fn eaht_bridge_caps(browser: bool) -> protocol.EditClientCapabilities {
+    protocol.EditClientCapabilities {
+        has_bridge: true,
+        browser_client: browser,
+        native_shell: !browser,
+        bridge_show_emoji_panel: true,
+        bridge_open_external: true,
+        bridge_open_external_native: true,
+    }
+}
+
+priv fn eaht_find(items: Vec<EditActionsMenuItem>, id: str) -> EditActionsMenuItem {
+    for item in items {
+        if !item.separator && item.id == id { return item.clone() }
+    }
+    EditActionsMenuItem {}
+}
+
+priv fn eaht_separator_count(items: Vec<EditActionsMenuItem>) -> u64 {
+    let count = 0u64
+    for item in items {
+        if item.separator { count += 1 }
+    }
+    count
+}
+
+test "edit actions label table covers every action with exact msgids" {
+    let ids = protocol.edit_actions_all_ids()
+    let keys: Vec<str> = []
+    for id in ids {
+        keys.push(edit_actions_label_key(id, false))
+    }
+    assert keys == [
+        "Emoji", "Start voice input", "Undo", "Redo", "Cut", "Copy", "Paste",
+        "Paste as plain text", "Delete", "Select all", "Clear", "Review PR",
+        "Open in Poracode browser", "Open in system browser", "Copy link",
+        "Add to chat", "Add to side chat"
+    ]
+    assert edit_actions_label_key("voice-input", true) == "Stop voice input"
+    assert edit_actions_label_key("missing", false) == ""
+    let catalog = Catalog.source()
+    assert edit_actions_menu_label("copy", false, catalog) == "Copy"
+    assert edit_actions_menu_label("voice-input", true, catalog) == "Stop voice input"
+    assert edit_actions_menu_label("missing", false, catalog) == ""
+}
+
+test "edit actions host menu labels and Windows shortcuts match the shared context menu" {
+    let keybindings = protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)?
+    let input = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "name", value: "hello", start: 0, end: 5,
+        }),
+    }
+    let request = edit_actions_resolve(input)
+    let .Some(menu) = request else { assert false; return }
+    let items = edit_actions_menu_items(
+        menu.entries, "win32", keybindings, Catalog.source(),
+    )
+    let copy = eaht_find(items, "copy")
+    assert copy.label == "Copy" && copy.label_key == "Copy" && copy.enabled
+    assert copy.shortcut == "Ctrl+C"
+    let undo = eaht_find(items, "undo")
+    assert undo.label == "Undo" && undo.shortcut == "Ctrl+Z"
+    let redo = eaht_find(items, "redo")
+    assert redo.label == "Redo" && redo.shortcut == "Ctrl+Y"
+    let cut = eaht_find(items, "cut")
+    assert cut.label == "Cut" && cut.shortcut == "Ctrl+X" && cut.enabled
+    let paste = eaht_find(items, "paste")
+    assert paste.label == "Paste" && paste.shortcut == "Ctrl+V" && paste.enabled
+    let delete = eaht_find(items, "delete")
+    assert delete.label == "Delete" && delete.enabled
+    let select_all = eaht_find(items, "select-all")
+    assert select_all.label == "Select all" && select_all.shortcut == "Ctrl+A"
+    let clear = eaht_find(items, "clear")
+    assert clear.label == "Clear" && clear.enabled
+    assert eaht_separator_count(items) == 2
+    let s = EditActionsSession {}
+    assert edit_actions_open(mut s, input)
+    let ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_COPY)
+    assert edit_actions_complete_command(mut s, ticket, false)
+    let commands = 0u64
+    let writes = 0u64
+    for effect in s.effects {
+        match effect {
+            .Command { command, .. } => {
+                if command == "copy" { commands += 1 }
+            }
+            .WriteClipboard { text } => {
+                assert text == "hello"
+                writes += 1
+            }
+            _ => {}
+        }
+    }
+    assert commands == 1 && writes == 1
+}
+
+test "edit actions host menu projects controller state, active voice label, and separators" {
+    let keybindings = protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)?
+    let controller = protocol.EditControllerSnapshot {
+        registered: true, can_undo: true, can_redo: false, has_content: true,
+        has_voice: true, voice_can_toggle: true, voice_active: false,
+    }
+    let input = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "mention", kind: "contenteditable", field_kind: "contenteditable",
+            text: "draft message", html: "draft message", controller: controller,
+        }),
+        platform: "darwin",
+    }
+    let .Some(menu) = edit_actions_resolve(input) else { assert false; return }
+    let items = edit_actions_menu_items(
+        menu.entries, "darwin", keybindings, Catalog.source(),
+    )
+    let voice = eaht_find(items, "voice-input")
+    assert voice.label == "Start voice input" && voice.label_key == "Start voice input"
+    assert voice.shortcut == "⌘⇧D" && voice.enabled && !voice.active
+    let undo = eaht_find(items, "undo")
+    assert undo.label == "Undo" && undo.shortcut == "⌘Z" && undo.enabled
+    let redo = eaht_find(items, "redo")
+    assert redo.label == "Redo" && redo.shortcut == "⌘⇧Z" && !redo.enabled
+    let plain = eaht_find(items, "paste-plain")
+    assert plain.label == "Paste as plain text" && plain.shortcut == "⌘⇧V" && plain.enabled
+    assert eaht_separator_count(items) >= 3
+
+    let s = EditActionsSession {}
+    assert edit_actions_open(mut s, input)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_UNDO)
+    let undo_effect = 0u64
+    for effect in s.effects {
+        match effect {
+            .ControllerUndo { key } => {
+                assert key == "mention"
+                undo_effect += 1
+            }
+            _ => {}
+        }
+    }
+    assert undo_effect == 1
+
+    let active_input = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "mention", kind: "contenteditable", field_kind: "contenteditable",
+            text: "draft message", html: "draft message",
+            controller: protocol.EditControllerSnapshot {
+                registered: true, can_undo: true, can_redo: true, has_content: true,
+                has_voice: true, voice_can_toggle: true, voice_active: true,
+            },
+        }),
+        platform: "darwin",
+    }
+    let .Some(active_menu) = edit_actions_resolve(active_input) else {
+        assert false
+        return
+    }
+    let active_items = edit_actions_menu_items(
+        active_menu.entries, "darwin", keybindings, Catalog.source(),
+    )
+    let stop = eaht_find(active_items, "voice-input")
+    assert stop.label == "Stop voice input" && stop.label_key == "Stop voice input"
+    assert stop.active && stop.has_active
+    let active_redo = eaht_find(active_items, "redo")
+    assert active_redo.enabled
+
+    let s2 = EditActionsSession {}
+    assert edit_actions_open(mut s2, active_input)
+    assert edit_actions_run(mut s2, protocol.EDIT_ACTION_VOICE_INPUT)
+    let toggled = false
+    for effect in s2.effects {
+        match effect {
+            .ControllerToggleVoice { key } => {
+                assert key == "mention"
+                toggled = true
+            }
+            _ => {}
+        }
+    }
+    assert toggled
+}
+
+test "edit actions host uses Linux redo and rebound voice shortcuts with separators" {
+    let keybindings: Vec<protocol.Shortcut> = [
+        protocol.Shortcut { command: "composer.start-dictation", key: "Alt+V" }
+    ]
+    let input = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "mention", kind: "contenteditable", field_kind: "contenteditable",
+            text: "draft message", html: "draft message",
+            controller: protocol.EditControllerSnapshot {
+                registered: true, has_content: true, has_voice: true, voice_can_toggle: true,
+            },
+        }),
+        platform: "linux",
+    }
+    let .Some(menu) = edit_actions_resolve(input) else { assert false; return }
+    let items = edit_actions_menu_items(
+        menu.entries, "linux", keybindings, Catalog.source(),
+    )
+    let redo = eaht_find(items, "redo")
+    assert redo.shortcut == "Ctrl+Shift+Z"
+    let voice = eaht_find(items, "voice-input")
+    assert voice.label == "Start voice input" && voice.shortcut == "Alt+V"
+    assert voice.enabled
+    assert eaht_separator_count(items) >= 3
+}
+
+test "edit actions host shows platform-native emoji shortcuts on desktop clients" {
+    let keybindings = protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)?
+    let candidate = protocol.EditEditableCandidate { key: "search", value: "abc" }
+    let mac_input = protocol.EditContextInput {
+        editable: .Some(candidate.clone()), platform: "darwin",
+        capabilities: eaht_bridge_caps(false),
+    }
+    let .Some(mac_menu) = edit_actions_resolve(mac_input) else { assert false; return }
+    let mac_items = edit_actions_menu_items(
+        mac_menu.entries, "darwin", keybindings, Catalog.source(),
+    )
+    let mac_emoji = eaht_find(mac_items, "emoji")
+    assert mac_emoji.label == "Emoji" && mac_emoji.shortcut == "⌃⌘Space" && mac_emoji.enabled
+
+    let win_input = protocol.EditContextInput {
+        editable: .Some(candidate), platform: "win32",
+        capabilities: eaht_bridge_caps(false),
+    }
+    let .Some(win_menu) = edit_actions_resolve(win_input) else { assert false; return }
+    let win_items = edit_actions_menu_items(
+        win_menu.entries, "win32", keybindings, Catalog.source(),
+    )
+    let win_emoji = eaht_find(win_items, "emoji")
+    assert win_emoji.label == "Emoji" && win_emoji.shortcut == "Win+." && win_emoji.enabled
+    let redo = eaht_find(win_items, "redo")
+    assert redo.shortcut == "Ctrl+Y"
+}
+
+test "edit actions host ignores touch-only pointers" {
+    assert edit_actions_coarse_pointer_only(protocol.EditPointerMedia { supported: true, coarse: true, fine: false })
+    assert !edit_actions_coarse_pointer_only(protocol.EditPointerMedia { supported: true, coarse: true, fine: true })
+    assert !edit_actions_coarse_pointer_only(protocol.EditPointerMedia { supported: true, coarse: false, fine: false })
+    assert !edit_actions_coarse_pointer_only(protocol.EditPointerMedia { supported: false, coarse: true, fine: false })
+}

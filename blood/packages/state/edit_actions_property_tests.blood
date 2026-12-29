@@ -1,0 +1,823 @@
+namespace state
+
+priv fn eapt_next(seed: u64) -> u64 {
+    (seed * 1103515245u64 + 12345u64) % 2147483648u64
+}
+
+priv fn eapt_entries_have_enabled(entries: Vec<protocol.EditMenuEntry>) -> bool {
+    for entry in entries {
+        if !entry.separator && entry.enabled { return true }
+    }
+    false
+}
+
+priv fn eapt_separator_shape_ok(entries: Vec<protocol.EditMenuEntry>) -> bool {
+    if entries.is_empty() { return false }
+    if entries[0].separator || entries[entries.len() - 1].separator { return false }
+    let prev_sep = true
+    for entry in entries {
+        if entry.separator {
+            if prev_sep { return false }
+            prev_sep = true
+        } else {
+            prev_sep = false
+        }
+    }
+    true
+}
+
+priv fn eapt_enabled_has(entries: Vec<protocol.EditMenuEntry>, id: str) -> bool {
+    for entry in entries {
+        if !entry.separator && entry.enabled && entry.id == id { return true }
+    }
+    false
+}
+
+test "property: read-only and password menus never enable forbidden mutating or secret actions" {
+    let seed = 17u64
+    let mutating = [
+        "cut", "paste", "paste-plain", "delete", "clear", "emoji", "voice-input",
+    ]
+    for step in 0..64u64 {
+        seed = eapt_next(seed)
+        let read_only = (seed % 2u64) == 0
+        seed = eapt_next(seed)
+        let password = (seed % 3u64) == 0
+        seed = eapt_next(seed)
+        let rich = (seed % 4u64) == 0
+        seed = eapt_next(seed)
+        let start = seed % 4u64
+        seed = eapt_next(seed)
+        let end = seed % 5u64
+        let candidate = if rich {
+            protocol.EditEditableCandidate {
+                key: "prop", kind: "contenteditable", field_kind: "contenteditable",
+                text: "hello world", html: "hello world",
+                aria_readonly: read_only,
+                controller: protocol.EditControllerSnapshot {
+                    registered: true, can_undo: true, can_redo: true, has_content: true,
+                    has_voice: true, voice_can_toggle: true, voice_active: false,
+                },
+            }
+        } else {
+            protocol.EditEditableCandidate {
+                key: "prop", value: "hello world", start, end,
+                input_type: if password { "password" } else { "text" },
+                read_only,
+                focused: true, history_query_available: true,
+                history_undo_enabled: true, history_redo_enabled: true,
+            }
+        }
+        let menu = edit_actions_resolve(protocol.EditContextInput {
+            editable: .Some(candidate),
+            platform: "win32",
+            capabilities: protocol.EditClientCapabilities {
+                has_bridge: true, native_shell: true, bridge_show_emoji_panel: true,
+                bridge_open_external_native: true,
+            },
+        })
+        let .Some(request) = menu else { assert false; continue }
+        assert eapt_entries_have_enabled(request.entries)
+        assert eapt_separator_shape_ok(request.entries)
+        if read_only {
+            for index in 0..mutating.len() {
+                assert !eapt_enabled_has(request.entries, mutating[index])
+            }
+        }
+        if password && !rich {
+            assert !eapt_enabled_has(request.entries, "copy")
+            assert !eapt_enabled_has(request.entries, "cut")
+        }
+    }
+}
+
+test "property: input paste fallback replaces only the captured range and restores the caret" {
+    let seed = 91u64
+    for step in 0..32u64 {
+        seed = eapt_next(seed)
+        let value_len = seed % 9u64
+        let letters = "abcdefghij"
+        let value = letters[0..value_len].clone()
+        seed = eapt_next(seed)
+        let start = seed % (value_len + 1)
+        seed = eapt_next(seed)
+        let end = start + (seed % (value_len - start + 1))
+        seed = eapt_next(seed)
+        let clip_len = 1 + (seed % 4u64)
+        let clip_letters = "WXYZ"
+        let clip = clip_letters[0..clip_len].clone()
+        let s = EditActionsSession {}
+        assert edit_actions_open(mut s, protocol.EditContextInput {
+            editable: .Some(protocol.EditEditableCandidate {
+                key: "prop", value: value.clone(), start, end, focused: true,
+            }),
+        })
+        let command_ticket = s.next_ticket
+        assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+        let read_ticket = s.next_ticket
+        assert edit_actions_complete_command(mut s, command_ticket, false)
+        assert edit_actions_complete_clipboard(mut s, read_ticket, clip)
+        let .Some(live) = s.live.clone() else { assert false; return }
+        let expected = protocol.edit_actions_text_replace_range(value, start, end, clip)
+        assert live.value == expected
+        assert live.start == start + protocol.edit_actions_utf16_len(clip) && live.end == live.start
+    }
+}
+
+test "edit actions reject stale owner, replaced target, changed value, and duplicate replies" {
+    let owner_a = EditActionsOwner {
+        host: "host-a", endpoint: "http://127.0.0.1:4000", nonce: "nonce-a", epoch: 3,
+    }
+    let owner_b = EditActionsOwner {
+        host: "host-a", endpoint: "http://127.0.0.1:4000", nonce: "nonce-b", epoch: 4,
+    }
+    let invalid = EditActionsSession {}
+    assert !edit_actions_bind(mut invalid, EditActionsOwner {
+        host: "host-a", endpoint: "", nonce: "n", epoch: 1,
+    })
+    let s = EditActionsSession {}
+    assert edit_actions_bind(mut s, owner_a)
+    assert edit_actions_open(mut s, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "ab", start: 1, end: 1, focused: true,
+        }),
+    })
+    let command_ticket = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let read_ticket = s.next_ticket
+    assert edit_actions_complete_command(mut s, command_ticket, false)
+    // Replacing the owner clears pending replies.
+    assert edit_actions_bind(mut s, owner_b)
+    assert edit_actions_pending_count(s) == 0
+    assert !edit_actions_complete_clipboard(mut s, read_ticket, "X")
+    let .Some(live) = s.live.clone() else { assert false; return }
+    assert live.value == "ab"
+
+    // A late reply against a replaced target key is discarded.
+    assert edit_actions_open(mut s, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "ab", start: 1, end: 1, focused: true,
+        }),
+    })
+    let c2 = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let r2 = s.next_ticket
+    assert edit_actions_complete_command(mut s, c2, false)
+    let .Some(replaced) = s.live.clone() else { assert false; return }
+    replaced.key = "other"
+    s.live = .Some(replaced)
+    assert !edit_actions_complete_clipboard(mut s, r2, "X")
+    assert edit_actions_pending_count(s) == 0
+
+    // Value changed while pending also rejects the reply.
+    assert edit_actions_open(mut s, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "ab", start: 1, end: 1, focused: true,
+        }),
+    })
+    let c3 = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let r3 = s.next_ticket
+    assert edit_actions_complete_command(mut s, c3, false)
+    let .Some(changed) = s.live.clone() else { assert false; return }
+    changed.value = "changed"
+    s.live = .Some(changed)
+    assert !edit_actions_complete_clipboard(mut s, r3, "X")
+    let .Some(unchanged) = s.live.clone() else { assert false; return }
+    assert unchanged.value == "changed"
+
+    // First reply consumes the receipt; a duplicate cannot run it twice.
+    assert edit_actions_open(mut s, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "ab", start: 1, end: 1, focused: true,
+        }),
+    })
+    let c4 = s.next_ticket
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_PASTE)
+    let r4 = s.next_ticket
+    assert edit_actions_complete_command(mut s, c4, false)
+    assert edit_actions_complete_clipboard(mut s, r4, "X")
+    assert !edit_actions_complete_clipboard(mut s, r4, "Y")
+    let .Some(final_live) = s.live.clone() else { assert false; return }
+    assert final_live.value == "aXb"
+}
+
+test "property: menu separators only divide non-empty groups and never double" {
+    let seed = 5u64
+    for step in 0..64u64 {
+        seed = eapt_next(seed)
+        let variant = seed % 5u64
+        seed = eapt_next(seed)
+        let has_text = (seed % 2u64) == 0
+        seed = eapt_next(seed)
+        let has_link = (seed % 3u64) == 0
+        let input = protocol.EditContextInput {
+            text_block_text: if has_text { "block text" } else { "" },
+            link: if has_link {
+                .Some(protocol.EditLinkSnapshot { raw_href: "https://example.com/p" })
+            } else {
+                .None
+            },
+            editable: if variant == 0 {
+                .Some(protocol.EditEditableCandidate {
+                    key: "prop", value: "hello", start: 0, end: 5,
+                    read_only: (seed % 4u64) == 0,
+                })
+            } else {
+                .None
+            },
+        }
+        let menu = edit_actions_resolve(input)
+        let .Some(request) = menu else {
+            assert variant != 0 || has_link || has_text
+            continue
+        }
+        assert eapt_entries_have_enabled(request.entries)
+        assert eapt_separator_shape_ok(request.entries)
+    }
+}
+
+
+test "edit actions gate link and side-chat actions on bridge capabilities" {
+    let no_bridge = protocol.EditClientCapabilities {
+        has_bridge: false, native_shell: true, native_browser_web_contents: true,
+        bridge_show_emoji_panel: true, bridge_open_external: true,
+        bridge_open_external_native: true,
+    }
+    let link_input = protocol.EditContextInput {
+        text_block_text: "#2220",
+        link: .Some(protocol.EditLinkSnapshot { raw_href: "https://example.com/pr/2220" }),
+        capabilities: no_bridge,
+    }
+    let .Some(link_menu) = edit_actions_resolve(link_input) else { assert false; return }
+    assert !eapt_enabled_has(link_menu.entries, "open-in-app-browser")
+    assert !eapt_enabled_has(link_menu.entries, "open-in-system-browser")
+    assert eapt_enabled_has(link_menu.entries, "copy-link")
+
+    let selection = protocol.EditSelectionSnapshot {
+        present: true, range_count: true, collapsed: false, text: "Review",
+        has_anchor: true, has_focus: true, anchor_inside_thread: true,
+        focus_inside_thread: true,
+    }
+    let gui_thread: Vec<protocol.EditThreadInfo> = [
+        protocol.EditThreadInfo {
+            id: "thread-1", presentation_mode: "gui", side_chat_openable: true,
+        }
+    ]
+    let no_bridge_quote = protocol.EditContextInput {
+        text_block_text: "Review", thread_pane_id: "thread-1",
+        selection: selection.clone(), threads: gui_thread, capabilities: no_bridge,
+    }
+    let .Some(no_bridge_menu) = edit_actions_resolve(no_bridge_quote) else {
+        assert false
+        return
+    }
+    assert eapt_enabled_has(no_bridge_menu.entries, "add-to-chat")
+    assert !eapt_enabled_has(no_bridge_menu.entries, "add-to-side-chat")
+
+    let bridge = protocol.EditClientCapabilities {
+        has_bridge: true, native_shell: true, native_browser_web_contents: true,
+        bridge_show_emoji_panel: true, bridge_open_external: true,
+        bridge_open_external_native: true,
+    }
+    let gui_quote = protocol.EditContextInput {
+        text_block_text: "Review", thread_pane_id: "thread-1",
+        selection: selection.clone(),
+        threads: [protocol.EditThreadInfo {
+            id: "thread-1", presentation_mode: "gui", side_chat_openable: true,
+        }],
+        capabilities: bridge,
+    }
+    let .Some(gui_menu) = edit_actions_resolve(gui_quote) else { assert false; return }
+    assert eapt_enabled_has(gui_menu.entries, "add-to-side-chat")
+
+    let terminal_quote = protocol.EditContextInput {
+        text_block_text: "Review", thread_pane_id: "thread-1",
+        selection: selection.clone(),
+        threads: [protocol.EditThreadInfo {
+            id: "thread-1", presentation_mode: "terminal", side_chat_openable: true,
+        }],
+        capabilities: bridge,
+    }
+    let .Some(terminal_menu) = edit_actions_resolve(terminal_quote) else {
+        assert false
+        return
+    }
+    assert !eapt_enabled_has(terminal_menu.entries, "add-to-side-chat")
+
+    let closed_quote = protocol.EditContextInput {
+        text_block_text: "Review", thread_pane_id: "thread-1",
+        selection: selection,
+        threads: [protocol.EditThreadInfo {
+            id: "thread-1", presentation_mode: "gui", side_chat_openable: false,
+        }],
+        capabilities: bridge,
+    }
+    let .Some(closed_menu) = edit_actions_resolve(closed_quote) else {
+        assert false
+        return
+    }
+    assert !eapt_enabled_has(closed_menu.entries, "add-to-side-chat")
+
+    let review_input = protocol.EditContextInput {
+        text_block_text: "PR",
+        link: .Some(protocol.EditLinkSnapshot {
+            raw_href: "https://example.com/pr/2220", review_thread_id: .Some("thread-1"),
+        }),
+    }
+    let .Some(review_menu) = edit_actions_resolve(review_input) else { assert false; return }
+    assert eapt_enabled_has(review_menu.entries, "review-pr")
+    let s = EditActionsSession {}
+    assert edit_actions_open(mut s, review_input)
+    assert edit_actions_run(mut s, protocol.EDIT_ACTION_REVIEW_PR)
+    let reviewed = false
+    for effect in s.effects {
+        match effect {
+            .OpenReviewPullRequest { url, thread_id } => {
+                assert url == "https://example.com/pr/2220" && thread_id == "thread-1"
+                reviewed = true
+            }
+            _ => {}
+        }
+    }
+    assert reviewed
+}
+
+test "edit actions preserve browser-resolved link credentials and normalize raw paths" {
+    let bridge = protocol.EditClientCapabilities {
+        has_bridge: true, native_shell: true, native_browser_web_contents: true,
+        bridge_show_emoji_panel: true, bridge_open_external: true,
+        bridge_open_external_native: true,
+    }
+    let resolved = "https://User:Pass@Example.COM/a/../b"
+    let resolved_menu = edit_actions_resolve(protocol.EditContextInput {
+        link: .Some(protocol.EditLinkSnapshot {
+            raw_href: "https://User:Pass@Example.COM/a/../b", resolved_href: resolved.clone(),
+        }),
+        capabilities: bridge,
+    })
+    let .Some(menu) = resolved_menu else { assert false; return }
+    let .Some(target) = menu.link.clone() else { assert false; return }
+    assert target.url == resolved && target.app_browser
+
+    let raw_menu = edit_actions_resolve(protocol.EditContextInput {
+        link: .Some(protocol.EditLinkSnapshot {
+            raw_href: "https://User:Pass@Example.COM/a/../b",
+        }),
+        capabilities: bridge,
+    })
+    let .Some(menu2) = raw_menu else { assert false; return }
+    let .Some(target2) = menu2.link.clone() else { assert false; return }
+    assert target2.url == "https://User:Pass@example.com/b"
+
+    let compact_menu = edit_actions_resolve(protocol.EditContextInput {
+        text_block_text: "link",
+        link: .Some(protocol.EditLinkSnapshot { raw_href: "https:example.com" }),
+    })
+    let .Some(menu3) = compact_menu else { assert false; return }
+    let .Some(target3) = menu3.link.clone() else { assert false; return }
+    assert target3.url == "https://example.com/"
+}
+
+test "edit actions copy fallback writes selected and page text without mutating target" {
+    let s1 = EditActionsSession {}
+    assert edit_actions_open(mut s1, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 1, end: 4,
+        }),
+    })
+    let t1 = s1.next_ticket
+    assert edit_actions_run(mut s1, protocol.EDIT_ACTION_COPY)
+    assert edit_actions_complete_command(mut s1, t1, false)
+    let writes1 = 0u64
+    for effect in s1.effects {
+        match effect {
+            .WriteClipboard { text } => {
+                assert text == "ell"
+                writes1 += 1
+            }
+            _ => {}
+        }
+    }
+    assert writes1 == 1
+    let .Some(live1) = s1.live.clone() else { assert false; return }
+    assert live1.value == "hello"
+
+    let s2 = EditActionsSession {}
+    assert edit_actions_open(mut s2, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 0, end: 5, read_only: true,
+        }),
+    })
+    let t2 = s2.next_ticket
+    assert edit_actions_run(mut s2, protocol.EDIT_ACTION_COPY)
+    assert edit_actions_complete_command(mut s2, t2, false)
+    let writes2 = 0u64
+    for effect in s2.effects {
+        match effect {
+            .WriteClipboard { text } => {
+                assert text == "hello"
+                writes2 += 1
+            }
+            _ => {}
+        }
+    }
+    assert writes2 == 1
+
+    let s3 = EditActionsSession {}
+    assert edit_actions_open(mut s3, protocol.EditContextInput {
+        text_block_text: "pull request",
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "pull request",
+            has_anchor: true, has_focus: true,
+        },
+    })
+    let t3 = s3.next_ticket
+    assert edit_actions_run(mut s3, protocol.EDIT_ACTION_COPY)
+    assert edit_actions_complete_command(mut s3, t3, false)
+    let writes3 = 0u64
+    for effect in s3.effects {
+        match effect {
+            .WriteClipboard { text } => {
+                assert text == "pull request"
+                writes3 += 1
+            }
+            _ => {}
+        }
+    }
+    assert writes3 == 1 && s3.page_selection_text == "pull request"
+}
+
+test "edit actions non-prevented paste event inserts text only for a mutable unchanged target" {
+    let rich_input = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "editor", kind: "contenteditable", field_kind: "contenteditable",
+            text: "ab", html: "ab",
+        }),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: true, text: "",
+            has_anchor: true, has_focus: true, anchor_inside_editable: true,
+            end_inside_editable: true, range_start: 1, range_end: 1,
+        },
+    }
+    let s1 = EditActionsSession {}
+    assert edit_actions_open(mut s1, rich_input)
+    let c1 = s1.next_ticket
+    assert edit_actions_run(mut s1, protocol.EDIT_ACTION_PASTE)
+    let r1 = s1.next_ticket
+    assert edit_actions_complete_command(mut s1, c1, false)
+    let e1 = s1.next_ticket
+    assert edit_actions_complete_clipboard(mut s1, r1, "X")
+    let .Some(live1) = s1.live.clone() else { assert false; return }
+    assert live1.value == "ab" && live1.html == "ab"
+    assert edit_actions_complete_paste_event(mut s1, e1, false, live1)
+    let inserts1 = 0u64
+    let dispatches1 = 0u64
+    for effect in s1.effects {
+        match effect {
+            .Command { command, value, .. } => {
+                if command == "insertText" {
+                    assert value == "X"
+                    inserts1 += 1
+                }
+            }
+            .DispatchPasteEvent { text, .. } => {
+                assert text == "X"
+                dispatches1 += 1
+            }
+            _ => {}
+        }
+    }
+    assert inserts1 == 1 && dispatches1 == 1
+
+    let s2 = EditActionsSession {}
+    assert edit_actions_open(mut s2, rich_input)
+    let c2 = s2.next_ticket
+    assert edit_actions_run(mut s2, protocol.EDIT_ACTION_PASTE)
+    let r2 = s2.next_ticket
+    assert edit_actions_complete_command(mut s2, c2, false)
+    let e2 = s2.next_ticket
+    assert edit_actions_complete_clipboard(mut s2, r2, "X")
+    let .Some(disabled) = s2.live.clone() else { assert false; return }
+    disabled.aria_disabled = true
+    s2.live = .Some(disabled)
+    let .Some(disabled_live) = s2.live.clone() else { assert false; return }
+    assert !edit_actions_complete_paste_event(mut s2, e2, false, disabled_live)
+    let inserts2 = 0u64
+    for effect in s2.effects {
+        match effect {
+            .Command { command, .. } => {
+                if command == "insertText" { inserts2 += 1 }
+            }
+            _ => {}
+        }
+    }
+    assert inserts2 == 0
+
+    let s3 = EditActionsSession {}
+    assert edit_actions_open(mut s3, rich_input)
+    let c3 = s3.next_ticket
+    assert edit_actions_run(mut s3, protocol.EDIT_ACTION_PASTE)
+    let r3 = s3.next_ticket
+    assert edit_actions_complete_command(mut s3, c3, false)
+    let e3 = s3.next_ticket
+    assert edit_actions_complete_clipboard(mut s3, r3, "X")
+    let .Some(changed) = s3.live.clone() else { assert false; return }
+    changed.value = "abc"
+    changed.html = "abc"
+    s3.live = .Some(changed)
+    let .Some(changed_live) = s3.live.clone() else { assert false; return }
+    assert !edit_actions_complete_paste_event(mut s3, e3, false, changed_live)
+    let inserts3 = 0u64
+    for effect in s3.effects {
+        match effect {
+            .Command { command, .. } => {
+                if command == "insertText" { inserts3 += 1 }
+            }
+            _ => {}
+        }
+    }
+    assert inserts3 == 0
+}
+
+test "edit actions history requires focus for native fields but not registered controllers" {
+    let unfocused_menu = edit_actions_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", focused: false,
+            history_query_available: true, history_undo_enabled: true,
+            history_redo_enabled: true,
+        }),
+    })
+    let .Some(unfocused) = unfocused_menu else { assert false; return }
+    assert !eapt_enabled_has(unfocused.entries, "undo")
+    assert !eapt_enabled_has(unfocused.entries, "redo")
+    let focused_menu = edit_actions_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", focused: true,
+            history_query_available: true, history_undo_enabled: true,
+            history_redo_enabled: true,
+        }),
+    })
+    let .Some(focused) = focused_menu else { assert false; return }
+    assert eapt_enabled_has(focused.entries, "undo")
+    assert eapt_enabled_has(focused.entries, "redo")
+    let rich_menu = edit_actions_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "rich", kind: "contenteditable", field_kind: "contenteditable",
+            text: "draft", html: "draft", focused: false,
+            controller: protocol.EditControllerSnapshot {
+                registered: true, can_undo: true, can_redo: true, has_content: true,
+            },
+        }),
+    })
+    let .Some(rich) = rich_menu else { assert false; return }
+    assert eapt_enabled_has(rich.entries, "undo")
+    assert eapt_enabled_has(rich.entries, "redo")
+    let read_only_menu = edit_actions_resolve(protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "rich", kind: "contenteditable", field_kind: "contenteditable",
+            text: "draft", html: "draft", aria_readonly: true,
+            controller: protocol.EditControllerSnapshot {
+                registered: true, can_undo: true, can_redo: true, has_content: true,
+            },
+        }),
+    })
+    let .Some(read_only) = read_only_menu else { assert false; return }
+    assert !eapt_enabled_has(read_only.entries, "undo")
+    assert !eapt_enabled_has(read_only.entries, "redo")
+}
+
+test "edit actions command replies reject mutations after disable, read-only, or content change" {
+    let s_cut = EditActionsSession {}
+    assert edit_actions_open(mut s_cut, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello", start: 1, end: 4, focused: true,
+        }),
+    })
+    let cut_ticket = s_cut.next_ticket
+    assert edit_actions_run(mut s_cut, protocol.EDIT_ACTION_CUT)
+    let .Some(cut_live) = s_cut.live.clone() else { assert false; return }
+    cut_live.disabled = true
+    s_cut.live = .Some(cut_live)
+    assert !edit_actions_complete_command(mut s_cut, cut_ticket, false)
+    let .Some(cut_after) = s_cut.live.clone() else { assert false; return }
+    assert cut_after.value == "hello"
+    let cut_writes = 0u64
+    for effect in s_cut.effects {
+        match effect {
+            .WriteClipboard { .. } => cut_writes += 1,
+            _ => {}
+        }
+    }
+    assert cut_writes == 0
+
+    let s_delete = EditActionsSession {}
+    assert edit_actions_open(mut s_delete, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "hello world", start: 5, end: 11, focused: true,
+        }),
+    })
+    let delete_ticket = s_delete.next_ticket
+    assert edit_actions_run(mut s_delete, protocol.EDIT_ACTION_DELETE)
+    let .Some(delete_live) = s_delete.live.clone() else { assert false; return }
+    delete_live.value = "changed"
+    s_delete.live = .Some(delete_live)
+    assert !edit_actions_complete_command(mut s_delete, delete_ticket, false)
+    let .Some(delete_after) = s_delete.live.clone() else { assert false; return }
+    assert delete_after.value == "changed"
+    let delete_replaces = 0u64
+    for effect in s_delete.effects {
+        match effect {
+            .ReplaceInputRange { .. } => delete_replaces += 1,
+            _ => {}
+        }
+    }
+    assert delete_replaces == 0
+
+    let s_clear = EditActionsSession {}
+    assert edit_actions_open(mut s_clear, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "editor", kind: "contenteditable", field_kind: "contenteditable",
+            text: "hello", html: "hello",
+        }),
+    })
+    let clear_ticket = s_clear.next_ticket
+    assert edit_actions_run(mut s_clear, protocol.EDIT_ACTION_CLEAR)
+    let .Some(clear_live) = s_clear.live.clone() else { assert false; return }
+    clear_live.value = "changed"
+    clear_live.html = "changed"
+    s_clear.live = .Some(clear_live)
+    assert !edit_actions_complete_command(mut s_clear, clear_ticket, false)
+    let clears = 0u64
+    for effect in s_clear.effects {
+        match effect {
+            .ClearRichContent { .. } => clears += 1,
+            _ => {}
+        }
+    }
+    assert clears == 0
+
+    let s_insert = EditActionsSession {}
+    assert edit_actions_open(mut s_insert, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "editor", kind: "contenteditable", field_kind: "contenteditable",
+            text: "hello ", html: "hello ",
+        }),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "keep untouched",
+            has_anchor: true, has_focus: true,
+        },
+    })
+    let read_ticket = s_insert.next_ticket
+    assert edit_actions_run(mut s_insert, protocol.EDIT_ACTION_PASTE_PLAIN)
+    let insert_ticket = s_insert.next_ticket
+    assert edit_actions_complete_clipboard(mut s_insert, read_ticket, "world")
+    let .Some(insert_live) = s_insert.live.clone() else { assert false; return }
+    insert_live.aria_disabled = true
+    s_insert.live = .Some(insert_live)
+    assert !edit_actions_complete_command(mut s_insert, insert_ticket, false)
+    let inserts = 0u64
+    for effect in s_insert.effects {
+        match effect {
+            .InsertRichText { .. } => inserts += 1,
+            _ => {}
+        }
+    }
+    assert inserts == 0
+    let .Some(insert_after) = s_insert.live.clone() else { assert false; return }
+    assert insert_after.value == "hello "
+}
+
+test "edit actions keep UTF-16 offsets for accented and surrogate selections" {
+    let accent = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "é", start: 0, end: 1, focused: true,
+        }),
+    }
+    let .Some(accent_menu) = edit_actions_resolve(accent) else { assert false; return }
+    let .Some(accent_target) = accent_menu.editable.clone() else { assert false; return }
+    assert accent_target.selected_text == "é" && accent_target.has_selection
+    assert eapt_enabled_has(accent_menu.entries, "cut")
+    let s_accent = EditActionsSession {}
+    assert edit_actions_open(mut s_accent, accent)
+    let accent_ticket = s_accent.next_ticket
+    assert edit_actions_run(mut s_accent, protocol.EDIT_ACTION_CUT)
+    assert edit_actions_complete_command(mut s_accent, accent_ticket, false)
+    let accent_writes = 0u64
+    let accent_replaces = 0u64
+    for effect in s_accent.effects {
+        match effect {
+            .WriteClipboard { text } => {
+                assert text == "é"
+                accent_writes += 1
+            }
+            .ReplaceInputRange { start, end, value, caret, .. } => {
+                assert start == 0 && end == 1 && value == "" && caret == 0
+                accent_replaces += 1
+            }
+            _ => {}
+        }
+    }
+    assert accent_writes == 1 && accent_replaces == 1
+
+    let surrogate = protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "a😀b", start: 1, end: 3, focused: true,
+        }),
+    }
+    let .Some(surrogate_menu) = edit_actions_resolve(surrogate) else { assert false; return }
+    let .Some(surrogate_target) = surrogate_menu.editable.clone() else { assert false; return }
+    assert surrogate_target.selected_text == "😀" && surrogate_target.has_selection
+    assert eapt_enabled_has(surrogate_menu.entries, "copy")
+    let s_surrogate = EditActionsSession {}
+    assert edit_actions_open(mut s_surrogate, surrogate)
+    let copy_ticket = s_surrogate.next_ticket
+    assert edit_actions_run(mut s_surrogate, protocol.EDIT_ACTION_COPY)
+    assert edit_actions_complete_command(mut s_surrogate, copy_ticket, false)
+    let surrogate_writes = 0u64
+    for effect in s_surrogate.effects {
+        match effect {
+            .WriteClipboard { text } => {
+                assert text == "😀"
+                surrogate_writes += 1
+            }
+            _ => {}
+        }
+    }
+    assert surrogate_writes == 1
+
+    let s_paste = EditActionsSession {}
+    assert edit_actions_open(mut s_paste, surrogate)
+    let paste_command = s_paste.next_ticket
+    assert edit_actions_run(mut s_paste, protocol.EDIT_ACTION_PASTE)
+    let paste_read = s_paste.next_ticket
+    assert edit_actions_complete_command(mut s_paste, paste_command, false)
+    assert edit_actions_complete_clipboard(mut s_paste, paste_read, "é")
+    let .Some(pasted) = s_paste.live.clone() else { assert false; return }
+    assert pasted.value == "aéb"
+    let paste_replaces = 0u64
+    for effect in s_paste.effects {
+        match effect {
+            .ReplaceInputRange { start, end, insert, value, caret, .. } => {
+                assert start == 1 && end == 3 && insert == "é" && value == "aéb" && caret == 2
+                paste_replaces += 1
+            }
+            _ => {}
+        }
+    }
+    assert pasted.start == 2 && pasted.end == 2 && paste_replaces == 1
+
+    let s_rich = EditActionsSession {}
+    assert edit_actions_open(mut s_rich, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "editor", kind: "contenteditable", field_kind: "contenteditable",
+            text: "a😀b", html: "a😀b",
+        }),
+        selection: protocol.EditSelectionSnapshot {
+            present: true, range_count: true, collapsed: false, text: "outside",
+            has_anchor: true, has_focus: true,
+        },
+    })
+    let rich_read = s_rich.next_ticket
+    assert edit_actions_run(mut s_rich, protocol.EDIT_ACTION_PASTE_PLAIN)
+    let rich_insert = s_rich.next_ticket
+    assert edit_actions_complete_clipboard(mut s_rich, rich_read, "x")
+    assert edit_actions_complete_command(mut s_rich, rich_insert, false)
+    let .Some(rich_after) = s_rich.live.clone() else { assert false; return }
+    assert rich_after.value == "a😀bx" && rich_after.start == 5 && rich_after.end == 5
+    let collapses = 0u64
+    let rich_inserts = 0u64
+    for effect in s_rich.effects {
+        match effect {
+            .CollapseRichSelection { key, offset } => {
+                assert key == "editor" && offset == 4
+                collapses += 1
+            }
+            .InsertRichText { start, end, value, .. } => {
+                assert start == 4 && end == 4 && value == "a😀bx"
+                rich_inserts += 1
+            }
+            _ => {}
+        }
+    }
+    assert collapses == 1 && rich_inserts == 1
+
+    let s_select = EditActionsSession {}
+    assert edit_actions_open(mut s_select, protocol.EditContextInput {
+        editable: .Some(protocol.EditEditableCandidate {
+            key: "field", value: "a😀b", start: 0, end: 0, focused: true,
+        }),
+    })
+    assert edit_actions_run(mut s_select, protocol.EDIT_ACTION_SELECT_ALL)
+    let selects = 0u64
+    for effect in s_select.effects {
+        match effect {
+            .SelectAllInput { start, end, .. } => {
+                assert start == 0 && end == 4
+                selects += 1
+            }
+            _ => {}
+        }
+    }
+    assert selects == 1
+}
