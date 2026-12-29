@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -35,6 +35,11 @@ pub const LOCKED_USE_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Maximum buffered stdout bytes before tearing down the helper (64 MiB).
 pub const MAX_STDOUT_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+
+/// Heap-allocated read chunk size for helper stdout (keeps the 512 KiB reader stack free).
+const STDOUT_READ_CHUNK_BYTES: usize = 64 * 1024;
+const STDOUT_BUFFER_SHRINK_CAPACITY_BYTES: usize = 64 * 1024;
+const STDOUT_BUFFER_SHRINK_TARGET_BYTES: usize = 16 * 1024;
 
 /// Maximum stderr tail bytes retained for exit diagnostics (4 KiB).
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
@@ -499,48 +504,19 @@ impl HostShared {
         stderr_tail: Arc<Mutex<Vec<u8>>>,
         stderr_done: Arc<(Mutex<bool>, Condvar)>,
     ) {
-        let mut buffer = Vec::new();
-        let mut chunk = [0u8; 8192];
-
-        loop {
-            let read_res = stdout.read(&mut chunk);
-            match read_res {
-                Ok(0) => break,
-                Ok(n) => {
-                    buffer.extend_from_slice(&chunk[..n]);
-                    if buffer.len() > self.max_stdout_buffer_bytes {
-                        self.teardown_child(
-                            Some(child_id),
-                            RequestError::HostUnavailable {
-                                code: "buffer_overflow",
-                                message: format!(
-                                    "{HELPER_LABEL} response exceeded the buffer limit"
-                                ),
-                            },
-                            true,
-                        );
-                        return;
-                    }
-
-                    let mut consumed = 0usize;
-                    while let Some(rel_pos) = buffer[consumed..].iter().position(|&b| b == b'\n') {
-                        let end = consumed + rel_pos;
-                        let line = String::from_utf8_lossy(&buffer[consumed..end]);
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            self.dispatch_line(child_id, trimmed);
-                        }
-                        consumed = end + 1;
-                    }
-                    if consumed > 0 {
-                        buffer.drain(..consumed);
-                        if buffer.capacity() > 64 * 1024 && buffer.len() < 4096 {
-                            buffer.shrink_to(16 * 1024);
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
+        let outcome = read_stdout_lines(&mut stdout, self.max_stdout_buffer_bytes, |line| {
+            self.dispatch_line(child_id, line)
+        });
+        if outcome == StdoutReadOutcome::BufferOverflow {
+            self.teardown_child(
+                Some(child_id),
+                RequestError::HostUnavailable {
+                    code: "buffer_overflow",
+                    message: format!("{HELPER_LABEL} response exceeded the buffer limit"),
+                },
+                true,
+            );
+            return;
         }
 
         // If the child is still registered (not already torn down by dispose/close/timeout),
@@ -887,6 +863,78 @@ impl HostShared {
             return Err(ComputerUseDriverError::Cancelled);
         }
         parsed
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StdoutReadOutcome {
+    EofOrError,
+    BufferOverflow,
+}
+
+fn read_stdout_lines<R, F>(
+    reader: R,
+    max_stdout_buffer_bytes: usize,
+    on_line: F,
+) -> StdoutReadOutcome
+where
+    R: Read,
+    F: FnMut(&str),
+{
+    let mut buffer = Vec::new();
+    read_stdout_lines_with_buffer(reader, max_stdout_buffer_bytes, &mut buffer, on_line)
+}
+
+fn read_stdout_lines_with_buffer<R, F>(
+    reader: R,
+    max_stdout_buffer_bytes: usize,
+    buffer: &mut Vec<u8>,
+    mut on_line: F,
+) -> StdoutReadOutcome
+where
+    R: Read,
+    F: FnMut(&str),
+{
+    debug_assert!(buffer.is_empty());
+    let mut reader = BufReader::with_capacity(STDOUT_READ_CHUNK_BYTES, reader);
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => return StdoutReadOutcome::EofOrError,
+            Ok(bytes) => bytes,
+            // BufReader::fill_buf does not retry EINTR internally.
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return StdoutReadOutcome::EofOrError,
+        };
+        let newline = available.iter().position(|&b| b == b'\n');
+        let take = newline.map_or(available.len(), |pos| pos + 1);
+        if buffer.len().saturating_add(take) > max_stdout_buffer_bytes {
+            return StdoutReadOutcome::BufferOverflow;
+        }
+
+        if let Some(pos) = newline {
+            let raw = if buffer.is_empty() {
+                &available[..pos]
+            } else {
+                buffer.extend_from_slice(&available[..pos]);
+                buffer.as_slice()
+            };
+            let line = String::from_utf8_lossy(raw);
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                on_line(trimmed);
+            }
+            if !buffer.is_empty() {
+                buffer.clear();
+                if buffer.capacity() > STDOUT_BUFFER_SHRINK_CAPACITY_BYTES {
+                    buffer.shrink_to(STDOUT_BUFFER_SHRINK_TARGET_BYTES);
+                }
+            }
+        } else {
+            buffer.extend_from_slice(available);
+        }
+
+        reader.consume(take);
     }
 }
 
@@ -2467,6 +2515,421 @@ done
                 .map(|e| (e.reason.as_str(), e.at_ms)),
             Some(("idle", 1_730_721_600_000))
         );
+        driver.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_driver_handles_back_to_back_near_limit_replies() {
+        const LIMIT: usize = 20 * 1024;
+        const REPLY1_WIRE_LEN: usize = LIMIT - 100;
+        const REPLY1_OVERHEAD: usize = r#"{"id":2,"ok":true,"result":{"data":""}}"#.len() + 1;
+        const REPLY1_PAD_LEN: usize = REPLY1_WIRE_LEN - REPLY1_OVERHEAD;
+        // Larger trailing reply widens the chance both arrive together over a real pipe;
+        // the ChunkedReader unit test guarantees the single-read condition deterministically.
+        const REPLY2_PAD_LEN: usize = 2048;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        let pad1 = dir.path().join("pad1.txt");
+        let pad2 = dir.path().join("pad2.txt");
+        let combined = dir.path().join("combined.ndjson");
+        fs::write(&pad1, vec![b'a'; REPLY1_PAD_LEN]).unwrap();
+        fs::write(&pad2, vec![b'b'; REPLY2_PAD_LEN]).unwrap();
+
+        let hello_json = sample_hello(4).to_string();
+        let script = format!(
+            r#"#!/bin/sh
+pending=""
+while IFS= read -r line; do
+  rest=${{line#*\"id\":}}
+  id=${{rest%%[!0-9]*}}
+  case "$line" in
+    *'"action":"hello"'*)
+      printf '{{"id":%s,"ok":true,"result":{hello_json}}}\n' "$id"
+      ;;
+    *)
+      if [ -z "$pending" ]; then
+        pending="$id"
+      else
+        printf '{{"id":%s,"ok":true,"result":{{"data":"' "$pending" > "{combined}"
+        cat "{pad1}" >> "{combined}"
+        printf '"}}}}\n{{"id":%s,"ok":true,"result":{{"data":"' "$id" >> "{combined}"
+        cat "{pad2}" >> "{combined}"
+        printf '"}}}}\n' >> "{combined}"
+        cat "{combined}"
+        pending=""
+      fi
+      ;;
+  esac
+done
+"#,
+            hello_json = hello_json,
+            combined = combined.display(),
+            pad1 = pad1.display(),
+            pad2 = pad2.display(),
+        );
+        let bin = write_stub_script(dir.path(), "back-to-back.sh", &script);
+        let driver = Arc::new(HelperComputerUseDriver::build(
+            bin,
+            state_dir,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            LIMIT,
+        ));
+        assert_eq!(driver.describe_status().unwrap().backend, "helper");
+
+        let d1 = Arc::clone(&driver);
+        let d2 = Arc::clone(&driver);
+        let t1 = thread::spawn(move || d1.list_apps(&json!({})));
+        let t2 = thread::spawn(move || d2.list_windows());
+        let r1 = t1.join().unwrap().expect("first near-limit reply");
+        let r2 = t2.join().unwrap().expect("second back-to-back reply");
+        let mut lengths = [
+            r1["data"].as_str().unwrap().len(),
+            r2["data"].as_str().unwrap().len(),
+        ];
+        lengths.sort_unstable();
+        assert_eq!(lengths, [REPLY2_PAD_LEN, REPLY1_PAD_LEN]);
+        driver.close();
+    }
+
+    struct ChunkedReader {
+        chunks: std::collections::VecDeque<Result<Vec<u8>, std::io::ErrorKind>>,
+    }
+
+    impl ChunkedReader {
+        fn from_slices(slices: &[&[u8]]) -> Self {
+            Self {
+                chunks: slices.iter().map(|s| Ok(s.to_vec())).collect(),
+            }
+        }
+    }
+
+    impl Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(next) = self.chunks.pop_front() else {
+                return Ok(0);
+            };
+            match next {
+                Err(kind) => Err(std::io::Error::from(kind)),
+                Ok(bytes) => {
+                    let count = bytes.len().min(buf.len());
+                    buf[..count].copy_from_slice(&bytes[..count]);
+                    if count < bytes.len() {
+                        self.chunks.push_front(Ok(bytes[count..].to_vec()));
+                    }
+                    Ok(count)
+                }
+            }
+        }
+    }
+
+    fn run_reader(reader: impl Read, limit: usize) -> (StdoutReadOutcome, Vec<String>) {
+        let mut received = Vec::new();
+        let outcome = read_stdout_lines(reader, limit, |line| received.push(line.to_owned()));
+        (outcome, received)
+    }
+
+    #[cfg(unix)]
+    fn write_payload_stub_script(
+        dir: &Path,
+        name: &str,
+        payload_path: &Path,
+        tail_command: &str,
+    ) -> PathBuf {
+        let hello_json = sample_hello(4).to_string();
+        let script = format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  rest=${{line#*\"id\":}}
+  id=${{rest%%[!0-9]*}}
+  case "$line" in
+    *'"action":"hello"'*)
+      printf '{{"id":%s,"ok":true,"result":{hello_json}}}\n' "$id"
+      ;;
+    *)
+      printf '{{"id":%s,"ok":true,"result":{{"data":"' "$id"
+      cat "{payload}"
+      printf '"}}}}\n'
+      {tail_command}
+      ;;
+  esac
+done
+"#,
+            payload = payload_path.display(),
+        );
+        write_stub_script(dir, name, &script)
+    }
+
+    #[test]
+    fn read_stdout_lines_handles_back_to_back_near_limit_replies_in_same_read() {
+        const LIMIT: usize = 20 * 1024;
+        // Reply 1 is within 8 KiB of the limit; reply 2 arrives in the same read so total > LIMIT.
+        let line1 = "a".repeat(LIMIT - 100);
+        let line2 = "b".repeat(400);
+        let combined = format!("{line1}\n{line2}\n");
+        assert!(combined.len() > LIMIT);
+
+        let (outcome, received) =
+            run_reader(ChunkedReader::from_slices(&[combined.as_bytes()]), LIMIT);
+        assert_eq!(outcome, StdoutReadOutcome::EofOrError);
+        assert_eq!(received, vec![line1, line2]);
+
+        // Two exact-cap lines (including terminating '\n') arriving in a single chunk both succeed.
+        const SMALL_LIMIT: usize = 16;
+        let exact1 = "x".repeat(SMALL_LIMIT - 1);
+        let exact2 = "y".repeat(SMALL_LIMIT - 1);
+        let exact_combined = format!("{exact1}\n{exact2}\n");
+        let (exact_outcome, exact_received) = run_reader(
+            ChunkedReader::from_slices(&[exact_combined.as_bytes()]),
+            SMALL_LIMIT,
+        );
+        assert_eq!(exact_outcome, StdoutReadOutcome::EofOrError);
+        assert_eq!(exact_received, vec![exact1, exact2]);
+    }
+
+    #[test]
+    fn read_stdout_lines_avoids_overshoot_allocation_at_power_of_two_limit() {
+        const LIMIT: usize = 256 * 1024;
+        let reply1_body = vec![b'a'; LIMIT - 1];
+        let mut boundary_chunk = Vec::with_capacity(1 + 65_535);
+        boundary_chunk.push(b'\n');
+        boundary_chunk.extend(std::iter::repeat_n(b'b', 65_535));
+
+        // Complete reply 2 fits in the same 64 KiB read: buffer shrinks after reply 1 and reply 2 stays zero-copy.
+        let mut complete_boundary = Vec::with_capacity(STDOUT_READ_CHUNK_BYTES);
+        complete_boundary.push(b'\n');
+        complete_boundary.extend(std::iter::repeat_n(b'b', STDOUT_READ_CHUNK_BYTES - 2));
+        complete_boundary.push(b'\n');
+        let mut chunks: std::collections::VecDeque<_> = reply1_body
+            .chunks(64 * 1024)
+            .map(|c| Ok(c.to_vec()))
+            .collect();
+        chunks.push_back(Ok(complete_boundary));
+        let mut received = Vec::new();
+        let mut buffer = Vec::new();
+        assert_eq!(
+            read_stdout_lines_with_buffer(ChunkedReader { chunks }, LIMIT, &mut buffer, |line| {
+                received.push(line.to_owned())
+            }),
+            StdoutReadOutcome::EofOrError
+        );
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0].len(), LIMIT - 1);
+        assert_eq!(received[1].len(), STDOUT_READ_CHUNK_BYTES - 2);
+        assert!(buffer.capacity() <= STDOUT_BUFFER_SHRINK_TARGET_BYTES);
+
+        // Incomplete reply 2 in the same chunk: buffer shrinks before trailing bytes and stays <= LIMIT.
+        let mut trail_chunks: std::collections::VecDeque<_> = reply1_body
+            .chunks(64 * 1024)
+            .map(|c| Ok(c.to_vec()))
+            .collect();
+        trail_chunks.push_back(Ok(boundary_chunk));
+        let mut trail_received = Vec::new();
+        let mut trail_buffer = Vec::new();
+        assert_eq!(
+            read_stdout_lines_with_buffer(
+                ChunkedReader {
+                    chunks: trail_chunks
+                },
+                LIMIT,
+                &mut trail_buffer,
+                |line| trail_received.push(line.to_owned()),
+            ),
+            StdoutReadOutcome::EofOrError
+        );
+        assert_eq!(trail_received.len(), 1);
+        assert_eq!(trail_received[0].len(), LIMIT - 1);
+        assert!(trail_buffer.capacity() <= LIMIT);
+
+        // Overflow by 1 byte past LIMIT returns BufferOverflow without doubling capacity past LIMIT.
+        let mut over_chunks: std::collections::VecDeque<_> = vec![b'c'; LIMIT]
+            .chunks(64 * 1024)
+            .map(|c| Ok(c.to_vec()))
+            .collect();
+        over_chunks.push_back(Ok(vec![b'x']));
+        let mut over_buffer = Vec::new();
+        assert_eq!(
+            read_stdout_lines_with_buffer(
+                ChunkedReader {
+                    chunks: over_chunks
+                },
+                LIMIT,
+                &mut over_buffer,
+                |_| {},
+            ),
+            StdoutReadOutcome::BufferOverflow
+        );
+        assert!(over_buffer.capacity() <= LIMIT);
+    }
+
+    #[test]
+    fn read_stdout_lines_enforces_per_line_limit_for_terminated_and_unterminated_lines() {
+        const LIMIT: usize = 16;
+        let exact = "e".repeat(LIMIT - 1);
+        let exact_wire = format!("{exact}\n");
+        let over_wire = format!("{}\n", "o".repeat(LIMIT));
+        let unterminated = "u".repeat(LIMIT + 1);
+        let valid_then_over = format!("ok\n{}\nlater\n", "z".repeat(LIMIT));
+        let valid_then_unterminated = format!("ok\n{}", "q".repeat(LIMIT + 1));
+
+        struct LimitCase<'a> {
+            label: &'a str,
+            slices: &'a [&'a [u8]],
+            outcome: StdoutReadOutcome,
+            lines: &'a [&'a str],
+        }
+        let cases = [
+            LimitCase {
+                label: "exact single chunk",
+                slices: &[exact_wire.as_bytes()],
+                outcome: StdoutReadOutcome::EofOrError,
+                lines: &[exact.as_str()],
+            },
+            LimitCase {
+                label: "exact split across chunks",
+                slices: &[
+                    &exact_wire.as_bytes()[..LIMIT - 1],
+                    &exact_wire.as_bytes()[LIMIT - 1..],
+                ],
+                outcome: StdoutReadOutcome::EofOrError,
+                lines: &[exact.as_str()],
+            },
+            LimitCase {
+                label: "over terminated single chunk",
+                slices: &[over_wire.as_bytes()],
+                outcome: StdoutReadOutcome::BufferOverflow,
+                lines: &[],
+            },
+            LimitCase {
+                label: "over terminated split across chunks",
+                slices: &[
+                    &over_wire.as_bytes()[..LIMIT],
+                    &over_wire.as_bytes()[LIMIT..],
+                ],
+                outcome: StdoutReadOutcome::BufferOverflow,
+                lines: &[],
+            },
+            LimitCase {
+                label: "over unterminated",
+                slices: &[unterminated.as_bytes()],
+                outcome: StdoutReadOutcome::BufferOverflow,
+                lines: &[],
+            },
+            LimitCase {
+                label: "valid then over terminated",
+                slices: &[valid_then_over.as_bytes()],
+                outcome: StdoutReadOutcome::BufferOverflow,
+                lines: &["ok"],
+            },
+            LimitCase {
+                label: "valid then over unterminated",
+                slices: &[valid_then_unterminated.as_bytes()],
+                outcome: StdoutReadOutcome::BufferOverflow,
+                lines: &["ok"],
+            },
+        ];
+
+        for case in cases {
+            let (outcome, received) = run_reader(ChunkedReader::from_slices(case.slices), LIMIT);
+            assert_eq!(outcome, case.outcome, "case: {}", case.label);
+            assert_eq!(received, case.lines, "case: {}", case.label);
+        }
+    }
+
+    #[test]
+    fn read_stdout_lines_handles_multi_chunk_large_reply_crlf_empty_lines_split_utf8_and_shrink() {
+        let large = "L".repeat(256 * 1024);
+        let mut chunks = std::collections::VecDeque::new();
+        for piece in large.as_bytes().chunks(32 * 1024) {
+            chunks.push_back(Ok(piece.to_vec()));
+        }
+        chunks.push_back(Err(std::io::ErrorKind::Interrupted));
+        chunks.push_back(Ok(b"\r\n\n   \r\n".to_vec()));
+
+        // Split multi-byte UTF-8 sequences ("🌊" = 4 bytes, "日本語" = 9 bytes) mid-codepoint.
+        let utf8_line = "🌊日本語";
+        let utf8_bytes = utf8_line.as_bytes();
+        chunks.push_back(Ok(utf8_bytes[..2].to_vec()));
+        chunks.push_back(Ok(utf8_bytes[2..7].to_vec()));
+        chunks.push_back(Ok(utf8_bytes[7..].to_vec()));
+        chunks.push_back(Ok(b"\n".to_vec()));
+
+        let mut received = Vec::new();
+        let mut buffer = Vec::new();
+        let outcome = read_stdout_lines_with_buffer(
+            ChunkedReader { chunks },
+            MAX_STDOUT_BUFFER_BYTES,
+            &mut buffer,
+            |line| received.push(line.to_owned()),
+        );
+        assert_eq!(outcome, StdoutReadOutcome::EofOrError);
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0], large);
+        assert_eq!(received[1], utf8_line);
+        assert!(
+            buffer.capacity() <= STDOUT_BUFFER_SHRINK_TARGET_BYTES,
+            "expected post-drain shrink, got capacity={}",
+            buffer.capacity()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_driver_rejects_oversized_terminated_line_with_buffer_overflow() {
+        const LIMIT: usize = 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        let pad = dir.path().join("over.txt");
+        fs::write(&pad, vec![b'x'; LIMIT]).unwrap();
+        assert!(sample_hello(4).to_string().len() + 64 < LIMIT);
+
+        // `exec` replaces the shell so killing the direct child closes stderr immediately.
+        let bin = write_payload_stub_script(dir.path(), "over-terminated.sh", &pad, "exec sleep 2");
+        let driver = HelperComputerUseDriver::build(
+            bin,
+            state_dir,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            LIMIT,
+        );
+        assert_eq!(driver.describe_status().unwrap().backend, "helper");
+
+        let err = driver.list_apps(&json!({})).unwrap_err();
+        assert_eq!(err.wire_code(), Some("buffer_overflow"));
+        assert!(
+            err.to_string().contains("buffer limit"),
+            "unexpected overflow error: {err:?}"
+        );
+        driver.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_driver_handles_multi_chunk_large_reply() {
+        const PAYLOAD_LEN: usize = 256 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+        let pad = dir.path().join("large.txt");
+        fs::write(&pad, vec![b'x'; PAYLOAD_LEN]).unwrap();
+
+        let bin = write_payload_stub_script(dir.path(), "large.sh", &pad, "");
+        let driver = HelperComputerUseDriver::with_timeouts(
+            bin,
+            state_dir,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+        );
+        assert_eq!(driver.describe_status().unwrap().backend, "helper");
+
+        let res = driver.list_apps(&json!({})).unwrap();
+        let data = res["data"].as_str().unwrap();
+        assert_eq!(data.len(), PAYLOAD_LEN);
+        assert!(data.bytes().all(|b| b == b'x'));
         driver.close();
     }
 }
