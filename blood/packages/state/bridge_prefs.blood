@@ -1,0 +1,199 @@
+namespace state
+
+/// Error copy for a host-refused bridge preference edit. The UI resolves this
+/// exact msgid through the shared catalog before showing a toast.
+pub const BRIDGE_PREFS_SAVE_ERROR: str = "Couldn't save this change on the host. Check your connection and permissions, then try again."
+
+/// Stamped host read. `generation` detects a host switch/reset and `clock`
+/// detects a newer host truth confirmed after this read was issued.
+@derive(Copy, Eq)
+pub struct BridgePrefsReadTicket {
+    pub clock: u64
+    pub generation: u64
+}
+
+/// One optimistically started host write. `token` is 0 when no diff exists or
+/// no host snapshot has been hydrated yet.
+pub struct BridgePrefsPush {
+    pub token: u64 = 0
+    pub generation: u64 = 0
+    pub patch: str = ""
+    pub merged: str = ""
+}
+
+pub struct BridgePrefsPendingRead {
+    pub clock: u64 = 0
+    pub generation: u64 = 0
+    pub receipt_token: u64 = 0
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+pub struct BridgePrefsPendingWrite {
+    pub push_token: u64 = 0
+    pub generation: u64 = 0
+    pub receipt_token: u64 = 0
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+}
+
+/// Remote-settings policy/surface state machine. The pure methods mirror the
+/// browser bridge's ordering rules; `bridge_prefs_connection.blood` is the
+/// remote-surface adapter only. Application settings authority, queueing and
+/// persistence for the active host live in `PreferenceOwner`, which is the
+/// single owner of settings reads/writes/receipts over `Connection`.
+///
+/// Consumers observe effects through `store_view` / `store_revision` (apply
+/// the external settings view when the revision advances) and `notice` /
+/// `notice_revision` (show the host-refused toast once per revision).
+pub struct BridgePrefs {
+    pub snapshot: Option<str> = .None
+    pub pending_pushes: u64 = 0
+    pub settings_generation: u64 = 0
+    pub truth_clock: u64 = 0
+    pub applied_truth: u64 = 0
+    pub latest_push_token: u64 = 0
+    pub local_usage: Option<str> = .None
+    pub store_view: str = ""
+    pub store_revision: u64 = 0
+    pub notice: str = ""
+    pub notice_revision: u64 = 0
+    pub recovery_pending: bool = false
+    pub bound: bool = false
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub reads: Vec<BridgePrefsPendingRead> = []
+    pub writes: Vec<BridgePrefsPendingWrite> = []
+}
+
+priv fn bp_emit_store(mut s: BridgePrefs, move view: str) {
+    s.store_view = view
+    s.store_revision += 1
+}
+
+pub fn bridge_prefs_generation(s: BridgePrefs) -> u64 {
+    s.settings_generation
+}
+
+/// Store this client's local usage document so host hydration can project
+/// host collection policy onto local display preferences.
+pub fn BridgePrefs.bridge_prefs_set_local_usage(mut s: BridgePrefs, usage_json: str) {
+    s.local_usage = if usage_json.is_empty() { .None } else { .Some(usage_json.clone()) }
+}
+
+/// Forget the synced host snapshot and invalidate in-flight work. This is the
+/// pure part of a disconnect or switch; connection callers use
+/// `bridge_prefs_reset_with` to also release owned receipts.
+pub fn BridgePrefs.bridge_prefs_reset(mut s: BridgePrefs) {
+    s.snapshot = .None
+    s.settings_generation += 1
+    s.pending_pushes = 0
+    s.latest_push_token += 1
+    s.reads.clear()
+    s.writes.clear()
+    s.recovery_pending = false
+}
+
+/// Stamp a host read now. The caller resolves it later with
+/// `bridge_prefs_finish_refresh`.
+pub fn BridgePrefs.bridge_prefs_begin_refresh(mut s: BridgePrefs) -> BridgePrefsReadTicket {
+    s.truth_clock += 1
+    BridgePrefsReadTicket { clock: s.truth_clock, generation: s.settings_generation }
+}
+
+/// Apply a completed host read when it still belongs to the current bridge
+/// generation and no newer truth was confirmed in the meantime.
+pub fn BridgePrefs.bridge_prefs_finish_refresh(mut s: BridgePrefs, ticket: BridgePrefsReadTicket, current: bool, settings_json: str) {
+    if !current || ticket.generation != s.settings_generation { return }
+    s.bridge_prefs_apply_read(settings_json, ticket.clock)
+}
+
+/// Apply a host settings document stamped at `read`.
+pub fn BridgePrefs.bridge_prefs_apply_read(mut s: BridgePrefs, settings_json: str, read: u64) {
+    // A refresh racing an in-flight edit may carry pre-edit values; let the
+    // push response win instead of flip-flopping the store.
+    if s.pending_pushes > 0 { return }
+    // The read predates a truth applied since, so it carries older values.
+    if read < s.applied_truth { return }
+    s.applied_truth = read
+    s.snapshot = .Some(protocol.bridge_prefs_pick_remote(settings_json))
+    let local_usage = s.local_usage.clone() ?? ""
+    let view = protocol.bridge_prefs_store_view(settings_json, local_usage)
+    bp_emit_store(mut s, move view)
+}
+
+/// Apply a host settings document with a fresh truth stamp.
+pub fn BridgePrefs.bridge_prefs_apply(mut s: BridgePrefs, settings_json: str) {
+    s.truth_clock += 1
+    let read = s.truth_clock
+    s.bridge_prefs_apply_read(settings_json, read)
+}
+
+/// Mirror an edit that reached the host through its own client. Only keys the
+/// edit changed and the host document defines are applied; a stale generation
+/// belongs to another host snapshot and is ignored.
+pub fn BridgePrefs.bridge_prefs_mirror(mut s: BridgePrefs, settings_json: str, keys: Vec<str>, generation: u64) {
+    if generation != s.settings_generation { return }
+    // The response confirms the host's truth now, after any earlier read.
+    s.truth_clock += 1
+    s.applied_truth = s.truth_clock
+    let local_usage = s.local_usage.clone() ?? ""
+    if s.snapshot.is_none() {
+        s.snapshot = .Some(protocol.bridge_prefs_pick_remote(settings_json))
+        let view = protocol.bridge_prefs_store_view(settings_json, local_usage)
+        bp_emit_store(mut s, move view)
+        return
+    }
+    let edited = protocol.bridge_prefs_store_view_keys(settings_json, keys, local_usage)
+    if protocol.bridge_prefs_empty_object(edited) { return }
+    let raw_edited = protocol.bridge_prefs_select_raw(settings_json, keys)
+    let base = s.snapshot.clone() ?? "{}"
+    let merged = protocol.model_choice_json_overlay(base, raw_edited)
+    s.snapshot = .Some(move merged)
+    bp_emit_store(mut s, move edited)
+}
+
+/// Compute a diff and optimistically advance the snapshot. The caller sends
+/// `patch` to the host and later reports the outcome to
+/// `bridge_prefs_complete_push`. A zero token means no push is needed.
+pub fn BridgePrefs.bridge_prefs_begin_push(mut s: BridgePrefs, local_settings_json: str) -> BridgePrefsPush {
+    let synced_opt = s.snapshot.clone()
+    let .Some(synced) = synced_opt else { return BridgePrefsPush {} }
+    let result = protocol.bridge_prefs_push_diff(local_settings_json, synced)
+    if !result.changed { return BridgePrefsPush {} }
+    s.snapshot = .Some(result.merged.clone())
+    s.pending_pushes += 1
+    s.latest_push_token += 1
+    BridgePrefsPush {
+        token: s.latest_push_token
+        generation: s.settings_generation
+        patch: move result.patch
+        merged: move result.merged
+    }
+}
+
+/// Finish one started push. Only the latest push may commit a host response
+/// or invalidate the snapshot and report a refused edit; an older push still
+/// decrements the pending count but can never discard a newer committed value.
+pub fn BridgePrefs.bridge_prefs_complete_push(mut s: BridgePrefs, push: BridgePrefsPush, ok: bool, response_json: str) {
+    if push.token == 0 { return }
+    if push.generation != s.settings_generation { return }
+    if s.pending_pushes > 0 { s.pending_pushes -= 1 }
+    if push.token != s.latest_push_token { return }
+    if ok {
+        s.truth_clock += 1
+        s.applied_truth = s.truth_clock
+        s.snapshot = .Some(protocol.bridge_prefs_pick_remote(response_json))
+    } else {
+        s.snapshot = .None
+        s.notice = BRIDGE_PREFS_SAVE_ERROR.clone()
+        s.notice_revision += 1
+        s.recovery_pending = true
+    }
+}

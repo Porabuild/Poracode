@@ -1,0 +1,160 @@
+namespace state
+
+priv fn po_host_delivered_fallible(raw: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return "{}" }
+    let out = "{"
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !protocol.bridge_prefs_remote_key(key) { continue }
+        let value = std.text.from_utf8_slice(field.value.raw()?) ?? ""
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(value)
+    }
+    out.push("}")
+    move out
+}
+
+fn po_host_delivered(raw: str) -> str {
+    let parsed: Option<str> = try po_host_delivered_fallible(raw)
+    parsed ?? "{}"
+}
+
+priv fn po_device_delivered(raw: str) -> str {
+    let parsed: Option<str> = try device_fields(raw)
+    parsed ?? "{}"
+}
+
+fn po_apply_device_delivered(mut p: Preferences, raw: str) {
+    let device_only = po_device_delivered(raw)
+    if device_only == "{}" { return }
+    if p.pending && p.ticket == 0 { return }
+    let base = if p.local.is_empty() { "{}" } else { p.local.clone() }
+    let merged: Option<str> = try merge(base, device_only)
+    let .Some(next_local) = merged else { return }
+    let _ = p.accept_local(next_local)
+}
+
+priv fn po_partial_matches_fallible(partial: str, document: str) -> bool fails { std.json.Bad } {
+    let probe = std.json.Cursor.new(partial)
+    if !(probe.kind()? is .Object) { return false }
+    let doc = std.json.Cursor.new(document)
+    if !(doc.kind()? is .Object) { return false }
+    let root = std.json.Cursor.new(partial)
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key.is_empty() { return false }
+        let expected = std.text.from_utf8_slice(field.value.raw()?) ?? ""
+        let actual = protocol.field_json(doc, key)?
+        if actual.is_empty() || !protocol.model_choice_json_same(actual, expected) { return false }
+    }
+    true
+}
+
+priv fn po_partial_matches(partial: str, document: str) -> bool {
+    let parsed: Option<bool> = try po_partial_matches_fallible(partial, document)
+    parsed ?? false
+}
+
+priv fn po_reconcile_deferred(mut o: PreferenceOwner, mut c: Connection, mut p: Preferences) {
+    if !o.deferred_present { return }
+    let deferred = std.mem.replace(mut o.deferred_push, "")
+    o.deferred_present = false
+    if deferred.is_empty() { return }
+    let delivered_opt: Option<str> = try po_delivered(deferred)
+    let .Some(delivered) = delivered_opt else { return }
+    let host_only = po_host_delivered(delivered)
+    let device_only = po_device_delivered(delivered)
+    let host_base = o.effective_settings(c)
+    let device_base = if p.local.is_empty() { "{}" } else { p.local.clone() }
+    let host_matches = host_only == "{}" || po_partial_matches(host_only, host_base)
+    let device_matches = device_only == "{}" || po_partial_matches(device_only, device_base)
+    if host_matches && device_matches { return }
+    if o.read_active || c.phase != .Live || !c.permits("settings-read") || c.contract.is_none() { return }
+    let token_opt: Option<u64> = try c.request_json("settings-read", Command {})
+    let .Some(token) = token_opt else { return }
+    o.read_active = true
+    o.read_token = token
+    o.read_owner = tree_authority_capture(c)
+    o.read_initial = false
+    o.reconcile_edit_generation = o.edit_generation
+    o.read_device = device_only.clone()
+    o.revision += 1
+}
+
+fn po_after_change(mut o: PreferenceOwner, mut c: Connection, mut p: Preferences) {
+    if !o.write_active && !o.queued_present && o.deferred_present {
+        po_reconcile_deferred(mut o, mut c, mut p)
+    }
+    if o.flush_pending { po_progress_flush(mut o, mut c) }
+}
+
+/// Applies an external owner push. Whole-document writes defer newest external
+/// data until the queue drains and suppress stale echoes of the baseline;
+/// bounded mirror surfaces admit immediately.
+pub fn PreferenceOwner.apply_push(mut o: PreferenceOwner, mut c: Connection, mut p: Preferences, raw: str) -> bool {
+    if !o.owns(c) { return false }
+    let delivered_opt: Option<str> = try po_delivered(raw)
+    let .Some(delivered) = delivered_opt else { return false }
+    let bounded = o.surface == .BoundedMirror || o.surface == .AttachedMirror
+    if o.surface == .WholeDocument && (o.write_active || o.queued_present) {
+        let host_only = po_host_delivered(delivered)
+        let device_only = po_device_delivered(delivered)
+        let base_host = if c.settings.is_empty() { "{}" } else { c.settings.clone() }
+        let base_device = if p.local.is_empty() { "{}" } else { p.local.clone() }
+        let stale_host = host_only == "{}" || po_partial_matches(host_only, base_host)
+        let stale_device = device_only == "{}" || po_partial_matches(device_only, base_device)
+        if stale_host && stale_device { return true }
+        o.deferred_push = raw.clone()
+        o.deferred_present = true
+        return true
+    }
+    po_apply_device_delivered(mut p, delivered)
+    let host_only = po_host_delivered(delivered)
+    if host_only != "{}" {
+        let base = c.settings.clone()
+        let host_payload = if base.is_empty() {
+            host_only.clone()
+        } else {
+            let merged: Option<str> = try merge(base, host_only)
+            merged ?? base.clone()
+        }
+        let wrapper = "{\"settings\":$host_payload}"
+        let before = c.settings.clone()
+        let published: Option<()> = try c.publish_settings("settings-read", wrapper)
+        if published.is_some() && c.settings != before { o.settings_revision += 1 }
+    }
+    let accepted = o.authority.note_push(raw, bounded)
+    if !accepted { return false }
+    o.hydrated = true
+    if o.authority.whole {
+        o.held_patch = "{}"
+        o.held_present = false
+        if !o.write_active && !o.queued_present { o.local_patch = "{}" }
+        if o.read_active && o.read_token != 0 {
+            let read_token = o.read_token
+            let read_owner = o.read_owner.clone()
+            if tree_authority_matches(read_owner, c) {
+                let was_queued = c.retract(read_token)
+                if !was_queued {
+                    o.retired_read_token = read_token
+                    o.retired_read_owner = read_owner
+                }
+            }
+            o.read_active = false
+            o.read_token = 0
+            o.read_owner = TreeAuthority {}
+            o.read_settled = true
+            o.read_device = "{}"
+        }
+    } else if o.held_patch != "{}" {
+        let remaining = po_remove_keys(o.held_patch, delivered)
+        o.held_patch = remaining
+        o.held_present = o.held_patch != "{}"
+    }
+    o.revision += 1
+    po_after_change(mut o, mut c, mut p)
+    true
+}

@@ -1,0 +1,232 @@
+namespace state
+
+priv fn PreferenceOwner.apply_patch(mut o: PreferenceOwner, mut c: Connection, clean: str) -> bool {
+    if !o.authority.admitted() {
+        let base = if o.held_patch == "{}" { "{}" } else { o.held_patch.clone() }
+        o.held_patch = protocol.model_choice_json_overlay(base, clean)
+        o.held_present = o.held_patch != "{}"
+        o.edit_generation += 1
+        o.revision += 1
+        return true
+    }
+    let base = if o.local_patch == "{}" { "{}" } else { o.local_patch.clone() }
+    o.local_patch = protocol.model_choice_json_overlay(base, clean)
+    o.edit_generation += 1
+    o.revision += 1
+    if o.write_active || o.queued_present {
+        o.queued_present = true
+        return true
+    }
+    let body = o.effective_settings(c)
+    let _ = o.start_write(mut c, body)
+    true
+}
+
+pub fn PreferenceOwner.edit_host(mut o: PreferenceOwner, mut c: Connection, patch: str) -> bool {
+    if !o.owns(c) { return false }
+    let projected: Option<str> = try c.project_command("settings-write", patch)
+    let .Some(clean) = projected else { return false }
+    if clean == "{}" || clean.is_empty() { return false }
+    o.apply_patch(mut c, clean)
+}
+
+pub fn PreferenceOwner.edit_host_changed(mut o: PreferenceOwner, mut c: Connection, patch: str) -> bool {
+    if !o.owns(c) { return false }
+    let projected: Option<str> = try c.project_command("settings-write", patch)
+    let .Some(clean) = projected else { return false }
+    if clean == "{}" || clean.is_empty() { return false }
+    if preference_owner_patch_matches(clean, o.effective_settings(c)) { return true }
+    o.apply_patch(mut c, clean)
+}
+
+pub fn preference_owner_resource_limit_value(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 || value.trunc() != value || value > 9007199254740991.0 {
+        return .None
+    }
+    .Some(value.to_u64())
+}
+
+pub fn preference_owner_resource_limit_key(key: str) -> bool {
+    key == "maxActiveAgentSessions" || key == "maxActiveTerminalShells" ||
+        key == "maxActiveGenerationHelpers"
+}
+
+priv fn po_admission_base(raw: str) -> str {
+    if raw.is_empty() || raw == "null" { return "{}" }
+    let cursor = std.json.Cursor.new(raw)
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return "{}" }
+    if kind is .Object { raw.clone() } else { "{}" }
+}
+
+priv fn po_admission_value(base: str, key: str) -> u64 {
+    let raw = protocol.model_choice_json_get(base, key) ?? ""
+    if raw.is_empty() { return 0 }
+    let cursor = std.json.Cursor.new(raw)
+    let value = cursor.as_u64() catch { std.json.Bad { .. } => return 0 }
+    if value > THREAD_PREFS_MAX_SAFE { return 0 }
+    value
+}
+
+priv fn po_admission_wire(base: str, key: str, value: u64) -> str {
+    let agent = if key == "maxActiveAgentSessions" { value } else { po_admission_value(base, "maxActiveAgentSessions") }
+    let terminal = if key == "maxActiveTerminalShells" { value } else { po_admission_value(base, "maxActiveTerminalShells") }
+    let helper = if key == "maxActiveGenerationHelpers" { value } else { po_admission_value(base, "maxActiveGenerationHelpers") }
+    "{\"maxActiveAgentSessions\":$agent,\"maxActiveTerminalShells\":$terminal,\"maxActiveGenerationHelpers\":$helper}"
+}
+
+pub fn PreferenceOwner.set_host_resource_limit(mut o: PreferenceOwner, mut c: Connection, key: str, value: u64) -> bool {
+    if !preference_owner_resource_limit_key(key) || value > THREAD_PREFS_MAX_SAFE || !o.owns(c) {
+        return false
+    }
+    let current = o.effective_settings(c)
+    let raw = protocol.field_json(std.json.Cursor.new(current), "hostResourceAdmission") ?? ""
+    let base = po_admission_base(raw)
+    if protocol.model_choice_json_get(base, key) == .Some("$value") { return true }
+    let wire = po_admission_wire(base, key, value)
+    let wire_patch = "{\"hostResourceAdmission\":$wire}"
+    let checked: Option<str> = try c.project_command("settings-write", wire_patch)
+    if checked.is_none() { return false }
+    let next = protocol.model_choice_json_overlay(base, wire)
+    let patch = "{\"hostResourceAdmission\":$next}"
+    o.apply_patch(mut c, patch)
+}
+
+pub fn PreferenceOwner.set_hidden_models_batch(mut o: PreferenceOwner, mut c: Connection, updates: str) -> bool {
+    if !o.owns(c) { return false }
+    let root = std.json.Cursor.new(updates)
+    let kind = root.kind() catch { std.json.Bad { .. } => return false }
+    if !(kind is .Object) { return false }
+    let current = o.effective_settings(c)
+    let existing = protocol.field_json(std.json.Cursor.new(current), "hiddenModels") ?? ""
+    let base = if existing.is_empty() || existing == "null" { "{}" } else { existing }
+    let merged = protocol.model_choice_json_overlay(base, updates)
+    if protocol.model_choice_json_same(base, merged) { return true }
+    let patch = "{\"hiddenModels\":$merged}"
+    o.edit_host_changed(mut c, patch)
+}
+
+pub fn PreferenceOwner.set_windows_shell_arguments(mut o: PreferenceOwner, mut c: Connection, value: str) -> bool {
+    if !o.owns(c) { return false }
+    let clipped = if protocol.utf16_len(value) > protocol.TERMINAL_SHELL_ARGUMENTS_MAX {
+        protocol.crew_page_truncate_utf16(value, protocol.TERMINAL_SHELL_ARGUMENTS_MAX)
+    } else { value.clone() }
+    let patch = "{\"windowsShellArguments\":${std.json.encode(clipped)}}"
+    o.edit_host_changed(mut c, patch)
+}
+
+priv fn PreferenceOwner.continue_flush(mut o: PreferenceOwner, mut c: Connection, require_success: bool) -> PreferenceFlushOutcome {
+    if !o.owns(c) { return if require_success { .Failed } else { .Done } }
+    if o.surface == .Local { return .Done }
+    if !o.flush_pending {
+        if !require_success && !o.authority.admitted() { return .Done }
+        o.flush_pending = true
+        o.flush_result = .Pending
+        o.flush_wait_id = 0
+        o.flush_waiting_admission = false
+        o.flush_waiting_drain = false
+        if !o.authority.admitted() {
+            if !o.read_settled && o.surface != .AttachedMirror {
+                let wait = o.authority.wait()
+                if !wait.admitted {
+                    o.flush_wait_id = wait.id
+                    o.flush_waiting_admission = true
+                }
+            } else if require_success {
+                let refusal = o.authority.preserved_refusal()
+                o.flush_result = if refusal.refused { .Refused } else { .Unavailable }
+                o.flush_pending = false
+                return o.flush_result
+            } else {
+                o.flush_pending = false
+                return .Done
+            }
+        }
+    }
+    po_progress_flush(mut o, mut c)
+    let result = o.flush_result
+    if !require_success && (result == .Failed || result == .Refused || result == .Unavailable) { return .Done }
+    result
+}
+
+pub fn PreferenceOwner.flush_required(mut o: PreferenceOwner, mut c: Connection) -> PreferenceFlushOutcome {
+    o.continue_flush(mut c, true)
+}
+
+pub fn PreferenceOwner.flush_passive(mut o: PreferenceOwner, mut c: Connection) -> PreferenceFlushOutcome {
+    o.continue_flush(mut c, false)
+}
+
+/// Releases only receipts owned by this exact connection tuple.
+pub fn PreferenceOwner.leave(mut o: PreferenceOwner, mut c: Connection) {
+    if o.read_active && o.read_token != 0 {
+        po_cancel_token(mut c, o.read_token, o.read_owner)
+    }
+    if o.write_active && o.write_token != 0 {
+        po_cancel_token(mut c, o.write_token, o.write_owner)
+    }
+    if o.retired_read_token != 0 {
+        po_cancel_token(mut c, o.retired_read_token, o.retired_read_owner)
+    }
+    o.read_active = false
+    o.read_token = 0
+    o.read_owner = TreeAuthority {}
+    o.read_device = "{}"
+    o.retired_read_token = 0
+    o.retired_read_owner = TreeAuthority {}
+    o.write_active = false
+    o.write_token = 0
+    o.write_owner = TreeAuthority {}
+    o.queued_present = false
+    o.deferred_present = false
+    o.deferred_push = ""
+    o.flush_pending = false
+    o.flush_waiting_admission = false
+    o.flush_waiting_drain = false
+    o.bound = false
+    o.revision += 1
+}
+
+// ---------------------------------------------------------------------------
+// Device preference adapters (reuse Preferences/device_fields policy).
+// ---------------------------------------------------------------------------
+
+pub fn preference_owner_set_device(mut p: Preferences, mut c: Connection, key: str, encoded: str) -> bool {
+    if !device_field(key) { return false }
+    let current = protocol.field_json(std.json.Cursor.new(p.local), key) ?? ""
+    if current == encoded { return true }
+    if p.pending { return false }
+    if !p.start(mut c, key, encoded) {
+        p.failed = true
+        return false
+    }
+    true
+}
+
+pub fn preference_owner_set_device_local(mut p: Preferences, key: str, encoded: str) -> bool {
+    if !device_field(key) { return false }
+    let current = protocol.field_json(std.json.Cursor.new(p.local), key) ?? ""
+    if current == encoded { return true }
+    let base = if p.local.is_empty() { "{}" } else { p.local.clone() }
+    let patch = "{${std.json.encode(key)}:$encoded}"
+    let merged: Option<str> = try merge(base, patch)
+    let .Some(next) = merged else { return false }
+    p.accept_local(next)
+}
+
+pub fn preference_owner_set_interface_contrast(mut p: Preferences, mut c: Connection, value: f64) -> bool {
+    if !value.is_finite() { return false }
+    let rounded = std.f64.floor(value + 0.5).to_i64()
+    let clamped = std.num.clamp(rounded, 80i64, 140i64)
+    let current = std.json.Cursor.new(p.local).u64_or("interfaceContrast", 100) ?? 100u64
+    if current == clamped.to_u64() { return true }
+    preference_owner_set_device(mut p, mut c, "interfaceContrast", "$clamped")
+}
+
+pub fn preference_owner_set_audio_language(mut p: Preferences, mut c: Connection, language: str) -> bool {
+    let current = AudioSettings.read(p.local)
+    if current.transcriptionLanguage == language { return true }
+    let next = current
+    next.transcriptionLanguage = language.clone()
+    let encoded = std.json.encode(next)
+    preference_owner_set_device(mut p, mut c, "audio", encoded)
+}

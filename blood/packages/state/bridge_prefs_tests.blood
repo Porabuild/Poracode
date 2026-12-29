@@ -1,0 +1,340 @@
+namespace state
+
+priv fn bpt_keys(raw: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { return [] }
+    while root.next_field()? is .Some(field) {
+        out.push(field.key_str()?)
+    }
+    move out
+}
+
+priv fn bpt_has(raw: str, key: str) -> bool {
+    protocol.model_choice_json_get(raw, key).is_some()
+}
+
+priv fn bpt_set(raw: str, key: str, value: str) -> str {
+    protocol.model_choice_json_set(raw, key, value)
+}
+
+priv fn bpt_usage_host() -> str {
+    let usage = protocol.bridge_prefs_default_usage()
+    usage = bpt_set(usage, "showInSidebar", "true")
+    usage = bpt_set(usage, "showEstimatedCost", "false")
+    usage = bpt_set(usage, "sidebarHiddenProviders", "[]")
+    usage = bpt_set(usage, "collapsedProviders", "[]")
+    usage = bpt_set(usage, "providerOrder", "[\"host-order\"]")
+    usage = bpt_set(usage, "selectedRingGroups", "{\"fixture\":\"host-ring\"}")
+    usage = bpt_set(usage, "autoRefresh", "true")
+    usage = bpt_set(usage, "refreshIntervalMinutes", "5")
+    usage = bpt_set(usage, "disabledProviders", "[\"fixture\"]")
+    usage = bpt_set(usage, "providerRefreshIntervals", "{\"fixture\":10}")
+    move usage
+}
+
+priv fn bpt_usage_local() -> str {
+    let usage = protocol.bridge_prefs_default_usage()
+    usage = bpt_set(usage, "showInSidebar", "false")
+    usage = bpt_set(usage, "showEstimatedCost", "true")
+    usage = bpt_set(usage, "sidebarHiddenProviders", "[\"local-only\"]")
+    usage = bpt_set(usage, "collapsedProviders", "[\"collapsed-local\"]")
+    usage = bpt_set(usage, "providerOrder", "[\"local-order\"]")
+    usage = bpt_set(usage, "selectedRingGroups", "{\"fixture\":\"local-ring\"}")
+    move usage
+}
+
+test "bridge prefs hydration emits filtered store views and hides host news and client-owned values" {
+    let s = BridgePrefs {}
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    assert s.store_revision == 1 && s.store_view == "{\"titleGenProvider\":\"v0\"}"
+    assert s.snapshot is .Some
+
+    // A host document that includes a device-local key never hydrates it.
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"terminalFontFamily\":\"Menlo\"}")
+    assert s.store_revision == 2 && s.store_view == "{\"titleGenProvider\":\"v0\"}"
+    assert !bpt_has(s.store_view, "terminalFontFamily")
+
+    // The device-local table stays out of hydration for every row.
+    let rows = [
+        ("usageDisplayMode", "\"remaining\"")
+        ("colorfulProjectBadges", "true")
+        ("chatWidth", "\"wide\"")
+        ("uiDensity", "\"compact\"")
+        ("interfaceContrast", "120")
+        ("uiFontFamily", "\"Inter\"")
+        ("codeFontFamily", "\"JetBrains Mono\"")
+        ("codeWordWrap", "true")
+    ]
+    for (key, value) in rows {
+        let remote = protocol.bridge_prefs_pick_remote(
+            "{\"titleGenProvider\":\"v0\",${std.json.encode(key)}:$value}",
+        )
+        assert !bpt_has(remote, key)
+        let row_state = BridgePrefs {}
+        row_state.bridge_prefs_apply(remote)
+        assert row_state.store_revision == 1
+        assert !bpt_has(row_state.store_view, key)
+        assert bpt_has(row_state.store_view, "titleGenProvider")
+    }
+
+    let mcp = "{\"titleGenProvider\":\"v0\",\"enabledMcpServers\":{\"alpha\":true,\"beta\":false,\"gamma\":true},\"disabledBuiltInMcpServers\":{\"delta\":true}}"
+    let mcp_state = BridgePrefs {}
+    mcp_state.bridge_prefs_apply(mcp)
+    assert protocol.model_choice_json_same(mcp_state.store_view, mcp)
+    assert mcp_state.store_revision == 1
+
+    let additive = r#"{"titleGenProvider":"v0","autoMarkDoneOnPrMerge":true,"staleThreadUnloadMinutes":60,"hostResourceAdmission":{"maxActiveAgentSessions":0,"maxActiveTerminalShells":0,"maxActiveGenerationHelpers":0},"windowsShellPath":"auto","windowsInternalShellPath":"auto","windowsShellArguments":""}"#
+    let initial = BridgePrefs {}
+    initial.bridge_prefs_apply(additive)
+    assert protocol.model_choice_json_same(initial.store_view, additive)
+
+    let search = r#"{"titleGenProvider":"v0","searchUseIgnoreFiles":false,"searchExclude":{"**/generated":true},"crossagentPausedProviders":["example"],"crossagentHiddenModels":{"example":["mini"]}}"#
+    let search_state = BridgePrefs {}
+    search_state.bridge_prefs_apply(search)
+    assert protocol.model_choice_json_same(search_state.store_view, search)
+
+    let plugins = "{\"titleGenProvider\":\"v0\",\"installedPlugins\":{}}"
+    let plugin_state = BridgePrefs {}
+    plugin_state.bridge_prefs_apply(plugins)
+    assert protocol.model_choice_json_same(plugin_state.store_view, plugins)
+
+    let client_owned = "{\"titleGenProvider\":\"v0\",\"followUpBehavior\":\"steer\",\"prCreateMode\":\"dialog\"}"
+    let owned_state = BridgePrefs {}
+    owned_state.bridge_prefs_apply(client_owned)
+    assert owned_state.store_view == "{\"titleGenProvider\":\"v0\"}"
+
+    let news = "{\"titleGenProvider\":\"v0\",\"newsLineEnabled\":false,\"newsLineActivity\":false}"
+    let news_state = BridgePrefs {}
+    news_state.bridge_prefs_apply(news)
+    assert news_state.store_view == "{\"titleGenProvider\":\"v0\"}"
+
+    let private = r#"{"titleGenProvider":"v0","privacy":{"productAnalytics":true},"providerConfigs":{"sample":{"secret":"local"}},"audio":{"microphoneDeviceId":"browser-mic"},"mcpServers":[{"name":"private"}],"agentSettings":{"sample":{"label":"Neutral","sdkApiKey":"top-secret"}}}"#
+    let private_state = BridgePrefs {}
+    private_state.bridge_prefs_apply(private)
+    assert bpt_has(private_state.store_view, "titleGenProvider")
+    assert !bpt_has(private_state.store_view, "privacy")
+    assert !bpt_has(private_state.store_view, "providerConfigs")
+    assert !bpt_has(private_state.store_view, "audio")
+    assert !bpt_has(private_state.store_view, "mcpServers")
+    assert !private_state.store_view.contains("sdkApiKey") && !private_state.store_view.contains("top-secret")
+    let snapshot = private_state.snapshot.clone() ?? ""
+    assert !snapshot.contains("privacy") && !snapshot.contains("providerConfigs")
+    assert !snapshot.contains("audio") && !snapshot.contains("sdkApiKey")
+}
+
+test "bridge prefs local edits keep device-local audio terminal and private values off the wire" {
+    let s = BridgePrefs {}
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let baseline = s.snapshot.clone() ?? ""
+    let baseline_store = s.store_view.clone()
+
+    let audio = r#"{"titleGenProvider":"v0","audio":{"showVoiceInputButton":true,"microphoneDeviceId":"browser-mic","transcriptionLanguage":"en","transcriptionModel":"tiny","transcriptionBackend":"hex","hexModel":"whisper_large_v3_turbo","useWebGpu":true}}"#
+    let push_audio = s.bridge_prefs_begin_push(audio)
+    assert push_audio.token == 0 && push_audio.patch == "" && s.pending_pushes == 0
+    assert s.snapshot == .Some(baseline.clone()) && s.store_view == baseline_store
+
+    let terminal = "{\"titleGenProvider\":\"v0\",\"terminalFontFamily\":\"Menlo\"}"
+    let push_terminal = s.bridge_prefs_begin_push(terminal)
+    assert push_terminal.token == 0 && s.pending_pushes == 0
+    assert s.store_view == baseline_store
+    assert !(s.snapshot.clone() ?? "").contains("terminalFontFamily")
+
+    let rows = [
+        ("usageDisplayMode", "\"remaining\"")
+        ("colorfulProjectBadges", "true")
+        ("chatWidth", "\"wide\"")
+        ("uiDensity", "\"compact\"")
+        ("interfaceContrast", "120")
+        ("uiFontFamily", "\"Inter\"")
+        ("codeFontFamily", "\"JetBrains Mono\"")
+        ("codeWordWrap", "true")
+    ]
+    for (key, value) in rows {
+        let local = bpt_set("{\"titleGenProvider\":\"v0\"}", key, value)
+        let push = s.bridge_prefs_begin_push(local)
+        assert push.token == 0 && push.patch == "" && s.pending_pushes == 0
+    }
+
+    let client_owned = "{\"titleGenProvider\":\"v0\",\"followUpBehavior\":\"queue\",\"prCreateMode\":\"auto\",\"newsLineEnabled\":true,\"newsLineActivity\":true}"
+    let push_owned = s.bridge_prefs_begin_push(client_owned)
+    assert push_owned.token == 0 && s.pending_pushes == 0
+
+    let private = r#"{"titleGenProvider":"v0","privacy":{"productAnalytics":true},"providerConfigs":{"sample":{"secret":"local"}},"providerModelPreferences":{"sample":{}},"mcpServers":[{"name":"private"}],"machineSettings":{"sample":{}},"browser":{"allowEval":true},"themeMode":"light","unknownFutureKey":true}"#
+    let push_private = s.bridge_prefs_begin_push(private)
+    assert push_private.token == 0 && s.pending_pushes == 0
+    assert s.snapshot == .Some(baseline)
+}
+
+test "bridge prefs additive host preferences hydrate and push only when advertised" {
+    let s = BridgePrefs {}
+    s.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    let omitted = r#"{"titleGenProvider":"v0","searchUseIgnoreFiles":false,"searchExclude":{"**/generated":true},"crossagentPausedProviders":["example"],"crossagentHiddenModels":{"example":["mini"]},"autoMarkDoneOnPrMerge":false,"staleThreadUnloadMinutes":30,"hostResourceAdmission":{"maxActiveAgentSessions":4,"maxActiveTerminalShells":2,"maxActiveGenerationHelpers":1},"windowsShellPath":"custom-shell","windowsInternalShellPath":"internal-shell","windowsShellArguments":"-NoProfile"}"#
+    let push_omitted = s.bridge_prefs_begin_push(omitted)
+    assert push_omitted.token == 0 && push_omitted.patch == "" && s.pending_pushes == 0
+
+    let crew = r#"{"id":"ship","name":"Ship crew","lead":{"agentKind":"sample-a","model":"model-one"},"roles":[{"id":"builder","label":"Builder","selection":{"agentKind":"sample-b","model":"model-two"}}],"policy":"crew-only"}"#
+    let crew_local = "{\"titleGenProvider\":\"v0\",\"crews\":[$crew]}"
+    let push_crew_omitted = s.bridge_prefs_begin_push(crew_local)
+    assert push_crew_omitted.token == 0 && s.pending_pushes == 0
+
+    let plugins = "{\"sample\":{\"version\":\"1.0.0\",\"enabled\":false,\"disabledSkillIds\":[\"triage\"],\"disabledMcpServerNames\":[]}}"
+    let plugin_local = "{\"titleGenProvider\":\"v0\",\"installedPlugins\":$plugins}"
+    let push_plugin_omitted = s.bridge_prefs_begin_push(plugin_local)
+    assert push_plugin_omitted.token == 0 && s.pending_pushes == 0
+
+    // Advertised lifecycle, admission and shell fields forward exactly.
+    let lifecycle = BridgePrefs {}
+    let initial = r#"{"titleGenProvider":"v0","autoMarkDoneOnPrMerge":true,"staleThreadUnloadMinutes":60,"hostResourceAdmission":{"maxActiveAgentSessions":0,"maxActiveTerminalShells":0,"maxActiveGenerationHelpers":0},"windowsShellPath":"auto","windowsInternalShellPath":"auto","windowsShellArguments":""}"#
+    lifecycle.bridge_prefs_apply(initial)
+    assert protocol.model_choice_json_same(lifecycle.store_view, initial)
+    let next_patch = r#"{"autoMarkDoneOnPrMerge":false,"staleThreadUnloadMinutes":45,"hostResourceAdmission":{"maxActiveAgentSessions":6,"maxActiveTerminalShells":3,"maxActiveGenerationHelpers":2},"windowsShellPath":"C:\\Program Files\\PowerShell\\7\\pwsh.exe","windowsInternalShellPath":"C:\\Program Files\\PowerShell\\7\\pwsh.exe","windowsShellArguments":"-NoProfile"}"#
+    let next_local = protocol.model_choice_json_overlay("{\"titleGenProvider\":\"v0\"}", next_patch)
+    let lifecycle_store_revision = lifecycle.store_revision
+    let push_lifecycle = lifecycle.bridge_prefs_begin_push(next_local)
+    assert push_lifecycle.token > 0 && lifecycle.pending_pushes == 1
+    assert protocol.model_choice_json_same(push_lifecycle.patch, next_patch)
+    let keys = bpt_keys(push_lifecycle.patch)?
+    assert keys.len() == 6 && !keys.contains("titleGenProvider")
+    let committed = protocol.model_choice_json_overlay(initial, next_patch)
+    lifecycle.bridge_prefs_complete_push(push_lifecycle, true, committed)
+    assert lifecycle.pending_pushes == 0 && lifecycle.notice_revision == 0
+    assert lifecycle.store_revision == lifecycle_store_revision
+    assert lifecycle.snapshot == .Some(protocol.bridge_prefs_pick_remote(committed))
+
+    // Advertised crews hydrate and forward exactly.
+    let crews = BridgePrefs {}
+    crews.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"crews\":[]}")
+    assert protocol.model_choice_json_same(crews.store_view, "{\"titleGenProvider\":\"v0\",\"crews\":[]}")
+    let crews_committed = "{\"titleGenProvider\":\"v0\",\"crews\":[$crew]}"
+    let push_crew = crews.bridge_prefs_begin_push(crews_committed)
+    assert push_crew.token > 0 && crews.pending_pushes == 1
+    assert bpt_keys(push_crew.patch)?.len() == 1 && bpt_has(push_crew.patch, "crews")
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(push_crew.patch, "crews") ?? "",
+        "[$crew]",
+    )
+    crews.bridge_prefs_complete_push(push_crew, true, crews_committed)
+    assert crews.pending_pushes == 0
+
+    // Advertised installed plugins hydrate and forward exactly.
+    let installed = BridgePrefs {}
+    installed.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"installedPlugins\":{}}")
+    assert protocol.model_choice_json_same(
+        installed.store_view,
+        "{\"titleGenProvider\":\"v0\",\"installedPlugins\":{}}",
+    )
+    let plugins_committed = "{\"titleGenProvider\":\"v0\",\"installedPlugins\":$plugins}"
+    let push_installed = installed.bridge_prefs_begin_push(plugins_committed)
+    assert push_installed.token > 0 && installed.pending_pushes == 1
+    assert bpt_keys(push_installed.patch)?.len() == 1 && bpt_has(push_installed.patch, "installedPlugins")
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(push_installed.patch, "installedPlugins") ?? "",
+        plugins,
+    )
+    installed.bridge_prefs_complete_push(push_installed, true, plugins_committed)
+    assert installed.pending_pushes == 0
+}
+
+test "bridge prefs usage display fields stay client-local while policy edits push host wire fields" {
+    let host_usage = bpt_usage_host()
+    let local_usage = bpt_usage_local()
+    let s = BridgePrefs {}
+    s.bridge_prefs_set_local_usage(local_usage)
+    let remote = "{\"titleGenProvider\":\"owner\",\"usage\":$host_usage}"
+    s.bridge_prefs_apply(remote)
+    assert s.store_revision == 1
+    let root = std.json.Cursor.new(s.store_view)
+    assert root.field("titleGenProvider")?.as_str()? == "owner"
+    let usage_view = root.field("usage")?
+    assert !usage_view.field("showInSidebar")?.as_bool()? && usage_view.field("showEstimatedCost")?.as_bool()?
+    assert usage_view.field("sidebarHiddenProviders")?.index(0)?.as_str()? == "local-only"
+    assert usage_view.field("collapsedProviders")?.index(0)?.as_str()? == "collapsed-local"
+    assert usage_view.field("providerOrder")?.index(0)?.as_str()? == "local-order"
+    assert usage_view.field("selectedRingGroups")?.field("fixture")?.as_str()? == "local-ring"
+    assert usage_view.field("autoRefresh")?.as_bool()? && usage_view.field("refreshIntervalMinutes")?.as_u64()? == 5
+    assert usage_view.field("providerRefreshIntervals")?.field("fixture")?.as_u64()? == 10
+    assert usage_view.field("disabledProviders")?.index(0)?.as_str()? == "fixture"
+
+    // Display-only edits stay on this client and never push to the host.
+    let display_edit = protocol.bridge_prefs_project_host_usage(host_usage, local_usage)
+    display_edit = bpt_set(display_edit, "sidebarHiddenProviders", "[\"fixture\"]")
+    display_edit = bpt_set(display_edit, "collapsedProviders", "[\"fixture\"]")
+    display_edit = bpt_set(display_edit, "providerOrder", "[\"client-order\"]")
+    display_edit = bpt_set(display_edit, "selectedRingGroups", "{\"fixture\":\"client-ring\"}")
+    let display_local = "{\"titleGenProvider\":\"owner\",\"usage\":$display_edit}"
+    let push_display = s.bridge_prefs_begin_push(display_local)
+    assert push_display.token == 0 && s.pending_pushes == 0
+
+    // Collection-policy edits push while preserving the host's wire display fields.
+    let policy_edit = bpt_set(display_edit, "autoRefresh", "false")
+    policy_edit = bpt_set(policy_edit, "refreshIntervalMinutes", "15")
+    let policy_local = "{\"titleGenProvider\":\"owner\",\"usage\":$policy_edit}"
+    let store_revision = s.store_revision
+    let push_policy = s.bridge_prefs_begin_push(policy_local)
+    assert push_policy.token > 0 && s.pending_pushes == 1
+    assert bpt_keys(push_policy.patch)?.len() == 1 && bpt_has(push_policy.patch, "usage")
+    let next_wire = bpt_set(host_usage, "autoRefresh", "false")
+    next_wire = bpt_set(next_wire, "refreshIntervalMinutes", "15")
+    let patch_usage = protocol.model_choice_json_get(push_policy.patch, "usage") ?? ""
+    let actual = std.json.Cursor.new(patch_usage)
+    assert !actual.field("autoRefresh")?.as_bool()? && actual.field("refreshIntervalMinutes")?.as_u64()? == 15
+    assert actual.field("showInSidebar")?.as_bool()? && !actual.field("showEstimatedCost")?.as_bool()?
+    assert actual.field("sidebarHiddenProviders")?.kind()? is .Array
+    assert actual.field("collapsedProviders")?.kind()? is .Array
+    assert actual.field("providerOrder")?.index(0)?.as_str()? == "host-order"
+    assert actual.field("selectedRingGroups")?.field("fixture")?.as_str()? == "host-ring"
+    assert actual.field("providerRefreshIntervals")?.field("fixture")?.as_u64()? == 10
+    assert actual.field("disabledProviders")?.index(0)?.as_str()? == "fixture"
+    assert protocol.model_choice_json_same(patch_usage, next_wire)
+
+    let committed = "{\"titleGenProvider\":\"owner\",\"usage\":$next_wire}"
+    s.bridge_prefs_complete_push(push_policy, true, committed)
+    assert s.pending_pushes == 0 && s.store_revision == store_revision
+    assert s.snapshot == .Some(protocol.bridge_prefs_pick_remote(committed))
+    // Host display fields and the committed policy now match this store: no re-push.
+    let repeat = s.bridge_prefs_begin_push(policy_local)
+    assert repeat.token == 0
+}
+
+test "bridge prefs forwards persistent MCP toggles and worktree placement changes" {
+    let mcp = BridgePrefs {}
+    mcp.bridge_prefs_apply("{\"titleGenProvider\":\"v0\",\"enabledMcpServers\":{\"alpha\":true,\"beta\":false},\"disabledBuiltInMcpServers\":{}}")
+    let committed = "{\"titleGenProvider\":\"v0\",\"enabledMcpServers\":{\"alpha\":true,\"beta\":true},\"disabledBuiltInMcpServers\":{}}"
+    let local = "{\"titleGenProvider\":\"v0\",\"enabledMcpServers\":{\"alpha\":true,\"beta\":true},\"disabledBuiltInMcpServers\":{}}"
+    let mcp_push = mcp.bridge_prefs_begin_push(local)
+    assert mcp_push.token > 0 && mcp.pending_pushes == 1
+    assert bpt_keys(mcp_push.patch)?.len() == 1 && bpt_has(mcp_push.patch, "enabledMcpServers")
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(mcp_push.patch, "enabledMcpServers") ?? "",
+        "{\"alpha\":true,\"beta\":true}",
+    )
+    assert !bpt_has(mcp_push.patch, "disabledBuiltInMcpServers")
+    mcp.bridge_prefs_complete_push(mcp_push, true, committed)
+    assert mcp.pending_pushes == 0
+
+    let worktree = BridgePrefs {}
+    worktree.bridge_prefs_apply(r#"{"titleGenProvider":"v0","worktreeStorageMode":"global","worktreeBasePath":"D:\\worktrees","wslWorktreeBasePath":"/mnt/worktrees"}"#)
+    let worktree_committed = r#"{"titleGenProvider":"v0","worktreeStorageMode":"project-relative","worktreeBasePath":"E:\\worktrees","wslWorktreeBasePath":"/home/me/worktrees"}"#
+    let worktree_push = worktree.bridge_prefs_begin_push(worktree_committed)
+    assert worktree_push.token > 0 && worktree.pending_pushes == 1
+    let keys = bpt_keys(worktree_push.patch)?
+    assert keys.len() == 3
+    for key in ["worktreeStorageMode", "worktreeBasePath", "wslWorktreeBasePath"] {
+        assert keys.contains(key)
+    }
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(worktree_push.patch, "worktreeStorageMode") ?? "",
+        "\"project-relative\"",
+    )
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(worktree_push.patch, "worktreeBasePath") ?? "",
+        "\"E:\\\\worktrees\"",
+    )
+    assert protocol.model_choice_json_same(
+        protocol.model_choice_json_get(worktree_push.patch, "wslWorktreeBasePath") ?? "",
+        "\"/home/me/worktrees\"",
+    )
+    worktree.bridge_prefs_complete_push(worktree_push, true, worktree_committed)
+    assert worktree.pending_pushes == 0
+}

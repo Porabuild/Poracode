@@ -1,0 +1,374 @@
+namespace state
+
+pub struct PreferenceOwner {
+    pub authority: PreferenceAuthority = PreferenceAuthority {}
+    pub surface: PreferenceSurface = .WholeDocument
+    pub bound: bool = false
+    pub owner: TreeAuthority = TreeAuthority {}
+    pub generation: u64 = 0
+    pub hydrated: bool = false
+    pub read_requested: bool = false
+    pub read_active: bool = false
+    pub read_token: u64 = 0
+    pub read_owner: TreeAuthority = TreeAuthority {}
+    pub read_epoch: u64 = 0
+    pub read_settled: bool = false
+    pub read_initial: bool = true
+    pub reconcile_edit_generation: u64 = 0
+    pub read_device: str = "{}"
+    pub retired_read_token: u64 = 0
+    pub retired_read_owner: TreeAuthority = TreeAuthority {}
+    pub local_patch: str = "{}"
+    pub held_patch: str = "{}"
+    pub held_present: bool = false
+    pub edit_generation: u64 = 0
+    pub write_active: bool = false
+    pub write_token: u64 = 0
+    pub write_owner: TreeAuthority = TreeAuthority {}
+    pub write_snapshot_generation: u64 = 0
+    pub queued_present: bool = false
+    pub last_write_ok: bool = true
+    pub last_write_error: str = ""
+    pub deferred_push: str = ""
+    pub deferred_present: bool = false
+    pub flush_pending: bool = false
+    pub flush_result: PreferenceFlushOutcome = .Idle
+    pub flush_wait_id: u64 = 0
+    pub flush_waiting_admission: bool = false
+    pub flush_waiting_drain: bool = false
+    pub revision: u64 = 0
+    pub settings_revision: u64 = 0
+}
+
+pub fn PreferenceOwner.new(surface: PreferenceSurface) -> PreferenceOwner {
+    let state = PreferenceOwner { surface: surface }
+    if surface == .Local { state.authority.admit_local() }
+    if surface == .Local || surface == .AttachedMirror {
+        state.hydrated = surface == .Local
+        state.read_settled = true
+    }
+    move state
+}
+
+pub fn PreferenceOwner.owns(o: PreferenceOwner, c: Connection) -> bool {
+    o.bound && tree_authority_matches(o.owner, c)
+}
+
+/// Effective local view: host settings with pending local/held overlays. The
+/// overlay is not a second settings document; it is only pending local edits
+/// until the host acknowledges or replaces them.
+pub fn PreferenceOwner.effective_settings(o: PreferenceOwner, c: Connection) -> str {
+    let base = if c.settings.is_empty() { "{}" } else { c.settings.clone() }
+    let with_held = if o.held_patch != "{}" {
+        let merged: Option<str> = try merge(base, o.held_patch)
+        merged ?? base.clone()
+    } else { base.clone() }
+    if o.local_patch != "{}" {
+        let merged: Option<str> = try merge(with_held, o.local_patch)
+        return merged ?? with_held
+    }
+    move with_held
+}
+
+pub fn PreferenceOwner.field(o: PreferenceOwner, c: Connection, key: str) -> str {
+    protocol.field_json(std.json.Cursor.new(o.effective_settings(c)), key) ?? ""
+}
+
+pub fn PreferenceOwner.pending_waits(o: PreferenceOwner) -> u64 {
+    o.authority.pending_waits()
+}
+
+pub fn PreferenceOwner.pending(o: PreferenceOwner) -> bool {
+    o.write_active || o.queued_present
+}
+
+pub fn PreferenceOwner.flush_status(o: PreferenceOwner) -> PreferenceFlushOutcome {
+    o.flush_result
+}
+
+fn po_cancel_token(mut c: Connection, token: u64, owner: TreeAuthority) {
+    if token == 0 { return }
+    if owner.host != c.host_id || owner.client != c.nonce || owner.endpoint != c.endpoint { return }
+    if owner.epoch != c.epoch {
+        c.retire_epoch(token, owner.epoch)
+    } else {
+        let _ = c.retract(token)
+        c.release_read(token)
+    }
+}
+
+/// Binds the owner to the selected connection identity. Changing any part of
+/// host/client/endpoint/epoch resets admission and receipt ownership and only
+/// releases tokens proven to belong to the old connection tuple.
+pub fn PreferenceOwner.bind(mut o: PreferenceOwner, mut c: Connection, surface: PreferenceSurface) -> bool {
+    let same = o.bound && o.surface == surface && tree_authority_matches(o.owner, c)
+    if same { return false }
+    if o.bound {
+        if o.read_active && o.read_token != 0 { po_cancel_token(mut c, o.read_token, o.read_owner) }
+        if o.write_active && o.write_token != 0 { po_cancel_token(mut c, o.write_token, o.write_owner) }
+        if o.retired_read_token != 0 { po_cancel_token(mut c, o.retired_read_token, o.retired_read_owner) }
+    }
+    let next_owner = tree_authority_capture(c)
+    let revision = o.revision + 1
+    let generation = o.generation + 1
+    let settings_revision = o.settings_revision
+    let local = surface == .Local
+    o = PreferenceOwner {
+        surface: surface,
+        bound: true,
+        owner: move next_owner,
+        generation: generation,
+        hydrated: local,
+        read_settled: local || surface == .AttachedMirror,
+        revision: revision,
+        settings_revision: settings_revision
+    }
+    if local { o.authority.admit_local() }
+    true
+}
+
+/// Starts the authoritative initial read. Local surfaces are already admitted;
+/// attached mirror surfaces never start a local read.
+pub fn PreferenceOwner.start(mut o: PreferenceOwner, mut c: Connection) -> bool {
+    if !o.owns(c) { return false }
+    if o.surface == .Local { return true }
+    if o.surface == .AttachedMirror { return false }
+    if o.read_requested || o.read_active || o.read_settled { return false }
+    o.read_epoch = o.authority.begin_read()
+    o.read_requested = true
+    o.read_initial = true
+    if c.phase != .Live || !c.permits("settings-read") || c.contract.is_none() {
+        let _ = o.authority.note_read_failure("settings-read-unavailable", o.read_epoch)
+        o.read_requested = false
+        o.read_settled = true
+        o.hydrated = true
+        o.revision += 1
+        return false
+    }
+    let token_opt: Option<u64> = try c.request_json("settings-read", Command {})
+    let .Some(token) = token_opt else {
+        let _ = o.authority.note_read_failure("settings-read-unavailable", o.read_epoch)
+        o.read_requested = false
+        o.read_settled = true
+        o.hydrated = true
+        o.revision += 1
+        return false
+    }
+    o.read_active = true
+    o.read_token = token
+    o.read_owner = tree_authority_capture(c)
+    o.revision += 1
+    true
+}
+
+priv fn po_response_with_push(data: str, pushed: str) -> str {
+    let pushed_host = po_host_delivered(pushed)
+    if pushed_host.is_empty() || pushed_host == "{}" { return data.clone() }
+    let settings = protocol.field_json(std.json.Cursor.new(data), "settings") ?? ""
+    if settings.is_empty() { return data.clone() }
+    let merged: Option<str> = try merge(settings, pushed_host)
+    let .Some(result) = merged else { return data.clone() }
+    "{\"settings\":$result}"
+}
+
+fn PreferenceOwner.start_write(mut o: PreferenceOwner, mut c: Connection, body: str) -> bool {
+    if body.is_empty() || body == "{}" {
+        o.last_write_ok = false
+        o.last_write_error = "empty-settings"
+        return false
+    }
+    if c.phase != .Live || !c.permits("settings-write") || c.contract.is_none() {
+        o.last_write_ok = false
+        o.last_write_error = "settings-write-unavailable"
+        return false
+    }
+    let token_opt: Option<u64> = try c.request_json("settings-write", Command { body: body.clone() })
+    let .Some(token) = token_opt else {
+        o.last_write_ok = false
+        o.last_write_error = "settings-write-failed"
+        return false
+    }
+    o.write_active = true
+    o.write_token = token
+    o.write_owner = tree_authority_capture(c)
+    o.write_snapshot_generation = o.edit_generation
+    true
+}
+
+fn po_remove_keys(base: str, keys_obj: str) -> str {
+    let out = base.clone()
+    let root = std.json.Cursor.new(keys_obj)
+    while (root.next_field() ?? .None) is .Some(field) {
+        let key = field.key_str() ?? ""
+        if !key.is_empty() { out = protocol.model_choice_json_remove(out, key) }
+        if out == "{}" { break }
+    }
+    move out
+}
+
+pub fn PreferenceOwner.update(mut o: PreferenceOwner, mut c: Connection, mut p: Preferences) {
+    let surface = o.surface
+    let _ = o.bind(mut c, surface)
+    if !o.owns(c) { return }
+    if o.retired_read_token != 0 && c.receipt(o.retired_read_token) is .Some(_) {
+        o.retired_read_token = 0
+        o.retired_read_owner = TreeAuthority {}
+    }
+    if o.surface == .Local {
+        if !o.hydrated { o.hydrated = true; o.read_settled = true; o.authority.admit_local(); o.revision += 1 }
+        return
+    }
+    if o.read_active && o.read_token != 0 {
+        let token = o.read_token
+        if c.receipt(token) is .Some(reply) {
+            let ok = reply.ok()
+            let data = reply.data.clone()
+            let failure = if reply.explanation().is_empty() {
+                if reply.error.is_empty() { "settings-read-failed" } else { reply.error.clone() }
+            } else { reply.explanation().to_owned() }
+            let owner = o.read_owner.clone()
+            let initial = o.read_initial
+            let read_epoch = o.read_epoch
+            o.read_active = false
+            o.read_token = 0
+            o.read_owner = TreeAuthority {}
+            if !tree_authority_matches(owner, c) {
+                o.revision += 1
+            } else if initial {
+                if ok {
+                    let settlement = o.authority.take_reconciliation(read_epoch)
+                    if settlement.superseded {
+                        o.read_settled = true
+                        o.hydrated = true
+                        o.held_patch = "{}"
+                        o.held_present = false
+                    } else {
+                        let response = po_response_with_push(data, settlement.pushed_fields)
+                        let before = c.settings.clone()
+                        let accepted: Option<()> = try c.publish_settings("settings-read", response)
+                        if accepted.is_some() {
+                            o.authority.admit_read()
+                            o.hydrated = true
+                            o.read_settled = true
+                            o.held_patch = "{}"
+                            o.held_present = false
+                            if c.settings != before { o.settings_revision += 1 }
+                        } else {
+                            let _ = o.authority.note_read_failure("invalid-settings", read_epoch)
+                            o.hydrated = true
+                            o.read_settled = true
+                        }
+                    }
+                } else {
+                    let _ = o.authority.note_read_failure(failure, read_epoch)
+                    o.hydrated = true
+                    o.read_settled = true
+                }
+            } else {
+                if ok && o.edit_generation == o.reconcile_edit_generation && !o.write_active && !o.queued_present {
+                    let before = c.settings.clone()
+                    let accepted: Option<()> = try c.publish_settings("settings-read", data)
+                    if accepted.is_some() {
+                        if c.settings != before { o.settings_revision += 1 }
+                        o.local_patch = "{}"
+                        o.held_patch = "{}"
+                        o.held_present = false
+                        let device = o.read_device.clone()
+                        po_apply_device_delivered(mut p, device)
+                    }
+                }
+            }
+            o.read_device = "{}"
+            o.revision += 1
+        }
+    }
+    if o.write_active && o.write_token != 0 {
+        let token = o.write_token
+        if c.receipt(token) is .Some(reply) {
+            let owner = o.write_owner.clone()
+            o.write_active = false
+            o.write_token = 0
+            o.write_owner = TreeAuthority {}
+            if tree_authority_matches(owner, c) {
+                if reply.ok() {
+                    let before = c.settings.clone()
+                    let accepted: Option<()> = try c.publish_settings("settings-write", reply.data)
+                    if accepted.is_some() {
+                        o.last_write_ok = true
+                        o.last_write_error = ""
+                        if c.settings != before { o.settings_revision += 1 }
+                        if o.edit_generation == o.write_snapshot_generation { o.local_patch = "{}" }
+                    } else {
+                        o.last_write_ok = false
+                        o.last_write_error = "invalid-response"
+                    }
+                } else {
+                    o.last_write_ok = false
+                    o.last_write_error = if reply.explanation().is_empty() {
+                        if reply.error.is_empty() { "save-failed" } else { reply.error.clone() }
+                    } else { reply.explanation().to_owned() }
+                }
+            } else {
+                o.last_write_ok = false
+                o.last_write_error = "authority-changed"
+            }
+            if o.queued_present {
+                o.queued_present = false
+                // A queued write supersedes any echo accumulated before it
+                // started; newest external data arriving during it is still
+                // deferred and classified separately.
+                o.deferred_present = false
+                o.deferred_push = ""
+                let body = o.effective_settings(c)
+                let _ = o.start_write(mut c, body)
+            }
+            o.revision += 1
+        }
+    }
+    po_after_change(mut o, mut c, mut p)
+}
+
+fn po_progress_flush(mut o: PreferenceOwner, mut c: Connection) {
+    if !o.flush_pending { return }
+    if !o.authority.admitted() {
+        if o.flush_waiting_admission {
+            if o.read_settled || o.surface == .AttachedMirror {
+                if o.flush_wait_id != 0 {
+                    o.authority.unsubscribe(o.flush_wait_id)
+                    po_drop_resolved(mut o.authority, o.flush_wait_id)
+                    o.flush_wait_id = 0
+                }
+                o.flush_waiting_admission = false
+                let refusal = o.authority.preserved_refusal()
+                o.flush_result = if refusal.refused { .Refused } else { .Unavailable }
+                o.flush_pending = false
+            }
+        }
+        return
+    }
+    if o.flush_wait_id != 0 {
+        o.authority.unsubscribe(o.flush_wait_id)
+        po_drop_resolved(mut o.authority, o.flush_wait_id)
+        o.flush_wait_id = 0
+    }
+    o.flush_waiting_admission = false
+    if o.write_active || o.queued_present {
+        o.flush_waiting_drain = true
+        o.flush_result = .Pending
+        return
+    }
+    if o.flush_waiting_drain {
+        o.flush_result = if o.last_write_ok { .Done } else { .Failed }
+        o.flush_pending = false
+        o.flush_waiting_drain = false
+        return
+    }
+    let body = o.effective_settings(c)
+    if o.start_write(mut c, body) {
+        o.flush_waiting_drain = true
+        o.flush_result = .Pending
+    } else {
+        o.flush_result = .Failed
+        o.flush_pending = false
+    }
+}

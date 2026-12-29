@@ -1,0 +1,409 @@
+namespace state
+
+priv fn bpc_t_base() -> str {
+    r#"{"agentSettings":{},"commitGenEffort":"","commitGenFast":false,"commitGenModel":"","commitGenProvider":"auto","conflictResolverEffort":"","conflictResolverFast":false,"conflictResolverModel":"","conflictResolverPresentationMode":"gui","conflictResolverProvider":"auto","disabledAgents":[],"disabledBuiltInMcpServers":{},"enabledMcpServers":{},"followUpBehavior":"steer","hiddenModels":{},"prAutomationDefault":"off","prMergeMethod":"squash","providerOrder":[],"titleGenEffort":"","titleGenFast":false,"titleGenModel":"","titleGenProvider":"v0","worktreeBasePath":"","worktreeStorageMode":"global","wslCommitGenEffort":"","wslCommitGenFast":false,"wslCommitGenModel":"","wslCommitGenProvider":"auto","wslConflictResolverEffort":"","wslConflictResolverFast":false,"wslConflictResolverModel":"","wslConflictResolverPresentationMode":"gui","wslConflictResolverProvider":"auto","wslTitleGenEffort":"","wslTitleGenFast":false,"wslTitleGenModel":"","wslTitleGenProvider":"auto","wslWorktreeBasePath":""}"#
+}
+
+priv fn bpc_t_doc(overrides: str) -> str {
+    protocol.model_choice_json_overlay(bpc_t_base(), overrides)
+}
+
+priv fn bpc_t_set(raw: str, key: str, value: str) -> str {
+    protocol.model_choice_json_set(raw, key, value)
+}
+
+priv fn bpc_t_connection(host_id: str, nonce: str, endpoint: str, epoch: u64) -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.host_id = host_id.clone()
+    c.label = "Fixture Host"
+    c.epoch = epoch
+    c.nonce = nonce.clone()
+    c.endpoint = endpoint.clone()
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn bpc_t_usage_host() -> str {
+    let usage = protocol.bridge_prefs_default_usage()
+    usage = bpc_t_set(usage, "showInSidebar", "true")
+    usage = bpc_t_set(usage, "showEstimatedCost", "false")
+    usage = bpc_t_set(usage, "sidebarHiddenProviders", "[]")
+    usage = bpc_t_set(usage, "collapsedProviders", "[]")
+    usage = bpc_t_set(usage, "providerOrder", "[\"host-order\"]")
+    usage = bpc_t_set(usage, "selectedRingGroups", "{\"fixture\":\"host-ring\"}")
+    usage = bpc_t_set(usage, "disabledProviders", "[\"fixture\"]")
+    usage = bpc_t_set(usage, "providerRefreshIntervals", "{\"fixture\":10}")
+    move usage
+}
+
+priv fn bpc_t_usage_local() -> str {
+    let usage = protocol.bridge_prefs_default_usage()
+    usage = bpc_t_set(usage, "showInSidebar", "false")
+    usage = bpc_t_set(usage, "showEstimatedCost", "true")
+    usage = bpc_t_set(usage, "sidebarHiddenProviders", "[\"local-only\"]")
+    usage = bpc_t_set(usage, "collapsedProviders", "[\"collapsed-local\"]")
+    usage = bpc_t_set(usage, "providerOrder", "[\"local-order\"]")
+    usage = bpc_t_set(usage, "selectedRingGroups", "{\"fixture\":\"local-ring\"}")
+    move usage
+}
+
+test "bridge prefs connection refresh publishes scoped settings and projects local usage" {
+    let c = provide { std.sys.Host } { bpc_t_connection("host-a", "device-a", "https://example.test", 3)? }
+    let s = BridgePrefs {}
+    s.bridge_prefs_set_local_usage(bpc_t_usage_local())
+    let host_usage = bpc_t_usage_host()
+    let overrides = "{\"searchUseIgnoreFiles\":false,\"usage\":$host_usage}"
+    let truth = bpc_t_doc(overrides)
+    let response = "{\"settings\":$truth}"
+
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "settings-read" && read.method == "GET" && read.path == "/api/settings"
+    assert read.required == protocol.scope_bit("session:read") && !read.bearer.is_empty()
+    assert s.reads.len() == 1 && s.store_revision == 0
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 0 && s.reads.len() == 1
+    assert c.accept(read, 200, response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 1 && s.reads.is_empty() && c.receipts_idle()
+    let view = std.json.Cursor.new(s.store_view)
+    assert view.field("titleGenProvider")?.as_str()? == "v0"
+    assert !view.field("searchUseIgnoreFiles")?.as_bool()?
+    let usage_view = view.field("usage")?
+    assert !usage_view.field("showInSidebar")?.as_bool()? && usage_view.field("showEstimatedCost")?.as_bool()?
+    assert usage_view.field("sidebarHiddenProviders")?.index(0)?.as_str()? == "local-only"
+    assert usage_view.field("providerOrder")?.index(0)?.as_str()? == "local-order"
+    assert usage_view.field("autoRefresh")?.as_bool()?
+    assert usage_view.field("disabledProviders")?.index(0)?.as_str()? == "fixture"
+    assert !c.settings.is_empty() && c.settings.contains("titleGenProvider")
+    let snapshot = s.snapshot.clone() ?? ""
+    assert protocol.model_choice_json_get(snapshot, "searchUseIgnoreFiles") == .Some("false")
+
+    // A failed read leaves the last hydrated truth untouched.
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(failed_read) = c.take() else { assert false; return }
+    assert c.accept(failed_read, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 1 && s.reads.is_empty() && c.receipts_idle()
+    assert s.snapshot == .Some(protocol.bridge_prefs_pick_remote(truth))
+
+    // Without settings-read scope no request is issued.
+    c.scopes = protocol.scope_bit("session:operate")
+    assert !s.bridge_prefs_refresh(mut c) && c.take().is_none()
+}
+
+test "bridge prefs connection push sends exact patches and guards missing write permission" {
+    let c = provide { std.sys.Host } { bpc_t_connection("host-a", "device-a", "https://example.test", 3)? }
+    let s = BridgePrefs {}
+    let usage = protocol.bridge_prefs_default_usage()
+    let overrides = "{\"searchUseIgnoreFiles\":false,\"installedPlugins\":{},\"usage\":$usage}"
+    let truth = bpc_t_doc(overrides)
+    let truth_response = "{\"settings\":$truth}"
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, truth_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 1 && c.receipts_idle()
+
+    let edited = bpc_t_set(usage, "refreshIntervalMinutes", "15")
+    let local = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":{},\"usage\":$edited}"
+    assert s.bridge_prefs_push(mut c, local)
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    assert write.required == protocol.scope_bit("session:operate")
+    let body = std.json.Cursor.new(write.body)
+    assert body.field("usage")?.field("refreshIntervalMinutes")?.as_u64()? == 15
+    assert body.field("usage")?.field("autoRefresh")?.as_bool()?
+    assert body.get_field("titleGenProvider")?.is_none()
+    assert s.pending_pushes == 1 && s.writes.len() == 1 && s.store_revision == 1
+    let committed_overrides = "{\"searchUseIgnoreFiles\":false,\"installedPlugins\":{},\"usage\":$edited}"
+    let committed = bpc_t_doc(committed_overrides)
+    let committed_response = "{\"settings\":$committed}"
+    assert c.accept(write, 200, committed_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.pending_pushes == 0 && s.writes.is_empty() && s.store_revision == 1 && c.receipts_idle()
+    assert s.snapshot == .Some(protocol.bridge_prefs_pick_remote(committed))
+
+    // Identical local settings no longer push.
+    assert !s.bridge_prefs_push(mut c, local) && c.take().is_none()
+
+    // A read-only pairing refuses the edit without sending a write, reports it
+    // and recovers the store from host truth through the permitted read scope.
+    c.scopes = protocol.scope_bit("session:read")
+    let denied_edit = bpc_t_set(edited, "autoRefresh", "false")
+    let denied_local = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"installedPlugins\":{},\"usage\":$denied_edit}"
+    assert !s.bridge_prefs_push(mut c, denied_local)
+    assert s.notice_revision == 1 && s.notice == BRIDGE_PREFS_SAVE_ERROR
+    assert s.snapshot.is_none() && s.pending_pushes == 0 && s.writes.is_empty()
+    let .Some(recovery) = c.take() else { assert false; return }
+    assert recovery.operation == "settings-read" && recovery.method == "GET"
+    assert c.accept(recovery, 200, committed_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.snapshot == .Some(protocol.bridge_prefs_pick_remote(committed))
+    assert s.store_revision == 2 && s.pending_pushes == 0 && c.receipts_idle()
+    assert s.reads.is_empty() && s.writes.is_empty()
+}
+
+test "bridge prefs refused push reports recovers from host truth and stays idle when reads fail" {
+    let c = provide { std.sys.Host } { bpc_t_connection("host-a", "device-a", "https://example.test", 3)? }
+    let s = BridgePrefs {}
+    let usage = protocol.bridge_prefs_default_usage()
+    let truth_overrides = "{\"searchUseIgnoreFiles\":false,\"usage\":$usage}"
+    let truth = bpc_t_doc(truth_overrides)
+    let truth_response = "{\"settings\":$truth}"
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, truth_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 1 && c.receipts_idle()
+
+    let edited = bpc_t_set(usage, "refreshIntervalMinutes", "15")
+    let local = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$edited}"
+    assert s.bridge_prefs_push(mut c, local)
+    let .Some(write1) = c.take() else { assert false; return }
+    assert write1.operation == "settings-write"
+    assert c.accept(write1, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    s.bridge_prefs_update(mut c)
+    assert s.notice_revision == 1 && s.notice == BRIDGE_PREFS_SAVE_ERROR
+    assert s.snapshot.is_none() && s.pending_pushes == 0 && s.writes.is_empty()
+    let .Some(recovery1) = c.take() else { assert false; return }
+    assert recovery1.operation == "settings-read"
+    assert s.store_revision == 1
+    assert c.accept(recovery1, 200, truth_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 2 && s.pending_pushes == 0 && c.receipts_idle()
+    assert s.snapshot == .Some(protocol.bridge_prefs_pick_remote(truth))
+    let restored = std.json.Cursor.new(s.store_view)
+    assert restored.field("titleGenProvider")?.as_str()? == "v0"
+    assert !restored.field("searchUseIgnoreFiles")?.as_bool()?
+    assert restored.field("usage")?.field("refreshIntervalMinutes")?.as_u64()? == 5
+
+    // The restored snapshot lets a later edit reach the host again.
+    let edit2 = bpc_t_set(usage, "autoRefresh", "false")
+    let local2 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$edit2}"
+    assert s.bridge_prefs_push(mut c, local2)
+    let .Some(write2) = c.take() else { assert false; return }
+    assert write2.operation == "settings-write"
+    assert c.accept(write2, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Denied\"}}", "")
+    s.bridge_prefs_update(mut c)
+    assert s.notice_revision == 2 && s.snapshot.is_none() && s.pending_pushes == 0
+    let .Some(recovery2) = c.take() else { assert false; return }
+    assert recovery2.operation == "settings-read"
+    assert c.accept(recovery2, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    s.bridge_prefs_update(mut c)
+    assert s.notice_revision == 2 && s.snapshot.is_none() && s.store_revision == 2
+    assert s.reads.is_empty() && s.writes.is_empty() && c.receipts_idle()
+
+    // Nothing replaced the invalidated snapshot, so a later edit is not sent.
+    let edit3 = bpc_t_set(usage, "refreshIntervalMinutes", "15")
+    let local3 = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$edit3}"
+    assert !s.bridge_prefs_push(mut c, local3) && c.take().is_none()
+    assert s.notice_revision == 2 && s.pending_pushes == 0
+}
+
+test "bridge prefs paired owners never consume release retract or bleed coincident receipts" {
+    // Old owner has a pending read with token 1.
+    let c_old = provide { std.sys.Host } { bpc_t_connection("host-a", "device-a", "https://a.example", 3)? }
+    let s_old = BridgePrefs {}
+    assert s_old.bridge_prefs_refresh(mut c_old)
+    let .Some(old_read) = c_old.take() else { assert false; return }
+    assert old_read.operation == "settings-read" && old_read.epoch == 3
+    assert s_old.reads.len() == 1 && s_old.reads[0].receipt_token == 1
+
+    // New owner's fresh connection recycles token 1 and epoch 3, and its
+    // completed receipt must remain available to its own state.
+    let c_new = provide { std.sys.Host } { bpc_t_connection("host-b", "device-b", "https://b.example", 3)? }
+    let s_new = BridgePrefs {}
+    assert s_new.bridge_prefs_refresh(mut c_new)
+    let .Some(new_read) = c_new.take() else { assert false; return }
+    assert s_new.reads.len() == 1 && s_new.reads[0].receipt_token == 1
+    assert new_read.operation == "settings-read" && new_read.epoch == 3
+    let data_b = bpc_t_doc("{\"searchUseIgnoreFiles\":false}")
+    assert c_new.accept(new_read, 200, "{\"settings\":$data_b}", "")
+
+    s_old.bridge_prefs_reset_with(mut c_new)
+    s_old.bridge_prefs_update(mut c_new)
+    assert s_old.store_revision == 0 && s_old.snapshot.is_none() && s_old.reads.is_empty()
+    assert !s_old.bridge_prefs_push(mut c_new, "{\"titleGenProvider\":\"v0\"}") && c_new.take().is_none()
+    assert s_new.store_revision == 0
+    s_new.bridge_prefs_update(mut c_new)
+    assert s_new.store_revision == 1 && s_new.reads.is_empty() && c_new.receipts_idle()
+    let view = std.json.Cursor.new(s_new.store_view)
+    assert view.field("titleGenProvider")?.as_str()? == "v0"
+    assert !view.field("searchUseIgnoreFiles")?.as_bool()?
+
+    // A queued request with coincident token 1 in another owner's connection
+    // is neither retracted nor consumed by the stale state.
+    let c_old2 = provide { std.sys.Host } { bpc_t_connection("host-x", "device-x", "https://x.example", 3)? }
+    let s_stale = BridgePrefs {}
+    s_stale.bridge_prefs_apply("{\"titleGenProvider\":\"v0\"}")
+    assert s_stale.bridge_prefs_push(mut c_old2, "{\"titleGenProvider\":\"v1\"}")
+    assert s_stale.writes.len() == 1 && s_stale.writes[0].receipt_token == 1
+    let c_new2 = provide { std.sys.Host } { bpc_t_connection("host-y", "device-y", "https://y.example", 3)? }
+    let s_new2 = BridgePrefs {}
+    assert s_new2.bridge_prefs_refresh(mut c_new2)
+    assert s_new2.reads.len() == 1 && s_new2.reads[0].receipt_token == 1
+    s_stale.bridge_prefs_reset_with(mut c_new2)
+    s_stale.bridge_prefs_update(mut c_new2)
+    let .Some(queued) = c_new2.take() else { assert false; return }
+    assert queued.operation == "settings-read" && queued.epoch == 3
+    let data_y = bpc_t_doc("{\"searchUseIgnoreFiles\":true}")
+    assert c_new2.accept(queued, 200, "{\"settings\":$data_y}", "")
+    s_new2.bridge_prefs_update(mut c_new2)
+    assert s_new2.store_revision == 1 && s_new2.snapshot.is_some() && c_new2.receipts_idle()
+    let view_y = std.json.Cursor.new(s_new2.store_view)
+    assert view_y.field("searchUseIgnoreFiles")?.as_bool()?
+}
+
+test "bridge prefs disconnect epoch change cleanup releases only owned receipts and requires rehydration" {
+    // Same owner epoch change retires the old request and requires a fresh read.
+    let c = provide { std.sys.Host } { bpc_t_connection("host-e", "device-e", "https://e.example", 3)? }
+    let s = BridgePrefs {}
+    let truth = bpc_t_doc("{\"searchUseIgnoreFiles\":false}")
+    let truth_response = "{\"settings\":$truth}"
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, truth_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 1 && c.receipts_idle()
+    assert s.bridge_prefs_push(mut c, "{\"titleGenProvider\":\"v1\"}")
+    assert s.pending_pushes == 1 && s.writes.len() == 1
+    let generation = bridge_prefs_generation(s)
+    let old_epoch = c.epoch
+    c.epoch += 1
+    s.bridge_prefs_update(mut c)
+    assert s.snapshot.is_none() && s.pending_pushes == 0 && s.writes.is_empty()
+    assert bridge_prefs_generation(s) > generation
+    assert c.take().is_none()
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(fresh) = c.take() else { assert false; return }
+    assert fresh.operation == "settings-read" && fresh.epoch == old_epoch + 1
+    let fresh_truth = bpc_t_doc("{\"searchUseIgnoreFiles\":true}")
+    assert c.accept(fresh, 200, "{\"settings\":$fresh_truth}", "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 2 && s.snapshot.is_some() && c.receipts_idle()
+
+    // A completed write receipt from the retired epoch is released without
+    // being applied to the new epoch's state.
+    assert s.bridge_prefs_push(mut c, "{\"titleGenProvider\":\"v1\"}")
+    let .Some(late_write) = c.take() else { assert false; return }
+    assert late_write.operation == "settings-write" && late_write.epoch == old_epoch + 1
+    let late_truth = bpc_t_doc("{\"titleGenProvider\":\"v1\",\"searchUseIgnoreFiles\":true}")
+    assert c.accept(late_write, 200, "{\"settings\":$late_truth}", "")
+    assert c.retained > 0
+    let generation_before_epoch = bridge_prefs_generation(s)
+    c.epoch += 1
+    s.bridge_prefs_update(mut c)
+    assert c.receipts_idle() && c.take().is_none()
+    assert s.snapshot.is_none() && s.pending_pushes == 0 && s.writes.is_empty()
+    assert bridge_prefs_generation(s) > generation_before_epoch
+    assert s.notice_revision == 0
+
+    // Resetting on the same owner releases queued or completed owned receipts.
+    let c2 = provide { std.sys.Host } { bpc_t_connection("host-c", "device-c", "https://c.example", 3)? }
+    let s2 = BridgePrefs {}
+    assert s2.bridge_prefs_refresh(mut c2)
+    let .Some(completed) = c2.take() else { assert false; return }
+    let truth2 = bpc_t_doc("{\"searchUseIgnoreFiles\":true}")
+    assert c2.accept(completed, 200, "{\"settings\":$truth2}", "")
+    assert c2.retained > 0
+    let generation2 = bridge_prefs_generation(s2)
+    s2.bridge_prefs_reset_with(mut c2)
+    assert s2.snapshot.is_none() && s2.reads.is_empty() && c2.receipts_idle()
+    assert c2.retained == 0 && bridge_prefs_generation(s2) == generation2 + 1
+    assert s2.bridge_prefs_refresh(mut c2)
+    s2.bridge_prefs_reset_with(mut c2)
+    assert c2.take().is_none() && c2.receipts_idle()
+    assert s2.store_revision == 0
+
+    // Disconnecting invalidates state and never bleeds the old host into a
+    // newly paired host.
+    let c3 = provide { std.sys.Host } { bpc_t_connection("host-d", "device-d", "https://d.example", 3)? }
+    let s3 = BridgePrefs {}
+    let truth_d = bpc_t_doc("{\"searchUseIgnoreFiles\":true}")
+    assert s3.bridge_prefs_refresh(mut c3)
+    let .Some(read_d) = c3.take() else { assert false; return }
+    assert c3.accept(read_d, 200, "{\"settings\":$truth_d}", "")
+    s3.bridge_prefs_update(mut c3)
+    assert s3.store_revision == 1
+    let generation3 = bridge_prefs_generation(s3)
+    c3.disconnect()
+    s3.bridge_prefs_update(mut c3)
+    assert s3.snapshot.is_none() && !s3.bound && s3.pending_pushes == 0
+    assert bridge_prefs_generation(s3) > generation3 && s3.notice_revision == 0
+    assert !s3.bridge_prefs_push(mut c3, "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false}")
+    assert c3.take().is_none()
+
+    c3.host_id = "host-z"
+    c3.label = "Host Z"
+    c3.nonce = "device-z"
+    c3.endpoint = "https://z.example"
+    c3.epoch = 7
+    c3.phase = .Live
+    c3.scopes = protocol.ALL_SCOPES
+    c3.grant.access = "token"
+    assert !s3.bridge_prefs_push(mut c3, "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false}")
+    assert c3.take().is_none() && s3.snapshot.is_none() && s3.notice_revision == 0
+    let truth_z = bpc_t_doc("{\"titleGenProvider\":\"vZ\",\"searchUseIgnoreFiles\":true}")
+    assert s3.bridge_prefs_refresh(mut c3)
+    let .Some(read_z) = c3.take() else { assert false; return }
+    assert read_z.operation == "settings-read" && read_z.epoch == 7
+    assert c3.accept(read_z, 200, "{\"settings\":$truth_z}", "")
+    s3.bridge_prefs_update(mut c3)
+    assert s3.store_revision == 2 && s3.bound
+    let view_z = std.json.Cursor.new(s3.store_view)
+    assert view_z.field("titleGenProvider")?.as_str()? == "vZ"
+    assert view_z.field("searchUseIgnoreFiles")?.as_bool()?
+    assert s3.snapshot == .Some(protocol.bridge_prefs_pick_remote(truth_z))
+}
+
+test "bridge prefs token rotation preserves pending writes and replays the scoped request" {
+    let c = provide { std.sys.Host } { bpc_t_connection("host-r", "device-r", "https://r.example", 3)? }
+    let s = BridgePrefs {}
+    let usage = protocol.bridge_prefs_default_usage()
+    let truth = bpc_t_doc("{\"searchUseIgnoreFiles\":false,\"usage\":$usage}")
+    let truth_response = "{\"settings\":$truth}"
+    assert s.bridge_prefs_refresh(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, truth_response, "")
+    s.bridge_prefs_update(mut c)
+    assert s.store_revision == 1 && c.receipts_idle()
+
+    // A pending settings write survives bearer rotation even while the
+    // connection passes through its non-Live Pairing/Synchronizing phases.
+    c.grant.refresh = "first"
+    let edited = bpc_t_set(usage, "autoRefresh", "false")
+    let local = "{\"titleGenProvider\":\"v0\",\"searchUseIgnoreFiles\":false,\"usage\":$edited}"
+    assert s.bridge_prefs_push(mut c, local)
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST"
+    assert !write.bearer.is_empty()
+    assert c.accept(write, 401, "{}", "")
+    assert c.phase == .Pairing
+    s.bridge_prefs_update(mut c)
+    assert s.bound && s.snapshot.is_some() && s.pending_pushes == 1 && s.writes.len() == 1
+    let .Some(rotate) = c.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.bearer.is_empty()
+    let rotated = "{\"tokenType\":\"Bearer\",\"accessToken\":\"next\",\"expiresAt\":\"soon\",\"refreshToken\":\"second\",\"scopes\":[\"session:read\",\"session:operate\"]}"
+    assert c.accept(rotate, 200, rotated, "")
+    assert c.phase != .Live
+    s.bridge_prefs_update(mut c)
+    assert s.bound && s.snapshot.is_some() && s.pending_pushes == 1 && s.writes.len() == 1
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "settings-write" && retry.method == "POST"
+    assert retry.path == "/api/settings" && retry.bearer == "next"
+    let body = std.json.Cursor.new(retry.body)
+    assert !body.field("usage")?.field("autoRefresh")?.as_bool()?
+    assert body.get_field("titleGenProvider")?.is_none()
+    let committed = bpc_t_doc("{\"searchUseIgnoreFiles\":false,\"usage\":$edited}")
+    assert c.accept(retry, 200, "{\"settings\":$committed}", "")
+    s.bridge_prefs_update(mut c)
+    assert s.pending_pushes == 0 && s.writes.is_empty() && s.store_revision == 1
+    assert s.snapshot == .Some(protocol.bridge_prefs_pick_remote(committed))
+    assert c.receipts_idle()
+}

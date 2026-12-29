@@ -1,0 +1,229 @@
+namespace state
+
+// Host-owned shared-settings read/write admission, active-host identity and
+// hydration lifecycle. Settings bytes stay in `Connection.settings` (host
+// authority) and `Preferences.local` (device values); this module only keeps
+// admission, pending local overlays, receipt tokens and revision metadata.
+// Telemetry consent and private settings are never edited here.
+
+/// Extract only the known shared-settings keys whose value is present and not
+/// JSON null. Duplicate unknown keys and malformed payloads reject the whole
+/// object (fail closed).
+fn po_delivered(raw: str) -> str fails { std.json.Bad, protocol.Rejection } {
+    if raw.len() > 4194304 { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let keys = protocol.shared_settings_snapshot_keys()
+    let known = Set.new<str>()
+    for key in keys { let _ = known.insert(key.clone()) }
+    let seen = Set.new<str>()
+    let out = "{"
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !seen.insert(key.clone()) { fail .Invalid }
+        if !known.contains(key.clone()) { continue }
+        if field.value.kind()? is .Null { continue }
+        let value = std.text.from_utf8_slice(field.value.raw()?) ?? ""
+        if value.is_empty() { fail .Invalid }
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(value)
+    }
+    out.push("}")
+    move out
+}
+
+priv fn po_whole_raw(raw: str) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let delivered = po_delivered(raw)?
+    let count = 0u64
+    let root = std.json.Cursor.new(delivered)
+    while root.next_field()? is .Some(_) { count += 1 }
+    count == protocol.shared_settings_snapshot_keys().len()
+}
+
+pub fn preference_owner_is_whole_snapshot(raw: str) -> bool {
+    let result: Option<bool> = try po_whole_raw(raw)
+    result ?? false
+}
+
+/// True when every top-level field in `patch` is deeply equal in `document`.
+/// Malformed patch/document return false.
+priv fn po_patch_matches(patch: str, document: str) -> bool fails { std.json.Bad, protocol.Rejection } {
+    let checked = std.json.Cursor.new(patch)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(patch)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let doc = std.json.Cursor.new(document)
+    if !(doc.kind()? is .Object) { fail .Invalid }
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key.is_empty() { fail .Invalid }
+        let expected = std.text.from_utf8_slice(field.value.raw()?) ?? ""
+        let actual = protocol.field_json(std.json.Cursor.new(document), key)?
+        if actual.is_empty() || !protocol.model_choice_json_same(actual, expected) { return false }
+    }
+    true
+}
+
+pub fn preference_owner_patch_matches(patch: str, document: str) -> bool {
+    let result: Option<bool> = try po_patch_matches(patch, document)
+    result ?? false
+}
+
+// ---------------------------------------------------------------------------
+// Admission bookkeeping (sharedSettingsAuthority port).
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct PreferenceWait {
+    pub id: u64 = 0
+    pub admitted: bool = false
+}
+
+pub struct PreferenceReadReconciliation {
+    pub superseded: bool = false
+    pub pushed_fields: str = ""
+}
+
+pub struct PreferenceReadRefusal {
+    pub refused: bool = false
+    pub error: str = ""
+}
+
+pub struct PreferenceAuthority {
+    pub whole: bool = false
+    pub bounded: bool = false
+    pub read_refused: bool = false
+    pub read_error: str = ""
+    pub epoch: u64 = 0
+    pub pushed: str = "{}"
+    pub resolved: Vec<u64> = []
+    priv waiters: Vec<u64> = []
+    priv next_waiter: u64 = 0
+}
+
+pub fn PreferenceAuthority.admitted(a: PreferenceAuthority) -> bool {
+    a.whole || a.bounded
+}
+
+pub fn PreferenceAuthority.pending_waits(a: PreferenceAuthority) -> u64 {
+    a.waiters.len()
+}
+
+pub fn PreferenceAuthority.take_resolved(mut a: PreferenceAuthority) -> Vec<u64> {
+    let out = a.resolved.clone()
+    a.resolved.clear()
+    move out
+}
+
+priv fn po_notify_admitted(mut a: PreferenceAuthority) {
+    if a.waiters.is_empty() { return }
+    let waiting = a.waiters.clone()
+    a.waiters.clear()
+    for id in waiting { a.resolved.push(id) }
+}
+
+priv fn po_grant_whole(mut a: PreferenceAuthority) {
+    let was = a.whole || a.bounded
+    a.whole = true
+    a.read_refused = false
+    a.read_error = ""
+    if !was { po_notify_admitted(mut a) }
+}
+
+pub fn PreferenceAuthority.wait(mut a: PreferenceAuthority) -> PreferenceWait {
+    if a.whole || a.bounded {
+        return PreferenceWait { id: 0, admitted: true }
+    }
+    a.next_waiter += 1
+    let id = a.next_waiter
+    a.waiters.push(id)
+    PreferenceWait { id: id, admitted: false }
+}
+
+/// Removes a pending wait only. A waiter already resolved stays resolved so
+/// late cancellation cannot erase the grant notification.
+pub fn PreferenceAuthority.unsubscribe(mut a: PreferenceAuthority, id: u64) {
+    if id == 0 { return }
+    a.waiters.retain { entry => entry != id }
+}
+
+fn po_drop_resolved(mut a: PreferenceAuthority, id: u64) {
+    if id == 0 { return }
+    a.resolved.retain { entry => entry != id }
+}
+
+/// No-bridge local surface: persistence is device-local only, so writes are
+/// admitted from the start.
+pub fn PreferenceAuthority.admit_local(mut a: PreferenceAuthority) {
+    po_grant_whole(mut a)
+}
+
+/// Records an external owner push (normalized/partial settings object).
+/// Returns false without mutating anything for malformed payloads.
+pub fn PreferenceAuthority.note_push(mut a: PreferenceAuthority, raw: str, bounded_write_path: bool) -> bool {
+    let delivered_opt: Option<str> = try po_delivered(raw)
+    let .Some(delivered) = delivered_opt else { return false }
+    let whole_opt: Option<bool> = try po_whole_raw(raw)
+    let .Some(whole) = whole_opt else { return false }
+    a.epoch += 1
+    if delivered != "{}" {
+        let base = if a.pushed == "{}" { "{}" } else { a.pushed.clone() }
+        a.pushed = protocol.model_choice_json_overlay(base, delivered)
+    }
+    if whole {
+        po_grant_whole(mut a)
+    } else if bounded_write_path && !a.bounded {
+        a.bounded = true
+        po_notify_admitted(mut a)
+    }
+    true
+}
+
+pub fn PreferenceAuthority.begin_read(a: PreferenceAuthority) -> u64 {
+    a.epoch
+}
+
+/// Consumes pushed fields recorded while a read was in flight. A whole owner
+/// push retires the read unconditionally; bounded admission still needs the
+/// read as its complete base and reconciles pushed fields over it.
+pub fn PreferenceAuthority.take_reconciliation(mut a: PreferenceAuthority, read_epoch: u64) -> PreferenceReadReconciliation {
+    let pushed = std.mem.replace(mut a.pushed, "{}")
+    if a.whole {
+        return PreferenceReadReconciliation { superseded: true, pushed_fields: "" }
+    }
+    if a.epoch != read_epoch && pushed != "{}" {
+        return PreferenceReadReconciliation { superseded: false, pushed_fields: pushed }
+    }
+    PreferenceReadReconciliation { superseded: false, pushed_fields: "" }
+}
+
+pub fn PreferenceAuthority.admit_read(mut a: PreferenceAuthority) {
+    po_grant_whole(mut a)
+}
+
+pub fn PreferenceAuthority.note_read_failure(mut a: PreferenceAuthority, error: str, read_epoch: u64) -> bool {
+    if a.epoch != read_epoch { return false }
+    a.read_refused = true
+    a.read_error = error.clone()
+    true
+}
+
+pub fn PreferenceAuthority.preserved_refusal(a: PreferenceAuthority) -> PreferenceReadRefusal {
+    PreferenceReadRefusal { refused: a.read_refused, error: a.read_error.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Active-host settings owner (identity, read, queued writes, pushes, flush).
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum PreferenceSurface { Local, WholeDocument, BoundedMirror, AttachedMirror }
+
+@derive(Copy, Eq)
+pub enum PreferenceFlushOutcome { Idle, Done, Pending, Refused, Unavailable, Failed }

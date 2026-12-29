@@ -1,0 +1,1286 @@
+namespace state
+
+priv fn pref_owner_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.host_id = "host-a"
+    c.nonce = "client-a"
+    c.endpoint = "https://example.test"
+    c.epoch = 1
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn po_settings_doc() -> str {
+    r#"{"agentSettings":{},"autoArchiveDoneAfterDays":3,"autoMarkDoneOnPrMerge":true,"commitGenEffort":"","commitGenFast":false,"commitGenModel":"","commitGenProvider":"auto","commitGenSelection":{"model":""},"conflictResolverEffort":"","conflictResolverFast":false,"conflictResolverModel":"","conflictResolverPresentationMode":"gui","conflictResolverProvider":"auto","conflictResolverSelection":{"model":""},"crews":[],"crossagentHiddenModels":{},"crossagentPausedProviders":[],"disabledAgents":[],"disabledBuiltInMcpServers":{},"enabledMcpServers":{},"experimentJudgeSelection":{"model":""},"followUpBehavior":"steer","hiddenModels":{},"hostResourceAdmission":{"maxActiveAgentSessions":0,"maxActiveGenerationHelpers":0,"maxActiveTerminalShells":0},"installedPlugins":{},"memory":{},"newsLineActivity":true,"newsLineEnabled":true,"prAutomationDefault":"off","prCreateMode":"auto","prMergeMethod":"squash","providerOrder":[],"searchExclude":{},"searchUseIgnoreFiles":true,"showAllPermissionModes":false,"staleThreadUnloadMinutes":60,"titleGenEffort":"","titleGenFast":false,"titleGenModel":"","titleGenProvider":"auto","titleGenSelection":{"model":""},"usage":{},"windowsInternalShellPath":"auto","windowsShellArguments":"","windowsShellPath":"auto","worktreeBasePath":"","worktreeStorageMode":"global","wslCommitGenEffort":"","wslCommitGenFast":false,"wslCommitGenModel":"","wslCommitGenProvider":"auto","wslCommitGenSelection":{"model":""},"wslConflictResolverEffort":"","wslConflictResolverFast":false,"wslConflictResolverModel":"","wslConflictResolverPresentationMode":"gui","wslConflictResolverProvider":"auto","wslConflictResolverSelection":{"model":""},"wslCrews":{},"wslTitleGenEffort":"","wslTitleGenFast":false,"wslTitleGenModel":"","wslTitleGenProvider":"auto","wslTitleGenSelection":{"model":""},"wslWorktreeBasePath":""}"#
+}
+
+priv fn po_missing_value(key: str) -> str {
+    match key {
+        "customThemes" | "dismissedPromotions" | "preventSleepWhen" | "preventScreenLockWhen" |
+        "sidebarHiddenShortcuts" | "sidebarShortcutOrder" | "workspaces" | "favoriteModels" |
+        "recentModels" | "agentSelectionUsage" | "crossagentSelectionUsage" |
+        "crossagentRoutingOverrides" | "crossagentPausedProviders" | "acpRegistryAutoInstallOptOuts" => "[]",
+        "sidebarGlassTint" => "{\"light\":null,\"dark\":null}",
+        "machineScopeModes" | "machineSettings" | "acpRegistryInstalledAgents" | "agentInstances" |
+        "agentHookSupport" | "crossagentHiddenModels" | "providerConfigs" | "providerModelPreferences" |
+        "lastPresentationModeByAgent" | "lastUsedProjectDirs" | "dismissedHookInstallProposals" |
+        "disabledBuiltInMcpTools" | "audio" => "{}",
+        "themeMode" => "\"dark\"",
+        "themePreset" => "\"default\"",
+        "locale" => "\"system\"",
+        "gitTextLanguage" => "\"en\"",
+        "terminalPosition" => "\"bottom\"",
+        "scrollSpeed" => "2",
+        "agentTerminalFontSize" => "12",
+        "guiChatFontSize" => "13",
+        "terminalPanelFontSize" => "12",
+        "interfaceContrast" => "100",
+        "terminalFontFamily" => "\"\"",
+        "uiFontFamily" => "\"\"",
+        "codeFontFamily" => "\"\"",
+        "codeWordWrap" => "false",
+        "notificationsEnabled" | "notificationSound" | "notifyL2Cli" | "remotePushEnabled" |
+        "remotePushRedactContent" | "collapseTerminalComposer" | "launchAtStartup" |
+        "startMinimized" | "closeToTray" | "remoteAccessEnabled" | "remoteAccessLanEnabled" |
+        "remoteAccessLanAllowed" | "remoteAccessTailscaleHttps" | "threadDocksOrderCustomized" |
+        "homeScopeEnabled" | "sidebarTranslucency" | "colorfulProjectBadges" |
+        "newsLineEnabled" | "newsLineActivity" | "autoShowTerminalPanel" | "computerUseLockedUse" |
+        "computerUseLockedUseDimDisplay" | "editorLspEnabled" | "disableCliHookPlugin" => "false",
+        "browser" => "{\"allowEval\":false,\"allowDataAccess\":false,\"linkOpenTarget\":\"internal\",\"linkPresentationMode\":\"panel\"}",
+        "notificationStatuses" => "{\"done\":true,\"needsAttention\":true,\"error\":true}",
+        "privacy" => "{\"consentDecided\":false}",
+        _ => "\"x\""
+    }
+}
+
+priv fn po_full_snapshot(overrides: str) -> str {
+    let base = po_settings_doc()
+    let full = base.clone()
+    for key in protocol.shared_settings_snapshot_keys() {
+        if protocol.model_choice_json_get(base, key).is_none() {
+            full = protocol.model_choice_json_set(full, key, po_missing_value(key))
+        }
+    }
+    if overrides.is_empty() { return full }
+    protocol.model_choice_json_overlay(full, overrides)
+}
+
+priv fn po_response(settings_json: str) -> str {
+    "{\"settings\":$settings_json}"
+}
+
+priv fn po_echo(request_body: str) -> str {
+    "{\"settings\":$request_body}"
+}
+
+test "preference authority whole-snapshot detection requires every own defined key" {
+    let whole = po_full_snapshot("")
+    assert preference_owner_is_whole_snapshot(whole)
+    assert protocol.shared_settings_snapshot_keys().len() == 141
+    assert !preference_owner_is_whole_snapshot(protocol.model_choice_json_remove(whole, "themeMode"))
+    let nested = protocol.model_choice_json_remove(whole, "themeMode")
+    let nested_payload = protocol.model_choice_json_overlay(nested, "{\"nested\":{\"themeMode\":\"dark\"}}")
+    assert !preference_owner_is_whole_snapshot(nested_payload)
+    let null_key = protocol.model_choice_json_overlay(whole, "{\"themeMode\":null}")
+    assert !preference_owner_is_whole_snapshot(null_key)
+    // An own JS value of undefined is omitted by JSON.stringify. A
+    // hostile literal is malformed and an inherited value is never an own key.
+    let omitted=protocol.model_choice_json_remove(whole,"themeMode")
+    assert !preference_owner_is_whole_snapshot(protocol.model_choice_json_overlay(
+        omitted,r#"{"__proto__":{"themeMode":"dark"}}"#))
+    let bad=null_key.replace("\"themeMode\":null","\"themeMode\":undefined")
+    assert bad!=null_key && !preference_owner_is_whole_snapshot(bad)
+    for malformed in ["", "[]", "{", "{\"themeMode\":\"dark\",\"themeMode\":\"light\"}"] {
+        assert !preference_owner_is_whole_snapshot(malformed)
+    }
+    let extra = protocol.model_choice_json_overlay(whole, "{\"futureKey\":true}")
+    assert preference_owner_is_whole_snapshot(extra)
+    assert !preference_owner_is_whole_snapshot(po_settings_doc())
+}
+
+test "preference authority partial push grants bounded admission only on a bounded write path" {
+    let a = PreferenceAuthority {}
+    assert !a.admitted() && a.pending_waits() == 0
+    assert a.note_push("{\"themeMode\":\"light\"}", false)
+    assert !a.admitted()
+    assert a.note_push("{\"themeMode\":\"dark\"}", true)
+    assert a.admitted()
+
+    let b = PreferenceAuthority {}
+    let waiting = b.wait()
+    assert !waiting.admitted && b.pending_waits() == 1
+    assert b.note_push("{\"themeMode\":\"light\"}", true)
+    assert b.admitted() && b.pending_waits() == 0
+    let resolved = b.take_resolved()
+    assert resolved.len() == 1 && resolved[0] == waiting.id
+
+    let c = PreferenceAuthority {}
+    assert c.note_push(po_full_snapshot("{\"themeMode\":\"light\"}"), false)
+    assert c.admitted()
+    let d = PreferenceAuthority {}
+    assert d.note_push(po_full_snapshot("{\"themeMode\":\"light\"}"), true)
+    assert d.admitted()
+    for bad in ["[]", "null", "{oops", "{\"a\":1,\"a\":2}"] {
+        let reject = PreferenceAuthority {}
+        assert !reject.note_push(bad, true)
+        assert !reject.admitted() && reject.epoch == 0
+    }
+}
+
+test "preference authority local admission and waiters resolve once with inert cancellation" {
+    let local = PreferenceAuthority {}
+    let first = local.wait()
+    assert !first.admitted
+    local.admit_local()
+    assert local.admitted()
+    let resolved = local.take_resolved()
+    assert resolved.len() == 1 && resolved[0] == first.id
+    assert local.wait().admitted
+    local.admit_local()
+    assert local.admitted() && local.take_resolved().is_empty()
+    assert local.wait().admitted
+
+    let loser = local.wait()
+    assert loser.admitted
+    local.unsubscribe(loser.id)
+    local.unsubscribe(loser.id)
+
+    let a = PreferenceAuthority {}
+    let losing = a.wait()
+    a.unsubscribe(losing.id)
+    let kept = a.wait()
+    assert a.note_push(po_full_snapshot(""), false)
+    let only = a.take_resolved()
+    assert only.len() == 1 && only[0] == kept.id
+    assert a.pending_waits() == 0
+
+    let b = PreferenceAuthority {}
+    let settled_id = b.wait()
+    assert b.note_push(po_full_snapshot(""), false)
+    b.unsubscribe(settled_id.id)
+    b.unsubscribe(settled_id.id)
+    let delivered = b.take_resolved()
+    assert delivered.len() == 1 && delivered[0] == settled_id.id
+}
+
+test "preference authority read reconciliation retires whole pushes and tracks newer fields" {
+    let a = PreferenceAuthority {}
+    let epoch = a.begin_read()
+    let empty = a.take_reconciliation(epoch)
+    assert !empty.superseded && empty.pushed_fields.is_empty()
+
+    let b = PreferenceAuthority {}
+    let read_epoch = b.begin_read()
+    assert b.note_push("{\"themeMode\":\"light\"}", false)
+    assert b.note_push("{\"themeMode\":\"dark\",\"scrollSpeed\":3}", false)
+    let settlement = b.take_reconciliation(read_epoch)
+    assert !settlement.superseded && !settlement.pushed_fields.is_empty()
+    let pushed = std.json.Cursor.new(settlement.pushed_fields)
+    assert pushed.field("themeMode")?.as_str()? == "dark"
+    assert pushed.field("scrollSpeed")?.as_u64()? == 3
+    let consumed = b.take_reconciliation(read_epoch)
+    assert !consumed.superseded && consumed.pushed_fields.is_empty()
+
+    let c = PreferenceAuthority {}
+    let whole_epoch = c.begin_read()
+    assert c.note_push(po_full_snapshot("{\"themeMode\":\"light\"}"), false)
+    assert c.admitted()
+    let retired = c.take_reconciliation(whole_epoch)
+    assert retired.superseded && retired.pushed_fields.is_empty()
+    let again = c.take_reconciliation(whole_epoch)
+    assert again.superseded && again.pushed_fields.is_empty()
+
+    let d = PreferenceAuthority {}
+    let bounded_epoch = d.begin_read()
+    assert d.note_push("{\"themeMode\":\"light\"}", true)
+    assert d.admitted()
+    let bounded = d.take_reconciliation(bounded_epoch)
+    assert !bounded.superseded && !bounded.pushed_fields.is_empty()
+    assert std.json.Cursor.new(bounded.pushed_fields).field("themeMode")?.as_str()? == "light"
+
+    let e = PreferenceAuthority {}
+    let null_epoch = e.begin_read()
+    assert e.note_push("{\"themeMode\":null}", false)
+    let ignored = e.take_reconciliation(null_epoch)
+    assert !ignored.superseded && ignored.pushed_fields.is_empty()
+}
+
+test "preference authority read refusal is epoch-scoped and cleared by grants" {
+    let a = PreferenceAuthority {}
+    let epoch = a.begin_read()
+    assert a.note_read_failure("Settings document could not be read", epoch)
+    let refusal = a.preserved_refusal()
+    assert refusal.refused && refusal.error == "Settings document could not be read"
+    assert !a.admitted()
+    a.admit_read()
+    assert a.admitted() && !a.preserved_refusal().refused && a.preserved_refusal().error.is_empty()
+
+    let b = PreferenceAuthority {}
+    let b_epoch = b.begin_read()
+    assert b.note_push(po_full_snapshot("{\"themeMode\":\"light\"}"), false)
+    assert !b.note_read_failure("Late settings read failure", b_epoch)
+    assert !b.preserved_refusal().refused
+    assert b.admitted()
+
+    let c = PreferenceAuthority {}
+    let c_epoch = c.begin_read()
+    assert c.note_read_failure("earlier", c_epoch)
+    assert c.preserved_refusal().refused
+    assert c.note_push(po_full_snapshot("{\"themeMode\":\"light\"}"), false)
+    assert !c.preserved_refusal().refused && c.admitted()
+}
+
+test "preference owner failed read preserves refusal blocks writes and whole push recovers without echo" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert read.operation == "settings-read" && read.method == "GET"
+    assert c.accept(read, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    o.update(mut c, mut p)
+    assert o.hydrated && !o.authority.admitted()
+    let refused = o.authority.preserved_refusal()
+    assert refused.refused && !refused.error.is_empty()
+    assert preference_owner_set_device_local(mut p, "themeMode", "\"light\"")
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+    assert c.take().is_none()
+    assert o.flush_passive(mut c) == .Done
+    assert o.flush_required(mut c) == .Refused
+    assert o.authority.preserved_refusal().refused && o.pending_waits() == 0
+
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44,\"searchUseIgnoreFiles\":false}"))
+    assert o.hydrated && o.authority.admitted() && !o.authority.preserved_refusal().refused
+    assert o.field(c, "staleThreadUnloadMinutes") == "44"
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert c.take().is_none()
+    assert o.edit_host_changed(mut c, "{\"worktreeStorageMode\":\"project-relative\"}")
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write"
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok
+    assert std.json.Cursor.new(o.field(c, "worktreeStorageMode")).as_str()? == "project-relative"
+    assert c.receipts_idle()
+}
+
+test "preference owner partial push stays non-authoritative and null-key snapshot grants nothing" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    o.update(mut c, mut p)
+    assert !o.authority.admitted()
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"light\"}")
+    assert o.hydrated && !o.authority.admitted()
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert c.take().is_none()
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert c.take().is_none()
+    assert o.flush_required(mut c) == .Refused
+
+    let null_push = po_full_snapshot("{\"themeMode\":null,\"searchUseIgnoreFiles\":false}")
+    assert !preference_owner_is_whole_snapshot(null_push)
+    assert o.apply_push(mut c, mut p, null_push)
+    assert o.hydrated && !o.authority.admitted()
+    assert o.authority.preserved_refusal().refused
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":31}")
+    assert c.take().is_none()
+    assert o.flush_required(mut c) == .Refused
+}
+
+test "preference owner holds local edits until read settles and reconciles a partial push over it" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+    assert c.take().is_none()
+    assert o.flush_required(mut c) == .Pending
+    assert o.pending_waits() == 1
+
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"light\"}")
+    assert o.hydrated && !o.authority.admitted()
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+
+    let read_settings = po_settings_doc().replace("\"staleThreadUnloadMinutes\":60", "\"staleThreadUnloadMinutes\":33")
+    assert c.accept(read, 200, po_response(read_settings), "")
+    o.update(mut c, mut p)
+    assert o.hydrated && o.authority.admitted() && o.read_settled && !o.read_active
+    assert o.field(c, "staleThreadUnloadMinutes") == "33"
+    assert o.field(c, "searchUseIgnoreFiles") == "true"
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write"
+    let body = std.json.Cursor.new(write.body)
+    assert body.field("staleThreadUnloadMinutes")?.as_u64()? == 33
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.flush_status() == .Done && o.pending_waits() == 0
+}
+
+test "preference owner normal successful load admits writes and forwards a field through the host" {
+    let p = Preferences {}
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    assert o.hydrated && o.authority.admitted() && o.read_settled && !o.read_active
+    assert o.field(c, "searchUseIgnoreFiles") == "true"
+    assert o.edit_host_changed(mut c, "{\"searchUseIgnoreFiles\":false}")
+    let .Some(write) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write.body)
+    assert body.field("searchUseIgnoreFiles")?.as_bool()? == false
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok && o.field(c, "searchUseIgnoreFiles") == "false"
+    assert o.settings_revision > 0 && c.receipts_idle()
+}
+
+test "preference owner retires late reads on whole pushes without rolling back accepted edits" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44,\"searchUseIgnoreFiles\":false}"))
+    assert o.hydrated && o.authority.admitted()
+    assert o.field(c, "staleThreadUnloadMinutes") == "44"
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    let stale_read = po_settings_doc().replace("\"staleThreadUnloadMinutes\":60", "\"staleThreadUnloadMinutes\":99")
+    assert c.accept(read, 200, po_response(stale_read), "")
+    o.update(mut c, mut p)
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+    let .Some(write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(write.body).field("staleThreadUnloadMinutes")?.as_u64()? == 30
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok && o.field(c, "staleThreadUnloadMinutes") == "30"
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert c.receipts_idle()
+}
+
+test "preference owner keeps a late refused read from downgrading a newer whole push" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44}"))
+    assert o.hydrated && o.authority.admitted()
+    assert c.accept(read, 500, "{\"error\":{\"code\":\"late_failure\",\"message\":\"Late\"}}", "")
+    o.update(mut c, mut p)
+    assert !o.authority.preserved_refusal().refused && o.authority.admitted()
+    assert o.edit_host_changed(mut c, "{\"searchUseIgnoreFiles\":false}")
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.flush_required(mut c) == .Pending
+    let .Some(flush_write) = c.take() else { assert false; return }
+    assert c.accept(flush_write, 200, po_echo(flush_write.body), "")
+    o.update(mut c, mut p)
+    assert o.flush_status() == .Done
+    assert o.field(c, "staleThreadUnloadMinutes") == "44"
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+}
+
+test "preference owner local surface hydrates immediately and persists device values without a bridge" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.Local)
+    assert o.bind(mut c, .Local)
+    o.update(mut c, mut p)
+    assert o.hydrated && o.authority.admitted() && o.read_settled && !o.read_active
+    assert preference_owner_set_device_local(mut p, "themeMode", "\"light\"")
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert !p.pending && o.flush_passive(mut c) == .Done && o.flush_required(mut c) == .Done
+    assert !preference_owner_set_device_local(mut p, "privacy", "true")
+    assert std.json.Cursor.new(p.local).get_field("privacy")?.is_none()
+}
+
+test "preference owner bounded mirror admits a partial push after a refused read" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    c.scopes = protocol.scope_bit("session:operate")
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.BoundedMirror)
+    assert o.bind(mut c, .BoundedMirror)
+    assert !o.start(mut c)
+    assert o.hydrated && o.read_settled && !o.authority.admitted()
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"light\"}")
+    assert o.authority.admitted() && o.hydrated
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    let mirror_doc = po_settings_doc().replace("\"searchUseIgnoreFiles\":true", "\"searchUseIgnoreFiles\":false")
+    assert o.apply_push(mut c, mut p, mirror_doc)
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert o.edit_host_changed(mut c, "{\"worktreeStorageMode\":\"project-relative\"}")
+    let .Some(write) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(write.body)
+    assert body.field("worktreeStorageMode")?.as_str()? == "project-relative"
+    assert body.field("searchUseIgnoreFiles")?.as_bool()? == false
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok && o.field(c, "worktreeStorageMode") == "\"project-relative\""
+}
+
+test "preference owner flush surfaces failed host writes and recovers without echoing stale force" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    assert o.authority.admitted()
+    assert o.edit_host_changed(mut c, "{\"searchUseIgnoreFiles\":false}")
+    assert o.pending()
+    let .Some(write) = c.take() else { assert false; return }
+    assert o.flush_required(mut c) == .Pending
+    assert c.accept(write, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    o.update(mut c, mut p)
+    assert !o.last_write_ok && !o.last_write_error.is_empty() && !o.pending() && o.flush_status() == .Failed
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"searchUseIgnoreFiles\":true}"))
+    assert o.field(c, "searchUseIgnoreFiles") == "true"
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert o.flush_required(mut c) == .Pending
+    let .Some(retry) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(retry.body).field("searchUseIgnoreFiles")?.as_bool()? == true
+    assert c.accept(retry, 200, po_echo(retry.body), "")
+    o.update(mut c, mut p)
+    assert o.flush_status() == .Done && o.field(c, "searchUseIgnoreFiles") == "true"
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+}
+
+test "preference owner serializes whole-document writes and coalesces queued updates" {
+    let p = Preferences {}
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    let base = po_settings_doc().replace("\"staleThreadUnloadMinutes\":60", "\"staleThreadUnloadMinutes\":1")
+    assert c.accept(read, 200, po_response(base), "")
+    o.update(mut c, mut p)
+    assert o.edit_host_changed(mut c, "{\"worktreeStorageMode\":\"project-relative\"}")
+    let .Some(first) = c.take() else { assert false; return }
+    assert o.pending()
+    assert o.edit_host_changed(mut c, "{\"worktreeStorageMode\":\"global\"}")
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":3}")
+    assert o.edit_host_changed(mut c, "{\"worktreeStorageMode\":\"project-relative\"}")
+    assert c.take().is_none()
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.field("worktreeStorageMode")?.as_str()? == "project-relative"
+    assert first_body.field("staleThreadUnloadMinutes")?.as_u64()? == 1
+    assert c.accept(first, 200, po_echo(first.body), "")
+    o.update(mut c, mut p)
+    let .Some(second) = c.take() else { assert false; return }
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.field("worktreeStorageMode")?.as_str()? == "project-relative"
+    assert second_body.field("staleThreadUnloadMinutes")?.as_u64()? == 3
+    assert c.accept(second, 200, po_echo(second.body), "")
+    o.update(mut c, mut p)
+    assert !o.pending() && o.last_write_ok && c.take().is_none()
+    assert o.field(c, "staleThreadUnloadMinutes") == "3"
+}
+
+test "preference owner preserves unknown admission sub-keys and updates one limit at a time" {
+    let p = Preferences {}
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    let with_unknown = protocol.model_choice_json_set(c.settings, "hostResourceAdmission", "{\"maxActiveAgentSessions\":1,\"maxActiveTerminalShells\":1,\"maxActiveGenerationHelpers\":1,\"futureAdmissionKnob\":9}")
+    c.settings = move with_unknown
+    assert o.set_host_resource_limit(mut c, "maxActiveAgentSessions", 5)
+    let admission = std.json.Cursor.new(o.field(c, "hostResourceAdmission"))
+    assert admission.field("maxActiveAgentSessions")?.as_u64()? == 5
+    assert admission.field("maxActiveTerminalShells")?.as_u64()? == 1
+    assert admission.field("futureAdmissionKnob")?.as_u64()? == 9
+    let .Some(write) = c.take() else { assert false; return }
+    let wire = std.json.Cursor.new(write.body).field("hostResourceAdmission")?
+    assert wire.field("maxActiveAgentSessions")?.as_u64()? == 5
+    assert wire.field("maxActiveTerminalShells")?.as_u64()? == 1
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.set_host_resource_limit(mut c, "maxActiveTerminalShells", 6)
+    let .Some(limit_write) = c.take() else { assert false; return }
+    let limit_wire = std.json.Cursor.new(limit_write.body).field("hostResourceAdmission")?
+    assert limit_wire.field("maxActiveTerminalShells")?.as_u64()? == 6
+    assert limit_wire.field("maxActiveAgentSessions")?.as_u64()? == 5
+    assert c.accept(limit_write, 200, po_echo(limit_write.body), "")
+    o.update(mut c, mut p)
+    assert o.set_host_resource_limit(mut c, "maxActiveGenerationHelpers", 1)
+    let after_limits = std.json.Cursor.new(o.field(c, "hostResourceAdmission"))
+    assert after_limits.field("maxActiveTerminalShells")?.as_u64()? == 6
+    assert after_limits.field("maxActiveAgentSessions")?.as_u64()? == 5
+    assert after_limits.field("maxActiveGenerationHelpers")?.as_u64()? == 1
+    assert !o.set_host_resource_limit(mut c, "maxActiveAgentSessions", 9007199254740992)
+    assert !o.set_host_resource_limit(mut c, "unknown", 1)
+    for invalid in [-1.0f64, 1.5, std.f64.NAN, std.f64.INFINITY, 9007199254740992.0] {
+        assert preference_owner_resource_limit_value(invalid) is .None
+    }
+    assert preference_owner_resource_limit_value(0.0) == .Some(0u64)
+    assert preference_owner_resource_limit_value(9007199254740991.0) == .Some(9007199254740991u64)
+}
+
+test "preference owner keeps configured admission limits when older snapshots omit the field" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"hostResourceAdmission\":{\"maxActiveAgentSessions\":3,\"maxActiveGenerationHelpers\":3,\"maxActiveTerminalShells\":3}}"))
+    assert o.authority.admitted()
+    assert std.json.Cursor.new(o.field(c, "hostResourceAdmission")).field("maxActiveAgentSessions")?.as_u64()? == 3
+    let older = protocol.model_choice_json_remove(po_full_snapshot(""), "hostResourceAdmission")
+    assert !preference_owner_is_whole_snapshot(older)
+    assert o.apply_push(mut c, mut p, older)
+    assert o.authority.admitted()
+    assert std.json.Cursor.new(o.field(c, "hostResourceAdmission")).field("maxActiveAgentSessions")?.as_u64()? == 3
+    assert o.apply_push(mut c, mut p, "{\"searchUseIgnoreFiles\":false}")
+    assert std.json.Cursor.new(o.field(c, "hostResourceAdmission")).field("maxActiveAgentSessions")?.as_u64()? == 3
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+}
+
+test "preference owner defers stale external echoes during whole writes and reconciles real edits" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    c.scopes = protocol.scope_bit("session:operate")
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"hiddenModels\":{}}"))
+    assert o.authority.admitted() && o.hydrated
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\"]}")
+    let .Some(first) = c.take() else { assert false; return }
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\",\"m2\"]}")
+    // Stale echo of the pre-edit document during the first write.
+    assert o.apply_push(mut c, mut p, "{\"hiddenModels\":{\"orbit\":[]}}")
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m1", "m2"]
+    assert c.accept(first, 200, po_echo(first.body), "")
+    o.update(mut c, mut p)
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "settings-write"
+    assert std.json.Cursor.new(second.body).field("hiddenModels")?.field("orbit")?.decode<Vec<str>>()? == ["m1", "m2"]
+    // Echo of the first write while the queued write is in flight.
+    assert o.apply_push(mut c, mut p, "{\"hiddenModels\":{\"orbit\":[\"m1\"]}}")
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m1", "m2"]
+    assert c.accept(second, 200, po_echo(second.body), "")
+    o.update(mut c, mut p)
+    // Both stale echoes are suppressed without any settings-read request.
+    assert c.take().is_none()
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m1", "m2"]
+    // Once drained, a genuinely newest external edit applies.
+    assert o.apply_push(mut c, mut p, "{\"hiddenModels\":{\"orbit\":[\"m3\"]}}")
+    assert c.take().is_none()
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m3"]
+    assert c.receipts_idle()
+}
+
+test "preference owner reconciles external edits mid-write and skips re-read for matching echoes" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"themeMode\":\"dark\",\"hiddenModels\":{}}"))
+    assert o.authority.admitted()
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "dark"
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\"]}")
+    let .Some(first) = c.take() else { assert false; return }
+    // External edit carries the exact original device and host fields.
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"light\",\"hiddenModels\":{\"orbit\":[\"m1\"]}}")
+    // Deferred while the write is in flight, including its device field.
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "dark"
+    assert c.accept(first, 200, po_echo(first.body), "")
+    o.update(mut c, mut p)
+    // One reconciling settings-read is issued for the differing external edit.
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "settings-read"
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "dark"
+    let read_doc = po_settings_doc().replace("\"hiddenModels\":{}", "\"hiddenModels\":{\"orbit\":[\"m1\"]}")
+    assert c.accept(reconcile, 200, po_response(read_doc), "")
+    o.update(mut c, mut p)
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m1"]
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert c.take().is_none()
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\",\"m2\"]}")
+    let .Some(second) = c.take() else { assert false; return }
+    assert second.operation == "settings-write"
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"light\",\"hiddenModels\":{\"orbit\":[\"m1\",\"m2\"]}}")
+    assert c.accept(second, 200, po_echo(second.body), "")
+    o.update(mut c, mut p)
+    // A matching echo triggers zero additional settings-read requests.
+    assert c.take().is_none()
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m1", "m2"]
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert c.receipts_idle()
+}
+
+test "preference owner keeps newest external device data over later stale echoes" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"themeMode\":\"dark\",\"hiddenModels\":{}}"))
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\"]}")
+    let .Some(first) = c.take() else { assert false; return }
+    // Newest external data differs from the baseline host/device state.
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"light\",\"hiddenModels\":{\"orbit\":[\"m1\"]}}")
+    // A later stale echo of the baseline must not replace the newest external data.
+    assert o.apply_push(mut c, mut p, "{\"themeMode\":\"dark\",\"hiddenModels\":{}}")
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "dark"
+    assert c.accept(first, 200, po_echo(first.body), "")
+    o.update(mut c, mut p)
+    let .Some(reconcile) = c.take() else { assert false; return }
+    assert reconcile.operation == "settings-read"
+    let read_doc = po_settings_doc().replace("\"hiddenModels\":{}", "\"hiddenModels\":{\"orbit\":[\"m1\"]}")
+    assert c.accept(reconcile, 200, po_response(read_doc), "")
+    o.update(mut c, mut p)
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+    assert std.json.Cursor.new(o.field(c, "hiddenModels")).field("orbit")?.decode<Vec<str>>()? == ["m1"]
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "preference owner retires active and queued reads on whole push and preserves refusal rules" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44,\"searchUseIgnoreFiles\":false}"))
+    assert !o.read_active && o.read_settled && o.hydrated && o.authority.admitted()
+    assert o.field(c, "staleThreadUnloadMinutes") == "44"
+    // A late refusal of the retired in-flight read cannot reintroduce a refusal.
+    assert c.accept(read, 500, "{\"error\":{\"code\":\"late_failure\",\"message\":\"Late\"}}", "")
+    o.update(mut c, mut p)
+    assert !o.authority.preserved_refusal().refused && o.authority.admitted()
+    assert o.field(c, "staleThreadUnloadMinutes") == "44"
+    assert c.receipts_idle()
+
+    let c2 = provide { std.sys.Host } { pref_owner_connection()? }
+    let p2 = Preferences {}
+    let o2 = PreferenceOwner.new(.WholeDocument)
+    assert o2.bind(mut c2, .WholeDocument)
+    assert o2.start(mut c2)
+    // Read is still queued; whole push retracts it and clears its ownership.
+    assert o2.apply_push(mut c2, mut p2, po_full_snapshot("{\"searchUseIgnoreFiles\":false}"))
+    assert !o2.read_active && o2.read_settled && o2.hydrated && o2.authority.admitted()
+    assert c2.take().is_none() && c2.receipts_idle()
+    assert o2.edit_host_changed(mut c2, "{\"searchUseIgnoreFiles\":true}")
+    let .Some(write) = c2.take() else { assert false; return }
+    assert c2.accept(write, 200, po_echo(write.body), "")
+    o2.update(mut c2, mut p2)
+    assert o2.last_write_ok && o2.field(c2, "searchUseIgnoreFiles") == "true" && c2.receipts_idle()
+}
+
+test "preference owner sends complete admission limits and strips private fields" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    let doc = protocol.model_choice_json_remove(po_settings_doc(), "hostResourceAdmission")
+    assert c.accept(read, 200, po_response(doc), "")
+    o.update(mut c, mut p)
+    assert o.field(c, "hostResourceAdmission").is_empty()
+    assert o.set_host_resource_limit(mut c, "maxActiveAgentSessions", 5)
+    let .Some(write) = c.take() else { assert false; return }
+    let admission = std.json.Cursor.new(write.body).field("hostResourceAdmission")?
+    assert admission.field("maxActiveAgentSessions")?.as_u64()? == 5
+    assert admission.field("maxActiveTerminalShells")?.as_u64()? == 0
+    assert admission.field("maxActiveGenerationHelpers")?.as_u64()? == 0
+    assert !write.body.contains("privacy") && !write.body.contains("providerConfigs")
+    assert !write.body.contains("mcpServers") && !write.body.contains("machineSettings")
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok
+    assert std.json.Cursor.new(o.field(c, "hostResourceAdmission")).field("maxActiveAgentSessions")?.as_u64()? == 5
+    // Private-only edits are rejected without enqueueing a request.
+    assert !o.edit_host_changed(mut c, "{\"privacy\":{\"consentDecided\":true},\"providerConfigs\":{\"sample\":{}}}")
+    assert c.take().is_none()
+    // Private fields in an external push never enter host settings or device fields.
+    assert o.apply_push(mut c, mut p, "{\"privacy\":{\"productAnalytics\":true},\"providerConfigs\":{\"sample\":{\"secret\":\"x\"}},\"machineSettings\":{},\"mcpServers\":[],\"titleGenProvider\":\"v1\"}")
+    assert !o.effective_settings(c).contains("privacy")
+    assert !o.effective_settings(c).contains("providerConfigs")
+    assert !o.effective_settings(c).contains("machineSettings")
+    assert !o.effective_settings(c).contains("mcpServers")
+    assert !p.local.contains("privacy") && !p.local.contains("providerConfigs")
+    assert o.field(c, "titleGenProvider") == "\"v1\""
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\"]}")
+    let .Some(next_write) = c.take() else { assert false; return }
+    assert !next_write.body.contains("privacy") && !next_write.body.contains("providerConfigs")
+    assert !next_write.body.contains("machineSettings") && !next_write.body.contains("mcpServers")
+    assert c.accept(next_write, 200, po_echo(next_write.body), "")
+    o.update(mut c, mut p)
+    assert c.receipts_idle()
+}
+
+test "preference owner terminal font and badge device adapters persist once and ignore unchanged" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    assert p.accept_local("{\"terminalFontFamily\":\"\",\"colorfulProjectBadges\":false}")
+    assert preference_owner_set_device(mut p, mut c, "terminalFontFamily", "\"Menlo\"")
+    assert p.pending && p.key == "terminalFontFamily"
+    let revision = p.revision
+    assert p.commit_local(revision, true, "{\"terminalFontFamily\":\"Menlo\",\"colorfulProjectBadges\":false}")
+    assert std.json.Cursor.new(p.local).field("terminalFontFamily")?.as_str()? == "Menlo"
+    let settled = p.revision
+    assert preference_owner_set_device(mut p, mut c, "terminalFontFamily", "\"Menlo\"")
+    assert !p.pending && p.revision == settled && p.take().is_empty()
+    assert preference_owner_set_device(mut p, mut c, "colorfulProjectBadges", "true")
+    assert p.pending && p.key == "colorfulProjectBadges"
+    let badge_revision = p.revision
+    assert p.commit_local(badge_revision, true, "{\"terminalFontFamily\":\"Menlo\",\"colorfulProjectBadges\":true}")
+    assert std.json.Cursor.new(p.local).field("colorfulProjectBadges")?.as_bool()?
+    let badge_settled = p.revision
+    assert preference_owner_set_device(mut p, mut c, "colorfulProjectBadges", "true")
+    assert !p.pending && p.revision == badge_settled && p.take().is_empty()
+}
+
+test "preference owner usage display mode persists once and ignores an unchanged selection" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    assert p.accept_local("{\"usageDisplayMode\":\"used\"}")
+    assert usage_display_mode_save(mut p, mut c, "remaining")
+    assert p.pending && p.key == "usageDisplayMode" && p.value == "\"remaining\""
+    let revision = p.revision
+    assert p.commit_local(revision, true, "{\"usageDisplayMode\":\"remaining\"}")
+    assert usage_display_mode(p.local) == "remaining"
+    let settled = p.revision
+    assert usage_display_mode_save(mut p, mut c, "remaining")
+    assert !p.pending && p.revision == settled && p.take().is_empty()
+    assert !usage_display_mode_save(mut p, mut c, "bogus")
+}
+
+test "preference owner appearance defaults dark ignores non-finite contrast and switches theme" {
+    let a = Appearance {}
+    assert a.mode == "dark"
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    assert p.accept_local("{\"interfaceContrast\":110,\"themeMode\":\"dark\"}")
+    let revision = p.revision
+    assert !preference_owner_set_interface_contrast(mut p, mut c, std.f64.NAN)
+    assert !preference_owner_set_interface_contrast(mut p, mut c, std.f64.INFINITY)
+    assert !p.pending && p.revision == revision
+    assert std.json.Cursor.new(p.local).field("interfaceContrast")?.as_u64()? == 110
+    assert preference_owner_set_device(mut p, mut c, "themeMode", "\"light\"")
+    let theme_revision = p.revision
+    assert p.commit_local(theme_revision, true, "{\"interfaceContrast\":110,\"themeMode\":\"light\"}")
+    assert std.json.Cursor.new(p.local).field("themeMode")?.as_str()? == "light"
+}
+
+test "preference owner custom themes reject an overflow theme and allow editing an existing one" {
+    let presets = protocol.theme_presets()?
+    let base = presets[0].clone()
+    let full: Vec<protocol.ThemeFile> = []
+    for i in 0..protocol.THEME_LIMIT {
+        let item = base.clone()
+        item.id = "custom:theme-$i"
+        item.name = "Theme $i"
+        full.push(move item)
+    }
+    let overflow = base.clone()
+    overflow.id = "custom:overflow"
+    overflow.name = "Overflow"
+    assert protocol.updated_custom_themes(full, overflow).is_none()
+    let edit = full[0].clone()
+    edit.name = "Edited theme"
+    let .Some(updated) = protocol.updated_custom_themes(full, edit) else { assert false; return }
+    assert updated.len() == protocol.THEME_LIMIT
+    assert updated[0].name == "Edited theme"
+    assert updated[1].name == "Theme 1"
+}
+
+test "preference owner Windows shell fields persist and clamp arguments to the shared maximum" {
+    let p = Preferences {}
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    assert o.edit_host_changed(mut c, "{\"windowsShellPath\":\"C:\\\\Tools\\\\pwsh.exe\"}")
+    let .Some(path_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(path_write.body).field("windowsShellPath")?.as_str()? == "C:\\Tools\\pwsh.exe"
+    assert c.accept(path_write, 200, po_echo(path_write.body), "")
+    o.update(mut c, mut p)
+    assert o.edit_host_changed(mut c, "{\"windowsInternalShellPath\":\"C:\\\\Tools\\\\pwsh-preview.exe\"}")
+    let .Some(internal_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(internal_write.body).field("windowsInternalShellPath")?.as_str()? == "C:\\Tools\\pwsh-preview.exe"
+    assert c.accept(internal_write, 200, po_echo(internal_write.body), "")
+    o.update(mut c, mut p)
+    assert o.set_windows_shell_arguments(mut c, "-NoProfile")
+    let .Some(args_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(args_write.body).field("windowsShellArguments")?.as_str()? == "-NoProfile"
+    assert c.accept(args_write, 200, po_echo(args_write.body), "")
+    o.update(mut c, mut p)
+    assert std.json.Cursor.new(o.field(c, "windowsShellPath")).as_str()? == "C:\\Tools\\pwsh.exe"
+    assert std.json.Cursor.new(o.field(c, "windowsInternalShellPath")).as_str()? == "C:\\Tools\\pwsh-preview.exe"
+    assert std.json.Cursor.new(o.field(c, "windowsShellArguments")).as_str()? == "-NoProfile"
+    let long = std.text.repeat("x", 8193)
+    assert o.set_windows_shell_arguments(mut c, long)
+    let .Some(clamped_write) = c.take() else { assert false; return }
+    let clamped = std.json.Cursor.new(clamped_write.body).field("windowsShellArguments")?.as_str()?
+    assert clamped.len() == 8192
+    assert c.accept(clamped_write, 200, po_echo(clamped_write.body), "")
+    o.update(mut c, mut p)
+    assert std.json.Cursor.new(o.field(c, "windowsShellArguments")).as_str()?.len() == 8192
+}
+
+test "preference owner exposes pending persistence as a launch barrier" {
+    let p = Preferences {}
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert o.pending()
+    let .Some(write) = c.take() else { assert false; return }
+    assert o.pending()
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert !o.pending() && o.flush_status() == .Idle
+}
+
+test "preference owner updates stale thread unload timing and thread follow-up device preference" {
+    let p = Preferences {}
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert c.accept(read, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+
+    let device = Preferences {}
+    assert device.accept_local("{\"followUpBehavior\":\"steer\"}")
+    let prefs = ThreadPrefs {}
+    assert prefs.set_follow_up(mut device, mut c, "queue")
+    assert device.pending && device.key == "followUpBehavior" && device.value == "\"queue\""
+    let revision = device.revision
+    assert device.commit_local(revision, true, "{\"followUpBehavior\":\"queue\"}")
+    assert thread_prefs_follow_up(device.local) == "queue"
+}
+
+test "preference owner audio language adapter persists through the device field" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    assert p.accept_local("{}")
+    assert preference_owner_set_audio_language(mut p, mut c, "es")
+    assert p.pending && p.key == "audio"
+    let value = p.value.clone()
+    let revision = p.revision
+    let raw = "{\"audio\":$value}"
+    assert p.commit_local(revision, true, raw)
+    assert AudioSettings.read(p.local).transcriptionLanguage == "es"
+    let settled = p.revision
+    assert preference_owner_set_audio_language(mut p, mut c, "es")
+    assert !p.pending && p.revision == settled
+}
+
+test "preference owner model preferences keep effort and fast independent for subprovider model ids" {
+    let base = po_settings_doc()
+    let with_a = protocol.model_choice_set_provider_model_preference(base, "sample", "vendor/model-a", protocol.ModelChoicePreference { effort: .Some("high"), fast: .Some(false) })
+    let with_b = protocol.model_choice_set_provider_model_preference(with_a, "sample", "vendor/model-b", protocol.ModelChoicePreference { effort: .Some("max"), fast: .Some(true) })
+    let with_c = protocol.model_choice_set_provider_model_preference(with_b, "second", "vendor/model-b", protocol.ModelChoicePreference { effort: .Some("low"), fast: .Some(false) })
+    let prefs = protocol.field_json(std.json.Cursor.new(with_c), "providerModelPreferences")?
+    let row = std.json.Cursor.new(prefs)
+    let sample = row.field("sample")?
+    assert sample.field("vendor/model-a")?.field("effort")?.as_str()? == "high"
+    assert sample.field("vendor/model-a")?.field("fast")?.as_bool()? == false
+    assert sample.field("vendor/model-b")?.field("effort")?.as_str()? == "max"
+    assert sample.field("vendor/model-b")?.field("fast")?.as_bool()? == true
+    let second = row.field("second")?
+    assert second.field("vendor/model-b")?.field("effort")?.as_str()? == "low"
+    assert second.field("vendor/model-b")?.field("fast")?.as_bool()? == false
+}
+
+test "preference owner remembered project directories update per runtime key and overwrite existing" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    assert p.accept_local("{}")
+    p.remember_project_dir(mut c, "native", "/Users/me/code")
+    assert p.pending && p.key == "lastUsedProjectDirs"
+    let first_value = p.value.clone()
+    assert std.json.Cursor.new(first_value).field("native")?.as_str()? == "/Users/me/code"
+    let revision = p.revision
+    let first_raw = "{\"lastUsedProjectDirs\":${p.value}}"
+    assert p.commit_local(revision, true, first_raw)
+    p.remember_project_dir(mut c, "Ubuntu", "\\\\wsl.localhost\\Ubuntu\\home")
+    let second_value = p.value.clone()
+    assert std.json.Cursor.new(second_value).field("native")?.as_str()? == "/Users/me/code"
+    assert std.json.Cursor.new(second_value).field("Ubuntu")?.as_str()? == "\\\\wsl.localhost\\Ubuntu\\home"
+    let revision2 = p.revision
+    let second_raw = "{\"lastUsedProjectDirs\":${p.value}}"
+    assert p.commit_local(revision2, true, second_raw)
+    p.remember_project_dir(mut c, "native", "/Users/me/a")
+    let rev_a = p.revision
+    let a_raw = "{\"lastUsedProjectDirs\":${p.value}}"
+    assert p.commit_local(rev_a, true, a_raw)
+    p.remember_project_dir(mut c, "native", "/Users/me/b")
+    assert std.json.Cursor.new(p.value).field("native")?.as_str()? == "/Users/me/b"
+    let rev_b = p.revision
+    let b_raw = "{\"lastUsedProjectDirs\":${p.value}}"
+    assert p.commit_local(rev_b, true, b_raw)
+    assert std.json.Cursor.new(p.local).field("lastUsedProjectDirs")?.field("native")?.as_str()? == "/Users/me/b"
+}
+
+test "preference owner promotion dismissal persists once and news line toggles persist" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    assert p.accept_local("{}")
+    let device = NewsDevice { pending_promotions: ["github-star"] }
+    device.save_promotion(mut c, mut p)
+    assert p.pending && p.key == "dismissedPromotions"
+    let revision = p.revision
+    assert p.commit_local(revision, true, "{\"dismissedPromotions\":[\"github-star\"]}")
+    let settled = p.revision
+    let repeat_device = NewsDevice { pending_promotions: ["github-star"] }
+    repeat_device.save_promotion(mut c, mut p)
+    assert !p.pending && p.revision == settled && p.take().is_empty()
+    assert std.json.Cursor.new(p.local).field("dismissedPromotions")?.decode<Vec<str>>()? == ["github-star"]
+
+    assert preference_owner_set_device(mut p, mut c, "newsLineActivity", "false")
+    let activity_revision = p.revision
+    assert p.commit_local(activity_revision, true, "{\"dismissedPromotions\":[\"github-star\"],\"newsLineActivity\":false}")
+    assert preference_owner_set_device(mut p, mut c, "newsLineEnabled", "false")
+    let enabled_revision = p.revision
+    assert p.commit_local(enabled_revision, true, "{\"dismissedPromotions\":[\"github-star\"],\"newsLineActivity\":false,\"newsLineEnabled\":false}")
+    let toggles = std.json.Cursor.new(p.local)
+    assert toggles.field("newsLineActivity")?.as_bool()? == false
+    assert toggles.field("newsLineEnabled")?.as_bool()? == false
+}
+
+test "preference owner batches hidden model updates and skips unchanged writes" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"hiddenModels\":{}}"))
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\"],\"orbit-acp\":[\"m1\",\"m2\"]}")
+    let .Some(write) = c.take() else { assert false; return }
+    let hidden = std.json.Cursor.new(write.body).field("hiddenModels")?
+    assert hidden.field("orbit")?.decode<Vec<str>>()? == ["m1"]
+    assert hidden.field("orbit-acp")?.decode<Vec<str>>()? == ["m1", "m2"]
+    assert c.take().is_none()
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    let settled = o.edit_generation
+    assert o.set_hidden_models_batch(mut c, "{\"orbit\":[\"m1\"],\"orbit-acp\":[\"m1\",\"m2\"]}")
+    assert o.edit_generation == settled && !o.pending() && c.take().is_none()
+}
+
+test "preference owner resource admission persists zero and maximum safe integer" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"hostResourceAdmission\":{\"maxActiveAgentSessions\":7,\"maxActiveGenerationHelpers\":7,\"maxActiveTerminalShells\":7}}"))
+    assert o.set_host_resource_limit(mut c, "maxActiveAgentSessions", 9007199254740991)
+    let .Some(agent_write) = c.take() else { assert false; return }
+    assert std.json.Cursor.new(agent_write.body).field("hostResourceAdmission")?.field("maxActiveAgentSessions")?.as_u64()? == 9007199254740991
+    assert c.accept(agent_write, 200, po_echo(agent_write.body), "")
+    o.update(mut c, mut p)
+    assert o.set_host_resource_limit(mut c, "maxActiveTerminalShells", 0)
+    let .Some(shell_write) = c.take() else { assert false; return }
+    let wire = std.json.Cursor.new(shell_write.body).field("hostResourceAdmission")?
+    assert wire.field("maxActiveAgentSessions")?.as_u64()? == 9007199254740991
+    assert wire.field("maxActiveTerminalShells")?.as_u64()? == 0
+    assert c.accept(shell_write, 200, po_echo(shell_write.body), "")
+    o.update(mut c, mut p)
+    let stored = std.json.Cursor.new(o.field(c, "hostResourceAdmission"))
+    assert stored.field("maxActiveAgentSessions")?.as_u64()? == 9007199254740991
+    assert stored.field("maxActiveTerminalShells")?.as_u64()? == 0
+}
+
+test "preference owner host limits and sidebar shortcuts preserve supported destinations" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"hostResourceAdmission\":{\"maxActiveAgentSessions\":7,\"maxActiveGenerationHelpers\":7,\"maxActiveTerminalShells\":7}}"))
+    assert o.set_host_resource_limit(mut c, "maxActiveAgentSessions", 5)
+    let .Some(write) = c.take() else { assert false; return }
+    let wire = std.json.Cursor.new(write.body).field("hostResourceAdmission")?
+    assert wire.field("maxActiveAgentSessions")?.as_u64()? == 5
+    assert wire.field("maxActiveTerminalShells")?.as_u64()? == 7
+    assert wire.field("maxActiveGenerationHelpers")?.as_u64()? == 7
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+
+    let labels = Catalog.source()
+    let d = Directory {}
+    d.refresh(c, labels, false)
+    let links = SidebarLinks {}
+    let pins = protocol.HomePins { order: ["pullRequests", "githubActions", "schedules"], hidden: ["githubActions"] }
+    pins.reorder(protocol.core_actions(), 2, 0)
+    assert pins.order == ["schedules", "pullRequests", "githubActions"] && pins.hidden == ["githubActions"]
+    assert p.accept_local("{\"sidebarShortcutOrder\":[\"pullRequests\",\"githubActions\",\"schedules\"],\"sidebarHiddenShortcuts\":[\"githubActions\"]}")
+    links.refresh(d, p, labels)
+    let .Some(github) = links.all.find_index { entry => entry.id == "githubActions" } else { assert false; return }
+    let .Some(unhidden_github) = links.change(links.generation, .Toggle(github)) else { assert false; return }
+    assert !unhidden_github.hidden.contains("githubActions") && unhidden_github.hidden.is_empty()
+    assert p.accept_local("{\"sidebarShortcutOrder\":${std.json.encode(unhidden_github.order)},\"sidebarHiddenShortcuts\":${std.json.encode(unhidden_github.hidden)}}")
+    links.refresh(d, p, labels)
+    let .Some(schedules) = links.all.find_index { entry => entry.id == "schedules" } else { assert false; return }
+    let .Some(hidden_schedule) = links.change(links.generation, .Toggle(schedules)) else { assert false; return }
+    assert hidden_schedule.hidden == ["schedules"]
+    assert p.accept_local("{\"sidebarShortcutOrder\":[\"pullRequests\",\"githubActions\",\"schedules\"],\"sidebarHiddenShortcuts\":[\"githubActions\"]}")
+    links.refresh(d, p, labels)
+    let .Some(profile) = links.all.find_index { entry => entry.id == "settings:profile" } else { assert false; return }
+    let .Some(shown) = links.change(links.generation, .Toggle(profile)) else { assert false; return }
+    assert shown.order.contains("settings:profile") && !shown.hidden.contains("settings:profile")
+    assert p.accept_local("{\"sidebarShortcutOrder\":${std.json.encode(shown.order)},\"sidebarHiddenShortcuts\":${std.json.encode(shown.hidden)}}")
+    links.refresh(d, p, labels)
+    let .Some(schedule) = links.all.find_index { entry => entry.id == "schedules" } else { assert false; return }
+    let .Some(reordered) = links.change(links.generation, .Reorder { source: schedule, destination: 0 }) else { assert false; return }
+    assert reordered.order[0] == "schedules"
+    assert reordered.order.contains("pullRequests") && reordered.order.contains("githubActions")
+    assert !reordered.hidden.contains("settings:profile") && reordered.hidden.contains("settings:appearance")
+    assert p.accept_local("{\"sidebarShortcutOrder\":${std.json.encode(reordered.order)},\"sidebarHiddenShortcuts\":${std.json.encode(reordered.hidden)}}")
+    links.refresh(d, p, labels)
+    let .Some(profile_now) = links.all.find_index { entry => entry.id == "settings:profile" } else { assert false; return }
+    let .Some(hidden) = links.change(links.generation, .Toggle(profile_now)) else { assert false; return }
+    assert hidden.hidden.contains("settings:profile") && hidden.order.contains("settings:profile")
+    let .Some(restored) = links.change(links.generation, .ShowAll) else { assert false; return }
+    assert restored.hidden.is_empty() && restored.order.contains("settings:profile")
+    let .Some(all_hidden) = links.change(links.generation, .HideAll) else { assert false; return }
+    assert all_hidden.hidden.len() == links.all.len() && !all_hidden.hidden.contains("settings:future")
+}
+
+test "preference owner saved crews upsert and delete through host settings" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    c.publish_settings("settings-read", po_response(po_settings_doc()))?
+    let page = CrewPageState {}
+    page.activate(mut c, false)
+    let crew = protocol.CrewPolicySaved {
+        id: "ship", name: "Ship crew", policy: "crew-only",
+        lead: protocol.CrewPolicySelection { agent_kind: "sample", model: "model-a" },
+        roles: [protocol.CrewPolicyRole {
+            id: "builder", label: "Builder",
+            selection: protocol.CrewPolicySelection { agent_kind: "second", model: "model-b" }
+        }]
+    }
+    page.editor = .Some(CrewPageEditor { draft: crew })
+    assert page.save(mut c, 100)
+    let .Some(save) = c.take() else { assert false; return }
+    assert save.operation == "settings-write"
+    let saved_list = protocol.field_json(std.json.Cursor.new(save.body), "crews")?
+    let response = po_settings_doc().replace("\"crews\":[]", "\"crews\":$saved_list")
+    assert c.accept(save, 200, po_response(response), "")
+    page.update(mut c, false)
+    assert page.crews.len() == 1 && page.crews[0].name == "Ship crew"
+    assert page.crews[0].roles[0].label == "Builder"
+    assert page.open_edit("ship")
+    page.editor_set_name("Renamed crew")
+    assert page.save(mut c, 101)
+    let .Some(rename) = c.take() else { assert false; return }
+    let renamed_list = protocol.field_json(std.json.Cursor.new(rename.body), "crews")?
+    let renamed_response = po_settings_doc().replace("\"crews\":[]", "\"crews\":$renamed_list")
+    assert c.accept(rename, 200, po_response(renamed_response), "")
+    page.update(mut c, false)
+    assert page.crews.len() == 1 && page.crews[0].name == "Renamed crew"
+    assert page.ask_delete("ship")
+    assert page.confirm_delete(mut c)
+    let .Some(remove) = c.take() else { assert false; return }
+    let empty_list = protocol.field_json(std.json.Cursor.new(remove.body), "crews")?
+    let empty_response = po_settings_doc().replace("\"crews\":[]", "\"crews\":$empty_list")
+    assert c.accept(remove, 200, po_response(empty_response), "")
+    page.update(mut c, false)
+    assert page.crews.is_empty()
+}
+
+test "preference owner required flush releases admission waits on held read refusal" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.flush_required(mut c) == .Pending
+    assert o.pending_waits() == 1
+    assert c.accept(read, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    o.update(mut c, mut p)
+    assert o.flush_status() == .Refused && o.pending_waits() == 0
+    assert o.hydrated && !o.authority.admitted()
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert c.take().is_none()
+    for _i in 0..25u64 {
+        assert o.flush_required(mut c) == .Refused
+        assert o.pending_waits() == 0 && c.take().is_none()
+    }
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"searchUseIgnoreFiles\":false}"))
+    assert o.authority.admitted()
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok && o.field(c, "searchUseIgnoreFiles") == "false"
+}
+
+test "preference owner whole push confirms a required flush while the read never settles" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    assert o.flush_required(mut c) == .Pending
+    assert o.pending_waits() == 1
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44}"))
+    assert o.authority.admitted() && o.hydrated && !o.read_active && o.read_settled
+    assert o.pending_waits() == 0
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write"
+    assert std.json.Cursor.new(write.body).field("staleThreadUnloadMinutes")?.as_u64()? == 44
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.flush_status() == .Done && o.field(c, "staleThreadUnloadMinutes") == "44"
+
+    let c2 = provide { std.sys.Host } { pref_owner_connection()? }
+    let p2 = Preferences {}
+    let o2 = PreferenceOwner.new(.WholeDocument)
+    assert o2.bind(mut c2, .WholeDocument)
+    assert o2.start(mut c2)
+    assert o2.apply_push(mut c2, mut p2, po_full_snapshot("{\"searchUseIgnoreFiles\":false}"))
+    assert o2.authority.admitted() && !o2.read_active && o2.read_settled
+    assert o2.flush_required(mut c2) == .Pending
+    let .Some(write2) = c2.take() else { assert false; return }
+    assert c2.accept(write2, 200, po_echo(write2.body), "")
+    o2.update(mut c2, mut p2)
+    assert o2.flush_status() == .Done && o2.field(c2, "searchUseIgnoreFiles") == "false"
+}
+
+test "preference owner switching owner or epoch drops stale receipts and requires fresh authority" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44}"))
+    assert o.authority.admitted()
+    assert o.edit_host_changed(mut c, "{\"searchUseIgnoreFiles\":false}")
+    // Retiring a read consumer must never cancel an active HTTP exchange
+    // mid-rotation. The late result must not overwrite the owner's push.
+    assert c.take().is_none() && o.pending()
+    assert c.accept(read,200,po_response(po_settings_doc()),"")
+    o.update(mut c,mut p)
+    assert o.authority.admitted() && o.field(c,"staleThreadUnloadMinutes")=="44"
+    let .Some(old_write) = c.take() else { assert false; return }
+    assert old_write.operation=="settings-write"
+    assert o.pending()
+    c.epoch += 1
+    c.active = .None
+    let generation = o.generation
+    assert o.bind(mut c, .WholeDocument)
+    assert o.generation > generation && !o.authority.admitted() && !o.hydrated
+    assert !o.pending() && o.owns(c)
+    o.update(mut c, mut p)
+    assert !o.authority.admitted()
+    assert c.receipt(old_write.serial) is .None
+    assert !c.accept(old_write, 200, po_echo(old_write.body), "")
+    assert o.start(mut c)
+    let .Some(fresh) = c.take() else { assert false; return }
+    assert fresh.operation == "settings-read" && fresh.epoch == c.epoch
+    assert c.accept(fresh, 200, po_response(po_settings_doc()), "")
+    o.update(mut c, mut p)
+    assert o.authority.admitted() && o.hydrated && o.field(c, "staleThreadUnloadMinutes") == "60"
+}
+
+test "preference owner attached mirror surface hydrates from a bounded push without a local read" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.AttachedMirror)
+    assert o.bind(mut c, .AttachedMirror)
+    o.update(mut c, mut p)
+    assert !o.hydrated && !o.authority.admitted() && o.read_settled
+    assert o.flush_required(mut c) == .Unavailable
+    let mirror_doc = po_settings_doc().replace("\"searchUseIgnoreFiles\":true", "\"searchUseIgnoreFiles\":false")
+    assert o.apply_push(mut c, mut p, mirror_doc)
+    assert o.hydrated && o.authority.admitted()
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert c.take().is_none()
+    assert o.edit_host_changed(mut c, "{\"worktreeStorageMode\":\"project-relative\"}")
+    let .Some(write) = c.take() else { assert false; return }
+    assert c.accept(write, 200, po_echo(write.body), "")
+    o.update(mut c, mut p)
+    assert o.last_write_ok && o.field(c, "worktreeStorageMode") == "\"project-relative\""
+    c.host_id = "host-b"
+    c.nonce = "client-b"
+    c.epoch = 2
+    assert o.bind(mut c, .AttachedMirror)
+    assert !o.hydrated && !o.authority.admitted() && o.generation > 1
+}
+
+test "preference owner keeps queued local edits over late reads and delayed notifications" {
+    let c = provide { std.sys.Host } { pref_owner_connection()? }
+    let p = Preferences {}
+    let o = PreferenceOwner.new(.WholeDocument)
+    assert o.bind(mut c, .WholeDocument)
+    assert o.start(mut c)
+    let .Some(read) = c.take() else { assert false; return }
+    assert o.apply_push(mut c, mut p, po_full_snapshot("{\"staleThreadUnloadMinutes\":44,\"searchUseIgnoreFiles\":true}"))
+    assert o.authority.admitted()
+    assert o.edit_host_changed(mut c, "{\"staleThreadUnloadMinutes\":30}")
+    assert o.edit_host_changed(mut c, "{\"searchUseIgnoreFiles\":false}")
+    assert o.pending()
+    let stale_read = po_settings_doc().replace("\"staleThreadUnloadMinutes\":60", "\"staleThreadUnloadMinutes\":99")
+    assert c.accept(read, 200, po_response(stale_read), "")
+    o.update(mut c, mut p)
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    let .Some(first) = c.take() else { assert false; return }
+    let first_body = std.json.Cursor.new(first.body)
+    assert first_body.field("staleThreadUnloadMinutes")?.as_u64()? == 30
+    assert first_body.field("searchUseIgnoreFiles")?.as_bool()? == true
+    assert c.accept(first, 200, po_echo(first.body), "")
+    o.update(mut c, mut p)
+    let .Some(second) = c.take() else { assert false; return }
+    let second_body = std.json.Cursor.new(second.body)
+    assert second_body.field("staleThreadUnloadMinutes")?.as_u64()? == 30
+    assert second_body.field("searchUseIgnoreFiles")?.as_bool()? == false
+    assert c.accept(second, 200, po_echo(second.body), "")
+    o.update(mut c, mut p)
+    assert !o.pending() && o.last_write_ok
+    assert o.apply_push(mut c, mut p, "{\"staleThreadUnloadMinutes\":30,\"searchUseIgnoreFiles\":false}")
+    assert o.field(c, "staleThreadUnloadMinutes") == "30"
+    assert o.field(c, "searchUseIgnoreFiles") == "false"
+    assert c.receipts_idle()
+}

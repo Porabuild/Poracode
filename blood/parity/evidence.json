@@ -23486,5 +23486,1274 @@
         "cases": [9, 10, 11, 12, 13, 14]
       }
     }
+  },
+  "bridge-prefs-remoteSettingsSync-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs local edits keep device-local audio terminal and private values off the wire",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs device-local table is rejected by pick and diff for every row",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections drop client-owned, private and unlisted host fields",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs policy separates host remote, client-owned and device-local keys"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [1]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs local edits keep device-local audio terminal and private values off the wire",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs device-local table is rejected by pick and diff for every row",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [2]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs device-local table is rejected by pick and diff for every row",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs local edits keep device-local audio terminal and private values off the wire",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs policy separates host remote, client-owned and device-local keys",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs allowlist matches generated settings contract and usage defaults"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [3]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs usage display fields stay client-local while policy edits push host wire fields",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs usage projection and collection-policy diff keep display fields client-local",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs connection refresh publishes scoped settings and projects local usage",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs allowlist matches generated settings contract and usage defaults",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs policy separates host remote, client-owned and device-local keys"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [4]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections drop client-owned, private and unlisted host fields",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [5]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [6]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs additive host preferences hydrate and push only when advertised",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [7]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs additive host preferences hydrate and push only when advertised",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [8]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs additive host preferences hydrate and push only when advertised",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [9]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs additive host preferences hydrate and push only when advertised",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [10]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs additive host preferences hydrate and push only when advertised",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [11]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs additive host preferences hydrate and push only when advertised",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs additive fields only push when the host advertises them",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [12]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs local edits keep device-local audio terminal and private values off the wire",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections drop client-owned, private and unlisted host fields",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs policy separates host remote, client-owned and device-local keys"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [13]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs forwards persistent MCP toggles and worktree placement changes",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs push diff forwards only changed advertised keys and preserves the snapshot baseline",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [14]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs forwards persistent MCP toggles and worktree placement changes",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs push diff forwards only changed advertised keys and preserves the snapshot baseline",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [15]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs concurrent pushes serialize outcomes and ignore older push failures",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [16]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs concurrent pushes serialize outcomes and ignore older push failures",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [17]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs reset hydrates a new desktop and ignores a pending push from the old desktop",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs paired owners never consume release retract or bleed coincident receipts",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs disconnect epoch change cleanup releases only owned receipts and requires rehydration"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [18]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_tests.blood#bridge prefs hydration emits filtered store views and hides host news and client-owned values",
+      "packages/state/bridge_prefs_tests.blood#bridge prefs local edits keep device-local audio terminal and private values off the wire",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections drop client-owned, private and unlisted host fields",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs policy separates host remote, client-owned and device-local keys"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [19]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs paired-host mirror applies only changed host-defined keys and seeds an empty snapshot",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [20]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs paired-host mirror applies only changed host-defined keys and seeds an empty snapshot",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections drop client-owned, private and unlisted host fields",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs projections and diffs preserve policy invariants across randomized documents",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [21]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs paired-host mirror applies only changed host-defined keys and seeds an empty snapshot",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [22]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs paired-host mirror applies only changed host-defined keys and seeds an empty snapshot",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [23]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror generation and read ordering drop stale truths and apply newer ones",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs pending pushes ignore competing hydrations and stale reads",
+      "packages/protocol/bridge_prefs_tests.blood#bridge prefs usage projection and collection-policy diff keep display fields client-local"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [24]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror generation and read ordering drop stale truths and apply newer ones",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [25]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror generation and read ordering drop stale truths and apply newer ones",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [26]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs refused push reports recovers from host truth and stays idle when reads fail",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs connection push sends exact patches and guards missing write permission",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs connection refresh publishes scoped settings and projects local usage",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs paired owners never consume release retract or bleed coincident receipts",
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs disconnect epoch change cleanup releases only owned receipts and requires rehydration"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [27]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs concurrent pushes serialize outcomes and ignore older push failures",
+      "packages/state/bridge_prefs_mirror_tests.blood#bridge prefs mirror push reset and snapshot invariants hold across randomized sequences"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [28]
+      }
+    }
+  },
+  "bridge-prefs-remoteSettingsSync-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bridge_prefs.blood",
+      "packages/state/bridge_prefs.blood",
+      "packages/state/bridge_prefs_connection.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/bridge_prefs_connection_tests.blood#bridge prefs refused push reports recovers from host truth and stays idle when reads fail"
+    ],
+    "suites": {
+      "src/renderer/browser/remoteSettingsSync.test.ts": {
+        "digest": "3e693f8dd378765533c10de566e8612cd93080e54df26ee9b0d9b79d8a6770e9",
+        "cases": [29]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsAuthority-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference authority whole-snapshot detection requires every own defined key"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsAuthority.test.ts": {
+        "digest": "ef83a4a3797ddf8c8a6265140202bcf5d544c3882f842901ee395893d121352a",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsAuthority-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference authority partial push grants bounded admission only on a bounded write path"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsAuthority.test.ts": {
+        "digest": "ef83a4a3797ddf8c8a6265140202bcf5d544c3882f842901ee395893d121352a",
+        "cases": [5, 6, 7, 8]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsAuthority-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference authority local admission and waiters resolve once with inert cancellation"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsAuthority.test.ts": {
+        "digest": "ef83a4a3797ddf8c8a6265140202bcf5d544c3882f842901ee395893d121352a",
+        "cases": [9, 10, 11, 12]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsAuthority-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference authority read reconciliation retires whole pushes and tracks newer fields"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsAuthority.test.ts": {
+        "digest": "ef83a4a3797ddf8c8a6265140202bcf5d544c3882f842901ee395893d121352a",
+        "cases": [13, 14, 15, 16, 17]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsAuthority-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference authority read refusal is epoch-scoped and cleared by grants"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsAuthority.test.ts": {
+        "digest": "ef83a4a3797ddf8c8a6265140202bcf5d544c3882f842901ee395893d121352a",
+        "cases": [18, 19, 20, 21]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner failed read preserves refusal blocks writes and whole push recovers without echo"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner partial push stays non-authoritative and null-key snapshot grants nothing"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [3, 4]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner holds local edits until read settles and reconciles a partial push over it"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [5]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-8-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner holds local edits until read settles and reconciles a partial push over it"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [9]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner required flush releases admission waits on held read refusal"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [6, 15, 16]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner whole push confirms a required flush while the read never settles"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [7, 8]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner normal successful load admits writes and forwards a field through the host"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [10]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner retires late reads on whole pushes without rolling back accepted edits",
+      "packages/state/preference_owner_tests.blood#preference owner retires active and queued reads on whole push and preserves refusal rules"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [13, 17]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-13-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner keeps queued local edits over late reads and delayed notifications"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [14]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-14-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner keeps a late refused read from downgrading a newer whole push",
+      "packages/state/preference_owner_tests.blood#preference owner retires active and queued reads on whole push and preserves refusal rules"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [18]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-15-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner local surface hydrates immediately and persists device values without a bridge"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [19]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-16-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner bounded mirror admits a partial push after a refused read"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.hydration.test.ts": {
+        "digest": "93749e2230de2a523c4ff605d3d36ee52b64922725e7b45326a6b47a85667d4b",
+        "cases": [20]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-17-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner terminal font and badge device adapters persist once and ignore unchanged"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [1, 3]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-18-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner usage display mode persists once and ignores an unchanged selection"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [2]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-19-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner appearance defaults dark ignores non-finite contrast and switches theme"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [4, 5, 7]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-20-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner saved crews upsert and delete through host settings"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [6]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-21-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner Windows shell fields persist and clamp arguments to the shared maximum"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [9, 10]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-22-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner flush surfaces failed host writes and recovers without echoing stale force"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [13]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-23-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner serializes whole-document writes and coalesces queued updates"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [14]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-24-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner updates stale thread unload timing and thread follow-up device preference"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [15, 17]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-25-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner partial push stays non-authoritative and null-key snapshot grants nothing",
+      "packages/state/preference_owner_tests.blood#preference owner failed read preserves refusal blocks writes and whole push recovers without echo"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [16]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-26-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner host limits and sidebar shortcuts preserve supported destinations"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [18, 19, 20]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-27-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner audio language adapter persists through the device field"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [24]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-28-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner model preferences keep effort and fast independent for subprovider model ids"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [27]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-29-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner remembered project directories update per runtime key and overwrite existing"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [29, 30]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-30-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner preserves unknown admission sub-keys and updates one limit at a time",
+      "packages/state/preference_owner_tests.blood#preference owner sends complete admission limits and strips private fields"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [39, 43, 44]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-31-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner resource admission persists zero and maximum safe integer"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [40]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-32-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner preserves unknown admission sub-keys and updates one limit at a time"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [41]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-33-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner keeps configured admission limits when older snapshots omit the field",
+      "packages/state/preference_owner_tests.blood#preference owner sends complete admission limits and strips private fields"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [42]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-34-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner promotion dismissal persists once and news line toggles persist"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [45, 46]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-35-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner batches hidden model updates and skips unchanged writes"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [47]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-36-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner defers stale external echoes during whole writes and reconciles real edits"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [49]
+      }
+    }
+  },
+  "preference-owner-sharedSettingsStore-37-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/preference_owner.blood",
+      "packages/protocol/settings_keys_generated.blood"
+    ],
+    "checks": [
+      "packages/state/preference_owner_tests.blood#preference owner reconciles external edits mid-write and skips re-read for matching echoes",
+      "packages/state/preference_owner_tests.blood#preference owner keeps newest external device data over later stale echoes"
+    ],
+    "suites": {
+      "src/renderer/state/sharedSettingsStore.test.ts": {
+        "digest": "c611fb033c5c13e81dcb24689d17ad5468a72d9c734c9b017d16ffa2b3fdd762",
+        "cases": [50]
+      }
+    }
   }
 }
