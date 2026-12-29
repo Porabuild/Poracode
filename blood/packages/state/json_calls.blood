@@ -12,8 +12,22 @@ pub fn Connection.request_json(mut s: Connection, operation: str, cmd: Command) 
         (route.body!="json" && route.body!="empty" && route.body!="raw-upload") {fail .Invalid}
     s.enqueue(operation,cmd)?
     let token = s.next_id
-    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, name: operation.clone(), http: true })
+    let issuer=CatalogAuthority.capture(s)
+    s.jobs.push(Receipt { token, serial: token, epoch:s.epoch, issuer:.Some(move issuer),
+        name: operation.clone(), http: true })
     token
+}
+
+/// A cancelled reader may release its old job even after the host has
+/// rotated the session, but never a replacement job with the same token.
+pub fn Connection.issued_to(s:Connection,token:u64,owner:CatalogAuthority) -> bool {
+    for job in s.jobs {
+        if job.token!=token || !job.http || job.epoch!=owner.epoch {continue}
+        let .Some(stamp)=job.issuer else {return false}
+        return owner.host==stamp.host && owner.client==stamp.client && owner.endpoint==stamp.endpoint &&
+            owner.epoch==stamp.epoch
+    }
+    false
 }
 
 priv fn checked_reply(graph: protocol.Schema, operation: str, body: str) -> str fails { std.json.Bad, protocol.Rejection } {

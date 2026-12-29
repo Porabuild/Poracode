@@ -3,6 +3,7 @@ namespace state
 /// Socket effects have their own bounded queue. Baseline credit must be
 /// returned even while a slower HTTP request is outstanding.
 pub fn Connection.send_frame(mut s: Connection, move data: str) fails { protocol.Rejection } {
+    if s.awaiting_baseline() {fail .Stale}
     if s.socket == 0 || data.is_empty() || data.len() > 1048576 { fail .Transport }
     if s.frames.len() >= 1024 || data.len() > 4194304 - s.frame_bytes { fail .Limit }
     s.frame_bytes += data.len()

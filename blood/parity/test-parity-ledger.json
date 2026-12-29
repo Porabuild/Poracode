@@ -23899,9 +23899,34 @@
         "degrades to seq-only resume against a host that reports no epoch",
         "re-baselines once when an epoch-reporting host is replaced by one without epochs"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["socket-epochs-eventSocketSession-2-covered"],
+        "3": ["socket-epochs-eventSocketSession-2-covered"],
+        "1": ["socket-epochs-eventSocketSession-2-integration"],
+        "4": ["socket-epochs-eventSocketSession-3-covered"],
+        "6": ["socket-epochs-eventSocketSession-4-integration"],
+        "7": ["socket-epochs-eventSocketSession-4-integration"],
+        "16": ["socket-epochs-eventSocketSession-5-integration"],
+        "22": ["socket-epochs-eventSocketSession-6-covered"],
+        "24": ["socket-epochs-eventSocketSession-6-covered"],
+        "25": ["socket-epochs-eventSocketSession-6-covered"],
+        "26": ["socket-epochs-eventSocketSession-6-integration"],
+        "27": ["socket-epochs-eventSocketSession-6-integration"],
+        "5": ["socket-epochs-eventSocketSession-7-integration"],
+        "9": ["socket-epochs-eventSocketSession-8-covered"],
+        "12": ["socket-epochs-eventSocketSession-8-covered"],
+        "11": ["socket-epochs-eventSocketSession-9-covered"],
+        "14": ["socket-epochs-eventSocketSession-9-covered"],
+        "15": ["socket-epochs-eventSocketSession-10-covered"],
+        "28": ["socket-epochs-eventSocketSession-11-covered"],
+        "29": ["socket-epochs-eventSocketSession-11-covered"],
+        "30": ["socket-epochs-eventSocketSession-11-covered"],
+        "31": ["socket-epochs-eventSocketSession-11-covered"],
+        "32": ["socket-epochs-eventSocketSession-11-covered"],
+        "33": ["socket-epochs-eventSocketSession-11-covered"]
+      },
+      "verifiedCases": 17,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/eventSocketUpgrade.test.ts",
@@ -24007,9 +24032,16 @@
         "ignores the pageshow of a fresh load, which the initial mount already connects",
         "waits for a visible transition and removes all listeners"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["socket-epochs-lifecycle-1-covered"],
+        "2": ["socket-epochs-lifecycle-1-covered"],
+        "3": ["socket-epochs-lifecycle-1-covered"],
+        "4": ["socket-epochs-lifecycle-1-covered"],
+        "5": ["socket-epochs-lifecycle-1-covered"],
+        "6": ["socket-epochs-lifecycle-1-covered"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/mainProcessFetch.test.ts",

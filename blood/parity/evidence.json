@@ -19544,5 +19544,351 @@
         "cases": [1, 2, 3, 4, 6]
       }
     }
+  },
+  "socket-epochs-lifecycle-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#coalesces a bfcache restore with other resume signals into one strongest-signal pass",
+      "packages/state/socket_epochs_tests.blood#coalesces a network change with a visibility return into an online pass",
+      "packages/state/socket_epochs_tests.blood#only probes live transports after being hidden, however long",
+      "packages/state/socket_epochs_tests.blood#probes on a network change and replaces transports only on a bfcache restore",
+      "packages/state/socket_epochs_tests.blood#ignores the pageshow of a fresh load, which the initial mount already connects",
+      "packages/state/socket_epochs_tests.blood#waits for a visible transition and removes all listeners"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/lifecycle.test.ts": {
+        "digest": "1d39bddde95ed659609c1e1f4ee3504cb3b7e5103db4e36f96f6ab8eea9cf0e4",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#replays the original receipt after automatic and forced socket replacement",
+      "packages/state/socket_epochs_tests.blood#fails closed after a broker epoch change without minting a substitute",
+      "packages/state/socket_epochs_tests.blood#does not replay a previous pairing's receipt after its generation changes",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [2, 3]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#replays the original receipt after automatic and forced socket replacement",
+      "packages/state/socket_epochs_tests.blood#fails closed after a broker epoch change without minting a substitute",
+      "packages/state/socket_epochs_tests.blood#does not replay a previous pairing's receipt after its generation changes",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [1]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/connection.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#keeps reconnect backoff across upgrades until the host proves readiness",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [4]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-4-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#retires the session instead of looping when a refused connect has no grant",
+      "packages/state/socket_epochs_tests.blood#keeps the session when a refused connect still holds a grant",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [6, 7]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-5-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#refreshes the catalog on offline or error recovery and only statuses during detection",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [16]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/socket_epochs.blood",
+      "packages/state/socket_epochs.blood",
+      "packages/state/connection.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#declares the signal form on the first upgrade when the descriptor advertised it",
+      "packages/state/socket_epochs_tests.blood#never declares without the advertised capability",
+      "packages/state/socket_epochs_tests.blood#keeps catalog changes off by default and without an attached bounded reader",
+      "packages/state/socket_epochs_tests.blood#never declares for a connection known as a legacy catalog reader",
+      "packages/state/socket_epochs_tests.blood#re-proves the capability on reconnect and drops a declaration the new descriptor no longer authorizes",
+      "packages/state/socket_epochs_tests.blood#lets the current descriptor verdict override a stale recorded capability",
+      "packages/protocol/socket_epochs_tests.blood#socket catalog changes declaration path is idempotent and fails closed on malformed paths",
+      "packages/protocol/socket_epochs_tests.blood#socket catalog changes capability requires a validated descriptor advertising version one",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [22, 24, 25]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-6-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/socket_epochs.blood",
+      "packages/state/socket_epochs.blood",
+      "packages/state/connection.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#declares the signal form on the first upgrade when the descriptor advertised it",
+      "packages/state/socket_epochs_tests.blood#never declares without the advertised capability",
+      "packages/state/socket_epochs_tests.blood#keeps catalog changes off by default and without an attached bounded reader",
+      "packages/state/socket_epochs_tests.blood#never declares for a connection known as a legacy catalog reader",
+      "packages/state/socket_epochs_tests.blood#re-proves the capability on reconnect and drops a declaration the new descriptor no longer authorizes",
+      "packages/state/socket_epochs_tests.blood#lets the current descriptor verdict override a stale recorded capability",
+      "packages/protocol/socket_epochs_tests.blood#socket catalog changes declaration path is idempotent and fails closed on malformed paths",
+      "packages/protocol/socket_epochs_tests.blood#socket catalog changes capability requires a validated descriptor advertising version one",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [26, 27]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-7-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/events.blood",
+      "packages/state/terminal_session.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#resets the paired terminal feed on a scrollback resync",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [5]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/connection.blood",
+      "packages/state/events.blood",
+      "packages/protocol/sequence.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#advances the resume cursor only after frames are applied",
+      "packages/state/socket_epochs_tests.blood#does not resync or advance the cursor on a malformed frame",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [9, 12]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/connection.blood",
+      "packages/state/events.blood",
+      "packages/state/pages.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#detects a sequence gap and resyncs from the last applied seq",
+      "packages/state/socket_epochs_tests.blood#accepts a server resync-required restart without a false gap",
+      "packages/state/socket_epochs_tests.blood#keeps a fresh snapshot fallback for an unconfirmed resync-required restart",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [11, 14]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/events.blood",
+      "packages/state/socket_epochs.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#keeps live projections when an HTTP snapshot is ahead of a non-restart resync",
+      "packages/state/socket_epochs_tests.blood#falls back to a fresh snapshot while active history could become resync authority",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [15]
+      }
+    }
+  },
+  "socket-epochs-eventSocketSession-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/socket_epochs.blood",
+      "packages/state/connection.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/state/socket_epochs_tests.blood#declares the epoch and binds it on a zero-cursor join",
+      "packages/state/socket_epochs_tests.blood#replays within one instance without restart recovery",
+      "packages/state/socket_epochs_tests.blood#runs restart recovery when a new epoch refuses the cursor (new head 8 or 5, cursor 5)",
+      "packages/state/socket_epochs_tests.blood#keeps the old binding when the resync frame is lost, so the reconnect is refused again",
+      "packages/state/socket_epochs_tests.blood#keeps a positive unbound cursor unbound until resync confirms the epoch",
+      "packages/state/socket_epochs_tests.blood#degrades to seq-only resume against a host that reports no epoch",
+      "packages/state/socket_epochs_tests.blood#re-baselines once when an epoch-reporting host is replaced by one without epochs",
+      "packages/state/runtime_envelope_tests.blood#socket runtime batches do not publish earlier prompts when a later row is malformed",
+      "packages/state/runtime_envelope_tests.blood#a rejected structured item preserves the original body and all preceding stream bytes",
+      "packages/state/runtime_envelope_tests.blood#an invalid multi-thread envelope cannot enter deferred history or control state"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/eventSocketSession.test.ts": {
+        "digest": "b8e5990c02b3743ca8fb1aad3a1e1bb8552c2cbca5a0eedb4de4b30337de55f5",
+        "cases": [28, 29, 30, 31, 32, 33]
+      }
+    }
   }
 }

@@ -83,6 +83,15 @@ pub struct Connection {
     priv deferred_recovery: Option<bool> = .None
     priv replay_through: u64 = 0
     priv recovering: bool = false
+    priv refresh_due:bool=false
+    priv refresh_serial:u64=0
+    priv socket_origin: str = ""
+    priv socket_origin_changed: bool = false
+    priv socket_floor: u64 = 0
+    priv socket_ready: bool = false
+    priv socket_gated: bool = false
+    priv catalog_changes: bool = false
+    pub reconnect_retry: SocketReconnectRetry = SocketReconnectRetry {}
 }
 
 pub fn Connection.clock(s:Connection) -> u64 { s.backlog.clock }
@@ -126,8 +135,18 @@ pub fn Connection.permits(s: Connection, name: str) -> bool {
     (s.scopes & route.scopes) == route.scopes
 }
 
+/// A confirmed in-place resync can leave the stream live before the shell
+/// baseline arrives. Keep the last presentation available while denying
+/// work that would rely on its old identities, scopes or approval handles.
+@budget(max_heap_allocs:0)
+pub fn Connection.awaiting_baseline(s:Connection) -> bool {
+    s.socket_gated || s.refresh_due || s.refresh_serial!=0
+}
+
 pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     fails { protocol.Rejection } {
+    if s.awaiting_baseline() && operation!="shell-snapshot" && operation!="websocket-ticket" &&
+        operation!="token-exchange" && operation!="attachment-upload-cancel" {fail .Stale}
     let .Some(route) = protocol.route(operation) else { fail .Invalid }
     let Command { path: subpath, body: source, id: command,upload } = args
     if route.body=="raw-upload" {
@@ -160,6 +179,16 @@ pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
 }
 
 pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
+    // Refusal of the replay cursor is authoritative only for sequence
+    // and epoch. Refresh product data from the same owner after the
+    // current dispatch, before scheduling speculative work.
+    if s.refresh_due && s.phase==.Live && s.socket!=0 && !s.socket_gated &&
+        s.active.is_none() && s.parts.is_empty() && s.queue.is_empty() && s.frames.is_empty() &&
+        s.deferred_recovery.is_none() {
+        if (try s.shell_read()).is_err() {s.phase=.Refused;return .None}
+        s.refresh_due=false
+        s.refresh_serial=s.next_id
+    }
     if s.demand.dirty && s.phase == .Live && s.frames.is_empty() && s.queue.is_empty() && s.active.is_none() {
         if (try s.sync_git()).is_err() { s.demand.dirty = true }
     }
@@ -216,8 +245,16 @@ priv fn open_socket(mut s: Connection, body: str) fails { std.json.Bad, protocol
     let row = std.json.Cursor.new(body)
     let ticket = protocol.required(row, "ticket")?
     let _ = protocol.required(row, "expiresAt")?
-    let path = "/ws?ticket=${protocol.encode_param(ticket)}&lastSeenSeq=${s.cursor}&eventEpoch=v1"
-    if !s.origin.is_empty() { path.push("&lastSeenEpoch=${protocol.encode_param(s.origin)}") }
+    let base_path = "/ws?ticket=${protocol.encode_param(ticket)}&lastSeenSeq=${s.cursor}&eventEpoch=v1"
+    if !s.origin.is_empty() { base_path.push("&lastSeenEpoch=${protocol.encode_param(s.origin)}") }
+    let declare = s.catalog_changes
+    s.catalog_changes = false
+    let path = protocol.socket_epochs_catalog_changes_path(base_path, declare)?
+    s.socket_origin = ""
+    s.socket_origin_changed = false
+    s.socket_floor = s.cursor
+    s.socket_ready = false
+    s.socket_gated = false
     s.next_id += 1
     s.queue.push(protocol.Request {
         epoch: s.epoch, serial: s.next_id, operation: "socket", method: "WS"
@@ -244,7 +281,9 @@ fn Connection.install_grant(mut s:Connection,move grant:protocol.Tokens) fails {
     if !rotating {s.shell_read()?}
     while s.retry.try_pop() is .Some(resend) {
         s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone(),upload:resend.upload })?
+        if s.refresh_serial==resend.serial {s.refresh_serial=s.next_id}
         if s.history_read == resend.serial { s.history_read = s.next_id }
+        if s.refresh_serial==resend.serial {s.refresh_serial=s.next_id}
         for job in mut s.jobs {
             if job.serial == resend.serial { job.serial = s.next_id; break }
         }
@@ -384,12 +423,30 @@ fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,
         }
         "shell-snapshot" => {
             let next = snapshot(data)?
+            let live=serial==s.refresh_serial
+            if live {
+                s.refresh_serial=0
+                if s.socket==0 || s.phase!=.Live || next.seq<s.cursor ||
+                    (!s.origin.is_empty() && next.origin!=s.origin) {
+                    // A racing snapshot cannot undo a later event or join
+                    // two host instances. Re-establish a full baseline.
+                    s.reconnect(true)?
+                    return
+                }
+            }
+            s.refresh_due=false
             if s.recovering {
                 // A history snapshot cannot prove that a pending approval from a
                 // previous stream is still actionable after a replay gap.
                 s.requests.clear()
                 s.controls.clear()
                 s.timeline = Timeline.new(s.timeline.thread, s.nonce)
+                s.history_read = 0
+                s.history_opened = 0
+                s.history_prompt_changed = false
+                s.backlog.clear()
+                s.timeline.loading = false
+                s.advice = .None
             }
             s.cursor = next.seq
             s.origin = next.origin.clone()
@@ -402,8 +459,17 @@ fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,
             s.windows_agents_seq=0
             s.wsl_agents_seq=0
             s.revision += 1
-            s.phase = .Synchronizing
-            s.enqueue("websocket-ticket", Command {})?
+            if live {
+                if !s.timeline.thread.is_empty() && s.permits("thread-history") {
+                    let id=s.timeline.thread.clone()
+                    s.select_thread(id)?
+                }
+                s.hydrate()?
+                s.continue_pages()?
+            } else {
+                s.phase = .Synchronizing
+                s.enqueue("websocket-ticket", Command {})?
+            }
         }
         "browser-state" | "browser-command" => s.browser_result(op, data)?
         "thread-list" => s.accept_threads(data)?
@@ -496,41 +562,147 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
     else { s.enqueue("websocket-ticket", Command {})? }
 }
 
+priv fn Connection.reset_restart_state(mut s: Connection) {
+    let thread = s.timeline.thread.clone()
+    let nonce = s.nonce.clone()
+    s.timeline = Timeline.new(thread, nonce)
+    s.requests.clear()
+    s.controls.clear()
+    s.opened_requests = 0
+    s.advice = .None
+    s.history_read = 0
+    s.history_opened = 0
+    s.history_prompt_changed = false
+    s.backlog.clear()
+    s.workspace.git = GitState {}
+    s.workspace.git_summaries = ""
+    s.workspace.summaries = std.OrderedMap.new<str, protocol.Summary>()
+    s.demand.dirty = true
+    s.thread_seq = 0
+}
+
+priv fn Connection.reset_history_pending(mut s: Connection) {
+    s.history_read = 0
+    s.history_opened = 0
+    s.history_prompt_changed = false
+    s.backlog.clear()
+    s.timeline.loading = false
+    s.advice = .None
+}
+
+priv fn Connection.apply_resync_cut(mut s: Connection, seq: u64, restart: bool) fails { protocol.Rejection } {
+    let epoch = if s.socket_ready { s.socket_origin.clone() } else { s.origin.clone() }
+    if restart { s.reset_restart_state() } else {
+        s.reset_history_pending()
+        // A missed reply can have resolved an old approval.
+        s.requests.clear()
+        s.timeline.requests.clear()
+    }
+    s.origin = epoch
+    s.cursor = seq
+    s.socket_floor = seq
+    s.socket_origin_changed = false
+    s.socket_gated = false
+    s.refresh_due=true
+    s.replay_through = seq
+    s.demand.dirty = true
+    s.revision += 1
+    s.caught_up()?
+}
+
+priv fn Connection.apply_ready_reset(mut s: Connection, seq: u64, epoch: str) fails { protocol.Rejection } {
+    s.reset_restart_state()
+    s.origin = epoch.clone()
+    s.cursor = seq
+    s.socket_floor = seq
+    s.socket_origin_changed = false
+    s.socket_gated = false
+    s.refresh_due=true
+    s.replay_through = seq
+    s.demand.dirty = true
+    s.revision += 1
+    s.caught_up()?
+}
+
 pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
     fails { std.json.Bad, protocol.Rejection } {
     if epoch != s.epoch || serial == 0 || serial != s.socket { fail .Stale }
     let row = std.json.Cursor.new(data)
     let kind = protocol.required(row, "type")?
     let decision = protocol.sequence(row, s.cursor)?
+    if s.socket_gated && kind != "ready" && kind != "resync-required" && kind != "pong" { fail .Stale }
     match kind {
         "ready" => {
             let head = row.field("seq")?.as_u64()?
             let origin = row.str_or("epoch", "")?
-            if head < s.cursor || (!s.origin.is_empty() && origin != s.origin) {
-                s.reconnect(true)?
+            s.socket_ready = true
+            s.socket_origin = origin.clone()
+            s.reconnect_retry.ready()
+            let bound = s.origin.clone()
+            if !bound.is_empty() && origin.is_empty() {
+                s.apply_ready_reset(head, "")?
                 return
             }
+            if origin == bound {
+                s.socket_origin_changed = false
+                s.socket_gated = false
+                s.replay_through = head
+                s.caught_up()?
+                return
+            }
+            s.socket_origin_changed = !bound.is_empty()
+            if s.cursor > 0 {
+                // A positive cursor from another or no epoch is verified only by
+                // the server's authoritative resync; keep the prior binding and
+                // reject data frames until then.
+                s.socket_gated = true
+                s.replay_through = head
+                return
+            }
+            if s.socket_origin_changed {
+                s.apply_ready_reset(head, origin)?
+                return
+            }
+            // A zero cursor verifies nothing: replay starts at this epoch's
+            // first event, so bind the unbound epoch without advancing seq.
             s.origin = move origin
+            s.socket_floor = 0
+            s.socket_gated = false
             s.replay_through = head
             s.caught_up()?
         }
         "resync-required" => {
-            let _ = row.field("seq")?.as_u64()?
+            let seq = row.field("seq")?.as_u64()?
             let _ = protocol.required(row, "reason")?
-            s.reconnect(true)?
+            let restart = s.socket_origin_changed || seq < s.socket_floor
+            let idle = s.active.is_none() && s.parts.is_empty() && s.queue.is_empty() &&
+                !s.mutating && !s.sending && !s.starting && s.deferred_recovery.is_none() &&
+                !s.timeline.loading && s.history_read == 0
+            let direct=idle && s.socket_ready && s.terminals.is_empty() && !s.mirror.requested
+            if direct {
+                s.apply_resync_cut(seq, restart)?
+            } else {
+                // Never let an in-flight history read become resync authority
+                // while the fresh authoritative snapshot is pending.
+                s.reset_history_pending()
+                s.reconnect(true)?
+            }
         }
         "event" => {
             if decision.disposition == .Duplicate { return }
             let seq = decision.next
-            if decision.disposition == .Gap || !protocol.replayable_event(protocol.required(row.field("event")?, "type")?) {
+            if decision.disposition == .Gap {
                 s.reconnect(true)?
                 return
             }
-            if !s.apply(row.field("event")?, seq)? {
+            let event = row.field("event")?
+            if !protocol.replayable_event(protocol.required(event, "type")?) {
                 s.reconnect(true)?
                 return
             }
+            if !s.apply(event,seq)? {s.reconnect(true)?;return}
             s.cursor = seq
+            s.socket_floor = std.num.max(s.socket_floor, seq)
             s.revision += 1
             s.caught_up()?
         }
@@ -557,17 +729,17 @@ pub fn Connection.receive(mut s: Connection, epoch: u64, serial: u64, ws: bool, 
         }
         let .Some(active) = s.active else { return false }
         if active.serial != serial { return false }
+        let outcome: Option<()> = try s.answer(epoch, serial, code, body, pin)
+        if outcome.is_some() { return !s.can_resume_session() }
+        let status = s.last_status
+        s.disconnect()
+        s.last_status = status
+        s.phase = .Refused
+        return false
     }
-    if ws && code == 0 { return (try s.reconnect(false)).is_ok() }
-    let outcome: Option<()> = if ws {
-        try s.message(epoch, serial, body)
-    } else {
-        try s.answer(epoch, serial, code, body, pin)
-    }
-    if outcome.is_some() { return !s.can_resume_session() }
-    let status = s.last_status
-    s.disconnect()
-    s.last_status = status
-    s.phase = .Refused
-    false
+    if code == 0 { return (try s.reconnect(false)).is_ok() }
+    // Malformed or fenced WebSocket frames are ignored without touching the
+    // active owner, authorization, cursor or projections.
+    let outcome: Option<()> = try s.message(epoch, serial, body)
+    outcome.is_some()
 }

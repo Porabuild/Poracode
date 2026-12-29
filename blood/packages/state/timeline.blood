@@ -214,8 +214,15 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
         delta(mut t.items[index], e)
     } else if !e.payload.is_empty() {
         let payload = merge(t.items[index].payload, e.payload)?
-        t.items[index].payload = move payload
-        t.items[index].present()?
+        // Presentation validates nested content and can fail independently
+        // of the event header. Publish the entire projection together.
+        let rendered=Item {id:"",kind:t.items[index].kind.clone(),status:"",payload:move payload}
+        rendered.present()?
+        t.items[index].payload=move rendered.payload
+        t.items[index].text=move rendered.text
+        t.items[index].blocks=move rendered.blocks
+        t.items[index].caption=move rendered.caption
+        t.items[index].authoritative=rendered.authoritative
     }
     if e.kind == "item.completed" {
         if t.items[index].kind == "reasoning" && t.items[index].output("reasoning_text").trim().is_empty() {
@@ -280,14 +287,8 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
 }
 
 pub fn Timeline.batch(mut t: Timeline, events: std.json.Cursor) fails { std.json.Bad, protocol.Rejection } {
-    // Validate the entire incoming batch and thread identity before mutation.
-    let list = events
     let decoded: Vec<protocol.RuntimeEvent> = []
-    while list.next_elem()? is .Some(row) {
-        if decoded.len() >= 65536 { fail .Limit }
-        let event = protocol.runtime(row)?
-        if event.thread != t.thread { fail .Stale }
-        decoded.push(move event)
-    }
+    runtime_rows(t.thread,events,mut decoded)?
+    t.validate_packet(decoded)?
     for event in decoded { t.apply(event)? }
 }

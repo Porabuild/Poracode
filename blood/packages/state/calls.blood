@@ -14,6 +14,9 @@ pub struct Receipt {
     pub token: u64
     pub serial: u64
     pub epoch:u64=0
+    // Capture only the non-secret issuing identity. Receipt numbers can be
+    // reused on a second connection to the same endpoint.
+    issuer:Option<CatalogAuthority> = .None
     pub name: str
     pub code: u64 = 0
     pub completed: bool = false
@@ -54,7 +57,7 @@ priv fn record_failure(mut job:Receipt,mut retained:u64,body:str) {
 
 pub fn Connection.can_call(s: Connection, name: str) -> bool {
     let .Some(spec) = protocol.procedure(name) else { return false }
-    s.phase == .Live && (s.scopes & spec.scope) == spec.scope && !s.grant.access.is_empty()
+    s.phase == .Live && !s.awaiting_baseline() && (s.scopes & spec.scope) == spec.scope && !s.grant.access.is_empty()
 }
 
 pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64

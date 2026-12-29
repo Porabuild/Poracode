@@ -1,0 +1,48 @@
+namespace protocol
+
+priv fn se_protocol_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn se_protocol_advertised(base: str, versions: str) -> str {
+    base.replace("\"endpoints\":", "\"capabilities\":{\"boundedCatalogChanges\":{\"versions\":$versions}},\"endpoints\":")
+}
+
+test "socket catalog changes declaration path is idempotent and fails closed on malformed paths" {
+    let base = "/ws?ticket=t&lastSeenSeq=5&eventEpoch=v1"
+    let declared = socket_epochs_catalog_changes_path(base, true)?
+    assert declared == "/ws?ticket=t&lastSeenSeq=5&eventEpoch=v1&catalogChanges=bounded-v1"
+    let again = socket_epochs_catalog_changes_path(declared, true)?
+    assert again == declared
+    let removed = socket_epochs_catalog_changes_path(again, false)?
+    assert removed == base
+    let legacy = "/ws?ticket=t&catalogChanges=legacy&lastSeenSeq=5"
+    assert socket_epochs_catalog_changes_path(legacy, false)? == "/ws?ticket=t&lastSeenSeq=5"
+    assert socket_epochs_catalog_changes_path(legacy, true)? == "/ws?ticket=t&lastSeenSeq=5&catalogChanges=bounded-v1"
+    for bad in ["/api/snapshot?reads=bounded-v1", "/ws?", "/ws?ticket=t#frag", ""] {
+        let rejected: Option<str> = try socket_epochs_catalog_changes_path(bad, true)
+        assert rejected.is_none()
+    }
+}
+
+test "socket catalog changes capability requires a validated descriptor advertising version one" {
+    let base = provide { std.sys.Host } { se_protocol_fixture("environment")? }
+    let absent = socket_epochs_catalog_changes_supported(base)?
+    assert !absent
+    let advertised = se_protocol_advertised(base, "[1]")
+    let supported = socket_epochs_catalog_changes_supported(advertised)?
+    assert supported
+    let wrong_version = se_protocol_advertised(base, "[2]")
+    assert !socket_epochs_catalog_changes_supported(wrong_version)?
+    let empty = se_protocol_advertised(base, "[]")
+    assert !socket_epochs_catalog_changes_supported(empty)?
+    let invalid_versions = se_protocol_advertised(base, "[\"1\"]")
+    let rejected: Option<bool> = try socket_epochs_catalog_changes_supported(invalid_versions)
+    assert rejected.is_none()
+    let mismatch = base.replace("\"protocolVersion\": 17", "\"protocolVersion\": 1")
+    let wrong_protocol: Option<bool> = try socket_epochs_catalog_changes_supported(mismatch)
+    assert wrong_protocol.is_none()
+    let broken = base.replace("\"endpoints\":", "\"capabilities\":{\"boundedCatalogChanges\":{\"versions\":")
+    let malformed: Option<bool> = try socket_epochs_catalog_changes_supported(broken)
+    assert malformed.is_none()
+}

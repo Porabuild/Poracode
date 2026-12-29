@@ -43,47 +43,62 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
     let kind = protocol.required(event, "type")?
     match kind {
         "thread-runtime-event" => {
+            let id = protocol.required(event, "threadId")?
+            if event.get_field("event")?.is_none() { fail .Invalid }
             let item = protocol.field_json(event, "event")?
-            s.runtime_batch(protocol.required(event, "threadId")?, seq, "[$item]")?
+            let events = "[$item]"
+            s.runtime_batch(id, seq, events)?
         }
         "thread-runtime-events" => {
-            s.runtime_batch(protocol.required(event, "threadId")?, seq, protocol.field_json(event, "events")?)?
+            let id = protocol.required(event, "threadId")?
+            let events = protocol.field_json(event, "events")?
+            s.runtime_batch(id, seq, events)?
         }
         "thread-runtime-events-multi" => {
             let batches = event.field("batches")?
+            let packet=RuntimeEnvelope {}
             while batches.next_elem()? is .Some(batch) {
-                s.runtime_batch(protocol.required(batch, "threadId")?, seq, protocol.field_json(batch, "events")?)?
+                let id = protocol.required(batch, "threadId")?
+                let events = protocol.field_json(batch, "events")?
+                packet.read(s,id,seq,events)?
             }
+            s.publish_envelope(seq,move packet)?
         }
         "thread-pending-steer" | "thread-follow-up-queue" => {
             let id = protocol.required(event, "threadId")?
-            let i = s.control(id)?
             if kind == "thread-pending-steer" {
                 let raw = event.field("pending")?
-                s.controls[i].steer = if raw.kind()? is .Null { .None } else { .Some(protocol.staged(raw, false)?) }
+                let next: Option<protocol.Staged> = if raw.kind()? is .Null { .None } else { .Some(protocol.staged(raw, false)?) }
+                let i = s.control(id)?
+                s.controls[i].steer = move next
                 s.controls[i].steer_seq = seq
             } else {
                 let raw = event.field("queue")?
                 let next: Option<protocol.QueueState> = if raw.kind()? is .Null { .None } else { .Some(protocol.queue_state(raw)?) }
+                let i = s.control(id)?
                 s.controls[i].queue.record(id, seq, move next)
             }
             if id == s.timeline.thread { s.refresh_control() }
         }
         "thread-state" => {
-            s.demand.dirty = true
-            s.thread_seq = seq
             let id = protocol.required(event, "threadId")?
             let status = protocol.required(event, "status")?
             let attention = protocol.required(event, "attention")?
+            let has_error = event.opt_field("errorMessage")?.is_some()
+            let error = if has_error { event.field("errorMessage")?.as_str()? } else { "" }
+            let has_config = event.opt_field("config")?.is_some()
+            let config = if has_config { protocol.field_json(event, "config")? } else { "" }
             let slot=s.control(id)?
+            s.demand.dirty = true
+            s.thread_seq = seq
             s.controls[slot].request_seq=seq
             for thread in mut s.workspace.threads {
                 if thread.id == id {
                     thread.status = status.clone()
                     thread.attention = attention.clone()
-                    if event.opt_field("errorMessage")? is .Some(text) { thread.error = text.as_str()? }
+                    if has_error { thread.error = error.clone() }
                     else if status != "error" { thread.error = "" }
-                    if event.opt_field("config")?.is_some() { thread.config = protocol.field_json(event, "config")? }
+                    if has_config { thread.config = config.clone() }
                     break
                 }
             }
@@ -201,6 +216,12 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
     if s.phase == .Recovering || s.phase == .Synchronizing {
         s.phase = .Live
         s.demand.dirty = true
+        if s.awaiting_baseline() {
+            // The socket has caught up. The follow-up snapshot owns the
+            // catalog and reopens the selected history after validation.
+            s.recovering=false
+            return
+        }
         if !s.recovering { s.hydrate()? } else {
             s.restore_terminals()?
             if s.mirror.requested && !s.mirror.paused && s.permits("browser-state") { s.watch_browser(true)? }

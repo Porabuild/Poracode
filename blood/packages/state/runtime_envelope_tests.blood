@@ -1,0 +1,73 @@
+namespace state
+
+priv fn envelope_fixture() -> Connection {
+    let c=Connection.new()
+    c.timeline=Timeline.new("a","unit")
+    c.phase=.Live
+    c.socket=17
+    c.cursor=10
+    move c
+}
+
+priv fn envelope_open() -> str {
+    r#"{"type":"request.opened","threadId":"a","requestId":"q","requestType":"tool_call_approval","payload":{"summary":"Allow?"}}"#
+}
+
+priv fn envelope_batch(raw:str) -> str {
+    "{\"type\":\"event\",\"seq\":11,\"event\":{\"type\":\"thread-runtime-events\",\"threadId\":\"a\",\"events\":[$raw]}}"
+}
+
+priv fn envelope_multi(a:str,b:str) -> str {
+    "{\"type\":\"event\",\"seq\":11,\"event\":{\"type\":\"thread-runtime-events-multi\",\"batches\":[{\"threadId\":\"a\",\"events\":[$a]},{\"threadId\":\"b\",\"events\":[$b]}]}}"
+}
+
+test "socket runtime batches do not publish earlier prompts when a later row is malformed" {
+    let a=envelope_open()
+    let broken=r#"{"type":"content.delta","threadId":"a","itemId":"x","stream":"assistant_text"}"#
+    let several=envelope_multi(a,broken)
+    for frame in [envelope_batch("$a,$broken"),several.clone(),several.replace("\"threadId\":\"a\",\"itemId\":\"x\"","\"threadId\":\"b\",\"itemId\":\"x\"")] {
+        let c=envelope_fixture()
+        let rev=c.revision
+        assert !c.receive(c.epoch,c.socket,true,101,frame,"")
+        assert c.cursor==10 && c.revision==rev && c.phase==.Live
+        assert c.requests.is_empty() && c.controls.is_empty() && c.timeline.requests.is_empty()
+        assert c.opened_requests==0 && !c.history_prompt_changed && c.timeline.seq==0
+        assert c.receive(c.epoch,c.socket,true,101,envelope_batch(a),"")
+        assert c.cursor==11 && c.requests.len()==1 && c.opened_requests==1
+        assert c.requests[0].request=="q" && c.requests[0].message=="Allow?"
+    }
+}
+
+test "a rejected structured item preserves the original body and all preceding stream bytes" {
+    let c=envelope_fixture()
+    let good=r#"{"type":"item.started","threadId":"a","itemId":"i","itemType":"assistant_message","payload":{"content":[{"kind":"text","text":"old"}]}}"#
+    let before=r#"{"type":"content.delta","threadId":"a","itemId":"i","stream":"assistant_text","delta":" partial"}"#
+    let bad=r#"{"type":"item.updated","threadId":"a","itemId":"i","payload":{"content":false}}"#
+    c.runtime_batch("a",8,"[$good]")?
+    assert c.timeline.items.len()==1 && c.timeline.items[0].text=="old"
+    let original=c.timeline.items[0].payload.clone()
+    let prior=c.timeline.revision
+    for input in [envelope_batch(bad),envelope_batch("$before,$bad"),envelope_batch("${envelope_open()},$bad")] {
+        assert !c.receive(c.epoch,c.socket,true,101,input,"")
+        assert c.timeline.revision==prior && c.timeline.seq==8 && c.cursor==10
+        assert c.timeline.items[0].payload==original && c.timeline.items[0].text=="old"
+        assert c.timeline.items[0].streams.is_empty() && c.requests.is_empty()
+    }
+    assert c.receive(c.epoch,c.socket,true,101,envelope_batch("$before,$before"),"")
+    assert c.timeline.items[0].output("assistant_text")==" partial partial"
+}
+
+test "an invalid multi-thread envelope cannot enter deferred history or control state" {
+    let c=envelope_fixture()
+    c.timeline.loading=true
+    c.backlog.begin("a")
+    let open=envelope_open()
+    let other=r#"{"type":"turn.started","threadId":"b","turnId":"turn"}"#
+    let rejected=envelope_multi(open,other.replace("\"threadId\":\"b\"","\"threadId\":\"c\""))
+    assert !c.receive(c.epoch,c.socket,true,101,rejected,"")
+    assert c.backlog.sequences().is_empty() && c.requests.is_empty() && c.controls.is_empty()
+    assert c.receive(c.epoch,c.socket,true,101,envelope_multi(open,other),"")
+    assert c.backlog.sequences()==[11u64] && c.requests.len()==1
+    assert c.controls.len()==2 && c.controls[1].turn=="turn"
+    assert c.cursor==11 && c.history_prompt_changed
+}

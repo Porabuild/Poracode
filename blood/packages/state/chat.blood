@@ -85,36 +85,6 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
     s.revision += 1
 }
 
-pub fn Connection.runtime_batch(mut s: Connection, id: str, seq: u64, events: str)
-    fails { protocol.Rejection, std.json.Bad } {
-    if id.is_empty() { fail .Invalid }
-    let list = std.json.Cursor.new(events)
-    while list.next_elem()? is .Some(row) {
-        let kind = protocol.required(row, "type")?
-        if kind == "request.opened" || kind == "request.resolved" || kind == "session.exited" ||
-            kind == "session.started" || kind == "turn.started" || kind == "turn.completed" {
-            let e = protocol.runtime(row)?
-            if e.thread != id { fail .Stale }
-            s.observe(e, seq)?
-        }
-    }
-    // Connection.message already rejects duplicate envelopes. Multiple batches
-    // of a single multi-thread envelope may share a thread id and sequence.
-    if id != s.timeline.thread { return }
-    if s.timeline.loading {
-        let event = Deferred {
-            seq, events: if events.len() <= s.backlog.limits.bytes { events.clone() } else { "" }
-            bytes: events.len(), at_ms: s.backlog.clock
-        }
-        if !s.backlog.append(move event) { fail .Stale }
-        return
-    }
-    if seq <= s.timeline.cut { return }
-    s.timeline.batch(std.json.Cursor.new(events))?
-    s.timeline.seq = seq
-    s.timeline.project_tools(s.tools)
-}
-
 /// Request IDs are operation identities. A retry of the same serialized
 /// request keeps its original id, even across a credential rotation.
 pub fn Connection.identity(s: Connection, tag: str) -> str {
