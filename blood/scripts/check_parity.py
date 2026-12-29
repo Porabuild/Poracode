@@ -231,6 +231,22 @@ def domain(source):
     return "/".join(parts[:min(depth, len(parts)-1)])
 
 
+def audit_ui_coverage(features, suites):
+    """A complete proof for one primitive cannot certify its whole renderer folder."""
+    pending = [row["source"] for row in suites if row["status"] != "verified"]
+    for row in features:
+        if row["status"] != "verified" or not row["id"].startswith(("component:", "view:")):
+            continue
+        path = row["source"]
+        if path.endswith(".tsx"):
+            stem = path[:-4]
+            missing = [suite for suite in pending if suite in (stem + ".test.ts", stem + ".test.tsx")]
+        else:
+            missing = [suite for suite in pending if suite.startswith(path + "/")]
+        if missing:
+            yield f"{row['id']} claims parity with {len(missing)} pending suites including {missing[0]}"
+
+
 def build():
     reference = domains()
     translations = catalogs.export()
@@ -263,7 +279,9 @@ def build():
         "protocol": sum(p.startswith("protocol/") for p in suites),
         "declarations": sum(len(row["cases"]) for row in test_rows),
     }, "suites": test_rows}
-    return feature_doc, test_doc, audit_packages(reference["providers"])
+    findings = audit_packages(reference["providers"])
+    findings.extend(audit_ui_coverage(feature_rows, test_rows))
+    return feature_doc, test_doc, findings
 
 
 def main():

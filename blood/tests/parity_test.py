@@ -51,6 +51,35 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(self.tests["inventory"]["protocol"], 17)
         self.assertTrue(all(row["cases"] for row in self.suites.values()))
 
+    def test_declarations_exclude_fixture_events_without_dropping_real_tests(self):
+        for source in ("src/renderer/state/remoteServers/lifecycle.test.ts",
+                       "src/main/usageLogin/UsageLoginCookieMirror.test.ts"):
+            titles=self.suites[source]["cases"]
+            self.assertEqual(len(titles),6)
+            self.assertTrue(all(name and name not in ("online","visibilitychange","pageshow")
+                                and not name.startswith("cookie(") for name in titles))
+
+    def test_a_single_control_cannot_certify_uncovered_views_or_component_trees(self):
+        components = [
+            {"id":"component:thread", "status":"verified", "source":"src/renderer/components/thread"},
+            {"id":"view:Home", "status":"verified", "source":"src/renderer/views/Home.tsx"},
+            {"id":"view:Settings", "status":"partial", "source":"src/renderer/views/Settings"},
+        ]
+        rows = [
+            {"source":"src/renderer/components/thread/A.test.ts", "status":"verified"},
+            {"source":"src/renderer/components/thread/parts/B.test.tsx", "status":"partial"},
+            {"source":"src/renderer/components/threadList/C.test.ts", "status":"planned"},
+            {"source":"src/renderer/views/Home.test.tsx", "status":"planned"},
+            {"source":"src/renderer/views/HomeFoo.test.tsx", "status":"planned"},
+            {"source":"src/renderer/views/Settings/parts/Y.test.tsx", "status":"planned"},
+        ]
+        issues = list(parity.audit_ui_coverage(components,rows))
+        self.assertEqual(len(issues),2)
+        self.assertIn("parts/B.test.tsx",issues[0])
+        self.assertIn("Home.test.tsx",issues[1])
+        rows[1]["status"]=rows[3]["status"]="verified"
+        self.assertEqual(list(parity.audit_ui_coverage(components,rows)),[])
+
     def test_project_fixture_pack_is_available_to_both_native_clients(self):
         names = ["browse-host-directory", "command-requests", "command-responses",
                  "detect-setup-script", "notes", "procedure-envelopes", "route-projections",

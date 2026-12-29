@@ -4,7 +4,7 @@
     "renderer": 1362,
     "main": 131,
     "protocol": 17,
-    "declarations": 14739
+    "declarations": 14716
   },
   "suites": [
     {
@@ -2310,17 +2310,11 @@
       "digest": "4af071933807445920af66de7ae803b6e859a5af998117389579bf37d9f17bd5",
       "cases": [
         "re-seals the live jar when the browser refreshes an auth cookie",
-        "cookie(\"login_aliyunid_ticket\", \"fresh\")",
         "never captures a cookie for a provider the user has not signed into",
-        "cookie(\"login_aliyunid_ticket\", \"fresh\")",
         "ignores cookies outside the provider's auth pattern",
-        "cookie(\"_ga\", \"analytics\")",
         "ignores removals so a sign-out or expiry never writes a weaker header",
-        "cookie(\"login_aliyunid_ticket\", \"stale\")",
         "keeps the stored snapshot when no auth cookie applies to the provider URL",
-        "cookie(\"login_aliyunid_ticket\", \"elsewhere\")",
-        "stops mirroring after the returned stop function runs",
-        "cookie(\"login_aliyunid_ticket\", \"fresh\")"
+        "stops mirroring after the returned stop function runs"
       ],
       "mapped": {},
       "verifiedCases": 0,
@@ -23549,28 +23543,11 @@
       "digest": "1d39bddde95ed659609c1e1f4ee3504cb3b7e5103db4e36f96f6ab8eea9cf0e4",
       "cases": [
         "coalesces a bfcache restore with other resume signals into one strongest-signal pass",
-        "pageshow",
-        "online",
-        "visibilitychange",
-        "online",
         "coalesces a network change with a visibility return into an online pass",
-        "online",
-        "visibilitychange",
         "only probes live transports after being hidden, however long",
-        "visibilitychange",
-        "visibilitychange",
-        "visibilitychange",
-        "visibilitychange",
         "probes on a network change and replaces transports only on a bfcache restore",
-        "online",
-        "pageshow",
         "ignores the pageshow of a fresh load, which the initial mount already connects",
-        "pageshow",
-        "waits for a visible transition and removes all listeners",
-        "online",
-        "visibilitychange",
-        "online",
-        "visibilitychange"
+        "waits for a visible transition and removes all listeners"
       ],
       "mapped": {},
       "verifiedCases": 0,

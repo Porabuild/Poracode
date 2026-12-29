@@ -3,7 +3,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
-import { parseSync, Visitor } from "oxc-parser";
+import { parseSync } from "oxc-parser";
+import { testDeclarations } from "./test-declarations.mjs";
 import { providerIds } from "../../scripts/provider-isolation-audit.mjs";
 
 function* files(dir) {
@@ -16,59 +17,18 @@ function* files(dir) {
   }
 }
 
-function nameOf(node) {
-  while (node) {
-    switch (node.type) {
-      case "Identifier":
-        return node.name;
-      case "MemberExpression":
-        node = node.object;
-        break;
-      case "CallExpression":
-        node = node.callee;
-        break;
-      case "TaggedTemplateExpression":
-        node = node.tag;
-        break;
-      default:
-        return "";
-    }
-  }
-  return "";
-}
-
 function index(path) {
   const source = readFileSync(path, "utf8");
   const parsed = parseSync(path, source);
   if (parsed.errors.length) throw Error(path + " " + parsed.errors[0].message);
   const digest = createHash("sha256").update(source).digest("hex");
-  const units = [];
+  const units = path.includes(".test.") ? testDeclarations(parsed.program, source) : [];
   const exports = new Set();
   for (const group of parsed.module.staticExports) {
     for (const entry of group.entries) {
       const symbol = entry.exportName.name || entry.localName.name;
       if (symbol && !entry.isType) exports.add(symbol);
     }
-  }
-  if (path.includes(".test.")) {
-    new Visitor({
-      CallExpression(node) {
-        const name = nameOf(node.callee);
-        if (!["test", "it", "specify"].includes(name) || !node.arguments.length) return;
-        // A parameterized factory and its callback form one declaration.
-        if (
-          node.callee.type === "MemberExpression" &&
-          ["each", "for", "skipIf", "runIf", "extend", "scoped"].includes(node.callee.property.name)
-        )
-          return;
-        const title = node.arguments[0];
-        const description =
-          typeof title.value === "string"
-            ? title.value
-            : source.slice(title.start, title.end).replace(/\s+/gu, " ").slice(0, 200);
-        units.push(description);
-      },
-    }).visit(parsed.program);
   }
   return { path, digest, cases: units, exports: [...exports].sort() };
 }

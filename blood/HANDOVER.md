@@ -174,11 +174,13 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 ## Ledger checkpoint
 
+The declaration index recognizes registered tests, modifiers, parameterized factories and import aliases. The audit removed 17 event emissions from the six lifecycle tests and six cookie emissions from the six login-mirror tests. Neither suite had proof entries at the time. The 1,510 suite paths and source hashes stayed unchanged. Run `node --test --test-concurrency=1 blood/tests/test-declarations.test.mjs` to reproduce the syntax checks.
+
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
 | Feature inventory                      |      227 of 813 |     148 |     438 |
 | Reference suites                       |    200 of 1,510 |     121 |   1,189 |
-| Individual test declarations           | 2,276 of 14,739 |         |         |
+| Individual test declarations           | 2,276 of 14,716 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
