@@ -6,7 +6,7 @@ use rusqlite::{
 use serde_json::{Value, json};
 
 use super::{
-    OpResult, blocked_stored_thread_runtime, bool_to_int, crew, failed, format_iso8601,
+    Cached, OpResult, blocked_stored_thread_runtime, bool_to_int, crew, failed, format_iso8601,
     json_string, mirror, normalize_thread_selection, now_iso, read_stored_thread, req_str,
     sql_failed, update_thread_interrupted_turn,
 };
@@ -80,7 +80,7 @@ fn apply(tx: &Connection, event: &Value) -> OpResult<Value> {
         return Ok(Value::Bool(false));
     }
     let mut timing = tx
-        .query_row(
+        .query_row_cached(
             "SELECT status, updated_at, active_turn_started_at, last_turn_started_at,
          last_turn_ended_at FROM threads WHERE id = ?",
             [&id],
@@ -132,7 +132,7 @@ fn apply(tx: &Connection, event: &Value) -> OpResult<Value> {
         owner.can_resume_with_config
     };
     let error = event["errorMessage"].as_str();
-    tx.execute(
+    tx.execute_cached(
         "UPDATE threads SET status=:status, attention=:attention,
          error_message=CASE WHEN :status='error' THEN coalesce(:error,error_message) END,
          can_resume_with_config=:resume, config=coalesce(:config,config),
@@ -162,12 +162,12 @@ fn record_completion(conn: &Connection, id: &str, begin: &str, end: &str) -> OpR
     let (Some(started), Some(ended)) = (parse_date_ms(begin), parse_date_ms(end)) else {
         return Ok(());
     };
-    let anchor:Option<String> = conn.query_row(
+    let anchor:Option<String> = conn.query_row_cached(
         "SELECT item_id FROM thread_runtime_items WHERE thread_id = ?
          AND type NOT IN ('user_message','plan','goal','error','provider_handoff','model_switch','pending_request')
          AND parent_item_id IS NULL ORDER BY position DESC LIMIT 1", [id], |row|row.get(0)
     ).optional().map_err(sql_failed)?;
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO thread_completed_turns (thread_id,idx,started_at,ended_at,anchor_item_id)
          SELECT ?1, (SELECT coalesce(max(idx),-1)+1 FROM thread_completed_turns WHERE thread_id=?1), ?2, ?3, ?4
          WHERE NOT EXISTS (SELECT 1 FROM thread_completed_turns WHERE thread_id=?1
