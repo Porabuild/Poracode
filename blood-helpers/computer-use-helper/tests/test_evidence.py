@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,24 @@ class Evidence(unittest.TestCase):
         path.write_text(json.dumps(value), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, expected):
             check_inventory(self.root)
+
+    def test_integration_build_cannot_replace_the_compared_release(self):
+        sys.path.insert(0, str(PROOF.parents[1] / "scripts"))
+        from rust_suite import freeze
+        from verify_computer_use import Comparison, report
+
+        executable = self.root / "poracode-computer-use"
+        executable.write_bytes(b"release")
+        candidate = self.root / "candidate"
+        candidate.write_bytes(b"candidate")
+        frozen = freeze(self.root, executable)
+        pair = Comparison(frozen, candidate)
+        executable.write_bytes(b"integration-test build")
+        self.assertEqual(frozen.read_bytes(), b"release")
+        self.assertEqual(report(pair, [])["rust"], pair.images[0])
+        frozen.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "binaries changed"):
+            report(pair, [])
 
     def test_missing_rust_test(self):
         self.wrong_inventory("ledger.json", lambda d: d["rustTests"].popitem(), "stale rustTests")

@@ -85,6 +85,9 @@ def controls(window, client, target, chromium):
     send("set_element_value", element_id=edit["id"], value="set through UIA")
     updated = snapshot()
     assert "set through UIA" in updated["tree"]
+    unicode_value = "édité via UIA 語 🙂"
+    send("set_element_value", element_id=edit["id"], value=unicode_value)
+    assert find(snapshot(), "edit")["value"] == unicode_value
     button = find(updated, "button", name="Invoke me")
     poll(b"M")
     minimized = send("invoke_element", element_id=button["id"], action="invoke")

@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess as sp
 from pathlib import Path
 
@@ -16,6 +17,18 @@ def hosted():
     return (
         os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     )
+
+
+def freeze(root, executable):
+    # Cargo test --test also builds the package binary. On Linux its dev
+    # features can replace target/release/<name> while the suite runs.
+    # Keep one executable for all observations, including the hosted window.
+    if not executable.is_file() or executable.is_symlink():
+        raise ValueError("the reference must be a regular file")
+    destination = root / "rust-reference" / executable.name
+    destination.parent.mkdir()
+    shutil.copy2(executable, destination)
+    return destination
 
 
 def binaries(target, env):

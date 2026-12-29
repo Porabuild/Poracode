@@ -15,9 +15,9 @@ SOURCE = CRATE / "tests/protocol_roundtrip.rs"
 sys.path.insert(0, str(HELPERS / "scripts"))
 
 
-def run(rust, blood):
+def run(rust, blood, libraries=None):
     # The shared adapter also accounts for Cargo's split build directory.
-    os.environ["RUST_BIN_DIR"] = str(rust.parent)
+    os.environ["RUST_BIN_DIR"] = str(libraries or rust.parent)
     from rust_contracts import link_dir, locate, target_flags
     from verify_computer_use import Comparison, isolated
 

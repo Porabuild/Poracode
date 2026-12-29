@@ -1,5 +1,7 @@
 #include "policy.h"
 #include "uia.h"
+#include <memory>
+#include <string_view>
 
 static const char *role(CONTROLTYPEID value) {
     // UIA control type ids are contiguous from Button to AppBar.
@@ -130,12 +132,19 @@ extern "C" int32_t cu_apply(const CuTree *tree, uint32_t index, uint32_t action,
                 if (FAILED(element->get_CurrentIsPassword(&password)) || password) return 0;
                 auto p = pattern<IUIAutomationValuePattern>(element, UIA_ValuePatternId);
                 auto text = wide(value, length);
-                if (!p || text.find(L'\0') != std::wstring::npos || FAILED(p->SetValue(text.c_str())))
+                if (!p || (length && text.empty()) || text.find(L'\0') != std::wstring::npos)
                     return 0;
+                // UI Automation marshals a length-prefixed BSTR. It borrows
+                // the input and hands ownership of the readback to us.
+                using String = std::unique_ptr<OLECHAR, decltype(&SysFreeString)>;
+                String input(SysAllocStringLen(text.data(), static_cast<UINT>(text.size())), &SysFreeString);
+                if (pc_cu_cancelled(token)) return -1;
+                if (!input || FAILED(p->SetValue(input.get()))) return 0;
                 BSTR actual = nullptr;
-                bool matched = SUCCEEDED(p->get_CurrentValue(&actual)) && actual &&
-                               text == std::wstring(actual, SysStringLen(actual));
-                SysFreeString(actual);
+                HRESULT status = p->get_CurrentValue(&actual);
+                String readback(actual, &SysFreeString);
+                bool matched = SUCCEEDED(status) && readback &&
+                               std::wstring_view(text) == std::wstring_view(readback.get(), SysStringLen(readback.get()));
                 return matched ? 2 : 1;
             }
             default:

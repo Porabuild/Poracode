@@ -121,11 +121,11 @@ def universal(work, env, arm, output, reference, home, intel_rust):
     return proof
 
 
-def qualify(candidate, rust, env, work, root, benchmarks):
+def qualify(candidate, rust, libraries, env, work, root, benchmarks):
     run_pair = Comparison(rust, candidate)
     run(run_pair)
     original = sp.check_output(
-        [sys.executable, HERE / "tests/original.py", rust, candidate], cwd=work, env=env, text=True
+        [sys.executable, HERE / "tests/original.py", rust, candidate, libraries], cwd=work, env=env, text=True
     )
     for name in json.loads(original):
         if name in ("replays_protocol_v1_fixture", "hello_flag_emits_bare_handshake"):
@@ -149,9 +149,8 @@ def qualify(candidate, rust, env, work, root, benchmarks):
     # the staging path even when validating the platform-native encoders.
     fixture_dir = root / "drivers"
     sdk = None if SYSTEM == "Darwin" else work / "computer-use-helper/vendor/lib"
-    target = rust.parent.parent
-    if target.is_relative_to(REPO):
-        target = root / "rust"
+    # Never point Cargo's test or fixture builds at a caller's release directory.
+    target = root / "rust"
     build_fixtures(target / "release", fixture_dir, env, sdk)
     mock = "mock" + SUFFIX
     shutil.copy2(root / mock, fixture_dir / mock)
@@ -251,8 +250,9 @@ def build(options):
             }
         rust = None
         if options.verify:
-            rust = options.rust.resolve() if options.rust else rust_reference(root, env)
-            result = qualify(candidate, rust, env, work, root, options.benchmarks)
+            release = options.rust.absolute() if options.rust else rust_reference(root, env)
+            rust = rust_suite.freeze(root, release)
+            result = qualify(candidate, rust, release.parent, env, work, root, options.benchmarks)
         out = options.output.absolute()
         if out.is_symlink():
             raise ValueError("refusing linked staging directory")
