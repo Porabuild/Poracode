@@ -80,7 +80,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
         if (flags.blood_helpers) hosted.push(id);
         continue;
       }
-      if (id === "server_install_qualification") {
+      if (id === "server_cli" || id === "server_install_qualification") {
         if (flags.server_install) hosted.push(id);
         continue;
       }

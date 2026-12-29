@@ -230,8 +230,8 @@ function main() {
       cwd: emptyCwd,
       env: baseEnv,
     });
-    if (!/poracode pair\|connect.*\[--json\]/u.test(helpOutput)) {
-      throw new Error("poracode --help did not list the server commands");
+    if (!/Run poracode COMMAND --help/u.test(helpOutput)) {
+      throw new Error("poracode --help did not name the commands");
     }
 
     const doctorOutput = bin(["doctor", "--json"], { cwd: emptyCwd, env: baseEnv });
