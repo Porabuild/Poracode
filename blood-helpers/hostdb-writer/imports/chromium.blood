@@ -137,7 +137,7 @@ priv fn path_of(node: std.json.DocNode) -> str fails { wire.Invalid } {
 // Another process may still have the original open, but nobody may swap this
 // copy for a link.
 priv fn open_copy(path: str) -> hostdb.Db needs { hostdb.Sqlite, std.sys.Fs } fails { hostdb.Fault } {
-    if !std.path.is_abs_in(std.path.host_flavor(), path) { fail refused("Chromium database path must be absolute.") }
+    if !hostdb.is_absolute(path) { fail refused("Chromium database path must be absolute.") }
     let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => fail unread("Chromium database is unavailable.") }
     if stat.kind != std.sys.FileKind.File { fail refused("Chromium database path must be a regular file.") }
     let conn = hostdb.Db.open(path, hostdb.READ_ONLY) catch { hostdb.Fault { .. } => fail unread("Unable to open Chromium database.") }

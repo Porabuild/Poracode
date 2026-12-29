@@ -4557,6 +4557,7 @@
           "blood:a stored image size that no image has does not stop a read",
           "blood:a timer change names the timer of its receipt",
           "blood:a watch change names the watch of its receipt",
+          "blood:an absolute path names one place on its system",
           "blood:an offline snapshot is checked and not changed",
           "blood:an old receipt matches only the revert that it was made for",
           "blood:an unfinished transaction rolls back, and a kept statement can be reused",

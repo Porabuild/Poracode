@@ -74,11 +74,11 @@ priv fn started(generation: str, instance: str, lease: str) -> str {
 
 test "paths compare by their components" {
     if std.os.target() is .Windows {
-        assert is_same_path("C:\\a\\b", "c:/a//b/") && !is_same_path("C:\\a", "D:\\a") && is_absolute("C:\\a") && !is_absolute("a")
+        assert is_same_path("C:\\a\\b", "c:/a//b/") && !is_same_path("C:\\a", "D:\\a") && hostdb.is_absolute("C:\\a") && !hostdb.is_absolute("a")
     } else {
         assert is_same_path("/a/b", "/a//b/") && is_same_path("/a/./b/.", "/a/b") && is_same_path("/", "//")
         assert !is_same_path("/a/b", "a/b") && !is_same_path("/a/b", "/a/c") && !is_same_path("/a/b", "/a/b/c") && !is_same_path("/a/../b", "/b")
-        assert is_absolute("/a") && !is_absolute("a") && !is_absolute("")
+        assert hostdb.is_absolute("/a") && !hostdb.is_absolute("a") && !hostdb.is_absolute("")
     }
 }
 

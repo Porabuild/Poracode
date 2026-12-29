@@ -10,12 +10,6 @@ priv const SAFE_OPEN: i32 = 0x01008000
 priv fn on_windows() -> bool { std.os.target() is .Windows }
 priv fn is_mark(c: u8) -> bool { c == 47 || (c == 92 && on_windows()) }
 
-pub fn is_absolute(path: str) -> bool {
-    if !on_windows() { return path.starts_with("/") }
-    if path.len() >= 3 && path.byte(1) == 58 && is_mark(path.byte(2)) { return true }
-    path.len() >= 3 && is_mark(path.byte(0)) && is_mark(path.byte(1))
-}
-
 // The end of a path without closing separators and `.` components.
 priv fn trimmed(path: str) -> u64 {
     let end = path.len()
@@ -54,7 +48,7 @@ pub fn journal_path(requested: str, owner: hostdb.Db) -> str needs { hostdb.Sqli
     let .Some(root) = directory(hostdb.own(database[0..name_start(database, trimmed(database))])) else { fail hostdb.failed(BAD_PATH) }
     let end = trimmed(requested)
     let start = name_start(requested, end)
-    if !is_absolute(requested) || requested[start..end] != FILE_NAME { fail hostdb.failed(BAD_PATH) }
+    if !hostdb.is_absolute(requested) || requested[start..end] != FILE_NAME { fail hostdb.failed(BAD_PATH) }
     let .Some(place) = directory(hostdb.own(requested[0..start])) else { fail hostdb.failed(BAD_PATH) }
     if !is_same_file(place.stat, root.stat) { fail hostdb.failed(BAD_PATH) }
     let mark = if is_mark(root.path.byte(root.path.len() - 1)) { "" } else if on_windows() { "\\" } else { "/" }
@@ -76,7 +70,7 @@ priv fn components(path: str) -> Vec<str> {
     found
 }
 pub fn is_same_path(a: str, b: str) -> bool {
-    if is_absolute(a) != is_absolute(b) { return false }
+    if hostdb.is_absolute(a) != hostdb.is_absolute(b) { return false }
     let left = components(a)
     let right = components(b)
     if left.len() != right.len() { return false }

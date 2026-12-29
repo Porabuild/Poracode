@@ -111,6 +111,12 @@ test "normalized text stays as it is" (seed: u64) {
     }
 }
 
+test "an absolute path names one place on its system" {
+    for path in ["C:\\a", "c:/a", "\\\\server\\share", "\\\\?\\C:\\a", "//server/share"] { assert is_absolute_in(.Windows, path) }
+    for path in ["/a", "\\a", "C:a", "C:", "a", "", "/"] { assert !is_absolute_in(.Windows, path) }
+    assert is_absolute_in(.Posix, "/a") && !is_absolute_in(.Posix, "C:\\a") && !is_absolute_in(.Posix, "")
+}
+
 test "times and dates" {
     assert format_iso(0) == "1970-01-01T00:00:00.000Z" && format_iso(-1) == "1969-12-31T23:59:59.999Z"
     assert floor_mod(std.i64.MIN, 1000) == 192 && floor_mod(-7, 3) == 2 && floor_mod(7, -3) == -2 && floor_mod(std.i64.MAX, 1000) == 807
