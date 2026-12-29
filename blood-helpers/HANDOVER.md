@@ -1,6 +1,6 @@
 # Blood native helper handover
 
-**With Blood 0.0.25, all 814 obligations that apply to macOS passed in 2,182 paired comparisons.** The Linux and Windows results below are from Blood 0.0.23 and [must be repeated](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 686 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
+**With Blood 0.0.25, all 1,186 mapped obligations of the twelve helpers below passed in 18,054 paired comparisons on commit `8df08af4e09`.** Later changes [must be compared again](#blood-0025-upgrade). The [ledger](parity/ledger.json) includes all 686 discovered Rust tests. The counts apply to the measured contracts and platforms. The comparison found [four Rust bugs](#rust-bugs-found-by-the-comparison-and-fixed), which are fixed. The additional hardening cases explain intentional differences.
 
 The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 Pro on ARM64, which ran these executables under x64 emulation. Native x86-64 Windows hardware and an x86-64 Windows kernel were unavailable on this Apple Silicon host. The WSL pipe tests ran under WSL 1 in an isolated copy. The macOS host and Ubuntu VM ran native arm64 executables. The Intel macOS slices were exercised under Rosetta.
 
@@ -22,18 +22,26 @@ The Windows images are x86-64 PE32+. The available SwiftVM image is Windows 11 P
 
 The workspace moved from Blood 0.0.23 to 0.0.25. Remaining compiler and linker workarounds are in [upstream/INDEX.md](upstream/INDEX.md).
 
-**What was measured.** The macOS results, digests and [receipts](parity/evidence/darwin/) in this document are from Blood 0.0.25 on macOS 27.2 arm64:
+**What was measured.** The results, digests and [receipts](parity/evidence/) of these helpers are from Blood 0.0.25. On the measured commit `check_parity.py --recorded` passed for every system.
 
-- `scripts/build.py --verify` passed: check, zero lint findings, 71 guarded tests, 18 seeded properties at 150 seeds, and 14 fuzz tests at 250 cases.
-- `scripts/differential_verify.py` passed 2,182 paired comparisons. `check_parity.py --platform darwin` verified 814 of 814 obligations.
-- `scripts/macos_universal.py`, `scripts/hardening.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed for both architectures.
+| System                              | Guarded tests | Properties, 150 seeds | Fuzz tests, 250 cases | Paired comparisons | Obligations |
+| ----------------------------------- | ------------: | --------------------: | --------------------: | -----------------: | ----------: |
+| macOS 27.2 arm64                    |            71 |                    18 |                    14 |              2,182 |         814 |
+| Ubuntu 24.04.5 arm64                |            93 |                    20 |                    20 |             13,133 |       1,045 |
+| Windows 11 Pro ARM64, x64 emulation |            79 |                    20 |                    16 |              2,739 |         935 |
 
-**What must be repeated.** The Linux and Windows receipts and digests are still from Blood 0.0.23, so `check_parity.py --recorded` and two tests of `test_check_parity.py` report them as stale. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons there.
+- `scripts/hardening.py` passed on every system. `scripts/macos_universal.py`, `scripts/host_stack.py --stage` and the packaging path of `scripts/build-blood-helpers.py` passed on macOS. The staged host test was not repeated on Linux and Windows.
+- The Linux and Windows runs used disposable SwiftVM clones, which were deleted. The WSL scenarios ran under WSL 1.
+- On Windows the `pty.detached` case first failed twice in the Rust program. Windows ends a killed child shortly after its owner exits: in 12 of 257 runs the child was still there, for up to 3.1 ms. Blood had none in 257 runs. The case now waits for up to one second on Windows.
+- `hardening.py` first failed on Windows while it deleted its build folder, because Blood 0.0.25 marks cached objects read-only. All checks had passed by then.
+
+**What must be repeated.** These receipts describe commit `8df08af4e09`. The storage writer and #1920 changed shared scripts and sources afterwards, so `check_parity.py --recorded` and `test_check_parity.py` report the receipts as stale. They are recorded again once, after the pull requests that change the same files are merged. CI builds all four targets with 0.0.25 and compares their handshakes, linkage and image formats. It does not run the guarded tests or the paired comparisons of these helpers.
 
 **What changed in the sources.**
 
-- `EPERM` is now `IoKind.NotPermitted`. It was `Denied`, and a `_` arm hid the change. `poracode-git-helper` lost the `EACCES` code of a refused program and reported "Invalid argument" for a folder that the macOS privacy settings protect. `poracode-wslexec` had the same gap. Both now return the texts of Rust. The `exec-refused` case covers four requests. The `wslexec` test ran on macOS with its other system calls stubbed.
+- `EPERM` is now `IoKind.NotPermitted`. It was `Denied`, and a `_` arm hid the change. `poracode-git-helper` lost the `EACCES` code of a refused program and reported "Invalid argument" for a folder that the macOS privacy settings protect. `poracode-wslexec` had the same gap. Both now return the texts of Rust. The `exec-refused` case covers four requests.
 - On macOS, `poracode-git-helper` reported `EACCES` for a missing program when `PATH` contained a folder that it cannot search. Rust reports `ENOENT`. The `exec-closed-path` case covers it. Blood 0.0.23 had the same difference.
+- The error texts of `poracode-wslexec` and `poracode-wslfs` were empty when the programs were built against glibc, because `strerror_r` differs there. The released programs use musl and were not affected.
 - Windows builds select the static runtime through a compiler driver, because Blood 0.0.25 removes `CCC_OVERRIDE_OPTIONS`. See [the note](upstream/blood/004-static-msvc-crt.md).
 - The ownership check refused a correct indexed store in `common/serde.blood`. See [the note](upstream/blood/001-view-escapes-indexed-store.md).
 
@@ -62,7 +70,7 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 | credstore          | 1               | 0.1.0          |         13 |     29 |   108 |    109 |     107 |
 | usage-scanner      | 2, cache 3      | 0.1.0          |         36 |     66 |   679 |    679 |     677 |
 | relay-server       | 3               | 0.1.0          |         67 |    115 |    36 |     36 |      36 |
-| git-helper         | 6               | 0.8.7          |         95 |    154 |   206 |    204 |     204 |
+| git-helper         | 6               | 0.8.7          |         95 |    154 |   206 |    205 |     204 |
 | mcp-relay          | 2025-11-25      | 0.4.0          |        117 |    186 |   269 |    269 |     273 |
 | execd              | 5, inventory 6  | 0.5.0          |        177 |    286 |   136 |    136 |     185 |
 | hook               | 1               | 0.1.0          |         26 |     48 |   673 |    673 |     673 |
@@ -71,7 +79,7 @@ The size of a single program changed between 0% and -3.2%. "Level" means that th
 | wslexec            | 1, continuity 2 | 0.1.0          |        110 |    177 |     - |  8,046 |       - |
 | service-launcher   | 2               | 1.0.0          |          0 |     12 |     - |      - |     225 |
 | pty-job-owner      |                 | 1.0.0          |          0 |     24 |     - |      - |     284 |
-| **Total**          |                 |                |        686 |  1,186 | 2,182 | 13,132 |   2,739 |
+| **Total**          |                 |                |        686 |  1,186 | 2,182 | 13,133 |   2,739 |
 
 The mapped column counts individual obligations, including each discovered Rust test. The platform columns count paired workloads. A workload can exercise several envelopes or error codes. The ledger requires the original binary tests by name and reports library-only cases through matching external scenarios. The credential operations are `seal`, `unseal`, `delete`, `status` and the restricted macOS `write_generic_password`.
 
@@ -82,49 +90,49 @@ The hashes below identify the qualified release executables before application s
 | Target          | Helper             | Blood SHA-256                                                      |
 | --------------- | ------------------ | ------------------------------------------------------------------ |
 | macOS arm64     | credstore          | `5444f0a9bae7c46be518d625fa36f41a64c111149db2f4c14b0ee05f5f3ff3f2` |
-| Linux arm64     | credstore          | `65f8168b1c84acdf29f151c3169e535192b3a02b5a176394b175d38aba7866dc` |
-| Windows x64     | credstore          | `9a6c1d0867ae20cb457594a918a6b006a0a0783762f05c1235ba9c814bf4478d` |
+| Linux arm64     | credstore          | `b74ce18ae0a6f5a56738cb60ab6d9adff655d548ad3a1e185699574650d1c5a9` |
+| Windows x64     | credstore          | `134e083cc6ab090bd4268b725314e9de3c888ca86f22d7ca02ae505577e6d523` |
 | macOS x64       | credstore          | `a14827aadba1703fdd538b9beadd1966c48e36723736e3e0005d531b30d6d72b` |
 | macOS universal | credstore          | `7094da6dabddba3787a717bb307c9194a8e1f889545938276b54aa27a5da030d` |
 | macOS arm64     | usage-scanner      | `44784498144e99ac884d979dc481e8b117e5e2302204e2a15db3b15ac987cebe` |
-| Linux arm64     | usage-scanner      | `fdc734c66a0c8d89dbb994daa39b53cad216750ef854aa19edf1606020ccc5a4` |
-| Windows x64     | usage-scanner      | `559386c9062418d11ec2e018caeb25ccd27edae500ea733ad33a8631fb36635b` |
+| Linux arm64     | usage-scanner      | `767869610f1ccda705027eb822c7ca625a5cac1eaf1185fda0b6913137849de4` |
+| Windows x64     | usage-scanner      | `09fd6c22be94de035d52cbafb54c945466c28774667b613917b4c37b9450bae9` |
 | macOS x64       | usage-scanner      | `92bbdf7d891cc9a5d667e1fe9baa0cf30117478abeb22d8f12d33fd3846a766a` |
 | macOS universal | usage-scanner      | `19dca391fa42d28c8b5b4863d16ef94d443aa64206862cf5d98fa334afdee44f` |
 | macOS arm64     | relay-server       | `b2c84d59bf462b76aa323d1d0efcb47a31e7726ef509748de32b5cfbaaa9ade9` |
-| Linux arm64     | relay-server       | `fd283cbfd362b12da56f1e22ee5239def1544f4bc6880905e75be1be256752f0` |
-| Windows x64     | relay-server       | `47074373ae7b46e0d964414e88aa333880486cdb10c33c88b753406dde9cc359` |
+| Linux arm64     | relay-server       | `bd9ed4ce38030da005f3bc4006909fe5a14ff7c939274d5691da790bb6999513` |
+| Windows x64     | relay-server       | `d38a741c3a8469121e1a8d11d3a9cd2be7fd183373313fafb2167181b6fb7356` |
 | macOS x64       | relay-server       | `f66fa9957983ff210d00cad24b6b6a6638a8c9c85a311b15b57ae832eb546bed` |
 | macOS universal | relay-server       | `ae5b9866fe87f4bd72fcc1f986b0b94f9f3a734d7b0308b858f4ec79588048f9` |
 | macOS arm64     | git-helper         | `f2356884f64c9fe2990735a8c36c446f1ae74bd5b87daf3f2961ff96de12e11b` |
-| Linux arm64     | git-helper         | `7d212e1f2906efdaf28abc742259a98d4ecfd69dccd081eec087d2505b9ef403` |
-| Windows x64     | git-helper         | `3b1967a1e358a38cf97917e78a85ec20daae9f57515f248f494b4831ff0233b5` |
+| Linux arm64     | git-helper         | `bfef4f0dadef500a127e02850099aabf796e968cfd483d38f5d510f69b65901d` |
+| Windows x64     | git-helper         | `e8744b850972f2b289fc7341e5e89ba2358fcdf1ae0061ee9d3d1e2e2faa35b6` |
 | macOS x64       | git-helper         | `d602cb7edb933f09c4ae6de888a8136b06ccea75b85dbcd72314cc4918aba8d6` |
 | macOS universal | git-helper         | `3d31262db6ab5c9f146563143adfbd3b42a46de304514974e3bc35192fe56a5b` |
 | macOS arm64     | mcp-relay          | `d15e45b2bbfd2924687cb3512294e0be587c016687a636fa3fe7f8229550a941` |
-| Linux arm64     | mcp-relay          | `95a978e90185ecd40e780bca75d93fa59aa2a7e58d1c93a465320948f6f9933e` |
-| Windows x64     | mcp-relay          | `adce4c666a6338c9306e9034ea0c4ebbe0f15efcef6fcf452f90498023e312ad` |
+| Linux arm64     | mcp-relay          | `87812567d8a69a67c785d7ff1c496fc13ebf0bc495acfe1e71375887bf968dd3` |
+| Windows x64     | mcp-relay          | `ed3be72017e4092d6ec44f7044bb3d1e1060ec65bec16b5603c836be426aabbe` |
 | macOS x64       | mcp-relay          | `8126e2d081c7b2c3984eddca254621a75d622bc3ca220ac8671b5ca688589f5e` |
 | macOS universal | mcp-relay          | `2d2184736559cff461fd2651519b9df6bc8cfee95305c8abbb2b598153260755` |
 | macOS arm64     | execd              | `0ffeb9617215fd4aa6eabb83050b71e1a3b86919ed6c92de2d1e086cd3131cee` |
-| Linux arm64     | execd              | `4a017977ad7ae0876568e654c49deba002bbe2fe97ecdc18dede784ffbeb4a3a` |
-| Windows x64     | execd              | `cbe380142a8346b1bbf892d13af54c0b6bb9d51c54853f1eeefd2c9e924d5376` |
+| Linux arm64     | execd              | `7c5020b50bc4c084d1d15aa6570c361239e2674c72a068d813a7054a5b3b143c` |
+| Windows x64     | execd              | `d513e51850568ba00d82c9e1196fa839139b2b03bcd44e0f9c590cdac934fc2d` |
 | macOS x64       | execd              | `efb8d5a53a15ed8ed1df3476bb23404ce010ff24905846ad62a86de6ace1bc06` |
 | macOS universal | execd              | `025db9a281d6d5aa1eed2657bf9cb613b7e8249fa1b9bc77f1cfe6e68f4104ec` |
 | macOS arm64     | hook               | `3366f81da1a1532bd1c2c8958563f4cdbd6dc1210ff34e621a243e7978d64322` |
-| Linux arm64     | hook               | `2343f5a41bb43f8564b00b720aa961b4e73656e729a19903c7d39f879e60716d` |
-| Windows x64     | hook               | `af547870084c58699362328ad433f48835c2baacd94558c2f88d77e0333904d9` |
+| Linux arm64     | hook               | `dc5abdab22ad6b1ba61b1375d167a4b5d70e41d63c47c0fef60fdbf1860de1ef` |
+| Windows x64     | hook               | `6c6d562ddf9726eba0b4b68007de6635dcf0c34c759fb7a3c42974bf9e150fa0` |
 | macOS x64       | hook               | `26c9a152434f33fb6e0bebfb325985745bfca0f1409f3c2e90eca04330784dba` |
 | macOS universal | hook               | `a6a49dc19750a9413337e675a2097c7f4f99e37c7dcf70cc0fda17fdd80df7a3` |
 | macOS arm64     | chrome-native-host | `5901a9b353a28331c774f73da22877f7dcb43e4ba30ba2c29ce35be7f79f79dd` |
-| Linux arm64     | chrome-native-host | `f3b7b5f6f1344dbc52220e7162cf767944833efd527c028d5157f8af8f1eb58b` |
-| Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
+| Linux arm64     | chrome-native-host | `8956b3003e4d05f3d43b43cb502bce5ccf5355cc2021f1f495ec314b84a4604a` |
+| Windows x64     | chrome-native-host | `d91fd97d3f9f9785dccf33b0d89d1181334418181dfca49753e47b563ad01f84` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
-| Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
-| Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |
-| Windows x64     | pty-job-owner      | `f10b806f20e0f7ab1a19b6f1661e9d4e906949d3c5286ba0682ea23cb13c1e11` |
+| Linux arm64     | wslfs              | `1c20a1c7a9df44d6313ff977ed63292572c3f53f129ab33a98dec45b4b19a5d8` |
+| Linux arm64     | wslexec            | `d45d669dcd889c80f8480ce67321098d1e75d11d415c77878a584aec3ae6605f` |
+| Windows x64     | service-launcher   | `cc8b4857363f453f4c1aea56f4c6956137949d8f804b984cab3397402af4181d` |
+| Windows x64     | pty-job-owner      | `71fad56975e8051dd755fcf97da68159200276b338be86c07ff72357c556fac9` |
 
 ## Rust bugs found by the comparison and fixed
 
@@ -161,7 +169,7 @@ These results cover the helper sources and test drivers in this commit. The rece
 | Ubuntu 24.04.5 arm64       | Nine static musl executables and a GNU/Linux executor | Private D-Bus and GNOME Keyring plus deterministic `secret-tool` fixture | OpenSSL 3 and static OpenSSL-backed libcurl | Passed with the build library path removed                                            |
 | Windows 11 Pro ARM64 guest | Static MSVC x64 PE32+ under emulation                 | DPAPI                                                                    | BCrypt and static Schannel libcurl          | Passed with `execd-v1.exe`. Real WSL 1 stdin and retirement tests passed              |
 
-- The first qualification ran Blood 0.0.23 on each system. The macOS results were [replaced by Blood 0.0.25](#blood-0025-upgrade). Each workspace passed `blood check` and `blood lint` with zero findings. The guarded tests numbered 70 on macOS, 91 on Linux and 78 on Windows, with 18, 20 and 20 seeded properties at 150 seeds each. The fuzz drivers of every applicable helper ran 250 cases per test. All release binaries built on every system.
+- The first qualification ran Blood 0.0.23 on each system. Its results were [replaced by Blood 0.0.25](#blood-0025-upgrade). Each workspace passed `blood check` and `blood lint` with zero findings. The guarded tests numbered 70 on macOS, 91 on Linux and 78 on Windows, with 18, 20 and 20 seeded properties at 150 seeds each. The fuzz drivers of every applicable helper ran 250 cases per test. All release binaries built on every system.
 - The [parity checker](parity/check_parity.py) verified **1,184 of 1,184** obligations across all applicable platforms. The per-system totals were 812 on macOS, 1,044 on Linux and 935 on Windows. The 28 [receipts](parity/evidence/) identify matching release files, the Rust owner, input fingerprints and every paired case. Live checks compared every hello frame or version line byte for byte, including the executor's inventory handshake.
 - `python3 scripts/differential_verify.py` selected real release binaries. The checker binds the executable hashes of the six programs that a host starts itself to the run that started them together.
 - The original Rust executable tests ran unchanged against each implementation. The macOS, Linux and Windows counts are the `upstream.` cases in the receipts. The relay's Rust loopback tests call its library directly. Its paired driver instead uses the release programs and dedicated release builds for the short-deadline fixtures. The service launcher and the job owner have no Rust tests of their own. Their obligations come from their command lines, replies and environment rules.
@@ -353,11 +361,12 @@ cp -R /usr/include/linux /usr/include/asm-generic "/usr/include/$cpu-linux-gnu/a
   export "CFLAGS_${cpu}_unknown_linux_musl=-I$scratch/kernel -O2 -fPIC"
   upper="$(printf %s "$cpu" | tr '[:lower:]' '[:upper:]')"
   export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc"
-  cargo build --locked --release --target "$triple" -p poracode-git-helper
+  cargo build --locked --release --target "$triple" -p poracode-git-helper -p poracode-execd
   deps="$CARGO_TARGET_DIR/$triple/release/build"
   cp -R "$deps"/libgit2-sys/*/out/include/git2* "$M/include/"
   cp "$deps"/libgit2-sys/*/out/build/libgit2.a "$deps"/libz-sys/*/out/lib/libz.a "$M/lib/"
   cp "$deps"/libz-sys/*/out/include/z*.h "$M/include/"
+  cp "$deps"/libsqlite3-sys/*/out/libsqlite3.a "$M/lib/"
 )
 ulimit -Sn 131072
 python3 scripts/build.py --verify --linux-musl-prefix "$M"
@@ -408,6 +417,75 @@ python scripts/hardening.py
 Blood 0.0.25 normally passes DLL runtime arguments to Clang. The build driver selects the [static runtime](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library?view=msvc-170) through a [small compiler driver](scripts/windows_clang.c), which sets `CCC_OVERRIDE_OPTIONS` for exactly those flags. Blood 0.0.25 removes that variable when it is set outside the driver. The affected C adapters undefine `_DLL` before including the CRT headers. That aligns their import declarations with the static libraries and resolves linker warning LNK4217. The build uses a separate object cache, verifies x64 PE headers and inspects every final import table with `dumpbin /DEPENDENTS`. Build libgit2, zlib, SQLite and cURL with the same static runtime. An archive compiled for the DLL runtime can retain unresolved `dllimport` references.
 
 A separate Ubuntu test distribution was imported as WSL 1 according to [Microsoft's WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) in a disposable copy of the QA VM. The WSL installer passed its Microsoft Authenticode signature and release SHA-256 checks. The Ubuntu base archive passed the signed Ubuntu checksum checks. The original QA guest's optional features were left unchanged.
+
+## Storage writer (`hostdb-writer`)
+
+`blood-helpers/hostdb-writer` is a second implementation of `native/hostdb-writer`: the 83 schema migrations, 225 storage operations over `--batch` and `--serve`, compaction, session export, thread transfer and the browser import. **Rust stays the default.** The host links the Rust writer as a library, and the desktop starts `resources/hostdb-writer` for a browser import. The Blood program ships under `resources/blood-helpers/hostdb-writer`, and nothing starts it.
+
+**Both writers use the same data.** Each opens a database of any schema version that the other left behind, writes the same bytes, and refuses a newer version without touching the file. Only a transfer package differs: its gzip stream comes from another zlib, so packages are compared by their content and imported by both writers.
+
+### Calling it from Blood
+
+The program in `cli/` only reads arguments. A Blood host can call the modules in its own process:
+
+| Entry                                                                  | Use                                                             |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `hostdb.migrations.open_and_migrate(path)`                             | Open a database for the host and bring it to the current schema |
+| `hostdb.migrations.validate_profile(conn)`                             | Refuse a schema that differs from the expected one              |
+| `hostdb.ops.execute(conn, op, params)`                                 | Every operation, with the parameters and results of the wire    |
+| `hostdb.writes.RuntimeEpoch`, `subscribe_activity`, `activity_changes` | State that `--serve` keeps between requests                     |
+| `hostdb.custody.ManagedSession`                                        | The execution custody journal for the host                      |
+| `hostdb.exports.export_session`, `hostdb.imports`                      | The file formats                                                |
+
+`hostdb.Engine` bundles the services that these need. A connection belongs to one thread. Some entries wait for that host and have only tests today, so [blood-lint.json](blood-lint.json) allows `unwired_export`.
+
+### Verification
+
+`python3 scripts/verify_hostdb_writer.py [part ...]` starts both programs with the same input and compares replies, exit codes, stored rows and files. On macOS arm64 it made **153,201 comparisons in 1,633 cases** without a difference. CI runs it on all four targets (`scripts/build-blood-helpers.py --verify-hostdb`).
+
+Windows runs less, because programs start slowly there. It upgrades from fewer versions and runs the custody cases in one server mode. It skips what the system lacks: arguments that are not text, a file size limit, links, pipes as files, folders without write permission, and closed standard streams.
+
+- **Migrations:** databases of every version, empty and with four sets of data, in both directions. Also damaged version markers, a full disk, a busy database, and several writers that create one file at the same time.
+- **Operations:** every case runs in both server modes. A full run fails unless 223 of the 225 operations are accepted at least once. `migrate` and `stage_thread_transfer` have checks of their own.
+- **Library:** the guarded tests cover what no request can show, such as an interrupted migration.
+- **Tables:** `nfkc_tables.py`, `hostdb_word_tables.py` and `hostdb_pricing.py` generate the Unicode, pattern and price data from the locked Rust crates and sources. `hostdb_letter_tables.py` checks that both toolchains agree on letters and numbers.
+
+The comparison found 17 defects in the Rust writer, which are fixed there in #1920. Both writers have the correct behavior, and the comparison needs a Rust writer with these fixes.
+
+### Speed and memory
+
+Medians of nine interleaved runs of `scripts/hostdb_benchmark.py` on an Apple M5 Pro while other work was running. The Rust writer already has the same faster queries as this one. The program has 5,952,115 bytes, and the Rust one 9,061,072.
+
+| Work                            | Rust ms | Blood ms | Blood / Rust | Rust MiB | Blood MiB |
+| ------------------------------- | ------: | -------: | -----------: | -------: | --------: |
+| handshake                       |    10.2 |      7.2 |         0.71 |        3 |         3 |
+| new database, 83 migrations     |    35.3 |     33.9 |         0.96 |        8 |         7 |
+| open a current database         |    10.6 |     10.3 |         0.97 |        6 |         6 |
+| index 4,000 messages for search |   234.2 |    180.3 |         0.77 |       10 |        10 |
+| 4,000 runtime events            |   144.9 |    115.0 |         0.79 |        9 |         8 |
+| 3,000 settings                  |    87.5 |     90.7 |         1.04 |        7 |         7 |
+| thread list, 2,000 threads      |    46.9 |     30.5 |         0.65 |       23 |        11 |
+| transcript, 6,000 items         |    80.7 |     55.6 |         0.69 |       44 |        33 |
+| transcript pages                |    39.1 |     24.7 |         0.63 |       10 |         9 |
+| conversation search             |    54.2 |     53.9 |         1.00 |       10 |        10 |
+| export a session                |    70.3 |     34.4 |         0.49 |        8 |         8 |
+
+Search reads the index in the order of the results and ends at its limit. In a history of 60,000 messages a common word takes 1 ms, and before it took 200 ms, because SQLite sorted every match. Keep these rules for a repeated query:
+
+- Write a limit and a flag into the SQL text. SQLite plans with their values, so it compiles a cached statement again whenever one of them is bound.
+- Order search results by the row of `conversation_search_fts`, not by the id of the document.
+- Ask once for all threads or items which ones have extra rows, and then read only these.
+
+A JSON object compares up to 16 names one by one and has an ordered index above that. Its names come from tools and imported files. `Map` hashes without a seed, so 40,000 chosen names that collide took seconds.
+
+### Known limits
+
+- **A new migration needs both writers.** A schema change in `native/hostdb-writer` fails the Blood job until `blood-helpers/hostdb-writer/migrations` has it too.
+- **A new or renamed Rust test needs a ledger row.** The comparison fails until `parity/ledger.json` names the cases that cover it, and a full run fails when one of these cases did not run. A changed operation is only noticed when a case sends a request that shows the difference, so add that case too.
+- **New prices need a regeneration.** After a change of `usage_pricing.json`, run `python3 blood-helpers/scripts/hostdb_pricing.py`. The comparison fails until then. The other generators are checked the same way.
+- An upgrade is refused with `malformed JSON` when the stored settings of a thread are damaged. Both writers do this. A trigger of the stored schema causes it, so the fix needs a new schema version.
+- Other maps use `Map` with names from the database, such as thread and item ids. Chosen ids that collide can still make a request slow, but not wrong.
+- An import holds the transcript in memory once, in both writers, because SQLite does.
 
 ## Host paths
 

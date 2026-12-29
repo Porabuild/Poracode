@@ -54,7 +54,11 @@ int64_t pc_wx_stdout(void) {
 }
 
 int64_t pc_wx_error(int32_t code, uint8_t *out, size_t cap) {
-    return strerror_r(code, (char *)out, cap) ? 0 : (int64_t)strnlen((char *)out, cap);
+    // strerror_r differs between glibc and musl. strerror is thread-safe in both.
+    const char *text = strerror(code);
+    size_t size = strnlen(text, cap);
+    memcpy(out, text, size);
+    return (int64_t)size;
 }
 
 static int address(struct sockaddr_un *out, const uint8_t *path, size_t size) {

@@ -1,0 +1,99 @@
+namespace hostdb.custody
+
+priv fn is_wal(db: hostdb.Db, sql: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    std.text.ascii_lower_str(db.text(sql, [])?) == "wal"
+}
+priv fn check_version(version: i64) fails { hostdb.Fault } {
+    if version < 0 || version > VERSION { fail hostdb.failed("Unsupported execution custody schema version: $version") }
+}
+priv fn check_integrity(db: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if db.text("PRAGMA quick_check", [])? != "ok" { fail hostdb.failed("Execution custody database integrity check failed") }
+}
+
+// Check a journal that no host uses, and change nothing. The offline import of
+// hostd admits a journal only after the same checks as the live one.
+pub fn check_snapshot(db: hostdb.Db) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    try {
+        let version = schema_version(db)?
+        check_version(version)?
+        check_integrity(db)?
+        let _ = check_schema(db, version)?
+        check_records(db, version)?
+        version
+    } catch { hostdb.Fault { message, .. } => fail hostdb.failed(message) }
+}
+
+// Take the journal over for a new owner. Every older controller is fenced by
+// the new epoch, and what it left open needs reconciliation.
+pub fn open(owner: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let path = journal_path(requested_path(params)?, owner)?
+    let owner_generation = uuid_or(params, "ownerGeneration", "Execution custody owner generation is required")?
+    let writer_generation = uuid_or(params, "writerGeneration", "Execution custody writer generation is required")?
+    let db = open_private(path)?
+    defer db.close()
+    db.batch("PRAGMA foreign_keys='ON'")?
+    // Refuse an unsupported or damaged file before anything in it changes.
+    let version = schema_version(db)?
+    check_version(version)?
+    check_integrity(db)?
+    let cookie = check_schema(db, version)?
+    if !is_wal(db, "PRAGMA journal_mode")? {
+        check_records(db, version)?
+        if !is_wal(db, "PRAGMA journal_mode = WAL")? { fail hostdb.failed("Execution custody requires WAL") }
+    }
+    db.batch("PRAGMA synchronous='FULL'")?
+    db.begin()?
+    defer db.finish()
+    // Another connection may have changed the schema since the check.
+    if schema_cookie(db)? != cookie || schema_version(db)? != version { fail hostdb.failed("Execution custody schema changed during admission") }
+    check_records(db, version)?
+    upgrade_from(db, version)?
+    if version != VERSION { let _ = check_schema(db, VERSION)? }
+
+    let known = false
+    let root = ""
+    let epoch: i64 = 0
+    {
+        let rows = db.query("SELECT root_id,root_epoch FROM execution_authority WHERE id=1", [])?
+        defer rows.end()
+        if rows.next()? { known = true; root = rows.text(0)?; epoch = rows.int(1)? }
+    }
+    if !known { root = hostdb.new_uuid()? }
+    if epoch < 0 || epoch >= hostdb.MAX_SAFE { fail hostdb.failed("Execution custody epoch exhausted") }
+    epoch += 1
+    let instance = hostdb.new_uuid()?
+    let now = hostdb.now_ms()
+    if known {
+        let _ = db.run("UPDATE execution_authority SET root_epoch=?1,authority_instance_id=?2,owner_generation=?3,writer_generation=?4,updated_at=?5 WHERE id=1",
+            [.Int(epoch), .Text(instance), .Text(owner_generation), .Text(writer_generation), .Int(now)])?
+    } else {
+        let _ = db.run("INSERT INTO execution_authority VALUES (1,?1,?2,?3,?4,?5,?6,?6)",
+            [.Text(root), .Int(epoch), .Text(instance), .Text(owner_generation), .Text(writer_generation), .Int(now)])?
+    }
+    let _ = db.run("INSERT INTO execution_epochs VALUES (?1,?2,?3,?4,?5,?6)",
+        [.Int(epoch), .Text(root), .Text(instance), .Text(owner_generation), .Text(writer_generation), .Int(now)])?
+    settle_open_work(db, now)?
+    quarantine_conflicts(db, now)?
+    if version == 3 { migrate_rejected(db, root)? }
+    db.commit()?
+    let result = hostdb.J.object()
+    result.set_text("rootId", root)
+    result.set("rootEpoch", .Int(epoch))
+    result.set_text("authorityInstanceId", instance)
+    result.set_text("ownerGeneration", owner_generation)
+    result.set_text("writerGeneration", writer_generation)
+    result.set("schemaVersion", .Int(VERSION))
+    result
+}
+
+// A launch that was never dispatched is over. Anything that may have reached
+// an executor waits for its inventory.
+priv fn settle_open_work(db: hostdb.Db, now: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = db.run(r#"UPDATE execution_claims SET state='retired',desired_state='retire',updated_at=?1 WHERE execution_generation_id IN
+        (SELECT execution_generation_id FROM execution_operations WHERE kind='launch' AND state='prepared')"#, [.Int(now)])?
+    let _ = db.run(r#"UPDATE execution_operations SET state='rejected',updated_at=?1 WHERE state='prepared' AND execution_generation_id IN
+        (SELECT execution_generation_id FROM execution_claims WHERE state='retired')"#, [.Int(now)])?
+    let _ = db.run(r#"UPDATE execution_operations SET state=CASE WHEN state='prepared' THEN 'rejected' ELSE 'ambiguous' END,updated_at=?1
+        WHERE kind='re-adopt' AND state IN ('prepared','dispatching','acknowledged')"#, [.Int(now)])?
+    let _ = db.run("UPDATE execution_claims SET state='reconciling',updated_at=?1 WHERE state IN ('running','exit_observed')", [.Int(now)])?
+}

@@ -1,0 +1,168 @@
+namespace hostdb.reads
+
+priv const DAY: i64 = 86400000
+
+// Days, offsets and counts come from the caller or from stored events. A release
+// build of the Rust writer wraps when they run over, and so does every function
+// with this mark. A trap would end the host that uses this library.
+
+@overflow(wrap)
+pub fn local_day(at: i64, offset: i64) -> i64 { hostdb.floor_div(at + offset * 60000, DAY) }
+@overflow(wrap)
+priv fn local_hour(at: i64, offset: i64) -> i64 {
+    let rest = (at + offset * 60000) % DAY
+    (if rest < 0 { rest + DAY } else { rest }) / 3600000
+}
+// The calendar of the core traps in the first second of the smallest time. The
+// next second is on the same day.
+priv fn after_first_second(at: i64) -> i64 { std.num.max(at, std.i64.MIN + 1000) }
+
+// Counters keep the order in which their keys first appeared. That order
+// decides between equal counts, also after an incremental read.
+@overflow(wrap)
+priv fn count(mut counts: Map<str, i64>, key: str, by: i64) {
+    let i = counts.ensure_str(key, 0)
+    counts.with_value_mut(i) { mut n => n += by }
+}
+@overflow(wrap)
+priv fn count_number(mut counts: Map<i64, i64>, key: i64, by: i64) {
+    let i = counts.ensure(key, 0)
+    counts.with_value_mut(i) { mut n => n += by }
+}
+priv fn count_all(mut counts: Map<str, i64>, more: Map<str, i64>) {
+    let numbers = more.values_view()
+    let keys = more.keys_view()
+    for i in 0..keys.len() { count(mut counts, keys[i], numbers[i]) }
+}
+
+pub struct Action { count: i64 = 0, providers: Map<str, i64> = Map.new(), models: Map<str, i64> = Map.new() }
+
+// The activity of one provider on one local day, or a sum of such buckets.
+pub struct Activity {
+    pub day: i64 = 0, pub provider: Option<str> = .None, threads: i64 = 0, modes: Map<str, i64> = Map.new(), messages: i64 = 0, goals: i64 = 0,
+    turns: i64 = 0, longest: i64 = 0, turn_time: i64 = 0, hours: Map<i64, i64> = Map.new(), models: Map<str, i64> = Map.new(), fast: i64 = 0,
+    effort_turns: i64 = 0, efforts: Map<str, i64> = Map.new(), skills: Map<str, i64> = Map.new(), skills_used: i64 = 0, workflows: i64 = 0,
+    subagents: i64 = 0, tool_calls: i64 = 0, servers: Map<str, i64> = Map.new(), actions: Map<str, Action> = Map.new()
+}
+
+priv struct Event {
+    at: i64, kind: str, provider: Option<str>, model: Option<str>, mode: Option<str>, fast: bool, effort: Option<str>, name: Option<str>, value: i64
+}
+@overflow(wrap)
+priv fn add_action(mut a: Activity, e: Event, kind: str) {
+    let i = a.actions.ensure_str(kind, Action {})
+    a.actions.with_value_mut(i) { mut action =>
+        action.count += 1
+        if filled(e.provider) is .Some(provider) { count(mut action.providers, provider, 1) }
+        if filled(e.model) is .Some(model) { count(mut action.models, model, 1) }
+    }
+}
+@overflow(wrap)
+priv fn add_event(mut a: Activity, e: Event, offset: i64) {
+    let name = hostdb.loose_trim(e.name ?? "").to_owned()
+    match e.kind {
+        "thread_started" => {
+            a.threads += 1
+            count(mut a.modes, if (e.mode ?? "") == "chat" { "chat" } else { "cli" }, 1)
+        },
+        "message" => { a.messages += 1 },
+        "goal" => { a.goals += 1 },
+        "turn" => {
+            let time = std.num.max(e.value, 0)
+            a.turns += 1
+            a.longest = std.num.max(a.longest, time)
+            a.turn_time += time
+            count_number(mut a.hours, local_hour(e.at, offset), 1)
+            if filled(e.model) is .Some(model) { count(mut a.models, model_key(e.provider, model), 1) }
+            if e.fast { a.fast += 1 }
+            if filled(e.effort) is .Some(effort) {
+                a.effort_turns += 1
+                count(mut a.efforts, effort, 1)
+            }
+        },
+        "skill" => {
+            if name.is_empty() || hostdb.lowercase(name) == "skill" { return }
+            count(mut a.skills, name, 1)
+            a.skills_used += 1
+        },
+        "workflow" => { a.workflows += 1 },
+        "subagent" => { if hostdb.lowercase(name) == "workflow" { a.workflows += 1 } else { a.subagents += 1 } },
+        "mcp" => {
+            if name.is_empty() || is_generic_server(name) || is_generic_server(server_label(name)) { return }
+            a.tool_calls += 1
+            if hostdb.lowercase(name) != "codex_apps" { count(mut a.servers, name, 1) }
+        },
+        "ai_commit" => add_action(mut a, e, "commit"),
+        "ai_pr" => add_action(mut a, e, "pr"),
+        "ai_conflict" => add_action(mut a, e, "conflict"),
+        _ => {}
+    }
+}
+
+@derive(Copy)
+pub struct Account { count: i64, first: i64 }
+pub struct Core { accounts: Map<str, Account> = Map.new(), buckets: Map<str, Activity> = Map.new() }
+
+// Add the events after the row `after` up to the row `last`.
+@overflow(wrap)
+pub fn Core.fold(mut c: Core, conn: hostdb.Db, after: i64, last: i64, offset: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    {
+        let r = conn.query("SELECT provider, COUNT(*) AS count, MIN(id) AS firstId FROM usage_events WHERE id > ? AND id <= ? AND provider IS NOT NULL AND provider != '' GROUP BY provider",
+                           [.Int(after), .Int(last)])?
+        defer r.end()
+        while r.next()? {
+            let provider = r.text(0)?
+            let more = r.int(1)?
+            let i = c.accounts.ensure(provider, Account { count: 0, first: r.int(2)? })
+            c.accounts.with_value_mut(i) { mut account => account.count += more }
+        }
+    }
+    let r = conn.query("SELECT ts, kind, provider, model, mode, fast, effort, name, value FROM usage_events WHERE kind IN ('thread_started', 'turn', 'message', 'goal', 'skill', 'workflow', 'subagent', 'mcp', 'ai_commit', 'ai_pr', 'ai_conflict') AND id > ? AND id <= ? ORDER BY id",
+                       [.Int(after), .Int(last)])?
+    defer r.end()
+    while r.next()? {
+        let e = Event { at: r.int(0)?, kind: r.text(1)?, provider: r.text_opt(2)?, model: r.text_opt(3)?, mode: r.text_opt(4)?, fast: r.int(5)? == 1,
+                        effort: r.text_opt(6)?, name: r.text_opt(7)?, value: r.int(8)? }
+        let day = local_day(e.at, offset)
+        let key = if e.provider is .Some(provider) { "$day:$provider" } else { "$day" }
+        let i = c.buckets.ensure(key, Activity { day, provider: e.provider.clone() })
+        c.buckets.with_value_mut(i) { mut bucket => add_event(mut bucket, e, offset) }
+    }
+}
+
+// A map that survives JSON: {"$map": [[key, value], ...]}.
+priv fn tagged(move pairs: Vec<hostdb.J>) -> hostdb.J { hostdb.record([("$$map", .Arr(pairs))]) }
+priv fn tagged_counts(counts: Map<str, i64>) -> hostdb.J {
+    let numbers = counts.values_view()
+    let keys = counts.keys_view()
+    tagged([hostdb.J.Arr([.string(keys[i]), .Int(numbers[i])]) for i in 0..keys.len()])
+}
+priv fn tagged_hours(counts: Map<i64, i64>) -> hostdb.J {
+    let numbers = counts.values_view()
+    let keys = counts.keys_view()
+    tagged([hostdb.J.Arr([.Int(keys[i]), .Int(numbers[i])]) for i in 0..keys.len()])
+}
+priv fn Activity.value(a: Activity) -> hostdb.J {
+    let actions: Vec<hostdb.J> = []
+    a.actions.for_each { kind, action =>
+        actions.push(.Arr([.string(kind), hostdb.record([("count", .Int(action.count)), ("providers", tagged_counts(action.providers)), ("models", tagged_counts(action.models))])]))
+    }
+    hostdb.record([("dayIndex", .Int(a.day)), ("provider", .maybe(a.provider)), ("totalThreads", .Int(a.threads)), ("modeCounts", tagged_counts(a.modes)),
+                   ("messagesSent", .Int(a.messages)), ("goalsSet", .Int(a.goals)), ("totalTurns", .Int(a.turns)), ("longestTaskMs", .Int(a.longest)),
+                   ("totalTurnMs", .Int(a.turn_time)), ("hourCounts", tagged_hours(a.hours)), ("modelCounts", tagged_counts(a.models)),
+                   ("fastTurns", .Int(a.fast)), ("effortTurns", .Int(a.effort_turns)), ("effortCounts", tagged_counts(a.efforts)),
+                   ("skillCounts", tagged_counts(a.skills)), ("totalSkillsUsed", .Int(a.skills_used)), ("workflowRuns", .Int(a.workflows)),
+                   ("subagentRuns", .Int(a.subagents)), ("mcpToolCalls", .Int(a.tool_calls)), ("mcpCounts", tagged_counts(a.servers)), ("aiActions", tagged(actions))])
+}
+// The whole rollup, for a host that projects it itself.
+pub fn Core.snapshot(c: Core, offset: i64, first: i64, last: i64) -> hostdb.J {
+    let accounts = hostdb.J.array()
+    let names = c.accounts.keys()
+    names.sort()
+    for name in names {
+        let .Some(account) = c.accounts.get_view_str(name) else { continue }
+        accounts.push(.Arr([.string(name), hostdb.record([("count", .Int(account.count)), ("firstId", .Int(account.first))])]))
+    }
+    hostdb.record([("offset", .Int(offset)), ("firstRowId", .Int(first)), ("lastRowId", .Int(last)), ("accountStats", accounts),
+                   ("buckets", .Arr([bucket.value() for bucket in c.buckets.values_view()]))])
+}

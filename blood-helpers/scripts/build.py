@@ -50,7 +50,7 @@ def testable():
 def copy_workspace(stage):
     require(not stage.resolve().is_relative_to(ROOT.parent), "build directories must be outside the checkout")
     stage.mkdir(exist_ok=True)
-    for name in ("package.lock", "workspace.blood"):
+    for name in ("package.lock", "workspace.blood", "blood-lint.json"):
         shutil.copyfile(ROOT / name, stage / name)
     for manifest in ROOT.glob("*/package.blood"):
         shutil.copytree(manifest.parent, stage / manifest.parent.name, symlinks=True)

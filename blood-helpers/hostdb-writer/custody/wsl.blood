@@ -1,0 +1,55 @@
+namespace hostdb.custody
+
+// A claim that a WSL daemon may still hold.
+priv const RECOVERABLE: str = r#"desired_state='run' AND state IN ('dispatching','running','exit_observed','reconciling')
+    AND (executor_kind IS NULL OR executor_kind='wslexec-v2')
+    AND EXISTS (SELECT 1 FROM execution_operations o WHERE o.execution_generation_id=execution_claims.execution_generation_id AND o.kind='launch')"#
+
+priv fn distro_of(input: hostdb.J) -> str fails { hostdb.Fault } {
+    let distro = text_or(input, "distro", "Invalid WSL recovery distro")?
+    if !is_distro(distro) { fail hostdb.failed("Invalid WSL recovery distro") }
+    distro
+}
+
+// Only the routing data that a recovery needs.
+pub fn wsl_snapshot(db: hostdb.Db, root: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let claims: Vec<hostdb.J> = []
+    {
+        let rows = db.query("SELECT execution_generation_id, scope_key, wsl_distro FROM execution_claims
+            WHERE root_id=?1 AND ${RECOVERABLE} ORDER BY created_at,rowid", [.Text(root)])?
+        defer rows.end()
+        while rows.next()? { claims.push(cells(rows, ["executionGenerationId", "scopeKey", "wslDistro"])?) }
+    }
+    let result = hostdb.J.object()
+    result.set("claims", .Arr(claims))
+    result.set("distros", hostdb.J.strings(db.texts("SELECT distro FROM wsl_recovery_distros WHERE root_id=?1 ORDER BY distro", [.Text(root)])?))
+    result
+}
+
+pub fn update_wsl(db: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let authority = input.copy_at("authority")
+    let root = text_or(authority, "rootId", "Missing execution root")?
+    let now = hostdb.now_ms()
+    if input.is_text("action", "fenceWslDistro") {
+        let distro = distro_of(input)?
+        return hostdb.J.strings(db.texts("UPDATE execution_claims SET state='unresolved',updated_at=?1
+            WHERE root_id=?2 AND executor_kind='wslexec-v2' AND wsl_distro=?3 AND ${RECOVERABLE}
+            RETURNING scope_key",
+            [.Int(now), .Text(root), .Text(distro)])?)
+    }
+    let id = loose_uuid(input, "executionGenerationId")?
+    let found = if input.is_text("action", "classifyWsl") {
+        let distro = distro_of(input)?
+        db.find_text(r#"UPDATE execution_claims SET executor_kind='wslexec-v2', wsl_distro=?1, updated_at=?2
+            WHERE execution_generation_id=?3 AND root_id=?4 AND state <> 'retired' AND desired_state='run'
+            AND (executor_kind IS NULL OR executor_kind='wslexec-v2') AND (wsl_distro IS NULL OR wsl_distro=?1)
+            RETURNING scope_key"#,
+            [.Text(distro), .Int(now), .Text(id), .Text(root)])?
+    } else {
+        db.find_text(r#"UPDATE execution_claims SET state='unresolved',updated_at=?1 WHERE execution_generation_id=?2
+            AND root_id=?3 AND executor_kind='wslexec-v2' AND state <> 'retired' AND desired_state='run' RETURNING scope_key"#,
+            [.Int(now), .Text(id), .Text(root)])?
+    }
+    let .Some(scope) = found else { fail hostdb.failed("WSL recovery claim is unavailable or contradicts the recorded claim") }
+    hostdb.J.strings([scope])
+}

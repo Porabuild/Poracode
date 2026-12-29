@@ -1,0 +1,333 @@
+namespace hostdb
+
+// Threads may use different connections at once. SQLite is built for that, and
+// the last error is kept per thread. One connection belongs to one thread.
+pub shareable extern service Sqlite {
+    fn open(path: std.ffi.CStr, flags: i32) -> i64 = "pc_sq_open"
+    fn close(db: i64) = "pc_sq_close"
+    fn code() -> i32 = "pc_sq_code"
+    fn offset() -> i32 = "pc_sq_offset"
+    fn start() -> i32 = "pc_sq_start"
+    fn error(mut out: [u8]) -> i32 = "pc_sq_error"
+    fn batch(db: i64, sql: [u8]) -> i32 = "pc_sq_batch"
+    fn prepare(db: i64, sql: [u8], keep: u8, mut status: i32) -> i64 = "pc_sq_prepare"
+    fn end(q: i64) = "pc_sq_end"
+    fn params(q: i64) -> i32 = "pc_sq_params"
+    fn bind_null(q: i64, i: i32) -> i32 = "pc_sq_null"
+    fn bind_int(q: i64, i: i32, n: i64) -> i32 = "pc_sq_bind_int"
+    fn bind_real(q: i64, i: i32, n: f64) -> i32 = "pc_sq_bind_real"
+    fn bind_text(q: i64, i: i32, text: [u8]) -> i32 = "pc_sq_bind_text"
+    fn bind_blob(q: i64, i: i32, data: [u8]) -> i32 = "pc_sq_bind_blob"
+    fn step(q: i64) -> i32 = "pc_sq_step"
+    fn width(q: i64) -> i32 = "pc_sq_width"
+    fn kind(q: i64, i: i32) -> i32 = "pc_sq_kind"
+    fn int(q: i64, i: i32) -> i64 = "pc_sq_int"
+    fn real(q: i64, i: i32) -> f64 = "pc_sq_real"
+    fn size(q: i64, i: i32) -> i64 = "pc_sq_size"
+    fn read(q: i64, i: i32, mut out: [u8]) -> i32 = "pc_sq_read"
+    fn name(q: i64, i: i32, mut out: [u8]) -> i32 = "pc_sq_name"
+    fn changes(db: i64) -> i64 = "pc_sq_changes"
+    fn total(db: i64) -> i64 = "pc_sq_total"
+    fn rowid(db: i64) -> i64 = "pc_sq_rowid"
+    fn auto(db: i64) -> i32 = "pc_sq_auto"
+    fn busy(db: i64, ms: i32) -> i32 = "pc_sq_busy"
+    fn search(db: i64) -> i32 = "pc_sq_search"
+    fn blob_open(db: i64, table: std.ffi.CStr, column: std.ffi.CStr, row: i64) -> i64 = "pc_sq_blob_open"
+    fn blob_size(blob: i64) -> i32 = "pc_sq_blob_size"
+    fn blob_write(db: i64, blob: i64, at: i32, data: [u8]) -> i32 = "pc_sq_blob_write"
+    fn blob_close(db: i64, blob: i64) -> i32 = "pc_sq_blob_close"
+}
+
+// The one failure of every module. The code is "error" unless SQLite or an
+// operation gives a more specific one. See `Fault.plain` for errors that Rust
+// turns into text first.
+pub struct Fault { pub code: str, pub message: str }
+pub fn failed(message: str) -> Fault { Fault { code: "error", message: own(message) } }
+pub fn Fault.plain(f: Fault) -> Fault { failed(f.message) }
+
+pub const NO_ROWS: str = "Query returned no rows"
+pub const READ_WRITE: i32 = 0x8046
+pub const READ_ONLY: i32 = 0x1
+
+// An argument borrows its text for the call.
+@derive(Copy)
+pub enum Arg { Null, Int(i64), Real(f64), Text(view str), Blob([u8]) }
+pub fn text_or_null(value: Option<str>) -> Arg from { value } { if value is .Some(s) { .Text(s) } else { .Null } }
+pub fn int_or_null(value: Option<i64>) -> Arg { if value is .Some(n) { .Int(n) } else { .Null } }
+// A member as an argument. NULL stands for anything but text.
+pub fn J.text_arg(v: J, key: str) -> Arg from { v } { if v.str_at(key) is .Some(s) { .Text(s) } else { .Null } }
+pub fn flag(value: bool) -> Arg { .Int(if value { 1 } else { 0 }) }
+
+// Text that is not UTF-8 stays as bytes, because Rust refuses it by name.
+pub enum Cell { Null, Int(i64), Real(f64), Text(str), Blob(Vec<u8>), Broken(Vec<u8>) }
+
+@derive(Copy)
+pub struct Db { priv handle: i64 }
+@derive(Copy)
+pub struct Rows { priv handle: i64, priv db: i64 }
+@derive(Copy)
+pub struct Blob { priv handle: i64, priv db: i64 }
+
+priv fn last_message() -> str needs { Sqlite } {
+    let bytes = Vec.filled<u8>(256, 0)
+    let size = Sqlite.error(mut bytes.slice_mut(0, 256)).to_u64()
+    if size > 256 {
+        bytes = Vec.filled<u8>(size, 0)
+        let _ = Sqlite.error(mut bytes.slice_mut(0, size))
+    }
+    std.text.from_utf8_lossy(bytes.view_of()[0..size])
+}
+
+pub fn last_fault() -> Fault needs { Sqlite } { Fault { code: result_name(Sqlite.code()), message: last_message() } }
+
+// A syntax error with a position quotes the statement and loses its code.
+priv fn input_fault(sql: str) -> Fault needs { Sqlite } {
+    let offset = Sqlite.offset()
+    let code = Sqlite.code()
+    if offset < 0 || (code & 255) != 1 { return last_fault() }
+    failed("${last_message()} in ${sql[Sqlite.start().to_u64()..sql.len()]} at offset $offset")
+}
+
+pub fn Db.open(path: str, flags: i32) -> Db needs { Sqlite } fails { Fault } {
+    let handle = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { at } => fail failed("nul byte found in provided data at position: $at") }
+        Sqlite.open(name, flags)
+    }
+    if handle == 0 {
+        let fault = last_fault()
+        if (Sqlite.code() & 255) == 14 { fault.message = "${fault.message}: $path" }
+        fail fault
+    }
+    Db { handle }
+}
+
+pub fn Db.close(db: Db) needs { Sqlite } { Sqlite.close(db.handle) }
+
+pub fn Db.batch(db: Db, sql: str) needs { Sqlite } fails { Fault } {
+    if Sqlite.batch(db.handle, sql) != 0 { fail input_fault(sql) }
+}
+// For maintenance that Rust ignores when it fails.
+pub fn Db.attempt(db: Db, sql: str) needs { Sqlite } { let _ = Sqlite.batch(db.handle, sql) }
+
+priv fn prepared(db: Db, sql: str, args: [Arg], keep: u8) -> Rows needs { Sqlite } fails { Fault } {
+    let status: i32 = 0
+    let handle = Sqlite.prepare(db.handle, sql, keep, mut status)
+    if handle == 0 {
+        if status == 1 { fail failed("SQL is empty or comment only") }
+        if status == 2 { fail failed("Multiple statements provided") }
+        fail input_fault(sql)
+    }
+    let rows = Rows { handle, db: db.handle }
+    errdefer rows.end()
+    rows.bind(args)?
+    rows
+}
+pub fn Db.query(db: Db, sql: str, args: [Arg]) -> Rows needs { Sqlite } fails { Fault } { prepared(db, sql, args, 0)? }
+// The connection keeps the compiled statement. Use it in loops and hot reads.
+pub fn Db.cached(db: Db, sql: str, args: [Arg]) -> Rows needs { Sqlite } fails { Fault } { prepared(db, sql, args, 1)? }
+
+pub fn Rows.end(rows: Rows) needs { Sqlite } { Sqlite.end(rows.handle) }
+
+pub fn Rows.bind(rows: Rows, args: [Arg]) needs { Sqlite } fails { Fault } {
+    let wanted = Sqlite.params(rows.handle).to_u64()
+    if wanted != args.len() {
+        fail failed("Wrong number of parameters passed to query. Got ${args.len()}, needed $wanted")
+    }
+    for i in 0..args.len() {
+        let at = (i + 1).to_i32()
+        let code = match args[i] {
+            .Null => Sqlite.bind_null(rows.handle, at),
+            .Int(n) => Sqlite.bind_int(rows.handle, at, n),
+            .Real(n) => Sqlite.bind_real(rows.handle, at, n),
+            .Text(s) => Sqlite.bind_text(rows.handle, at, s),
+            .Blob(b) => Sqlite.bind_blob(rows.handle, at, b)
+        }
+        if code != 0 { fail last_fault() }
+    }
+}
+
+pub fn Rows.next(rows: Rows) -> bool needs { Sqlite } fails { Fault } {
+    let code = Sqlite.step(rows.handle)
+    if code == 100 { return true }
+    if code != 101 { fail last_fault() }
+    false
+}
+// The row that a query must return.
+pub fn Rows.expect(rows: Rows) needs { Sqlite } fails { Fault } { if !rows.next()? { fail failed(NO_ROWS) } }
+
+pub fn Rows.width(rows: Rows) -> u64 needs { Sqlite } { Sqlite.width(rows.handle).to_u64() }
+pub fn Rows.name(rows: Rows, i: u64) -> str needs { Sqlite } {
+    let bytes = Vec.filled<u8>(64, 0)
+    let size = Sqlite.name(rows.handle, i.to_i32(), mut bytes.slice_mut(0, 64)).to_u64()
+    if size > 64 {
+        bytes = Vec.filled<u8>(size, 0)
+        let _ = Sqlite.name(rows.handle, i.to_i32(), mut bytes.slice_mut(0, size))
+    }
+    std.text.from_utf8_lossy(bytes.view_of()[0..size])
+}
+
+priv fn kind_name(kind: i32) -> str {
+    match kind { 1 => "Integer", 2 => "Real", 3 => "Text", 4 => "Blob", _ => "Null" }
+}
+priv fn wrong_kind(rows: Rows, i: u64) -> Fault needs { Sqlite } {
+    failed("Invalid column type ${kind_name(Sqlite.kind(rows.handle, i.to_i32()))} at index: $i, name: ${rows.name(i)}")
+}
+priv fn column_bytes(rows: Rows, i: u64) -> Vec<u8> needs { Sqlite } {
+    let size = Sqlite.size(rows.handle, i.to_i32()).to_u64()
+    let bytes = Vec.filled<u8>(size, 0)
+    if size > 0 { let _ = Sqlite.read(rows.handle, i.to_i32(), mut bytes.slice_mut(0, size)) }
+    bytes
+}
+
+// Take over the buffer instead of copying it.
+pub fn owned_text(move bytes: Vec<u8>) -> str fails { std.Malformed } {
+    std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(bytes))?
+}
+
+pub fn Rows.is_null(rows: Rows, i: u64) -> bool needs { Sqlite } { Sqlite.kind(rows.handle, i.to_i32()) == 5 }
+pub fn Rows.int(rows: Rows, i: u64) -> i64 needs { Sqlite } fails { Fault } {
+    if Sqlite.kind(rows.handle, i.to_i32()) != 1 { fail wrong_kind(rows, i) }
+    Sqlite.int(rows.handle, i.to_i32())
+}
+pub fn Rows.flag(rows: Rows, i: u64) -> bool needs { Sqlite } fails { Fault } { rows.int(i)? != 0 }
+pub fn Rows.real(rows: Rows, i: u64) -> f64 needs { Sqlite } fails { Fault } {
+    let kind = Sqlite.kind(rows.handle, i.to_i32())
+    if kind == 1 { return Sqlite.int(rows.handle, i.to_i32()).to_f64() }
+    if kind != 2 { fail wrong_kind(rows, i) }
+    Sqlite.real(rows.handle, i.to_i32())
+}
+pub fn Rows.text(rows: Rows, i: u64) -> str needs { Sqlite } fails { Fault } {
+    if Sqlite.kind(rows.handle, i.to_i32()) != 3 { fail wrong_kind(rows, i) }
+    owned_text(column_bytes(rows, i)) catch {
+        std.Malformed { .. } => fail failed("${utf8_problem(column_bytes(rows, i))} at index $i")
+    }
+}
+pub fn Rows.blob(rows: Rows, i: u64) -> Vec<u8> needs { Sqlite } fails { Fault } {
+    if Sqlite.kind(rows.handle, i.to_i32()) != 4 { fail wrong_kind(rows, i) }
+    column_bytes(rows, i)
+}
+pub fn Rows.int_opt(rows: Rows, i: u64) -> Option<i64> needs { Sqlite } fails { Fault } {
+    if rows.is_null(i) { .None } else { .Some(rows.int(i)?) }
+}
+pub fn Rows.text_opt(rows: Rows, i: u64) -> Option<str> needs { Sqlite } fails { Fault } {
+    if rows.is_null(i) { .None } else { .Some(rows.text(i)?) }
+}
+pub fn Rows.cell(rows: Rows, i: u64) -> Cell needs { Sqlite } {
+    match Sqlite.kind(rows.handle, i.to_i32()) {
+        1 => .Int(Sqlite.int(rows.handle, i.to_i32())),
+        2 => .Real(Sqlite.real(rows.handle, i.to_i32())),
+        3 => {
+            let text: Option<str> = try owned_text(column_bytes(rows, i))
+            if move text is .Some(s) { .Text(s) } else { .Broken(column_bytes(rows, i)) }
+        },
+        4 => .Blob(column_bytes(rows, i)),
+        _ => .Null
+    }
+}
+
+// Run one statement and return the number of changed rows.
+pub fn Db.run(db: Db, sql: str, args: [Arg]) -> i64 needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    rows.run()?
+    Sqlite.changes(db.handle)
+}
+pub fn Db.run_cached(db: Db, sql: str, args: [Arg]) -> i64 needs { Sqlite } fails { Fault } {
+    let rows = db.cached(sql, args)?
+    defer rows.end()
+    rows.run()?
+    Sqlite.changes(db.handle)
+}
+pub fn Rows.run(rows: Rows) needs { Sqlite } fails { Fault } {
+    if rows.next()? { fail failed("Execute returned results - did you mean to call query?") }
+}
+
+// The first column of the row that must exist.
+pub fn Db.int(db: Db, sql: str, args: [Arg]) -> i64 needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    rows.expect()?
+    rows.int(0)?
+}
+pub fn Db.text(db: Db, sql: str, args: [Arg]) -> str needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    rows.expect()?
+    rows.text(0)?
+}
+// The same without a row, as `.optional()`. A NULL is still a wrong type.
+pub fn Db.find_int(db: Db, sql: str, args: [Arg]) -> Option<i64> needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    if rows.next()? { .Some(rows.int(0)?) } else { .None }
+}
+pub fn Db.find_text(db: Db, sql: str, args: [Arg]) -> Option<str> needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    if rows.next()? { .Some(rows.text(0)?) } else { .None }
+}
+pub fn Db.exists(db: Db, sql: str, args: [Arg]) -> bool needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    rows.next()?
+}
+// SELECT EXISTS(..) and other yes or no queries.
+pub fn Db.holds(db: Db, sql: str, args: [Arg]) -> bool needs { Sqlite } fails { Fault } { db.int(sql, args)? != 0 }
+// The first column of every row.
+pub fn Db.texts(db: Db, sql: str, args: [Arg]) -> Vec<str> needs { Sqlite } fails { Fault } {
+    let rows = db.query(sql, args)?
+    defer rows.end()
+    let found: Vec<str> = []
+    while rows.next()? { found.push(rows.text(0)?) }
+    found
+}
+
+pub fn Db.changes(db: Db) -> i64 needs { Sqlite } { Sqlite.changes(db.handle) }
+pub fn Db.total_changes(db: Db) -> i64 needs { Sqlite } { Sqlite.total(db.handle) }
+pub fn Db.last_rowid(db: Db) -> i64 needs { Sqlite } { Sqlite.rowid(db.handle) }
+pub fn Db.is_autocommit(db: Db) -> bool needs { Sqlite } { Sqlite.auto(db.handle) != 0 }
+pub fn Db.busy_timeout(db: Db, ms: i32) needs { Sqlite } fails { Fault } {
+    if Sqlite.busy(db.handle, ms) != 0 { fail last_fault() }
+}
+pub fn Db.register_search_text(db: Db) needs { Sqlite } fails { Fault } {
+    let code = Sqlite.search(db.handle)
+    if code != 0 { fail failed("failed to register schedule_search_text (sqlite error $code)") }
+}
+
+// Close a transaction that did not commit. SQLite may have ended it already.
+//     db.begin()?
+//     defer db.finish()
+//     ...
+//     db.commit()?
+pub fn Db.begin(db: Db) needs { Sqlite } fails { Fault } { db.batch("BEGIN IMMEDIATE")? }
+pub fn Db.begin_deferred(db: Db) needs { Sqlite } fails { Fault } { db.batch("BEGIN DEFERRED")? }
+// One snapshot for all lookups of a list, unless the caller has a transaction.
+// Otherwise each lookup locks the file again and may see a later state.
+//     let own = db.begin_snapshot()?
+//     defer if own { db.finish() }
+pub fn Db.begin_snapshot(db: Db) -> bool needs { Sqlite } fails { Fault } {
+    let own = db.is_autocommit()
+    if own { db.begin_deferred()? }
+    own
+}
+pub fn Db.commit(db: Db) needs { Sqlite } fails { Fault } { db.batch("COMMIT")? }
+pub fn Db.finish(db: Db) needs { Sqlite } { if !db.is_autocommit() { db.attempt("ROLLBACK") } }
+
+pub fn Db.open_blob(db: Db, table: str, column: str, row: i64) -> Blob needs { Sqlite } fails { Fault } {
+    let handle = provide { std.mem.Arena } {
+        let place = std.ffi.CStr.from_str(table) catch { std.Malformed { .. } => fail failed("invalid table") }
+        let field = std.ffi.CStr.from_str(column) catch { std.Malformed { .. } => fail failed("invalid column") }
+        Sqlite.blob_open(db.handle, place, field, row)
+    }
+    if handle == 0 { fail last_fault() }
+    Blob { handle, db: db.handle }
+}
+pub fn Blob.size(b: Blob) -> u64 needs { Sqlite } { Sqlite.blob_size(b.handle).to_u64() }
+pub fn Blob.write(b: Blob, at: u64, data: [u8]) needs { Sqlite } fails { Fault } {
+    if at + data.len() > b.size() { fail failed("Blob size is insufficient") }
+    if Sqlite.blob_write(b.db, b.handle, at.to_i32(), data) != 0 { fail last_fault() }
+}
+pub fn Blob.close(b: Blob) needs { Sqlite } fails { Fault } {
+    if Sqlite.blob_close(b.db, b.handle) != 0 { fail last_fault() }
+}
+pub fn Blob.discard(b: Blob) needs { Sqlite } { let _ = Sqlite.blob_close(b.db, b.handle) }

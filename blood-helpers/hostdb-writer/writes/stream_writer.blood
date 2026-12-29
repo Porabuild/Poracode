@@ -1,0 +1,198 @@
+namespace hostdb.writes
+
+// Appending to the streams of a stored item. A stream uses the indexed form
+// unless its item was written in a way that this form cannot hold.
+priv enum PreparedStream {
+    Missing,
+    // The complete heads as JSON. Writing them back drops the indexed form.
+    Legacy { state: str, streams: Option<str> },
+    Ready { state: str, head: Option<i64> }
+}
+@derive(Copy)
+priv struct HeadPeek { id: i64, content: i64 }
+priv fn peek_head(conn: hostdb.Db, thread: str, item: str, stream: str) -> Option<HeadPeek> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = stream_key(stream)
+    let r = conn.cached("SELECT head_id, head_has_content FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
+                        [.Text(thread), .Text(item), .Text(key)])?
+    defer r.end()
+    if r.next()? { .Some(HeadPeek { id: r.int(0)?, content: r.int(1)? }) } else { .None }
+}
+priv fn is_indexed(conn: hostdb.Db, thread: str, item: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT 1 FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    defer r.end()
+    r.next()?
+}
+// Stored text as JSON. No text is an empty object.
+priv fn seed_of(raw: Option<str>) -> Option<hostdb.J> { if (raw ?? "").is_empty() { .Some(hostdb.J.object()) } else { hostdb.read_json(raw ?? "") } }
+priv fn is_seed(v: hostdb.J) -> bool {
+    if !v.is_object() { return false }
+    for name in v.keys() {
+        let .Some(text) = v.str_at(name) else { return false }
+        if hostdb.exports.is_inherited(name) || hostdb.js_len(text).to_i64() > HEAD_CHARS + 1 { return false }
+    }
+    true
+}
+
+// The heads of an indexed item as text. A pair can lie across two blocks, so
+// the units are joined before they become text.
+priv fn effective_heads(conn: hostdb.Db, thread: str, item: str, raw: Option<str>) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let seed = seed_of(raw) ?? hostdb.J.Null
+    if !is_seed(seed) { fail hostdb.failed("Invalid indexed runtime stream head seed.") }
+    let result = hostdb.J.object()
+    let r = conn.cached("SELECT head_id, stream_key, seed_chars, next_seq FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ? ORDER BY stream_order ASC",
+                        [.Text(thread), .Text(item)])?
+    defer r.end()
+    while r.next()? {
+        let name = hostdb.read_json(r.text(1)?) ?? hostdb.J.Null
+        let .Some(shown) = name.as_str() else { fail hostdb.failed("Invalid runtime stream head key.") }
+        let stream = hostdb.own(shown)
+        let count = r.int(2)?
+        let text = ""
+        if count > 0 {
+            text = seed.text_at(stream)
+            if seed.str_at(stream) is .None || hostdb.js_len(text).to_i64() != count { fail hostdb.failed("Invalid runtime stream head seed length.") }
+        }
+        let units: Vec<u8> = []
+        for seq in 0..r.int(3)? {
+            let .Some(block) = open_block(conn, r.int(0)?, seq) else { fail hostdb.failed("Runtime stream head block is missing.") }
+            units.push_bytes(block.1)
+        }
+        let tail = std.text.Builder.new()
+        hostdb.exports.push_utf16(mut tail, units)
+        text.push(hostdb.exports.to_text(std.text.Builder.finish(move tail)))
+        result.set(stream, .Str(text))
+    }
+    result
+}
+
+priv fn item_streams(conn: hostdb.Db, thread: str, item: str) -> Option<(str, Option<str>)> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT state, streams FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    defer r.end()
+    if r.next()? { .Some((r.text(0)?, r.text_opt(1)?)) } else { .None }
+}
+priv fn prepare_stream(conn: hostdb.Db, thread: str, item: str, stream: str, create: bool) -> PreparedStream needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(found) = item_streams(conn, thread, item)? else { return .Missing }
+    let state = found.0.clone()
+    let raw = found.1.clone()
+    let indexed = is_indexed(conn, thread, item)?
+    if hostdb.exports.is_inherited(stream) {
+        let streams: Option<str> = if indexed { .Some(effective_heads(conn, thread, item, raw)?.script()) } else { raw }
+        return .Legacy { state, streams }
+    }
+    if !indexed {
+        let seed = seed_of(raw) ?? hostdb.J.Null
+        if !is_seed(seed) { return .Legacy { state, streams: raw } }
+        let names = seed.keys()
+        for i in 0..names.len() { let _ = insert_head(conn, thread, item, names[i], i.to_i64(), seed.text_at(names[i]))? }
+    }
+    if peek_head(conn, thread, item, stream)? is .Some(head) { return .Ready { state, head: .Some(head.id) } }
+    if !create { return .Ready { state, head: .None } }
+    let order = conn.int("SELECT COALESCE(MAX(stream_order), -1) + 1 FROM thread_runtime_item_stream_heads WHERE thread_id = ? AND item_id = ?", [.Text(thread), .Text(item)])?
+    .Ready { state, head: .Some(insert_head(conn, thread, item, stream, order, "")?) }
+}
+
+priv fn clear_stream(conn: hostdb.Db, thread: str, item: str, stream: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for table in ["thread_runtime_item_stream_chunks", "thread_runtime_item_stream_state"] {
+        let _ = conn.run_cached("DELETE FROM $table WHERE thread_id = ? AND item_id = ? AND stream = ?", [.Text(thread), .Text(item), .Text(stream)])?
+    }
+}
+priv fn reset_head(conn: hostdb.Db, id: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run("DELETE FROM thread_runtime_item_stream_head_blocks WHERE head_id = ?", [.Int(id)])?
+    let _ = conn.run(r#"UPDATE thread_runtime_item_stream_heads SET seed_chars = 0, head_chars = 0,
+             next_seq = 0, open_seq = NULL, open_chars = 0, head_wire_bytes = 0,
+             head_json_units = 0, head_has_content = 0, head_last_unit = -1 WHERE head_id = ?"#, [.Int(id)])?
+}
+priv fn set_state_of(conn: hostdb.Db, thread: str, item: str, state: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let _ = conn.run_cached("UPDATE thread_runtime_items SET state = ? WHERE thread_id = ? AND item_id = ?", [.Text(state), .Text(thread), .Text(item)])?
+}
+
+// The stream of the last delta. Deltas come in long runs for one stream, so
+// it stays prepared until another event or another stream comes.
+pub enum OpenStream { None, Indexed { head: Option<i64> }, Legacy { heads: hostdb.J } }
+pub struct StreamWriter { item: str, stream: str, state: str, open: OpenStream }
+priv fn idle_stream() -> StreamWriter { StreamWriter { item: "", stream: "", state: "", open: .None } }
+pub fn StreamWriter.reset(mut w: StreamWriter) { w.open = .None }
+
+priv fn StreamWriter.fits(w: StreamWriter, item: str, stream: str, create: bool) -> bool {
+    if w.item != item || w.stream != stream { return false }
+    match w.open { .None => false, .Indexed { head } => head is .Some(_) || !create, .Legacy { .. } => true }
+}
+// False when the item does not exist.
+priv fn StreamWriter.prepare(mut w: StreamWriter, conn: hostdb.Db, thread: str, item: str, stream: str, create: bool) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    w.open = .None
+    let made = prepare_stream(conn, thread, item, stream, create)?
+    match move made {
+        .Missing => return false,
+        .Ready { state, head } => { w.state = state; w.open = .Indexed { head } },
+        .Legacy { state, streams } => {
+            let .Some(heads) = seed_of(streams) else { fail hostdb.failed("Invalid runtime stream head seed.") }
+            w.state = state
+            w.open = .Legacy { heads: if heads.is_object() { heads.clone() } else { hostdb.J.object() } }
+        }
+    }
+    w.item = item.clone()
+    w.stream = stream.clone()
+    true
+}
+
+priv fn need_event_text(event: hostdb.J, key: str) -> str fails { hostdb.Fault } {
+    let .Some(s) = event.str_at(key) else { fail hostdb.failed("${event.str_at("type") ?? ""} $key must be a string") }
+    s.to_owned()
+}
+
+pub fn StreamWriter.append(mut w: StreamWriter, conn: hostdb.Db, thread: str, event: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let item = need_event_text(event, "itemId")?
+    let stream = need_event_text(event, "stream")?
+    let delta = need_event_text(event, "delta")?
+    let replace = event.is_true("replace")
+    let create = replace || !delta.is_empty()
+    if replace || !w.fits(item, stream, create) { if !w.prepare(conn, thread, item, stream, create)? { return } }
+    let state = if w.state == "completed" { "completed" } else { "updated" }
+    let open = std.mem.replace(mut w.open, .None)
+    if replace { clear_stream(conn, thread, item, stream)? }
+    let stored = false
+    match move open {
+        .None => return,
+        .Indexed { head } => {
+            if head is .Some(id) {
+                if replace { reset_head(conn, id)? }
+                if !delta.is_empty() { hostdb.migrations.append_tail(conn, hostdb.migrations.StreamKey { thread, item, name: stream }, delta, append_head(conn, id, delta)?)? }
+            }
+            w.open = .Indexed { head }
+        },
+        .Legacy { heads } => {
+            let before = if replace { "" } else { heads.text_at(stream) }
+            let next = hostdb.migrations.append_stream(conn, hostdb.migrations.StreamKey { thread, item, name: stream }, delta, before)?
+            if replace || next is .Some(_) {
+                heads.set(stream, .Str(next ?? ""))
+                let _ = conn.run_cached("UPDATE thread_runtime_items SET state = ?, streams = ? WHERE thread_id = ? AND item_id = ?",
+                                        [.Text(state), .Text(heads.script()), .Text(thread), .Text(item)])?
+                stored = true
+            }
+            w.open = .Legacy { heads }
+        }
+    }
+    if !stored && w.state != state { set_state_of(conn, thread, item, state)? }
+    w.state = state
+}
+
+priv fn tail_has_content(conn: hostdb.Db, thread: str, item: str, stream: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT text FROM thread_runtime_item_stream_chunks WHERE thread_id = ? AND item_id = ? AND stream = ?", [.Text(thread), .Text(item), .Text(stream)])?
+    defer r.end()
+    while r.next()? { if has_content(r.text(0)?) { return true } }
+    false
+}
+priv fn stream_has_content(conn: hostdb.Db, thread: str, item: str, stream: str) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let head = peek_head(conn, thread, item, stream)?
+    if head is .Some(h) { if h.content == 1 { return true } }
+    if head is .Some(_) || is_indexed(conn, thread, item)? { return tail_has_content(conn, thread, item, stream)? }
+    let raw = Option<str>.None
+    if item_streams(conn, thread, item)? is .Some(found) { raw = found.1.clone() }
+    let seed = seed_of(raw) ?? hostdb.J.Null
+    if !seed.is_object() && !seed.is_array() { fail hostdb.failed("Invalid runtime stream head seed.") }
+    if seed.present(stream) is .Some(v) {
+        let .Some(text) = v.as_str() else { fail hostdb.failed("Invalid runtime stream head seed.") }
+        if has_content(text) { return true }
+    }
+    tail_has_content(conn, thread, item, stream)?
+}

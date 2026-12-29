@@ -1,0 +1,65 @@
+namespace hostdb.custody
+
+priv const EVIDENCE_NAMES: [str; 15] = [
+    "scopeKind", "scopeKey", "kind", "generation", "state", "outcome", "operationSeq", "claimScopeKind", "claimScopeKey", "claimState",
+    "desiredState", "executorKind", "executorInstanceId", "claimRootEpoch", "claimLeaseId"
+]
+
+// What the journal proves about one launch operation.
+pub fn launch_evidence(db: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let id = loose_uuid(params, "operationId")?
+    let row: hostdb.J = .Null
+    {
+        let rows = db.query(r#"SELECT o.scope_kind,o.scope_key,o.kind,o.execution_generation_id,o.state,o.outcome,
+            o.operation_seq,c.scope_kind,c.scope_key,c.state,c.desired_state,c.executor_kind,
+            c.executor_instance_id,c.root_epoch,c.lease_id
+            FROM execution_operations o
+            LEFT JOIN execution_claims c ON c.execution_generation_id=o.execution_generation_id
+            WHERE o.operation_id=?1"#, [.Text(id)])?
+        defer rows.end()
+        if !rows.next()? { return .Null }
+        row = cells(rows, EVIDENCE_NAMES)?
+    }
+    let quarantined = if is_blank(row, "claimScopeKey") { false } else { is_quarantined(db, row.text_at("claimScopeKey"), .None, true)? }
+    let outcome: hostdb.J = .Null
+    if is_proven(db, id, row)? {
+        let word = if !row.is_text("state", "rejected") { "retired" } else if row.is_text("outcome", NOT_ATTEMPTED) { "not-attempted" } else { "not-admitted" }
+        outcome = hostdb.J.string(word)
+    }
+    let highest = if row.is_text("claimState", "retired") { executor_witness(db)?.int_at("highestAdmittedOperationSeq") ?? 0 } else { 0 }
+    let result = hostdb.J.object()
+    result.set("state", row.copy_at("state"))
+    result.set("executorInstanceId", row.copy_at("executorInstanceId"))
+    result.set("sequenceWitnessed", .Bool(if row.int_at("operationSeq") is .Some(n) { highest >= n } else { false }))
+    for key in ["scopeKind", "scopeKey", "kind"] { result.set(key, row.copy_at(key)) }
+    result.set("executionGenerationId", row.copy_at("generation"))
+    for key in ["operationSeq", "claimScopeKind", "claimScopeKey", "claimState", "desiredState"] { result.set(key, row.copy_at(key)) }
+    result.set("leaseId", row.copy_at("claimLeaseId"))
+    result.set("quarantined", .Bool(quarantined))
+    result.set("outcome", outcome)
+    result
+}
+
+priv fn is_proven(db: hostdb.Db, id: str, row: hostdb.J) -> bool needs { hostdb.Engine } fails { hostdb.Fault } {
+    if !row.is_text("kind", "launch") || !row.is_text("claimState", "retired") || !row.is_text("desiredState", "retire") { return false }
+    let completed = row.is_text("state", "completed")
+    let rejected = row.is_text("state", "rejected")
+    if row.is_text("executorKind", "wslexec-v2") { return completed && row.is_text("outcome", WSL_INVENTORY_RETIRED) }
+    let bound = !is_blank(row, "executorInstanceId")
+    if rejected && is_blank(row, "operationSeq") && !bound { return !row.is_text("outcome", LEGACY_UNVERIFIED) }
+    if bound && (is_blank(row, "operationSeq") || is_blank(row, "claimLeaseId") || is_blank(row, "claimRootEpoch")) { return false }
+
+    let retired = false
+    let proof: Option<str> = .None
+    let retirement = retirement_id(id)
+    {
+        let rows = db.query("SELECT state,outcome FROM execution_operations WHERE operation_id=?1", [.Text(retirement)])?
+        defer rows.end()
+        if rows.next()? { retired = rows.text(0)? == "completed"; proof = rows.text_opt(1)? }
+    }
+    if rejected {
+        let refused = row.is_text("outcome", NOT_ADMITTED) || row.is_text("outcome", NOT_ATTEMPTED)
+        return bound && ((refused && retired) || row.is_text("outcome", INVENTORY_NOT_ADMITTED))
+    }
+    (completed && bound && row.is_text("outcome", INVENTORY_RETIRED)) || (retired && hostdb.says(proof, if bound { EXECUTOR_RETIRED } else { RETIRED }))
+}

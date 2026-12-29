@@ -1,0 +1,40 @@
+namespace hostdb.reads
+
+// A filter that is off when the caller leaves it out. Null is not left out.
+pub fn text_filter(params: hostdb.J, key: str) -> Option<str> fails { hostdb.Fault } {
+    if params.has(key) { .Some(hostdb.need_text(params, key)?) } else { .None }
+}
+pub fn int_param(params: hostdb.J, key: str) -> i64 fails { hostdb.Fault } {
+    let .Some(n) = params.int_at(key) else { fail hostdb.failed("params.$key must be an integer") }
+    n
+}
+pub fn count_param(params: hostdb.J, key: str, fallback: i64) -> i64 fails { hostdb.Fault } {
+    let .Some(v) = params.present(key) else { return fallback }
+    let n = v.as_int() ?? -1
+    if n < 0 { fail hostdb.failed("params.$key must be a non-negative integer") }
+    n
+}
+
+// An empty stored text counts as absent, as it does in JavaScript.
+pub fn set_filled(mut v: hostdb.J, key: str, text: Option<str>) {
+    if text is .Some(s) { if !s.is_empty() { v.set_text(key, s) } }
+}
+
+pub fn column_json(raw: str, column: str) -> hostdb.J fails { hostdb.Fault } {
+    hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { message } => fail hostdb.failed("$column is not valid JSON: $message")
+    }
+}
+pub fn set_json(mut v: hostdb.J, key: str, raw: Option<str>, column: str) fails { hostdb.Fault } {
+    if raw is .Some(s) { if !s.is_empty() { v.set(key, column_json(s, column)?) } }
+}
+pub fn filled(text: Option<str>) -> Option<view str> from { text } {
+    if text is .Some(s) { if !s.is_empty() { return .Some(s) } }
+    .None
+}
+
+// "?, ?, ?" for a list of values.
+pub fn marks(n: u64) -> str {
+    if n == 0 { "" } else { "?${std.text.repeat(", ?", n - 1)}" }
+}
+pub fn text_args(items: [str]) -> Vec<hostdb.Arg> from { items } { [hostdb.Arg.Text(s) for s in items] }

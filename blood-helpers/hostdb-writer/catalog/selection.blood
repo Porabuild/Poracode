@@ -1,0 +1,97 @@
+namespace hostdb
+
+pub const UNSUPPORTED_SELECTION: str = "These model settings contain unsupported selection data. Update the app before changing them."
+
+// The one selection binding that this version understands. See
+// isRecognizedSelectionBinding in src/shared/selectionBinding.ts.
+pub fn is_known_binding(v: J) -> bool {
+    if !v.is_object() || v.len() != 5 || v.int_at("version") != .Some(1) || !v.is_text("kind", "family-member") { return false }
+    let .Some(owner) = v.object_at("owner") else { return false }
+    if !only_members(owner, ["agentKind", "agentInstanceId", "presentationMode"]) { return false }
+    if (owner.str_at("agentKind") ?? "").is_empty() { return false }
+    if owner.has("agentInstanceId") && (owner.str_at("agentInstanceId") ?? "").is_empty() { return false }
+    if !owner.is_text("presentationMode", "terminal") && !owner.is_text("presentationMode", "gui") { return false }
+    if (v.str_at("model") ?? "").is_empty() { return false }
+    let .Some(inert) = v.object_at("inertValues") else { return false }
+    if inert.len() == 0 { return false }
+    for key in inert.keys() {
+        let .Some(value) = inert.get(key) else { return false }
+        let fits = match key { "effort" | "contextSize" => value.is_str(), "fast" | "thinking" => value.is_bool(), _ => false }
+        if !fits { return false }
+    }
+    true
+}
+
+// Never store over a selection that a newer app wrote.
+pub fn guard_incoming(value: Option<view J>) fails { Fault } {
+    if value is .Some(v) {
+        if v.get("selectionBinding") is .Some(binding) { if !is_known_binding(binding) { fail failed(UNSUPPORTED_SELECTION) } }
+    }
+}
+
+pub fn only_members(v: J, names: [str]) -> bool {
+    if v is .Obj(m) {
+        for key in m[0].names() { if !listed(names, key) { return false } }
+        return true
+    }
+    false
+}
+
+priv fn sized_text(v: Option<view J>, least: u64, most: u64) -> bool {
+    let .Some(value) = v else { return false }
+    let .Some(s) = value.as_str() else { return false }
+    let n = js_len(s)
+    n >= least && n <= most
+}
+priv fn optional_text(v: J, key: str, least: u64, most: u64) -> bool { !v.has(key) || sized_text(v.get(key), least, most) }
+
+priv fn valid_member(v: J) -> bool {
+    only_members(v, ["agentKind", "model", "runtimeVariant", "effort", "fast", "contextSize"])
+        && sized_text(v.get("agentKind"), 1, 128) && sized_text(v.get("model"), 1, 256)
+        && optional_text(v, "runtimeVariant", 1, 64) && optional_text(v, "effort", 1, 64) && optional_text(v, "contextSize", 1, 64)
+        && (!v.has("fast") || v.bool_at("fast") is .Some(_))
+}
+
+// The version that a complete crew needs, or none for one that this version
+// does not know. Those must survive a round trip unchanged.
+priv fn crew_version(crew: J) -> Option<i64> {
+    let .Some(current) = crew.unsigned_at("version") else { return .None }
+    let .Some(roles) = crew.array_at("roles") else { return .None }
+    if current < 1 || current > 3 || roles.len() < 1 || roles.len() > 64 { return .None }
+    if !only_members(crew, ["version", "crewId", "name", "policy", "roles"]) { return .None }
+    if !crew.is_text("policy", "crew-only") && !crew.is_text("policy", "crew-first") { return .None }
+    if !optional_text(crew, "crewId", 1, 64) || !optional_text(crew, "name", 1, 40) { return .None }
+    let large = roles.len() > 6
+    let pinned = false
+    for role in roles {
+        let id = role.str_at("id") ?? ""
+        if id.is_empty() || id.len() > 32 || id.starts_with("-") { return .None }
+        for c in raw(id) { if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { return .None } }
+        if !only_members(role, ["id", "label", "brief", "noEdits", "selection", "fallbacks", "parallel"]) { return .None }
+        if !sized_text(role.get("label"), 1, 24) || !optional_text(role, "brief", 0, 160) { return .None }
+        if role.has("noEdits") && !role.is_true("noEdits") { return .None }
+        if role.has("parallel") {
+            let count = role.unsigned_at("parallel") ?? 0
+            if count < 1 || count > 64 { return .None }
+            if count > 4 { large = true }
+        }
+        let .Some(first) = role.get("selection") else { return .None }
+        if !valid_member(first) { return .None }
+        if first.has("runtimeVariant") { pinned = true }
+        if role.has("fallbacks") {
+            let .Some(others) = role.array_at("fallbacks") else { return .None }
+            if others.len() > 3 { return .None }
+            for other in others {
+                if !valid_member(other) { return .None }
+                if other.has("runtimeVariant") { pinned = true }
+            }
+        }
+    }
+    .Some(if large { 3 } else if pinned || current == 2 { 2 } else { 1 })
+}
+
+pub fn pin_crew(mut config: J) {
+    let version = Option<i64>.None
+    if config.get("crew") is .Some(crew) { version = crew_version(crew) }
+    if version is .Some(n) { config.edit("crew") { mut crew => crew.set("version", .Int(n)) } }
+}

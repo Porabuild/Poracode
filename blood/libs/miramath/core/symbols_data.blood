@@ -1,0 +1,741 @@
+// Generated from KaTeX 0.19.1 by benchmarks/generate.mjs.
+// Copyright (c) 2013-2020 Khan Academy and other contributors. See KATEX-LICENSE.
+namespace miramath
+
+priv fn command_symbol(name: str) -> Symbol {
+    if name.is_empty() { return Symbol {} }
+    match name.byte(0) {
+        'A' => lookup_65(name)
+        'B' => lookup_66(name)
+        'C' => lookup_67(name)
+        'D' => lookup_68(name)
+        'F' => lookup_70(name)
+        'G' => lookup_71(name)
+        'I' => lookup_73(name)
+        'J' => lookup_74(name)
+        'L' => lookup_76(name)
+        'O' => lookup_79(name)
+        'P' => lookup_80(name)
+        'R' => lookup_82(name)
+        'S' => lookup_83(name)
+        'T' => lookup_84(name)
+        'U' => lookup_85(name)
+        'V' => lookup_86(name)
+        'X' => lookup_88(name)
+        'a' => lookup_97(name)
+        'b' => lookup_98(name)
+        'c' => lookup_99(name)
+        'd' => lookup_100(name)
+        'e' => lookup_101(name)
+        'f' => lookup_102(name)
+        'g' => lookup_103(name)
+        'h' => lookup_104(name)
+        'i' => lookup_105(name)
+        'k' => lookup_107(name)
+        'l' => lookup_108(name)
+        'm' => lookup_109(name)
+        'n' => lookup_110(name)
+        'o' => lookup_111(name)
+        'p' => lookup_112(name)
+        'r' => lookup_114(name)
+        's' => lookup_115(name)
+        't' => lookup_116(name)
+        'u' => lookup_117(name)
+        'v' => lookup_118(name)
+        'w' => lookup_119(name)
+        'x' => lookup_120(name)
+        'y' => lookup_121(name)
+        'z' => lookup_122(name)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_65(name: str) -> Symbol {
+    match name {
+        "And" => symbol(38, BIN, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_66(name: str) -> Symbol {
+    match name {
+        "Box" => symbol(9633, ORD, AMS)
+        "Bumpeq" => symbol(8782, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_67(name: str) -> Symbol {
+    match name {
+        "Cap" => symbol(8914, BIN, AMS)
+        "Cup" => symbol(8915, BIN, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_68(name: str) -> Symbol {
+    match name {
+        "Delta" => symbol(916, ORD, MAIN)
+        "Diamond" => symbol(9674, ORD, AMS)
+        "Doteq" => symbol(8785, REL, AMS)
+        "Downarrow" => symbol(8659, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_70(name: str) -> Symbol {
+    match name {
+        "Finv" => symbol(8498, ORD, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_71(name: str) -> Symbol {
+    match name {
+        "Game" => symbol(8513, ORD, AMS)
+        "Gamma" => symbol(915, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_73(name: str) -> Symbol {
+    match name {
+        "Im" => symbol(8465, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_74(name: str) -> Symbol {
+    match name {
+        "Join" => symbol(8904, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_76(name: str) -> Symbol {
+    match name {
+        "Lambda" => symbol(923, ORD, MAIN)
+        "Leftarrow" => symbol(8656, REL, MAIN)
+        "Leftrightarrow" => symbol(8660, REL, MAIN)
+        "Lleftarrow" => symbol(8666, REL, AMS)
+        "Longleftarrow" => symbol(10232, REL, MAIN)
+        "Longleftrightarrow" => symbol(10234, REL, MAIN)
+        "Longrightarrow" => symbol(10233, REL, MAIN)
+        "Lsh" => symbol(8624, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_79(name: str) -> Symbol {
+    match name {
+        "Omega" => symbol(937, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_80(name: str) -> Symbol {
+    match name {
+        "P" => symbol(182, ORD, MAIN)
+        "Phi" => symbol(934, ORD, MAIN)
+        "Pi" => symbol(928, ORD, MAIN)
+        "Psi" => symbol(936, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_82(name: str) -> Symbol {
+    match name {
+        "Re" => symbol(8476, ORD, MAIN)
+        "Rightarrow" => symbol(8658, REL, MAIN)
+        "Rrightarrow" => symbol(8667, REL, AMS)
+        "Rsh" => symbol(8625, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_83(name: str) -> Symbol {
+    match name {
+        "S" => symbol(167, ORD, MAIN)
+        "Sigma" => symbol(931, ORD, MAIN)
+        "Subset" => symbol(8912, REL, AMS)
+        "Supset" => symbol(8913, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_84(name: str) -> Symbol {
+    match name {
+        "Theta" => symbol(920, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_85(name: str) -> Symbol {
+    match name {
+        "Uparrow" => symbol(8657, REL, MAIN)
+        "Updownarrow" => symbol(8661, REL, MAIN)
+        "Upsilon" => symbol(933, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_86(name: str) -> Symbol {
+    match name {
+        "Vdash" => symbol(8873, REL, AMS)
+        "Vert" => symbol(8741, ORD, MAIN)
+        "Vvdash" => symbol(8874, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_88(name: str) -> Symbol {
+    match name {
+        "Xi" => symbol(926, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_97(name: str) -> Symbol {
+    match name {
+        "aleph" => symbol(8501, ORD, MAIN)
+        "alpha" => symbol(945, ORD, ITALIC)
+        "amalg" => symbol(10815, BIN, MAIN)
+        "angle" => symbol(8736, ORD, MAIN)
+        "approx" => symbol(8776, REL, MAIN)
+        "approxeq" => symbol(8778, REL, AMS)
+        "ast" => symbol(8727, BIN, MAIN)
+        "asymp" => symbol(8781, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_98(name: str) -> Symbol {
+    match name {
+        "backepsilon" => symbol(8717, REL, AMS)
+        "backprime" => symbol(8245, ORD, AMS)
+        "backsim" => symbol(8765, REL, AMS)
+        "backsimeq" => symbol(8909, REL, AMS)
+        "backslash" => symbol(92, ORD, MAIN)
+        "barwedge" => symbol(8892, BIN, AMS)
+        "because" => symbol(8757, REL, AMS)
+        "beta" => symbol(946, ORD, ITALIC)
+        "beth" => symbol(8502, ORD, AMS)
+        "between" => symbol(8812, REL, AMS)
+        "bigcap" => symbol(8898, OP, MAIN)
+        "bigcirc" => symbol(9711, BIN, MAIN)
+        "bigcup" => symbol(8899, OP, MAIN)
+        "bigodot" => symbol(10752, OP, MAIN)
+        "bigoplus" => symbol(10753, OP, MAIN)
+        "bigotimes" => symbol(10754, OP, MAIN)
+        "bigsqcup" => symbol(10758, OP, MAIN)
+        "bigstar" => symbol(9733, ORD, AMS)
+        "bigtriangledown" => symbol(9661, BIN, MAIN)
+        "bigtriangleup" => symbol(9651, BIN, MAIN)
+        "biguplus" => symbol(10756, OP, MAIN)
+        "bigvee" => symbol(8897, OP, MAIN)
+        "bigwedge" => symbol(8896, OP, MAIN)
+        "blacklozenge" => symbol(10731, ORD, AMS)
+        "blacksquare" => symbol(9632, ORD, AMS)
+        "blacktriangle" => symbol(9650, ORD, AMS)
+        "blacktriangledown" => symbol(9660, ORD, AMS)
+        "blacktriangleleft" => symbol(9664, REL, AMS)
+        "blacktriangleright" => symbol(9654, REL, AMS)
+        "bot" => symbol(8869, ORD, MAIN)
+        "bowtie" => symbol(8904, REL, MAIN)
+        "boxdot" => symbol(8865, BIN, AMS)
+        "boxminus" => symbol(8863, BIN, AMS)
+        "boxplus" => symbol(8862, BIN, AMS)
+        "boxtimes" => symbol(8864, BIN, AMS)
+        "bullet" => symbol(8729, BIN, MAIN)
+        "bumpeq" => symbol(8783, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_99(name: str) -> Symbol {
+    match name {
+        "cap" => symbol(8745, BIN, MAIN)
+        "cdot" => symbol(8901, BIN, MAIN)
+        "cdotp" => symbol(8901, PUNCT, MAIN)
+        "centerdot" => symbol(8901, BIN, AMS)
+        "checkmark" => symbol(10003, ORD, AMS)
+        "chi" => symbol(967, ORD, ITALIC)
+        "circ" => symbol(8728, BIN, MAIN)
+        "circeq" => symbol(8791, REL, AMS)
+        "circlearrowleft" => symbol(8634, REL, AMS)
+        "circlearrowright" => symbol(8635, REL, AMS)
+        "circledR" => symbol(174, ORD, AMS)
+        "circledS" => symbol(9416, ORD, AMS)
+        "circledast" => symbol(8859, BIN, AMS)
+        "circledcirc" => symbol(8858, BIN, AMS)
+        "circleddash" => symbol(8861, BIN, AMS)
+        "clubsuit" => symbol(9827, ORD, MAIN)
+        "complement" => symbol(8705, ORD, AMS)
+        "cong" => symbol(8773, REL, MAIN)
+        "coprod" => symbol(8720, OP, MAIN)
+        "cup" => symbol(8746, BIN, MAIN)
+        "curlyeqprec" => symbol(8926, REL, AMS)
+        "curlyeqsucc" => symbol(8927, REL, AMS)
+        "curlyvee" => symbol(8910, BIN, AMS)
+        "curlywedge" => symbol(8911, BIN, AMS)
+        "curvearrowleft" => symbol(8630, REL, AMS)
+        "curvearrowright" => symbol(8631, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_100(name: str) -> Symbol {
+    match name {
+        "dag" => symbol(8224, ORD, MAIN)
+        "dagger" => symbol(8224, BIN, MAIN)
+        "daleth" => symbol(8504, ORD, AMS)
+        "dashleftarrow" => symbol(8672, REL, AMS)
+        "dashrightarrow" => symbol(8674, REL, AMS)
+        "dashv" => symbol(8867, REL, MAIN)
+        "ddag" => symbol(8225, ORD, MAIN)
+        "ddagger" => symbol(8225, BIN, MAIN)
+        "ddots" => symbol(8945, INNER, MAIN)
+        "degree" => symbol(176, ORD, MAIN)
+        "delta" => symbol(948, ORD, ITALIC)
+        "diagdown" => symbol(9586, ORD, AMS)
+        "diagup" => symbol(9585, ORD, AMS)
+        "diamond" => symbol(8900, BIN, MAIN)
+        "diamondsuit" => symbol(9826, ORD, MAIN)
+        "digamma" => symbol(989, ORD, AMS)
+        "div" => symbol(247, BIN, MAIN)
+        "divideontimes" => symbol(8903, BIN, AMS)
+        "doteq" => symbol(8784, REL, MAIN)
+        "doteqdot" => symbol(8785, REL, AMS)
+        "dotplus" => symbol(8724, BIN, AMS)
+        "doublebarwedge" => symbol(10846, BIN, AMS)
+        "doublecap" => symbol(8914, BIN, AMS)
+        "doublecup" => symbol(8915, BIN, AMS)
+        "downarrow" => symbol(8595, REL, MAIN)
+        "downdownarrows" => symbol(8650, REL, AMS)
+        "downharpoonleft" => symbol(8643, REL, AMS)
+        "downharpoonright" => symbol(8642, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_101(name: str) -> Symbol {
+    match name {
+        "ell" => symbol(8467, ORD, MAIN)
+        "emptyset" => symbol(8709, ORD, MAIN)
+        "epsilon" => symbol(1013, ORD, ITALIC)
+        "eqcirc" => symbol(8790, REL, AMS)
+        "eqsim" => symbol(8770, REL, AMS)
+        "eqslantgtr" => symbol(10902, REL, AMS)
+        "eqslantless" => symbol(10901, REL, AMS)
+        "equiv" => symbol(8801, REL, MAIN)
+        "eta" => symbol(951, ORD, ITALIC)
+        "eth" => symbol(240, ORD, AMS)
+        "exists" => symbol(8707, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_102(name: str) -> Symbol {
+    match name {
+        "fallingdotseq" => symbol(8786, REL, AMS)
+        "flat" => symbol(9837, ORD, MAIN)
+        "forall" => symbol(8704, ORD, MAIN)
+        "frown" => symbol(8994, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_103(name: str) -> Symbol {
+    match name {
+        "gamma" => symbol(947, ORD, ITALIC)
+        "ge" => symbol(8805, REL, MAIN)
+        "geq" => symbol(8805, REL, MAIN)
+        "geqq" => symbol(8807, REL, AMS)
+        "geqslant" => symbol(10878, REL, AMS)
+        "gets" => symbol(8592, REL, MAIN)
+        "gg" => symbol(8811, REL, MAIN)
+        "ggg" => symbol(8921, REL, AMS)
+        "gggtr" => symbol(8921, REL, AMS)
+        "gimel" => symbol(8503, ORD, AMS)
+        "gnapprox" => symbol(10890, REL, AMS)
+        "gneq" => symbol(10888, REL, AMS)
+        "gneqq" => symbol(8809, REL, AMS)
+        "gnsim" => symbol(8935, REL, AMS)
+        "gt" => symbol(62, REL, MAIN)
+        "gtrapprox" => symbol(10886, REL, AMS)
+        "gtrdot" => symbol(8919, BIN, AMS)
+        "gtreqless" => symbol(8923, REL, AMS)
+        "gtreqqless" => symbol(10892, REL, AMS)
+        "gtrless" => symbol(8823, REL, AMS)
+        "gtrsim" => symbol(8819, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_104(name: str) -> Symbol {
+    match name {
+        "hbar" => symbol(8463, ORD, MAIN)
+        "heartsuit" => symbol(9825, ORD, MAIN)
+        "hookleftarrow" => symbol(8617, REL, MAIN)
+        "hookrightarrow" => symbol(8618, REL, MAIN)
+        "hslash" => symbol(8463, ORD, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_105(name: str) -> Symbol {
+    match name {
+        "iiint" => symbol(8749, OP, MAIN)
+        "iint" => symbol(8748, OP, MAIN)
+        "imageof" => symbol(8887, REL, MAIN)
+        "in" => symbol(8712, REL, MAIN)
+        "infty" => symbol(8734, ORD, MAIN)
+        "int" => symbol(8747, OP, MAIN)
+        "intercal" => symbol(8890, BIN, AMS)
+        "intop" => symbol(8747, OP, MAIN)
+        "iota" => symbol(953, ORD, ITALIC)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_107(name: str) -> Symbol {
+    match name {
+        "kappa" => symbol(954, ORD, ITALIC)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_108(name: str) -> Symbol {
+    match name {
+        "lVert" => symbol(8741, OPEN, MAIN)
+        "lambda" => symbol(955, ORD, ITALIC)
+        "land" => symbol(8743, BIN, MAIN)
+        "langle" => symbol(10216, OPEN, MAIN)
+        "lbrace" => symbol(123, OPEN, MAIN)
+        "lbrack" => symbol(91, OPEN, MAIN)
+        "lceil" => symbol(8968, OPEN, MAIN)
+        "ldotp" => symbol(46, PUNCT, MAIN)
+        "ldots" => symbol(8230, INNER, MAIN)
+        "le" => symbol(8804, REL, MAIN)
+        "leadsto" => symbol(8669, REL, AMS)
+        "leftarrow" => symbol(8592, REL, MAIN)
+        "leftarrowtail" => symbol(8610, REL, AMS)
+        "leftharpoondown" => symbol(8637, REL, MAIN)
+        "leftharpoonup" => symbol(8636, REL, MAIN)
+        "leftleftarrows" => symbol(8647, REL, AMS)
+        "leftrightarrow" => symbol(8596, REL, MAIN)
+        "leftrightarrows" => symbol(8646, REL, AMS)
+        "leftrightharpoons" => symbol(8651, REL, AMS)
+        "leftrightsquigarrow" => symbol(8621, REL, AMS)
+        "leftthreetimes" => symbol(8907, BIN, AMS)
+        "leq" => symbol(8804, REL, MAIN)
+        "leqq" => symbol(8806, REL, AMS)
+        "leqslant" => symbol(10877, REL, AMS)
+        "lessapprox" => symbol(10885, REL, AMS)
+        "lessdot" => symbol(8918, BIN, AMS)
+        "lesseqgtr" => symbol(8922, REL, AMS)
+        "lesseqqgtr" => symbol(10891, REL, AMS)
+        "lessgtr" => symbol(8822, REL, AMS)
+        "lesssim" => symbol(8818, REL, AMS)
+        "lfloor" => symbol(8970, OPEN, MAIN)
+        "lgroup" => symbol(10222, OPEN, MAIN)
+        "lhd" => symbol(8882, BIN, AMS)
+        "ll" => symbol(8810, REL, MAIN)
+        "lll" => symbol(8920, REL, AMS)
+        "llless" => symbol(8920, REL, AMS)
+        "lmoustache" => symbol(9136, OPEN, MAIN)
+        "lnapprox" => symbol(10889, REL, AMS)
+        "lneq" => symbol(10887, REL, AMS)
+        "lneqq" => symbol(8808, REL, AMS)
+        "lnot" => symbol(172, ORD, MAIN)
+        "lnsim" => symbol(8934, REL, AMS)
+        "longleftarrow" => symbol(10229, REL, MAIN)
+        "longleftrightarrow" => symbol(10231, REL, MAIN)
+        "longmapsto" => symbol(10236, REL, MAIN)
+        "longrightarrow" => symbol(10230, REL, MAIN)
+        "looparrowleft" => symbol(8619, REL, AMS)
+        "looparrowright" => symbol(8620, REL, AMS)
+        "lor" => symbol(8744, BIN, MAIN)
+        "lozenge" => symbol(9674, ORD, AMS)
+        "lparen" => symbol(40, OPEN, MAIN)
+        "lt" => symbol(60, REL, MAIN)
+        "ltimes" => symbol(8905, BIN, AMS)
+        "lvert" => symbol(8739, OPEN, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_109(name: str) -> Symbol {
+    match name {
+        "maltese" => symbol(10016, ORD, AMS)
+        "mapsto" => symbol(8614, REL, MAIN)
+        "mathellipsis" => symbol(8230, INNER, MAIN)
+        "mathsterling" => symbol(163, ORD, MAIN)
+        "measuredangle" => symbol(8737, ORD, AMS)
+        "mho" => symbol(8487, ORD, AMS)
+        "mid" => symbol(8739, REL, MAIN)
+        "models" => symbol(8872, REL, MAIN)
+        "mp" => symbol(8723, BIN, MAIN)
+        "mu" => symbol(956, ORD, ITALIC)
+        "multimap" => symbol(8888, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_110(name: str) -> Symbol {
+    match name {
+        "nLeftarrow" => symbol(8653, REL, AMS)
+        "nLeftrightarrow" => symbol(8654, REL, AMS)
+        "nRightarrow" => symbol(8655, REL, AMS)
+        "nVDash" => symbol(8879, REL, AMS)
+        "nVdash" => symbol(8878, REL, AMS)
+        "nabla" => symbol(8711, ORD, MAIN)
+        "natural" => symbol(9838, ORD, MAIN)
+        "ncong" => symbol(8774, REL, AMS)
+        "nearrow" => symbol(8599, REL, MAIN)
+        "neg" => symbol(172, ORD, MAIN)
+        "nexists" => symbol(8708, ORD, AMS)
+        "ngeq" => symbol(8817, REL, AMS)
+        "ngtr" => symbol(8815, REL, AMS)
+        "ni" => symbol(8715, REL, MAIN)
+        "nleftarrow" => symbol(8602, REL, AMS)
+        "nleftrightarrow" => symbol(8622, REL, AMS)
+        "nleq" => symbol(8816, REL, AMS)
+        "nless" => symbol(8814, REL, AMS)
+        "nmid" => symbol(8740, REL, AMS)
+        "nparallel" => symbol(8742, REL, AMS)
+        "nprec" => symbol(8832, REL, AMS)
+        "npreceq" => symbol(8928, REL, AMS)
+        "nrightarrow" => symbol(8603, REL, AMS)
+        "nsim" => symbol(8769, REL, AMS)
+        "nsubseteq" => symbol(8840, REL, AMS)
+        "nsucc" => symbol(8833, REL, AMS)
+        "nsucceq" => symbol(8929, REL, AMS)
+        "nsupseteq" => symbol(8841, REL, AMS)
+        "ntriangleleft" => symbol(8938, REL, AMS)
+        "ntrianglelefteq" => symbol(8940, REL, AMS)
+        "ntriangleright" => symbol(8939, REL, AMS)
+        "ntrianglerighteq" => symbol(8941, REL, AMS)
+        "nu" => symbol(957, ORD, ITALIC)
+        "nvDash" => symbol(8877, REL, AMS)
+        "nvdash" => symbol(8876, REL, AMS)
+        "nwarrow" => symbol(8598, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_111(name: str) -> Symbol {
+    match name {
+        "odot" => symbol(8857, BIN, MAIN)
+        "oiiint" => symbol(8752, OP, MAIN)
+        "oiint" => symbol(8751, OP, MAIN)
+        "oint" => symbol(8750, OP, MAIN)
+        "omega" => symbol(969, ORD, ITALIC)
+        "omicron" => symbol(959, ORD, ITALIC)
+        "ominus" => symbol(8854, BIN, MAIN)
+        "oplus" => symbol(8853, BIN, MAIN)
+        "origof" => symbol(8886, REL, MAIN)
+        "oslash" => symbol(8856, BIN, MAIN)
+        "otimes" => symbol(8855, BIN, MAIN)
+        "owns" => symbol(8715, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_112(name: str) -> Symbol {
+    match name {
+        "parallel" => symbol(8741, REL, MAIN)
+        "partial" => symbol(8706, ORD, MAIN)
+        "perp" => symbol(8869, REL, MAIN)
+        "phi" => symbol(981, ORD, ITALIC)
+        "pi" => symbol(960, ORD, ITALIC)
+        "pitchfork" => symbol(8916, REL, AMS)
+        "pm" => symbol(177, BIN, MAIN)
+        "pounds" => symbol(163, ORD, MAIN)
+        "prec" => symbol(8826, REL, MAIN)
+        "precapprox" => symbol(10935, REL, AMS)
+        "preccurlyeq" => symbol(8828, REL, AMS)
+        "preceq" => symbol(10927, REL, MAIN)
+        "precnapprox" => symbol(10937, REL, AMS)
+        "precneqq" => symbol(10933, REL, AMS)
+        "precnsim" => symbol(8936, REL, AMS)
+        "precsim" => symbol(8830, REL, AMS)
+        "prime" => symbol(8242, ORD, MAIN)
+        "prod" => symbol(8719, OP, MAIN)
+        "propto" => symbol(8733, REL, MAIN)
+        "psi" => symbol(968, ORD, ITALIC)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_114(name: str) -> Symbol {
+    match name {
+        "rVert" => symbol(8741, CLOSE, MAIN)
+        "rangle" => symbol(10217, CLOSE, MAIN)
+        "rbrace" => symbol(125, CLOSE, MAIN)
+        "rbrack" => symbol(93, CLOSE, MAIN)
+        "rceil" => symbol(8969, CLOSE, MAIN)
+        "restriction" => symbol(8638, REL, AMS)
+        "rfloor" => symbol(8971, CLOSE, MAIN)
+        "rgroup" => symbol(10223, CLOSE, MAIN)
+        "rhd" => symbol(8883, BIN, AMS)
+        "rho" => symbol(961, ORD, ITALIC)
+        "rightarrow" => symbol(8594, REL, MAIN)
+        "rightarrowtail" => symbol(8611, REL, AMS)
+        "rightharpoondown" => symbol(8641, REL, MAIN)
+        "rightharpoonup" => symbol(8640, REL, MAIN)
+        "rightleftarrows" => symbol(8644, REL, AMS)
+        "rightleftharpoons" => symbol(8652, REL, MAIN)
+        "rightrightarrows" => symbol(8649, REL, AMS)
+        "rightsquigarrow" => symbol(8669, REL, AMS)
+        "rightthreetimes" => symbol(8908, BIN, AMS)
+        "risingdotseq" => symbol(8787, REL, AMS)
+        "rmoustache" => symbol(9137, CLOSE, MAIN)
+        "rparen" => symbol(41, CLOSE, MAIN)
+        "rtimes" => symbol(8906, BIN, AMS)
+        "rvert" => symbol(8739, CLOSE, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_115(name: str) -> Symbol {
+    match name {
+        "searrow" => symbol(8600, REL, MAIN)
+        "setminus" => symbol(8726, BIN, MAIN)
+        "sharp" => symbol(9839, ORD, MAIN)
+        "shortmid" => symbol(8739, REL, AMS)
+        "shortparallel" => symbol(8741, REL, AMS)
+        "sigma" => symbol(963, ORD, ITALIC)
+        "sim" => symbol(8764, REL, MAIN)
+        "simeq" => symbol(8771, REL, MAIN)
+        "smallfrown" => symbol(8994, REL, AMS)
+        "smallint" => symbol(8747, OP, MAIN)
+        "smallsetminus" => symbol(8726, BIN, AMS)
+        "smallsmile" => symbol(8995, REL, AMS)
+        "smile" => symbol(8995, REL, MAIN)
+        "spadesuit" => symbol(9824, ORD, MAIN)
+        "sphericalangle" => symbol(8738, ORD, AMS)
+        "sqcap" => symbol(8851, BIN, MAIN)
+        "sqcup" => symbol(8852, BIN, MAIN)
+        "sqsubset" => symbol(8847, REL, AMS)
+        "sqsubseteq" => symbol(8849, REL, MAIN)
+        "sqsupset" => symbol(8848, REL, AMS)
+        "sqsupseteq" => symbol(8850, REL, MAIN)
+        "square" => symbol(9633, ORD, AMS)
+        "star" => symbol(8902, BIN, MAIN)
+        "subset" => symbol(8834, REL, MAIN)
+        "subseteq" => symbol(8838, REL, MAIN)
+        "subseteqq" => symbol(10949, REL, AMS)
+        "subsetneq" => symbol(8842, REL, AMS)
+        "subsetneqq" => symbol(10955, REL, AMS)
+        "succ" => symbol(8827, REL, MAIN)
+        "succapprox" => symbol(10936, REL, AMS)
+        "succcurlyeq" => symbol(8829, REL, AMS)
+        "succeq" => symbol(10928, REL, MAIN)
+        "succnapprox" => symbol(10938, REL, AMS)
+        "succneqq" => symbol(10934, REL, AMS)
+        "succnsim" => symbol(8937, REL, AMS)
+        "succsim" => symbol(8831, REL, AMS)
+        "sum" => symbol(8721, OP, MAIN)
+        "supset" => symbol(8835, REL, MAIN)
+        "supseteq" => symbol(8839, REL, MAIN)
+        "supseteqq" => symbol(10950, REL, AMS)
+        "supsetneq" => symbol(8843, REL, AMS)
+        "supsetneqq" => symbol(10956, REL, AMS)
+        "surd" => symbol(8730, ORD, MAIN)
+        "swarrow" => symbol(8601, REL, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_116(name: str) -> Symbol {
+    match name {
+        "tau" => symbol(964, ORD, ITALIC)
+        "therefore" => symbol(8756, REL, AMS)
+        "theta" => symbol(952, ORD, ITALIC)
+        "thickapprox" => symbol(8776, REL, AMS)
+        "thicksim" => symbol(8764, REL, AMS)
+        "times" => symbol(215, BIN, MAIN)
+        "to" => symbol(8594, REL, MAIN)
+        "top" => symbol(8868, ORD, MAIN)
+        "triangle" => symbol(9651, ORD, MAIN)
+        "triangledown" => symbol(9661, ORD, AMS)
+        "triangleleft" => symbol(9667, BIN, MAIN)
+        "trianglelefteq" => symbol(8884, REL, AMS)
+        "triangleq" => symbol(8796, REL, AMS)
+        "triangleright" => symbol(9657, BIN, MAIN)
+        "trianglerighteq" => symbol(8885, REL, AMS)
+        "twoheadleftarrow" => symbol(8606, REL, AMS)
+        "twoheadrightarrow" => symbol(8608, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_117(name: str) -> Symbol {
+    match name {
+        "unlhd" => symbol(8884, BIN, AMS)
+        "unrhd" => symbol(8885, BIN, AMS)
+        "uparrow" => symbol(8593, REL, MAIN)
+        "updownarrow" => symbol(8597, REL, MAIN)
+        "upharpoonleft" => symbol(8639, REL, AMS)
+        "upharpoonright" => symbol(8638, REL, AMS)
+        "uplus" => symbol(8846, BIN, MAIN)
+        "upsilon" => symbol(965, ORD, ITALIC)
+        "upuparrows" => symbol(8648, REL, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_118(name: str) -> Symbol {
+    match name {
+        "vDash" => symbol(8872, REL, AMS)
+        "varepsilon" => symbol(949, ORD, ITALIC)
+        "varkappa" => symbol(1008, ORD, AMS)
+        "varnothing" => symbol(8709, ORD, AMS)
+        "varphi" => symbol(966, ORD, ITALIC)
+        "varpi" => symbol(982, ORD, ITALIC)
+        "varpropto" => symbol(8733, REL, AMS)
+        "varrho" => symbol(1009, ORD, ITALIC)
+        "varsigma" => symbol(962, ORD, ITALIC)
+        "vartheta" => symbol(977, ORD, ITALIC)
+        "vartriangle" => symbol(9651, REL, AMS)
+        "vartriangleleft" => symbol(8882, REL, AMS)
+        "vartriangleright" => symbol(8883, REL, AMS)
+        "varvdots" => symbol(8942, ORD, MAIN)
+        "vdash" => symbol(8866, REL, MAIN)
+        "vee" => symbol(8744, BIN, MAIN)
+        "veebar" => symbol(8891, BIN, AMS)
+        "vert" => symbol(8739, ORD, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_119(name: str) -> Symbol {
+    match name {
+        "wedge" => symbol(8743, BIN, MAIN)
+        "wp" => symbol(8472, ORD, MAIN)
+        "wr" => symbol(8768, BIN, MAIN)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_120(name: str) -> Symbol {
+    match name {
+        "xi" => symbol(958, ORD, ITALIC)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_121(name: str) -> Symbol {
+    match name {
+        "yen" => symbol(165, ORD, AMS)
+        _ => Symbol {}
+    }
+}
+
+priv fn lookup_122(name: str) -> Symbol {
+    match name {
+        "zeta" => symbol(950, ORD, ITALIC)
+        _ => Symbol {}
+    }
+}

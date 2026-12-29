@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 
 use super::usage_ledger::{account_sample, finalize_sample, parse_money, parse_tokens};
 use super::{
-    OpError, OpResult, error_json, failed, json_string, opt_str_value, req_str, req_value,
+    Cached, OpError, OpResult, error_json, failed, json_string, opt_str_value, req_str, req_value,
     sql_failed, str_field,
 };
 use crate::migrations::transforms::{
@@ -275,7 +275,9 @@ fn prepare_head(
             params![thread_id, item_id],
             |row| row.get(0),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?
+        .flatten();
     let Some(seed_raw) = seed_raw else {
         return Ok(None);
     };
@@ -299,7 +301,8 @@ fn prepare_head(
             params![thread_id, item_id, stream_key],
             |row| row.get(0),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     if let Some(head_id) = existing {
         return Ok(Some(head_id));
     }
@@ -346,7 +349,7 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
     let mut offset: i64 = 0;
     if let Some(seq) = open_seq {
         let block: Option<(i64, Vec<u8>)> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT chars, data FROM thread_runtime_item_stream_head_blocks \
                  WHERE head_id = ? AND seq = ?",
                 params![head_id, seq],
@@ -448,16 +451,18 @@ fn append_tail(
     }
     let units = utf16_units(delta);
     let state: (i64, i64, i64) = {
-        let mut stmt = match conn.prepare_cached(
-            "SELECT next_seq, tail_chars, elided_chars FROM thread_runtime_item_stream_state \
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT next_seq, tail_chars, elided_chars FROM thread_runtime_item_stream_state \
              WHERE thread_id = ? AND item_id = ? AND stream = ?",
-        ) {
-            Ok(stmt) => stmt,
-            Err(_) => return Ok(()),
-        };
+            )
+            .map_err(sql_failed)?;
+        // A failed read must not restart the sequence at zero.
         stmt.query_row(params![thread_id, item_id, stream], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
+        .optional()
+        .map_err(sql_failed)?
         .unwrap_or((0, 0, 0))
     };
     let mut next_seq = state.0;
@@ -658,13 +663,6 @@ pub(crate) fn write_item_streams(
     Ok(())
 }
 
-fn thread_exists(conn: &Connection, thread_id: &str) -> bool {
-    conn.query_row("SELECT 1 FROM threads WHERE id = ?", [thread_id], |row| {
-        row.get::<_, i64>(0)
-    })
-    .is_ok()
-}
-
 fn clear_gap_rows(conn: &Connection, thread_id: &str) -> OpResult<()> {
     conn.execute(
         "DELETE FROM thread_runtime_gaps WHERE thread_id = ?",
@@ -782,7 +780,7 @@ fn op_replace_items(conn: &Connection, params: &Value) -> OpResult<Value> {
         .as_array()
         .ok_or_else(|| failed("items must be an array"))?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if thread_exists(&tx, &thread_id) {
+    if super::thread_exists(&tx, &thread_id)? {
         clear_gap_rows(&tx, &thread_id)?;
         replace_items_in_tx(&tx, &thread_id, items)?;
     }
@@ -926,7 +924,7 @@ fn op_append_turn(conn: &Connection, params: &Value) -> OpResult<Value> {
     let thread_id = req_str(params, "threadId")?;
     let (started_at, ended_at, anchor) = turn_fields(nested_turn(params)?)?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if !thread_exists(&tx, &thread_id) {
+    if !super::thread_exists(&tx, &thread_id)? {
         return Ok(Value::Null);
     }
     let duplicate: bool = tx
@@ -935,7 +933,9 @@ fn op_append_turn(conn: &Connection, params: &Value) -> OpResult<Value> {
             params![thread_id, started_at, ended_at],
             |row| row.get::<_, i64>(0),
         )
-        .is_ok();
+        .optional()
+        .map_err(sql_failed)?
+        .is_some();
     if duplicate {
         return Ok(Value::Null);
     }
@@ -962,7 +962,7 @@ fn op_replace_turns(conn: &Connection, params: &Value) -> OpResult<Value> {
         .as_array()
         .ok_or_else(|| failed("turns must be an array"))?;
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
-    if thread_exists(&tx, &thread_id) {
+    if super::thread_exists(&tx, &thread_id)? {
         replace_turns_in_tx(&tx, &thread_id, turns)?;
     }
     tx.commit().map_err(sql_failed)?;
@@ -1158,7 +1158,7 @@ struct ItemRow {
 }
 
 fn read_item_row(conn: &Connection, thread_id: &str, item_id: &str) -> OpResult<Option<ItemRow>> {
-    match conn.query_row(
+    match conn.query_row_cached(
         "SELECT type, state, payload FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
         params![thread_id, item_id],
         |row| {
@@ -1182,7 +1182,7 @@ fn update_runtime_item(
     state: &str,
     payload: Option<&str>,
 ) -> OpResult<usize> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE thread_runtime_items SET state = ?, payload = ? WHERE thread_id = ? AND item_id = ?",
         params![state, payload, thread_id, item_id],
     )
@@ -1465,7 +1465,7 @@ fn peek_head_id(
     stream: &str,
 ) -> OpResult<Option<(i64, i64)>> {
     let row: Option<(i64, i64)> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT head_id, head_has_content FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
             params![
@@ -1475,13 +1475,14 @@ fn peek_head_id(
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     Ok(row)
 }
 
 fn item_stream_indexed(conn: &Connection, thread_id: &str, item_id: &str) -> OpResult<bool> {
     let indexed: i64 = conn
-        .query_row(
+        .query_row_cached(
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ?) THEN 1 ELSE 0 END",
             params![thread_id, item_id],
@@ -1557,6 +1558,8 @@ fn read_effective_heads(
             }
             text.push_str(visible);
         }
+        // A pair can lie across two blocks, so decode all units at once.
+        let mut units: Vec<u16> = Vec::new();
         for seq in 0..next_seq {
             let data: Vec<u8> = conn
                 .query_row(
@@ -1566,14 +1569,14 @@ fn read_effective_heads(
                     |row| row.get(0),
                 )
                 .map_err(|_| failed("Runtime stream head block is missing."))?;
-            let units: Vec<u16> = data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| u16::from_le_bytes(*chunk))
-                .collect();
-            text.push_str(&String::from_utf16_lossy(&units));
+            units.extend(
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|chunk| u16::from_le_bytes(*chunk)),
+            );
         }
+        text.push_str(&String::from_utf16_lossy(&units));
         result.insert(stream, Value::String(text));
     }
     Ok(result)
@@ -1592,7 +1595,8 @@ fn prepare_stream_head(
             params![thread_id, item_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     let Some((state, streams_raw)) = item else {
         return Ok(PreparedHead::Missing);
     };
@@ -1947,7 +1951,8 @@ fn writer_stream_has_content(
             params![thread_id, item_id],
             |row| row.get(0),
         )
-        .ok()
+        .optional()
+        .map_err(sql_failed)?
         .flatten();
     let seed: Value = match raw.as_deref() {
         None | Some("") => Value::Object(Map::new()),
@@ -2078,7 +2083,8 @@ fn record_usage_spent(conn: &Connection, thread_id: &str, events: &[Value]) -> O
             [thread_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .ok();
+        .optional()
+        .map_err(sql_failed)?;
     let Some((thread_provider, config_raw)) = thread else {
         return Ok(());
     };
@@ -2187,7 +2193,7 @@ fn append_runtime_item(
         Some(position) => position,
         None => {
             let position: i64 = conn
-                .query_row(
+                .query_row_cached(
                     "SELECT COALESCE(MAX(position), -1) + 1 FROM thread_runtime_items \
                      WHERE thread_id = ?",
                     [thread_id],
@@ -2200,7 +2206,7 @@ fn append_runtime_item(
     };
     let (installed_payload, refs) = externalize_payload(conn, payload, None)?;
     let changes = conn
-        .execute(
+        .execute_cached(
             "INSERT OR IGNORE INTO thread_runtime_items
                (thread_id, item_id, position, type, state, payload, streams, parent_item_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2247,7 +2253,7 @@ fn apply_thread_events(
     batch_idx: usize,
     origins: &HashMap<(usize, usize), PayloadOrigin>,
 ) -> OpResult<()> {
-    if !thread_exists(conn, thread_id) {
+    if !super::thread_exists(conn, thread_id)? {
         return Ok(());
     }
     let mut stream_writer = StreamWriter::new();
@@ -2411,7 +2417,8 @@ fn apply_thread_events(
                         [thread_id],
                         |row| row.get(0),
                     )
-                    .ok()
+                    .optional()
+                    .map_err(sql_failed)?
                     .flatten();
                 let previous_value: Option<Value> = previous_text.as_deref().and_then(|raw| {
                     serde_json::from_str::<Value>(raw)
@@ -2772,6 +2779,77 @@ mod tests {
             )
             .map_err(|error| error.to_string())?,
             1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pair_across_two_blocks_survives_the_return_to_json() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let text = format!("{}😀z", "a".repeat(8191));
+        op(
+            &conn,
+            "apply_thread_runtime_events",
+            serde_json::json!({"threadId":"t1","events":[
+                {"type":"item.started","itemId":"s","itemType":"assistant_message"},
+                {"type":"content.delta","itemId":"s","stream":"assistant_text","delta":text},
+                {"type":"content.delta","itemId":"s","stream":"constructor","delta":"c"}]}),
+        )?;
+        let raw: String = conn
+            .query_row(
+                "SELECT streams FROM thread_runtime_items WHERE item_id='s'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let streams: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        assert!(
+            streams["assistant_text"] == text,
+            "the pair across the blocks was lost"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_reads_never_count_as_a_stored_batch() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let send = |event: Value| -> Result<Value, String> {
+            let reply = op(
+                &conn,
+                "apply_thread_runtime_events",
+                serde_json::json!({"threadId":"t1","events":[event]}),
+            )?;
+            Ok(reply["outcome"].clone())
+        };
+        let delta = serde_json::json!({"type":"content.delta","itemId":"s",
+            "stream":"assistant_text","delta":"text"});
+        send(
+            serde_json::json!({"type":"item.started","itemId":"s","itemType":"assistant_message"}),
+        )?;
+        send(serde_json::json!({"type":"context.updated","usage":{"a":1}}))?;
+        // No stored text is normal and is not a failed read.
+        conn.execute_batch("UPDATE thread_runtime_items SET streams=NULL")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(send(delta.clone())?, "committed");
+        conn.execute_batch(
+            "UPDATE thread_runtime_items SET streams=x'00';
+             UPDATE thread_context_usage SET usage=CAST(usage AS BLOB);",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(send(delta)?, "failed");
+        assert_eq!(
+            send(serde_json::json!({"type":"context.updated","usage":{"b":2}}))?,
+            "failed"
+        );
+        conn.execute_batch("ALTER TABLE threads RENAME COLUMN id TO gone")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            send(
+                serde_json::json!({"type":"item.started","itemId":"lost","itemType":"assistant_message"})
+            )?,
+            "failed"
         );
         Ok(())
     }

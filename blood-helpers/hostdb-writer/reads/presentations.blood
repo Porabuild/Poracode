@@ -1,0 +1,50 @@
+namespace hostdb.reads
+
+priv const MB: i64 = 1024 * 1024
+
+priv fn unavailable(reason: str) -> hostdb.J { hostdb.record([("status", .Str("unavailable")), ("reason", .string(reason))]) }
+priv fn shows(kind: str, commands: bool) -> bool {
+    if commands { kind == "command_execution" } else { kind == "tool_call" || kind == "dynamic_tool_call" || kind == "mcp_tool_call" }
+}
+
+// The payloads of up to 32 tool calls or commands, without their streams. A
+// payload over 4 MB, or one that does not fit the 16 MB of the reply, is left out
+// before it is read.
+pub fn presentation_sources(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let thread = hostdb.need_text(params, "threadId")?
+    let .Some(ids) = params.array_at("itemIds") else { fail hostdb.failed("Invalid presentation batch.") }
+    if ids.len() > 32 { fail hostdb.failed("Invalid presentation batch.") }
+    let .Some(commands) = params.bool_at("commands") else { fail hostdb.failed("Missing presentation kind.") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let left = 16 * MB
+    let seen: Set<str> = Set.new()
+    let found = hostdb.J.array()
+    for x in ids {
+        let id = (x.as_str() ?? "").to_owned()
+        if id.is_empty() || hostdb.js_len(id) > 512 || !seen.insert(id.clone()) { fail hostdb.failed("Invalid presentation item id.") }
+        found.push(presentation_source(conn, thread, id, commands, mut left)?)
+    }
+    conn.commit()?
+    found
+}
+priv fn presentation_source(conn: hostdb.Db, thread: str, id: str, commands: bool, mut left: i64) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT type,state,coalesce(octet_length(payload),0) FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(thread), .Text(id)])?
+    defer r.end()
+    if !r.next()? { return unavailable("missing") }
+    let kind = r.text(0)?
+    let state = r.text(1)?
+    let size = r.int(2)?
+    if !shows(kind, commands) { return unavailable("unsupported") }
+    if size > std.num.min(left, 4 * MB) { return unavailable("too_large") }
+    let source = hostdb.record([("status", .Str("ready")), ("type", .Str(kind)), ("state", .Str(state)), ("sourceBytes", .Int(size))])
+    let p = conn.cached("SELECT payload FROM thread_runtime_items WHERE thread_id=? AND item_id=?", [.Text(thread), .Text(id)])?
+    defer p.end()
+    p.expect()?
+    if p.text_opt(0)? is .Some(raw) {
+        let payload = hostdb.read_json(raw)
+        if move payload is .Some(v) { source.set("payload", v) } else { return unavailable("unsupported") }
+    }
+    left -= size
+    source
+}

@@ -1,0 +1,29 @@
+namespace hostdb.schedules
+
+// Values to bind. A required text that is missing is stored as an empty one.
+priv fn text_of(v: hostdb.J, key: str) -> hostdb.Arg from { v } { .Text(v.str_at(key) ?? "") }
+priv fn int_of(v: hostdb.J, key: str, missing: i64) -> hostdb.Arg { .Int(v.int_at(key) ?? missing) }
+
+priv fn bound(v: hostdb.J, nested: str) -> hostdb.Arg from { v, nested } {
+    if v.as_str() is .Some(s) { return .Text(s) }
+    if v.as_bool() is .Some(b) { return hostdb.flag(b) }
+    if v.as_int() is .Some(n) { return .Int(n) }
+    if v.as_real() is .Some(n) { return .Real(n) }
+    if v.is_null() { .Null } else { .Text(nested) }
+}
+// A change of the columns that the request names. The values may be of any
+// type, and arrays and objects are stored as JSON.
+pub struct Change { sets: Vec<str>, values: Vec<hostdb.J> }
+pub fn Change.new() -> Change { Change { sets: [], values: [] } }
+pub fn Change.set(mut c: Change, column: str, move value: hostdb.J) {
+    c.sets.push("$column = ?")
+    c.values.push(value)
+}
+pub fn Change.run(c: Change, conn: hostdb.Db, table: str, condition: str, keys: [hostdb.J]) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let given = c.values.clone()
+    for key in keys { given.push(key.clone()) }
+    // Bound texts borrow from this list.
+    let nested = [if v.is_array() || v.is_object() { v.script() } else { "" } for v in given]
+    let args = [bound(given[i], nested[i]) for i in 0..given.len()]
+    conn.run("UPDATE $table SET ${std.text.join(c.sets, ", ")} WHERE $condition", args)?
+}

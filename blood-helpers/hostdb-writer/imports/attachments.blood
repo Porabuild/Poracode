@@ -1,0 +1,51 @@
+namespace hostdb.imports
+
+// Where the file of a block is now, or none when it did not move.
+priv fn new_place(block: hostdb.J, moved: hostdb.J) -> Option<str> {
+    if !block.is_text("kind", "image") && !block.is_text("kind", "file") { return .None }
+    let .Some(from) = block.str_at("path") else { return .None }
+    let .Some(to) = moved.str_at(from) else { return .None }
+    .Some(to.to_owned())
+}
+// The files of messages have new places on this host. An image is also shown
+// from its place.
+priv fn move_attachments(mut item: hostdb.J, moved: hostdb.J) {
+    if moved.len() == 0 || (!item.is_text("type", "user_message") && !item.is_text("type", "assistant_message")) { return }
+    let payload = item.copy_at("payload")
+    if payload.array_at("content") is .None { return }
+    payload.edit("content") { mut blocks =>
+        for i in 0..blocks.len() {
+            blocks.edit_item(i) { mut block =>
+                if new_place(block, moved) is .Some(place) {
+                    if block.is_text("kind", "image") { block.set("dataUrl", .Str(local_file_url(place))) }
+                    block.set_text("path", place)
+                }
+            }
+        }
+    }
+    item.set("payload", payload)
+}
+
+// toLocalFileUrl in src/shared/promptContent.ts. A drive letter keeps its colon.
+pub fn local_file_url(path: str) -> str {
+    let url = "poracode-local://local"
+    let text = path.replace("\\", "/")
+    let rest = text[if text.starts_with("/") { 1 } else { 0 }..text.len()].clone()
+    let parts = rest.split("/")
+    for i in 0..parts.len() {
+        url.push("/")
+        let part = parts[i]
+        if i == 0 && part.len() == 2 && std.text.is_ascii_alpha(part.byte(0)) && part.byte(1) == 58 { url.push(part) } else { push_component(mut url, part) }
+    }
+    url
+}
+// encodeURIComponent
+priv fn push_component(mut url: str, part: str) {
+    for c in hostdb.raw(part) {
+        if std.text.is_ascii_alnum(c) || c == 45 || c == 95 || c == 46 || c == 33 || c == 126 || c == 42 || c == 39 || c == 40 || c == 41 { url.push_scalar(c.to_u32()) }
+        else {
+            url.push("%")
+            std.text.push_hex_u64_upper(mut url, c.to_u64(), 2)
+        }
+    }
+}

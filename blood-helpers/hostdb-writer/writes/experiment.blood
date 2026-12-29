@@ -1,0 +1,285 @@
+namespace hostdb.writes
+
+// Changes of experiments. The records and the rows of their candidates are
+// written together. A caller plans first, stops the runtimes that the plan
+// names, and then applies. The same plan is made again under the lock, and its
+// proof must still match, so an old retirement never allows a new effect.
+pub struct Refused { pub reply: hostdb.J }
+priv fn refuse(status: str) -> Refused { Refused { reply: hostdb.tagged("status", status) } }
+priv fn conflict(status: str, move ids: Vec<str>) -> Refused { Refused { reply: refused_ids(status, [hostdb.J.Str(id.clone()) for id in ids]) } }
+
+priv enum RowChange {
+    Insert { spec: hostdb.J, config: str, order: f64 },
+    Update { id: str, path: Option<str>, branch: Option<str>, name: Option<str>, finish: bool, broken: bool },
+    Release(str),
+    Delete(str)
+}
+priv struct Plan {
+    project: str = "", changes: Vec<RowChange> = [], retire: Vec<str> = [], identities: Vec<str> = [], touched: Vec<str> = [], removed: Vec<str> = [],
+    stage: str = "", document: Option<str> = .None, ambiguous: bool = false
+}
+
+priv struct Candidate {
+    project: str, identity: str, path: Option<str>, branch: Option<str>, group: Option<str>, name: Option<str>, done: bool, broken: bool, session: bool
+}
+priv fn candidate_row(conn: hostdb.Db, id: str) -> Option<Candidate> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached(r#"SELECT project_id,workspace_owner_incarnation,created_at,agent_kind,agent_instance_id,worktree_path,worktree_branch,
+            group_id,group_name,done,status='error' AND attention='error' AND can_resume_with_config=0 AND done=1,
+            session_ref IS NOT NULL FROM threads WHERE id=?"#, [.Text(id)])?
+    defer r.end()
+    if !r.next()? { return .None }
+    let project = r.text(0)?
+    let parts: Vec<hostdb.J> = [.string(id), .string(project), .Str(r.text(1)?), .Str(r.text(2)?), .Str(r.text(3)?), .maybe(r.text_opt(4)?), .maybe(r.text_opt(7)?)]
+    .Some(Candidate {
+        project, identity: hostdb.J.Arr(parts).script(), path: r.text_opt(5)?, branch: r.text_opt(6)?, group: r.text_opt(7)?, name: r.text_opt(8)?,
+        done: r.flag(9)?, broken: r.flag(10)?, session: r.flag(11)?
+    })
+}
+priv fn owned_candidates(id: str, record: hostdb.J) -> Vec<hostdb.J> fails { Refused } {
+    let .Some(all) = candidates(id, record) else { fail refuse("state_unavailable") }
+    all.to_vec()
+}
+priv fn need_planned_project(conn: hostdb.Db, id: str) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
+    if !conn.has_project(id)? { fail refuse("project_missing") }
+}
+
+priv fn commands() -> Kinds {
+    let creation = Record { name: "Creation", fields: [
+        field("threadId", .Text), field("projectId", .Text), field("title", .Text), field("agentKind", .Text), maybe("agentInstanceId", .Text), field("config", .Any),
+        maybe("presentationMode", .Text), field("worktreeBranch", .Text), maybe("parentThreadId", .Text)
+    ] }
+    Kinds { name: "Command", variants: [
+        Record { name: "create", fields: [field("experimentId", .Text), field("record", .Any), field("threads", list(.Row(creation)))] },
+        Record { name: "replace", fields: [field("experimentId", .Text), field("revision", .Text), field("record", .Any), field("rows", list(.Any))] },
+        Record { name: "remove", fields: [field("experimentId", .Text), field("revision", .Text), field("candidateDisposition", .Word(["delete", "release"]))] },
+        Record { name: "remove-project", fields: [field("projectId", .Text), field("recordIds", list(.Text))] }
+    ] }
+}
+priv fn mode_of(spec: hostdb.J) -> str { spec.owned_at("presentationMode") ?? "terminal" }
+
+// Whether the thread exists exactly as this create would make it.
+priv fn creation_matches(conn: hostdb.Db, project: str, id: str, title: hostdb.Arg, spec: hostdb.J, config: str) -> Option<bool> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let mode = mode_of(spec)
+    let found = conn.find_int(r#"SELECT project_id=? AND title=? AND agent_kind=? AND agent_instance_id IS ?
+            AND config=? AND presentation_mode IS ? AND worktree_branch IS ? AND group_id IS ?
+            AND group_name IS ? AND parent_thread_id IS ? AND status='inactive' AND session_ref IS NULL
+            FROM threads WHERE id=?"#,
+                              [.Text(project), spec.text_arg("title"), spec.text_arg("agentKind"), spec.text_arg("agentInstanceId"), .Text(config), .Text(mode),
+                               spec.text_arg("worktreeBranch"), .Text(id), title, spec.text_arg("parentThreadId"), spec.text_arg("threadId")])?
+    if found is .Some(n) { .Some(n != 0) } else { .None }
+}
+
+priv fn Plan.create(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
+    let id = command.text_at("experimentId")
+    let record = command.copy_at("record")
+    let owners = owned_candidates(id, record)?
+    p.project = hostdb.need_text(record, "projectId")?
+    let fresh = !records.has(id)
+    if fresh { need_planned_project(conn, p.project)? } else if !records.copy_at(id).same(record) { fail refuse("already_exists") }
+    let threads = command.array_at("threads") ?? []
+    if threads.len() != owners.len() { fail refuse("state_unavailable") }
+    let order: f64 = 0.0
+    {
+        let rows = conn.query("SELECT COALESCE(MIN(sort_order),0)-? FROM threads WHERE project_id=?", [.Int(threads.len().to_i64()), .Text(p.project)])?
+        defer rows.end()
+        rows.expect()?
+        order = rows.real(0)?
+    }
+    let conflicts: Vec<str> = []
+    for given in threads {
+        let spec = given.clone()
+        let thread = spec.text_at("threadId")
+        let owned = spec.is_text("projectId", p.project) && !p.touched.contains(thread)
+            && owners.any { c => c.same_at(spec, "threadId") && c.same_at(spec, "worktreeBranch") && c.same_at(spec, "agentKind") }
+        if !owned { fail conflict("candidate_ownership_changed", [thread]) }
+        spec.edit("config") { mut c => hostdb.pin_crew(mut c) }
+        let config = spec.copy_at("config").script()
+        p.touched.push(thread.clone())
+        let matches = creation_matches(conn, p.project, id, record.text_arg("title"), spec, config)?
+        if matches is .None && fresh { p.changes.push(.Insert { spec, config, order }) }
+        else if matches == .Some(true) { p.ambiguous = p.ambiguous || fresh }
+        else { conflicts.push(thread) }
+        order += 1.0
+    }
+    if !conflicts.is_empty() { fail conflict("thread_exists", conflicts) }
+    if !fresh { p.touched.clear(); return }
+    records.set(id, record)
+    p.stage = "created"
+}
+
+priv fn Plan.replace(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command: hostdb.J, fresh: bool) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
+    let id = command.text_at("experimentId")
+    let record = command.copy_at("record")
+    let .Some(found) = records.get(id) else { fail refuse("not_found") }
+    let prior = found.to_owned()
+    if !prior.same_at(record, "projectId") { fail refuse("project_mismatch") }
+    p.project = hostdb.need_text(prior, "projectId")?
+    need_planned_project(conn, p.project)?
+    let owners = owned_candidates(id, prior)?
+    let incoming = owned_candidates(id, record)?
+    let kept = incoming.all { c => owners.any { old => old.same_at(c, "threadId") && old.same_at(c, "agentKind") && old.same_at(c, "worktreeBranch") && old.same_at(c, "worktreeOwnerToken") } }
+    if owners.len() != incoming.len() || !kept { fail conflict("candidate_ownership_changed", [c.text_at("threadId") for c in incoming]) }
+    for update in command.array_at("rows") ?? [] { p.update_row(conn, owners, update)? }
+    if prior.same(record) {
+        // A lost reply can be repeated only when every row is as it should be.
+        p.ambiguous = !p.changes.is_empty()
+        return
+    }
+    if !fresh { fail refuse("revision_conflict") }
+    records.set(id, record)
+    p.stage = "replaced"
+}
+priv fn Plan.update_row(mut p: Plan, conn: hostdb.Db, owners: [hostdb.J], update: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
+    let thread = hostdb.need_text(update, "threadId")?
+    let at = Option<u64>.None
+    for i in 0..owners.len() { if at is .None && owners[i].is_text("threadId", thread) { at = .Some(i) } }
+    if p.touched.contains(thread) { at = .None }
+    let .Some(place) = at else { fail conflict("thread_not_candidate", [thread]) }
+    let .Some(row) = candidate_row(conn, thread)? else { fail conflict("candidate_row_missing", [thread]) }
+    if row.project != p.project { fail conflict("thread_project_mismatch", [thread]) }
+    p.touched.push(thread.clone())
+    let path = row.path.clone()
+    let branch = row.branch.clone()
+    let name = row.name.clone()
+    if update.get("worktree") is .Some(tree) {
+        if !tree.is_null() && !tree.copy_at("branch").same(owners[place].copy_at("worktreeBranch")) { fail conflict("candidate_ownership_changed", [thread]) }
+        path = tree.owned_at("path")
+        branch = tree.owned_at("branch")
+    }
+    if update.has("groupName") { name = update.owned_at("groupName") }
+    let changed = !same_text(path, row.path) || !same_text(branch, row.branch) || !same_text(name, row.name)
+    let broken = update.is_true("fail") && !row.broken
+    let finish = broken || (update.is_text("retire", "done") && !row.done)
+    if broken && row.session { fail conflict("candidate_session_present", [thread]) }
+    if finish {
+        p.retire.push(thread.clone())
+        p.identities.push(row.identity.clone())
+    }
+    if finish || changed { p.changes.push(.Update { id: thread, path, branch, name, finish, broken }) }
+}
+
+priv fn Plan.remove(mut p: Plan, conn: hostdb.Db, mut records: hostdb.J, command: hostdb.J, fresh: bool) needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
+    let id = command.text_at("experimentId")
+    let delete = command.is_text("candidateDisposition", "delete")
+    let .Some(found) = records.get(id) else {
+        if conn.exists("SELECT 1 FROM threads WHERE group_id=? LIMIT 1", [.Text(id)])? { fail refuse("not_found") }
+        return
+    }
+    let record = found.to_owned()
+    if !fresh { fail refuse("revision_conflict") }
+    p.project = hostdb.need_text(record, "projectId")?
+    let ids = [c.text_at("threadId") for c in owned_candidates(id, record)?]
+    for thread in ids {
+        if delete && conn.exists("SELECT 1 FROM checkpoint_revert_operations WHERE thread_id=? AND outcome='running' LIMIT 1", [.Text(thread)])? {
+            fail conflict("checkpoint_revert_running", ids.clone())
+        }
+        let .Some(row) = candidate_row(conn, thread)? else {
+            if !delete { fail conflict("candidate_row_missing", [thread.clone()]) }
+            continue
+        }
+        if row.project != p.project { fail conflict("thread_project_mismatch", [thread.clone()]) }
+        if delete {
+            p.retire.push(thread.clone())
+            p.identities.push(row.identity.clone())
+            p.changes.push(.Delete(thread.clone()))
+        } else if row.group is .Some(_) || row.name is .Some(_) { p.changes.push(.Release(thread.clone())) }
+    }
+    p.touched = ids
+    records.drop(id)
+    p.stage = "removed"
+}
+priv fn Plan.remove_project(mut p: Plan, mut records: hostdb.J, command: hostdb.J) {
+    for id in texts_in(command.copy_at("recordIds")) {
+        let record = records.copy_at(id)
+        if !record.is_text("id", id) || !record.same_at(command, "projectId") || !records.has(id) { continue }
+        records.drop(id)
+        p.removed.push(id.clone())
+    }
+    if !p.removed.is_empty() { p.stage = "removed" }
+}
+priv fn planned(conn: hostdb.Db, raw: Option<str>, baseline: str, command: hostdb.J) -> Plan needs { hostdb.Sqlite } fails { hostdb.Fault, Refused } {
+    let .Some(known) = experiment_records(raw) else { fail refuse("state_unavailable") }
+    let records = known.clone()
+    let p = Plan {}
+    let fresh = command.is_text("revision", baseline)
+    match command.str_at("kind") ?? "" {
+        "create" => p.create(conn, mut records, command)?,
+        "replace" => p.replace(conn, mut records, command, fresh)?,
+        "remove" => p.remove(conn, mut records, command, fresh)?,
+        _ => p.remove_project(mut records, command)
+    }
+    if p.stage.is_empty() {
+        if !p.changes.is_empty() { p.stage = "replaced" }
+        return p
+    }
+    let document = hostdb.record([("state", hostdb.record([("experiments", records)])), ("version", .Int(1))]).script()
+    if document.len() > MAX_STATE_BYTES && document.len() >= (raw ?? "").len() { fail refuse("experiment_state_too_large") }
+    p.document = .Some(document)
+    p
+}
+
+priv fn write_change(conn: hostdb.Db, project: str, now: str, command: hostdb.J, change: RowChange) -> i64 needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    match change {
+        .Insert { spec, config, order } => {
+            let mode = mode_of(spec)
+            let source: hostdb.Arg = if mode == "terminal" { .Null } else { .Text("server") }
+            let record = command.copy_at("record")
+            conn.run_cached(r#"INSERT INTO threads (id,project_id,title,agent_kind,agent_instance_id,config,status,attention,
+                    thread_status_source,can_resume_with_config,worktree_branch,group_id,group_name,parent_thread_id,
+                    presentation_mode,sort_order,created_at,updated_at)
+                 VALUES (?,?,?,?,?,?,'inactive','none',?,0,?,?,?,?,?,?,?,?)"#,
+                            [spec.text_arg("threadId"), .Text(project), spec.text_arg("title"), spec.text_arg("agentKind"), spec.text_arg("agentInstanceId"), .Text(config), source,
+                             spec.text_arg("worktreeBranch"), command.text_arg("experimentId"), record.text_arg("title"), spec.text_arg("parentThreadId"), .Text(mode), .Real(order), .Text(now), .Text(now)])?
+        },
+        .Update { id, path, branch, name, finish, broken } => conn.run_cached(r#"UPDATE threads SET worktree_path=?1,worktree_branch=?2,group_name=?3,
+                    done=CASE WHEN ?4 THEN 1 ELSE done END,done_at=CASE WHEN ?4 THEN ?6 ELSE done_at END,
+                    status=CASE WHEN ?5 THEN 'error' ELSE status END,
+                    attention=CASE WHEN ?5 THEN 'error' ELSE attention END,
+                    can_resume_with_config=CASE WHEN ?5 THEN 0 ELSE can_resume_with_config END,
+                    updated_at=?6 WHERE id=?7 AND project_id=?8 AND (NOT ?5 OR session_ref IS NULL)"#,
+                            [hostdb.text_or_null(path), hostdb.text_or_null(branch), hostdb.text_or_null(name), hostdb.flag(finish), hostdb.flag(broken), .Text(now), .Text(id), .Text(project)])?,
+        .Release(id) => conn.run_cached("UPDATE threads SET group_id=NULL,group_name=NULL,updated_at=? WHERE id=? AND project_id=?", [.Text(now), .Text(id), .Text(project)])?,
+        .Delete(id) => conn.run_cached("DELETE FROM threads WHERE id=? AND project_id=?", [.Text(id), .Text(project)])?
+    }
+}
+
+priv fn Plan.apply(p: Plan, conn: hostdb.Db, params: hostdb.J, before: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let now = hostdb.need_text(params, "now")?
+    let command = params.copy_at("command")
+    let deleted: Vec<str> = []
+    for change in p.changes { if change is .Delete(id) { deleted.push(id.clone()) } }
+    if !deleted.is_empty() { hostdb.memory.spool_deletions(conn, params, deleted)? }
+    for change in p.changes {
+        if write_change(conn, p.project, now, command, change)? != 1 { fail hostdb.failed("Candidate row changed during experiment commit") }
+    }
+    let revision = before.clone()
+    if p.document is .Some(document) {
+        put_state(conn, EXPERIMENTS, document)?
+        revision = experiment_revision(.Some(document.clone()))
+    }
+    if command.is_text("kind", "remove-project") { return hostdb.record([("status", .string("ok")), ("removedIds", .strings(p.removed))]) }
+    hostdb.record([("status", .string("applied")), ("stage", .string(if p.stage.is_empty() { "unchanged" } else { p.stage })), ("revision", .Str(revision)),
+                   ("touchedThreadIds", .strings(p.touched)), ("deletedThreadIds", .strings(deleted))])
+}
+
+pub fn experiment_intent(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let phase = hostdb.need_text(params, "phase")?
+    let given = params.copy_at("command")
+    let command = decoded_or(given, .Kinds(commands()), "Invalid experiment intent")?
+    if phase == "apply" { conn.begin()? } else { conn.begin_deferred()? }
+    defer conn.finish()
+    let raw = experiment_state(conn)?
+    let revision = experiment_revision(raw)
+    if !params.is_text("baseline", revision) { return hostdb.tagged("status", "revision_conflict") }
+    let plan = planned(conn, raw, revision, command) catch { Refused { reply } => return reply.clone(), hostdb.Fault { code, message } => fail hostdb.Fault { code, message } }
+    if phase == "reconcile" { return kind_only(if plan.ambiguous { "unresolved" } else { "resume" }) }
+    // The proof covers the revision and the identity of each row. A stopped
+    // runtime may still change the session of a thread.
+    let proof = hostdb.sha256_hex(hostdb.J.Arr([.string(revision), given, .strings(plan.identities)]).script())
+    if phase == "preflight" { return hostdb.record([("status", .string("plan")), ("retiringThreadIds", .strings(plan.retire)), ("proof", .Str(proof))]) }
+    if phase != "apply" { fail hostdb.failed("Invalid experiment phase") }
+    if !command.is_text("kind", "remove-project") && !params.is_text("proof", proof) { return hostdb.tagged("status", "revision_conflict") }
+    let receipt = plan.apply(conn, params, revision)?
+    conn.commit()?
+    receipt
+}

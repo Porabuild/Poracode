@@ -27,8 +27,15 @@ DEPS = {
 }
 
 
+def optimized():
+    """ThinLTO needs the bitcode that only the release profile keeps in its libraries."""
+    return ["-Clto=thin", "-Copt-level=1"] if RUST.name == "release" else ["-Copt-level=1"]
+
+
 def target_flags():
-    return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"] if WINDOWS else []
+    if WINDOWS:
+        return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"]
+    return ["--target", RUST.parent.name] if RUST.parent.name.endswith("-musl") else []
 
 
 def link_dir(directory):
@@ -45,9 +52,10 @@ def link_dir(directory):
             os.link(lib, dest)
         except OSError:
             shutil.copyfile(lib, dest)
-    # A cross-target build stores procedural macro DLLs with the host compiler.
-    if WINDOWS and RUST.parent.name == "x86_64-pc-windows-msvc":
-        for lib in (RUST.parent.parent / "release/build").glob("*/*/out/*.dll"):
+    # A build with an explicit target keeps procedural macros with the host compiler.
+    if RUST.parent.name.count("-") > 1:
+        hosts = {RUST.parent.parent / name / "build" for name in ("release", RUST.name)}
+        for lib in (lib for host in hosts for kind in ("dll", "so", "dylib") for lib in host.glob("*/*/out/*." + kind)):
             dest = deps / lib.name
             if not dest.exists():
                 try:
@@ -64,6 +72,10 @@ def locate(deps, name):
     choices = list(deps.glob(f"lib{name}-*.rlib"))
     require(choices, f"build the {name} dependency before running integration tests")
     return max(choices, key=lambda item: item.stat().st_size)
+
+
+def extern(deps, *names):
+    return [arg for name in names for arg in ("--extern", f"{name}={locate(deps, name)}")]
 
 
 def run_tests(argv, root, env):
@@ -136,7 +148,7 @@ def main():
                 binary = executable(folder, helper)
                 require(binary.is_file(), f"missing {binary}")
                 runner = scratch / f"{arm}_{source.stem}{EXT}"
-                flags = ["rustc", "--edition", "2024", "-Clto=thin", "-Copt-level=1",
+                flags = ["rustc", "--edition", "2024", *optimized(),
                          "--test", source, "-L", f"dependency={deps}", "-o", runner]
                 flags.extend(target_flags())
                 for dep in ("serde_json", *DEPS[helper]):

@@ -1,0 +1,174 @@
+namespace hostdb.migrations
+
+priv fn message(result: Result<(), hostdb.Fault>) -> str { if result is .Err(f) { hostdb.own(f.message) } else { "" } }
+
+test "the registry digest is the pinned one" {
+    provide { oscrypto.Native } {
+        assert registry_digest() == PINNED_REGISTRY_DIGEST
+        assert hostdb.sha256_hex(BASE_SCHEMA) == BASE_SCHEMA_SHA256
+        assert migrations().len() == 83
+    }
+}
+
+test "a migration that another connection finished is not replayed" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        assert migrate(conn, false)? == LATEST_SCHEMA_VERSION
+        conn.batch("CREATE TEMP TRIGGER fail_replay BEFORE UPDATE OF value ON app_state WHEN NEW.key = 'schema_version' BEGIN SELECT RAISE(ABORT, 'replayed'); END;")?
+        // The version read before waiting for the lock is stale by now.
+        run_migrations(conn, 79)?
+        assert checked_version(conn)? == LATEST_SCHEMA_VERSION
+        // A newer app may have been the one that finished.
+        conn.batch("DROP TRIGGER fail_replay")?
+        write_version(conn, LATEST_SCHEMA_VERSION + 1)?
+        let newer: Result<(), hostdb.Fault> = try run_migrations(conn, 79)
+        assert message(newer).contains("newer than supported")
+        assert conn.is_autocommit()
+    }
+}
+
+test "missing columns of one table are repaired together" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = migrate(conn, false)?
+        conn.batch("ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN search_settings;")?
+        let _ = migrate(conn, false)?
+        let names = column_names(conn, "projects")
+        assert names.contains("icon") && names.contains("search_settings")
+    }
+}
+
+test "drift is refused before a host writes" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        for change in ["DROP TRIGGER runtime_payload_origin_insert_reset", "DROP INDEX idx_runtime_item_image_refs_blob",
+                       "UPDATE app_state SET value='086' WHERE key='schema_version'",
+                       "ALTER TABLE memory_entries RENAME COLUMN confidence TO ignored_confidence"] {
+            let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+            defer conn.close()
+            let _ = migrate(conn, false)?
+            validate_profile(conn)?
+            conn.batch(change)?
+            let refused: Result<(), hostdb.Fault> = try validate_profile(conn)
+            assert message(refused) != ""
+            assert conn.is_autocommit()
+        }
+    }
+}
+
+test "definitions compare without spacing and IF NOT EXISTS" {
+    assert normalize_schema_sql("CREATE  TABLE if not exists x (\n a )  ;;") == "CREATE TABLE x ( a )"
+    assert normalize_schema_sql("a xIF NOT EXISTS b") == "a xIF NOT EXISTS b"
+}
+
+test "a new database that runs out of space stays empty" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        conn.batch("PRAGMA max_page_count=32")?
+        let full: Result<i64, hostdb.Fault> = try migrate(conn, false)
+        assert full is .Err(f) && f.message.contains("full")
+        assert conn.is_autocommit()
+        assert conn.int("SELECT count(*) FROM sqlite_schema", [])? == 0
+        conn.batch("PRAGMA max_page_count=100000")?
+        assert migrate(conn, false)? == LATEST_SCHEMA_VERSION
+        validate_profile(conn)?
+        assert conn.int("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('idx_usage_events_ts','idx_runtime_items_tool_calls','idx_runtime_inline_image_blob_hash')", [])? == 3
+    }
+}
+
+test "an interrupted migration rolls back and resumes" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        for stored in [80i64, 83] {
+            let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+            defer conn.close()
+            configure(conn)?
+            conn.batch(BASE_SCHEMA)?
+            apply_until(conn, stored)?
+            conn.batch(r#"INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p','test','local','t');
+                INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at) VALUES ('t','p','keep','cursor','{}','idle','none','t','t');
+                CREATE TEMP TRIGGER fail_version BEFORE UPDATE OF value ON app_state WHEN NEW.key = 'schema_version' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;"#)?
+            let stopped: Result<(), hostdb.Fault> = try run_migrations(conn, stored)
+            assert message(stopped).contains("interrupted")
+            assert conn.is_autocommit() && checked_version(conn)? == stored
+            let kind = "SELECT agent_kind FROM threads WHERE id='t' AND title='keep'"
+            let ledger = "SELECT 1 FROM sqlite_schema WHERE name='thread_terminal_stream_ledger'"
+            assert conn.text(kind, [])? == "cursor" && !conn.exists(ledger, [])?
+            conn.batch("DROP TRIGGER fail_version")?
+            assert migrate(conn, false)? == LATEST_SCHEMA_VERSION
+            assert conn.text(kind, [])? == if stored == 80 { "grok" } else { "cursor" }
+            assert conn.exists(ledger, [])?
+            validate_profile(conn)?
+        }
+    }
+}
+
+test "catalog pages by date use an index, also after it was lost" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        for _ in 0..2 {
+            let _ = migrate(conn, false)?
+            for order in ["updated", "created"] {
+                let rows = conn.query("EXPLAIN QUERY PLAN SELECT id FROM threads WHERE (${order}_at, id) < (?1, ?2) ORDER BY ${order}_at DESC, id DESC LIMIT 100", [.Text("2026-01-01"), .Text("t1")])?
+                rows.expect()?
+                let plan = rows.text(3)?
+                rows.end()
+                assert plan.contains("idx_threads_catalog_$order")
+                conn.batch("DROP INDEX idx_threads_catalog_$order")?
+            }
+        }
+    }
+}
+
+test "a connection keeps its memory small" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        configure(conn)?
+        assert conn.int("PRAGMA cache_size", [])? == -2048
+        assert conn.int("PRAGMA foreign_keys", [])? == 1
+        assert conn.int("PRAGMA busy_timeout", [])? == 5000
+    }
+}
+
+test "the image backfill covers several batches and is repeatable" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = migrate(conn, false)?
+        conn.batch(r#"INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES ('p','P','posix','/tmp/p','t');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('a','p','A','claude','{}','inactive','none','t','t'),('b','p','B','claude','{}','inactive','none','t','t');
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<129)
+            INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+              SELECT iif(i<129,'a','b'), printf('i%03d',i), i, 'user_message', 'completed',
+                     json_object('image','<svg xmlns=''http://www.w3.org/2000/svg''><desc>'||printf('%.*c',9000,'x')||'</desc></svg>') FROM n;"#)?
+        for _ in 0..2 {
+            backfill_inline_images(conn)?
+            assert conn.int("SELECT count(*) FROM thread_runtime_item_image_refs", [])? == 130
+            assert conn.int("SELECT count(*) FROM runtime_inline_image_blobs", [])? == 1
+        }
+    }
+}
+
+test "a context size is split from ASCII digits only" {
+    assert context_suffix("model[128k]") == .Some("128k")
+    assert context_suffix("μ-model[2M]") == .Some("2M")
+    for other in ["model[128μ]", "model[μk]", "model[k]", "model128k]", "model[128kx", "model[128k] "] { assert context_suffix(other) is .None }
+}
+
+test "a merge of two projects keeps a watch selection from a newer app" {
+    provide { hostdb.Sqlite, oscrypto.Native } {
+        let conn = hostdb.Db.open(":memory:", hostdb.READ_WRITE)?
+        defer conn.close()
+        let _ = migrate(conn, false)?
+        conn.batch(r#"INSERT INTO projects(id,name,location_kind,location_path,created_at) VALUES ('keep','P','posix','/tmp/p','1'),('drop','P','posix','/tmp/p','2');
+            INSERT INTO pr_watches(project_id,pr_number,head_branch,config)
+              VALUES ('keep',7,'topic','{"model":"m"}'),('drop',7,'topic','{"model":"m","selectionBinding":{"version":2}}');"#)?
+        let refused: Result<(), hostdb.Fault> = try rehome_watches(conn, "drop", "keep")
+        assert message(refused) == hostdb.UNSUPPORTED_SELECTION
+        assert conn.int("SELECT count(*) FROM pr_watches", [])? == 2
+    }
+}

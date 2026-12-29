@@ -1,0 +1,29 @@
+namespace hostdb.server
+
+// Lines of standard input. The buffer keeps what follows the current line.
+pub struct Lines { priv held: std.bytes.Bytes, priv at: u64, priv ended: bool }
+
+pub fn Lines.new() -> Lines { Lines { held: std.bytes.Bytes.new(), at: 0, ended: false } }
+
+// The next line without surrounding space, or none at the end of the input.
+pub fn Lines.next(mut l: Lines) -> Option<str> needs { std.sys.Stdio, hostdb.Os } fails { hostdb.Fault } {
+    let from = l.at
+    while true {
+        let end = std.bytes.find_byte(l.held, from, l.held.len(), 10)
+        if end < l.held.len() || (l.ended && l.at < l.held.len()) {
+            let line = l.held.view_range(l.at, end)
+            if !std.bytes.is_valid_utf8(line) { fail hostdb.failed("stream did not contain valid UTF-8") }
+            let text = hostdb.trim(std.text.from_utf8_slice(line) ?? "").to_owned()
+            l.at = std.num.min(end + 1, l.held.len())
+            return .Some(text)
+        }
+        if l.ended { return .None }
+        // Drop what was read, then wait for more. Keep the place of the search.
+        l.held.consume(l.at)
+        from = l.held.len()
+        l.at = 0
+        let count = std.sys.Stdio.read_in(mut l.held) catch { e => fail hostdb.failed(hostdb.io_text(e)) }
+        if count == 0 { l.ended = true }
+    }
+    .None
+}

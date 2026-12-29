@@ -1,0 +1,123 @@
+namespace strumdown
+
+// The live block contains one paragraph with one identity-mapped text
+// leaf. Keep this proof only while appending ordinary prose. Punctuation
+// that could change block type, open a span, decode an entity, or start a
+// URL transfers ownership back to the full Markdown parser.
+priv const PROSE: u32 = 64
+
+priv fn alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn ordinary(data: [u8], start: u64) -> bool {
+    // A block boundary rules out extending the paragraph. On bulk
+    // chunks the vectorized byte search avoids walking ordinary words
+    // up to a later newline, only to send them to the block parser.
+    if data.len() - start > 24 && std.bytes.find_byte2(data, start, data.len(), '\n', '\r') < data.len() {
+        return false
+    }
+    let ascii = true
+    for i in start..data.len() {
+        let c = data[i]
+        if c >= 128 { ascii = false; continue }
+        // Bare URLs require a scheme or www. The scheme boundary
+        // itself invalidates the proof, before more text can join it.
+        if c == ':' {
+            if (i >= 3 && std.bytes.eq_ignore_ascii_case(data, i-3, i, "ftp")) ||
+                (i >= 4 && std.bytes.eq_ignore_ascii_case(data, i-4, i, "http")) ||
+                (i >= 5 && std.bytes.eq_ignore_ascii_case(data, i-5, i, "https")) { return false }
+            continue
+        }
+        if alpha(c) || number(c) || c == ' ' || c == ',' || c == ';' || c == '?' ||
+            c == '!' || c == '/' || c == '+' || c == '=' || c == 39 || c == 34 || c == '-' || c == '(' || c == ')' { continue }
+        if c != '.' { return false }
+        if i >= 3 && std.bytes.eq_ignore_ascii_case(data, i - 3, i, "www") { return false }
+    }
+    ascii || std.bytes.is_valid_utf8(data[start..data.len()])
+}
+
+priv fn prose_end(c: Cursor) -> u64 {
+    c.stable.to_u64() + (c.ready_text - c.stable_text).to_u64()
+}
+
+// Inspect only the delta plus a bounded protocol lookbehind.
+// Preserve spaces in the source but withhold trailing blanks from
+// the label until the next word. A single transport buffer can be retried.
+@budget(max_heap_allocs: 0)
+priv fn prose(old: Cursor, src: [u8]) -> Option<Cursor> {
+    if src.len() > MAX_INPUT || !valid_cursor(old, src.len()) || old.line != old.stable ||
+        src.len() == old.received.to_u64() { return .None }
+    let from = old.stable.to_u64()
+    let fresh = old.valid.to_u64()
+    let valid = std.bytes.utf8_safe_prefix_len(src, src.len())
+    if valid <= fresh { return .None }
+    if from == fresh {
+        if old.hold != 0 || old.fence != 0 || !alpha(src[from]) || old.ready_text != old.stable_text {
+            return .None
+        }
+    } else if old.hold != PROSE || old.snapshot != old.valid || prose_end(old) > fresh ||
+        old.ready_nodes != old.stable_nodes + 2 { return .None }
+    if !ordinary(src[0..valid], fresh) || old.stable_nodes.to_u64() + 2 > MAX_NODES { return .None }
+    let visible = valid
+    while visible > fresh && src[visible - 1] == ' ' { visible -= 1 }
+    if visible == fresh { visible = prose_end(old) }
+    let bytes = old.stable_text.to_u64() + visible - from
+    if bytes > MAX_TEXT { return .None }
+    let n = valid.to_u32()
+    .Some(Cursor {
+        received: src.len().to_u32(), valid: n, snapshot: n, hold: PROSE,
+        ready_nodes: old.stable_nodes + 2, ready_text: bytes.to_u32(),
+        replace: old.stable_nodes, replace_text: old.ready_text, ..old
+    })
+}
+
+priv fn prose_nodes(c: Cursor) -> (Node, Node) {
+    let p = Node {
+        kind: PARAGRAPH, flags: PENDING, from: c.stable, to: prose_end(c).to_u32(),
+        text: c.stable_text, aux: c.stable_text, end: c.ready_nodes
+    }
+    let t = Node { kind: TEXT, length: c.ready_text - c.stable_text, aux: c.ready_text, ..p }
+    (p, t)
+}
+
+priv fn push_prose(mut s: Stream, next: Cursor) {
+    let (a, b) = prose_nodes(next)
+    s.doc.nodes.truncate(next.replace.to_u64())
+    s.doc.nodes.push(a)
+    s.doc.nodes.push(b)
+    s.doc.pool.push_bytes(s.input[prose_end(s.state)..prose_end(next)])
+    s.state = next
+}
+
+priv fn export_prose(src: [u8], next: Cursor, mut state: [Cursor], mut nodes: [Node], mut pool: [u8]) -> u64 {
+    let count = next.ready_nodes.to_u64()
+    let length = next.ready_text.to_u64()
+    if nodes.len() >= count && pool.len() >= length {
+        let (a, b) = prose_nodes(next)
+        nodes[count - 2] = a
+        nodes[count - 1] = b
+        let start = prose_end(state[0])
+        let old = state[0].ready_text.to_u64()
+        let _ = std.slice.copy_bytes(mut pool[old..length], src[start..start + length - old])
+        state[0] = next
+    }
+    required(count, length)
+}
+
+// A single transport chunk can settle blocks and start a plain
+// paragraph. Materialize the new leaf directly in the current patch,
+// without a second Markdown reader or an additional eligibility pass.
+priv fn start_prose(mut b: Builder, mut c: Cursor, src: [u8]) -> bool {
+    if b.failed || c.hold != 0 || c.fence != 0 || c.line != c.stable { return false }
+    let base = Cursor {
+        received: c.stable, valid: c.stable, stable: c.stable, line: c.stable,
+        snapshot: c.stable, stable_nodes: c.stable_nodes, stable_text: c.stable_text,
+        ready_nodes: c.stable_nodes, ready_text: c.stable_text
+    }
+    let .Some(next) = prose(base, src) else { return false }
+    let (a, text) = prose_nodes(next)
+    b.doc.nodes.push(a)
+    b.doc.nodes.push(text)
+    b.doc.pool.push_bytes(src[c.stable.to_u64()..prose_end(next)])
+    c.hold = PROSE
+    true
+}

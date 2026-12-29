@@ -56,6 +56,43 @@ WIRE = {
               "shutdown-complete error"),
     "hook": "protocolVersion agentKind pluginVersion sessionId threadId ts intent extra",
     "chrome-native-host": "getBridges bridges version port token pid",
+    "hostdb-writer": ("acknowledge_runtime_gap acknowledge_thread_fork_initial_instructions add_project_repository admit_schedule_execution advance_checkpoint_revert "
+                      "analyze_memory_observations append_thread_completed_turn append_thread_terminal_output_v2 append_usage_events apply_runtime_event_batches "
+                      "apply_thread_runtime_events archive_done_threads begin_checkpoint_revert begin_thread_workspace_grant_operation capture_delegated_runs capture_memory "
+                      "catalog_archive_threads catalog_intent_v2 catalog_save_thread catalog_thread_edit catalog_thread_patch change_review_watch change_schedule_timer "
+                      "claim_checkpoint_revert_operation claim_remote_checkpoint_revert claim_remote_command claim_remote_command_v2 clear_thread_runtime_items "
+                      "clear_thread_terminal_scrollback_v2 close_runtime_epoch commit_thread_workspace_grants compare_and_set_project_notes complete_remote_command "
+                      "consolidate_memory create_thread_fork_context cross_host_grants delete_checkpoint_repositories delete_memory_entry delete_memory_spool "
+                      "delete_memory_suggestion delete_pr_watch delete_project delete_project_reviewed delete_schedule delete_schedule_runs delete_thread "
+                      "delete_thread_reviewed delete_worktree_repositories edit_memory_catalog ensure_home_project execution_custody_commit execution_custody_open "
+                      "execution_custody_read experiment_intent experiment_snapshot fail_remote_command finish_checkpoint_ref_cleanup finish_checkpoint_revert "
+                      "fork_thread_snapshot get_state index_pending_conversations insert_memory_candidate insert_memory_dream_run insert_schedule_run inspect_session_import "
+                      "inspect_thread_housekeeping integrity_check interrupt_schedule_runs link_thread_pull_request mark_live_threads_inactive mark_memory_dream_undone "
+                      "mark_remote_command_uncertain mark_thread_terminal_generation mark_thread_workspace_grant_dispatched migrate normalize_schedule_ids "
+                      "patch_pr_watch_runtime patch_project patch_project_repository patch_schedule_runtime persist_thread_state ping plan_thread_fork preclean_memory_dream "
+                      "prepare_runtime_epoch profile_snapshot prune_trailing_interrupted_reasoning_items quick_check read_automations_snapshot read_bounded_history_items "
+                      "read_bounded_snapshot read_catalog_membership read_catalog_project_page read_catalog_project_phase1 read_catalog_project_summaries read_catalog_shell "
+                      "read_catalog_thread_page read_checkpoint_context read_checkpoint_ref_cleanup read_checkpoint_repositories read_checkpoint_revert read_checkpoint_turns "
+                      "read_committed_runtime_snapshot read_completed_turn_page read_completed_turns read_context_usage read_conversation_search read_experiment_authority "
+                      "read_handoff_transcript read_history_detail read_history_resume read_history_revision read_image_reference read_latest_thread_goal read_launch_memory "
+                      "read_legacy_shell_catalog read_legacy_thread_catalog read_location_registry read_memory_capture_hints read_memory_capture_slice "
+                      "read_memory_dream_buckets read_memory_dream_context read_memory_dream_schedule read_memory_entries read_memory_project_ids read_memory_spool "
+                      "read_memory_status read_memory_suggestions read_memory_thread_mode read_mutation_admission read_notification_info read_presentation_sources "
+                      "read_profile_core_stats read_profile_token_stats read_project read_project_by_location read_project_notes read_project_repositories "
+                      "read_project_thread_ids read_projects read_prompt_index read_review_watches read_saved_session read_schedule_inbox read_schedule_run "
+                      "read_schedule_run_result_items read_schedule_runs read_schedule_timer read_schedules read_state_keys read_terminal_baseline read_terminal_recovery "
+                      "read_thread read_thread_context read_thread_conversation_page read_thread_launch read_thread_open_request_items read_thread_runtime_cursor "
+                      "read_thread_runtime_item read_thread_runtime_items read_thread_runtime_items_after read_thread_runtime_page read_threads read_threads_page "
+                      "read_token_usage read_transfer_source read_tray_snapshot read_workspace_launch read_worktree_repositories read_worktree_threads read_wsl_distros "
+                      "reclaim_database_space reconcile_worktree_links record_runtime_gap record_usage_token_sample register_project remove_project_repository "
+                      "repair_project_paths replace_thread_completed_turns replace_thread_context_usage replace_thread_runtime_items replace_thread_runtime_snapshot "
+                      "reset_remote_command save_checkpoint_repositories save_user_memory save_worktree_repositories select_purge_candidate_thread_ids "
+                      "set_checkpoint_repository_phase set_memory_candidate_status set_memory_meta set_memory_thread_state set_project_notes set_project_repository_selection "
+                      "set_state set_thread_group set_threads_done settle_delegated_runs settle_session_import settle_thread_workspace_grant_failure spool_memory_capture "
+                      "stage_thread_transfer start_memory_capture sync_all sync_changes sync_memory sync_thread_pull_request_snapshots touch_memory_entries "
+                      "touch_runtime_threads touch_thread_updated_at transition_schedule_retry truncate_thread_runtime_after undo_memory_dream unlink_thread_pull_request "
+                      "update_checkpoint_revert_phases update_schedule_run update_schedule_run_state upsert_memory_entry upsert_memory_suggestion upsert_memory_tombstone "
+                      "upsert_pr_watch upsert_pr_watch_reviewed upsert_project upsert_schedule upsert_schedule_reviewed upsert_thread shutdown"),
     "wslfs": "home read write writeNew mkdir rm rename moveNoReplace stat readdir find",
     "wslexec": ("spawn input resize close shutdown attach output-ack readopt collect-final renew output exited retired "
                 "retirement-unresolved /v1/git/exec /v1/process/exec /v1/gh/version /v1/git/batch /v1/process/batch "
@@ -65,6 +102,8 @@ WIRE = {
     "pty-job-owner": ("bind-v1 prepare-v1 assign-v1 cancel-prepared-v1 close-v1 ready-v1 bound-v1 prepared-v1 assigned-v1 "
                       "cancelled-v1 retired-v1 error-v1"),
 }
+# The handshake of the storage writer does not say for which system it was built.
+UNNAMED_SYSTEM = {"hostdb-writer"}
 QUALIFIED = {
     "execd": {"v5 barrier", "v5 open", "v5 opened", "v6 inventory-commit", "v6 inventory-fenced", "v6 open", "v6 opened",
               "bridge started", "bridge data", "bridge input", "bridge resize", "bridge kill", "bridge exit"},
@@ -212,8 +251,9 @@ def check(helper, spec, platforms, evidence, *, live=True):
             missing.append(f"stale or invalid {platform} evidence")
             continue
         contract = spec.get("contract", {})
-        hello = {**contract.get("hello", {}), **contract.get("platformHello", {}).get(platform, {}),
-                 "platform": "win32" if platform == "windows" else platform, "arch": receipt.get("arch")}
+        hello = {**contract.get("hello", {}), **contract.get("platformHello", {}).get(platform, {})}
+        if helper not in UNNAMED_SYSTEM:
+            hello |= {"platform": "win32" if platform == "windows" else platform, "arch": receipt.get("arch")}
         if receipt.get("hello") != hello:
             missing.append(f"{platform} identity or capabilities differ from the ledger")
         if helper == "execd":

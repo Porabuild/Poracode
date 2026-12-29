@@ -1,0 +1,20 @@
+namespace hostdb.reads
+
+// threadModeSchema in src/shared/contracts/common.ts
+pub fn is_thread_mode(v: hostdb.J) -> bool {
+    let .Some(mode) = v.as_str() else { return false }
+    mode == "agent" || mode == "plan" || mode == "autopilot"
+}
+pub fn drop_unknown_mode(mut config: hostdb.J) {
+    let unknown = if config.get("mode") is .Some(v) { !is_thread_mode(v) } else { false }
+    if unknown { let _ = config.remove("mode") }
+}
+
+// A stored config as clients may see it: without the selection of a newer app
+// and without a mode of an older one. No other member changes.
+pub fn shown_config(move config: hostdb.J) -> hostdb.J {
+    let unknown = if config.get("selectionBinding") is .Some(v) { !hostdb.is_known_binding(v) } else { false }
+    if unknown { let _ = config.remove("selectionBinding") }
+    drop_unknown_mode(mut config)
+    config
+}

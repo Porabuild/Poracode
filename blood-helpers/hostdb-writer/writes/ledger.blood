@@ -1,0 +1,203 @@
+namespace hostdb.writes
+
+// Token use of threads. Providers report running totals or single calls, and
+// both can be repeated or corrected, so only the new part is counted.
+pub fn tokens_of(v: Option<view hostdb.J>) -> Option<Tokens> {
+    let .Some(t) = v else { return .None }
+    let .Some(input) = t.int_at("input") else { return .None }
+    let .Some(output) = t.int_at("output") else { return .None }
+    let .Some(cache_read) = t.int_at("cacheRead") else { return .None }
+    let .Some(cache_write) = t.int_at("cacheWrite") else { return .None }
+    .Some(Tokens { input, output, cache_read, cache_write, cache_write_1h: t.int_at("cacheWrite1h") })
+}
+priv fn is_count(t: Tokens) -> bool { t.input >= 0 && t.output >= 0 && t.cache_read >= 0 && t.cache_write >= 0 && (t.cache_write_1h ?? 0) >= 0 }
+priv fn counted_tokens(v: Option<view hostdb.J>) -> Option<Tokens> {
+    let t = tokens_of(v)
+    if t is .Some(n) { if is_count(n) { return t } }
+    .None
+}
+@overflow(wrap)
+priv fn token_delta(now: Option<Tokens>, before: Option<Tokens>) -> Option<Tokens> {
+    let .Some(a) = now else { return .None }
+    let .Some(b) = before else { return .None }
+    let hour = Option<i64>.None
+    if a.cache_write_1h is .Some(x) { if b.cache_write_1h is .Some(y) { hour = .Some(x - y) } }
+    let d = Tokens { input: a.input - b.input, output: a.output - b.output, cache_read: a.cache_read - b.cache_read, cache_write: a.cache_write - b.cache_write, cache_write_1h: hour }
+    if is_count(d) { .Some(d) } else { .None }
+}
+pub fn money_of(v: Option<view hostdb.J>) -> Option<Money> {
+    let .Some(m) = v else { return .None }
+    let .Some(amount) = m.real_at("amount") else { return .None }
+    let currency = m.text_at("currency")
+    if amount - amount != 0.0 || amount < 0.0 || currency.len() != 3 { return .None }
+    for c in hostdb.raw(currency) { if c < 65 || c > 90 { return .None } }
+    .Some(Money { amount, currency })
+}
+
+// The record that the ledger keeps to compare the next total with.
+priv fn ledger_details(tokens: Option<view Tokens>, cost: Option<view Money>) -> str {
+    let v = hostdb.record([("version", .Int(1))])
+    if tokens is .Some(t) { v.set("tokens", tokens_json(t)) }
+    if cost is .Some(m) { v.set("observed", hostdb.record([("amount", .real(m.amount)), ("currency", .string(m.currency))])) }
+    v.script()
+}
+priv enum Kept { Nothing, Broken, Known { tokens: Option<Tokens>, cost: Option<Money> } }
+priv fn kept_details(raw: Option<str>) -> Kept {
+    let v = hostdb.read_json(raw ?? "") ?? hostdb.J.Null
+    if !v.is_object() { return .Nothing }
+    if v.int_at("version") != .Some(1) { return .Broken }
+    let tokens = counted_tokens(v.get("tokens"))
+    let cost = money_of(v.get("observed"))
+    if (v.has("tokens") && tokens is .None) || (v.has("observed") && cost is .None) { return .Broken }
+    .Known { tokens, cost }
+}
+
+pub struct Sample {
+    pub provider: str, pub scope: str, pub epoch: i64, pub counter: i64, pub fresh: bool, pub cumulative: bool, pub id: str, pub at: i64,
+    pub tokens: Option<Tokens>, pub cost: Option<Money>
+}
+// `flipped`: the cost is the difference of two totals.
+pub struct Counted { pub amount: i64, tokens: Option<Tokens>, cost: Option<Money>, flipped: bool }
+
+priv struct Baseline { counter: i64, raw: Option<str> }
+priv fn baselines(conn: hostdb.Db, s: Sample) -> Vec<Baseline> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let base = hostdb.migrations.base_agent_kind(s.provider).to_owned()
+    let r = conn.cached(r#"SELECT last_counter, cost_details FROM usage_token_ledger
+             WHERE scope_id = ? AND epoch = ? AND (provider = ? OR substr(provider, 1, instr(provider, ':') - 1) = ?)
+             ORDER BY last_counter DESC"#, [.Text(s.scope), .Int(s.epoch), .Text(base), .Text(base)])?
+    defer r.end()
+    let found: Vec<Baseline> = []
+    while r.next()? { found.push(Baseline { counter: r.int(0)?, raw: r.text_opt(1)? }) }
+    found
+}
+priv fn store_total(conn: hostdb.Db, s: Sample) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let details = ledger_details(view_of(s.tokens), cost_view(s.cost))
+    let _ = conn.run_cached(r#"INSERT INTO usage_token_ledger (provider, scope_id, epoch, last_counter, cost_details) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(provider, scope_id, epoch) DO UPDATE SET last_counter = excluded.last_counter, cost_details = excluded.cost_details"#,
+                            [.Text(s.provider), .Text(s.scope), .Int(s.epoch), .Int(s.counter), .Text(details)])?
+}
+priv fn view_of(t: Option<Tokens>) -> Option<view Tokens> from { t } { if t is .Some(x) { .Some(x) } else { .None } }
+priv fn cost_view(m: Option<Money>) -> Option<view Money> from { m } { if m is .Some(x) { .Some(x) } else { .None } }
+
+@overflow(wrap)
+priv fn count_total(conn: hostdb.Db, s: Sample) -> Option<Counted> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let known = baselines(conn, s)?
+    if known.is_empty() {
+        store_total(conn, s)?
+        return .Some(Counted { amount: if s.fresh { s.counter } else { 0 }, tokens: s.tokens, cost: s.cost.clone(), flipped: false })
+    }
+    let amount = s.counter - known[0].counter
+    if amount <= 0 { return .None }
+    for k in known { if kept_details(k.raw) is .Broken { return .None } }
+    let tokens = Option<Tokens>.None
+    let cost = Option<Money>.None
+    if kept_details(known[0].raw) is .Known { tokens: before, cost: paid } {
+        tokens = token_delta(s.tokens, before)
+        if s.cost is .Some(now) { if paid is .Some(old) {
+            if now.currency == old.currency && now.amount >= old.amount { cost = .Some(Money { amount: now.amount - old.amount, currency: now.currency.clone() }) }
+        } }
+    }
+    store_total(conn, s)?
+    .Some(Counted { amount, tokens, cost, flipped: true })
+}
+
+priv struct PriorSample { counted: Option<i64>, tokens: Option<str> }
+priv fn prior_sample(conn: hostdb.Db, id: str) -> Option<PriorSample> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT counted, counted_tokens FROM usage_token_samples WHERE sample_id = ?", [.Text(id)])?
+    defer r.end()
+    if r.next()? { .Some(PriorSample { counted: r.int_opt(0)?, tokens: r.text_opt(1)? }) } else { .None }
+}
+@overflow(wrap)
+priv fn count_call(conn: hostdb.Db, s: Sample) -> Option<Counted> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let text: Option<str> = if s.tokens is .Some(t) { .Some(tokens_json(t).script()) } else { .None }
+    let .Some(prior) = prior_sample(conn, s.id)? else {
+        let _ = conn.run_cached("INSERT INTO usage_token_samples (sample_id, ts, counted, counted_tokens) VALUES (?, ?, ?, ?)", [.Text(s.id), .Int(s.at), .Int(s.counter), hostdb.text_or_null(text)])?
+        return .Some(Counted { amount: s.counter, tokens: s.tokens, cost: s.cost.clone(), flipped: false })
+    }
+    let .Some(before) = prior.counted else { return .None }
+    if s.counter <= before { return .None }
+    let stored = hostdb.read_json(prior.tokens ?? "") ?? hostdb.J.Null
+    let _ = conn.run_cached("UPDATE usage_token_samples SET counted = ?, counted_tokens = ? WHERE sample_id = ?", [.Int(s.counter), hostdb.text_or_null(text), .Text(s.id)])?
+    .Some(Counted { amount: s.counter - before, tokens: token_delta(s.tokens, counted_tokens(.Some(stored))), cost: .None, flipped: false })
+}
+
+// What a sample adds, or none. The totals are stored even when it adds nothing.
+@overflow(wrap)
+pub fn count_sample(conn: hostdb.Db, s: Sample) -> Option<Counted> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let result = if s.cumulative { count_total(conn, s)? } else { count_call(conn, s)? }
+    let .Some(found) = result else { return .None }
+    let c = found.clone()
+    if c.amount < 0 || (c.amount == 0 && (s.cumulative || c.cost is .None)) { return .None }
+    if c.tokens is .Some(t) { if t.input + t.output + t.cache_read + t.cache_write != c.amount { c.tokens = .None } }
+    .Some(c)
+}
+
+pub struct Accounted { pub amount: i64, pub model: Option<str>, pub details: str }
+// Price the sample and add it to the usage of the thread.
+pub fn account_sample(conn: hostdb.Db, thread: str, provider: str, model: Option<str>, thread_model: Option<str>, helper: Option<view hostdb.J>, c: Counted, at: i64) -> Accounted needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let used: Option<str> = if model is .Some(_) || helper is .Some(_) { model.clone() } else { thread_model.clone() }
+    let estimate: Option<Estimate> = if c.tokens is .Some(t) { estimate_cost(used, t, at) } else { .None }
+    let priced: Option<view Estimate> = if estimate is .Some(e) { .Some(e) } else { .None }
+    let details = cost_details(model, view_of(c.tokens), cost_view(c.cost), c.flipped, priced)
+    if c.amount > 0 {
+        let usd = Option<f64>.None
+        if c.cost is .Some(m) { if m.currency == "USD" { usd = .Some(m.amount) } }
+        if estimate is .Some(e) { usd = .Some(e.amount) }
+        let member = "lead"
+        if helper is .Some(h) { member = if h.str_at("crewRoleId") is .Some(role) { "role:$role" } else { "helper" } }
+        let t = c.tokens ?? Tokens { input: 0, output: 0, cache_read: 0, cache_write: 0, cache_write_1h: .None }
+        let _ = conn.run_cached(r#"INSERT INTO thread_token_usage
+                (thread_id, member, provider, model, input, output, cache_read, cache_write, total, cost_usd, priced_total, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(thread_id, member, provider, model) DO UPDATE SET
+                input = input + excluded.input,
+                output = output + excluded.output,
+                cache_read = cache_read + excluded.cache_read,
+                cache_write = cache_write + excluded.cache_write,
+                total = total + excluded.total,
+                cost_usd = cost_usd + excluded.cost_usd,
+                priced_total = priced_total + excluded.priced_total,
+                updated_at = excluded.updated_at"#,
+                                [.Text(thread), .Text(member), .Text(provider), .Text(used ?? ""), .Int(t.input), .Int(t.output), .Int(t.cache_read), .Int(t.cache_write), .Int(c.amount),
+                                 .Real(usd ?? 0.0), .Int(if usd is .Some(_) { c.amount } else { 0 }), .Int(at)])?
+    }
+    Accounted { amount: c.amount, model: used, details }
+}
+
+priv struct Spent { at: i64, provider: str, model: Option<str>, amount: i64, details: str }
+priv fn spend(conn: hostdb.Db, thread: str, provider: str, thread_model: Option<str>, usage: hostdb.J) -> Option<Spent> needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    let helper = usage.object_at("helper")
+    let owner = provider.clone()
+    if helper is .Some(h) { owner = h.owned_at("agentKind") ?? owner }
+    let at = usage.int_at("occurredAt") ?? hostdb.now_ms()
+    let counter = hostdb.need_int(usage, "counter", "usage.counter must be a number")?
+    let sample = Sample {
+        provider: owner.clone(), scope: usage.text_at("scopeId"), epoch: usage.int_at("epoch") ?? 0, counter, fresh: usage.is_true("fresh"),
+        cumulative: usage.is_text("counterKind", "cumulative"), id: usage.text_at("sampleId"), at, tokens: tokens_of(usage.get("tokens")), cost: money_of(usage.get("cost"))
+    }
+    let .Some(counted) = count_sample(conn, sample)? else { return .None }
+    let done = account_sample(conn, thread, owner, usage.owned_at("model"), thread_model, helper, counted, at)?
+    .Some(Spent { at, provider: owner, model: done.model, amount: done.amount, details: done.details })
+}
+// Usage events of one thread. They are part of the same transaction as the
+// transcript.
+priv fn record_spending(conn: hostdb.Db, thread: str, events: [hostdb.J]) needs { hostdb.Sqlite, std.sys.Clock } fails { hostdb.Fault } {
+    if !events.any({ e => e.is_text("type", "usage.spent") }) { return }
+    let .Some(owner) = thread_agent(conn, thread)? else { return }
+    let model = (hostdb.read_json(owner.config) ?? hostdb.J.Null).owned_at("model")
+    let spent: Vec<Spent> = []
+    for event in events {
+        if !event.is_text("type", "usage.spent") { continue }
+        if event.object_at("usage") is .Some(usage) { if spend(conn, thread, owner.kind, model, usage)? is .Some(row) { spent.push(row.clone()) } }
+    }
+    for s in spent {
+        let _ = conn.run_cached(r#"INSERT INTO usage_events (ts, kind, provider, model, mode, fast, effort, name, value, cost_details)
+             VALUES (?, 'tokens_v2', ?, ?, NULL, 0, NULL, NULL, ?, ?)"#, [.Int(s.at), .Text(s.provider), hostdb.text_or_null(s.model), .Int(s.amount), .Text(s.details)])?
+    }
+}
+pub struct ThreadAgent { pub kind: str, pub config: str }
+pub fn thread_agent(conn: hostdb.Db, thread: str) -> Option<ThreadAgent> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT agent_kind, config FROM threads WHERE id = ?", [.Text(thread)])?
+    defer r.end()
+    if r.next()? { .Some(ThreadAgent { kind: r.text(0)?, config: r.text(1)? }) } else { .None }
+}

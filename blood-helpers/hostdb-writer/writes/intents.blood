@@ -1,0 +1,157 @@
+namespace hostdb.writes
+
+// Small catalog edits. The lock comes before every check, so nothing can
+// change between the check and the write.
+priv fn intents() -> Kinds {
+    let placement = Shape.Word(["before", "after"])
+    Kinds { name: "Intent", variants: [
+        variant("project-workspace", [field("projectId", .Text), field("workspaceId", .Any)]),
+        variant("thread-workspace", [field("threadId", .Text), field("workspaceId", .Any)]),
+        variant("project-draft", [field("projectId", .Text), field("lastDraftConfig", .Any)]),
+        variant("reorder-project", [field("projectId", .Text), field("targetProjectId", .Text), field("placement", placement.clone())]),
+        variant("reorder-threads", [field("projectId", .Text), field("anchorThreadId", .Text), field("threadIds", list(.Text)), field("targetThreadId", .Text),
+                                    field("placement", placement), fallback("scope", .Word(["project", "catalog"]))])
+    ] }
+}
+
+pub fn apply_intent(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let input = decoded_or(params, .Kinds(intents()), "Invalid catalog intent.")?
+    conn.begin()?
+    defer conn.finish()
+    let result = match input.str_at("kind") ?? "" {
+        "project-workspace" => set_column(conn, "UPDATE projects SET workspace_id = ? WHERE id = ?", workspace_of(input)?, input.text_arg("projectId"))?,
+        "thread-workspace" => set_column(conn, "UPDATE threads SET workspace_id = ? WHERE id = ?", workspace_of(input)?, input.text_arg("threadId"))?,
+        "project-draft" => set_draft(conn, input)?,
+        "reorder-project" => reorder_project(conn, input)?,
+        _ => reorder_threads(conn, input)?
+    }
+    conn.commit()?
+    result
+}
+priv fn set_column(conn: hostdb.Db, sql: str, value: Option<str>, id: hostdb.Arg) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    .Bool(conn.run(sql, [hostdb.text_or_null(value), id])? > 0)
+}
+priv fn set_draft(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let draft = input.copy_at("lastDraftConfig")
+    if !draft.is_null() && !draft.is_object() { fail hostdb.failed("Invalid project draft.") }
+    guard_selection(conn, PROJECT_DRAFT, input.text_at("projectId"))?
+    hostdb.guard_incoming(.Some(draft))?
+    hostdb.pin_crew(mut draft)
+    let text: Option<str> = if draft.is_null() { .None } else { .Some(draft.script()) }
+    set_column(conn, "UPDATE projects SET last_draft_config = ? WHERE id = ?", text, input.text_arg("projectId"))?
+}
+
+// An order can be a fraction. Keep the exact value of every slot.
+priv struct Slot { id: str, order: hostdb.Cell }
+priv fn read_slots(conn: hostdb.Db, sql: str, args: [hostdb.Arg]) -> Vec<Slot> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(sql, args)?
+    defer rows.end()
+    let found: Vec<Slot> = []
+    while rows.next()? {
+        let id = rows.text(0)?
+        let order = rows.cell(1)
+        // Rust reports any other type with this unrelated text (catalog_intents.rs read_order).
+        if !(order is .Int(_) | .Real(_)) { fail hostdb.failed("Query is not read-only") }
+        found.push(Slot { id, order })
+    }
+    found
+}
+priv fn same_order(a: hostdb.Cell, b: hostdb.Cell) -> bool {
+    if a is .Int(x) { if b is .Int(y) { return x == y } }
+    if a is .Real(x) { if b is .Real(y) { return x == y } }
+    false
+}
+priv const ALL_THREADS: str = "SELECT id, sort_order FROM threads ORDER BY sort_order, id"
+
+priv fn reorder_project(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let slots = read_slots(conn, "SELECT id, sort_order FROM projects ORDER BY sort_order, id", [])?
+    let moved = input.text_at("projectId")
+    if place_in(slots, moved) is .None { return hostdb.tagged("status", "project_missing") }
+    let sources: Set<str> = Set.new()
+    let _ = sources.insert(moved)
+    reorder(conn, slots, sources, input.text_at("targetProjectId"), input.is_text("placement", "after"), "projects", false)?
+}
+priv fn place_in(slots: [Slot], id: str) -> Option<u64> {
+    for i in 0..slots.len() { if slots[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn refused_ids(status: str, move ids: Vec<hostdb.J>) -> hostdb.J { hostdb.record([("status", .string(status)), ("threadIds", .Arr(ids))]) }
+
+priv fn reorder_threads(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let ids = texts_in(input.copy_at("threadIds"))
+    let project = input.text_at("projectId")
+    let target = input.text_at("targetThreadId")
+    let everywhere = input.is_text("scope", "catalog")
+    let sources: Set<str> = Set.new()
+    for id in ids { let _ = sources.insert(id.clone()) }
+    if sources.len() != ids.len() { return hostdb.tagged("status", "block_duplicate") }
+    if ids.is_empty() { return hostdb.tagged("status", "anchor_mismatch") }
+    if !input.is_text("anchorThreadId", ids[0]) { return hostdb.tagged("status", "anchor_mismatch") }
+    if !conn.has_project(project)? { return hostdb.tagged("status", "project_missing") }
+    // Problems keep the order of the request. Only the target of a move in the
+    // whole catalog may belong to another project.
+    let missing: Vec<hostdb.J> = []
+    let foreign: Vec<hostdb.J> = []
+    let involved = ids.clone()
+    if !sources.contains_str(target) { involved.push(target.clone()) }
+    for id in involved {
+        let owner = conn.find_text("SELECT project_id FROM threads WHERE id=?", [.Text(id)])?
+        if owner is .Some(name) { if name != project && (!everywhere || sources.contains_str(id)) { foreign.push(.string(id)) } } else { missing.push(.string(id)) }
+    }
+    if !missing.is_empty() { return refused_ids("thread_missing", missing) }
+    if !foreign.is_empty() { return refused_ids("project_mismatch", foreign) }
+    let slots = if everywhere { read_slots(conn, ALL_THREADS, [])? } else {
+        read_slots(conn, "SELECT id, sort_order FROM threads WHERE project_id=? ORDER BY sort_order, id", [.Text(project)])?
+    }
+    reorder(conn, slots, sources, target, input.is_text("placement", "after"), "threads", !everywhere)?
+}
+
+// Move the sources next to the target. Distinct slots are permuted. Ties need
+// new numbers, and `scoped` puts them in between the threads of other projects.
+priv fn reorder(conn: hostdb.Db, slots: [Slot], sources: Set<str>, target: str, after: bool, table: str, scoped: bool) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if sources.contains_str(target) { return hostdb.tagged("status", "noop") }
+    let block: Vec<u64> = []
+    let next: Vec<u64> = []
+    let found = false
+    for i in 0..slots.len() { if sources.contains_str(slots[i].id) { block.push(i) } }
+    for i in 0..slots.len() {
+        if sources.contains_str(slots[i].id) { continue }
+        let here = slots[i].id == target
+        if here && !after { next.append_copy(block) }
+        next.push(i)
+        if here && after { next.append_copy(block) }
+        found = found || here
+    }
+    if !found { return hostdb.tagged("status", "target_missing") }
+    let still = true
+    let distinct = true
+    for i in 0..slots.len() {
+        if next[i] != i { still = false }
+        if i > 0 { if same_order(slots[i - 1].order, slots[i].order) { distinct = false } }
+    }
+    if still { return hostdb.tagged("status", "noop") }
+    let changed: i64 = 0
+    if distinct {
+        for i in 0..slots.len() { assign(conn, table, slots[next[i]], slots[i].order, mut changed)? }
+    } else if scoped {
+        let at: u64 = 0
+        let mine: Set<str> = Set.new()
+        for slot in slots { let _ = mine.insert(slot.id.clone()) }
+        let all = read_slots(conn, ALL_THREADS, [])?
+        for i in 0..all.len() {
+            let number = hostdb.Cell.Int(i.to_i64())
+            if !mine.contains_str(all[i].id) { assign(conn, table, all[i], number, mut changed)?; continue }
+            assign(conn, table, slots[next[at]], number, mut changed)?
+            at += 1
+        }
+    } else {
+        for i in 0..slots.len() { assign(conn, table, slots[next[i]], hostdb.Cell.Int(i.to_i64()), mut changed)? }
+    }
+    hostdb.record([("status", .string("applied")), ("changed", .Int(changed))])
+}
+priv fn assign(conn: hostdb.Db, table: str, row: Slot, order: hostdb.Cell, mut changed: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if same_order(row.order, order) { return }
+    if conn.run_cached("UPDATE $table SET sort_order=? WHERE id=?", [cell_arg(order), .Text(row.id)])? != 1 { fail hostdb.failed("Catalog order update failed.") }
+    changed += 1
+}

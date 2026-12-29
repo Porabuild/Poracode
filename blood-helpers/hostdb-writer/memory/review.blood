@@ -1,0 +1,250 @@
+namespace hostdb.memory
+
+// The rows that a model reviews during a Dream, and a revision of them. The
+// answer counts only while the revision still holds.
+
+priv struct Pending { id: str, scope: str, project: Option<str>, category: str, statement: str, polarity: str, confidence: f64, explicit: bool, status: str }
+priv fn pending_row(r: hostdb.Rows) -> Pending needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    Pending {
+        id: r.text(0)?, scope: r.text(1)?, project: r.text_opt(2)?, category: r.text(3)?, statement: r.text(4)?, polarity: r.text(5)?,
+        confidence: r.real(6)?, explicit: r.flag(7)?, status: r.text(8)?
+    }
+}
+priv fn Pending.value(c: Pending) -> hostdb.J {
+    let v = hostdb.J.object()
+    v.set_text("id", c.id)
+    v.set_text("scope", c.scope)
+    v.set("projectId", hostdb.J.maybe(c.project))
+    v.set_text("category", c.category)
+    v.set_text("statement", c.statement)
+    v.set_text("polarity", c.polarity)
+    v.set("confidence", hostdb.J.real(c.confidence))
+    v.set("explicit", .Bool(c.explicit))
+    v
+}
+
+priv fn revision_of(pending: hostdb.J, existing: hostdb.J) -> str needs { oscrypto.Native } {
+    let v = hostdb.J.object()
+    v.set("pending", pending.clone())
+    v.set("existing", existing.clone())
+    hostdb.sha256_hex(v.serde())
+}
+
+// Without a bucket, a caller of an older app sees the first rows of all.
+priv struct Unscoped { pending: hostdb.J, existing: hostdb.J }
+priv fn unscoped_rows(conn: hostdb.Db) -> Unscoped needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let pending: Vec<hostdb.J> = []
+    {
+        let rows = conn.cached(r#"SELECT id,scope,project_id,category,statement,polarity,confidence,explicit,status
+            FROM memory_candidates WHERE status IN ('pending','conflict')
+            ORDER BY CASE WHEN status='conflict' THEN 0 ELSE 1 END, created_at, rowid LIMIT 60"#, [])?
+        defer rows.end()
+        while rows.next()? {
+            let c = pending_row(rows)?
+            let v = c.value()
+            if c.status == "conflict" { v.set("conflict", .Bool(true)) }
+            pending.push(v)
+        }
+    }
+    let existing: Vec<hostdb.J> = []
+    let rows = conn.cached(r#"SELECT id,scope,project_id,repo_key,category,summary,polarity,locked_by_user,pinned,updated_at
+        FROM memory_entries WHERE archived=0
+        ORDER BY pinned DESC,confidence DESC,updated_at DESC,rowid LIMIT 100"#, [])?
+    defer rows.end()
+    while rows.next()? {
+        let v = hostdb.J.object()
+        v.set_text("id", rows.text(0)?)
+        v.set_text("scope", rows.text(1)?)
+        v.set("projectId", hostdb.J.maybe(rows.text_opt(2)?))
+        v.set("repoKey", hostdb.J.maybe(rows.text_opt(3)?))
+        v.set_text("category", rows.text(4)?)
+        v.set_text("summary", rows.text(5)?)
+        v.set_text("polarity", rows.text(6)?)
+        v.set("lockedByUser", .Bool(rows.flag(7)?))
+        v.set("pinned", .Bool(rows.flag(8)?))
+        v.set_text("updatedAt", rows.text(9)?)
+        existing.push(v)
+    }
+    Unscoped { pending: .Arr(pending), existing: .Arr(existing) }
+}
+pub fn unscoped_revision(conn: hostdb.Db) -> str needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let found = unscoped_rows(conn)?
+    revision_of(found.pending, found.existing)
+}
+
+priv fn bucket_candidates(conn: hostdb.Db, target: str, keys: Map<str, str>) -> Vec<Pending> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached(r#"SELECT id,scope,project_id,category,statement,polarity,confidence,explicit,status
+        FROM memory_candidates WHERE status IN ('pending','conflict') ORDER BY created_at,rowid"#, [])?
+    defer rows.end()
+    let found: Vec<Pending> = []
+    while rows.next()? {
+        let c = pending_row(rows)?
+        if hostdb.peek(bucket_key(c.scope, c.project, .None, keys)) == .Some(target) { found.push(c) }
+    }
+    found
+}
+// Covers every active note and waiting candidate of the bucket, and nothing
+// of another project.
+priv fn bucket_revision(entries: [Entry], candidates: [Pending], target: str, keys: Map<str, str>) -> str needs { oscrypto.Native } {
+    let places: Vec<u64> = []
+    for i in 0..entries.len() { if hostdb.peek(entries[i].bucket(keys)) == .Some(target) { places.push(i) } }
+    places.sort_by { a, b => std.text.cmp(entries[a].id, entries[b].id) }
+    let existing: Vec<hostdb.J> = []
+    for i in places {
+        let e = entries[i]
+        let v = hostdb.J.object()
+        v.set_text("id", e.id)
+        v.set_text("summary", e.summary)
+        v.set_text("category", e.category)
+        v.set_text("polarity", e.polarity)
+        v.set("lockedByUser", .Bool(e.locked))
+        v.set("pinned", .Bool(e.pinned))
+        v.set_text("updatedAt", e.updated)
+        existing.push(v)
+    }
+    let pending: Vec<hostdb.J> = []
+    for c in candidates {
+        let v = c.value()
+        v.set_text("status", c.status)
+        pending.push(v)
+    }
+    revision_of(.Arr(pending), .Arr(existing))
+}
+priv fn target_of(b: Bucket, keys: Map<str, str>) -> str fails { hostdb.Fault } {
+    let key = bucket_key(b.scope, b.project, b.repo, keys)
+    if move key is .Some(found) { return found }
+    fail hostdb.failed("Invalid Dream bucket")
+}
+pub fn scoped_revision(conn: hostdb.Db, entries: [Entry], b: Bucket, keys: Map<str, str>) -> str needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let target = target_of(b, keys)?
+    bucket_revision(entries, bucket_candidates(conn, target, keys)?, target, keys)
+}
+
+priv struct Review { bucket: Option<Bucket>, keys: Map<str, str>, exclude: Set<str>, now: Option<i64>, pending: u64, existing: u64 }
+priv fn read_review(params: hostdb.J) -> Review {
+    try {
+        let v = by_position(params, ["bucket", "projectRepoKeys", "excludeIds", "nowMs", "pendingLimit", "existingLimit"], 0)?
+        Review {
+            bucket: read_bucket(v, "bucket")?, keys: if v.has("projectRepoKeys") { repo_keys(v, "projectRepoKeys")? } else { Map.new() },
+            exclude: if v.has("excludeIds") { text_set(v, "excludeIds")? } else { Set.new() }, now: int_opt(v, "nowMs")?,
+            pending: count_or(v, "pendingLimit", 80)?, existing: count_or(v, "existingLimit", 160)?
+        }
+    } catch { hostdb.Fault { .. } => Review { bucket: .None, keys: Map.new(), exclude: Set.new(), now: .None, pending: 80, existing: 160 } }
+}
+
+pub fn dream_context(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite, oscrypto.Native } fails { hostdb.Fault } {
+    let review = read_review(params)
+    let privacy = Privacy.new()
+    let result = hostdb.J.object()
+    conn.begin_deferred()?
+    defer conn.finish()
+    let .Some(bucket) = review.bucket else {
+        let found = unscoped_rows(conn)?
+        conn.commit()?
+        let stored = revision_of(found.pending, found.existing)
+        result.set("pending", shown_notes(privacy, found.pending, "statement"))
+        result.set("existing", shown_notes(privacy, found.existing, "summary"))
+        result.set("protected", hostdb.J.array())
+        result.set_text("revision", stored)
+        return result
+    }
+    let target = target_of(bucket, review.keys)?
+    let entries = active_entries(conn)?
+    let candidates = bucket_candidates(conn, target, review.keys)?
+    let stored = bucket_revision(entries, candidates, target, review.keys)
+    conn.commit()?
+
+    let fixed: Vec<hostdb.J> = []
+    let editable: Vec<Entry> = []
+    for e in move entries {
+        if hostdb.peek(e.bucket(review.keys)) != .Some(target) { continue }
+        if e.locked || e.pinned {
+            let v = hostdb.J.object()
+            v.set_text("cat", e.category)
+            v.set_text("text", privacy.shown(e.summary, 220))
+            fixed.push(v)
+        } else if !review.exclude.contains_str(e.id) { editable.push(e) }
+    }
+    let existing: Vec<hostdb.J> = []
+    let most = std.num.min(std.num.max(review.existing, 1), 300)
+    for i in related_order(editable) {
+        if existing.len() == most { break }
+        let e = editable[i]
+        let v = hostdb.J.object()
+        v.set_text("id", e.id)
+        v.set_text("cat", e.category)
+        v.set_text("src", e.source)
+        v.set("uses", .Int(e.uses))
+        v.set_text("text", privacy.shown(e.summary, 220))
+        if e.polarity != "fact" { v.set_text("pol", e.polarity) }
+        if review.now is .Some(now) { if age_days(e.updated, now) is .Some(days) { v.set("age", .Int(days)) } }
+        existing.push(v)
+    }
+    let pending: Vec<hostdb.J> = []
+    let most_pending = std.num.min(std.num.max(review.pending, 1), 200)
+    // Reversals of a rule come first.
+    for reversed in [true, false] {
+        for c in candidates {
+            if (c.status == "conflict") != reversed || pending.len() == most_pending { continue }
+            let v = hostdb.J.object()
+            v.set_text("id", c.id)
+            v.set_text("cat", c.category)
+            v.set_text("text", privacy.shown(c.statement, 220))
+            if c.polarity != "fact" { v.set_text("pol", c.polarity) }
+            if c.explicit { v.set("explicit", .Bool(true)) }
+            if reversed { v.set("conflict", .Bool(true)) }
+            pending.push(v)
+        }
+    }
+    result.set_text("revision", stored)
+    let left = editable.len() - existing.len()
+    let left_pending = candidates.len() - pending.len()
+    result.set("pending", .Arr(pending))
+    result.set("existing", .Arr(existing))
+    result.set("protected", .Arr(fixed))
+    result.set("remainingEditable", .Int(left.to_i64()))
+    result.set("remainingPending", .Int(left_pending.to_i64()))
+    result
+}
+priv fn shown_notes(p: Privacy, notes: hostdb.J, field: str) -> hostdb.J {
+    let shown = notes.clone()
+    for i in 0..shown.len() {
+        let v = shown.lift_item(i)
+        v.set_text(field, p.shown(v.text_at(field), 220))
+        shown.put_item(i, mut v)
+    }
+    shown
+}
+
+// Whole days since a time, or none for a text that is no time.
+pub fn age_days(iso: str, now: i64) -> Option<i64> {
+    let at = hostdb.parse_date_ms(iso)?
+    .Some(std.num.max(std.f64.floor((now.to_f64() - at) / 86400000.0), 0.0).to_i64())
+}
+
+// Put notes about one thing next to each other, so that they land in one
+// batch: by category, then by the rarest word that at least two notes share.
+priv fn related_order(entries: [Entry]) -> Vec<u64> {
+    let words: Vec<Set<str>> = []
+    for e in entries { words.push(Phrase.new(e.summary).words.clone()) }
+    let uses: Map<str, i64> = Map.new()
+    for set in words { for word in set.items_view() { uses.insert(word.clone(), (uses.get_cloned_str(word) ?? 0) + 1) } }
+    let subjects: Vec<str> = []
+    for set in words {
+        let subject = "~"
+        let fewest = std.i64.MAX
+        for word in set.items_view() {
+            let n = uses.get_cloned_str(word) ?? 0
+            if n >= 2 && (n < fewest || (n == fewest && hostdb.is_after(subject, word))) { subject = word.clone(); fewest = n }
+        }
+        subjects.push(subject)
+    }
+    let places: Vec<u64> = [i for i in 0..entries.len()]
+    places.sort_by { i, k =>
+        let a = entries[i]
+        let b = entries[k]
+        then(std.text.cmp(a.category, b.category), then(std.text.cmp(subjects[i], subjects[k]),
+            then(order(if a.source == "learned" { 0 } else { 1 }, if b.source == "learned" { 0 } else { 1 }), then(order(a.uses, b.uses), std.text.cmp(b.updated, a.updated)))))
+    }
+    places
+}

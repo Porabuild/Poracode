@@ -1,0 +1,44 @@
+namespace hostdb.reads
+
+priv fn set_object(mut v: hostdb.J, key: str, raw: Option<str>) {
+    let parsed = hostdb.read_json(raw ?? "")
+    if move parsed is .Some(x) { if x.is_object() { v.set(key, x) } }
+}
+priv fn set_count(mut v: hostdb.J, key: str, n: Option<i64>) { if n is .Some(count) { if count >= 0 { v.set(key, .Int(count)) } } }
+
+// The pull requests of a thread that the user did not dismiss, newest link first.
+pub fn thread_pull_requests(conn: hostdb.Db, thread: str) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let r = conn.cached("SELECT project_id, repository, pr_number, url, source, head_branch, base_branch, title, state, is_draft, is_in_merge_queue, merge_queue_json, additions, deletions, checks_status, review_decision, mergeable, merge_state_status, stack_json, linked_at, updated_at FROM thread_pull_requests WHERE thread_id = ? AND dismissed = 0 ORDER BY linked_at DESC, pr_number DESC LIMIT 200",
+                        [.Text(thread)])?
+    defer r.end()
+    let found: Vec<hostdb.J> = []
+    while r.next()? {
+        let v = hostdb.record([("projectId", .Str(r.text(0)?)), ("repository", .Str(r.text(1)?)), ("number", .Int(r.int(2)?)), ("url", .Str(r.text(3)?)), ("source", .Str(r.text(4)?))])
+        set_filled(mut v, "headBranch", r.text_opt(5)?)
+        set_filled(mut v, "baseBranch", r.text_opt(6)?)
+        v.set_some("title", r.text_opt(7)?)
+        if r.text_opt(8)? is .Some(state) { if state == "open" || state == "draft" || state == "merged" || state == "closed" { v.set_text("state", state) } }
+        v.set("isDraft", .Bool(r.flag(9)?))
+        if r.flag(10)? { v.set("isInMergeQueue", .Bool(true)) }
+        set_object(mut v, "mergeQueue", r.text_opt(11)?)
+        set_count(mut v, "additions", r.int_opt(12)?)
+        set_count(mut v, "deletions", r.int_opt(13)?)
+        set_filled(mut v, "checksStatus", r.text_opt(14)?)
+        set_filled(mut v, "reviewDecision", r.text_opt(15)?)
+        set_filled(mut v, "mergeable", r.text_opt(16)?)
+        set_filled(mut v, "mergeStateStatus", r.text_opt(17)?)
+        set_object(mut v, "stack", r.text_opt(18)?)
+        v.set("linkedAt", .Str(r.text(19)?))
+        v.set("updatedAt", .Str(r.text(20)?))
+        found.push(v)
+    }
+    found
+}
+
+// Threads without links have no such member, so older readers see no change.
+pub fn attach_pull_requests(conn: hostdb.Db, mut thread: hostdb.J) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let id = thread.text_at("id")
+    if !thread.has("id") { return }
+    let found = thread_pull_requests(conn, id)?
+    if !found.is_empty() { thread.set("pullRequests", .Arr(found)) }
+}

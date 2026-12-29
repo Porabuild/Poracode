@@ -1,0 +1,29 @@
+namespace hostdb.reads
+
+// The value of one key, or null when nobody stored it. A failed read is an
+// error: a caller that takes it for "nothing stored" writes over the value.
+pub fn state(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let key = hostdb.need_text(params, "key")?
+    let .Some(value) = conn.stored_state(key)? else { return .Null }
+    hostdb.record([("key", .Str(key)), ("value", .Str(value))])
+}
+
+// The values of several keys in the order of the request.
+pub fn state_keys(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(keys) = params.array_at("keys") else { fail hostdb.failed("params.keys must be an array of strings") }
+    let found = hostdb.J.object()
+    for x in keys {
+        if !x.is_str() { fail hostdb.failed("params.keys must contain only strings") }
+        let key = (x.as_str() ?? "").to_owned()
+        let value = conn.stored_state(key)?
+        found.set(key, .maybe(value))
+    }
+    found
+}
+
+pub fn check(conn: hostdb.Db, pragma: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.texts("PRAGMA $pragma", [])?
+    let ok = !rows.is_empty()
+    for row in rows { if row != "ok" { ok = false } }
+    hostdb.record([("ok", .Bool(ok)), ("status", .Str(if ok { "ok" } else { "failed" })), ("rows", .strings(rows))])
+}

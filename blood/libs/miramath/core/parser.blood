@@ -1,0 +1,151 @@
+namespace miramath
+
+@derive(Copy, Eq)
+priv enum Stop { End, Brace, Bracket, Right, Cell }
+
+priv fn stopping(p: Parser, stop: Stop) -> bool {
+    if p.pos == p.src.len() { return true }
+    match stop {
+        .End => false
+        .Brace => peek(p) == '}'
+        .Bracket => peek(p) == ']'
+        .Right => control(p, "right")
+        .Cell => peek(p) == '&' || control(p, "end") ||
+            (peek(p) == '\\' && p.pos + 1 < p.src.len() && p.src[p.pos + 1] == '\\')
+    }
+}
+
+// Read one math list, without consuming its closing token. Each group
+// owns a copy of the active style. Color switches end at this level.
+priv fn sequence(mut p: Parser, mut t: [Node], initial: Style, stop: Stop) -> u64 fails { Error } {
+    let list = Chain {}
+    let s = initial
+    loop {
+        if !s.literal { skip(mut p) }
+        if stopping(p, stop) { break }
+        if peek(p) == '\\' && (control(p, "rm") || control(p, "bf") || control(p, "cal")) {
+            p.pos += 1
+            let name = word(mut p)?
+            s.font = match name { "bf" => BOLD, "cal" => CAL, _ => MAIN }
+            skip(mut p)
+            continue
+        }
+        if control(p, "color") {
+            p.pos += 6
+            s.color = ink(braced_name(mut p)?)?
+            continue
+        }
+        if control(p, "displaystyle") || control(p, "textstyle") ||
+            control(p, "scriptstyle") || control(p, "scriptscriptstyle") {
+            p.pos += 1
+            let name = word(mut p)?
+            s.step = match name {
+                "displaystyle" => 0
+                "textstyle" => 1
+                "scriptstyle" => 2
+                _ => 3
+            }
+            continue
+        }
+        let start = p.pos
+        let base = atom(mut p, mut t, s)?
+        let id = if s.literal { base } else {
+            let limits = uses_limits(t[base], s, p.src[start..p.pos])
+            scripts(mut p, mut t, base, s, limits)?
+        }
+        link(mut list, mut t, id)
+    }
+    let n = hbox(mut t, list.first, initial)
+    alloc(mut p, mut t, n)?
+}
+
+priv fn scripts(mut p: Parser, mut t: [Node], base: u64, s: Style, use_limits: bool) -> u64 fails { Error } {
+    let sup = 0u64
+    let sub = 0u64
+    let limits = use_limits
+    loop {
+        skip(mut p)
+        if consume(mut p, '^') {
+            if sup != 0 { fail .Syntax }
+            sup = atom(mut p, mut t, smaller(s, false))?
+        } else if consume(mut p, '_') {
+            if sub != 0 { fail .Syntax }
+            sub = atom(mut p, mut t, smaller(s, true))?
+        } else if consume(mut p, 39) {
+            if sup != 0 { fail .Syntax }
+            let primes = Chain {}
+            let style = smaller(s, false)
+            loop {
+                let prime = alloc(mut p, mut t, glyph(style, symbol(0x2032, ORD, MAIN)))?
+                link(mut primes, mut t, prime)
+                if !consume(mut p, 39) { break }
+            }
+            skip(mut p)
+            if consume(mut p, '^') {
+                let exponent = atom(mut p, mut t, style)?
+                link(mut primes, mut t, exponent)
+            }
+            let box = hbox(mut t, primes.first, style)
+            sup = alloc(mut p, mut t, box)?
+        } else if control(p, "limits") || control(p, "nolimits") {
+            if t[base].atom != OP { fail .Syntax }
+            limits = control(p, "limits")
+            p.pos += if limits { 7u64 } else { 9u64 }
+        } else { break }
+    }
+    if sup == 0 && sub == 0 { return base }
+    let n = script_box(mut t, base, sup, sub, s, limits)
+    alloc(mut p, mut t, n)?
+}
+
+// Increment depth for unbraced command arguments too. A chain of roots
+// without braces has exactly the same bound as nested braced groups.
+priv fn atom(mut p: Parser, mut t: [Node], s: Style) -> u64 fails { Error } {
+    if p.depth >= MAX_DEPTH { fail .Limit }
+    p.depth += 1
+    if !s.literal { skip(mut p) }
+    if p.pos >= p.src.len() { fail .Syntax }
+    let id = if consume(mut p, '{') {
+        let group = sequence(mut p, mut t, s, .Brace)?
+        required(mut p, '}')?
+        group
+    } else if consume(mut p, '\\') {
+        let name = word(mut p)?
+        command(mut p, mut t, s, name)?
+    } else {
+        let c = scalar(mut p)?
+        if c == 125 || (!s.literal && (c == 38 || c == 94 || c == 95 || c == 36 || c == 35)) {
+            fail .Syntax
+        }
+        let sym = if s.literal { symbol(c, ORD, MAIN) }
+            else if large_operator(c) { symbol(c, OP, MAIN) }
+            else { character(c) }
+        emit_symbol(mut p, mut t, s, sym)?
+    }
+    p.depth -= 1
+    id
+}
+
+priv fn emit_symbol(mut p: Parser, mut t: [Node], s: Style, sym: Symbol) -> u64 fails { Error } {
+    if sym.atom == OP && large_operator(sym.code) { return operator_box(mut p, mut t, s, sym)? }
+    alloc(mut p, mut t, glyph(s, sym))?
+}
+
+priv fn text_box(mut p: Parser, mut t: [Node], s: Style, bytes: [u8], command: bool = false) -> u64 fails { Error } {
+    let list = Chain {}
+    if command {
+        let slash = alloc(mut p, mut t, glyph(s, symbol(92, ORD, MAIN)))?
+        link(mut list, mut t, slash)
+    }
+    let i = 0u64
+    while i < bytes.len() {
+        let c = std.bytes.decode_utf8_at(bytes, i) catch { std.Malformed { .. } => fail .Syntax }
+        i += c.len
+        let code: u32 = if c.c < 32 { 32u32 } else { c.c }
+        let id = alloc(mut p, mut t, glyph(s, symbol(code, ORD, MAIN)))?
+        link(mut list, mut t, id)
+    }
+    let n = hbox(mut t, list.first, s)
+    n.kind = TEXT
+    alloc(mut p, mut t, n)?
+}

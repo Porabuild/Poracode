@@ -1,0 +1,89 @@
+namespace hostdb.exports
+
+const MAX_OUTPUT_UNITS: u64 = 200000
+
+// The newest part of the terminal output that is stored in chunks of UTF-16.
+pub fn chunked_output(conn: hostdb.Db, thread: str) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT data FROM thread_terminal_scrollback_chunks WHERE thread_id = ? ORDER BY seq", [.Text(thread)])?
+    defer rows.end()
+    let data = std.bytes.Bytes.new()
+    while rows.next()? {
+        let chunk = rows.blob(0)?
+        data.push_bytes(chunk.view_range(0, chunk.len() / 2 * 2))
+    }
+    let from = if data.len() > MAX_OUTPUT_UNITS * 2 { data.len() - MAX_OUTPUT_UNITS * 2 } else { 0 }
+    let out = std.text.Builder.new()
+    push_utf16(mut out, data.view_range(from, data.len()))
+    std.text.Builder.finish(move out)
+}
+
+// Where the width of the terminal changed. One wrong entry drops them all.
+priv fn column_changes(raw: Option<str>, end: i64) -> hostdb.J {
+    let none = hostdb.J.array()
+    let .Some(text) = raw else { return none }
+    let .Some(parsed) = parse(text) else { return none }
+    let .Some(changes) = parsed.array_at("changes") else { return none }
+    if safe_at(parsed, "toCursor") != .Some(end) || changes.len() > 2049 { return none }
+    let found = hostdb.J.array()
+    let last: i64 = 0
+    for change in changes {
+        let at = safe_at(change, "fromCursor") ?? -1
+        let .Some(columns) = change.get("columns") else { return none }
+        let width = safe_int(columns) ?? 0
+        if at < last || at > end || (!columns.is_null() && (width < 20 || width > 400)) { return none }
+        last = at
+        let entry = hostdb.J.object()
+        entry.set("fromCursor", .Int(at))
+        entry.set("columns", if columns.is_null() { .Null } else { .Int(width) })
+        found.push(entry)
+    }
+    found
+}
+// Where a new terminal started, within what is kept of the output.
+priv fn generation_boundaries(raw: Option<str>, from: i64, end: i64) -> hostdb.J {
+    let none = hostdb.J.array()
+    let .Some(text) = raw else { return none }
+    let .Some(parsed) = parse(text) else { return none }
+    let .Some(entries) = parsed.as_array() else { return none }
+    if entries.len() > 256 { return none }
+    let found = hostdb.J.array()
+    let last: i64 = 0
+    for entry in entries {
+        let at = safe_at(entry, "fromCursor") ?? -1
+        let generation = entry.text_at("generation")
+        let count = if entry.has("count") { safe_at(entry, "count") ?? 0 } else { 1 }
+        if at < last || generation.is_empty() || count < 1 || count > 256 { return none }
+        last = at
+        if at < from || at > end { continue }
+        let boundary = hostdb.J.object()
+        boundary.set("fromCursor", .Int(at))
+        boundary.set("generation", .Str(generation))
+        if entry.has("count") { boundary.set("count", .Int(count)) }
+        found.push(boundary)
+    }
+    found
+}
+
+priv struct Kept { output: str, end: i64, chunked: bool, columns: Option<str>, generations: Option<str> }
+priv fn kept_output(conn: hostdb.Db, thread: str) -> Option<Kept> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT transcript, output_length, chunked, column_changes, generation_boundaries FROM thread_terminal_scrollback WHERE thread_id = ?", [.Text(thread)])?
+    defer rows.end()
+    if !rows.next()? { return .None }
+    .Some(Kept { output: rows.text(0)?, end: rows.int(1)?, chunked: rows.int(2)? != 0, columns: rows.text_opt(3)?, generations: rows.text_opt(4)? })
+}
+// The terminal output of a thread, or null without one that can be read.
+// Rust wraps an `outputLength` that no output can have.
+@overflow(wrap)
+priv fn export_output(conn: hostdb.Db, thread: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let .Some(kept) = (kept_output(conn, thread) ?? .None) else { return .Null }
+    let output = if kept.chunked { chunked_output(conn, thread)? } else { from_text(kept.output) }
+    let from = kept.end - units(output)
+    let columns = column_changes(kept.columns, kept.end)
+    let generations = generation_boundaries(kept.generations, from, kept.end)
+    let v = hostdb.J.object()
+    v.set("transcript", .Str(output))
+    v.set("outputLength", .Int(kept.end))
+    if columns.len() > 0 { v.set("columnChanges", columns) }
+    if generations.len() > 0 { v.set("generationBoundaries", generations) }
+    v
+}

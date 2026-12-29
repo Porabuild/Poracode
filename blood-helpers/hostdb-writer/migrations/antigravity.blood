@@ -1,0 +1,128 @@
+namespace hostdb.migrations
+
+pub const LEGACY_ANTIGRAVITY_KIND: str = "acp-generic:antigravity-acp"
+
+pub fn base_agent_kind(kind: str) -> view str from { kind } { kind[0..std.bytes.find_byte(kind, 0, kind.len(), 58)] }
+
+pub fn is_antigravity(kind: str) -> bool { base_agent_kind(kind) == "antigravity" || kind == LEGACY_ANTIGRAVITY_KIND }
+
+priv fn variant(model: str) -> Option<(str, str)> {
+    for base in ["gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"] {
+        if model == "$base-high" { return .Some((base.clone(), "High")) }
+        if model == "$base-medium" { return .Some((base.clone(), "Medium")) }
+        if model == "$base-low" { return .Some((base.clone(), "Low")) }
+    }
+    match model {
+        "gemini-3-flash-agent" => .Some(("gemini-3.5-flash", "High")),
+        "gemini-3.5-flash-low" => .Some(("gemini-3.5-flash", "Medium")),
+        "gemini-3.5-flash-extra-low" => .Some(("gemini-3.5-flash", "Low")),
+        "gemini-pro-agent" => .Some(("gemini-3.1-pro", "High")),
+        "gemini-3.1-pro-low" => .Some(("gemini-3.1-pro", "Low")),
+        _ => .None
+    }
+}
+
+// The model and effort of normalizePersistedAntigravityModelSelection.
+pub fn normalize_antigravity(model: str, effort: Option<str>, acp: bool) -> (str, Option<str>) {
+    if acp || model != "gemini-3.5-flash-low" {
+        if variant(model) is .Some(found) { return (found.0.clone(), .Some(found.1.clone())) }
+    }
+    let kept: Option<str> = if effort is .Some(e) { if e.is_empty() { .None } else { .Some(e.clone()) } } else { .None }
+    (model.clone(), kept)
+}
+
+// Version 39.
+priv fn adopt_antigravity_kind(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let columns = column_names(conn, "threads")
+    if columns.contains("agent_kind") {
+        let instance = if columns.contains("agent_instance_id") { ", agent_instance_id = NULL" } else { "" }
+        let _ = conn.run("UPDATE threads SET agent_kind = 'antigravity'$instance WHERE agent_kind = ?", [.Text(LEGACY_ANTIGRAVITY_KIND)])?
+    }
+    for table in ["scheduled_tasks", "pr_watches"] {
+        if column_names(conn, table).contains("agent_kind") {
+            let _ = conn.run("UPDATE $table SET agent_kind = 'antigravity' WHERE agent_kind = ?", [.Text(LEGACY_ANTIGRAVITY_KIND)])?
+        }
+    }
+    if !column_names(conn, "projects").contains("last_draft_config") { return }
+    for row in keyed(conn, "SELECT id, last_draft_config FROM projects WHERE last_draft_config IS NOT NULL")? {
+        let .Some(draft) = read_object(row.text) else { continue }
+        if !draft.is_text("agentKind", LEGACY_ANTIGRAVITY_KIND) { continue }
+        draft.set_text("agentKind", "antigravity")
+        draft.set_text("presentationMode", "gui")
+        let _ = conn.run("UPDATE projects SET last_draft_config = ? WHERE id = ?", [.Text(draft.script()), .Text(row.id)])?
+    }
+}
+
+// True when the configuration named a variant that is now a model and an effort.
+priv fn normalize_config(mut config: hostdb.J, acp: bool) -> bool {
+    let .Some(name) = config.str_at("model") else { return false }
+    let model = name.to_owned()
+    let effort: Option<str> = if config.str_at("effort") is .Some(e) { .Some(e.to_owned()) } else { .None }
+    let (next, level) = normalize_antigravity(model, effort, acp)
+    if next == model { return false }
+    config.set_text("model", next)
+    config.set_some("effort", level)
+    true
+}
+
+priv struct Configured { rowid: i64, config: Option<str>, mode: Option<str> }
+priv fn configured(conn: hostdb.Db, sql: str) -> Vec<Configured> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(sql, [])?
+    defer rows.end()
+    let found: Vec<Configured> = []
+    while rows.next()? { found.push(Configured { rowid: rows.int(0)?, config: rows.text_opt(1)?, mode: rows.text_opt(2)? }) }
+    found
+}
+
+// Versions 40 and 41.
+priv fn normalize_antigravity_configs(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for table in ["threads", "scheduled_tasks", "pr_watches"] {
+        let columns = column_names(conn, table)
+        if !columns.contains("agent_kind") || !columns.contains("config") { continue }
+        let mode = if columns.contains("presentation_mode") { "presentation_mode" } else { "NULL" }
+        let sql = "SELECT rowid, config, $mode AS presentation_mode FROM $table WHERE agent_kind = 'antigravity'"
+        for row in configured(conn, sql)? {
+            let .Some(raw) = row.config else { continue }
+            let .Some(config) = read_object(raw) else { continue }
+            if !normalize_config(mut config, table != "threads" || (row.mode ?? "") == "gui") { continue }
+            let _ = conn.run("UPDATE $table SET config = ? WHERE rowid = ?", [.Text(config.script()), .Int(row.rowid)])?
+        }
+    }
+    if !column_names(conn, "projects").contains("last_draft_config") { return }
+    for row in keyed(conn, "SELECT id, last_draft_config FROM projects WHERE last_draft_config IS NOT NULL")? {
+        let .Some(draft) = read_object(row.text) else { continue }
+        if !draft.is_text("agentKind", "antigravity") { continue }
+        if !normalize_config(mut draft, draft.is_text("presentationMode", "gui")) { continue }
+        let _ = conn.run("UPDATE projects SET last_draft_config = ? WHERE id = ?", [.Text(draft.script()), .Text(row.id)])?
+    }
+}
+
+// Version 75: the prompt's token counts were stored as the context in use.
+priv struct Usage { thread: str, usage: str, kind: str }
+priv fn usages(conn: hostdb.Db) -> Vec<Usage> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query(r#"SELECT u.thread_id, u.usage, t.agent_kind
+                 FROM thread_context_usage AS u
+                 JOIN threads AS t ON t.id = u.thread_id"#, [])?
+    defer rows.end()
+    let found: Vec<Usage> = []
+    while rows.next()? { found.push(Usage { thread: rows.text(0)?, usage: rows.text(1)?, kind: rows.text(2)? }) }
+    found
+}
+priv fn clear_antigravity_context(conn: hostdb.Db) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    for row in usages(conn)? {
+        if !is_antigravity(row.kind) { continue }
+        let .Some(usage) = read_object(row.usage) else { continue }
+        if usage.array_at("breakdown") is .None { continue }
+        let next = hostdb.J.object()
+        for key in usage.keys() {
+            if key != "usedTokens" && key != "breakdown" && key != "maxTokens" { next.set(key, usage.copy_at(key)) }
+        }
+        let limit = usage.int_at("maxTokens") ?? 0
+        if limit > 0 && limit <= hostdb.MAX_SAFE { next.set("maxTokens", .Int(limit)) }
+        if next.len() == 0 {
+            let _ = conn.run("DELETE FROM thread_context_usage WHERE thread_id = ?", [.Text(row.thread)])?
+        } else {
+            let _ = conn.run("UPDATE thread_context_usage SET usage = ? WHERE thread_id = ?", [.Text(next.script()), .Text(row.thread)])?
+        }
+    }
+}

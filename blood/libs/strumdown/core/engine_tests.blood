@@ -1,0 +1,120 @@
+namespace strumdown
+
+priv fn count(d: Document, kind: u32) -> u64 {
+    let n = 0u64
+    for node in d.nodes() { if node.kind == kind { n += 1 } }
+    n
+}
+
+priv fn check_arena(d: Document, length: u64) {
+    let nodes = d.nodes()
+    let stack: Vec<u64> = []
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        while !stack.is_empty() && stack[stack.len()-1] == i {
+            let _ = stack.pop() ?? 0
+        }
+        let bound = if stack.is_empty() { nodes.len() } else { stack[stack.len() - 1] }
+        assert n.from <= n.to && n.to.to_u64() <= length
+        assert n.end.to_u64() > i && n.end.to_u64() <= bound
+        assert n.text.to_u64() + n.length.to_u64() <= d.pool().len()
+        assert n.aux.to_u64() + n.size.to_u64() <= d.pool().len()
+        assert std.bytes.is_valid_utf8(d.text(n)) && std.bytes.is_valid_utf8(d.aux(n))
+        if n.end.to_u64() > i + 1 { stack.push(n.end.to_u64()) }
+    }
+}
+
+test "GFM table dimensions, escaped pipes, alignment, tasks and safe autolinks" {
+    let input = "- [x] ship\n- [ ] ~~wait~~\n\n| Left | R |\n| :- | -: |\n| a\\|b | https://example.org |\n"
+    let .Some(d) = parse(input) else { assert false; return }
+    check_arena(d, input.len())
+    assert count(d, TABLE) == 1 && count(d, ROW) == 2 && count(d, CELL) == 4
+    assert count(d, ITEM) == 2 && count(d, STRIKE) == 1 && count(d, LINK) == 1
+    let done = 0u64
+    let left = 0u64
+    for n in d.nodes() {
+        if n.kind == ITEM && (n.flags & CHECKED) != 0 { done += 1 }
+        if n.kind == CELL && n.value == 1 { left += 1 }
+        if n.kind == LINK {
+            assert n.flags == (AUTO | SAFE)
+            assert std.bytes.eq(d.text(n), b"https://example.org")
+        }
+    }
+    assert done == 1 && left == 2
+}
+
+test "both math dialects survive Markdown escapes and strong spans" {
+    let input = "Weight \\(W_{dj}\\) changes **$$Z_{ij}$$**.\n\n\\[\n\\frac{\\partial L}{\\partial W}\n\\]"
+    let .Some(d) = parse(input) else { assert false; return }
+    assert count(d, MATH) == 2 && count(d, DISPLAY_MATH) == 1
+    assert count(d, STRONG) == 1
+    for n in d.nodes() {
+        if n.kind == DISPLAY_MATH { assert std.bytes.eq(d.text(n), r"\frac{\partial L}{\partial W}") }
+    }
+}
+
+test "block math spans paragraph breaks and math fences hand off their source" {
+    let input = "$$$$\na=b\n\n+c\n$$$$\n\n~~~math\nx_i^2\n~~~\n"
+    let .Some(d) = parse(input) else { assert false; return }
+    assert count(d, DISPLAY_MATH) == 2
+    assert std.bytes.eq(d.text(d.nodes()[0]), b"a=b\n\n+c")
+    assert count(d, CODE_BLOCK) == 0
+}
+
+test "currency, code, escaped and unclosed openers stay literal" {
+    for s in [r"$1,200 for rent and $300 for food", r"$ x$", r"$x $", r"$x$5",
+        r"Save **$500**, about 10% of the $5,000 budget.", r"See \\[1\\] for the note.",
+        r"Before \[ \frac{1}{2} still open", "~~~text\n$$Z$$\n~~~\n"] {
+        let .Some(d) = parse(s) else { assert false; return }
+        assert count(d, MATH) + count(d, DISPLAY_MATH) == 0
+    }
+    let .Some(cost) = parse(r"It costs $5, so $x^2$ is the area.") else { assert false; return }
+    assert count(cost, MATH) == 1
+    let .Some(code) = parse("`$$ignore$$` and $$yes$$.") else { assert false; return }
+    assert count(code, CODE) == 1 && count(code, MATH) == 1
+}
+
+test "links never expose unsafe destinations and HTML remains inert data" {
+    let .Some(doc) = parse("[bad](javascript:alert(1)) ![x](data:text/html,hi) <b>hi</b>") else { assert false; return }
+    assert count(doc, HTML) == 2
+    assert count(doc, LINK) + count(doc, IMAGE) == 2
+    for node in doc.nodes() {
+        if node.kind == LINK || node.kind == IMAGE {
+            assert node.length == 0 && (node.flags & SAFE) == 0
+        }
+    }
+}
+
+test "depth and work limits reject rather than recursively overflowing" {
+    assert parse(std.text.repeat("> ", 10000)).is_none()
+    assert parse(std.text.repeat("x", MAX_INPUT + 1)).is_none()
+    let .Some(d) = parse(std.text.repeat("[", 50000)) else { assert false; return }
+    check_arena(d, 50000)
+    let pressure = std.text.repeat("*", 10000)
+    let _ = parse("$pressure centered $pressure")
+}
+
+test "dollars in destinations and HTML attributes cannot consume the next formula" {
+    let source = "https://example.org/$$abc$$/path and <b title='$$tag$$'>$$x$$</b> $$y$$"
+    let .Some(d) = parse(source) else { assert false; return }
+    assert count(d, MATH) == 2 && count(d, LINK) == 1
+    let x = false
+    let y = false
+    for n in d.nodes() {
+        if n.kind == LINK { assert std.bytes.eq(d.text(n), r"https://example.org/$abc$/path") }
+        if n.kind == MATH {
+            if std.bytes.eq(d.text(n), b"x") { x = true }
+            if std.bytes.eq(d.text(n), b"y") { y = true }
+        }
+        let text = d.text(n)
+        assert std.bytes.find_byte(text, 0, text.len(), 29) == text.len()
+    }
+    assert x && y
+}
+
+test "control references cannot reorder math with ordinary text" {
+    let .Some(d) = parse(r"A &#29; then $x$ and $y$.") else { assert false; return }
+    assert count(d, MATH) == 2
+    let data = std.text.from_utf8_slice(d.pool())?
+    assert data == "A � then x and y."
+}

@@ -1,0 +1,31 @@
+namespace miramath
+
+test "dashed array layout is independent of spare scratch capacity" {
+    let spec = std.text.repeat(":", 16)
+    let body = std.text.repeat(r"x\\", 9)
+    let source = "\\begin{array}{${spec}c}${body}x\\end{array}"
+    let fresh = Formula.new()
+    let warm = Formula.new()
+    assert warm.layout(std.text.repeat("y", 2048))
+    assert fresh.layout(source) && warm.layout(source)
+    assert fresh.metrics().code == warm.metrics().code
+    assert fresh.metrics().code == 0
+    assert fresh.commands().len() == warm.commands().len() && fresh.commands().len() > 600
+    for i in 0..fresh.commands().len() {
+        let a = fresh.commands()[i]
+        let b = warm.commands()[i]
+        assert a.kind == b.kind && a.code == b.code && a.w == b.w && a.x == b.x && a.y == b.y
+    }
+}
+
+test "the command budget includes dashes and subsequent glyphs with oversized storage" {
+    let spec = std.text.repeat(":", 80)
+    let cells = std.text.repeat(r"x\\", 45)
+    let expr = "\\begin{array}{${spec}c}${cells}x\\end{array}y"
+    let f = Formula.new()
+    assert f.layout(std.text.repeat("w", 8192))
+    assert f.layout(expr)
+    assert f.metrics().code == 1
+    assert f.commands().len() == expr.len()
+    assert f.layout("y") && f.metrics().code == 0
+}

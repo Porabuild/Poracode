@@ -1,0 +1,78 @@
+namespace hostdb
+
+// The folder that stands for no project, also the one of another device.
+pub fn is_home(id: str) -> bool { id == "__lightcode_home__" || (id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__")) }
+pub fn Db.stored_state(conn: Db, key: str) -> Option<str> needs { Sqlite } fails { Fault } {
+    let rows = conn.cached("SELECT value FROM app_state WHERE key = ?", [.Text(key)])?
+    defer rows.end()
+    if rows.next()? { .Some(rows.text(0)?) } else { .None }
+}
+pub fn Db.has_project(conn: Db, id: str) -> bool needs { Sqlite } fails { Fault } { conn.exists("SELECT 1 FROM projects WHERE id=?", [.Text(id)])? }
+pub fn Db.has_thread(conn: Db, id: str) -> bool needs { Sqlite } fails { Fault } { conn.exists("SELECT 1 FROM threads WHERE id = ?", [.Text(id)])? }
+
+pub fn upsert_project(conn: Db, project: J, order: i64) needs { Sqlite } fails { Fault } {
+    if !project.is_object() { fail failed("project must be an object") }
+    guard_incoming(project.get("lastDraftConfig"))?
+    let location = project.copy_at("location")
+    let kind = location.str_at("kind") ?? ""
+    let wsl = kind == "wsl"
+    let draft = Option<str>.None
+    if project.present("lastDraftConfig") is .Some(v) {
+        let config = v.to_owned()
+        pin_crew(mut config)
+        draft = .Some(config.script())
+    }
+    let pinned = if project.array_at("pinnedBranches") is .Some(items) { !items.is_empty() } else { false }
+    let overrides = if project.object_at("pluginOverrides") is .Some(v) { v.len() > 0 } else { false }
+    let path: Option<str> = if wsl { .None } else { location.owned_at("path") }
+    let distro: Option<str> = if wsl { location.owned_at("distro") } else { .None }
+    let linux: Option<str> = if wsl { location.owned_at("linuxPath") } else { .None }
+    let unc: Option<str> = if wsl { location.owned_at("uncPath") } else { .None }
+    let icon = project.owned_at("icon")
+    let scripts = project.script_at("scripts")
+    let search = project.script_at("searchSettings")
+    let worktree = project.script_at("worktreeLocation")
+    let servers = project.script_at("mcpServers")
+    let account = project.script_at("ghAccount")
+    let branch = project.owned_at("worktreeBaseBranch")
+    let branches: Option<str> = if pinned { project.script_at("pinnedBranches") } else { .None }
+    let plugins: Option<str> = if overrides { project.script_at("pluginOverrides") } else { .None }
+    let workspace = project.owned_at("workspaceId")
+    let _ = conn.run(r#"INSERT INTO projects (
+       id, name, icon, location_kind, location_path, location_distro, location_linux_path,
+       location_unc_path, last_draft_config, scripts, search_settings, worktree_location,
+       mcp_servers, gh_account, worktree_base_branch, pinned_branches, plugin_overrides,
+       workspace_id, disabled, sort_order, created_at
+     ) VALUES (
+       ?, ?, ?, ?, ?, ?, ?,
+       ?, ?, ?, ?, ?,
+       ?, ?, ?, ?, ?,
+       ?, ?, ?, ?
+     )
+     ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       icon = excluded.icon,
+       location_kind = excluded.location_kind,
+       location_path = excluded.location_path,
+       location_distro = excluded.location_distro,
+       location_linux_path = excluded.location_linux_path,
+       location_unc_path = excluded.location_unc_path,
+       last_draft_config = excluded.last_draft_config,
+       scripts = excluded.scripts,
+       search_settings = excluded.search_settings,
+       worktree_location = excluded.worktree_location,
+       mcp_servers = excluded.mcp_servers,
+       gh_account = excluded.gh_account,
+       worktree_base_branch = excluded.worktree_base_branch,
+       pinned_branches = excluded.pinned_branches,
+       plugin_overrides = excluded.plugin_overrides,
+       workspace_id = excluded.workspace_id,
+       disabled = excluded.disabled,
+       sort_order = excluded.sort_order"#, [
+        .Text(project.str_at("id") ?? ""), .Text(project.str_at("name") ?? ""), text_or_null(icon), .Text(kind),
+        text_or_null(path), text_or_null(distro), text_or_null(linux), text_or_null(unc), text_or_null(draft),
+        text_or_null(scripts), text_or_null(search), text_or_null(worktree), text_or_null(servers), text_or_null(account),
+        text_or_null(branch), text_or_null(branches), text_or_null(plugins), text_or_null(workspace),
+        flag(project.is_on("disabled")), .Int(order), .Text(project.str_at("createdAt") ?? "")
+    ])?
+}

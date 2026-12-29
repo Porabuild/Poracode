@@ -1,0 +1,381 @@
+namespace hostdb.custody
+
+priv const DIGEST: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// A host database with its journal and a managed session on it.
+priv struct World { dir: str, owner: hostdb.Db, path: str, authority: hostdb.J, session: ManagedSession }
+
+priv fn new_generation() -> hostdb.J needs { oscrypto.Native } fails { hostdb.Fault } {
+    let v = hostdb.J.object()
+    v.set_text("ownerGeneration", hostdb.new_uuid()?)
+    v.set_text("writerGeneration", hostdb.new_uuid()?)
+    v
+}
+priv fn take_over(owner: hostdb.Db, path: str) -> hostdb.J needs { hostdb.Engine } fails { hostdb.Fault } {
+    let params = new_generation()?
+    params.set_text("path", path)
+    open(owner, params)?
+}
+priv fn new_world(dir: str) -> World needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    let owner = hostdb.Db.open("$dir/state.sqlite", hostdb.READ_WRITE)?
+    owner.batch("CREATE TABLE t(a)")?
+    let path = "$dir/$FILE_NAME"
+    let authority = take_over(owner, path)?
+    World { dir: dir.clone(), owner, session: ManagedSession.open(owner, path)?, path, authority }
+}
+priv fn World.end(w: World) needs { hostdb.Sqlite } { w.session.close(); w.owner.close() }
+priv fn World.root(w: World) -> str { w.authority.text_at("rootId") }
+
+// The members of a JSON text with the path and the authority of the world.
+priv fn World.request(w: World, text: str) -> hostdb.J {
+    let v = hostdb.read_json(text) ?? hostdb.J.object()
+    v.set_text("path", w.path)
+    v.set("authority", w.authority.clone())
+    v
+}
+priv fn World.commit(w: World, text: str) -> hostdb.J needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    w.session.commit(w.request(text))?.copy_at("receipt")
+}
+priv fn World.refuses(w: World, params: hostdb.J) -> bool needs { hostdb.Engine, Files } {
+    try { let _ = w.session.commit(params)?; false } catch { hostdb.Fault { .. } => true }
+}
+priv fn World.asks(w: World, query: str, keys: str) -> hostdb.J needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    w.session.read(w.request("{\"query\":\"$query\",\"scopeKeys\":$keys}"))?
+}
+priv fn World.is_refused(w: World, query: str, keys: str) -> bool needs { hostdb.Engine, Files } {
+    try { let _ = w.asks(query, keys)?; false } catch { hostdb.Fault { .. } => true }
+}
+// Change the journal as another process would.
+priv fn World.foreign(w: World, sql: str) needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let db = hostdb.Db.open(w.path, hostdb.READ_WRITE)?
+    defer db.close()
+    db.batch(sql)?
+}
+priv fn World.state(w: World, generation: str) -> str needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    w.session.db.text("SELECT state FROM execution_claims WHERE execution_generation_id=?1", [.Text(generation)])?
+}
+
+// Register an executor. Returns its id and its store.
+priv fn World.register(w: World) -> (str, str) needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    let instance = hostdb.new_uuid()?
+    let store = hostdb.new_uuid()?
+    let _ = w.commit("{\"action\":\"recordExecutorInstance\",\"rootId\":\"${w.root()}\",\"executorInstanceId\":\"$instance\",\"executorStoreId\":\"$store\",
+        \"bootId\":\"$store\",\"highestAcceptedEpoch\":1,\"highestAdmittedOperationSeq\":0,\"pid\":123,\"creationTicks\":\"12345\"}")?
+    (instance, store)
+}
+priv fn World.admit(w: World, generation: str, scope: str, executor: str) -> hostdb.J needs { hostdb.Engine, Files } fails { hostdb.Fault } {
+    let more = if executor.is_empty() { "" } else { ",\"executorInstanceId\":\"$executor\"" }
+    w.commit("{\"action\":\"admitLaunch\",\"operationId\":\"$generation\",\"scopeKey\":\"$scope\",\"requestDigest\":\"$DIGEST\"$more}")?
+}
+priv fn started(generation: str, instance: str, lease: str) -> str {
+    "{\"action\":\"recordExecutionStarted\",\"operationId\":\"$generation\",\"executorInstanceId\":\"$instance\",\"currentExecutorInstanceId\":\"$instance\",
+        \"leaseId\":\"$lease\",\"pid\":123,\"creationTicks\":\"12345\",\"jobName\":\"pgid:123:$generation\"}"
+}
+
+test "paths compare by their components" {
+    if std.os.target() is .Windows {
+        assert is_same_path("C:\\a\\b", "c:/a//b/") && !is_same_path("C:\\a", "D:\\a") && hostdb.is_absolute("C:\\a") && !hostdb.is_absolute("a")
+    } else {
+        assert is_same_path("/a/b", "/a//b/") && is_same_path("/a/./b/.", "/a/b") && is_same_path("/", "//")
+        assert !is_same_path("/a/b", "a/b") && !is_same_path("/a/b", "/a/c") && !is_same_path("/a/b", "/a/b/c") && !is_same_path("/a/../b", "/b")
+        assert hostdb.is_absolute("/a") && !hostdb.is_absolute("a") && !hostdb.is_absolute("")
+    }
+}
+
+test "a managed session keeps the authority rules" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let input = w.request("{\"action\":\"admitLaunch\",\"operationId\":\"${hostdb.new_uuid()?}\",\"scopeKey\":\"managed-test\",\"requestDigest\":\"$DIGEST\"}")
+            let result = w.session.commit(input)?
+            assert result.has("projection") && is_blank(result, "projection")
+            assert (result.get("receipt") ?? hostdb.J.Null).str_at("executionGenerationId") is .Some(_)
+            input.set_text("operationId", hostdb.new_uuid()?)
+            input.set_text("scopeKey", "public-test")
+            assert !is_blank(commit(w.owner, input)?, "projection")
+            assert w.asks("executorWitness", "[]")?.is_null()
+            let elsewhere = w.request("{\"query\":\"executorWitness\"}")
+            elsewhere.set_text("path", "$dir/other.sqlite")
+            let refused = try { let _ = w.session.read(elsewhere)?; "" } catch { hostdb.Fault { message, .. } => message }
+            assert refused == "Invalid execution custody database path"
+            let _ = take_over(w.owner, w.path)?
+            assert w.is_refused("executorWitness", "[]") && w.refuses(input)
+        }?
+    }
+}
+
+// A file of Windows cannot move while it is open.
+priv fn refusal_after(change: str, dir: str) -> (str, bool) needs { hostdb.Engine, Files } fails { hostdb.Fault, std.sys.IoError } {
+    let w = new_world(dir)?
+    defer w.end()
+    if w.is_refused("executorWitness", "[]") { return ("too early", false) }
+    if change == "linked" { std.sys.Fs.link_os(std.path.OsPath.from_str(w.path), std.path.OsPath.from_str("$dir/second"))? } else {
+        std.sys.Fs.rename(w.path, "$dir/original.sqlite")?
+    }
+    if change == "replaced" { let _ = std.sys.Fs.copy_file("$dir/original.sqlite", w.path)? }
+    if change == "symbolic" { std.sys.Fs.symlink("$dir/original.sqlite", w.path)? }
+    let answer = try { let _ = w.asks("executorWitness", "[]")?; "" } catch { hostdb.Fault { message, .. } => message }
+    (answer, w.refuses(w.request("{\"action\":\"fenceWslDistro\",\"distro\":\"x\"}")))
+}
+priv fn moves_seen(dir: str) -> (i32, i32) needs { hostdb.Engine, Files } fails { hostdb.Fault, std.sys.IoError } {
+    let w = new_world(dir)?
+    defer w.end()
+    let before = Files.moved(w.session.db.handle)
+    std.sys.Fs.rename(w.path, "$dir/original.sqlite")?
+    (before, Files.moved(w.session.db.handle))
+}
+@target(os: "macos")
+test "a managed session refuses a replaced file on macOS" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        for change in ["replaced", "linked", "removed", "symbolic"] {
+            std.test.with_temp_dir("custody") { dir => assert refusal_after(change, dir)? == ("Execution custody file changed", true) }?
+        }
+        std.test.with_temp_dir("custody") { dir => assert moves_seen(dir)? == (0, 1) }?
+    }
+}
+@target(os: "linux")
+test "a managed session refuses a replaced file on Linux" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        for change in ["replaced", "linked", "removed", "symbolic"] {
+            std.test.with_temp_dir("custody") { dir => assert refusal_after(change, dir)? == ("Execution custody file changed", true) }?
+        }
+        std.test.with_temp_dir("custody") { dir => assert moves_seen(dir)? == (0, 1) }?
+    }
+}
+
+test "a managed session answers which scopes are clear" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let generation = hostdb.new_uuid()?
+            let _ = w.admit(generation, "worker", "")?
+            assert w.asks("startupBlockedScopes", "[]")?.serde() == "[\"worker\"]"
+            assert w.asks("executionScopesClear", "[\"worker\"]")?.serde() == "false"
+            assert w.asks("executionScopesClear", "[\"other\"]")?.serde() == "true"
+            assert w.asks("executionScopesClear", "[\"other\",\"worker\"]")?.serde() == "false"
+            let many = std.text.repeat(",\"x\"", 16)
+            for keys in ["[]", "[\"\"]", "[1]", "null", "[\"x\"$many]", "[\"${std.text.repeat("é", 201)}\"]"] { assert w.is_refused("executionScopesClear", keys) }
+            assert w.asks("executionScopesClear", "[\"y\"${many[0..60]}]")?.serde() == "true"
+            w.foreign("UPDATE execution_claims SET state='retired',desired_state='retire'")?
+            assert w.asks("executionScopesClear", "[\"worker\"]")?.serde() == "false"
+            assert w.asks("startupBlockedScopes", "[]")?.serde() == "[\"worker\"]"
+            w.foreign("UPDATE execution_operations SET state='rejected',operation_seq=NULL")?
+            assert w.asks("executionScopesClear", "[\"worker\",\"other\"]")?.serde() == "true"
+            assert w.asks("startupBlockedScopes", "[]")?.serde() == "[]"
+
+            // A global contradiction blocks launches, but no recovery and no thread.
+            let (instance, _) = w.register()?
+            w.foreign("INSERT INTO executor_contradictions(id,executor_instance_id,root_epoch,global,reason,evidence,created_at) VALUES(1,'$instance',1,1,'test','{}',1),(2,'$instance',1,0,'test','{}',1);
+                INSERT INTO executor_contradiction_scopes VALUES(2,'bad','g')")?
+            assert w.asks("startupBlockedScopes", "[]")?.serde() == "[\"bad\"]"
+            assert w.asks("executionScopesClear", "[\"other\"]")?.serde() == "false"
+            assert w.asks("recoveryScopesClear", "[\"other\"]")?.serde() == "true"
+            assert w.asks("recoveryScopesClear", "[\"bad\"]")?.serde() == "false"
+            let _ = take_over(w.owner, w.path)?
+            for query in ["startupBlockedScopes", "executionScopesClear", "recoveryScopesClear"] { assert w.is_refused(query, "[\"other\"]") }
+        }?
+    }
+}
+
+test "identity and start of a launch commit together" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        for scenario in ["success", "conflict", "cancelled", "storage"] {
+            std.test.with_temp_dir("custody") { dir =>
+                let w = new_world(dir)?
+                defer w.end()
+                let (instance, _) = w.register()?
+                let generation = hostdb.new_uuid()?
+                let admitted = w.admit(generation, "start-test", instance)?
+                let lease = if scenario == "conflict" { hostdb.new_uuid()? } else { admitted.text_at("leaseId") }
+                if scenario == "cancelled" { let _ = w.commit("{\"action\":\"markOwnerLost\",\"operationId\":\"$generation\"}")? }
+                if scenario == "storage" {
+                    w.foreign("CREATE TRIGGER fail_completion BEFORE UPDATE OF state ON execution_claims WHEN NEW.state='running' BEGIN SELECT RAISE(ABORT,'test failure'); END;")?
+                }
+                let request = started(generation, instance, lease)
+                if scenario == "success" { assert w.commit(request)?.is_true("changed") } else if scenario == "cancelled" {
+                    assert w.commit(request)?.bool_at("changed") == .Some(false)
+                } else { assert w.refuses(w.request(request)) }
+                let kept = scenario == "success" || scenario == "cancelled"
+                assert w.state(generation)? == (if scenario == "success" { "running" } else if kept { "reconciling" } else { "dispatching" })
+                assert w.session.db.int("SELECT COALESCE(MAX(os_pid),0) FROM execution_claims", [])? == (if kept { 123 } else { 0 })
+                let witness = w.session.db.int("SELECT highest_admitted_operation_seq FROM executor_instances", [])?
+                assert witness == (if kept { admitted.int_at("operationSeq") ?? -1 } else { 0 })
+            }?
+        }
+    }
+}
+
+// Compare the index with the query that it stands for.
+priv fn is_indexed(db: hostdb.Db) -> bool needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    refresh_index(db)?
+    let indexed = is_quarantined(db, "reused", .None, true)?
+    assert indexed == db.holds("SELECT EXISTS(${unproven_rows()} AND c.scope_key='reused')", [])?
+    indexed
+}
+test "the retirement index follows changes and rollbacks" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let db = w.session.db
+            let _ = w.admit(hostdb.new_uuid()?, "reused", "")?
+            db.begin()?
+            assert !is_indexed(db)?
+            db.batch("UPDATE execution_claims SET state='retired',desired_state='retire'")?
+            assert is_indexed(db)?
+            db.finish()
+            db.begin()?
+            assert !is_indexed(db)?
+            db.commit()?
+            w.foreign("UPDATE execution_claims SET state='retired',desired_state='retire'")?
+            db.begin()?
+            assert is_indexed(db)?
+            db.commit()?
+            assert w.refuses(w.request("{\"action\":\"admitLaunch\",\"operationId\":\"${hostdb.new_uuid()?}\",\"scopeKey\":\"reused\",\"requestDigest\":\"$DIGEST\"}"))
+            w.foreign("UPDATE OR REPLACE execution_operations SET state='rejected',operation_seq=NULL")?
+            db.begin()?
+            assert !is_indexed(db)?
+            db.commit()?
+            db.batch("DELETE FROM execution_operations")?
+            db.begin()?
+            assert !is_indexed(db)?
+            db.commit()?
+        }?
+    }
+}
+
+// rest-1: the Rust writer kept its temporary table and refused the second one.
+test "a managed session accepts repeated inventories" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let (instance, store) = w.register()?
+            let generation = hostdb.new_uuid()?
+            let lease = w.admit(generation, "worker", instance)?.text_at("leaseId")
+            let head = "{\"action\":\"reconcileInventory\",\"rootId\":\"${w.root()}\",\"rootEpoch\":1,\"authorityInstanceId\":\"${w.authority.text_at("authorityInstanceId")}\",
+                \"executorInstanceId\":\"$instance\",\"currentExecutorInstanceId\":\"$instance\",\"executorStoreId\":\"$store\",\"highestAcceptedEpoch\":1,\"highestAdmittedOperationSeq\":1"
+            let item = "{\"executionGenerationId\":\"$generation\",\"operationId\":\"$generation\",\"operationSeq\":1,\"scopeKey\":\"worker\",\"leaseId\":\"$lease\",
+                \"pid\":null,\"creationTicks\":null,\"jobName\":\"pgid:0:$generation\""
+            let proof = "{\"executorConfirmed\":true,\"kernelEmpty\":true,\"resourcesJoined\":true,\"launchEffectsFenced\":true}"
+            let first = w.commit("$head,\"items\":[$item,\"state\":\"running\",\"proof\":null}]}")?
+            assert first.copy_at("changed").serde() == "[\"worker\"]"
+            let second = w.commit("$head,\"items\":[$item,\"state\":\"retired\",\"proof\":$proof}]}")?
+            assert second.copy_at("changed").serde() == "[\"worker\"]" && w.state(generation)? == "retired"
+            let third = w.commit("$head,\"items\":[$item,\"state\":\"retired\",\"proof\":$proof}]}")?
+            // Only the scopes of its own transaction.
+            assert third.copy_at("changed").serde() == "[]"
+        }?
+    }
+}
+
+test "an orphan retires only with exact active evidence" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        for scenario in ["orphaned", "exited", "retiring", "starting", "dispatched", "missing", "unknown", "altered", "stale", "quarantined", "global", "running", "unproven", "epoch"] {
+            std.test.with_temp_dir("custody") { dir =>
+                let w = new_world(dir)?
+                defer w.end()
+                let (instance, store) = w.register()?
+                let generation = hostdb.new_uuid()?
+                let admitted = w.admit(generation, "worker", instance)?
+                let lease = admitted.text_at("leaseId")
+                let sequence = admitted.int_at("operationSeq") ?? 0
+                let _ = w.commit(started(generation, instance, lease))?
+                let lost = "{\"action\":\"markOwnerLost\",\"operationId\":\"$generation\"}"
+                let _ = w.commit(lost)?
+                if scenario == "dispatched" {
+                    let _ = w.commit("{\"action\":\"dispatchRetirement\",\"operationId\":\"$generation\"}")?
+                    let _ = w.commit(lost)?
+                }
+                let named = if scenario == "unknown" { hostdb.new_uuid()? } else { generation.clone() }
+                let state = if hostdb.listed(["exited", "retiring", "starting", "running"], scenario) { scenario } else { "orphaned" }
+                let orphan = "{\"executionGenerationId\":\"$named\",\"operationId\":\"$named\",\"operationSeq\":$sequence,\"scopeKey\":\"worker\",\"leaseId\":\"$lease\",\"state\":\"$state\",
+                    \"pid\":123,\"creationTicks\":\"12345\",\"jobName\":\"pgid:123:$generation\",\"remainingLeaseMs\":10,\"proof\":null}"
+                let snapshot = hostdb.new_uuid()?
+                let binding = "{\"rootEpoch\":1,\"authorityInstanceId\":\"${w.authority.text_at("authorityInstanceId")}\",\"executorInstanceId\":\"$instance\",\"incarnation\":1}"
+                w.foreign("INSERT INTO inventory_v6_receipts(snapshot_id,binding,root_id,store_id,claim_revision,phase) VALUES('$snapshot','$binding','${w.root()}','$store',0,'active');
+                    INSERT INTO inventory_v6_evidence VALUES('${w.root()}','$store',$sequence,'$named','$named','$lease','test','$orphan')")?
+                if scenario == "missing" { w.foreign("UPDATE execution_claims SET os_pid=NULL,os_creation_time=NULL,job_name=NULL")? }
+                if scenario == "quarantined" { w.foreign("INSERT INTO inventory_v6_quarantine VALUES('worker','$generation','$snapshot')")? }
+                if scenario == "global" {
+                    w.foreign("INSERT INTO executor_contradictions(id,executor_instance_id,root_epoch,global,reason,evidence,created_at) VALUES(1,'$instance',1,1,'test','{}',1)")?
+                }
+                let shown = if scenario == "altered" { orphan.replace(":10,", ":11,") } else { orphan.clone() }
+                let place = if scenario == "stale" { hostdb.new_uuid()? } else { snapshot.clone() }
+                let empty = if scenario == "unproven" { "false" } else { "true" }
+                let opened: i64 = if scenario == "epoch" { 2 } else { 1 }
+                let request = w.request("{\"action\":\"recordOrphanRetirement\",\"operationId\":\"$named\",\"executionGenerationId\":\"$named\",\"snapshotId\":\"$place\",
+                    \"currentExecutorInstanceId\":\"$instance\",\"currentExecutorOpenedEpoch\":$opened,\"currentExecutorOpenedIncarnation\":1,\"orphan\":$shown,
+                    \"evidence\":{\"executorInstanceId\":\"$instance\",\"leaseId\":\"$lease\",\"operationSeq\":$sequence,\"executorConfirmed\":true,\"kernelEmpty\":$empty,\"resourcesJoined\":true,\"launchEffectsFenced\":true}}")
+                if hostdb.listed(["orphaned", "exited", "retiring", "starting", "dispatched"], scenario) {
+                    let receipt = w.session.commit(request)?.copy_at("receipt")
+                    assert receipt.is_true("retired") && w.state(generation)? == "retired"
+                } else {
+                    if hostdb.listed(["missing", "unknown", "quarantined", "global"], scenario) {
+                        assert w.session.commit(request)?.copy_at("receipt").serde() == "{\"blocked\":true}"
+                    } else {
+                        let refused = try { let _ = w.session.commit(request)?; "" } catch { hostdb.Fault { message, .. } => message }
+                        let early = scenario == "running" || scenario == "unproven"
+                        assert refused == (if early { "Invalid orphan retirement evidence" } else { "Orphan retirement does not match the active inventory" })
+                    }
+                    assert w.state(generation)? == "reconciling"
+                }
+            }?
+        }
+    }
+}
+
+test "an offline snapshot is checked and not changed" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let w = new_world(dir)?
+            defer w.end()
+            let before = schema_cookie(w.session.db)?
+            assert check_snapshot(w.session.db)? == VERSION && schema_cookie(w.session.db)? == before
+            for change in ["PRAGMA user_version=8", "PRAGMA user_version=6", "PRAGMA user_version=7; CREATE TABLE extra(a)", "DROP TABLE extra; DELETE FROM execution_sequence"] {
+                w.foreign(change)?
+                let refused = try { let _ = check_snapshot(w.session.db)?; false } catch { hostdb.Fault { code, .. } => code == "error" }
+                assert refused
+            }
+        }?
+    }
+}
+
+// No request reaches a managed session. The row and the evidence must be about
+// one lease and one operation before the active inventory is asked at all.
+test "orphan evidence has to be about the orphan" {
+    provide { std.sys.Host, hostdb.Sqlite, hostdb.Os, hostdb.Zlib, oscrypto.Native, Files } {
+        std.test.with_temp_dir("custody") { dir =>
+            let owner = hostdb.Db.open("$dir/state.sqlite", hostdb.READ_WRITE)?
+            defer owner.close()
+            owner.batch("CREATE TABLE t(a)")?
+            let path = "$dir/$FILE_NAME"
+            let authority = take_over(owner, path)?
+            let session = ManagedSession.open(owner, path)?
+            defer session.close()
+            let id = hostdb.new_uuid()?
+            let other = hostdb.new_uuid()?
+            let request = hostdb.read_json("{\"action\":\"recordOrphanRetirement\",\"operationId\":\"$id\",\"executionGenerationId\":\"$id\",\"snapshotId\":\"$id\",
+                \"currentExecutorInstanceId\":\"$id\",\"currentExecutorOpenedEpoch\":1,\"currentExecutorOpenedIncarnation\":1,
+                \"orphan\":{\"operationId\":\"$id\",\"executionGenerationId\":\"$id\",\"leaseId\":\"$id\",\"operationSeq\":1,\"state\":\"orphaned\",\"scopeKey\":\"s\"}}") ?? hostdb.J.object()
+            request.set_text("path", path)
+            request.set("authority", authority.clone())
+            let refusals: Vec<str> = []
+            for change in ["none", "lease", "operation", "proof"] {
+                let evidence = hostdb.record([
+                    ("executorInstanceId", .Str(id.clone())), ("leaseId", .Str(if change == "lease" { other.clone() } else { id.clone() })),
+                    ("operationSeq", .Int(if change == "operation" { 2 } else { 1 })), ("executorConfirmed", .Bool(true)), ("kernelEmpty", .Bool(change != "proof")),
+                    ("resourcesJoined", .Bool(true)), ("launchEffectsFenced", .Bool(true))
+                ])
+                let asked = request.clone()
+                asked.set("evidence", evidence)
+                let refused = try { let _ = session.commit(asked)?; "" } catch { hostdb.Fault { message, .. } => message }
+                refusals.push(refused)
+            }
+            assert refusals[0] == "Orphan retirement does not match the active inventory"
+            for refused in refusals[1..4] { assert refused == "Invalid orphan retirement evidence" }
+        }?
+    }
+}

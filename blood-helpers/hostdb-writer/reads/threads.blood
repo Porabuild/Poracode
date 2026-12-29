@@ -1,0 +1,153 @@
+namespace hostdb.reads
+
+priv const THREAD_COLUMNS: str = "id, project_id, additional_directories, workspace_grant_revision, workspace_id, title, agent_kind, agent_instance_id, config, status, attention, error_message, thread_status_source, can_resume_with_config, session_ref, worktree_path, worktree_branch, pr_number, group_id, group_name, parent_thread_id, forked_from, archived, archived_at, done, done_at, starred, presentation_mode, created_at, updated_at, active_turn_started_at, last_turn_started_at, last_turn_ended_at, interrupted_turn"
+
+pub struct ThreadRow {
+    pub id: str, project: str, directories: str, revision: i64, workspace: Option<str>, title: str, agent: str, instance: Option<str>,
+    config: str, status: str, attention: str, error: Option<str>, source: Option<str>, resumes: i64, session: Option<str>,
+    worktree: Option<str>, branch: Option<str>, pull_request: Option<i64>, group: Option<str>, group_name: Option<str>, parent: Option<str>,
+    forked: Option<str>, pub archived: i64, archived_at: Option<str>, done: i64, done_at: Option<str>, starred: i64, mode: str,
+    created: str, updated: str, active: Option<str>, started: Option<str>, ended: Option<str>, interrupted: Option<str>
+}
+priv fn thread_row(r: hostdb.Rows) -> ThreadRow needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    ThreadRow {
+        id: r.text(0)?, project: r.text(1)?, directories: r.text(2)?, revision: r.int(3)?, workspace: r.text_opt(4)?, title: r.text(5)?,
+        agent: r.text(6)?, instance: r.text_opt(7)?, config: r.text(8)?, status: r.text(9)?, attention: r.text(10)?, error: r.text_opt(11)?,
+        source: r.text_opt(12)?, resumes: r.int(13)?, session: r.text_opt(14)?, worktree: r.text_opt(15)?, branch: r.text_opt(16)?,
+        pull_request: r.int_opt(17)?, group: r.text_opt(18)?, group_name: r.text_opt(19)?, parent: r.text_opt(20)?, forked: r.text_opt(21)?,
+        archived: r.int(22)?, archived_at: r.text_opt(23)?, done: r.int(24)?, done_at: r.text_opt(25)?, starred: r.int(26)?, mode: r.text(27)?,
+        created: r.text(28)?, updated: r.text(29)?, active: r.text_opt(30)?, started: r.text_opt(31)?, ended: r.text_opt(32)?,
+        interrupted: r.text_opt(33)?
+    }
+}
+
+priv fn thread_value(row: ThreadRow) -> hostdb.J fails { hostdb.Fault } {
+    if row.revision < 0 || row.revision > hostdb.MAX_SAFE { fail hostdb.failed("threads.workspace_grant_revision is outside the safe integer range") }
+    let directories = column_json(row.directories, "threads.additional_directories")?
+    if !directories.is_array() { fail hostdb.failed("threads.additional_directories must be an array") }
+    if directories.len() > 16 { fail hostdb.failed("threads.additional_directories exceeds the entry limit") }
+    let config = shown_config(column_json(row.config, "threads.config")?)
+
+    let v = hostdb.record([("id", .string(row.id)), ("projectId", .string(row.project)), ("additionalDirectories", directories), ("workspaceGrantRevision", .Int(row.revision))])
+    set_filled(mut v, "workspaceId", row.workspace)
+    v.set_text("title", row.title)
+    v.set_text("agentKind", row.agent)
+    set_filled(mut v, "agentInstanceId", row.instance)
+    v.set("config", config)
+    v.set_text("status", row.status)
+    v.set_text("attention", row.attention)
+    if row.status == "error" { set_filled(mut v, "errorMessage", row.error) }
+    set_filled(mut v, "threadStatusSource", row.source)
+    v.set("canResumeWithConfig", .Bool(row.resumes == 1))
+    set_json(mut v, "sessionRef", row.session, "threads.session_ref")?
+    set_filled(mut v, "worktreePath", row.worktree)
+    set_filled(mut v, "worktreeBranch", row.branch)
+    if row.pull_request is .Some(n) { v.set("prNumber", .Int(n)) }
+    set_filled(mut v, "groupId", row.group)
+    set_filled(mut v, "groupName", row.group_name)
+    set_filled(mut v, "parentThreadId", row.parent)
+    set_json(mut v, "forkedFrom", row.forked, "threads.forked_from")?
+    v.set("archived", .Bool(row.archived == 1))
+    set_filled(mut v, "archivedAt", row.archived_at)
+    v.set("done", .Bool(row.done == 1))
+    set_filled(mut v, "doneAt", row.done_at)
+    v.set("starred", .Bool(row.starred == 1))
+    v.set_text("presentationMode", if row.mode == "gui" { "gui" } else { "terminal" })
+    v.set_text("createdAt", row.created)
+    v.set_text("updatedAt", row.updated)
+    set_filled(mut v, "activeTurnStartedAt", row.active)
+    set_filled(mut v, "lastTurnStartedAt", row.started)
+    set_filled(mut v, "lastTurnEndedAt", row.ended)
+    if row.interrupted is .Some(why) { if why == "error" || why == "restart" { v.set_text("interruptedTurn", why) } }
+    v
+}
+
+priv fn attach_all(conn: hostdb.Db, move threads: Vec<hostdb.J>) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if threads.is_empty() { return threads }
+    // Most threads have no link, so ask once which ones do.
+    let linked: Set<str> = Set.new()
+    {
+        let rows = conn.cached("SELECT DISTINCT thread_id FROM thread_pull_requests WHERE dismissed = 0", [])?
+        defer rows.end()
+        // An id that cannot be read belongs to no thread of the list.
+        while rows.next()? {
+            let found: Option<str> = try rows.text(0)
+            if found is .Some(id) { let _ = linked.insert(id.clone()) }
+        }
+    }
+    if linked.is_empty() { return threads }
+    for thread in mut threads { if linked.contains(thread.text_at("id")) { attach_pull_requests(conn, mut thread)? } }
+    threads
+}
+
+// The thread with this id, or null.
+pub fn thread_by_id(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("SELECT $THREAD_COLUMNS FROM threads WHERE id=?", [.Text(id)])?
+    defer rows.end()
+    if !rows.next()? { return .Null }
+    let v = thread_value(thread_row(rows)?)?
+    attach_pull_requests(conn, mut v)?
+    v
+}
+pub fn thread(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    thread_by_id(conn, hostdb.need_text(params, "id")?)?
+}
+// The same, for a thread that has to exist.
+pub fn edited_thread(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = thread_by_id(conn, id)?
+    if v.is_null() { fail hostdb.failed(hostdb.NO_ROWS) }
+    v
+}
+
+priv fn listed_threads(conn: hostdb.Db) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("SELECT $THREAD_COLUMNS FROM threads ORDER BY sort_order ASC, rowid ASC", [])?
+    defer rows.end()
+    let found: Vec<hostdb.J> = []
+    while rows.next()? { found.push(thread_value(thread_row(rows)?)?) }
+    found
+}
+pub fn threads(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let own = conn.begin_snapshot()?
+    defer if own { conn.finish() }
+    .Arr(attach_all(conn, listed_threads(conn)?)?)
+}
+
+// The threads of these ids in this order.
+priv fn threads_by_ids(conn: hostdb.Db, ids: [str]) -> Vec<hostdb.J> needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let found: Vec<hostdb.J> = []
+    if ids.is_empty() { return found }
+    let by_id: Map<str, ThreadRow> = Map.new()
+    {
+        let rows = conn.query("SELECT $THREAD_COLUMNS FROM threads WHERE id IN (${marks(ids.len())})", text_args(ids))?
+        defer rows.end()
+        while rows.next()? {
+            let row = thread_row(rows)?
+            by_id.insert(row.id.clone(), row)
+        }
+    }
+    for id in ids {
+        let row = by_id.remove(id)
+        if move row is .Some(r) { found.push(thread_value(r)?) }
+    }
+    attach_all(conn, found)?
+}
+
+// What the menu of the desktop tray shows, without any config.
+pub fn tray_snapshot(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let projects = hostdb.J.array()
+    {
+        let rows = conn.query("SELECT id, name FROM projects ORDER BY sort_order ASC, rowid ASC", [])?
+        defer rows.end()
+        while rows.next()? { projects.push(hostdb.record([("id", .Str(rows.text(0)?)), ("name", .Str(rows.text(1)?))])) }
+    }
+    let threads = hostdb.J.array()
+    let r = conn.query("SELECT id, project_id, title, status, updated_at, archived, done, worktree_branch FROM threads ORDER BY sort_order ASC, rowid ASC", [])?
+    defer r.end()
+    while r.next()? {
+        let v = hostdb.record([("id", .Str(r.text(0)?)), ("projectId", .Str(r.text(1)?)), ("title", .Str(r.text(2)?)), ("status", .Str(r.text(3)?)),
+                               ("updatedAt", .Str(r.text(4)?)), ("archived", .Bool(r.int(5)? == 1)), ("done", .Bool(r.int(6)? == 1))])
+        set_filled(mut v, "worktreeBranch", r.text_opt(7)?)
+        threads.push(v)
+    }
+    hostdb.record([("projects", projects), ("threads", threads)])
+}

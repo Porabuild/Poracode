@@ -1,0 +1,122 @@
+namespace koralist
+
+@export("koralist_abi_version")
+pub fn abi_version() -> u32 { 1 }
+
+@export("koralist_allocs")
+pub fn allocations() -> u64 { std.perf.heap_allocs() }
+
+@export("koralist_slot_bytes")
+pub fn slot_bytes() -> u32 { std.mem.size_of<Slot>().to_u32() }
+
+/// Returns the required number of slots. Short outputs are never written.
+@export("koralist_init")
+pub fn init(heights: [f64], mut slots: [Slot]) -> u32 {
+    if !valid_input(heights) { return 0 }
+    let n = heights.len() + 2
+    if slots.len() >= n { initialize(mut slots, heights) }
+    n.to_u32()
+}
+
+/// Copies [first,end,start,stop,top,offset,total,stickyIndex,stickyY,
+/// stickyHeight,count] in logical pixels and zero-based row indices.
+/// The first two pairs are exclusive ranges. Missing sticky index is -1.
+@export("koralist_frame")
+pub fn frame(t: [Slot], top: f64, view: f64, overscan: u32, mut out: [f64]) -> u32 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) { return 0 }
+    let w = visible(t, top, view, overscan.to_u64())
+    if view > 0.0 && t[root(t)].count != 0 && w.end == 0 { return 0 }
+    if out.len() >= 11 {
+        out[0] = w.first.to_f64()
+        out[1] = w.end.to_f64()
+        out[2] = w.start.to_f64()
+        out[3] = w.stop.to_f64()
+        out[4] = w.top
+        out[5] = w.offset
+        out[6] = w.total
+        out[7] = -1.0
+        out[8] = 0.0
+        out[9] = 0.0
+        if w.sticky is .Some(s) {
+            out[7] = s.row.index.to_f64()
+            out[8] = s.y
+            out[9] = s.row.height
+        }
+        out[10] = t[root(t)].count.to_f64()
+    }
+    11
+}
+
+/// Returns the new scroll offset or -1 on rejection. Reserve additional
+/// slots at initialization for insertions. Removals make slots reusable.
+@export("koralist_change")
+pub fn change(mut t: [Slot], op: u32, index: u32, value: f64,
+    top: f64, view: f64, pin: u32) -> f64 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) ||
+        !value.is_finite() || pin > 1 { return -1.0 }
+    let edit: Edit = match op {
+        0 => .Measure(value)
+        1 => .Insert(value)
+        2 => .Remove
+        3 if value == 0.0 || value == 1.0 => .Heading(value == 1.0)
+        _ => return -1.0
+    }
+    let i = index.to_u64()
+    if !allowed(t, i, edit) || !valid_edit(t, i, edit) ||
+        (op == 1 && t[1].right == 0 && t[1].count.to_u64() >= t.len()) { return -1.0 }
+    apply_edit(mut t, i, edit, top, view, pin == 1)
+}
+
+@export("koralist_jump")
+pub fn jump_to(t: [Slot], index: u32, mode: u32, top: f64, view: f64) -> f64 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) { return -1.0 }
+    let align: Align = match mode {
+        0 => .Start
+        1 => .Center
+        2 => .End
+        3 => .Auto
+        _ => return -1.0
+    }
+    target(t, index.to_u64(), align, std.f64.clamp(top, 0.0, limit(t, view)), view) ?? -1.0
+}
+
+/// Returns [focus, top]. Key order is Up, Down, Home, End, PageUp, PageDown.
+@export("koralist_navigate")
+pub fn move_focus(t: [Slot], focus: u32, key: u32, top: f64, view: f64, mut out: [f64]) -> u32 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) { return 0 }
+    let k: Key = match key {
+        0 => .Up
+        1 => .Down
+        2 => .Home
+        3 => .End
+        4 => .PageUp
+        5 => .PageDown
+        _ => return 0
+    }
+    let current = std.f64.clamp(top, 0.0, limit(t, view))
+    let .Some(next) = navigate(t, focus.to_u64(), k, current, view) else { return 0 }
+    if out.len() >= 2 { out[0] = next.focus.to_f64(); out[1] = next.top }
+    2
+}
+
+/// Integrate one positive interval. Reuse [top, velocity] on the next call.
+@export("koralist_step")
+pub fn advance(t: [Slot], top: f64, view: f64, speed: f64, seconds: f64, mut out: [f64]) -> u32 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) ||
+        !speed.is_finite() || !seconds.is_finite() || seconds <= 0.0 { return 0 }
+    let current = std.f64.clamp(top, 0.0, limit(t, view))
+    let next = integrate(t, current, view, speed, seconds)
+    if out.len() >= 2 { out[0] = next.top; out[1] = next.velocity }
+    2
+}
+
+/// Prepend a page of heights in display order. Returns the reconciled
+/// scroll offset or -1 without mutation for a bad page or short arena.
+@export("koralist_prepend")
+pub fn prepend_page(mut t: [Slot], heights: [f64], top: f64, view: f64, pin: u32) -> f64 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) || pin > 1 ||
+        !can_prepend(t, heights) || !page_fits(t, heights.len()) ||
+        !valid_edit(t, 0, .Insert(1.0)) { return -1.0 }
+    let current = std.f64.clamp(top, 0.0, limit(t, view))
+    insert_page(mut t, heights, current, view, pin == 1)
+}

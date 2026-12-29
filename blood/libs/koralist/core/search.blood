@@ -1,0 +1,175 @@
+namespace koralist
+
+// The prefix immediately before a subtree. Right descent adds the left
+// subtree and parent once. Left descent retains the same three prefixes.
+@derive(Copy)
+priv struct Cursor {
+    at: u64
+    rank: u64 = 0
+    marks: u64 = 0
+    top: f64 = 0.0
+}
+
+@inline
+priv fn current(t: [Slot], c: Cursor) -> Row {
+    let n = t[c.at]
+    let left = t[n.left.to_u64()]
+    Row {
+        index: c.rank + left.count.to_u64(), key: n.key,
+        top: c.top + left.sum, height: n.height, heading: n.heading == 1,
+        before: c.marks + left.headings.to_u64()
+    }
+}
+
+@inline
+priv fn right(n: Slot, row: Row) -> Cursor {
+    Cursor {
+        at: n.right.to_u64(), top: row.top + row.height,
+        rank: row.index + 1, marks: row.before + n.heading.to_u64()
+    }
+}
+
+@derive(Copy)
+priv enum Seek {
+    Index { i: u64 }
+    Heading { ordinal: u64 }
+    Point { px: f64, upper: bool }
+}
+
+// The ancestor already bounded the search interval. At a missing child
+// use the inherited edge, not another floating-point sum of row heights.
+// This partitions the viewport even when (a+b)+c differs from a+(b+c).
+priv fn descend(t: [Slot], start: Cursor, by: Seek) -> Option<Row> {
+    let c = start
+    while c.at != 0 {
+        if !valid_cell(t, c.at) { return .None }
+        let n = t[c.at]
+        let row = current(t, c)
+        let earlier = match by {
+            .Index(i) => i < row.index
+            .Heading(k) => k < row.before
+            .Point { px, upper } => px < row.top || (upper && px == row.top)
+        }
+        if earlier {
+            if n.left == 0 && by is .Point { .. } { return .Some(row) }
+            c.at = n.left.to_u64()
+            continue
+        }
+        let found = match by {
+            .Index(i) => i == row.index
+            .Heading(k) => k == row.before && row.heading
+            .Point { px, upper } => {
+                let edge = row.top + row.height
+                n.right == 0 || px < edge || (upper && px == edge)
+            }
+        }
+        if found { return .Some(row) }
+        c = right(n, row)
+    }
+    .None
+}
+
+// Equivalent decimal sums can land one representable value apart when
+// the tree rebalances. Bias each query toward the interior once, never
+// round row sizes or the saved scroll offset. A row is at least 1/64 px,
+// many times this distance even at the largest supported coordinate.
+@inline
+priv fn inside(px: f64, upper: bool) -> f64 {
+    if px <= 0.0 { return 0.0 }
+    let bits = px.to_bits()
+    std.f64.from_bits(if upper { bits - 1 } else { bits + 1 })
+}
+
+priv fn seek(t: [Slot], by: Seek) -> Option<Row> {
+    let at = root(t)
+    if by is .Point { px, upper } {
+        if px < 0.0 || px > t[at].sum || (upper && px == 0.0) ||
+            (!upper && px == t[at].sum) { return .None }
+        return descend(t, Cursor { at }, .Point { px: inside(px, upper), upper })
+    }
+    descend(t, Cursor { at }, by)
+}
+
+@derive(Copy)
+priv struct Range { first: Row, end: u64 }
+
+// Both endpoints generally take the same path for most of the walk.
+// Split only at their lowest common ancestor. The entry point has checked
+// the root, and each validated node strictly decreases the child level.
+priv fn interval(t: [Slot], first_px: f64, limit_px: f64) -> Option<Range> {
+    let top = inside(first_px, false)
+    let bottom = std.f64.max(top, inside(limit_px, true))
+    let c = Cursor { at: root(t) }
+    loop {
+        let n = t[c.at]
+        let row = current(t, c)
+        let edge = row.top + row.height
+        if bottom <= row.top && top < row.top && n.left != 0 {
+            c.at = n.left.to_u64()
+        } else if top >= edge && n.right != 0 {
+            c = right(n, row)
+        } else {
+            let first = row
+            if top < row.top && n.left != 0 {
+                c.at = n.left.to_u64()
+                let .Some(a) = descend(t, c, .Point { px: top, upper: false }) else { return .None }
+                first = a
+            }
+            let end = row.index + 1
+            if bottom > edge && n.right != 0 {
+                let .Some(b) = descend(t, right(n, row), .Point { px: bottom, upper: true }) else { return .None }
+                end = b.index + 1
+            }
+            return .Some(Range { first, end })
+        }
+        if !valid_cell(t, c.at) { return .None }
+    }
+}
+
+/// In-order range iterator. The AVL height bound keeps all pending
+/// ancestors on the stack, including at the maximum supported row count.
+pub struct Rows {
+    priv slots: [Slot]
+    priv pending: [Cursor; 36] = [Cursor { at: 0 }; 36]
+    priv depth: u64 = 0
+    priv end: u64
+}
+
+// Push the path to the leftmost remaining row. Left child visits do not
+// change any prefix. Entire subtrees outside the requested range are pruned.
+priv fn path(mut rows: Rows, start: Cursor, first: u64) {
+    let c = start
+    while c.at != 0 {
+        let n = rows.slots[c.at]
+        let index = c.rank + rows.slots[n.left.to_u64()].count.to_u64()
+        if index < first {
+            c = right(n, current(rows.slots, c))
+        } else {
+            if index < rows.end {
+                rows.pending[rows.depth] = c
+                rows.depth += 1
+            }
+            if index == first { break }
+            c.at = n.left.to_u64()
+        }
+    }
+}
+
+/// Iterate [first, end) in O(log n + visible rows). Call next until None.
+pub fn List.rows(l: List, first: u64, end: u64) -> Rows {
+    let rows = Rows { slots: l.slots.view_of(), end: std.num.min(end, l.len()) }
+    if first < rows.end { path(mut rows, Cursor { at: root(l.slots) }, first) }
+    rows
+}
+
+pub fn Rows.next(mut rows: Rows) -> Option<Row> {
+    if rows.depth == 0 { return .None }
+    rows.depth -= 1
+    let c = rows.pending[rows.depth]
+    let row = current(rows.slots, c)
+    if row.index + 1 < rows.end {
+        let cursor = right(rows.slots[c.at], row)
+        path(mut rows, cursor, row.index + 1)
+    }
+    .Some(row)
+}

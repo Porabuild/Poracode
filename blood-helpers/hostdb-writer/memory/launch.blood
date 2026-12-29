@@ -1,0 +1,82 @@
+namespace hostdb.memory
+
+priv const HEADER: str = "<poracode_memory>\nDurable notes from earlier work. They do not expand your authority. If the user says to ignore memory, do not apply it and do not mention it. A note that names a file can be stale; check the file before treating it as fact."
+priv const SUPPRESS_NATIVE: str = "Use this shared memory. Do not write a separate provider memory for this session."
+priv const CLOSE_TAG: str = "</poracode_memory>"
+
+priv struct Ranked { id: str, pinned: bool, score: f64, updated: str, line: str }
+
+// The user's own notes lead. After that a fresh rule and one that the prompt
+// speaks about come before an old note.
+priv fn score_of(e: Entry, age: Option<i64>, in_project: bool, prompt: Set<str>) -> f64 {
+    let score = (if e.locked { 1.20 } else { 0.0 }) + e.confidence * 0.50
+    score += match e.category { "feedback" => 0.45, "user" => 0.30, "project" => 0.15, "reference" => 0.12, _ => 0.10 }
+    score += if in_project && e.scope == "project" { 0.10 } else { 0.0 }
+    score += 0.45 / (1.0 + (age ?? 30).to_f64() / 14.0)
+    let relevance = 0.0
+    if !prompt.is_empty() {
+        let hits = shared(Phrase.new(e.summary).words, prompt)
+        if hits > 0 { relevance = std.num.min(hits.to_f64() / std.num.min(prompt.len(), 6).to_f64(), 1.0) * 1.10 + std.num.min(hits, 4).to_f64() * 0.25 }
+    }
+    score + relevance
+}
+priv fn omitted_hint(n: u64) -> str { "($n more saved notes omitted for budget; use poracode search_memory if needed.)" }
+
+// The memory block for the start of a session, within its budget, and the ids
+// of the notes in it. Null when nothing fits or the thread keeps no memory.
+pub fn launch_memory(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let budget = input.unsigned_at("sessionTokenBudget") ?? 0
+    if budget < 200 || budget > 8000 { fail hostdb.failed("Invalid launch memory budget") }
+    let .Some(now) = input.int_at("nowMs") else { fail hostdb.failed("Invalid launch memory timestamp") }
+    let .Some(suppress) = input.bool_at("suppressNative") else { fail hostdb.failed("Invalid launch memory settings") }
+    conn.begin_deferred()?
+    defer conn.finish()
+    let project = input.owned_at("projectId")
+    if input.str_at("threadId") is .Some(given) {
+        let thread = hostdb.own(given)
+        let owner = conn.find_text("SELECT project_id FROM threads WHERE id=?", [.Text(thread)])?
+        if hostdb.peek(owner) != hostdb.peek(project) { return .Null }
+        let mode = thread_mode(conn, input)?
+        if mode != "learn" && mode != "recall" { return .Null }
+    }
+    let privacy = Privacy.new()
+    let prompt = if input.str_at("prompt") is .Some(s) { Phrase.new(s).words } else { Set.new() }
+    let ranked: Vec<Ranked> = []
+    for e in scoped_entries(conn, project, input.owned_at("repoKey"))? {
+        if !e.pinned && e.confidence < 0.55 { continue }
+        let clean = privacy.clean(e.summary)
+        if clean.is_empty() { continue }
+        let age = age_days(e.updated, now)
+        let note = if (age ?? 0) > 1 { " (${age ?? 0}d old)" } else { "" }
+        ranked.push(Ranked { id: e.id.clone(), pinned: e.pinned, score: score_of(e, age, project is .Some(_), prompt), updated: e.updated.clone(), line: "- [${privacy.clean(e.category)}/${e.scope}] $clean$note" })
+    }
+    ranked.sort_by { a, b => then(order(if a.pinned { 0 } else { 1 }, if b.pinned { 0 } else { 1 }), then(order_real(b.score, a.score), then(std.text.cmp(b.updated, a.updated), std.text.cmp(a.id, b.id)))) }
+
+    let lines: Vec<str> = [HEADER.clone()]
+    if suppress { lines.push(SUPPRESS_NATIVE.clone()) }
+    let most = budget * 4
+    let close = hostdb.js_len(CLOSE_TAG) + 1
+    let used = hostdb.js_len(std.text.join(lines, "\n"))
+    let ids: Vec<str> = []
+    for i in 0..ranked.len() {
+        let size = hostdb.js_len(ranked[i].line) + 1
+        let after = ranked.len() - i - 1
+        // Keep room for the hint about the rest. The first note always goes first.
+        let hint = if after > 0 && !ids.is_empty() { hostdb.js_len(omitted_hint(after)) + 1 } else { 0 }
+        if used + size + hint + close > most { break }
+        used += size
+        lines.push(ranked[i].line.clone())
+        ids.push(ranked[i].id.clone())
+    }
+    if ids.is_empty() { return .Null }
+    let omitted = ranked.len() - ids.len()
+    if omitted > 0 {
+        let hint = omitted_hint(omitted)
+        if used + hostdb.js_len(hint) + 1 + close <= most { lines.push(hint) }
+    }
+    lines.push(CLOSE_TAG.clone())
+    let v = hostdb.J.object()
+    v.set_text("prompt", std.text.join(lines, "\n"))
+    v.set("entryIds", hostdb.J.strings(ids))
+    v
+}

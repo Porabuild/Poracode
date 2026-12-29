@@ -1,0 +1,171 @@
+namespace hostdb.reads
+
+// Token counts and their cost. A price is either observed (the provider named
+// it) or estimated from a price list.
+
+pub struct Money { currency: str, amount: f64 }
+priv fn add_money(mut all: Vec<Money>, currency: str, amount: f64) {
+    for m in mut all { if m.currency == currency { m.amount += amount; return } }
+    all.push(Money { currency: currency.clone(), amount })
+}
+
+pub struct Totals {
+    tokens: i64 = 0, unpriced: i64 = 0, categorized: i64 = 0, observed_tokens: i64 = 0, estimated_tokens: i64 = 0, observed_samples: i64 = 0,
+    estimated_samples: i64 = 0, observed: Vec<Money> = [], estimated: f64 = 0.0, input: i64 = 0, output: i64 = 0, cache_read: i64 = 0, cache_write: i64 = 0,
+    savings: Option<f64> = .None, by_category: Option<[f64; 4]> = .None,
+    // A sum has these two members in the order in which they first appeared.
+    savings_last: bool = false
+}
+priv fn categories(input: hostdb.J, output: hostdb.J, read: hostdb.J, write: hostdb.J) -> hostdb.J {
+    hostdb.record([("input", input.clone()), ("output", output.clone()), ("cacheRead", read.clone()), ("cacheWrite", write.clone())])
+}
+pub fn Totals.value(t: Totals) -> hostdb.J {
+    let observed = hostdb.J.Arr([hostdb.record([("currency", .string(m.currency)), ("amount", .real(m.amount))]) for m in t.observed])
+    let v = hostdb.record([("tokens", .Int(t.tokens)), ("unpricedTokens", .Int(t.unpriced)), ("categorizedTokens", .Int(t.categorized)), ("observedTokens", .Int(t.observed_tokens)),
+                           ("estimatedTokens", .Int(t.estimated_tokens)), ("observedSamples", .Int(t.observed_samples)), ("estimatedSamples", .Int(t.estimated_samples)),
+                           ("observed", observed), ("estimatedUsd", .real(t.estimated)),
+                           ("categories", categories(.Int(t.input), .Int(t.output), .Int(t.cache_read), .Int(t.cache_write)))])
+    if !t.savings_last { if t.savings is .Some(n) { v.set("cacheSavingsUsd", .real(n)) } }
+    if t.by_category is .Some(c) { v.set("categoryCostUsd", categories(.real(c[0]), .real(c[1]), .real(c[2]), .real(c[3]))) }
+    if t.savings_last { if t.savings is .Some(n) { v.set("cacheSavingsUsd", .real(n)) } }
+    v
+}
+// JSON has no infinity: a sum that ran over reads as null, and then as zero.
+priv fn finite(n: f64) -> f64 { if std.f64.is_finite(n) { n } else { 0.0 } }
+@overflow(wrap)
+pub fn Totals.merge(mut t: Totals, more: Totals) {
+    t.tokens += more.tokens
+    t.unpriced += more.unpriced
+    t.categorized += more.categorized
+    t.observed_tokens += more.observed_tokens
+    t.estimated_tokens += more.estimated_tokens
+    t.observed_samples += more.observed_samples
+    t.estimated_samples += more.estimated_samples
+    t.estimated = finite(t.estimated) + finite(more.estimated)
+    t.input += more.input
+    t.output += more.output
+    t.cache_read += more.cache_read
+    t.cache_write += more.cache_write
+    if more.savings is .Some(n) {
+        if t.savings is .None && t.by_category is .Some(_) { t.savings_last = true }
+        t.savings = .Some(finite(t.savings ?? 0.0) + finite(n))
+    }
+    if more.by_category is .Some(c) {
+        let sum = t.by_category ?? [0.0, 0.0, 0.0, 0.0]
+        for i in 0..4u64 { sum[i] = finite(sum[i]) + finite(c[i]) }
+        t.by_category = .Some(sum)
+    }
+    for m in more.observed { add_money(mut t.observed, m.currency, finite(m.amount)) }
+}
+
+// Counts that are missing or negative make the whole record unusable.
+priv fn natural(v: hostdb.J, key: str) -> Option<i64> {
+    let n = v.int_at(key)?
+    if n < 0 { .None } else { .Some(n) }
+}
+priv fn read_tokens(v: hostdb.J) -> Option<hostdb.writes.Tokens> {
+    .Some(hostdb.writes.Tokens { input: natural(v, "input")?, output: natural(v, "output")?, cache_read: natural(v, "cacheRead")?, cache_write: natural(v, "cacheWrite")?, cache_write_1h: v.int_at("cacheWrite1h") })
+}
+priv fn amount_at(v: hostdb.J, key: str) -> Option<f64> {
+    let n = v.real_at(key)?
+    if std.f64.is_finite(n) && n >= 0.0 { .Some(n) } else { .None }
+}
+
+// Add one sample of `value` tokens with the cost record that belongs to it.
+@overflow(wrap)
+pub fn Totals.add(mut t: Totals, value: i64, cost: hostdb.J) {
+    t.tokens += value
+    if !cost.has("observed") && !cost.has("estimate") { t.unpriced += value }
+    let tokens = read_tokens(cost.copy_at("tokens"))
+    if tokens is .Some(n) {
+        t.categorized += value
+        t.input += n.input
+        t.output += n.output
+        t.cache_read += n.cache_read
+        t.cache_write += n.cache_write
+    }
+    if cost.get("observed") is .Some(observed) {
+        if observed.str_at("currency") is .Some(currency) {
+            if observed.real_at("amount") is .Some(amount) {
+                add_money(mut t.observed, currency.to_owned(), amount)
+                t.observed_samples += 1
+                t.observed_tokens += value
+            }
+        }
+    }
+    let .Some(estimate) = cost.get("estimate") else { return }
+    let .Some(amount) = estimate.real_at("amount") else { return }
+    t.estimated += amount
+    t.estimated_samples += 1
+    t.estimated_tokens += value
+    let .Some(n) = tokens else { return }
+    let .Some(prices) = estimate.get("pricing") else { return }
+    let hour = std.num.max(std.num.min(n.cache_write, n.cache_write_1h ?? 0), 0)
+    let input = amount_at(prices, "input") ?? 0.0
+    let read = amount_at(prices, "cacheRead") ?? 0.0
+    let costs = [
+        n.input.to_f64() * input / 1000000.0,
+        n.output.to_f64() * (amount_at(prices, "output") ?? 0.0) / 1000000.0,
+        n.cache_read.to_f64() * read / 1000000.0,
+        ((n.cache_write - hour).to_f64() * (amount_at(prices, "cacheWrite") ?? 0.0) + hour.to_f64() * (amount_at(prices, "cacheWrite1h") ?? 0.0)) / 1000000.0
+    ]
+    let sum = t.by_category ?? [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { sum[i] += costs[i] }
+    t.by_category = .Some(sum)
+    let saved = if n.cache_read <= 0 || input <= read { 0.0 } else { n.cache_read.to_f64() * (input - read) / 1000000.0 }
+    if saved > 0.0 { t.savings = .Some((t.savings ?? 0.0) + saved) }
+}
+
+priv fn is_price(v: hostdb.J) -> bool {
+    for key in ["id", "model", "source", "reviewedAt", "effectiveFrom"] { if v.str_at(key) is .None { return false } }
+    for key in ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"] { if amount_at(v, key) is .None { return false } }
+    // A URL: a scheme, a colon and more, without any space.
+    let source = v.text_at("source")
+    if wire.words(source).len() != 1 || hostdb.trim(source).len() != source.len() { return false }
+    let at = source.find(":") catch { NotFound { .. } => return false }
+    at > 0 && at + 1 < source.len()
+}
+
+// A stored cost record with only the members that this version knows, or none
+// when any of them is wrong. See parseUsageCostRecord.
+pub fn cost_record(raw: str) -> Option<hostdb.J> {
+    let v = hostdb.read_json(raw)?
+    if v.real_at("version") != .Some(1.0) { return .None }
+    let found = hostdb.record([("version", .Int(1))])
+    if v.has("model") { found.set_text("model", v.str_at("model")?) }
+    if v.has("tokens") {
+        let tokens = v.object_at("tokens")?
+        let n = read_tokens(tokens)?
+        let kept = categories(.Int(n.input), .Int(n.output), .Int(n.cache_read), .Int(n.cache_write))
+        if tokens.has("cacheWrite1h") { kept.set("cacheWrite1h", .Int(natural(tokens, "cacheWrite1h")?)) }
+        found.set("tokens", kept)
+    }
+    if v.has("observed") {
+        let observed = v.object_at("observed")?
+        let amount = amount_at(observed, "amount")?
+        let currency = observed.str_at("currency")?
+        if currency.len() != 3 { return .None }
+        for c in hostdb.raw(currency) { if !std.text.is_ascii_upper(c) { return .None } }
+        found.set("observed", hostdb.record([("amount", .Real(amount)), ("currency", .Str(currency.to_owned()))]))
+    }
+    if v.has("estimate") {
+        let estimate = v.object_at("estimate")?
+        let amount = amount_at(estimate, "amount")?
+        let prices = estimate.get("pricing")?
+        if !is_price(prices) { return .None }
+        found.set("estimate", hostdb.record([("amount", .Real(amount)), ("pricing", prices.to_owned())]))
+    }
+    .Some(found)
+}
+
+// Fill in a missing estimate from the price list of that day.
+priv fn with_estimate(mut cost: hostdb.J, at: i64, model: Option<str>) {
+    if !cost.has("tokens") || cost.has("estimate") { return }
+    let recorded = hostdb.loose_trim(cost.str_at("model") ?? "").to_owned()
+    let name = if recorded.is_empty() { hostdb.loose_trim(model ?? "").to_owned() } else { recorded.clone() }
+    if name.is_empty() { return }
+    let .Some(tokens) = read_tokens(cost.copy_at("tokens")) else { return }
+    let .Some(estimate) = hostdb.writes.estimate_cost(.Some(name.clone()), tokens, after_first_second(at)) else { return }
+    if recorded.is_empty() { cost.set_text("model", name) }
+    cost.set("estimate", hostdb.writes.estimate_json(estimate))
+}

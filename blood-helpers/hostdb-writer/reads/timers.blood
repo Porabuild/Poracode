@@ -1,0 +1,104 @@
+namespace hostdb.reads
+
+// Schedules and review watches for the process that runs them. A timer may show
+// a cleaned config, but a launch or a full save is checked against stored bytes.
+
+priv fn timer_entry(row: ScheduleRow) -> hostdb.J fails { hostdb.Fault } {
+    hostdb.record([("config", .string(row.config)), ("task", schedule_value(row)?)])
+}
+pub fn timers(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("$SCHEDULE ORDER BY created_at,rowid", [])?
+    defer rows.end()
+    let found = hostdb.J.array()
+    while rows.next()? { found.push(timer_entry(schedule_row(rows)?)?) }
+    found
+}
+// The receipt of a change: the timer as it is stored now, or null.
+pub fn committed_timer(conn: hostdb.Db, id: str) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    if stored_schedule(conn, id)? is .Some(row) { timer_entry(row)? } else { .Null }
+}
+
+priv fn has_unknown_binding(config: hostdb.J) -> bool {
+    if config.get("selectionBinding") is .Some(v) { !hostdb.is_known_binding(v) } else { false }
+}
+priv fn same_member(a: hostdb.J, b: hostdb.J, key: str) -> bool {
+    if a.has(key) != b.has(key) { return false }
+    a.copy_at(key).same(b.copy_at(key))
+}
+
+// May the timer that a client holds start now?
+pub fn admit_timer(conn: hostdb.Db, input: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let task = input.copy_at("task")
+    let id = hostdb.need_text(task, "id")?
+    let .Some(row) = stored_schedule(conn, id)? else { return .Str("missing") }
+    if input.str_at("scheduledFor") is .Some(at) {
+        let due = if row.next_run is .Some(next) { next == at } else { false }
+        if row.enabled != 1 || !due || !task.is_text("updatedAt", row.updated) { return .Str("stale") }
+    }
+    let raw = column_json(row.config, "scheduled_tasks.config")?
+    let held = task.copy_at("config")
+    if has_unknown_binding(held) || has_unknown_binding(raw) { return .Str("unsupported") }
+    let automation = if filled(row.automation) is .Some(text) { column_json(text, "scheduled_tasks.automation")? } else { default_automation() }
+    let project = hostdb.J.maybe(row.project)
+    let fits = held.is_object() && raw.is_object() && task.is_text("agentKind", row.agent) && task.is_text("prompt", row.prompt)
+        && task.copy_at("projectId").same(project) && task.copy_at("automation").same(automation)
+    // A missing choice and an explicit false can start different launches.
+    for key in ["model", "runtimeVariant", "effort", "fast", "thinking", "contextSize", "selectionBinding"] {
+        if !same_member(held, raw, key) { fits = false }
+    }
+    .Str(if fits { "accepted" } else { "stale" })
+}
+
+// The timer that a change is about. The caller runs `op` with `params` in the
+// schedule writer and replies with `committed_timer`.
+pub struct TimerChange { pub op: str, pub id: str }
+pub fn timer_change(input: hostdb.J) -> TimerChange fails { hostdb.Fault } {
+    let op = hostdb.need_text(input, "op")?
+    let params = input.copy_at("params")
+    let id = match op {
+        "upsert_schedule_reviewed" => hostdb.need_text(params.copy_at("task"), "id")?,
+        "patch_schedule_runtime" | "delete_schedule" => hostdb.need_text(params, "id")?,
+        _ => fail hostdb.failed("Unknown timer operation")
+    }
+    TimerChange { op, id }
+}
+
+priv const WATCH: str = "SELECT project_id,pr_number,head_branch,worktree_path,watch_enabled,auto_merge,agent_kind,config,last_comment_cursor,last_review_comment_cursor,last_review_cursor,last_check_key,active_thread_id,last_error,blocked_reason,review_scope FROM pr_watches"
+
+// Config and review scope stay raw text for guarded replacements.
+priv fn watch_value(r: hostdb.Rows) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let v = hostdb.J.object()
+    for i in 0..r.width() {
+        if i == 1 || i == 4 || i == 5 { v.set(r.name(i), .Int(r.int(i)?)) } else {
+            let text = r.text_opt(i)?
+            v.set(r.name(i), .maybe(text))
+        }
+    }
+    v
+}
+pub fn watches(conn: hostdb.Db) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.query("$WATCH ORDER BY project_id,pr_number", [])?
+    defer rows.end()
+    let found = hostdb.J.array()
+    while rows.next()? { found.push(watch_value(rows)?) }
+    found
+}
+pub fn committed_watch(conn: hostdb.Db, project: str, number: i64) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
+    let rows = conn.cached("$WATCH WHERE project_id=? AND pr_number=?", [.Text(project), .Int(number)])?
+    defer rows.end()
+    if rows.next()? { watch_value(rows)? } else { .Null }
+}
+// The same as `timer_change`, for `committed_watch`.
+pub struct WatchChange { pub op: str, pub project: str, pub number: i64 }
+pub fn watch_change(input: hostdb.J) -> WatchChange fails { hostdb.Fault } {
+    let op = hostdb.need_text(input, "op")?
+    let params = input.copy_at("params")
+    let key = match op {
+        "upsert_pr_watch_reviewed" => params.copy_at("watch"),
+        "patch_pr_watch_runtime" | "delete_pr_watch" => params,
+        _ => fail hostdb.failed("Unknown review watch operation")
+    }
+    let project = hostdb.need_text(key, "projectId")?
+    let .Some(number) = key.int_at("prNumber") else { fail hostdb.failed("Invalid review number") }
+    WatchChange { op, project, number }
+}
