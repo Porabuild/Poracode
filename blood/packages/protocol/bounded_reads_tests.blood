@@ -1,0 +1,140 @@
+namespace protocol
+
+priv fn br_cursor_json(index: u64) -> str {
+    let encoded = std.enc.base64_str("{\"i\":$index}", .UrlNoPad)
+    "ct1.$encoded"
+}
+
+priv fn br_cursor_invalid(cursor: str) -> bool {
+    let parsed: Option<u64> = try completed_turn_cursor(cursor)
+    parsed.is_none()
+}
+
+priv fn br_meta_invalid(text: str) -> bool {
+    let parsed: Option<BoundedHistoryMeta> = try bounded_history_meta(text)
+    parsed.is_none()
+}
+
+priv fn br_turns_invalid(text: str) -> bool {
+    let parsed: Option<TurnsPage> = try bounded_turns_page(text)
+    parsed.is_none()
+}
+
+priv fn br_history_path_invalid(limit: u64, target: Option<u64>) -> bool {
+    let parsed: Option<str> = try bounded_history_path("thread", HistoryReadOptions {compact_details:false,notices:false}, limit, target)
+    parsed.is_none()
+}
+
+priv fn br_turns_path_invalid(cursor: Option<str>) -> bool {
+    let parsed: Option<str> = try bounded_turns_path("thread", cursor, 200, false)
+    parsed.is_none()
+}
+
+priv fn br_items_path_invalid(limit: u64) -> bool {
+    let parsed: Option<str> = try bounded_items_path("thread", .None, limit, HistoryReadOptions {compact_details:false,notices:false}, .None)
+    parsed.is_none()
+}
+
+priv fn br_located_path_invalid(thread_id: str) -> bool {
+    let parsed: Option<str> = try bounded_located_item_path(thread_id, "item")
+    parsed.is_none()
+}
+
+test "bounded reads: ct1 cursor validation accepts only canonical indices and rejects malformed cursors" {
+    assert br_cursor_json(0) == "ct1.eyJpIjowfQ"
+    assert completed_turn_cursor("ct1.eyJpIjowfQ")? == 0
+    assert completed_turn_cursor(br_cursor_json(450))? == 450
+    assert completed_turn_cursor(br_cursor_json(HISTORY_MAX_SAFE_INTEGER))? == HISTORY_MAX_SAFE_INTEGER
+    let floating = std.enc.base64_str("{\"i\":250.0}", .UrlNoPad)
+    assert completed_turn_cursor("ct1.$floating")? == 250
+    let bad: Vec<str> = [
+        "", "ct1.", "ct1.450", "tp1.eyJpIjowfQ",
+        "ct1.${std.enc.base64_str("{\"i\":1} {}", .UrlNoPad)}", "ct1.!!!!", "ct1.eyJpIjowfQ=",
+        "ct1.${std.enc.base64_str("[]", .UrlNoPad)}",
+        "ct1.${std.enc.base64_str("{}", .UrlNoPad)}",
+        "ct1.${std.enc.base64_str("{\"i\":-1}", .UrlNoPad)}",
+        "ct1.${std.enc.base64_str("{\"i\":1.5}", .UrlNoPad)}",
+        "ct1.${std.enc.base64_str("{\"i\":9007199254740992}", .UrlNoPad)}",
+        "ct1.${std.enc.base64_str("not json", .UrlNoPad)}"
+    ]
+    for cursor in bad {
+        assert br_cursor_invalid(cursor)
+        assert br_turns_path_invalid(.Some(cursor.clone()))
+    }
+    let long = "ct1.${std.text.repeat("A", 4096u64)}"
+    assert br_cursor_invalid(long)
+    assert br_turns_path_invalid(.Some(long))
+}
+
+test "bounded history meta: absent echo is legacy, strict echo requires bounded cursor, projection and valid notice" {
+    let legacy = r#"{"snapshotSeq":1,"thread":{},"runtimeItems":[],"completedTurns":[],"contextUsage":null,"updatedAt":"2026-01-01T00:00:00Z","runtimeNextCursor":5}"#
+    let old = bounded_history_meta(legacy)?
+    assert old.negotiation == .Legacy && old.runtime_cursor == .Some(5u64)
+    assert old.completed_turns_cursor.is_none() && !old.compact_details && old.notice.is_none()
+    let notice = r#"{"kind":"history-incomplete","source":"exact","reason":"thread-events","refusedEvents":2,"refusedBytes":64,"acknowledgedCount":1,"firstAcknowledgedAt":10,"lastAcknowledgedAt":12}"#
+    let bounded = "{\"snapshotSeq\":1,\"thread\":{},\"runtimeItems\":[],\"completedTurns\":[],\"contextUsage\":null,\"updatedAt\":\"2026-01-01T00:00:00Z\",\"runtimeNextCursor\":5,\"reads\":\"bounded-v1\",\"completedTurnsNextCursor\":\"ct1.eyJpIjowfQ\",\"historyProjection\":\"details-v1\",\"runtimeNotice\":$notice}"
+    let current = bounded_history_meta(bounded)?
+    assert current.negotiation == .Bounded
+    assert current.completed_turns_cursor == .Some("ct1.eyJpIjowfQ")
+    assert br_meta_invalid(bounded.replace("ct1.eyJpIjowfQ", "ct1.450"))
+    let echoed = bounded_history_meta(bounded.replace("ct1.eyJpIjowfQ", br_cursor_json(450)))?
+    assert echoed.completed_turns_cursor == .Some("ct1.eyJpIjo0NTB9")
+    assert current.runtime_cursor == .Some(5u64) && current.compact_details
+    let .Some(parsed) = current.notice else { assert false; return }
+    assert parsed.source == "exact" && parsed.reason == "thread-events"
+    assert parsed.refused_events == 2 && parsed.refused_bytes == 64 && parsed.acknowledged_count == 1
+    assert parsed.first_acknowledged_at == 10 && parsed.last_acknowledged_at == 12
+    let wrong_echo = bounded.replace("\"reads\":\"bounded-v1\"", "\"reads\":\"future\"")
+    assert br_meta_invalid(wrong_echo)
+    let missing_cursor = bounded.replace(",\"completedTurnsNextCursor\":\"ct1.eyJpIjowfQ\"", "")
+    assert br_meta_invalid(missing_cursor)
+    let bad_cursor = bounded.replace("ct1.eyJpIjowfQ", "ct1.@@@")
+    assert br_meta_invalid(bad_cursor)
+    let bad_projection = bounded.replace("\"details-v1\"", "\"future\"")
+    assert br_meta_invalid(bad_projection)
+    let bad_notice = bounded.replace("\"reason\":\"thread-events\"", "\"reason\":\"future\"")
+    assert br_meta_invalid(bad_notice)
+    assert br_meta_invalid("[]")
+    assert br_meta_invalid("not json")
+    assert br_meta_invalid(bounded.replace("\"refusedEvents\":2", "\"refusedEvents\":-1"))
+}
+
+test "bounded turns page: strict echo, completed turn fields and next cursor validation" {
+    let page = r#"{"reads":"bounded-v1","completedTurnsNextCursor":"ct1.eyJpIjowfQ","turns":[{"startedAt":"2026-01-01T00:00:00.000Z","endedAt":"2026-01-01T00:00:05.000Z","anchorItemId":"a"},{"startedAt":"2026-01-01T00:00:10.000Z","endedAt":"2026-01-01T00:00:15.000Z","anchorItemId":null}]}"#
+    let parsed = bounded_turns_page(page)?
+    assert parsed.turns.len() == 2 && parsed.turns[0].anchor == .Some("a")
+    assert parsed.turns[1].anchor.is_none()
+    assert parsed.turns[0].started_at == "2026-01-01T00:00:00.000Z"
+    assert parsed.next_cursor == .Some("ct1.eyJpIjowfQ")
+    let missing = page.replace("\"reads\":\"bounded-v1\",", "")
+    assert missing != page && br_turns_invalid(missing)
+    assert br_turns_invalid(page.replace("ct1.eyJpIjowfQ", "ct1.250"))
+    let echoed = bounded_turns_page(page.replace("ct1.eyJpIjowfQ", br_cursor_json(250)))?
+    assert echoed.next_cursor == .Some("ct1.eyJpIjoyNTB9")
+    let path = bounded_turns_path("thread", echoed.next_cursor, 200, false)?
+    assert path == "/api/threads/thread/turns?reads=bounded-v1&limit=200&cursor=ct1.eyJpIjoyNTB9&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert br_turns_invalid(page.replace("bounded-v1", "future"))
+    let done = bounded_turns_page(page.replace("\"ct1.eyJpIjowfQ\"", "null"))?
+    assert done.next_cursor.is_none()
+    assert br_turns_invalid(page.replace("\"ct1.eyJpIjowfQ\"", "\"\""))
+    assert br_turns_invalid(page.replace("ct1.eyJpIjowfQ", "ct1.@@"))
+    assert br_turns_invalid(page.replace(",\"anchorItemId\":null", ""))
+    assert br_turns_invalid(page.replace("2026-01-01T00:00:00.000Z", ""))
+    assert br_turns_invalid("[]")
+}
+
+test "bounded request paths: canonical v3 queries and rejects invalid limits" {
+    assert bounded_history_path("thread", HistoryReadOptions {compact_details:true,notices:true}, 200, .Some(10))? == "/api/threads/thread/history?projection=details-v1&deferBodies=file_change&reads=bounded-v1&runtimePage=1&completedTurnsLimit=200&targetTimelineEntryCount=10&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert bounded_history_path("thread space", HistoryReadOptions {compact_details:false,notices:false}, 1, .None)? == "/api/threads/thread%20space/history?reads=bounded-v1&runtimePage=1&completedTurnsLimit=1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert bounded_turns_path("thread", .Some("ct1.eyJpIjowfQ"), 200, true)? == "/api/threads/thread/turns?reads=bounded-v1&limit=200&cursor=ct1.eyJpIjowfQ&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert bounded_turns_path("thread", .None, 200, false)? == "/api/threads/thread/turns?reads=bounded-v1&limit=200&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert bounded_items_path("thread", .Some(5), 500, HistoryReadOptions {compact_details:false,notices:true}, .Some(40))? == "/api/threads/thread/history/items?reads=bounded-v1&limit=500&beforePosition=5&targetTimelineEntryCount=40&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert bounded_items_path("thread", .Some(5), 500, HistoryReadOptions {compact_details:true,notices:false}, .None)? == "/api/threads/thread/history/items?projection=details-v1&deferBodies=file_change&reads=bounded-v1&limit=500&beforePosition=5&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert bounded_located_item_path("thread space", "command/id")? == "/api/threads/thread%20space/history/items/command%2Fid?notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert br_history_path_invalid(0u64, .None)
+    assert br_history_path_invalid(501u64, .None)
+    assert br_history_path_invalid(200u64, .Some(101u64))
+    assert br_turns_path_invalid(.Some("bad"))
+    assert br_items_path_invalid(0u64)
+    assert br_located_path_invalid("")
+}

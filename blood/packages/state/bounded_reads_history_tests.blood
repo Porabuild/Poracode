@@ -1,0 +1,285 @@
+namespace state
+
+priv fn br_search_setup(mut store: BoundedHistoryStore, mut c: Connection, thread_id: str) {
+    let snapshot = br_snapshot(thread_id, "idle", 1u64, .Some(100u64), [], [], false, .None)
+    assert bounded_reads_restore_snapshot(mut store, mut c, thread_id, thread_id,
+        snapshot)
+    assert bounded_reads_record_tail(mut store, c, thread_id, thread_id,
+        br_bounded_meta(.None), 1u64)
+}
+
+priv fn br_match_tail(mut store: BoundedHistoryStore, c: Connection, thread_id: str) {
+    assert bounded_reads_record_tail(mut store, c, thread_id, thread_id,
+        br_bounded_meta(.None), 1u64)
+}
+
+priv fn br_located_response(item: str, position: Option<u64>) -> str {
+    if position is .Some(value) {
+        "{\"item\":$item,\"position\":$value}"
+    } else { "{\"item\":$item}" }
+}
+
+priv fn br_window_fixture() -> Vec<str> {
+    let items: Vec<str> = []
+    for position in 32u64..=48u64 { items.push(br_fixture_item(position)) }
+    move items
+}
+
+test "load through history: pages older history until the item is in the store" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_search_setup(mut store, mut c, "thread-1")
+    let search = BoundedItemSearch {}
+    let state = bounded_item_search_start(mut search, mut store, mut c, "thread-1", "thread-1", "target")
+    assert state == .Loading && search.pages == 1u64
+    let .Some(request1) = c.take() else { assert false; return }
+    assert request1.operation == "thread-history-items" && request1.method == "GET"
+    assert request1.path == "/api/threads/thread-1/history/items?reads=bounded-v1&limit=500&beforePosition=100&targetTimelineEntryCount=40&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert c.accept(request1, 200,
+        br_items_page([br_test_item("older", "old row")], .Some(50u64), true, ""), "")
+    let next_state = bounded_item_search_continue(mut search, mut store, mut c)
+    assert next_state == .Loading && search.pages == 2u64
+    assert c.timeline.items.len() == 1u64 && br_item_by_id(c, "older").is_some()
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.operation == "thread-history-items"
+    assert request2.path.contains("beforePosition=50")
+    assert c.accept(request2, 200,
+        br_items_page([br_test_item("target", "found")], .Some(0u64), true, ""), "")
+    let final_state = bounded_item_search_continue(mut search, mut store, mut c)
+    assert final_state == .Found && search.pages == 2u64
+    assert bounded_history_item_loaded(c, "thread-1", "target")
+    assert c.timeline.items.len() == 2u64
+    assert c.timeline.items[0].id == "target" && c.timeline.items[1].id == "older"
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: does not page when the item is already loaded" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let snapshot = br_snapshot("thread-1", "idle", 1u64, .Some(100u64),
+        [br_test_item("target", "already here")], [], false, .None)
+    assert bounded_reads_restore_snapshot(mut store, mut c, "thread-1", "thread-1", snapshot)
+    let search = BoundedItemSearch {}
+    let state = bounded_item_search_start(mut search, mut store, mut c, "thread-1", "thread-1", "target")
+    assert state == .Found && search.pages == 0u64 && search.token == 0u64
+    assert c.take().is_none()
+}
+
+test "load through history: gives up when history is exhausted before the item appears" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_search_setup(mut store, mut c, "thread-1")
+    let search = BoundedItemSearch {}
+    let state = bounded_item_search_start(mut search, mut store, mut c, "thread-1", "thread-1", "missing")
+    assert state == .Loading && search.pages == 1u64
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200, br_items_page([], .None, true, ""), "")
+    assert bounded_item_search_continue(mut search, mut store, mut c) == .Missing
+    assert search.pages == 1u64 && !bounded_history_item_loaded(c, "thread-1", "missing")
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: stops paging as soon as the caller moves on" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_search_setup(mut store, mut c, "thread-1")
+    let search = BoundedItemSearch {}
+    let state = bounded_item_search_start(mut search, mut store, mut c, "thread-1", "thread-1", "target")
+    assert state == .Loading && search.pages == 1u64
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_items_page([br_test_item("older", "old row")], .Some(50u64), true, ""), "")
+    search.active = false
+    assert bounded_item_search_continue(mut search, mut store, mut c) == .Cancelled
+    assert search.pages == 1u64 && !bounded_history_item_loaded(c, "thread-1", "target")
+    assert c.timeline.items.is_empty() && c.receipts_idle() && c.take().is_none()
+}
+
+test "load through history: rejects a non-advancing page cursor without prepending" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_search_setup(mut store, mut c, "thread-1")
+    let search = BoundedItemSearch {}
+    let state = bounded_item_search_start(mut search, mut store, mut c, "thread-1", "thread-1", "target")
+    assert state == .Loading
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_items_page([br_test_item("older", "old row")], .Some(100u64), true, ""), "")
+    assert bounded_item_search_continue(mut search, mut store, mut c) == .Missing
+    assert c.timeline.items.is_empty() && c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: reads one exact item and one bounded window instead of many pages" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_match_tail(mut store, c, "thread-1")
+    let m = BoundedMatchLocator {}
+    let state = bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "item-0040")
+    assert state == .ReadingLocated && m.window_reads == 0u64
+    let .Some(located_request) = c.take() else { assert false; return }
+    assert located_request.operation == "thread-history-item" && located_request.method == "GET"
+    assert located_request.path == "/api/threads/thread-1/history/items/item-0040?notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert c.accept(located_request, 200,
+        br_located_response(br_fixture_item(40u64), .Some(40u64)), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .ReadingWindow
+    assert m.window_reads == 1u64 && m.position == .Some(40u64)
+    let .Some(window_request) = c.take() else { assert false; return }
+    assert window_request.operation == "thread-history-items" && window_request.method == "GET"
+    assert window_request.path == "/api/threads/thread-1/history/items?reads=bounded-v1&limit=17&beforePosition=49&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert c.accept(window_request, 200,
+        br_items_page(br_window_fixture(), .Some(32u64), true, ""), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Focused
+    assert m.thread_id == "thread-1" && m.item_id == "item-0040" && m.neighbors
+    assert m.location_items.len() == 17u64
+    assert m.location_items[0].id == "item-0032"
+    assert m.location_items[8].id == "item-0040" && m.location_items[8].text == "needle at 40"
+    assert m.location_items[16].id == "item-0048"
+    let positioned_reads = 1u64 + m.window_reads
+    let legacy_pages = (400u64 - 40u64 + 40u64 - 1u64) / 40u64
+    assert legacy_pages == 9u64 && legacy_pages > positioned_reads && positioned_reads == 2u64
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: shows the exact item alone when neighboring items cannot be obtained" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let m = BoundedMatchLocator {}
+    assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/threads/thread-1/history/items/target?notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    assert c.accept(request, 200,
+        br_located_response(br_test_item("target", "needle"), .Some(100u64)), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Focused
+    assert m.window_reads == 1u64 && !m.neighbors
+    assert m.location_items.len() == 1u64 && m.location_items[0].id == "target"
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: never shows a discontinuous window that lacks the exact match" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_match_tail(mut store, c, "thread-1")
+    let m = BoundedMatchLocator {}
+    assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_located_response(br_test_item("target", "needle"), .Some(100u64)), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .ReadingWindow
+    let .Some(window_request) = c.take() else { assert false; return }
+    assert window_request.path.contains("beforePosition=109")
+    assert c.accept(window_request, 200,
+        br_items_page([br_test_item("unrelated", "other")], .None, true, ""), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Focused
+    assert !m.neighbors && m.location_items.len() == 1u64
+    assert m.location_items[0].id == "target"
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: falls back to legacy paging for an older response without position" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_match_tail(mut store, c, "thread-1")
+    let m = BoundedMatchLocator {}
+    assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_located_response(br_test_item("target", "needle"), .None), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Legacy
+    assert m.window_reads == 0u64 && m.location_items.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: falls back to legacy when the positioned read is unavailable" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_match_tail(mut store, c, "thread-1")
+    let m = BoundedMatchLocator {}
+    assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 503, br_error_body("unavailable"), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Legacy
+    assert m.window_reads == 0u64 && c.take().is_none() && c.receipts_idle()
+    let denied = provide { std.sys.Host } { br_connection()? }
+    denied.scopes = protocol.scope_bit("session:operate")
+    let denied_match = BoundedMatchLocator {}
+    assert bounded_match_begin(mut denied_match, mut denied, "thread-1", "thread-1", "target") == .Legacy
+    assert denied_match.window_reads == 0u64 && denied.take().is_none()
+    let malformed = provide { std.sys.Host } { br_connection()? }
+    let malformed_store = BoundedHistoryStore {}
+    let malformed_match = BoundedMatchLocator {}
+    assert bounded_match_begin(mut malformed_match, mut malformed, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(malformed_request) = malformed.take() else { assert false; return }
+    assert malformed.accept(malformed_request, 200,
+        br_located_response(br_test_item("other", "wrong id"), .Some(30u64)), "")
+    assert bounded_match_update(mut malformed_match, mut malformed_store, mut malformed) == .Legacy
+    assert malformed_match.window_reads == 0u64 && malformed.take().is_none() && malformed.receipts_idle()
+}
+
+test "load through history: does not attribute a result after a host/session/thread/scope switch during the located read" {
+    for variant in ["host", "client", "origin", "caller"] {
+        let c = provide { std.sys.Host } { br_connection()? }
+        let store = BoundedHistoryStore {}
+        let m = BoundedMatchLocator {}
+        assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+        let .Some(request) = c.take() else { assert false; return }
+        if variant == "host" { c.host_id = "other-host" }
+        else if variant == "client" { c.nonce = "other-client" }
+        else if variant == "origin" { c.origin = "other-origin" }
+        else { m.active = false }
+        assert c.accept(request, 200,
+            br_located_response(br_test_item("target", "needle"), .Some(50u64)), "")
+        assert bounded_match_update(mut m, mut store, mut c) == .Unavailable
+        assert m.window_reads == 0u64 && m.location_items.is_empty()
+        assert c.take().is_none() && c.receipts_idle()
+    }
+}
+
+test "load through history: does not attribute a window after the caller moves on during the window read" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_match_tail(mut store, c, "thread-1")
+    let m = BoundedMatchLocator {}
+    assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(located_request) = c.take() else { assert false; return }
+    assert c.accept(located_request, 200,
+        br_located_response(br_test_item("target", "needle"), .Some(50u64)), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .ReadingWindow
+    let .Some(window_request) = c.take() else { assert false; return }
+    m.active = false
+    assert c.accept(window_request, 200,
+        br_items_page([br_test_item("target", "needle")], .None, true, ""), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Unavailable
+    assert m.window_reads == 1u64 && m.location_items.is_empty() && !m.neighbors
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "load through history: abandons the read when its abort signal fires" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_match_tail(mut store, c, "thread-1")
+    let m = BoundedMatchLocator {}
+    assert bounded_match_begin(mut m, mut c, "thread-1", "thread-1", "target") == .ReadingLocated
+    let .Some(located_request) = c.take() else { assert false; return }
+    assert bounded_match_abort(mut m, mut store, mut c) == .Unavailable
+    assert m.aborted && m.window_reads == 0u64
+    assert c.accept(located_request, 200,
+        br_located_response(br_test_item("target", "needle"), .Some(50u64)), "")
+    assert bounded_match_update(mut m, mut store, mut c) == .Unavailable
+    assert m.window_reads == 0u64 && m.location_items.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+    let window_match = BoundedMatchLocator {}
+    let window_store = BoundedHistoryStore {}
+    br_match_tail(mut window_store, c, "thread-2")
+    assert bounded_match_begin(mut window_match, mut c, "thread-2", "thread-2", "target") == .ReadingLocated
+    let .Some(window_located) = c.take() else { assert false; return }
+    assert c.accept(window_located, 200,
+        br_located_response(br_test_item("target", "needle"), .Some(50u64)), "")
+    assert bounded_match_update(mut window_match, mut window_store, mut c) == .ReadingWindow
+    let .Some(window_request) = c.take() else { assert false; return }
+    assert bounded_match_abort(mut window_match, mut window_store, mut c) == .Unavailable
+    assert c.accept(window_request, 200,
+        br_items_page([br_test_item("target", "needle")], .None, true, ""), "")
+    assert bounded_match_update(mut window_match, mut window_store, mut c) == .Unavailable
+    assert window_match.window_reads == 1u64 && window_match.location_items.is_empty()
+    assert c.take().is_none() && c.receipts_idle()
+}

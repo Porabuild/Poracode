@@ -1,0 +1,347 @@
+/// Load-through-history adapters over the bounded history core: legacy older
+/// page walking for a target item, and the two-read located conversation match
+/// (exact item detail plus one bounded item-centered window). Every read is a
+/// scoped `Connection.request_json` receipt fenced by the captured authority,
+/// server event epoch, active caller flag and abort flag.
+namespace state
+
+@derive(Copy, Eq)
+pub enum BoundedItemSearchState { Idle, Loading, Found, Missing, Cancelled }
+
+pub struct BoundedItemSearch {
+    pub state: BoundedItemSearchState = .Idle
+    pub view_thread_id: str = ""
+    pub thread_id: str = ""
+    pub item_id: str = ""
+    pub active: bool = true
+    pub token: u64 = 0
+    pub pages: u64 = 0
+    pub before_position: u64 = 0
+    pub owner: Option<CatalogAuthority> = .None
+    pub origin: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum BoundedMatchState { Idle, ReadingLocated, ReadingWindow, Focused, Legacy, Unavailable }
+
+pub struct BoundedMatchLocator {
+    pub state: BoundedMatchState = .Idle
+    pub thread_id: str = ""
+    pub host_thread_id: str = ""
+    pub item_id: str = ""
+    pub token: u64 = 0
+    pub window_reads: u64 = 0
+    pub located: Option<Item> = .None
+    pub position: Option<u64> = .None
+    pub location_items: Vec<Item> = []
+    pub neighbors: bool = false
+    pub active: bool = true
+    pub aborted: bool = false
+    pub owner: Option<CatalogAuthority> = .None
+    pub origin: str = ""
+}
+
+pub fn bounded_history_item_loaded(c: Connection, thread_id: str, item_id: str) -> bool {
+    if c.timeline.thread != thread_id { return false }
+    for i in 0..c.timeline.items.len() {
+        if c.timeline.items[i].id == item_id { return true }
+    }
+    false
+}
+
+fn bounded_search_matches(search: BoundedItemSearch, c: Connection) -> bool {
+    let .Some(owner) = search.owner.clone() else { return false }
+    CatalogAuthority.matches(owner, c) && search.origin == c.origin
+}
+
+fn bounded_item_issue(mut search: BoundedItemSearch, mut s: BoundedHistoryStore,
+    mut c: Connection) -> BoundedItemSearchState {
+    let .Some(owner) = search.owner.clone() else {
+        search.state = .Missing
+        return .Missing
+    }
+    if !CatalogAuthority.matches(owner, c) || search.origin != c.origin {
+        search.active = false
+        search.state = .Cancelled
+        return .Cancelled
+    }
+    if bounded_history_item_loaded(c, search.thread_id, search.item_id) {
+        search.state = .Found
+        return .Found
+    }
+    if c.timeline.thread != search.thread_id {
+        search.state = .Missing
+        return .Missing
+    }
+    let .Some(view) = bounded_reads_view(s, search.view_thread_id) else {
+        search.state = .Missing
+        return .Missing
+    }
+    let .Some(cursor) = view.runtime_cursor else {
+        search.state = .Missing
+        return .Missing
+    }
+    let token_opt = bounded_reads_begin_items_page(mut s, mut c, search.view_thread_id,
+        .Some(cursor), BOUNDED_HISTORY_ITEMS_PAGE_LIMIT, .Some(BOUNDED_HISTORY_TIMELINE_ENTRIES))
+    let .Some(token) = token_opt else {
+        search.state = .Missing
+        return .Missing
+    }
+    search.token = token
+    search.before_position = cursor
+    search.pages += 1
+    search.state = .Loading
+    .Loading
+}
+
+fn bounded_item_cancel_pending(mut search: BoundedItemSearch, mut s: BoundedHistoryStore,
+    mut c: Connection) {
+    if search.token == 0 { return }
+    let _ = bounded_reads_cancel_pending(mut s, mut c, search.token)
+    search.token = 0
+}
+
+/// Start the canonical older-history walk for one target item. An already
+/// loaded target returns Found without issuing a request.
+pub fn bounded_item_search_start(mut search: BoundedItemSearch, mut s: BoundedHistoryStore,
+    mut c: Connection, view_thread_id: str, host_thread_id: str,
+    item_id: str) -> BoundedItemSearchState {
+    search.view_thread_id = view_thread_id.clone()
+    search.thread_id = host_thread_id.clone()
+    search.item_id = item_id.clone()
+    search.active = true
+    search.token = 0
+    search.pages = 0
+    search.before_position = 0
+    search.owner = .Some(CatalogAuthority.capture(c))
+    search.origin = c.origin.clone()
+    search.state = .Idle
+    if bounded_history_item_loaded(c, host_thread_id, item_id) {
+        search.state = .Found
+        return .Found
+    }
+    if c.phase != .Live || !c.permits("thread-history-items") || c.contract.is_none() ||
+        c.timeline.thread != host_thread_id {
+        search.state = .Missing
+        return .Missing
+    }
+    bounded_item_issue(mut search, mut s, mut c)
+}
+
+/// Advance the walk: consume a ready page, prepend its rows, preserve the
+/// monotonic older cursor and continue toward the target. Caller movement or
+/// authority change cancels without attributing the page.
+pub fn bounded_item_search_continue(mut search: BoundedItemSearch, mut s: BoundedHistoryStore,
+    mut c: Connection) -> BoundedItemSearchState {
+    if search.state == .Found || search.state == .Missing || search.state == .Cancelled {
+        return search.state
+    }
+    if !search.active || !bounded_search_matches(search, c) {
+        bounded_item_cancel_pending(mut search, mut s, mut c)
+        search.state = .Cancelled
+        return .Cancelled
+    }
+    if search.token == 0 {
+        return bounded_item_issue(mut search, mut s, mut c)
+    }
+    let token = search.token
+    let outcome = bounded_reads_apply_items_page(mut s, mut c, token)
+    if outcome.status == .Pending {
+        search.state = .Loading
+        return .Loading
+    }
+    search.token = 0
+    if outcome.status != .Loaded {
+        search.state = .Missing
+        return .Missing
+    }
+    if !search.active || !bounded_search_matches(search, c) {
+        search.state = .Cancelled
+        return .Cancelled
+    }
+    if outcome.next_cursor is .Some(next) {
+        if next >= search.before_position {
+            search.state = .Missing
+            return .Missing
+        }
+    }
+    let _ = bounded_reads_prepend_items(mut c.timeline, outcome.items)
+    let vi = bounded_view_ensure(mut s, search.view_thread_id)
+    s.views[vi].runtime_cursor = outcome.next_cursor
+    s.views[vi].has_runtime_cursor = true
+    if bounded_history_item_loaded(c, search.thread_id, search.item_id) {
+        search.state = .Found
+        return .Found
+    }
+    if outcome.next_cursor is .None {
+        search.state = .Missing
+        return .Missing
+    }
+    bounded_item_issue(mut search, mut s, mut c)
+}
+
+pub fn bounded_match_begin(mut m: BoundedMatchLocator, mut c: Connection,
+    view_thread_id: str, host_thread_id: str, item_id: str) -> BoundedMatchState {
+    m.state = .Idle
+    m.thread_id = view_thread_id.clone()
+    m.host_thread_id = host_thread_id.clone()
+    m.item_id = item_id.clone()
+    m.token = 0
+    m.window_reads = 0
+    m.located = .None
+    m.position = .None
+    m.location_items = []
+    m.neighbors = false
+    m.active = true
+    m.aborted = false
+    m.owner = .Some(CatalogAuthority.capture(c))
+    m.origin = c.origin.clone()
+    if view_thread_id.is_empty() || host_thread_id.is_empty() || item_id.is_empty() ||
+        c.phase != .Live || !c.permits("thread-history-item") || c.contract.is_none() {
+        m.state = .Legacy
+        return .Legacy
+    }
+    let path_opt: Option<str> = try protocol.bounded_located_item_path(host_thread_id, item_id)
+    let .Some(path) = path_opt else {
+        m.state = .Legacy
+        return .Legacy
+    }
+    let token_opt: Option<u64> = try c.request_json("thread-history-item", Command { path: move path })
+    let .Some(token) = token_opt else {
+        m.state = .Legacy
+        return .Legacy
+    }
+    m.token = token
+    m.state = .ReadingLocated
+    .ReadingLocated
+}
+
+fn bounded_match_authority(m: BoundedMatchLocator, c: Connection) -> bool {
+    let .Some(owner) = m.owner.clone() else { return false }
+    CatalogAuthority.matches(owner, c) && m.origin == c.origin
+}
+
+fn bounded_match_abandon(mut m: BoundedMatchLocator, mut s: BoundedHistoryStore,
+    mut c: Connection) -> BoundedMatchState {
+    let token = m.token
+    let state = m.state
+    m.token = 0
+    if token != 0 {
+        if state == .ReadingWindow {
+            let _ = bounded_reads_cancel_pending(mut s, mut c, token)
+        } else {
+            let owner_opt = m.owner.clone()
+            if owner_opt is .Some(owner) {
+                if c.issued_to(token,owner) { c.release_read(token) }
+            }
+        }
+    }
+    if state != .Focused && state != .Legacy && state != .Unavailable {
+        m.state = .Unavailable
+    }
+    m.state
+}
+
+/// Abort the positioned read. The pending receipt is discarded and any late
+/// response can never contribute a located result or a neighbor window.
+pub fn bounded_match_abort(mut m: BoundedMatchLocator, mut s: BoundedHistoryStore,
+    mut c: Connection) -> BoundedMatchState {
+    m.aborted = true
+    bounded_match_abandon(mut m, mut s, mut c)
+}
+
+fn bounded_focus_exact(mut m: BoundedMatchLocator) -> BoundedMatchState {
+    let .Some(exact) = m.located.clone() else {
+        m.state = .Unavailable
+        return .Unavailable
+    }
+    let items: Vec<Item> = [exact]
+    m.location_items = move items
+    m.neighbors = false
+    m.state = .Focused
+    .Focused
+}
+
+pub fn bounded_match_update(mut m: BoundedMatchLocator, mut s: BoundedHistoryStore,
+    mut c: Connection) -> BoundedMatchState {
+    if m.state == .Focused || m.state == .Legacy || m.state == .Unavailable { return m.state }
+    if !m.active || m.aborted || !bounded_match_authority(m, c) {
+        return bounded_match_abandon(mut m, mut s, mut c)
+    }
+    if m.state == .ReadingLocated {
+        let .Some(reply) = c.receipt(m.token) else {
+            if c.jobs.any({job=>job.token==m.token}) { return .ReadingLocated }
+            m.token = 0
+            m.state = .Unavailable
+            return .Unavailable
+        }
+        m.token = 0
+        if !reply.ok() {
+            m.state = .Legacy
+            return .Legacy
+        }
+        let .Some(located) = bounded_reads_located_item(reply.data, m.item_id.clone()) else {
+            m.state = .Legacy
+            return .Legacy
+        }
+        let position_opt = located.position
+        let .Some(position) = position_opt else {
+            m.state = .Legacy
+            return .Legacy
+        }
+        let exact = located.item
+        m.located = .Some(exact)
+        m.position = .Some(position)
+        if position > protocol.HISTORY_MAX_SAFE_INTEGER - (BOUNDED_HISTORY_WINDOW + 1) {
+            return bounded_focus_exact(mut m)
+        }
+        let before = position + BOUNDED_HISTORY_WINDOW + 1
+        m.window_reads += 1
+        let token_opt = bounded_reads_begin_items_page(mut s, mut c, m.thread_id.clone(),
+            .Some(before), BOUNDED_HISTORY_WINDOW_LIMIT, .None)
+        let .Some(token) = token_opt else {
+            return bounded_focus_exact(mut m)
+        }
+        m.token = token
+        m.state = .ReadingWindow
+        return .ReadingWindow
+    }
+    if m.state == .ReadingWindow {
+        let token = m.token
+        let outcome = bounded_reads_apply_items_page(mut s, mut c, token)
+        match outcome.status {
+            .Pending => {
+                m.token = token
+                return .ReadingWindow
+            }
+            .Loaded => {}
+            _ => {
+                m.token = 0
+                return bounded_focus_exact(mut m)
+            }
+        }
+        m.token = 0
+        if !m.active || m.aborted || !bounded_match_authority(m, c) {
+            m.state = .Unavailable
+            m.location_items = []
+            m.neighbors = false
+            return .Unavailable
+        }
+        let .Some(exact) = m.located.clone() else {
+            m.state = .Unavailable
+            return .Unavailable
+        }
+        let contains=outcome.items.any {row=>row.id==m.item_id}
+        if contains {
+            m.location_items = outcome.items
+            m.neighbors = true
+        } else {
+            let items: Vec<Item> = [exact]
+            m.location_items = move items
+            m.neighbors = false
+        }
+        m.state = .Focused
+        return .Focused
+    }
+    .Unavailable
+}

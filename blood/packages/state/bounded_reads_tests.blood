@@ -1,0 +1,1023 @@
+namespace state
+
+priv fn br_base_ms() -> i64 {
+    protocol.parse_ms("2026-01-01T00:00:00.000Z") ?? 0i64
+}
+
+priv fn br_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 7
+    c.cursor = 42
+    c.endpoint = "https://host.example.test"
+    c.host_id = "host-1"
+    c.nonce = "br-client"
+    c.origin = "epoch-1"
+    c.socket = 1
+    c.scopes = protocol.ALL_SCOPES
+    c.grant = protocol.Tokens { access: "access", expires: "soon" }
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.timeline = Timeline.new("thread-fixture-001", c.nonce)
+    move c
+}
+
+priv fn br_thread_json(id: str, status: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"projectId\":\"project\",\"title\":\"History\",\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":${std.json.encode(status)},\"attention\":\"none\",\"canResumeWithConfig\":true,\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"}"
+}
+
+priv fn br_join(mut out: str, items: Vec<str>) {
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+}
+
+priv fn br_snapshot(thread_id: str, status: str, seq: u64, runtime_cursor: Option<u64>,
+    items: Vec<str>, turns: Vec<str>, bounded: bool, turns_cursor: Option<str>) -> str {
+    let out = "{\"snapshotSeq\":$seq,\"thread\":${br_thread_json(thread_id, status)},\"runtimeItems\":["
+    br_join(mut out, items)
+    out.push("],\"runtimeNextCursor\":")
+    if runtime_cursor is .Some(cursor) { out.push("$cursor") } else { out.push("null") }
+    out.push(",\"completedTurns\":[")
+    br_join(mut out, turns)
+    out.push("],\"contextUsage\":null,\"updatedAt\":\"2026-01-01T00:00:00.000Z\"")
+    if bounded {
+        out.push(",\"reads\":\"bounded-v1\",\"completedTurnsNextCursor\":")
+        if turns_cursor is .Some(cursor) {
+            out.push(std.json.encode(cursor))
+        } else { out.push("null") }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn br_turn_index(index: u64) -> str {
+    let base = br_base_ms()
+    let start = protocol.iso_from_ms(base + index.to_i64() * 10000i64)
+    let end = protocol.iso_from_ms(base + index.to_i64() * 10000i64 + 5000i64)
+    "{\"startedAt\":\"$start\",\"endedAt\":\"$end\",\"anchorItemId\":null}"
+}
+
+priv fn br_turn_range(from: u64, to: u64) -> Vec<str> {
+    let turns: Vec<str> = []
+    for index in from..to { turns.push(br_turn_index(index)) }
+    move turns
+}
+
+priv fn br_goal_item() -> str {
+    "{\"id\":\"goal\",\"type\":\"goal\",\"state\":\"completed\",\"streams\":{},\"payload\":{\"action\":\"set\",\"objective\":\"Keep going\"}}"
+}
+
+priv fn br_row_item(index: u64) -> str {
+    "{\"id\":\"row-$index\",\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":\"History row $index\"}}"
+}
+
+priv fn br_pad4(value: u64) -> str {
+    if value < 10 { "000$value" }
+    else if value < 100 { "00$value" }
+    else if value < 1000 { "0$value" }
+    else { "$value" }
+}
+
+priv fn br_fixture_item(position: u64) -> str {
+    let id = "item-${br_pad4(position)}"
+    if position % 2 == 0 {
+        "{\"id\":\"$id\",\"type\":\"user_message\",\"state\":\"completed\",\"payload\":{\"content\":[{\"kind\":\"text\",\"text\":\"needle at $position\"}]},\"streams\":{}}"
+    } else {
+        "{\"id\":\"$id\",\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":\"reply at $position\"}}"
+    }
+}
+
+priv fn br_test_item(id: str, text: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"type\":\"assistant_message\",\"state\":\"completed\",\"payload\":{},\"streams\":{\"assistant_text\":${std.json.encode(text)}}}"
+}
+
+priv fn br_items_page(items: Vec<str>, next: Option<u64>, bounded: bool, notice: str) -> str {
+    let out = "{\"items\":["
+    br_join(mut out, items)
+    out.push("],\"nextCursor\":")
+    if next is .Some(cursor) { out.push("$cursor") } else { out.push("null") }
+    if !notice.is_empty() { out.push(",\"runtimeNotice\":$notice") }
+    if bounded { out.push(",\"reads\":\"bounded-v1\"") }
+    out.push("}")
+    move out
+}
+
+priv fn br_turns_page(turns: Vec<str>, next: Option<str>, reads: bool) -> str {
+    let out = "{\"turns\":["
+    br_join(mut out, turns)
+    out.push("],\"completedTurnsNextCursor\":")
+    if next is .Some(cursor) { out.push(std.json.encode(cursor)) } else { out.push("null") }
+    if reads { out.push(",\"reads\":\"bounded-v1\"") }
+    out.push("}")
+    move out
+}
+
+priv fn br_error_body(code: str) -> str {
+    "{\"error\":{\"code\":${std.json.encode(code)},\"message\":\"Read refused\"}}"
+}
+
+priv fn br_set_notices(mut c: Connection, capable: bool) {
+    c.descriptor = .Some(protocol.Environment {
+        id: c.host_id.clone(), label: "History", mode: "desktop", version: "3", platform: "darwin"
+        scopes: ["session:read"], terminal_input: false, terminal_sync: 0u64, tool_presentation: ""
+        runtime_notices: capable
+    })
+}
+
+priv fn br_bounded_meta(cursor: Option<str>) -> protocol.BoundedHistoryMeta {
+    protocol.BoundedHistoryMeta {
+        negotiation: .Bounded, completed_turns_cursor: cursor.clone(), runtime_cursor: .None,
+        compact_details: false, notice: .None
+    }
+}
+
+priv fn br_item_by_id(c: Connection, id: str) -> Option<Item> {
+    for i in 0..c.timeline.items.len() {
+        if c.timeline.items[i].id == id { return .Some(c.timeline.items[i].clone()) }
+    }
+    .None
+}
+
+priv fn br_item_text(item: Item, role: str) -> str {
+    for i in 0..item.streams.len() {
+        if item.streams[i].role == role { return item.streams[i].materialize() }
+    }
+    ""
+}
+
+priv fn br_capped_canonical(kind: str) -> str {
+    let out = ""
+    if kind == "ordinary" {
+        out.push(std.text.repeat("A", 256000u64))
+        out.push("\n[... poracode elided 256000 characters of earlier output ...]\n")
+        out.push(std.text.repeat("b", 3744001u64))
+        out.push("c")
+    } else {
+        out.push(std.text.repeat("A", 255999u64))
+        out.push("😀")
+        out.push(std.text.repeat("b", 4000000u64))
+    }
+    move out
+}
+
+priv fn br_seed_capped(mut c: Connection, kind: str) fails { std.json.Bad, protocol.Rejection } {
+    c.timeline = Timeline.new("thread", c.nonce)
+    c.timeline.apply(protocol.RuntimeEvent {
+        kind: "item.started", thread: "thread", item: "assistant",
+        category: "assistant_message", payload: "{\"stable\":true}"
+    })?
+    let head = if kind == "unicode" { 255999u64 } else { 256000u64 }
+    c.timeline.apply(protocol.RuntimeEvent {
+        kind: "content.delta", thread: "thread", item: "assistant",
+        stream: "assistant_text", delta: std.text.repeat("A", head)
+    })?
+    if kind == "unicode" {
+        c.timeline.apply(protocol.RuntimeEvent {
+            kind: "content.delta", thread: "thread", item: "assistant",
+            stream: "assistant_text", delta: "😀"
+        })?
+    }
+    let tail_size = 4000000u64 + (if kind == "ordinary" { 1u64 } else { 0u64 })
+    let offset = 0u64
+    while offset < tail_size {
+        let size = std.num.min(256000u64, tail_size - offset)
+        c.timeline.apply(protocol.RuntimeEvent {
+            kind: "content.delta", thread: "thread", item: "assistant",
+            stream: "assistant_text", delta: std.text.repeat("b", size)
+        })?
+        offset += size
+    }
+}
+
+priv fn br_capped_snapshot(kind: str, state_value: str, bounded: bool) -> str {
+    let item = "{\"id\":\"assistant\",\"type\":\"assistant_message\",\"state\":\"$state_value\",\"payload\":{\"stable\":true},\"streams\":{\"assistant_text\":${std.json.encode(br_capped_canonical(kind))}}}"
+    br_snapshot("thread", "working", 110u64, .Some(100u64), [item], [], bounded, .None)
+}
+
+priv fn br_page_items(start: u64, end: u64) -> Vec<str> {
+    let items: Vec<str> = [br_goal_item()]
+    for index in start..=end { items.push(br_row_item(index)) }
+    move items
+}
+
+priv fn br_history_first_last(c: Connection, store: BoundedHistoryStore, view: str,
+    first_row: u64, last_row: u64, cursor: u64) -> bool {
+    let expected: Vec<str> = ["goal"]
+    for row in first_row..=last_row { expected.push("row-$row") }
+    if c.timeline.items.len() != expected.len() { return false }
+    for i in 0..expected.len() {
+        if c.timeline.items[i].id != expected[i] { return false }
+    }
+    let .Some(goal) = br_item_by_id(c, "goal") else { return false }
+    if goal.kind != "goal" || goal.status != "completed" { return false }
+    if !goal.payload.contains("\"objective\":\"Keep going\"") { return false }
+    for row in first_row..=last_row {
+        let .Some(item) = br_item_by_id(c, "row-$row") else { return false }
+        if item.kind != "assistant_message" || item.status != "completed" { return false }
+        if br_item_text(item, "assistant_text") != "History row $row" { return false }
+    }
+    let .Some(boundary) = bounded_reads_view(store, view) else { return false }
+    boundary.runtime_cursor == .Some(cursor) && boundary.has_runtime_cursor &&
+        c.timeline.history_cursor == "$cursor"
+}
+
+test "bounded reads: retains only continuation metadata for remote and managed-root tails" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    // The renderer registry tests inject a typed page from a stub reader.
+    // Its synthetic cursor belongs only at that boundary, never on a URL.
+    let meta = br_bounded_meta(.Some("ct1.450"))
+    assert meta.negotiation == .Bounded && meta.completed_turns_cursor == .Some("ct1.450")
+    let remote_view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    assert bounded_reads_record_tail_for(mut store, c, "d1", remote_view, meta, 3u64)
+    let .Some(remote_tail) = bounded_reads_read_tail(mut store, c, remote_view) else {
+        assert false; return
+    }
+    assert remote_tail.proof_reads == protocol.READS
+    assert remote_tail.cursor == .Some("ct1.450") && remote_tail.snapshot_seq == 3u64
+    assert remote_tail.thread_id == "rt-1" && remote_tail.owner.host == c.host_id
+    assert !remote_tail.compact_details
+    assert bounded_reads_begin_older_turns(mut store, mut c, remote_view).is_none()
+    assert c.take().is_none()
+    let managed_view = "rt-1"
+    assert bounded_reads_record_tail_for(mut store, c, "d1", managed_view, meta, 3u64)
+    let .Some(managed_tail) = bounded_reads_read_tail(mut store, c, managed_view) else {
+        assert false; return
+    }
+    assert managed_tail.proof_reads == protocol.READS
+    assert managed_tail.cursor == .Some("ct1.450") && managed_tail.snapshot_seq == 3u64
+    assert managed_tail.thread_id == "rt-1" && managed_tail.owner.host == c.host_id
+}
+
+test "bounded reads: continues older completed turns losslessly across ct1 pages" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    let initial = br_snapshot("rt-1", "idle", 3u64, .None, [], br_turn_range(450u64, 650u64),
+        true, .Some("ct1.eyJpIjo0NTB9"))
+    assert bounded_reads_restore_snapshot(mut store, mut c, view, "rt-1", initial)
+    let meta = protocol.bounded_history_meta(initial)?
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1", meta, 3u64)
+    let cursors: Vec<Option<str>> = [.Some("ct1.eyJpIjo0NTB9"), .Some("ct1.eyJpIjoyNTB9"), .Some("ct1.eyJpIjo1MH0")]
+    let next_cursors: Vec<Option<str>> = [.Some("ct1.eyJpIjoyNTB9"), .Some("ct1.eyJpIjo1MH0"), .None]
+    let ranges: Vec<(u64, u64)> = [(250u64, 450u64), (50u64, 250u64), (0u64, 50u64)]
+    let results: Vec<BoundedContinuation> = [.More, .More, .Done]
+    for i in 0..cursors.len() {
+        let token = bounded_reads_begin_older_turns(mut store, mut c, view)
+        let .Some(token) = token else { assert false; return }
+        let .Some(request) = c.take() else { assert false; return }
+        assert request.operation == "thread-turns" && request.method == "GET"
+        assert request.path.contains("reads=bounded-v1") && request.path.contains("limit=200")
+        assert !request.path.contains("completedTurnsLimit")
+        let expected_cursor = cursors[i].clone()
+        if expected_cursor is .Some(cursor) { assert request.path.contains("cursor=$cursor") }
+        let (from, to) = ranges[i]
+        let page = br_turns_page(br_turn_range(from, to), next_cursors[i].clone(), true)
+        assert c.accept(request, 200, page, "")
+        assert bounded_reads_apply_older_turns(mut store, mut c, token) == results[i]
+    }
+    assert c.timeline.turns.len() == 650u64
+    let unique = Set.new<str>()
+    for i in 0..c.timeline.turns.len() {
+        let turn = c.timeline.turns[i].clone()
+        let _ = unique.insert("${turn.start}:${turn.end}")
+    }
+    assert unique.len() == 650u64
+    assert c.timeline.turns[0].start == "2026-01-01T00:00:00.000Z"
+    assert c.timeline.turns[0].end == "2026-01-01T00:00:05.000Z"
+    assert c.timeline.turns[649].start == protocol.iso_from_ms(br_base_ms() + 649i64 * 10000i64)
+    assert c.timeline.turns[649].end == protocol.iso_from_ms(br_base_ms() + 649i64 * 10000i64 + 5000i64)
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.cursor.is_none()
+    assert bounded_reads_begin_older_turns(mut store, mut c, view).is_none()
+    assert c.take().is_none()
+}
+
+test "bounded reads: captures host identity without keeping history input in continuation callbacks" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    let thread_input = "rt-1"
+    let page_input = br_snapshot(thread_input, "idle", 3u64, .None, [], [], true, .Some("ct1.eyJpIjo0NTB9"))
+    let meta = protocol.bounded_history_meta(page_input)?
+    assert bounded_reads_record_tail(mut store, c, view, thread_input, meta, 3u64)
+    let original_host = c.host_id.clone()
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.thread_id == "rt-1" && tail.owner.host == original_host
+    let token = bounded_reads_begin_older_turns(mut store, mut c, view)
+    let .Some(token) = token else { assert false; return }
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-turns" && request.path.contains("/api/threads/rt-1/turns?")
+    assert request.path.contains("cursor=ct1.eyJpIjo0NTB9")
+    assert token != 0
+    assert c.accept(request, 200, br_turns_page([], .None, true), "")
+    assert bounded_reads_apply_older_turns(mut store, mut c, token) == .Done
+}
+
+test "bounded reads: preserves loaded older turns when a bounded tail is installed" {
+    let older = history(br_snapshot("rt-1", "idle", 1u64, .None, [], br_turn_range(0u64, 50u64),
+        true, .None), "")?
+    let snapshot = history(br_snapshot("rt-1", "idle", 3u64, .None, [],
+        br_turn_range(450u64, 650u64), true, .Some("ct1.eyJpIjo0NTB9")), "")?
+    let merged = bounded_reads_tail_merge(older.turns, snapshot.turns, .Some("ct1.eyJpIjo0NTB9"))
+    let .Some(records) = merged.records else { assert false; return }
+    assert records.len() == 250u64
+    let base = br_base_ms()
+    assert records[0].started_at == base && records[0].ended_at == base + 5000i64
+    assert records[0].anchor.is_none()
+    assert records[249].started_at == base + 649i64 * 10000i64
+    let installed = bounded_reads_timeline_turns(records)
+    assert installed[0].start == "2026-01-01T00:00:00.000Z"
+    assert installed[0].end == "2026-01-01T00:00:05.000Z"
+    assert installed[0].anchor.is_empty()
+}
+
+test "bounded reads: replaces the turn level when the bounded tail is complete" {
+    let older = history(br_snapshot("rt-1", "idle", 1u64, .None, [], br_turn_range(0u64, 1u64),
+        true, .None), "")?
+    let snapshot = history(br_snapshot("rt-1", "idle", 3u64, .None, [],
+        br_turn_range(450u64, 650u64), true, .None), "")?
+    let merged = bounded_reads_tail_merge(older.turns, snapshot.turns, .None)
+    assert merged.records.is_none()
+    let installed = snapshot.turns
+    assert installed.len() == 200u64
+    assert installed[0].start == "2026-01-01T01:15:00.000Z"
+    assert installed[0].start != "2026-01-01T00:00:00.000Z"
+}
+
+test "bounded reads: returns false without a request when the recorded tail is already complete" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+        br_bounded_meta(.None), 3u64)
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.cursor.is_none()
+    assert bounded_reads_begin_older_turns(mut store, mut c, view).is_none()
+    assert c.take().is_none()
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.cursor.is_none()
+}
+
+test "bounded reads: drops completed turns whose timestamps do not parse" {
+    let base = "2026-01-01T00:00:00.000Z"
+    let turns: Vec<protocol.CompletedTurn> = [
+        protocol.CompletedTurn {
+            started_at: base, ended_at: "2026-01-01T00:00:05.000Z",
+            anchor: .Some("item-1")
+        },
+        protocol.CompletedTurn {
+            started_at: "not-a-date", ended_at: "2026-01-01T00:00:05.000Z",
+            anchor: .None
+        },
+        protocol.CompletedTurn { started_at: "2026-01-01T00:00:10.000Z", ended_at: "", anchor: .None }
+    ]
+    let records = bounded_reads_to_turn_records(turns)
+    assert records.len() == 1u64
+    let base_ms = br_base_ms()
+    assert records[0].started_at == base_ms && records[0].ended_at == base_ms + 5000i64
+    assert records[0].anchor == .Some("item-1")
+}
+
+test "bounded reads: routes older runtime items through the bounded items route only with a tail" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    assert bounded_reads_begin_remote_items_page(mut store, mut c, "d1", "rt-1",
+        .Some(5u64), 500u64).is_none()
+    assert c.take().is_none()
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+        br_bounded_meta(.Some("ct1.eyJpIjo0NTB9")), 3u64)
+    let token = bounded_reads_begin_remote_items_page(mut store, mut c, "d1", "rt-1",
+        .Some(5u64), 500u64)
+    let .Some(token) = token else { assert false; return }
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history-items" && request.method == "GET"
+    assert request.path == "/api/threads/rt-1/history/items?reads=bounded-v1&limit=500&beforePosition=5&notices=v1&maxBytes=33554432&maxDecodeBytes=67108864"
+    let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+    assert tail.proof_reads == protocol.READS
+    assert c.accept(request, 200, br_items_page([], .Some(4u64), true, ""), "")
+    let outcome = bounded_reads_apply_items_page(mut store, mut c, token)
+    assert outcome.status == .Loaded && outcome.items.is_empty()
+    assert outcome.next_cursor == .Some(4u64)
+    assert c.receipts_idle()
+}
+
+test "bounded reads: forgets continuation state for a removed server" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    let other = sidebar_rows_remote_thread_id("d2", "rt-1")
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+        br_bounded_meta(.Some("ct1.5")), 3u64)
+    assert bounded_reads_record_tail(mut store, c, other, "rt-1",
+        br_bounded_meta(.Some("ct1.9")), 3u64)
+    bounded_reads_forget_server(mut store, "d1")
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    assert bounded_reads_begin_older_turns(mut store, mut c, view).is_none()
+    assert c.take().is_none()
+    let .Some(kept) = bounded_reads_read_tail(mut store, c, other) else { assert false; return }
+    assert kept.cursor == .Some("ct1.9")
+}
+
+test "bounded reads: drops an in-flight older page once the tail is invalidated" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    let initial = br_snapshot("rt-1", "idle", 3u64, .None, [], br_turn_range(450u64, 650u64),
+        true, .Some("ct1.eyJpIjo0NTB9"))
+    assert bounded_reads_restore_snapshot(mut store, mut c, view, "rt-1", initial)
+    let meta = protocol.bounded_history_meta(initial)?
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1", meta, 3u64)
+    let token = bounded_reads_begin_older_turns(mut store, mut c, view)
+    let .Some(token) = token else { assert false; return }
+    let .Some(request) = c.take() else { assert false; return }
+    bounded_reads_forget_view(mut store, view)
+    let old_page = br_turns_page(["{\"startedAt\":\"2026-01-01T01:14:50.000Z\",\"endedAt\":\"2026-01-01T01:14:55.000Z\",\"anchorItemId\":null}"], .Some("ct1.eyJpIjo0NDl9"), true)
+    assert c.accept(request, 200, old_page, "")
+    assert bounded_reads_apply_older_turns(mut store, mut c, token) == .Rejected
+    assert c.timeline.turns.len() == 200u64
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    assert c.receipts_idle()
+}
+
+test "bounded reads: resumes normally from a fresh tail recorded after invalidation" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+        br_bounded_meta(.Some("ct1.eyJpIjo0NTB9")), 3u64)
+    bounded_reads_forget_view(mut store, view)
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    assert bounded_reads_begin_older_turns(mut store, mut c, view).is_none()
+    assert c.take().is_none()
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+        br_bounded_meta(.Some("ct1.eyJpIjoyNTB9")), 3u64)
+    let token = bounded_reads_begin_older_turns(mut store, mut c, view)
+    let .Some(token) = token else { assert false; return }
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("cursor=ct1.eyJpIjoyNTB9")
+    assert c.accept(request, 200, br_turns_page(br_turn_range(50u64, 250u64), .Some("ct1.eyJpIjo1MH0"), true), "")
+    assert bounded_reads_apply_older_turns(mut store, mut c, token) == .More
+}
+
+test "bounded reads: rejects remote and managed-root item and turn pages that finish after their session is replaced" {
+    for kind in ["remote", "managed-root"] {
+        let c = provide { std.sys.Host } { br_connection()? }
+        let store = BoundedHistoryStore {}
+        let view = if kind == "remote" {
+            sidebar_rows_remote_thread_id("d1", "rt-1")
+        } else { "rt-1" }
+        assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+            br_bounded_meta(.Some("ct1.eyJpIjo0NTB9")), 3u64)
+        let turn_token = bounded_reads_begin_older_turns(mut store, mut c, view)
+        let .Some(turn_token) = turn_token else { assert false; return }
+        let .Some(turn_request) = c.take() else { assert false; return }
+        let item_token = bounded_reads_begin_items_page(mut store, mut c, view,
+            .Some(100u64), 50u64, .None)
+        let .Some(item_token) = item_token else { assert false; return }
+        c.nonce = "replaced-client"
+        assert c.accept(turn_request, 200,
+            br_turns_page(br_turn_range(449u64, 450u64), .Some("ct1.eyJpIjo0NDl9"), true), "")
+        let .Some(item_request) = c.take() else { assert false; return }
+        assert c.accept(item_request, 200,
+            br_items_page([br_test_item("old", "old row")], .Some(50u64), true, ""), "")
+        assert bounded_reads_apply_older_turns(mut store, mut c, turn_token) == .Rejected
+        let item_outcome = bounded_reads_apply_items_page(mut store, mut c, item_token)
+        assert item_outcome.status == .Rejected
+        assert c.timeline.turns.is_empty() && c.timeline.items.is_empty()
+        assert bounded_reads_read_tail(mut store, c, view).is_none()
+        assert c.receipts_idle()
+    }
+}
+
+test "bounded reads: rejects an old remote page after the same endpoint restarts its event epoch" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("d1", "rt-1")
+    assert bounded_reads_record_tail(mut store, c, view, "rt-1",
+        br_bounded_meta(.Some("ct1.eyJpIjo0NTB9")), 3u64)
+    let token = bounded_reads_begin_items_page(mut store, mut c, view,
+        .Some(100u64), 50u64, .None)
+    let .Some(token) = token else { assert false; return }
+    let .Some(request) = c.take() else { assert false; return }
+    c.origin = "epoch-after-restart"
+    assert c.accept(request, 200,
+        br_items_page([br_test_item("old", "old row")], .Some(50u64), true, ""), "")
+    let outcome = bounded_reads_apply_items_page(mut store, mut c, token)
+    assert outcome.status == .Rejected
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    assert c.timeline.items.is_empty()
+    assert c.receipts_idle()
+}
+
+test "bounded reads: opens a fresh same-item completion through real bounded negotiation" {
+    for kind in ["ordinary", "unicode"] {
+        let c = provide { std.sys.Host } { br_connection()? }
+        let store = BoundedHistoryStore {}
+        let view = sidebar_rows_remote_thread_id("capped-history-host", "thread")
+        br_seed_capped(mut c, kind)?
+        bounded_reads_note_applied_seq(mut store, view, 100u64)
+        let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+            BoundedOpenOptions {})
+        assert opened.state == .Pending && opened.open
+        let .Some(request) = c.take() else { assert false; return }
+        assert request.operation == "thread-history" && request.method == "GET"
+        assert request.path.contains("reads=bounded-v1")
+        let .Some(before) = bounded_reads_view(store, view) else { assert false; return }
+        assert before.baseline_seq.is_none()
+        assert c.accept(request, 200, br_capped_snapshot(kind, "completed", true), "")
+        let result = bounded_reads_open_update(mut store, mut c, opened.token)
+        assert result.state == .Installed && result.open && result.authoritative
+        let .Some(item) = br_item_by_id(c, "assistant") else { assert false; return }
+        assert item.status == "completed"
+        assert br_item_text(item, "assistant_text") == br_capped_canonical(kind)
+        let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+        assert view_state.baseline_seq == .Some(110u64)
+        let .Some(tail) = bounded_reads_read_tail(mut store, c, view) else { assert false; return }
+        assert tail.proof_reads == protocol.READS && tail.cursor.is_none()
+        assert c.take().is_none()
+    }
+}
+
+test "bounded reads: keeps an old host's missing echo conservative during open" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("capped-history-host", "thread")
+    br_seed_capped(mut c, "ordinary")?
+    bounded_reads_note_applied_seq(mut store, view, 100u64)
+    let .Some(before) = br_item_by_id(c, "assistant") else { assert false; return }
+    let before_text = br_item_text(before, "assistant_text")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    assert opened.state == .Pending && opened.open
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path.contains("reads=bounded-v1")
+    assert c.accept(request, 200, br_capped_snapshot("ordinary", "completed", false), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Declined && result.open && !result.authoritative
+    let .Some(after) = br_item_by_id(c, "assistant") else { assert false; return }
+    assert after.status == before.status && after.status == "updated"
+    assert br_item_text(after, "assistant_text") == before_text
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.baseline_seq.is_none()
+    assert bounded_reads_read_tail(mut store, c, view).is_none()
+    assert c.take().is_none()
+}
+
+test "bounded reads: rejects an older open snapshot after a higher same-thread event while pending" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("capped-history-host", "thread")
+    br_seed_capped(mut c, "unicode")?
+    bounded_reads_note_applied_seq(mut store, view, 100u64)
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    c.timeline.apply(protocol.RuntimeEvent {
+        kind: "content.delta", thread: "thread", item: "assistant",
+        stream: "assistant_text", delta: " live-120"
+    })?
+    bounded_reads_note_applied_seq(mut store, view, 120u64)
+    assert c.accept(request, 200, br_capped_snapshot("unicode", "completed", true), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Declined && result.open && !result.authoritative
+    let .Some(item) = br_item_by_id(c, "assistant") else { assert false; return }
+    assert item.status == "updated"
+    assert br_item_text(item, "assistant_text").ends_with(" live-120")
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.baseline_seq.is_none()
+}
+
+test "bounded reads: rejects a pending open response from the replaced connection" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("capped-history-host", "thread")
+    br_seed_capped(mut c, "unicode")?
+    bounded_reads_note_applied_seq(mut store, view, 100u64)
+    let .Some(before) = br_item_by_id(c, "assistant") else { assert false; return }
+    let before_text = br_item_text(before, "assistant_text")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    c.nonce = "replaced-client"
+    assert c.accept(request, 200, br_capped_snapshot("unicode", "completed", true), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Stale && !result.open
+    let .Some(after) = br_item_by_id(c, "assistant") else { assert false; return }
+    assert after.status == before.status && br_item_text(after, "assistant_text") == before_text
+    let .Some(view_state) = bounded_reads_view(store, view) else { assert false; return }
+    assert view_state.baseline_seq.is_none()
+    assert c.receipts_idle()
+}
+
+test "bounded reads: installs the projected ordinary overlap and cursor together through the real open action" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let first = br_snapshot("thread", "idle", 1u64, .Some(80u64), br_page_items(80u64, 150u64),
+        [], false, .None)
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.operation == "thread-history" && request.path.contains("reads=bounded-v1")
+    assert c.accept(request, 200, first, "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Installed && result.open && result.authoritative
+    assert br_history_first_last(c, store, view, 80u64, 150u64, 80u64)
+    let .Some(row80_before) = br_item_by_id(c, "row-80") else { assert false; return }
+    let row80_text = br_item_text(row80_before, "assistant_text")
+    let second = br_snapshot("thread", "idle", 2u64, .Some(120u64), br_page_items(120u64, 160u64),
+        [], false, .None)
+    let reopened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200, second, "")
+    let result2 = bounded_reads_open_update(mut store, mut c, reopened.token)
+    assert result2.state == .Installed && result2.open && result2.authoritative
+    assert br_history_first_last(c, store, view, 80u64, 160u64, 80u64)
+    let .Some(row80_after) = br_item_by_id(c, "row-80") else { assert false; return }
+    assert br_item_text(row80_after, "assistant_text") == row80_text
+}
+
+test "bounded reads: retries an open whose history reply crossed a server epoch change" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    c.origin = "old-instance"
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request1) = c.take() else { assert false; return }
+    assert request1.operation == "thread-history"
+    c.origin = "new-instance"
+    assert c.accept(request1, 200,
+        br_snapshot("thread", "idle", 500u64, .Some(80u64), br_page_items(80u64, 150u64),
+            [], false, .None), "")
+    let retried = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert retried.state == .Pending && retried.open && retried.token != 0
+    let .Some(request2) = c.take() else { assert false; return }
+    assert request2.operation == "thread-history" && request2.path == request1.path
+    assert request2.serial != request1.serial
+    assert c.accept(request2, 200,
+        br_snapshot("thread", "idle", 3u64, .Some(120u64), br_page_items(120u64, 125u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, retried.token)
+    assert result.state == .Installed && result.open && result.authoritative
+    assert br_history_first_last(c, store, view, 120u64, 125u64, 120u64)
+    assert br_item_by_id(c, "row-80").is_none()
+}
+
+test "bounded reads: discards a cold open whose history reply predates a confirmed deletion" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    assert !c.workspace.threads.any { row => row.id == "thread" }
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    assert opened.state == .Pending && opened.open
+    let .Some(request) = c.take() else { assert false; return }
+    bounded_reads_remove_confirmed(mut store, mut c, view, "thread")
+    assert c.accept(request, 200,
+        br_snapshot("thread", "idle", 1u64, .Some(80u64), br_page_items(80u64, 85u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Removed && !result.open
+    assert !c.workspace.threads.any { row => row.id == "thread" }
+    assert c.timeline.items.is_empty()
+    let .Some(state_view) = bounded_reads_view(store, view) else { assert false; return }
+    assert state_view.baseline_seq.is_none()
+}
+
+test "bounded reads: only offers history recovery for a gap refusal" {
+    let cases: Vec<(u64, str, bool)> = [
+        (503u64, "persistence_read_refused", false),
+        (503u64, "persistence_busy", false),
+        (503u64, "persistence_degraded", false),
+        (503u64, "persistence_unavailable", false),
+        (401u64, "unauthorized", false),
+        (404u64, "not_found", false),
+        (413u64, "response_too_large", false),
+        (499u64, "cancelled", false),
+        (500u64, "persistence_identity_invalid", false),
+        (503u64, "persistence_contaminated", true),
+        (409u64, "runtime_history_notice_unsupported", true)
+    ]
+    let c = provide { std.sys.Host } { br_connection()? }
+    br_set_notices(mut c, true)
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    for entry in cases {
+        let (status, code, recovery) = entry
+        let store = BoundedHistoryStore {}
+        let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+            BoundedOpenOptions {})
+        let .Some(request) = c.take() else { assert false; return }
+        assert c.accept(request, status, br_error_body(code), "")
+        let result = bounded_reads_open_update(mut store, mut c, opened.token)
+        assert result.state == .Failed && !result.open
+        let notice = bounded_reads_read_notice(store, view)
+        let present = notice.is_some()
+        let needs = if notice is .Some(notice_entry) { notice_entry.needs_review } else { false }
+        assert needs == recovery
+        assert present == recovery
+        let .Some(state_view) = bounded_reads_view(store, view) else { assert false; return }
+        assert state_view.load_error == "failed"
+        assert c.receipts_idle()
+    }
+}
+
+test "bounded reads: clears an unconfirmed gap warning when reopening history succeeds" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    br_set_notices(mut c, true)
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 503, br_error_body("persistence_contaminated"), "")
+    let failed = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert failed.state == .Failed && !failed.open
+    let .Some(notice) = bounded_reads_read_notice(store, view) else { assert false; return }
+    assert notice.needs_review
+    let reopened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200,
+        br_snapshot("thread", "idle", 1u64, .Some(80u64), br_page_items(80u64, 90u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, reopened.token)
+    assert result.state == .Installed && result.open
+    let .Some(notice2) = bounded_reads_read_notice(store, view) else { assert false; return }
+    assert !notice2.needs_review
+    assert br_history_first_last(c, store, view, 80u64, 90u64, 80u64)
+}
+
+test "bounded reads: does not pre-seed a stale projected snapshot's disjoint cursor before shared arbitration" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_snapshot("thread", "idle", 10u64, .Some(80u64), br_page_items(80u64, 90u64),
+            [], false, .None), "")
+    assert bounded_reads_open_update(mut store, mut c, opened.token).state == .Installed
+    assert br_history_first_last(c, store, view, 80u64, 90u64, 80u64)
+    let .Some(before) = bounded_reads_view(store, view) else { assert false; return }
+    bounded_reads_note_applied_seq(mut store, view, 10u64)
+    let reopened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200,
+        br_snapshot("thread", "idle", 5u64, .Some(120u64), br_page_items(120u64, 125u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, reopened.token)
+    assert result.state == .Declined && result.open && !result.authoritative
+    assert br_history_first_last(c, store, view, 80u64, 90u64, 80u64)
+    let .Some(after) = bounded_reads_view(store, view) else { assert false; return }
+    assert after.generation == before.generation
+    assert c.timeline.seq == 10u64
+}
+
+test "bounded reads: preserves a restored reader prefix while its first online attach awaits history" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let restored = br_snapshot("thread", "idle", 0u64, .Some(80u64), br_page_items(80u64, 150u64),
+        [], false, .None)
+    assert bounded_reads_restore_snapshot(mut store, mut c, view, "thread", restored)
+    assert br_history_first_last(c, store, view, 80u64, 150u64, 80u64)
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    assert opened.state == .Pending && opened.open
+    assert br_history_first_last(c, store, view, 80u64, 150u64, 80u64)
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_snapshot("thread", "idle", 1u64, .Some(120u64), br_page_items(120u64, 160u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Installed && result.open
+    assert br_history_first_last(c, store, view, 80u64, 160u64, 80u64)
+    let .Some(row80) = br_item_by_id(c, "row-80") else { assert false; return }
+    assert br_item_text(row80, "assistant_text") == "History row 80"
+}
+
+test "bounded reads: replaces a restored reader with an authoritative disjoint tail" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let restored = br_snapshot("thread", "idle", 0u64, .Some(80u64), br_page_items(80u64, 90u64),
+        [], false, .None)
+    assert bounded_reads_restore_snapshot(mut store, mut c, view, "thread", restored)
+    assert br_history_first_last(c, store, view, 80u64, 90u64, 80u64)
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 200,
+        br_snapshot("thread", "idle", 1u64, .Some(120u64), br_page_items(120u64, 125u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Installed && result.open
+    assert br_history_first_last(c, store, view, 120u64, 125u64, 120u64)
+    assert br_item_by_id(c, "row-80").is_none()
+}
+
+test "bounded reads: keeps an unwatched reader's cached history when its refresh fails" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let restored = br_snapshot("thread", "idle", 0u64, .Some(80u64), br_page_items(80u64, 150u64),
+        [], false, .None)
+    assert bounded_reads_restore_snapshot(mut store, mut c, view, "thread", restored)
+    assert br_history_first_last(c, store, view, 80u64, 150u64, 80u64)
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 503, br_error_body("unavailable"), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Failed && !result.open
+    assert br_history_first_last(c, store, view, 80u64, 150u64, 80u64)
+    let .Some(state_view) = bounded_reads_view(store, view) else { assert false; return }
+    assert state_view.baseline_seq.is_none()
+}
+
+test "bounded reads: clears a failed first open's load warning once a retried open installs history" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 503, br_error_body("unavailable"), "")
+    let failed = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert failed.state == .Failed && !failed.open
+    let .Some(failed_view) = bounded_reads_view(store, view) else { assert false; return }
+    assert failed_view.load_error == "failed"
+    assert c.timeline.items.is_empty()
+    let retried = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request2) = c.take() else { assert false; return }
+    assert c.accept(request2, 200,
+        br_snapshot("thread", "idle", 1u64, .Some(80u64), br_page_items(80u64, 90u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, retried.token)
+    assert result.state == .Installed && result.open
+    assert br_history_first_last(c, store, view, 80u64, 90u64, 80u64)
+    let .Some(state_view) = bounded_reads_view(store, view) else { assert false; return }
+    assert state_view.load_error.is_empty()
+}
+
+test "bounded reads: installs a bounded snapshot while replaying a deferred live delta through Recovery" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    c.runtime_batch("thread", 111u64,
+        "[{\"type\":\"content.delta\",\"threadId\":\"thread\",\"itemId\":\"row-80\",\"stream\":\"assistant_text\",\"delta\":\" live\"}]")?
+    assert c.timeline.loading
+    assert c.accept(request, 200,
+        br_snapshot("thread", "idle", 1u64, .Some(80u64), br_page_items(80u64, 85u64),
+            [], false, .None), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Installed && result.open && result.authoritative
+    assert c.timeline.seq == 111u64
+    let .Some(row) = br_item_by_id(c, "row-80") else { assert false; return }
+    assert br_item_text(row, "assistant_text") == "History row 80 live"
+    assert c.backlog.sequences().is_empty()
+    assert c.receipts_idle()
+}
+
+test "bounded reads: fails closed without capability for gap recovery and cleans pending receipts on dispose" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    let opened = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    let .Some(request) = c.take() else { assert false; return }
+    assert c.accept(request, 503, br_error_body("persistence_contaminated"), "")
+    let result = bounded_reads_open_update(mut store, mut c, opened.token)
+    assert result.state == .Failed && bounded_reads_read_notice(store, view).is_none()
+    br_set_notices(mut c, true)
+    assert bounded_reads_record_tail(mut store, c, view, "thread",
+        br_bounded_meta(.None), 1u64)
+    let pending = bounded_reads_begin_items_page(mut store, mut c, view,
+        .Some(5u64), 50u64, .None)
+    let .Some(pending) = pending else { assert false; return }
+    let .Some(pending_request) = c.take() else { assert false; return }
+    bounded_reads_dispose(mut store, mut c)
+    assert store.pending_items.is_empty()
+    assert c.accept(pending_request, 200, br_items_page([], .None, true, ""), "")
+    assert c.jobs.is_empty()
+    assert bounded_reads_apply_items_page(mut store, mut c, pending).status == .Rejected
+}
+
+test "bounded reads: rejects malformed items, located items and missing permissions" {
+    let c = provide { std.sys.Host } { br_connection()? }
+    let store = BoundedHistoryStore {}
+    let view = sidebar_rows_remote_thread_id("history-install-host", "thread")
+    assert bounded_reads_items_page(br_items_page([], .None, false, ""), true).is_none()
+    assert bounded_reads_items_page(br_items_page([], .None, true, ""), true).is_some()
+    assert bounded_reads_items_page("{\"items\":[],\"nextCursor\":-1,\"reads\":\"bounded-v1\"}", true).is_none()
+    assert bounded_reads_items_page("{\"items\":[],\"nextCursor\":9007199254740992,\"reads\":\"bounded-v1\"}", true).is_none()
+    let exact = br_fixture_item(40u64)
+    assert bounded_reads_located_item("{\"item\":$exact,\"position\":40}", "item-0040").is_some()
+    assert bounded_reads_located_item("{\"item\":$exact,\"position\":40}", "item-0041").is_none()
+    assert bounded_reads_located_item("{\"item\":$exact,\"position\":-1}", "item-0040").is_none()
+    c.scopes = protocol.scope_bit("session:operate")
+    let denied = bounded_reads_open_begin(mut store, mut c, view, "thread",
+        BoundedOpenOptions {})
+    assert denied.state == .Failed && !denied.open && c.take().is_none()
+    assert bounded_reads_begin_remote_items_page(mut store, mut c, "history-install-host",
+        "thread", .Some(5u64), 50u64).is_none()
+}
+
+test "bounded recovery reopens the replay buffer after an evicted suffix" {
+    let c=provide {std.sys.Host} {br_connection()?}
+    let store=BoundedHistoryStore {}
+    let view=sidebar_rows_remote_thread_id("d1","thread")
+    c.backlog.limits.count=1
+    let first=bounded_reads_open_begin(mut store,mut c,view,"thread",BoundedOpenOptions {})
+    let .Some(r)=c.take() else {assert false;return}
+    let delta=r#"[{"type":"content.delta","threadId":"thread","itemId":"row-80","stream":"assistant_text","delta":" after"}]"#
+    c.runtime_batch("thread",111,delta)?
+    c.runtime_batch("thread",112,delta)?
+    assert c.backlog.lost
+    assert c.accept(r,200,br_snapshot("thread","idle",110,.Some(80),br_page_items(80,85),[],true,.Some("ct1.eyJpIjo0NTB9")),"")
+    let retry=bounded_reads_open_update(mut store,mut c,first.token)
+    assert retry.state==.Pending && retry.token!=first.token && c.timeline.loading && !c.backlog.lost
+    assert bounded_reads_read_tail(mut store,c,view).is_none()
+    let .Some(reload)=c.take() else {assert false;return}
+    assert reload.path==r.path
+    c.runtime_batch("thread",113,delta)?
+    assert c.backlog.sequences()==[113u64]
+    assert c.accept(reload,200,br_snapshot("thread","idle",112,.Some(80),br_page_items(80,85),[],true,.Some("ct1.eyJpIjoyNTB9")),"")
+    let result=bounded_reads_open_update(mut store,mut c,retry.token)
+    assert result.state==.Installed && result.authoritative && !c.timeline.loading
+    assert c.timeline.seq==113 && c.receipts_idle()
+    let .Some(row)=br_item_by_id(c,"row-80") else {assert false;return}
+    assert br_item_text(row,"assistant_text")=="History row 80 after"
+    let .Some(tail)=bounded_reads_read_tail(mut store,c,view) else {assert false;return}
+    assert tail.cursor==.Some("ct1.eyJpIjoyNTB9") && tail.snapshot_seq==112
+}
+
+test "bounded reads reject nonadvancing and invalid turns without spending the live cursor" {
+    let c=provide {std.sys.Host} {br_connection()?}
+    let store=BoundedHistoryStore {}
+    c.timeline=Timeline.new("thread",c.nonce)
+    let id="thread"
+    let token="ct1.eyJpIjoyNTB9"
+    assert bounded_reads_record_tail(mut store,c,id,id,br_bounded_meta(.Some(token.clone())),5)
+    for invalid in ["ct1.450","ct1.eyJpIjo0NTB9","ct1.eyJpIjoyNTB9"] {
+        let .Some(ticket)=bounded_reads_begin_older_turns(mut store,mut c,id) else {assert false;return}
+        let .Some(req)=c.take() else {assert false;return}
+        assert c.accept(req,200,br_turns_page(br_turn_range(210,250),.Some(invalid.clone()),true),"")
+        assert bounded_reads_apply_older_turns(mut store,mut c,ticket)==.Failed
+        assert c.timeline.turns.is_empty() && c.receipts_idle()
+        let .Some(tail)=bounded_reads_read_tail(mut store,c,id) else {assert false;return}
+        assert tail.cursor==.Some(token.clone())
+    }
+}
+
+test "bounded reads supersede the first same-thread open without clearing the second buffer" {
+    let c=provide {std.sys.Host} {br_connection()?}
+    let s=BoundedHistoryStore {}
+    let first=bounded_reads_open_begin(mut s,mut c,"thread","thread",BoundedOpenOptions {})
+    let .Some(a)=c.take() else {assert false;return}
+    let next=bounded_reads_open_begin(mut s,mut c,"thread","thread",BoundedOpenOptions {})
+    assert next.token!=first.token && next.state==.Pending
+    assert c.accept(a,200,br_snapshot("thread","idle",1,.None,br_page_items(0,5),[],true,.None),"")
+    assert bounded_reads_open_update(mut s,mut c,first.token).state==.Stale
+    assert c.timeline.loading && s.pending_opens.len()==1
+    let .Some(b)=c.take() else {assert false;return}
+    assert c.accept(b,200,br_snapshot("thread","idle",2,.None,br_page_items(20,25),[],true,.None),"")
+    assert bounded_reads_open_update(mut s,mut c,next.token).state==.Installed
+    assert br_item_by_id(c,"row-0").is_none() && br_item_by_id(c,"row-20").is_some()
+    assert c.receipts_idle() && !c.timeline.loading
+}
+
+test "bounded read cleanup cannot release a replacement client's identical endpoint epoch and token" {
+    let old=provide {std.sys.Host} {br_connection()?}
+    let fresh=provide {std.sys.Host} {br_connection()?}
+    fresh.nonce="successor"
+    let retired=BoundedHistoryStore {}
+    let current=BoundedHistoryStore {}
+    let a=bounded_reads_open_begin(mut retired,mut old,"thread","thread",BoundedOpenOptions {})
+    let b=bounded_reads_open_begin(mut current,mut fresh,"thread","thread",BoundedOpenOptions {})
+    assert a.token==b.token && a.token!=0 && old.epoch==fresh.epoch && old.endpoint==fresh.endpoint
+    let .Some(r)=fresh.take() else {assert false;return}
+    assert fresh.accept(r,200,br_snapshot("thread","idle",19,.None,br_page_items(20,25),[],true,.None),"")
+    assert bounded_reads_open_update(mut retired,mut fresh,a.token).state==.Stale
+    assert fresh.timeline.loading && !fresh.receipts_idle()
+    assert bounded_reads_open_update(mut current,mut fresh,b.token).state==.Installed
+    assert fresh.timeline.seq==19 && fresh.receipts_idle()
+    let waiting=bounded_reads_open_begin(mut current,mut fresh,"thread","thread",BoundedOpenOptions {})
+    assert waiting.open && fresh.timeline.loading
+    bounded_reads_dispose(mut current,mut fresh)
+    assert !fresh.timeline.loading && current.tails.is_empty() && current.views.is_empty()
+    assert current.pending_opens.is_empty()
+}

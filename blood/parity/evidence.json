@@ -19890,5 +19890,227 @@
         "cases": [28, 29, 30, 31, 32, 33]
       }
     }
+  },
+  "bounded-reads-boundedHistory-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_tests.blood#bounded reads: retains only continuation metadata for remote and managed-root tails",
+      "packages/state/bounded_reads_tests.blood#bounded reads: continues older completed turns losslessly across ct1 pages",
+      "packages/state/bounded_reads_tests.blood#bounded reads: captures host identity without keeping history input in continuation callbacks",
+      "packages/state/bounded_reads_tests.blood#bounded reads: preserves loaded older turns when a bounded tail is installed",
+      "packages/state/bounded_reads_tests.blood#bounded reads: replaces the turn level when the bounded tail is complete",
+      "packages/state/bounded_reads_tests.blood#bounded reads: returns false without a request when the recorded tail is already complete",
+      "packages/state/bounded_reads_tests.blood#bounded reads: drops completed turns whose timestamps do not parse",
+      "packages/state/bounded_reads_tests.blood#bounded reads: routes older runtime items through the bounded items route only with a tail",
+      "packages/state/bounded_reads_tests.blood#bounded reads: forgets continuation state for a removed server",
+      "packages/state/bounded_reads_tests.blood#bounded reads: drops an in-flight older page once the tail is invalidated",
+      "packages/state/bounded_reads_tests.blood#bounded reads: resumes normally from a fresh tail recorded after invalidation",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects remote and managed-root item and turn pages that finish after their session is replaced",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects an old remote page after the same endpoint restarts its event epoch"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedHistory.test.ts": {
+        "digest": "76d16f86424b1b728c039b43fadb9b1c0ae8b074fba7aee79dfa24fe4ae177f1",
+        "cases": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "bounded-reads-boundedHistory-1-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_tests.blood#bounded reads: retains only continuation metadata for remote and managed-root tails",
+      "packages/state/bounded_reads_tests.blood#bounded reads: continues older completed turns losslessly across ct1 pages",
+      "packages/state/bounded_reads_tests.blood#bounded reads: captures host identity without keeping history input in continuation callbacks",
+      "packages/state/bounded_reads_tests.blood#bounded reads: preserves loaded older turns when a bounded tail is installed",
+      "packages/state/bounded_reads_tests.blood#bounded reads: replaces the turn level when the bounded tail is complete",
+      "packages/state/bounded_reads_tests.blood#bounded reads: returns false without a request when the recorded tail is already complete",
+      "packages/state/bounded_reads_tests.blood#bounded reads: drops completed turns whose timestamps do not parse",
+      "packages/state/bounded_reads_tests.blood#bounded reads: routes older runtime items through the bounded items route only with a tail",
+      "packages/state/bounded_reads_tests.blood#bounded reads: forgets continuation state for a removed server",
+      "packages/state/bounded_reads_tests.blood#bounded reads: drops an in-flight older page once the tail is invalidated",
+      "packages/state/bounded_reads_tests.blood#bounded reads: resumes normally from a fresh tail recorded after invalidation",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects remote and managed-root item and turn pages that finish after their session is replaced",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects an old remote page after the same endpoint restarts its event epoch"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedHistory.test.ts": {
+        "digest": "76d16f86424b1b728c039b43fadb9b1c0ae8b074fba7aee79dfa24fe4ae177f1",
+        "cases": [1]
+      }
+    }
+  },
+  "bounded-reads-boundedHistoryCatchup-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_tests.blood#bounded reads: opens a fresh same-item completion through real bounded negotiation",
+      "packages/state/bounded_reads_tests.blood#bounded reads: keeps an old host's missing echo conservative during open",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects an older open snapshot after a higher same-thread event while pending",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects a pending open response from the replaced connection"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/boundedHistoryCatchup.test.ts": {
+        "digest": "9b91a452fd543cf0825ea09c9530ea3f7c0e3b436983f179c9cbf1792645909a",
+        "cases": [1, 4]
+      }
+    }
+  },
+  "bounded-reads-boundedHistoryCatchup-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_tests.blood#bounded reads: opens a fresh same-item completion through real bounded negotiation",
+      "packages/state/bounded_reads_tests.blood#bounded reads: keeps an old host's missing echo conservative during open",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects an older open snapshot after a higher same-thread event while pending",
+      "packages/state/bounded_reads_tests.blood#bounded reads: rejects a pending open response from the replaced connection"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/boundedHistoryCatchup.test.ts": {
+        "digest": "9b91a452fd543cf0825ea09c9530ea3f7c0e3b436983f179c9cbf1792645909a",
+        "cases": [2, 3]
+      }
+    }
+  },
+  "bounded-reads-snapshotProjection-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_tests.blood#bounded reads: installs the projected ordinary overlap and cursor together through the real open action",
+      "packages/state/bounded_reads_tests.blood#bounded reads: retries an open whose history reply crossed a server epoch change",
+      "packages/state/bounded_reads_tests.blood#bounded reads: discards a cold open whose history reply predates a confirmed deletion",
+      "packages/state/bounded_reads_tests.blood#bounded reads: only offers history recovery for a gap refusal",
+      "packages/state/bounded_reads_tests.blood#bounded reads: clears an unconfirmed gap warning when reopening history succeeds",
+      "packages/state/bounded_reads_tests.blood#bounded reads: does not pre-seed a stale projected snapshot's disjoint cursor before shared arbitration",
+      "packages/state/bounded_reads_tests.blood#bounded reads: preserves a restored reader prefix while its first online attach awaits history",
+      "packages/state/bounded_reads_tests.blood#bounded reads: keeps an unwatched reader's cached history when its refresh fails",
+      "packages/state/bounded_reads_tests.blood#bounded reads: clears a failed first open's load warning once a retried open installs history"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/snapshotProjection.history.test.ts": {
+        "digest": "4a32e7d38f4d548277e357341e12777361ef9c67b87864de6bb995679e98edf0",
+        "cases": [2, 3, 4, 5]
+      }
+    }
+  },
+  "bounded-reads-snapshotProjection-3-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_tests.blood#bounded reads: installs the projected ordinary overlap and cursor together through the real open action",
+      "packages/state/bounded_reads_tests.blood#bounded reads: retries an open whose history reply crossed a server epoch change",
+      "packages/state/bounded_reads_tests.blood#bounded reads: discards a cold open whose history reply predates a confirmed deletion",
+      "packages/state/bounded_reads_tests.blood#bounded reads: only offers history recovery for a gap refusal",
+      "packages/state/bounded_reads_tests.blood#bounded reads: clears an unconfirmed gap warning when reopening history succeeds",
+      "packages/state/bounded_reads_tests.blood#bounded reads: does not pre-seed a stale projected snapshot's disjoint cursor before shared arbitration",
+      "packages/state/bounded_reads_tests.blood#bounded reads: preserves a restored reader prefix while its first online attach awaits history",
+      "packages/state/bounded_reads_tests.blood#bounded reads: keeps an unwatched reader's cached history when its refresh fails",
+      "packages/state/bounded_reads_tests.blood#bounded reads: clears a failed first open's load warning once a retried open installs history"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/snapshotProjection.history.test.ts": {
+        "digest": "4a32e7d38f4d548277e357341e12777361ef9c67b87864de6bb995679e98edf0",
+        "cases": [1, 6, 7, 9, 10]
+      }
+    }
+  },
+  "bounded-reads-loadRuntimeItemThroughHistory-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/bounded_reads_history.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_history_tests.blood#load through history: pages older history until the item is in the store",
+      "packages/state/bounded_reads_history_tests.blood#load through history: does not page when the item is already loaded",
+      "packages/state/bounded_reads_history_tests.blood#load through history: gives up when history is exhausted before the item appears",
+      "packages/state/bounded_reads_history_tests.blood#load through history: stops paging as soon as the caller moves on",
+      "packages/state/bounded_reads_history_tests.blood#load through history: reads one exact item and one bounded window instead of many pages",
+      "packages/state/bounded_reads_history_tests.blood#load through history: shows the exact item alone when neighboring items cannot be obtained",
+      "packages/state/bounded_reads_history_tests.blood#load through history: never shows a discontinuous window that lacks the exact match",
+      "packages/state/bounded_reads_history_tests.blood#load through history: falls back to legacy paging for an older response without position",
+      "packages/state/bounded_reads_history_tests.blood#load through history: falls back to legacy when the positioned read is unavailable",
+      "packages/state/bounded_reads_history_tests.blood#load through history: does not attribute a result after a host/session/thread/scope switch during the located read",
+      "packages/state/bounded_reads_history_tests.blood#load through history: does not attribute a window after the caller moves on during the window read",
+      "packages/state/bounded_reads_history_tests.blood#load through history: abandons the read when its abort signal fires"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/loadRuntimeItemThroughHistory.test.ts": {
+        "digest": "f96d9683061e590572906c1ad3bde2934060f15816d0d59e905983515c3fbd18",
+        "cases": [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "bounded-reads-loadRuntimeItemThroughHistory-4-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/bounded_reads.blood",
+      "packages/state/bounded_reads.blood",
+      "packages/state/bounded_reads_history.blood",
+      "packages/state/json_calls.blood",
+      "packages/state/recovery.blood"
+    ],
+    "checks": [
+      "packages/state/bounded_reads_history_tests.blood#load through history: pages older history until the item is in the store",
+      "packages/state/bounded_reads_history_tests.blood#load through history: does not page when the item is already loaded",
+      "packages/state/bounded_reads_history_tests.blood#load through history: gives up when history is exhausted before the item appears",
+      "packages/state/bounded_reads_history_tests.blood#load through history: stops paging as soon as the caller moves on",
+      "packages/state/bounded_reads_history_tests.blood#load through history: reads one exact item and one bounded window instead of many pages",
+      "packages/state/bounded_reads_history_tests.blood#load through history: shows the exact item alone when neighboring items cannot be obtained",
+      "packages/state/bounded_reads_history_tests.blood#load through history: never shows a discontinuous window that lacks the exact match",
+      "packages/state/bounded_reads_history_tests.blood#load through history: falls back to legacy paging for an older response without position",
+      "packages/state/bounded_reads_history_tests.blood#load through history: falls back to legacy when the positioned read is unavailable",
+      "packages/state/bounded_reads_history_tests.blood#load through history: does not attribute a result after a host/session/thread/scope switch during the located read",
+      "packages/state/bounded_reads_history_tests.blood#load through history: does not attribute a window after the caller moves on during the window read",
+      "packages/state/bounded_reads_history_tests.blood#load through history: abandons the read when its abort signal fires"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/loadRuntimeItemThroughHistory.test.ts": {
+        "digest": "f96d9683061e590572906c1ad3bde2934060f15816d0d59e905983515c3fbd18",
+        "cases": [6]
+      }
+    }
   }
 }

@@ -12026,9 +12026,22 @@
         "does not attribute a window after the caller moves on during the window read",
         "abandons the read when its abort signal fires"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "2": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "3": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "4": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "5": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "7": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "8": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "9": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "10": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "11": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "12": ["bounded-reads-loadRuntimeItemThroughHistory-4-covered"],
+        "6": ["bounded-reads-loadRuntimeItemThroughHistory-4-integration"]
+      },
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/markdownLocalImageAuthority.test.ts",
@@ -23263,9 +23276,14 @@
         "suppresses replayed remote-user-notification frames while advancing seq",
         "suppresses remote-user-notification in auxiliary windows and excluded projects"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["bounded-reads-boundedHistoryCatchup-2-covered"],
+        "4": ["bounded-reads-boundedHistoryCatchup-2-covered"],
+        "2": ["bounded-reads-boundedHistoryCatchup-2-integration"],
+        "3": ["bounded-reads-boundedHistoryCatchup-2-integration"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/browserBridge.test.ts",
@@ -23456,9 +23474,23 @@
         "rejects %s item and turn pages that finish after their session is replaced",
         "rejects an old remote page after the same endpoint restarts its event epoch"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["bounded-reads-boundedHistory-1-covered"],
+        "3": ["bounded-reads-boundedHistory-1-covered"],
+        "4": ["bounded-reads-boundedHistory-1-covered"],
+        "5": ["bounded-reads-boundedHistory-1-covered"],
+        "6": ["bounded-reads-boundedHistory-1-covered"],
+        "7": ["bounded-reads-boundedHistory-1-covered"],
+        "8": ["bounded-reads-boundedHistory-1-covered"],
+        "9": ["bounded-reads-boundedHistory-1-covered"],
+        "10": ["bounded-reads-boundedHistory-1-covered"],
+        "11": ["bounded-reads-boundedHistory-1-covered"],
+        "12": ["bounded-reads-boundedHistory-1-covered"],
+        "13": ["bounded-reads-boundedHistory-1-covered"],
+        "1": ["bounded-reads-boundedHistory-1-integration"]
+      },
+      "verifiedCases": 12,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/clientCatalogCommands.test.ts",
@@ -24418,9 +24450,19 @@
         "keeps an unwatched reader's cached history when its refresh fails",
         "clears a failed first open's load warning once a retried open installs history"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["bounded-reads-snapshotProjection-3-covered"],
+        "3": ["bounded-reads-snapshotProjection-3-covered"],
+        "4": ["bounded-reads-snapshotProjection-3-covered"],
+        "5": ["bounded-reads-snapshotProjection-3-covered"],
+        "1": ["bounded-reads-snapshotProjection-3-integration"],
+        "6": ["bounded-reads-snapshotProjection-3-integration"],
+        "7": ["bounded-reads-snapshotProjection-3-integration"],
+        "9": ["bounded-reads-snapshotProjection-3-integration"],
+        "10": ["bounded-reads-snapshotProjection-3-integration"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/storageIdentity.test.ts",
