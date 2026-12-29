@@ -3,7 +3,7 @@ namespace hostd_http_v3
 priv fn require_auth(ctx: ServerContext, req: hostd_transport.HttpRequest, scope: str, now_ms: u64) -> Result<(str, Vec<str>), hostd_transport.HttpResponse>
     needs { oscrypto.Native } {
     let .Some(token) = req.bearer_token() else {
-        return .Err(hostd_transport.error_response(401, "unauthorized", "Missing bearer token.", req.keep_alive))
+        return .Err(hostd_transport.error_response(401, "missing_access_token", "Missing access token.", req.keep_alive))
     }
     let found = ctx.auth.with_mutex { mut a => a.verify_access(token, now_ms) }
     let .Some((sid, scopes)) = found else {
@@ -144,7 +144,7 @@ pub fn dispatch_http(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest
-) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
     if req.path == "/ws" && hostd_ws.is_upgrade_request(req) {
@@ -158,6 +158,12 @@ pub fn dispatch_http(
         hostd_ws.serve_ws_connection(conn, req, sid, ctx.bus, ctx.auth, ctx.ws_active, ctx.shutdown)
         return false
     }
+    if hostd_device_workspace.parse_preview_ws_route(req.path) is .Some((tid, sid, channel)) {
+        let ws_err = handle_preview_ws_upgrade(ctx, req, tid, sid, channel, now_ms)
+        let _ = hostd_transport.write_response(conn, ws_err)
+        conn.close()
+        return false
+    }
     let resp = route_request(ctx, req, conn.is_loopback(), now_ms)
     let ok = hostd_transport.write_response(conn, resp)
     if !ok || !resp.keep_alive {
@@ -168,7 +174,7 @@ pub fn dispatch_http(
 }
 
 priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Fs } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Fs, std.sys.Process, hostd_transport.NetNative } {
     if req.path == "/healthz" && req.method == "GET" {
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
@@ -206,6 +212,12 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
     if req.path == "/api/files/media" && req.method == "GET" { return handle_file_media_get(ctx, req, now_ms) }
     if req.path == "/api/files/image-ticket" && req.method == "POST" { return handle_local_image_ticket(ctx, req, now_ms) }
     if req.path == "/api/files/image" && req.method == "GET" { return handle_local_image_get(ctx, req, now_ms) }
+    if req.path == "/api/devices" && req.method == "GET" {
+        return handle_device_http(ctx, req, DeviceRouteTarget { route_id: "device-inventory" }, now_ms)
+    }
+    if req.path == "/api/devices/duo" && req.method == "POST" {
+        return handle_device_http(ctx, req, DeviceRouteTarget { route_id: "device-create-duo" }, now_ms)
+    }
     if req.path == "/api/snapshot" && req.method == "GET" { return handle_snapshot(ctx, req, now_ms) }
     if req.path == "/api/projects" && req.method == "GET" { return handle_project_list(ctx, req, now_ms) }
     if req.path == "/api/projects/command" && req.method == "POST" { return handle_project_command(ctx, req, now_ms) }
@@ -245,6 +257,9 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
             if tail.starts_with("/items/") && tail.ends_with("/image") && req.method == "GET" {
                 let iid = tail[7..tail.len() - 6].clone()
                 return handle_runtime_image_get(ctx, req, tid, iid, now_ms)
+            }
+            if match_thread_device_route(req, tid, tail) is .Some((rid, sid, dev_param)) {
+                return handle_device_http(ctx, req, DeviceRouteTarget { route_id: rid, thread_id: tid, session_id: sid, device_param: dev_param }, now_ms)
             }
         }
     }

@@ -1,0 +1,231 @@
+namespace hostd_device_workspace
+
+pub const DEVICE_WORKSPACE_VERSION: u64 = 1
+pub const DEVICE_PREVIEW_VERSION: u64 = 1
+pub const DEVICE_LEASE_TTL_MS: u64 = 60000
+pub const DEVICE_PREVIEW_TICKET_TTL_MS: u64 = 30000
+pub const DEVICE_PREVIEW_TICKET_PREFIX: str = "dwp1_"
+pub const MAX_PENDING_TICKETS: u64 = 256
+pub const MAX_TICKETS_PER_PRINCIPAL: u64 = 32
+pub const MAX_PREVIEW_HTTP_BYTES: u64 = 16777216
+pub const MAX_DEVICE_SESSIONS: u64 = 32
+pub const MAX_INSPECTION_BYTES: u64 = 128000
+pub const MAX_MOCK_FRAME_B64_BYTES: u64 = 25165824
+pub const FRAME_STALE_MS: u64 = 10000
+
+@derive(Copy)
+pub struct DeviceFrame {
+    pub geom_w: u32
+    pub geom_h: u32
+    pub source_w: u32
+    pub source_h: u32
+    pub captured_ms: u64
+}
+
+pub struct StoredFrame {
+    pub id: str
+    pub frame: DeviceFrame
+}
+
+pub struct DeviceLease {
+    pub id: str
+    pub session: hostdb.J
+    pub thread_id: str
+    pub principal: str
+    pub agent_owned: bool
+    pub expires_at_ms: u64
+    pub mock_frame_png: Option<Vec<u8>> = .None
+    pub frames: Vec<StoredFrame> = []
+}
+
+pub struct PreviewSession {
+    pub id: str
+    pub descriptor: hostdb.J
+    pub thread_id: str
+    pub session_id: str
+    pub principal: str
+    pub upstream_http_base: Option<str> = .None
+    pub upstream_ws_url: Option<str> = .None
+    pub upstream_token: Option<str> = .None
+    pub expires_at_ms: u64
+}
+
+pub struct PreviewTicketBinding {
+    pub token_hash: str
+    pub control: bool
+    pub principal: str
+    pub thread_id: str
+    pub session_id: str
+    pub preview_id: str
+    pub channel: str
+    pub upstream_ws_url: Option<str> = .None
+    pub upstream_token: Option<str> = .None
+    pub expires_at_ms: u64
+}
+
+pub struct StartingAvd {
+    pub name: str
+    pub token: str
+}
+
+pub struct AvdFailure {
+    pub name: str
+    pub message: str
+}
+
+pub struct DeviceToolEnv {
+    pub android_home: Option<str> = .None
+    pub android_sdk_root: Option<str> = .None
+    pub home: Option<str> = .None
+    pub local_appdata: Option<str> = .None
+    pub path_env: Option<str> = .None
+}
+
+pub fn DeviceToolEnv.capture() -> DeviceToolEnv needs { std.sys.Env } {
+    let home: Option<str> = if std.sys.Env.var("HOME") is .Some(h) { .Some(h) } else { std.sys.Env.var("USERPROFILE") }
+    DeviceToolEnv {
+        android_home: std.sys.Env.var("ANDROID_HOME"),
+        android_sdk_root: std.sys.Env.var("ANDROID_SDK_ROOT"),
+        home,
+        local_appdata: std.sys.Env.var("LOCALAPPDATA"),
+        path_env: std.sys.Env.var("PATH"),
+    }
+}
+
+pub struct WorkspaceState {
+    pub generation: str = ""
+    pub tool_env: DeviceToolEnv = DeviceToolEnv {}
+    pub leases: Vec<DeviceLease> = []
+    pub previews: Vec<PreviewSession> = []
+    pub tickets: Vec<PreviewTicketBinding> = []
+    pub injected_devices: Vec<hostdb.J> = []
+    pub inventory: Option<Vec<hostdb.J>> = .None
+    pub android_starting: Vec<StartingAvd> = []
+    pub android_start_failures: Vec<AvdFailure> = []
+}
+
+pub fn WorkspaceState.new() -> WorkspaceState {
+    WorkspaceState {}
+}
+
+pub fn WorkspaceState.with_env(move tool_env: DeviceToolEnv) -> WorkspaceState {
+    WorkspaceState { tool_env }
+}
+
+pub struct DeviceHttpReply {
+    pub status: u64
+    pub content_type: str = "application/json; charset=utf-8"
+    pub body: Vec<u8>
+    pub cache_control: Option<str> = .None
+}
+
+pub fn json_reply(status: u64, json: str) -> DeviceHttpReply {
+    DeviceHttpReply { status, body: std.bytes.of_str(json) }
+}
+
+pub fn err_reply(status: u64, code: str, message: str) -> DeviceHttpReply {
+    let body = "{\"error\":{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(message)}}}"
+    json_reply(status, body)
+}
+
+@derive(Copy)
+pub struct LeaseCheckOpts {
+    pub require_control: bool
+    pub renew: bool
+}
+
+pub struct DeviceCaller {
+    pub principal: str
+    pub can_operate: bool
+    pub has_current_proto: bool
+    pub renews: bool = true
+}
+
+pub struct DeviceRouteReq {
+    pub method: str
+    pub thread_id: str = ""
+    pub session_id: str = ""
+    pub device_param: str = ""
+    pub query_device: Option<str> = .None
+    pub query_preview_id: Option<str> = .None
+    pub query_count: u64 = 0
+    pub body: Option<hostdb.J> = .None
+    pub caller: DeviceCaller
+}
+
+pub struct PreviewWsCheck {
+    pub ticket: str
+    pub thread_id: str
+    pub session_id: str
+    pub channel: str
+    pub device: str
+}
+
+// Keep only public device fields; strip internal serials, transport ids, and preview credentials.
+pub fn public_device(device: hostdb.J) -> hostdb.J {
+    let out = hostdb.J.object()
+    let keys = ["id", "name", "platform", "state", "input", "accessibility", "foldable"]
+    for key in keys {
+        if device.get(key) is .Some(val) {
+            out.set(key, val.to_owned())
+        }
+    }
+    if device.get("controls") is .Some(controls) {
+        if controls.is_object() {
+            let safe = hostdb.J.object()
+            let ckeys = ["version", "bootId", "actions"]
+            for ck in ckeys {
+                if controls.get(ck) is .Some(val) {
+                    safe.set(ck, val.to_owned())
+                }
+            }
+            out.set("controls", move safe)
+        }
+    }
+    out
+}
+
+pub fn public_session(session: hostdb.J) -> hostdb.J {
+    let out = session.clone()
+    if session.get("device") is .Some(dev) {
+        out.set("device", public_device(dev.to_owned()))
+    }
+    out
+}
+
+pub fn is_valid_ir_uuid(s: str) -> bool {
+    if s == "00000000-0000-0000-0000-000000000000" || s == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
+        return true
+    }
+    if s.len() != 36 { return false }
+    for i in 0..36 {
+        let b = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else {
+            let hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+            if !hex { return false }
+        }
+    }
+    let ver = s.byte(14)
+    if ver < 49 || ver > 56 { return false }
+    let var_b = s.byte(19)
+    var_b == 56 || var_b == 57 || var_b == 97 || var_b == 98 || var_b == 65 || var_b == 66
+}
+
+pub fn strip_fold_for_peer(has_current_proto: bool, device: hostdb.J) -> hostdb.J {
+    if has_current_proto { return device.clone() }
+    let .Some(controls) = device.get("controls") else { return device.clone() }
+    let .Some(actions) = controls.get("actions") else { return device.clone() }
+    let .Some(items) = actions.as_array() else { return device.clone() }
+    let kept = hostdb.J.array()
+    for item in items {
+        if item.as_str() == .Some("fold") { continue }
+        kept.push(item.clone())
+    }
+    let next_controls = controls.to_owned()
+    next_controls.set("actions", move kept)
+    let out = device.clone()
+    out.set("controls", move next_controls)
+    out
+}

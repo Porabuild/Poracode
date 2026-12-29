@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 test "environment descriptor reports protocol version 17 and desktopId" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-v3-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let db_path = std.path.join(tmp.path(), "state.sqlite")
@@ -31,6 +31,7 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
         local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
         listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
+        devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
     }
     defer {
         ctx.db.with_mutex { mut d => d.clean_shutdown() }
@@ -185,5 +186,36 @@ test "environment descriptor reports protocol version 17 and desktopId" {
     }, true, 1011)
     assert chg_resp.status == 409
     assert std.text.from_utf8_lossy(chg_resp.body).contains("media_file_changed")
+
+    // Phase 2B-2 HTTP checks: device inventory, proto gate, expired lease, preview WS ticket gate.
+    let inv_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/devices", path: "/api/devices", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1012)
+    assert inv_resp.status == 200
+    assert std.text.from_utf8_lossy(inv_resp.body).contains("\"version\":1")
+    let adopt_no_proto = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/threads/t1/devices/adopt", path: "/api/threads/t1/devices/adopt", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str("{}"), keep_alive: true,
+    }, true, 1012)
+    assert adopt_no_proto.status == 409
+    let frame_miss = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/threads/t1/devices/s-missing/frame", path: "/api/threads/t1/devices/s-missing/frame", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1012)
+    assert frame_miss.status == 410
+    assert std.text.from_utf8_lossy(frame_miss.body).contains("device_session_expired")
+    let ws_hdrs: Map<str, str> = Map.new()
+    ws_hdrs.insert("upgrade", "websocket")
+    ws_hdrs.insert("connection", "Upgrade")
+    ws_hdrs.insert("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+    ws_hdrs.insert("sec-websocket-version", "13")
+    let ws_bad = handle_preview_ws_upgrade(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/threads/t1/devices/s1/preview/v1/vendor/serve-emu/ws?device=android:x&ticket=bad",
+        path: "/api/threads/t1/devices/s1/preview/v1/vendor/serve-emu/ws", query: "device=android:x&ticket=bad",
+        version: "HTTP/1.1", headers: ws_hdrs, body: [], keep_alive: false,
+    }, "t1", "s1", "android", 1012)
+    assert ws_bad.status == 401
+    assert std.text.from_utf8_lossy(ws_bad.body).contains("invalid_device_preview_ticket")
     }
 }

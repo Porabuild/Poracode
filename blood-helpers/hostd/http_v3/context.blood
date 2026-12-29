@@ -27,6 +27,7 @@ pub struct ServerContext {
     pub image_store: std.sync.Shared<std.sync.Mutex<hostd_media.ImagePreviewVariantStore>>
     pub local_images: std.sync.Shared<std.sync.Mutex<hostd_media.LocalImageStore>>
     pub listeners: std.sync.Shared<std.sync.Mutex<hostd_media.ListenerManager>>
+    pub devices: std.sync.Shared<std.sync.Mutex<hostd_device_workspace.WorkspaceState>>
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
@@ -57,6 +58,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         image_store: ctx.image_store.share(),
         local_images: ctx.local_images.share(),
         listeners: ctx.listeners.share(),
+        devices: ctx.devices.share(),
     }
 }
 
@@ -73,6 +75,7 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.image_store)
     std.sync.Shared.release_mutex(move ctx.local_images)
     std.sync.Shared.release_mutex(move ctx.listeners)
+    std.sync.Shared.release_mutex(move ctx.devices)
 }
 
 priv fn push_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {

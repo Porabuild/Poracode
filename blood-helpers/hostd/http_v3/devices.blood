@@ -1,0 +1,202 @@
+namespace hostd_http_v3
+
+priv fn count_query_params(query: str) -> u64 {
+    if query.is_empty() { return 0 }
+    let count: u64 = 0
+    for part in query.split("&") {
+        if !part.is_empty() { count += 1 }
+    }
+    count
+}
+
+priv fn has_current_protocol(req: hostd_transport.HttpRequest) -> bool {
+    let raw = req.header(REMOTE_PROTOCOL_VERSION_HEADER) ?? ""
+    raw.trim() == std.text.show(hostd_core.REMOTE_PROTOCOL_VERSION)
+}
+
+priv fn device_reply_to_http(move reply: hostd_device_workspace.DeviceHttpReply, keep_alive: bool) -> hostd_transport.HttpResponse {
+    hostd_transport.HttpResponse {
+        status: reply.status,
+        content_type: reply.content_type,
+        body: reply.body,
+        keep_alive,
+        cache_control: reply.cache_control,
+    }
+}
+
+pub struct DeviceRouteTarget {
+    pub route_id: str
+    pub thread_id: str = ""
+    pub session_id: str = ""
+    pub device_param: str = ""
+}
+
+pub fn handle_device_http(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    target: DeviceRouteTarget,
+    now_ms: u64
+) -> hostd_transport.HttpResponse
+    needs { oscrypto.Native, std.sys.Fs, std.sys.Process, hostd_transport.NetNative } {
+    let route_id = target.route_id
+    let need_scope = if route_id == "device-create-duo" || route_id == "device-action" {
+        "session:operate"
+    } else {
+        "session:read"
+    }
+    let (principal, scopes) = match require_auth(ctx, req, need_scope, now_ms) {
+        .Ok(v) => v,
+        .Err(r) => return r
+    }
+    let need_proto = route_id == "device-create-duo" || route_id == "device-adopt-session" || route_id == "device-action"
+    if need_proto {
+        if require_protocol_version(req) is .Err(r) { return r }
+    }
+    let body_opt: Option<hostdb.J> = .None
+    if req.method == "POST" && (route_id == "device-attach" || route_id == "device-action" || route_id.starts_with("device-preview-")) {
+        match parse_json_body(req) {
+            .Ok(v) => { body_opt = .Some(v) },
+            .Err(r) => return r
+        }
+    }
+    let is_preview = route_id.starts_with("device-preview-")
+    if route_id == "device-attach" {
+        if body_opt is .Some(b) {
+            let wants_ctl = b.str_at("access") == .Some("control") || b.str_at("agentAccess") == .Some("control")
+            if wants_ctl && !hostd_transport.has_scope(scopes, "session:operate") {
+                return hostd_transport.error_response(403, "forbidden", "Missing required scope: session:operate", req.keep_alive)
+            }
+        }
+    }
+    let has_proto = has_current_protocol(req)
+    let caller = hostd_device_workspace.DeviceCaller {
+        principal,
+        can_operate: hostd_transport.has_scope(scopes, "session:operate"),
+        has_current_proto: has_proto,
+    }
+    let dreq = hostd_device_workspace.DeviceRouteReq {
+        method: req.method.clone(),
+        thread_id: target.thread_id.clone(),
+        session_id: target.session_id.clone(),
+        device_param: target.device_param.clone(),
+        query_device: req.query_param("device"),
+        query_preview_id: req.query_param("previewId"),
+        query_count: count_query_params(req.query),
+        body: body_opt,
+        caller,
+    }
+    let reply = if route_id == "device-inventory" {
+        let plan = ctx.devices.with_mutex { mut st => hostd_device_workspace.prepare_inventory(mut st, now_ms) }
+        let discovered: Option<(Vec<hostdb.J>, Vec<hostdb.J>)> = if plan is .Some((env, starting)) {
+            .Some(hostd_device_workspace.discover_host_devices(env, starting))
+        } else {
+            .None
+        }
+        ctx.devices.with_mutex { mut st => hostd_device_workspace.finish_inventory(mut st, discovered, has_proto, now_ms) }
+    } else if is_preview {
+        let dispatched = ctx.devices.with_mutex { mut st =>
+            hostd_device_workspace.prepare_preview_route(mut st, route_id, dreq, now_ms)
+        }
+        match dispatched {
+            .Done(done) => done,
+            .ProxyHttp { base_http, suffix, token } => hostd_device_workspace.proxy_preview_http(base_http, suffix, token),
+        }
+    } else {
+        ctx.devices.with_mutex { mut st =>
+            hostd_device_workspace.handle_device_route(mut st, route_id, dreq, now_ms)
+        }
+    }
+    device_reply_to_http(move reply, req.keep_alive)
+}
+
+pub fn match_thread_device_route(req: hostd_transport.HttpRequest, tid: str, tail: str) -> Option<(str, str, str)> {
+    if tail == "/devices" && req.method == "POST" {
+        return .Some(("device-attach", "", ""))
+    }
+    if tail == "/devices/adopt" && req.method == "POST" {
+        return .Some(("device-adopt-session", "", ""))
+    }
+    if !tail.starts_with("/devices/") { return .None }
+    let _ = tid
+    let rest = tail[9..tail.len()].clone()
+    let slash = (try rest.find("/")).ok()?
+    let sid = rest[0..slash].clone()
+    if sid.is_empty() { return .None }
+    let sub = rest[slash..rest.len()].clone()
+    if sub == "/frame" && req.method == "GET" { return .Some(("device-frame", sid, "")) }
+    if sub == "/accessibility" && req.method == "GET" { return .Some(("device-inspect", sid, "")) }
+    if sub == "/actions" && req.method == "POST" { return .Some(("device-action", sid, "")) }
+    if sub == "/detach" && req.method == "POST" { return .Some(("device-detach", sid, "")) }
+    if sub == "/preview/v1" && req.method == "POST" { return .Some(("device-preview-open", sid, "")) }
+    if sub == "/preview/v1/renew" && req.method == "POST" { return .Some(("device-preview-renew", sid, "")) }
+    if sub == "/preview/v1/close" && req.method == "POST" { return .Some(("device-preview-close", sid, "")) }
+    if sub == "/preview/v1/websocket-ticket" && req.method == "POST" {
+        return .Some(("device-preview-websocket-ticket", sid, ""))
+    }
+    if sub == "/preview/v1/vendor/serve-emu/api" && req.method == "GET" {
+        return .Some(("device-preview-android-api", sid, ""))
+    }
+    if sub == "/preview/v1/vendor/serve-emu/api/devices" && req.method == "GET" {
+        return .Some(("device-preview-android-devices", sid, ""))
+    }
+    if sub == "/preview/v1/vendor/serve-sim/api" && req.method == "GET" {
+        return .Some(("device-preview-ios-api", sid, ""))
+    }
+    let sim_prefix = "/preview/v1/vendor/serve-sim/helper/"
+    if sub.starts_with(sim_prefix) && req.method == "GET" {
+        let srest = sub[sim_prefix.len()..sub.len()].clone()
+        if srest.ends_with("/config") {
+            let dev_id = srest[0..srest.len() - 7].clone()
+            if !dev_id.is_empty() && !dev_id.contains("/") {
+                return .Some(("device-preview-ios-config", sid, dev_id))
+            }
+        }
+        if srest.ends_with("/stream.avcc") {
+            let dev_id = srest[0..srest.len() - 12].clone()
+            if !dev_id.is_empty() && !dev_id.contains("/") {
+                return .Some(("device-preview-ios-video", sid, dev_id))
+            }
+        }
+    }
+    .None
+}
+
+pub fn handle_preview_ws_upgrade(
+    ctx: ServerContext,
+    req: hostd_transport.HttpRequest,
+    tid: str,
+    sid: str,
+    channel: str,
+    now_ms: u64
+) -> hostd_transport.HttpResponse needs { oscrypto.Native } {
+    if !hostd_ws.is_upgrade_request(req) {
+        return hostd_transport.error_response(400, "bad_request", "Expected WebSocket upgrade.", false)
+    }
+    let device_opt = req.query_param("device")
+    let .Some(device) = device_opt else {
+        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+    }
+    if device.is_empty() || count_query_params(req.query) != 2 {
+        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+    }
+    let .Some(ticket) = req.query_param("ticket") else {
+        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+    }
+    if ticket.is_empty() {
+        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device-preview WebSocket requires a valid ticket.", false)
+    }
+    let check = hostd_device_workspace.PreviewWsCheck { ticket, thread_id: tid.clone(), session_id: sid.clone(), channel: channel.clone(), device }
+    let consumed = ctx.devices.with_mutex { mut st =>
+        hostd_device_workspace.consume_preview_ws_ticket(mut st, check, now_ms)
+    }
+    let binding = match consumed {
+        .Ok(b) => b,
+        .Err((code, msg)) => return hostd_transport.error_response(401, code, msg, false)
+    }
+    let alive = ctx.auth.with_mutex { mut a => a.session_exists(binding.principal, now_ms) }
+    if !alive {
+        return hostd_transport.error_response(401, "invalid_device_preview_ticket", "Device access has expired.", false)
+    }
+    // Phase 2C wires environment_proxy.proxy_ws_tunnel for live preview WS forwarding.
+    hostd_transport.error_response(501, "device_preview_unavailable", "Preview WebSocket tunnel is pending Phase 2C proxy_ws_tunnel.", false)
+}

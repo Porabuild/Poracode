@@ -1,0 +1,266 @@
+namespace hostd_device_workspace
+
+priv fn is_ipv4_loopback(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let first: u64 = 0
+    for i in 0..4 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 3 { return false }
+        for j in 0..p.len() {
+            let b = p.byte(j)
+            if b < 48 || b > 57 { return false }
+        }
+        let n = (try std.num.parse_u64(p)).ok() ?? 999
+        if n > 255 { return false }
+        if i == 0 { first = n }
+    }
+    first == 127
+}
+
+pub fn is_loopback_host(host: str) -> bool {
+    let h = host.trim()
+    if h.starts_with("[") && h.ends_with("]") {
+        h = h[1..h.len() - 1].clone()
+    }
+    if h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
+    is_ipv4_loopback(h)
+}
+
+pub struct ParsedUrl {
+    pub scheme: str
+    pub host: str
+    pub port: u16
+    pub path: str
+    pub has_userinfo: bool
+    pub has_query: bool
+    pub has_fragment: bool
+}
+
+pub fn parse_url_parts(raw: str) -> Option<ParsedUrl> {
+    let sep = (try raw.find("://")).ok()?
+    let scheme = std.text.ascii_lower_str(raw[0..sep].clone())
+    let rest = raw[sep + 3..raw.len()].clone()
+    let has_fragment = rest.contains("#")
+    if (try rest.find("#")) is .Ok(hi) { rest = rest[0..hi].clone() }
+    let slash = (try rest.find("/")).ok() ?? rest.len()
+    let authority = rest[0..slash].clone()
+    let tail = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    let has_query = tail.contains("?")
+    let has_userinfo = authority.contains("@")
+    let host_port = authority.clone()
+    if (try authority.find("@")) is .Ok(ai) {
+        host_port = authority[ai + 1..authority.len()].clone()
+    }
+    let host = ""
+    let default_port: u16 = if scheme == "https" || scheme == "wss" { 443 } else { 80 }
+    let port = default_port
+    if host_port.starts_with("[") {
+        let rb = (try host_port.find("]")).ok()?
+        host = host_port[0..rb + 1].clone()
+        let after = host_port[rb + 1..host_port.len()].clone()
+        if after.starts_with(":") {
+            let p = (try std.num.parse_u64(after[1..after.len()].clone())).ok()?
+            if p == 0 || p > 65535 { return .None }
+            port = p.to_u16()
+        } else if !after.is_empty() {
+            return .None
+        }
+    } else if (try host_port.find(":")) is .Ok(ci) {
+        host = host_port[0..ci].clone()
+        let p = (try std.num.parse_u64(host_port[ci + 1..host_port.len()].clone())).ok()?
+        if p == 0 || p > 65535 { return .None }
+        port = p.to_u16()
+    } else {
+        host = host_port.clone()
+    }
+    if host.is_empty() { return .None }
+    .Some(ParsedUrl { scheme, host, port, path: tail, has_userinfo, has_query, has_fragment })
+}
+
+pub fn is_valid_loopback_http(raw: str) -> bool {
+    let .Some(u) = parse_url_parts(raw) else { return false }
+    u.scheme == "http" && is_loopback_host(u.host) && !u.has_userinfo && !u.has_query && !u.has_fragment
+}
+
+pub fn is_valid_loopback_ws(raw: str) -> bool {
+    let .Some(u) = parse_url_parts(raw) else { return false }
+    u.scheme == "ws" && is_loopback_host(u.host) && !u.has_userinfo && !u.has_fragment
+}
+
+pub fn parse_preview_ws_route(path: str) -> Option<(str, str, str)> {
+    let segs: Vec<str> = []
+    for s in path.split("/") {
+        if !s.is_empty() { segs.push(s.clone()) }
+    }
+    if segs.len() < 10 { return .None }
+    if segs[0] != "api" || segs[1] != "threads" || segs[3] != "devices" ||
+       segs[5] != "preview" || segs[6] != "v1" || segs[7] != "vendor" {
+        return .None
+    }
+    let tid = segs[2].clone()
+    let sid = segs[4].clone()
+    if segs.len() == 10 && segs[8] == "serve-emu" && segs[9] == "ws" {
+        return .Some((tid, sid, "android"))
+    }
+    if segs.len() == 11 && segs[8] == "serve-sim" && segs[9] == "helper" {
+        if segs[10] == "ws" { return .Some((tid, sid, "ios")) }
+        if segs[10] == "video-ws" { return .Some((tid, sid, "ios-video")) }
+    }
+    .None
+}
+
+priv fn trim_trailing_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == 47 { end -= 1 }
+    s[0..end].clone()
+}
+
+priv fn parse_hex_size(raw: str) -> Option<u64> {
+    if raw.is_empty() || raw.len() > 16 { return .None }
+    let acc: u64 = 0
+    for i in 0..raw.len() {
+        let nib = std.enc.hex_nibble(raw.byte(i))?
+        acc = (acc << 4) | nib.to_u64()
+    }
+    .Some(acc)
+}
+
+priv fn decode_chunked_bytes(raw: [u8], max_bytes: u64) -> Result<Vec<u8>, str> {
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    loop {
+        let line_end = std.bytes.find(raw, pos, raw.len(), "\r\n")
+        if line_end >= raw.len() { return .Err("device_preview_read_failed") }
+        let line = std.text.from_utf8_slice(raw[pos..line_end]) catch {
+            std.Malformed { .. } => return .Err("device_preview_read_failed")
+        }
+        let semi = line.find(";") ?? line.len()
+        let .Some(chunk_len) = parse_hex_size(line[0..semi].trim()) else {
+            return .Err("device_preview_read_failed")
+        }
+        pos = line_end + 2
+        if chunk_len == 0 {
+            if pos + 2 > raw.len() { return .Err("device_preview_read_failed") }
+            return .Ok(std.bytes.Bytes.into_vec(move out))
+        }
+        if out.len() + chunk_len > max_bytes { return .Err("device_preview_too_large") }
+        if pos + chunk_len + 2 > raw.len() { return .Err("device_preview_read_failed") }
+        if raw[pos + chunk_len] != 13 || raw[pos + chunk_len + 1] != 10 {
+            return .Err("device_preview_read_failed")
+        }
+        out.push_bytes(raw[pos..pos + chunk_len])
+        pos = pos + chunk_len + 2
+    }
+}
+
+pub fn proxy_preview_http(base_http: str, path: str, token: Option<str>) -> DeviceHttpReply
+    needs { hostd_transport.NetNative } {
+    if !is_valid_loopback_http(base_http) {
+        return err_reply(502, "device_preview_invalid_upstream", "Preview upstream URL is not loopback.")
+    }
+    let .Some(parsed) = parse_url_parts(base_http) else {
+        return err_reply(502, "device_preview_invalid_upstream", "Preview upstream URL is not loopback.")
+    }
+    let connect_host = parsed.host.clone()
+    if connect_host.starts_with("[") && connect_host.ends_with("]") {
+        connect_host = connect_host[1..connect_host.len() - 1].clone()
+    }
+    let fd = hostd_transport.NetNative.tcp_connect(std.bytes.of_str(connect_host), parsed.port)
+    if fd < 0 {
+        return err_reply(502, "device_preview_unreachable", "Device preview upstream failed.")
+    }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(fd, 10000)
+    let conn = hostd_transport.Conn { fd }
+    defer conn.close()
+
+    let req_path = "${trim_trailing_slash(parsed.path)}$path"
+    if !req_path.starts_with("/") { req_path = "/$req_path" }
+    let req = std.bytes.Bytes.with_capacity(256 + req_path.len())
+    req.push_str("GET $req_path HTTP/1.1\r\nHost: ${parsed.host}:${parsed.port}\r\nConnection: close\r\n")
+    if token is .Some(tok) {
+        req.push_str("Authorization: Bearer $tok\r\n")
+    }
+    req.push_str("\r\n")
+    if !conn.write_all(req) {
+        return err_reply(502, "device_preview_unreachable", "Device preview upstream failed.")
+    }
+
+    let raw = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(65536, 0)
+    let head_end: u64 = 0
+    loop {
+        if hostd_transport.find_header_end(raw) is .Some(pos) {
+            head_end = pos
+            break
+        }
+        if raw.len() > 65536 {
+            return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
+        }
+        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
+        if n <= 0 {
+            return err_reply(502, "device_preview_unreachable", "Device preview upstream failed.")
+        }
+        raw.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let head_text = std.text.from_utf8_slice(raw.view_range(0, head_end)) catch {
+        std.Malformed { .. } => return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
+    }
+    let lines = head_text.split("\r\n")
+    if lines.is_empty() {
+        return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
+    }
+    let parts = lines[0].split(" ")
+    let status: u64 = if parts.len() >= 2 { (try std.num.parse_u64(parts[1])).ok() ?? 502 } else { 502 }
+    let ctype = "application/octet-stream"
+    let chunked = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if (try line.find(":")) is .Ok(ci) {
+            let k = std.text.ascii_lower_str(line[0..ci].trim())
+            let v = line[ci + 1..line.len()].trim()
+            if k == "content-type" {
+                ctype = v
+            } else if k == "transfer-encoding" && std.text.ascii_lower_str(v).contains("chunked") {
+                chunked = true
+            }
+        }
+    }
+    let body = std.bytes.Bytes.new()
+    if raw.len() > head_end + 4 {
+        body.push_bytes(raw.view_range(head_end + 4, raw.len()))
+    }
+    let wire_cap: u64 = if chunked { MAX_PREVIEW_HTTP_BYTES + 1048576 } else { MAX_PREVIEW_HTTP_BYTES }
+    while body.len() <= wire_cap {
+        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
+        if n == 0 { break }
+        if n < 0 {
+            return err_reply(502, "device_preview_read_failed", "Failed reading device preview stream.")
+        }
+        body.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    if body.len() > wire_cap {
+        return err_reply(502, "device_preview_too_large", "Device preview response exceeded its limit.")
+    }
+    let final_body: Vec<u8> = if chunked {
+        match decode_chunked_bytes(body, MAX_PREVIEW_HTTP_BYTES) {
+            .Ok(decoded) => decoded,
+            .Err(code) => {
+                let msg = if code == "device_preview_too_large" {
+                    "Device preview response exceeded its limit."
+                } else {
+                    "Failed reading device preview stream."
+                }
+                return err_reply(502, code, msg)
+            }
+        }
+    } else {
+        std.bytes.Bytes.into_vec(move body)
+    }
+    DeviceHttpReply {
+        status,
+        content_type: ctype,
+        body: final_body,
+        cache_control: .Some("no-store"),
+    }
+}

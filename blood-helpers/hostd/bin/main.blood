@@ -20,7 +20,7 @@ priv fn http_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     move ctx: hostd_http_v3.ServerContext,
     tls_ctx: i64
-) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs } {
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while true {
         let accepted = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -205,6 +205,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
         local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
         listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
+        devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.with_env(hostd_device_workspace.DeviceToolEnv.capture())),
     }
 
     let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx))

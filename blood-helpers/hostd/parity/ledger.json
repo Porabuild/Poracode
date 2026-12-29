@@ -814,9 +814,10 @@
     {
       "id": "hello_capability:device-preview-v1",
       "name": "device-preview-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "hello_capability:usage-http-v1",
@@ -2015,153 +2016,170 @@
       "routeId": "device-action",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/actions",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:device-adopt-session",
       "routeId": "device-adopt-session",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/adopt",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-attach",
       "routeId": "device-attach",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:device-create-duo",
       "routeId": "device-create-duo",
       "method": "POST",
       "path": "/api/devices/duo",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-detach",
       "routeId": "device-detach",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/detach",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-frame",
       "routeId": "device-frame",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/frame",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:device-inspect",
       "routeId": "device-inspect",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/accessibility",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:device-inventory",
       "routeId": "device-inventory",
       "method": "GET",
       "path": "/api/devices",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:device-preview-android-api",
       "routeId": "device-preview-android-api",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-android-devices",
       "routeId": "device-preview-android-devices",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api/devices",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-close",
       "routeId": "device-preview-close",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/close",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-ios-api",
       "routeId": "device-preview-ios-api",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/api",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-ios-config",
       "routeId": "device-preview-ios-config",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/config",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-ios-video",
       "routeId": "device-preview-ios-video",
       "method": "GET",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/stream.avcc",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-open",
       "routeId": "device-preview-open",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:device-preview-renew",
       "routeId": "device-preview-renew",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b2.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:device-preview-websocket-ticket",
       "routeId": "device-preview-websocket-ticket",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket",
-      "status": "pending",
+      "status": "differential_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "diff_phase2b2.py + Phase 2B-2 10/10 mutants killed"
     },
     {
       "id": "http_v3_route:environment",
