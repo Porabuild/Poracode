@@ -34,7 +34,7 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.new()),
         forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(0)),
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
-        cross_host_relay: std.sync.Shared.new_mutex(CrossHostReadRelay.new()),
+        cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
     }
     defer {
         ctx.db.with_mutex { mut d => d.clean_shutdown() }

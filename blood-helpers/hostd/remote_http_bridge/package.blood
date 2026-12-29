@@ -8,5 +8,14 @@ Package {
         Dep { name: "hostd_transport", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]
+    ffi: Ffi {
+        symbols: ["pc_hd_br_open", "pc_hd_br_close", "pc_hd_br_run"]
+        common: Link {
+            c_sources: ["brotli_dec.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["brotlidec", "brotlicommon"]
+        }
+    }
     test_caps: [.Env, .Fs, .Clock, .Net, .Scheduler]
 }

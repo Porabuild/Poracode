@@ -77,6 +77,14 @@ class BridgeServers:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                elif self.path == "/br":
+                    body = base64.b64decode(outer.br_payload_b64)
+                    self.send_response(200, "OK")
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Encoding", "br")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                 elif self.path == "/redir":
                     self.send_response(302, "Found")
                     self.send_header("Location", f"http://127.0.0.1:{outer.port_b}/final")
@@ -124,6 +132,10 @@ class BridgeServers:
         ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
         self.srv_tls.socket = ctx.wrap_socket(self.srv_tls.socket, server_side=True)
         self.port_tls = self.srv_tls.server_address[1]
+        self.br_payload_b64 = subprocess.check_output(
+            ["bun", "-e", 'console.log(require("zlib").brotliCompressSync(Buffer.from("hello-brotli-bridge")).toString("base64"))'],
+            text=True,
+        ).strip()
 
     def start(self) -> None:
         for s in (self.srv_a, self.srv_b, self.srv_tls):
@@ -190,6 +202,15 @@ def exercise_bridge(binary: Path, srvs: BridgeServers, fp: str, label: str) -> d
         h3 = {k: v for k, v in f3[0]["headers"]}
         assert "content-encoding" not in h3 and "content-length" not in h3
         assert base64.b64decode(f3[1]["dataBase64"]) == b"hello-deflate-bridge"
+
+        # 3b. Brotli GET
+        r3b = "3b3b3b3b-3b3b-4b3b-8b3b-3b3b3b3b3b3b"
+        send_frame(proc, {"v": 3, "kind": "open", "requestId": r3b, "generation": 1, "senderId": 7, "url": f"http://127.0.0.1:{srvs.port_a}/br", "method": "GET", "headers": {}, "hasBody": False, "bodyBytes": 0})
+        send_frame(proc, {"v": 3, "kind": "credit", "requestId": r3b, "bytes": 4096})
+        f3b = read_until_kind(proc, "settled")
+        h3b = {k: v for k, v in f3b[0]["headers"]}
+        assert "content-encoding" not in h3b and "content-length" not in h3b, f"{label} br hdrs: {h3b}"
+        assert base64.b64decode(f3b[1]["dataBase64"]) == b"hello-brotli-bridge", f"{label} br: {f3b}"
 
         # 4. POST upload-grant / chunk / end + duplicate requestId check
         r4 = "44444444-4444-4444-8444-444444444444"
@@ -297,6 +318,7 @@ def exercise_relay_and_cross_host(binary: Path, label: str) -> dict:
     owner_id = hmac.new(origin_secret_raw, b"poracode-forward-origin-v1\x00" + server_id.encode(), hashlib.sha256).hexdigest()[:24]
 
     results: dict = {}
+    ready_evt = threading.Event()
 
     def run_mock_relay(sock: socket.socket, reject_1008: bool) -> None:
         conn, _ = sock.accept()
@@ -340,6 +362,56 @@ def exercise_relay_and_cross_host(binary: Path, label: str) -> dict:
             _, r3 = ws_read_masked(conn)
             d3 = json.loads(r3)
             results["metricsEncoded"] = (d3["status"], json.loads(base64.b64decode(d3["body"]))["error"]["code"])
+            # Mint WS ticket via HTTP relay, then test ws-open/ws-data/ws-close multiplexing + relayNonce cross-host registration.
+            assert ready_evt.wait(timeout=10), f"{label} timed out waiting for ready pairingToken"
+            ws_send_unmasked(conn, 1, json.dumps({"t": "req", "id": "p1", "method": "POST", "path": "/oauth/token", "headers": {"content-type": "application/json"}, "body": base64.b64encode(json.dumps({"grantType": "pairing-token", "credential": results["pairingToken"]}).encode()).decode()}).encode())
+            _, pr = ws_read_masked(conn)
+            pd = json.loads(pr)
+            if pd["status"] == 200:
+                acc = json.loads(base64.b64decode(pd["body"]))["accessToken"]
+                results["accessToken"] = acc
+                ws_send_unmasked(conn, 1, json.dumps({"t": "req", "id": "t1", "method": "POST", "path": "/api/auth/websocket-ticket", "headers": {"authorization": f"Bearer {acc}"}}).encode())
+                _, tr = ws_read_masked(conn)
+                td = json.loads(tr)
+                ticket = json.loads(base64.b64decode(td["body"]))["ticket"]
+                nonce = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+                ws_send_unmasked(conn, 1, json.dumps({"t": "ws-open", "id": "ch1", "path": f"/ws?ticket={ticket}&crossHostReadRelay=v1.{nonce}"}).encode())
+                _, wr1 = ws_read_masked(conn)
+                wd1 = json.loads(wr1)
+                assert wd1["t"] == "ws-data" and wd1["id"] == "ch1" and json.loads(wd1["data"])["type"] == "ready", f"{label} ws ready: {wd1}"
+                ws_send_unmasked(conn, 1, json.dumps({"t": "ws-data", "id": "ch1", "data": json.dumps({"type": "ping", "id": "p99"})}).encode())
+                _, wr2 = ws_read_masked(conn)
+                wd2 = json.loads(wr2)
+                assert wd2["t"] == "ws-data" and json.loads(wd2["data"])["type"] == "pong", f"{label} ws pong: {wd2}"
+                # Now register a cross-host relay binding bound to the live WS relayNonce!
+                xh_body = json.dumps({
+                    "targetThreadId": "t2",
+                    "sourceHostId": "h1",
+                    "sourceThreadId": "t1",
+                    "grantId": "11111111-1111-4111-8111-111111111111",
+                    "responder": "relay",
+                    "socketNonce": nonce,
+                    "ttlMs": 60000,
+                }).encode()
+                ws_send_unmasked(conn, 1, json.dumps({"t": "req", "id": "xh1", "method": "POST", "path": "/api/threads/cross-host-read-relay", "headers": {"authorization": f"Bearer {acc}", "x-poracode-protocol-version": "17", "content-type": "application/json"}, "body": base64.b64encode(xh_body).decode()}).encode())
+                _, xr = ws_read_masked(conn)
+                xd = json.loads(xr)
+                results["crossHostRelayOk"] = xd["status"] == 200 and json.loads(base64.b64decode(xd["body"]))["reference"].startswith("xhost-thread-read:v2.")
+                ws_send_unmasked(conn, 1, json.dumps({"t": "ws-close", "id": "ch1"}).encode())
+                results["wsMuxOk"] = True
+                # Exercise cross-host-read-relay error guards over the relay channel (token is relay-bound).
+                for req_id, hdrs, body_bytes, exp_status, exp_code in (
+                    ("xr401", {"content-type": "application/json"}, b"{}", 401, "missing_access_token"),
+                    ("xrnp", {"authorization": f"Bearer {acc}", "content-type": "application/json"}, b"{}", 409, "protocol_version_mismatch"),
+                    ("xr413", {"authorization": f"Bearer {acc}", "x-poracode-protocol-version": "17", "content-type": "application/json"}, b"a" * 8193, 413, "request_body_too_large"),
+                    ("xr409", {"authorization": f"Bearer {acc}", "x-poracode-protocol-version": "17", "content-type": "application/json"}, json.dumps({"targetThreadId": "t2", "sourceHostId": "h1", "sourceThreadId": "t1", "grantId": "11111111-1111-4111-8111-111111111111", "responder": "managed", "ttlMs": 60000}).encode(), 409, "relay_registration_refused"),
+                ):
+                    ws_send_unmasked(conn, 1, json.dumps({"t": "req", "id": req_id, "method": "POST", "path": "/api/threads/cross-host-read-relay", "headers": hdrs, "body": base64.b64encode(body_bytes).decode()}).encode())
+                    _, rr = ws_read_masked(conn)
+                    rd = json.loads(rr)
+                    rb = base64.b64decode(rd["body"])
+                    assert rd["status"] == exp_status and err_code(rb) == exp_code, f"{label} {req_id}: {rd['status']} {rb}"
+                results["crossHostGuardsOk"] = True
         finally:
             conn.close()
 
@@ -377,32 +449,15 @@ def exercise_relay_and_cross_host(binary: Path, label: str) -> dict:
             ready = json.loads(proc.stdout.readline())
             assert ready["relay"]["publicUrl"] == "https://relay.example.test/s/diff", f"{label} relay ready: {ready}"
             assert ready["relay"]["forwardOrigin"]["ownerId"] == owner_id
+            results["pairingToken"] = ready["pairingToken"]
+            ready_evt.set()
             rt.join(timeout=10)
             assert results["healthz"] == 200
             assert results["metrics"] == (403, "loopback_only")
             assert results["metricsEncoded"] == (403, "loopback_only")
-
-            host, port = ready["host"], ready["port"]
-            _, auth = pair(host, port, ready["pairingToken"])
-            jwauth = {**auth, "x-poracode-protocol-version": "17", "content-type": "application/json"}
-            jauth = {**auth, "content-type": "application/json"}
-
-            st, _, d = http_req(host, port, "POST", "/api/threads/cross-host-read-relay", headers={"content-type": "application/json"}, body=b"{}")
-            assert st == 401 and err_code(d) == "missing_access_token", f"{label} xr 401: {st} {d}"
-            st, _, d = http_req(host, port, "POST", "/api/threads/cross-host-read-relay", headers=jauth, body=b"{}")
-            assert st == 409 and err_code(d) == "protocol_version_mismatch", f"{label} xr noproto: {st} {d}"
-            st, _, d = http_req(host, port, "POST", "/api/threads/cross-host-read-relay", headers=jwauth, body=b"a" * 8193)
-            assert st == 413 and err_code(d) == "request_body_too_large", f"{label} xr 413: {st} {d}"
-            valid_payload = json.dumps({
-                "targetThreadId": "t2",
-                "sourceHostId": "h1",
-                "sourceThreadId": "t1",
-                "grantId": "11111111-1111-4111-8111-111111111111",
-                "responder": "managed",
-                "ttlMs": 60000,
-            }).encode()
-            st, _, d = http_req(host, port, "POST", "/api/threads/cross-host-read-relay", headers=jwauth, body=valid_payload)
-            assert st == 409 and err_code(d) == "relay_registration_refused", f"{label} xr 409: {st} {d}"
+            assert results.get("wsMuxOk") and results.get("crossHostRelayOk") and results.get("crossHostGuardsOk"), f"{label} mux/xh failed: {results}"
+            results.pop("accessToken", None)
+            del results["pairingToken"]
         finally:
             stop_hostd(proc)
             srv.close()

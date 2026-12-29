@@ -4,8 +4,10 @@ pub fn serve_ws_connection(
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest,
     session_id: str,
+    scopes: Vec<str>,
     bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
     auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>,
     active_ws: std.sync.Shared<std.sync.Mutex<u64>>,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
 ) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
@@ -15,12 +17,29 @@ pub fn serve_ws_connection(
         conn.close()
         return
     }
+    let conn_id = oscrypto.uuid() ?? "ws-conn"
+    let registered_relay = false
+    if req.query_param("crossHostReadRelay") is .Some(raw_relay) {
+        if raw_relay.starts_with("v1.") {
+            let nonce = raw_relay[3..raw_relay.len()].clone()
+            if valid_uuid_v4(nonce) && hostd_transport.has_scope(scopes, "session:operate") {
+                let ok = relay.with_mutex { mut r => r.connect_socket(conn_id, session_id, nonce) }
+                if !ok {
+                    conn.close()
+                    return
+                }
+                registered_relay = true
+            }
+        }
+    }
     if !conn.write_all(std.bytes.of_str(handshake)) {
+        if registered_relay { relay.with_mutex { mut r => r.disconnect_socket(conn_id) } }
         conn.close()
         return
     }
     active_ws.with_mutex { mut a => { a = a + 1 } }
     defer {
+        if registered_relay { relay.with_mutex { mut r => r.disconnect_socket(conn_id) } }
         active_ws.with_mutex { mut a => { a = a.saturating_sub(1) } }
         conn.close()
     }
@@ -67,7 +86,6 @@ pub fn serve_ws_connection(
             let _ = conn.write_all(encode_close(CLOSE_POLICY_VIOLATION, "session revoked"))
             return
         }
-        // Flush any newly published EventBus events.
         let pending: Vec<str> = []
         bus.with_mutex { mut b => {
             if b.remote_current_seq() > last_seq {
@@ -86,6 +104,10 @@ pub fn serve_ws_connection(
                 }
             }
         } }
+        if registered_relay {
+            let relay_out = relay.with_mutex { mut r => r.take_outbound_frames(conn_id) }
+            for rf in relay_out { pending.push(rf.clone()) }
+        }
         for frame in pending {
             if !conn.write_all(encode_text(frame)) { return }
         }
@@ -122,7 +144,7 @@ pub fn serve_ws_connection(
                                         return
                                     }
                                 }
-                                if !handle_client_text(conn, text, hostd_core.now_unix_ms()) { return }
+                                if !handle_client_text(conn, text, hostd_core.now_unix_ms(), conn_id, scopes, relay) { return }
                             },
                             _ => {}
                         }
@@ -133,7 +155,14 @@ pub fn serve_ws_connection(
     }
 }
 
-priv fn handle_client_text(conn: hostd_transport.Conn, text: str, now_ms: u64) -> bool needs { hostd_transport.NetNative } {
+priv fn handle_client_text(
+    conn: hostd_transport.Conn,
+    text: str,
+    now_ms: u64,
+    conn_id: str,
+    scopes: Vec<str>,
+    relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>
+) -> bool needs { hostd_transport.NetNative } {
     let doc = wire.parse(std.bytes.of_str(text)) catch { std.json.Bad { .. } => return true }
     if !doc.is_object() { return true }
     let kind = wire.string(doc, "type")
@@ -149,6 +178,10 @@ priv fn handle_client_text(conn: hostd_transport.Conn, text: str, now_ms: u64) -
         }
         out.push_byte(125)
         return conn.write_all(encode_text(std.bytes.Bytes.into_str_lossy(move out)))
+    }
+    if kind == "cross-host-read-result" && hostd_transport.has_scope(scopes, "session:operate") {
+        let parsed = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
+        relay.with_mutex { mut r => r.respond(conn_id, parsed) }
     }
     true
 }

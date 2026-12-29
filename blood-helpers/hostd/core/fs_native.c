@@ -70,9 +70,11 @@ int64_t pc_hd_fs_canonicalize(const uint8_t *path, size_t path_len, uint8_t *out
     int had_verbatim = (path_len >= 4 && path[0] == '\\' && path[1] == '\\' && path[2] == '?' && path[3] == '\\');
     if (!had_verbatim && wcsncmp(buf, L"\\\\?\\UNC\\", 8) == 0) {
         wchar_t unc[4096];
+        size_t tail_len = wcslen(buf + 8);
+        if (tail_len >= 4094) return -1;
         unc[0] = L'\\'; unc[1] = L'\\';
-        wcscpy(unc + 2, buf + 8);
-        return wide_to_utf8(unc, (int)wcslen(unc), out, out_cap);
+        memcpy(unc + 2, buf + 8, (tail_len + 1) * sizeof(wchar_t));
+        return wide_to_utf8(unc, (int)(tail_len + 2), out, out_cap);
     }
     if (!had_verbatim && wcsncmp(buf, L"\\\\?\\", 4) == 0) {
         return wide_to_utf8(buf + 4, (int)(n - 4), out, out_cap);

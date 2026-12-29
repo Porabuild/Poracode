@@ -220,7 +220,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.with_env(hostd_device_workspace.DeviceToolEnv.capture())),
         forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(bound_port.to_u16())),
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
-        cross_host_relay: std.sync.Shared.new_mutex(hostd_http_v3.CrossHostReadRelay.new()),
+        cross_host_relay: std.sync.Shared.new_mutex(hostd_ws.CrossHostReadRelay.new()),
     }
 
     let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
@@ -387,6 +387,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
         hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.imports.Gunzip,
+        hostd_remote_http_bridge.BrotliNative,
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, hello.Platform,
         hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,

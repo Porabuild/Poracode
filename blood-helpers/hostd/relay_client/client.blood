@@ -269,9 +269,14 @@ priv fn dispatch_relay_data(
     link: RelayLink,
     target: RelayLocalTarget,
     forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    mut channels: RelayChannels,
     opcode: u8,
     payload: [u8]
-) -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
+) -> bool needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    if opcode == OP_BINARY {
+        channels.handle_binary(payload)
+        return true
+    }
     if opcode != OP_TEXT { return true }
     let text = std.text.from_utf8_slice(payload) catch {
         std.Malformed { .. } => {
@@ -281,7 +286,9 @@ priv fn dispatch_relay_data(
     }
     let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
     let kind = doc.owned_at("t") ?? ""
-    if kind == "ping" {
+    if kind == "ws-open" || kind == "ws-data" || kind == "ws-close" {
+        channels.handle_frame(link.conn, target, forwards, doc, hostd_core.now_unix_ms())
+    } else if kind == "ping" {
         let _ = write_text_frame(link.conn, text_pong_json(doc))
     } else if kind == "req" {
         if parse_relay_request(doc) is .Some(req) {
@@ -312,15 +319,19 @@ pub fn pump_until_disconnect(
     forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
     shutdown: std.sync.Shared<std.sync.Mutex<bool>>
 ) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
-    let _ = hostd_transport.NetNative.tcp_set_timeout(link.conn.fd, 500)
+    let _ = hostd_transport.NetNative.tcp_set_timeout(link.conn.fd, 50)
     let next_ping = hostd_core.now_unix_ms() + CONTROL_HEARTBEAT_MS
     let awaiting_pong = false
     let frag_opcode: Option<u8> = .None
     let frag_buf = std.bytes.Bytes.new()
+    let channels = RelayChannels.new()
     loop {
         if (shutdown.with_mutex { mut s => s }) {
             let _ = write_close_frame(link.conn, CLOSE_NORMAL, "client closed")
             break
+        }
+        if !channels.is_empty() {
+            channels.poll_all(link.conn)
         }
         let now = hostd_core.now_unix_ms()
         if now >= next_ping {
@@ -349,7 +360,7 @@ pub fn pump_until_disconnect(
                         break
                     }
                     if frame.fin {
-                        if !dispatch_relay_data(link, target, forwards, frame.opcode, frame.payload) { break }
+                        if !dispatch_relay_data(link, target, forwards, mut channels, frame.opcode, frame.payload) { break }
                     } else {
                         frag_opcode = .Some(frame.opcode)
                         frag_buf = std.bytes.Bytes.new()
@@ -369,7 +380,7 @@ pub fn pump_until_disconnect(
                         let whole = std.bytes.Bytes.into_vec(move frag_buf)
                         frag_buf = std.bytes.Bytes.new()
                         frag_opcode = .None
-                        if !dispatch_relay_data(link, target, forwards, op, whole) { break }
+                        if !dispatch_relay_data(link, target, forwards, mut channels, op, whole) { break }
                     }
                 } else {
                     break
@@ -377,6 +388,7 @@ pub fn pump_until_disconnect(
             }
         }
     }
+    channels.close_all()
     link.conn.close()
     forwards.with_mutex { mut f => { f.origin = .None } }
 }

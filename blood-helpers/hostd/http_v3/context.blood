@@ -30,7 +30,7 @@ pub struct ServerContext {
     pub devices: std.sync.Shared<std.sync.Mutex<hostd_device_workspace.WorkspaceState>>
     pub forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
     pub env_media: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.EnvMediaGrants>>
-    pub cross_host_relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>
+    pub cross_host_relay: std.sync.Shared<std.sync.Mutex<hostd_ws.CrossHostReadRelay>>
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {

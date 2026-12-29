@@ -246,3 +246,28 @@ test "relay client connects, verifies forwardOrigin HMAC, forwards req, blocks /
     assert got_metrics_403.with_mutex { mut v => v }
     }
 }
+
+test "relay ws channel validates paths, binary envelopes, droppable frames, and disallowed negotiation" {
+    assert valid_local_ws_path("/ws?ticket=abc&desktopInternal=1")
+    assert !valid_local_ws_path("/ws")
+    assert !valid_local_ws_path("/ws?")
+    assert !valid_local_ws_path("/other?ticket=x")
+    assert !valid_local_ws_path("/ws?x#frag")
+    assert valid_channel_id("ch-1")
+    assert !valid_channel_id("")
+
+    let .Some(env) = encode_binary_envelope("ch", [0, 255, 7]) else { assert false }
+    let .Some((eid, edata)) = decode_binary_envelope(env) else { assert false }
+    assert eid == "ch" && edata.len() == 3 && edata[1] == 255
+    assert decode_binary_envelope([2, 0, 1, 97]).is_none()
+    assert decode_binary_envelope([1, 0, 5, 97]).is_none()
+
+    assert is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"browser-frame\",\"data\":\"\"}"))
+    assert is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"terminal-output\",\"data\":\"x\"}"))
+    assert !is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"terminal-output\",\"cursorSync\":{\"seq\":1}}"))
+    assert !is_droppable_stream_frame(std.bytes.of_str("{\"type\":\"thread-state\"}"))
+
+    assert has_disallowed_ws_negotiation(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nsec-websocket-extensions: permessage-deflate"))
+    assert has_disallowed_ws_negotiation(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Protocol: chat"))
+    assert !has_disallowed_ws_negotiation(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket"))
+}

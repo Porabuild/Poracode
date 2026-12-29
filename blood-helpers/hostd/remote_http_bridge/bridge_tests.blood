@@ -66,7 +66,7 @@ test "bridge engine enforces retention budget, duplicates, upload grants, and st
 }
 
 test "bridge executes loopback GET and deflate decompression with credit gating" {
-    provide { hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
+    provide { hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
     let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
     assert lfd >= 0
     let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
@@ -110,6 +110,62 @@ test "bridge executes loopback GET and deflate decompression with credit gating"
         assert res is .Ok(())
         let received = signals.with_mutex { mut list => { if list.is_empty() { 0u64 } else { list[0].received_bytes } } }
         assert received == 2
+        let m1 = out_ch.recv()?
+        let m2 = out_ch.recv()?
+        match m1 {
+            .OutLine(s) => assert s.contains("\"head\"") && !s.contains("content-encoding") && !s.contains("content-length"),
+            _ => assert false
+        }
+        match m2 {
+            .OutLine(s) => assert s.contains("\"dataBase64\":\"aGk=\""),
+            _ => assert false
+        }
+    }
+    }
+}
+
+test "bridge executes loopback brotli decompression and strips headers" {
+    provide { hostd_transport.NetNative, hostdb.Zlib, BrotliNative, std.tasks.PoolTasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    assert lfd >= 0
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move out_ch)
+    let rid = "44444444-4444-4444-8444-444444444444"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+    } }
+    scope {
+        let srv = fork {
+            let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            hostd_transport.NetNative.tcp_close(lfd)
+            if cfd >= 0 {
+                let c = hostd_transport.Conn { fd: cfd }
+                let left = std.bytes.Bytes.new()
+                if hostd_transport.read_http_request(c, mut left) is .Some(req) {
+                    assert (req.header("accept-encoding") ?? "").contains("br")
+                    // Valid brotli stream for "hi".
+                    let body: Vec<u8> = [139, 0, 128, 104, 105, 3]
+                    let _ = hostd_transport.write_response(c, hostd_transport.HttpResponse {
+                        status: 200, content_type: "text/plain", body,
+                        extra_headers: [("content-encoding", "br")], keep_alive: false,
+                    })
+                }
+                c.close()
+            }
+        }
+        let item = WorkItem {
+            descriptor: OpenDescriptor {
+                generation: 1, sender_id: 1, request_id: rid.clone(),
+                url: "http://127.0.0.1:$port/br", method: "GET", headers: [], has_body: false, body_bytes: 0,
+            },
+            body: .None, max_response_body_bytes: 1024,
+        }
+        let res = execute_http_request(item, signals, out_ch)
+        std.tasks.Task.join_ok(move srv)
+        assert res is .Ok(())
         let m1 = out_ch.recv()?
         let m2 = out_ch.recv()?
         match m1 {

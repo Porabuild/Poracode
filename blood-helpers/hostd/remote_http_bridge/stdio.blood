@@ -68,7 +68,7 @@ priv fn bridge_worker(
     work_ch: std.sync.Channel<WorkItem>,
     move signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>>,
     event_ch: std.sync.Channel<EngineMsg>
-) needs { hostdb.Zlib, hostd_transport.NetNative } {
+) needs { hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
     defer std.sync.Shared.release_mutex(move signals)
     loop {
         let item = work_ch.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -84,7 +84,7 @@ priv fn bridge_worker(
 }
 
 pub fn serve_stdio(timeout_ms: u64) -> u8
-    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostdb.Zlib, hostd_transport.NetNative } {
+    needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, hostdb.Zlib, BrotliNative, hostd_transport.NetNative } {
     let eff_timeout = if timeout_ms > 0 { timeout_ms } else { REQUEST_TIMEOUT_MS }
     let cfg = BridgeConfig { timeout_ms: eff_timeout }
     let engine = BridgeEngine.new(cfg)

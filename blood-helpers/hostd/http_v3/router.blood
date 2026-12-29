@@ -155,7 +155,19 @@ pub fn dispatch_http(
             conn.close()
             return false
         }
-        hostd_ws.serve_ws_connection(conn, req, sid, ctx.bus, ctx.auth, ctx.ws_active, ctx.shutdown)
+        let scopes: Vec<str> = ctx.auth.with_mutex { mut a => {
+            let found: Vec<str> = []
+            if !a.is_session_revoked(sid) {
+                for s in a.sessions {
+                    if s.id == sid && s.expires_at_ms > now_ms {
+                        for sc in s.scopes { found.push(sc.clone()) }
+                        break
+                    }
+                }
+            }
+            found
+        } }
+        hostd_ws.serve_ws_connection(conn, req, sid, scopes, ctx.bus, ctx.auth, ctx.cross_host_relay, ctx.ws_active, ctx.shutdown)
         return false
     }
     if hostd_device_workspace.parse_preview_ws_route(req.path) is .Some((tid, sid, channel)) {

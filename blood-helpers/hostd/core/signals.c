@@ -1,4 +1,5 @@
 // Cross-platform shutdown signal self-pipe and process ID helper.
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef _WIN32

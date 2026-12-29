@@ -169,6 +169,24 @@ def stage(work: Path, *, with_hostdb: bool = True, with_crates: bool = True) -> 
                 if inc_src.is_dir():
                     shutil.copytree(inc_src, vendor / "include/openssl", dirs_exist_ok=True)
 
+    brotli_prefix = os.environ.get("BROTLI_PREFIX")
+    if brotli_prefix is None and sys.platform == "darwin":
+        brew_br = Path("/opt/homebrew/opt/brotli")
+        if (brew_br / "lib/libbrotlidec.a").is_file() and (brew_br / "lib/libbrotlicommon.a").is_file():
+            brotli_prefix = str(brew_br)
+    if brotli_prefix and (out / "hostd/remote_http_bridge").is_dir():
+        br_src = Path(brotli_prefix)
+        vendor = out / "hostd/remote_http_bridge/vendor"
+        (vendor / "lib").mkdir(parents=True, exist_ok=True)
+        (vendor / "include").mkdir(parents=True, exist_ok=True)
+        for lib_name in ("libbrotlidec.a", "libbrotlicommon.a", "brotlidec.lib", "brotlicommon.lib"):
+            cand = br_src / "lib" / lib_name
+            if cand.is_file():
+                shutil.copyfile(cand, vendor / "lib" / lib_name)
+        inc_br = br_src / "include/brotli"
+        if inc_br.is_dir():
+            shutil.copytree(inc_br, vendor / "include/brotli", dirs_exist_ok=True)
+
     if with_crates and (CRATES / "package.lock").is_file():
         shutil.copyfile(CRATES / "package.lock", out / "package.lock")
     else:

@@ -4717,30 +4717,30 @@
     {
       "id": "ws_event:cross-host-read-cancel",
       "name": "cross-host-read-cancel",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_cancel_event_name killed)",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:cross-host-read-request",
       "name": "cross-host-read-request",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_begin_read_event_name killed)",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:cross-host-read-result",
       "name": "cross-host-read-result",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_respond_grant_check killed)",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:cross-host-thread-grants-retired",
       "name": "cross-host-thread-grants-retired",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_ws.cross-host relay validates pages, stages grants, completes reads, cancels, and retires (xh_retire_event_name killed)",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:desktop-event",
