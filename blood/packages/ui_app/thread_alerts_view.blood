@@ -50,7 +50,9 @@ fn alert_tooltip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
 priv fn alert_buttons(s:Model,mut v:ui.View<Msg>,item:state.ThreadAlert,t:hero.theme.Theme,
     action:state.ThreadAlertAction) {
     let m=s.appearance_ui.css.metrics
-    let icon=IconOptions {size:.Sm,tone:.Subtle,compact:true}
+    // The generated tool role already measures the compact hit target.
+    // Forcing touch size here caused 44px actions in a 32px desktop row.
+    let icon=IconOptions {size:.Sm,tone:.Subtle}
     let spec=hero.Button {size:.Sm,variant:.Ghost,icon_only:true}
     v.row("buttons",ui.Box {w:.Hug,gap:m.unit*0.5,align:.Center}) {mut v=>
         if item.expandable {

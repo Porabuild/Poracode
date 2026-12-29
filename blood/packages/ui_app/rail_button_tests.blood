@@ -87,11 +87,28 @@ test "icon hints preserve exactly one Tab stop on each collapsed sidebar button"
         h.input(.Focus(hero.scene.id("surface/workspace/sidebar/home/action")))
         h.redraw()
         assert h.scene.focused()==hero.scene.id("surface/workspace/sidebar/home/action")
-        for key in ["search","git","terminal","new"] {
+        let keys:Vec<str> =if surface==.Desktop {["search","terminal","new"]} else {["search","new"]}
+        for key in keys {
             h.input(.Key {key:.Tab,mods:ui.Mods {}})
             h.redraw()
             let expected=ui.Id.root().child("surface").child("workspace").child("sidebar").child(key).child("action")
             assert h.scene.focused()==expected
+        }
+    }
+}
+
+test "negotiating the mirror puts Browser between search and the local desktop terminal or web new-thread action" {
+    for surface in [Surface.Desktop,Surface.Browser] {
+        let model=provide {std.sys.Host} {browser_sheet_client(surface)?}
+        let h=hero.scene.Harness.open<Model,Msg>(move model,820.0,800.0,true)
+        h.redraw()
+        let root=ui.Id.root().child("surface").child("workspace").child("sidebar")
+        h.input(.Focus(root.child("home").child("action")))
+        let keys:Vec<str> =if surface==.Desktop {["search","browser","terminal","new"]} else {["search","browser","new"]}
+        for key in keys {
+            h.input(.Key {key:.Tab,mods:ui.Mods {}})
+            h.redraw()
+            assert h.scene.focused()==root.child(key).child("action")
         }
     }
 }

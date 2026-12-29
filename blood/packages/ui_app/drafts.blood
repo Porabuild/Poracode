@@ -281,6 +281,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_create_menu()
     s.reconcile_pending_queue()
     s.terminal_hub_refresh()
+    s.sync_browser()
     if s.composer.host != s.connection.host_id {
         s.media.clear(mut s.connection)
         s.additions=state.ToolMenu {learning:state.ThreadLearning {serial:s.additions.learning.serial+1}}

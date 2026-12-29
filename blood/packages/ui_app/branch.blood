@@ -15,7 +15,9 @@ pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
             trailing: .Some(.ChevronDown), ..entry
         }, .Git(.Show(.Branch)))
         v.spacer("gap", .Fill, .Hug)
-        if !s.quick_drawing && width >= 216.0 {
+        let dirty=!snapshot.status.staged.is_empty() || !snapshot.status.unstaged.is_empty() ||
+            snapshot.status.additions!=0 || snapshot.status.deletions!=0
+        if !s.quick_drawing && dirty && width >= 216.0 {
             compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.OpenReview))
         }
     }

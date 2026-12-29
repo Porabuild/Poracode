@@ -32,6 +32,7 @@ priv struct Delivery {
     voice:Option<SpeechReply> = .None
     picture:Option<image.Image> = .None
     quick_picture:bool=false
+    browser_picture:bool=false
     data: str = ""
     pin: str = ""
 }
@@ -227,6 +228,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
                 if theme_result(mut model,reply) {scene.invalidate()}
                 continue
             }
+            if reply.browser_picture {
+                if browser_picture_reply(mut model,mut sh,reply) {scene.invalidate()}
+                continue
+            }
             if reply.picture is .Some(pixels) {
                 let key=reply.serial.to_u32()
                 if ready_file(files,key) {
@@ -399,6 +404,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             scene.set_pixel_scale(display.scale)
             scene.invalidate()
         }
+        browser_picture_request(mut model,mut sh,jobs)
         ui_app.advance_indicators(mut model.indicator_clock,mut scene)
         let frame = scene.step_host(model, mut sh)
         announce_notices(mut notices,sh,scene.a11y)

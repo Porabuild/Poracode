@@ -1,0 +1,98 @@
+namespace ui_app
+
+/// A project command reads the selected host only after checking that the
+/// project under the trigger still owns the live menu.
+pub struct ProjectContext {
+    pub owner:Option<state.CatalogAuthority> = .None
+    pub project:str=""
+    pub anchor:ui.Rect=ui.Rect.zero()
+    pub git:bool=false
+}
+
+@derive(Copy,Eq)
+pub enum ProjectContextAction { Open, Close, Settings, Terminal, Git, Review, Files, Workflows, Sync }
+
+pub fn Model.project_context_visible(s:Model)->bool {
+    let .Some(owner)=s.project_context.owner else {return false}
+    owner.matches(s.connection) && s.connection.phase==.Live && s.selected_project==s.project_context.project &&
+        s.project_index().is_some() && !s.workspace_phone
+}
+
+fn Model.project_context_action(mut s:Model,kind:ProjectContextAction,point:ui.Rect,mut cmds:ui.Cmds<Msg>) {
+    if kind==.Open {
+        if s.workspace_phone || s.quick_drawing || s.connection.phase!=.Live || s.project_index().is_none() {return}
+        let anchor=if point.w<=0.0 {s.composer.project_anchor} else {point}
+        s.close_navigation()
+        s.composer.menu=.Closed
+        s.project_context=ProjectContext {owner:.Some(state.CatalogAuthority.capture(s.connection)),
+            project:s.selected_project.clone(),anchor}
+        cmds.focus(ui.Id.root().child("surface").child("project-actions").child("place").child("panel").child("settings").child("action"))
+        return
+    }
+    let valid=s.project_context_visible()
+    if valid && kind==.Git {
+        s.project_context.git=true
+        cmds.focus(ui.Id.root().child("surface").child("project-actions").child("place").child("panel").child("review").child("action"))
+        return
+    }
+    s.project_context=ProjectContext {}
+    if !valid {return}
+    match kind {
+        .Settings=>cmds.send(.ProjectOptions(.Open))
+        .Terminal=>if s.connection.permits("terminal-start") {cmds.send(.ToggleTerminal)}
+        .Review=>cmds.send(.Git(.OpenReview))
+        .Files=>cmds.send(.ToggleFiles)
+        .Workflows=>cmds.send(.GitHubActions(.Open))
+        .Sync=>cmds.send(.Git(.Show(.Options)))
+        _=>()
+    }
+}
+
+fn project_context_input(mut v:ui.View<Msg>) {
+    v.on_key(.F {n:10},ui.Mods {shift:true},.ProjectContext {kind:.Open,anchor:ui.Rect.zero()})
+    v.on_input {move event=>
+        if event.kind is .Down {button,..} && button==.Right {
+            return .Send(.ProjectContext {kind:.Open,anchor:ui.Rect.new(event.rect.x+event.x,event.rect.y+event.y,1.0,1.0)})
+        }
+        .Pass
+    }
+}
+
+priv fn project_context_choice(s:Model,mut v:ui.View<Msg>,key:str,label:str,icon:Lucide,
+    choice:ProjectContextAction,disabled:bool=false) {
+    let text=s.catalog.text(label)
+    let t=floating_theme(s,page_theme(s))
+    action_with_leading(mut v,key,text,text,t,ActionStyle {
+        height:32.0,size:13.0,inset:8.0,gap:8.0,disabled,trailing:if choice==.Git {.Some(.ChevronRight)} else {.None}
+    },.ProjectContext {kind:choice,anchor:ui.Rect.zero()}) {mut v=>
+        draw_lucide(mut v,"icon",icon,14.0,t.muted)
+    }
+}
+
+fn project_context_menu(s:Model,mut v:ui.View<Msg>) {
+    let context=s.project_context
+    let blocked=s.connection.phase!=.Live || s.connection.awaiting_baseline()
+    let h=if context.git {148.0f32} else {112.0f32}
+    let close=Msg.ProjectContext {kind:.Close,anchor:ui.Rect.zero()}
+    app_popover(s,mut v,"project-actions",page_theme(s),hero.Popover {
+        anchor:context.anchor,placement:.BottomStart,width:226.0,height:h,offset:2.0,padding:6.0
+    },move close) {mut v=>
+        if !context.git {
+            project_context_choice(s,mut v,"settings","Project Settings",.Builtin(.Settings2),.Settings)
+            project_context_choice(s,mut v,"terminal","Open terminal",.Extra(.SquareTerminal),.Terminal,
+                blocked || !s.connection.permits("terminal-start"))
+            project_context_choice(s,mut v,"git","Git",.Builtin(.GitBranch),.Git,blocked)
+        } else {
+            project_context_choice(s,mut v,"review","Review Changes",.Extra(.FileDiff),.Review,blocked)
+            project_context_choice(s,mut v,"files","Files",.Builtin(.FolderOpen),.Files,blocked)
+            project_context_choice(s,mut v,"actions","GitHub Actions",.Extra(.Workflow),.Workflows,blocked)
+            project_context_choice(s,mut v,"sync","Sync",.Builtin(.RefreshCw),.Sync,blocked || !s.git.repo.snapshot.status.repo)
+        }
+    }
+}
+
+pub fn project_context_trigger(id:ui.Id) -> bool {
+    let body=ui.Id.root().child("surface").child("workspace").child("body")
+    id==body.child("stage").child("compose").child("target").child("project").child("action") ||
+        id==body.child("top").child("project").child("action")
+}

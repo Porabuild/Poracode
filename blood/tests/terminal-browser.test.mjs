@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { chooseFolder, registerFolder } from "./project-session.mjs";
+import { chooseFolder, projectContext, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 
 async function activate(page, label) {
@@ -45,11 +45,23 @@ await test("Wasm opens a real shell, accepts focused keys and returns an ACK bef
           if (output.includes("WASM-OK")) received.resolve();
         });
       });
+      const described = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/host/describe",
+      );
       await page.goto(link);
+      const host = await described;
+      assert.equal(host.status(), 200);
+      assert.equal((await host.json()).capabilities.browserPanel, false);
       await activate(page, "Add Project");
       await chooseFolder(page);
       await page.getByRole("textbox", { name: "Folder path on the server" }).fill(project);
-      await registerFolder(page, project, () => activate(page, "Add Project"));
+      await registerFolder(page, project, () => activate(page, "Add Project"), { clean: true });
+      assert.equal(
+        await page.getByRole("button", { name: "Open browser", exact: true }).count(),
+        0,
+      );
+      assert.ok(!names.includes("browser-watch"));
+      await projectContext(page);
       await activate(page, "Open terminal");
       const tab = page.getByRole("button", { name: "Close tab", exact: true });
       await tab.waitFor();

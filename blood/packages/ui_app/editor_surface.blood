@@ -141,7 +141,9 @@ priv fn editor_controls(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,
     let tabs=s.explorer.ui.tabs
     if tabs.is_empty() && !inline {return}
     v.row("toolbar",ui.Box {h:.Fixed(32.0),gap:2.0,align:.Center,pad:ui.Insets {left:6.0,right:11.0}}) {mut v=>
-        if folded {
+        if inline && !s.git.visible {
+            rail_glyph(s,mut v,"git",s.catalog.text("Git"),.PanelRightOpen,t,24.0,.Git(.Toggle))
+        } else if folded {
             rail_glyph(s,mut v,"panel",s.catalog.text("Show thread tools"),.PanelRightOpen,t,24.0,.Files(.Editor(.Tree)))
         }
         if !tabs.is_empty() {

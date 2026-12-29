@@ -25,6 +25,9 @@ test "renders an error with the danger treatment" {
     h.redraw()
     assert h.speak("$ALERT_DOCK/header/title").contains("Error")
     assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss error")
+    let .Some(dismiss)=h.find("$ALERT_DOCK/header/buttons/dismiss/action") else {assert false;return}
+    let .Some(container)=h.find("$ALERT_DOCK/header") else {assert false;return}
+    assert dismiss.w==24.0 && dismiss.h==24.0 && dismiss.y>=container.y && dismiss.y+dismiss.h<=container.y+container.h
     assert h.find("$ALERT_DOCK/header/buttons/expand/action").is_none()
     assert h.find("surface/workspace/body/timeline/transcript/item/#0").is_none()
     assert h.click("$ALERT_DOCK/header/buttons/dismiss/action")
@@ -64,6 +67,9 @@ test "shows the localized summary collapsed and holds attached details back" {
     assert h.find("$ALERT_DOCK/details").is_none()
     assert h.speak("$ALERT_DOCK/header/buttons/expand/action").contains("Expand error")
     assert h.speak("$ALERT_DOCK/header/buttons/dismiss/action").contains("Dismiss error")
+    let .Some(dismiss)=h.find("$ALERT_DOCK/header/buttons/dismiss/action") else {assert false;return}
+    let .Some(container)=h.find("$ALERT_DOCK/header") else {assert false;return}
+    assert dismiss.w==24.0 && dismiss.h==24.0 && dismiss.y>=container.y && dismiss.y+dismiss.h<=container.y+container.h
     let .Some(area)=h.find("$ALERT_DOCK/header/summary") else {assert false;return}
     h.input(.Move {x:area.x+4.0,y:area.y+4.0})
     h.redraw()

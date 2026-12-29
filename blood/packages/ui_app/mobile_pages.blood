@@ -90,6 +90,7 @@ pub fn Model.mobile_history_activate(mut s: Model, compact_layout: bool) {
         }
         return
     }
+    if s.browser.requested && s.mobile_pages.page==.None {s.mobile_pages.page=.Browser}
     if !s.mobile_history.initialized {
         let nav=s.mobile_route_snapshot()
         let deep=s.history_link || s.notification_link.pending()
@@ -118,6 +119,7 @@ fn Model.mobile_apply_nav(mut s: Model, nav: state.MobileNavState) {
                 s.git.dialog = .Closed
                 s.connection.watch_editor("", "")
             }
+            if leaving == .Browser {s.browser.close(mut s.connection)}
             if leaving == .Terminal { s.terminal_open = false }
         }
     } else if nav.page!=.Settings && nav.page!=.Ports && nav.page!=.PullRequests &&
@@ -170,6 +172,7 @@ fn Model.mobile_open_page(mut s: Model, page: state.MobileUtilityPage) {
             s.mobile_notes_picker = false
         }
         .Browser => {
+            if s.browser.attached && !s.browser.requested && !s.browser.toggle(mut s.connection,s.browser.target()) {return}
             s.close_navigation()
             s.mobile_pages.page = .Browser
         }
@@ -254,6 +257,7 @@ pub fn Model.mobile_back(mut s: Model) {
         let _ = state.mobile_pages_close_project_settings(mut s.mobile_pages)
         return
     }
+    if page == .Browser {s.browser.close(mut s.connection)}
     if page == .Terminal {
         s.terminal_open = false
         s.mobile_pages.page = .None
@@ -429,12 +433,8 @@ priv fn mobile_browser_page(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) 
                 mobile_connection_button(s, mut v, t, "connections", 150.0)
             }
         }
-        v.col("surface", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-            draw_icon(mut v, "icon", .Globe, 20.0, t.muted, "")
-            hero.text(mut v, "message", s.catalog.text("Browser"), t, hero.Text {
-                size: 13.0, muted: true, width: .Fill, align: .Center,
-            })
-        }
+        let width=v.width()
+        browser_view(s,mut v,width,true)
     }
 }
 

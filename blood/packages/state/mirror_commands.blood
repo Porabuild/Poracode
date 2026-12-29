@@ -23,6 +23,9 @@ priv enum MirrorDispatch {
 pub struct MirrorCommands {
     pub presentation:BrowserEdits=BrowserEdits.new()
     pub failed:bool=false
+    // A close, its rollback or a rejected selection can change tab indices
+    // without advancing the host revision or the user's selection counter.
+    pub presentation_revision:u64=0
     priv revision:u64=0
     priv generation:u64=0
     priv pending:Option<MirrorDispatch> = .None
@@ -54,6 +57,7 @@ priv fn MirrorCommands.ack(mut q:MirrorCommands,job:MirrorDispatch,accepted:bool
         .Edit(ticket)=>{let _=q.presentation.settle_edit(ticket,accepted)}
         .Direct {..}=>()
     }
+    q.presentation_revision+=1
     q.failed=!accepted
 }
 
@@ -149,6 +153,7 @@ pub fn MirrorCommands.issue(mut q:MirrorCommands,p:MirrorPanel,mut c:Connection,
         }
     }
     q.failed=false
+    q.presentation_revision+=1
     q.queued.push(move job)
     q.flush(mut c)
     !q.failed

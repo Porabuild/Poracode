@@ -46,11 +46,11 @@ fn rail_glyph(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Glyph,t:hero.them
 }
 
 fn header_action(s:Model,mut v:ui.View<Msg>,key:str,name:str,mark:Lucide,t:hero.theme.Theme,
-    disabled:bool,move msg:Msg) {
+    disabled:bool,move msg:Msg,toggle:Option<bool> = .None) {
     let row=chrome_row_theme(s,t,true)
     action_with_leading(mut v,key,name,"",row,ActionStyle {
-        width:24.0,height:24.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.button_radius,disabled
-    },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,t.muted)}
+        width:24.0,height:24.0,center:true,label:false,inset:0.0,gap:0.0,radius:s.appearance_ui.css.metrics.button_radius,disabled,toggle
+    },move msg) {mut v=>draw_lucide(mut v,"icon",mark,14.0,if toggle==.Some(true) {t.foreground} else {t.muted})}
 }
 
 fn brand_control(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,disabled:bool,move msg:Msg) {

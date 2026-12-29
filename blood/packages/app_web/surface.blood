@@ -22,6 +22,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     surface.win.escape_keeps_pointer_focus=true
     hero.scene.reserve_motion(mut surface.win)
     let model=ui_app.new(.Browser,true)
+    model.mount_browser()
     let _=model.theme_viewport(width)
     model.mobile_history_activate(ui_app.compact(model.surface,width))
     std.hot.box_new<State>(State { model: move model, surface: move surface, last_header: web_quit_header() })

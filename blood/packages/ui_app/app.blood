@@ -36,6 +36,8 @@ pub enum Msg {
     ToggleFiles
     CycleOption { menu: Menu }
     ToggleTerminal
+    ProjectContext {kind:ProjectContextAction,anchor:ui.Rect}
+    Browser {event:BrowserEvent}
     TerminalHub {action:TerminalHubAction}
     NewTerminal
     CloseTerminal
@@ -156,6 +158,9 @@ pub struct Model {
     pub explorer: Explorer = Explorer {}
     pub selection: TranscriptSelection = TranscriptSelection {}
     pub git: GitPanel = GitPanel {}
+    pub project_context:ProjectContext=ProjectContext {}
+    pub browser:state.BrowserPane=state.BrowserPane.new()
+    pub browser_image:BrowserTexture=BrowserTexture {}
     pub ports:state.Ports=state.Ports.new()
     pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
@@ -361,11 +366,14 @@ impl ui.App<Msg> for Model {
         if s.surface==.Browser && s.push.visible && !(msg is .Notify {..}) {return}
         if s.quick_drawing && (s.quick.session.pending_form.is_some() || s.quick.session.phase==.Closing)
             && !(msg is .Quick {..}) {return}
+        if msg is .Thread {..} | .Home | .Settings | .NewThread | .Project {..} | .Dismiss {
+            s.project_context=ProjectContext {}
+        }
         if msg is .Thread {..} | .Home | .Settings | .NewThread {s.hovered_answer=ui.Id.none()}
         if msg is .Thread {..} | .Home | .Settings | .NewThread | .Sidebar | .ExpandRail |
             .Navigate {..} | .ToggleTerminal | .Git {..} | .AddProject | .Dismiss {s.cancel_rail_hint()}
         if s.panel_menu.open && (msg is .Thread {..} | .Home | .Settings | .NewThread | .ToggleTerminal |
-            .ToggleFiles | .Git {..} | .Ports {..} | .UsageRail {..} | .ResizePanel {..} | .Dismiss) {
+            .ToggleFiles | .Git {..} | .Browser {..} | .Ports {..} | .UsageRail {..} | .ResizePanel {..} | .Dismiss) {
             s.panel_menu.open=false
         }
         if s.deferred_thread.is_some() && (msg is .Home | .Settings | .NewThread | .Project {..} |
@@ -385,6 +393,11 @@ impl ui.App<Msg> for Model {
         if s.ports.open && !s.quick_drawing && (msg is .UsageRail {..} | .Settings | .Home | .ToggleFiles | .Git {..} | .ToggleTerminal) {
             s.ports.close(mut s.connection)
         }
+        if s.browser.requested && (msg is .Settings | .ToggleFiles | .Git {..} | .UsageRail {..} |
+            .Ports {..} | .Workflow {..} | .TerminalHub(.ToggleGlobal) | .ToggleTerminal) {
+            s.browser.close(mut s.connection)
+            if s.mobile_pages.page==.Browser {let _=state.mobile_pages_close(mut s.mobile_pages)}
+        }
         match msg {
             .HoldButton {..} | .LockedDialog=>()
             .DismissNotice(id)=>s.notices.dismiss(id)
@@ -403,6 +416,8 @@ impl ui.App<Msg> for Model {
             .AreaSize {owner,kind,y,initial}=>s.resize_area(owner,kind,y,initial)
             .Runtime(event)=>s.request_event(event,mut cmds)
             .News(event)=>s.news_action(event,mut cmds)
+            .ProjectContext {kind,anchor}=>s.project_context_action(kind,anchor,mut cmds)
+            .Browser(event)=>s.browser_action(event)
             .Ports(event)=>s.port_action(event)
             .Notify(allow)=>if s.surface==.Browser && s.push.visible {
                 if allow {s.push.allow()} else {s.push.dismiss()}

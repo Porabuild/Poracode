@@ -3,7 +3,7 @@ import { basename } from "node:path";
 
 // A successful registration opens the selected draft automatically. Listen
 // before the gesture and verify the host and the Git reader agree on its path.
-export async function registerFolder(page, path, submit) {
+export async function registerFolder(page, path, submit, { clean = false } = {}) {
   const [registered, snapshot] = await Promise.all([
     page.waitForResponse(
       (response) => new URL(response.url()).pathname === "/api/projects/command",
@@ -30,7 +30,23 @@ export async function registerFolder(page, path, submit) {
   await page
     .getByRole("textbox", { name: "Folder path on the server" })
     .waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "Review changes", exact: true }).first().waitFor();
+  await page.getByRole("button", { name: "Select branch", exact: true }).first().waitFor();
+  const review = page.getByRole("button", { name: "Review changes", exact: true });
+  if (clean) {
+    const { status } = (await snapshot.json()).result;
+    assert.equal(status.isRepo, true);
+    assert.deepEqual(status.staged, []);
+    assert.deepEqual(status.unstaged, []);
+    assert.equal(await review.count(), 0);
+  } else await review.first().waitFor();
+}
+
+export async function projectContext(page) {
+  const trigger = page.getByRole("button", { name: "Switch project", exact: true });
+  await trigger.focus();
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("button", { name: "Project Settings", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Open terminal", exact: true }).waitFor();
 }
 
 export async function chooseFolder(page, gesture = "keyboard") {

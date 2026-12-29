@@ -36,6 +36,7 @@ priv fn launch() -> u8
     let nonce = [0u8; 16]
     transport_native.random(mut nonce)?
     model.connection.nonce = std.enc.hex_str(nonce)
+    model.mount_browser()
     let remote=std.sync.Mutex.new<Option<transport_native.Stream>>(.None)
     defer {release_control(move remote)}
     if options.scene == "pair" {

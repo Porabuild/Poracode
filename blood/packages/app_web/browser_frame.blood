@@ -1,0 +1,23 @@
+namespace app_web
+
+/// A hidden or replaced tab exposes neither a frame key nor pixel bytes.
+@export("poracode_browser_stamp")
+pub fn browser_stamp(handle:u64,lease:bool) -> u64 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.browser.frame(s.model.connection).is_none() {return 0}
+    if lease {s.model.browser.frame_lease} else {s.model.browser.frame_serial}
+}
+
+@export("poracode_browser_frame")
+pub fn browser_frame(handle:u64,mut out:[u8]) -> u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    let .Some(frame)=s.model.browser.frame(s.model.connection) else {return 0}
+    let data=frame.data
+    if !data.starts_with("/9j/") || data.len()>16777216 {return 0}
+    if out.len()>=data.len() {
+        for i in 0..data.len() {out[i]=data.byte(i)}
+    }
+    data.len().to_u32()
+}

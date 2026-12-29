@@ -57,7 +57,7 @@ pub fn sidebar_actions(s:Model,mut v:ui.View<Msg>,placement:LinkPlacement,skip:u
         next+=1
         if next<=skip {continue}
         if next-skip>limit {break}
-        v.col_at("link",row.key,ui.Box {w:if slim {.Fixed(32.0)} else {.Fill},pad:ui.Insets {bottom:if slim {2.0} else {0.0}}}) {mut v=>
+        v.col_at("link",row.key,ui.Box {w:if slim {.Fixed(32.0)} else {.Fill},pad:ui.Insets {bottom:if slim {2.0} else if !phone && skip==0 {s.appearance_ui.css.metrics.unit} else {0.0}}}) {mut v=>
             action(mut v,"visit",row.name,row.name,s.theme,link_style(s,row,opts),
                 .SidebarLink {index:i,generation:s.links.generation})
         }

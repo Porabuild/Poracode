@@ -12,7 +12,10 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
     let dark = (flags & 1u32) != 0
     let sidebar = (flags & 2u32) != 0
     let platform = if (flags & 4u32) != 0 { "darwin" } else if (flags & 8u32) != 0 { "win32" } else { "linux" }
+    let phone=s.model.mobile_compact
     s.model = ui_app.for_platform(if sidebar { .ChatSidebar } else { .Browser }, dark, platform)
+    s.model.mount_browser()
+    s.model.mobile_history_activate(phone)
     if (flags & 16u32)!=0 {
         s.model.voice_unavailable="Microphone access requires HTTPS or localhost. Open Poracode over a secure connection."
     } else if (flags & 32u32)!=0 {s.model.voice_unavailable="Voice input is not available in this environment."}
@@ -42,7 +45,11 @@ pub fn visibility(handle: u64, visible: bool, clock:u64) -> bool {
     s.model.news.visibility(visible)
     if before!=s.model.news.revision {invalidate_frame(mut s)}
     s.model.set_gh_actions_hidden(!visible)
-    s.model.connection.browser_visibility(visible) || before!=s.model.news.revision
+    let changed=if s.model.browser.attached {
+        s.model.browser.panel.visibility(mut s.model.connection,visible)
+    } else {s.model.connection.browser_visibility(visible)}
+    if changed {s.model.reconcile();invalidate_frame(mut s)}
+    changed || before!=s.model.news.revision
 }
 
 @export("poracode_display_scale")
@@ -182,6 +189,11 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if code==63245 && mods==2 && ui_app.project_context_trigger(s.surface.win.focused()) {
+        s.surface.win.input(mut s.model,.Key {key:.F {n:10},mods:ui.Mods {shift:true}})
+        invalidate_frame(mut s)
+        return true
+    }
     if s.model.project_options.icon_open && mods==0 {
         let options=s.model.project_options
         let focused=s.surface.win.focused()

@@ -10,6 +10,7 @@ priv enum DeviceJob {
     SavePanelSplit { percent:f64 }
     Preference { revision:u64,change:str }
     Preview {id:u32,size:u64,quick:bool}
+    BrowserPicture {lease:u64,serial:u64,base64:str}
     ToolAccess {job:state.ToolAccessJob}
     ReadServers {ticket:u64,path:str}
     WriteServers {ticket:u64,path:str,data:str}
@@ -117,6 +118,11 @@ priv fn device_worker(window:u64,base:str,jobs:std.sync.Channel<DeviceJob>,out:s
             }
             .Preference {revision,change}=>{
                 let _ = emit(window,out,update_preferences(control,revision,change))
+            }
+            .BrowserPicture {lease,serial,base64}=>{
+                let picture=decode_browser_frame(base64)
+                let _=emit(window,out,Delivery {epoch:lease,serial,status:if picture.is_some() {200} else {422},
+                    browser_picture:true,picture:move picture})
             }
             .ReadNews=>{
                 let raw=public_news()

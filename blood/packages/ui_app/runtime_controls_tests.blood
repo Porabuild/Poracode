@@ -19,7 +19,13 @@ test "the retained model keeps the provider mark, effort menu and permissions wi
         let bar="surface/workspace/body/stage/compose/card/tools"
         assert h.speak("$bar/model/action").contains("Select model")
         assert h.speak("$bar/effort/action").contains("Effort and context")
-        assert h.find("$bar/permissions/action").is_some()
+        let .Some(permissions)=h.find("$bar/permissions/action") else {assert false;return}
+        if size==1280.0 {
+            let .Some(text)=h.find("$bar/permissions/content/value") else {assert false;return}
+            assert text.w>0.0 && text.x>=permissions.x && text.x+text.w<=permissions.x+permissions.w
+        } else if size==390.0 {
+            assert permissions.w==32.0 && h.find("$bar/permissions/content/value").is_none()
+        }
         assert h.model.connection.resolve(h.model.composer.current.selection).is_none()
         assert h.click("$bar/effort/action")
         h.redraw()

@@ -99,7 +99,8 @@ pub fn Model.refresh_mobile(mut s: Model) {
     let browser_runtime = s.surface == .Browser
     let has_server = !s.connection.host_id.is_empty() || !s.connection.label.is_empty()
     let advertised=if s.connection.descriptor is .Some(host) {host.browser_forward!=.Some(false)} else {false}
-    let browser_available = advertised && s.connection.permits("browser-state")
+    let browser_available = if s.browser.attached {s.browser.available(s.connection)}
+        else {advertised && s.connection.permits("browser-state")}
     let profile_pinned = state.mobile_link_pinned(s.links, "settings:profile")
     let connections_pinned = state.mobile_link_pinned(s.links, "settings:remoteServers")
     let current_project = if s.selected_project.is_empty() { "" } else { s.selected_project.clone() }

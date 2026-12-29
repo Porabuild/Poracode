@@ -1,0 +1,107 @@
+namespace state
+
+priv fn open_browser_view(mut c:Connection,mut b:BrowserPane,response:str)->bool {
+    c.socket=723
+    b.attached=true
+    b.sync(mut c)
+    if b.available(c) || b.toggle(mut c,b.target()) {return false}
+    let .Some(read)=c.take() else {return false}
+    if read.operation!="host-describe" || !c.accept(read,200,BON_DESCRIBE_PANEL,"") {return false}
+    b.sync(mut c)
+    if !b.available(c) || !b.toggle(mut c,b.target()) || !b.requested {return false}
+    let .Some(watch)=c.take() else {return false}
+    if watch.body!=r#"{"type":"browser-watch"}"# {return false}
+    let .Some(first)=c.take() else {return false}
+    if first.operation!="browser-state" || !c.accept(first,200,response,"") {return false}
+    b.sync(mut c)
+    b.can_operate(c) && b.active()==.Some(0) && b.commands.presentation.tabs.len()==2
+}
+
+test "browser panel selects only negotiated tabs and suppresses stale input before the next image arrives" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    let b=BrowserPane.new()
+    let input=provide {std.sys.Host} {mb_response()?}
+    assert open_browser_view(mut c,mut b,input)
+    let owner=b.target()
+    assert b.address=="https://example.test/docs?query=%E6%9D%B1%E4%BA%AC"
+    assert !b.send(mut c,owner,.InsertText("unsafe"))
+    c.message(9,723,mic_status_message("active","tab-main"))?
+    mic_send_frame(mut c,"tab-main")?
+    b.sync(mut c)
+    assert b.frame(c).is_some() && b.frame_lease!=0 && b.frame_serial!=0
+    let start=b.frame_serial
+    let lease=b.frame_lease
+    mic_send_frame(mut c,"tab-main")?
+    b.sync(mut c)
+    assert b.frame_serial>start && b.frame_lease==lease
+    assert b.target()==owner
+    assert b.send(mut c,owner,.InsertText("入力"))
+    let .Some(text)=c.take() else {assert false;return}
+    assert text.operation=="send" && text.body.contains("browser-input") && text.body.contains("入力")
+    assert b.change_address(c,owner,"pending draft")
+    assert b.apply(mut c,owner,.Select,1)
+    assert b.frame(c).is_none() && b.frame_lease!=lease && b.target()!=owner
+    assert b.address.is_empty() && !b.dirty
+    assert !b.apply(mut c,owner,.Close,1) && !b.send(mut c,owner,.InsertText("late"))
+    let .Some(select)=c.take() else {assert false;return}
+    assert select.operation=="browser-command" && select.body.contains("tab-loading")
+    assert c.accept(select,403,"{}","")
+    b.sync(mut c)
+    assert b.active()==.Some(0) && b.address.starts_with("https://example.test/")
+    assert b.frame_lease!=lease && b.target()!=owner && b.commands.failed
+    assert c.take().is_none()
+}
+
+test "a backgrounded browser relinquishes its image, pending address and commands across a change of host" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    let b=BrowserPane.new()
+    let input=provide {std.sys.Host} {mb_response()?}
+    assert open_browser_view(mut c,mut b,input)
+    c.message(9,723,mic_status_message("active","tab-main"))?
+    mic_send_frame(mut c,"tab-main")?
+    b.sync(mut c)
+    let start=b.target()
+    let lease=b.frame_lease
+    assert b.frame(c).is_some() && b.change_address(c,start,"private text")
+    assert b.panel.visibility(mut c,false)
+    b.sync(mut c)
+    assert b.frame(c).is_none() && !b.can_operate(c) && b.frame_lease!=lease
+    let .Some(unwatch)=c.take() else {assert false;return}
+    assert unwatch.body==r#"{"type":"browser-unwatch"}"#
+    c.host_id="replacement"
+    c.nonce="second"
+    c.socket=22
+    c.epoch+=1
+    let _=b.panel.visibility(mut c,true)
+    b.sync(mut c)
+    assert b.address.is_empty() && b.commands.presentation.tabs.is_empty()
+    assert !b.apply(mut c,start,.Navigate,0) && !b.change_address(c,start,"also private")
+    assert b.frame(c).is_none() && !b.available(c)
+    let .Some(describe)=c.take() else {assert false;return}
+    assert describe.operation=="host-describe" && c.accept(describe,200,BON_DESCRIBE_NONE,"")
+    b.sync(mut c)
+    assert !b.requested && !b.panel.open && !b.can_operate(c) && c.take().is_none()
+}
+
+test "browser panel navigation and close reach the selected host, while loss of write scope disables tab actions" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    let b=BrowserPane.new()
+    let reply=provide {std.sys.Host} {mb_response()?}
+    assert open_browser_view(mut c,mut b,reply)
+    let start=b.target()
+    assert !b.apply(mut c,start,.Forward,0) && !b.apply(mut c,start,.Close,2)
+    assert b.change_address(c,start,"  https://link.test/a  ")
+    assert b.apply(mut c,start,.Navigate,0) && !b.dirty
+    let .Some(post)=c.take() else {assert false;return}
+    let request=std.json.Cursor.new(post.body)
+    assert request.field("kind")?.as_str()?=="navigate" && request.field("url")?.as_str()?=="https://link.test/a"
+    assert c.accept(post,200,reply,"")
+    b.sync(mut c)
+    c.scopes=protocol.scope_bit("session:read")
+    assert !b.can_operate(c)
+    assert !b.apply(mut c,b.target(),.New,0)
+    assert b.apply(mut c,b.target(),.ClosePanel,0)
+    assert !b.requested && b.frame(c).is_none() && b.address.is_empty()
+    let .Some(stop)=c.take() else {assert false;return}
+    assert stop.body==r#"{"type":"browser-unwatch"}"# && c.take().is_none()
+}

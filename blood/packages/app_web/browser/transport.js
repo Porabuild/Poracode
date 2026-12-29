@@ -1,3 +1,4 @@
+import { mirroredSurface } from "./surface-image.js";
 import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
 import { liveNotifications } from "./live-notifications.js";
@@ -45,6 +46,14 @@ export function bridge(exports, handle, guard, reserve) {
     });
   }
   return {
+    browserStamp(lease) {
+      return guard(() => exports.poracode_browser_stamp(handle, lease ? 1 : 0));
+    },
+    browserFrame() {
+      const n = guard(() => exports.poracode_browser_frame(handle, 0, 0) >>> 0);
+      if (!n || n > 16777216) return "";
+      return readText(exports.poracode_browser_frame, n);
+    },
     restoreSplit(percent) {
       return !!guard(() => exports.poracode_split_restore(handle, percent));
     },
@@ -645,6 +654,12 @@ export async function transport(port, redraw, options) {
     if (closed || !e.key || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0);
     const field = editing(e);
+    if (!field && e.key === "F10" && mods === 2 && !e.metaKey && port.key(63245, mods)) {
+      e.preventDefault();
+      e.stopPropagation();
+      redraw();
+      return;
+    }
     if (
       !field &&
       e.repeat &&
@@ -976,6 +991,7 @@ export async function transport(port, redraw, options) {
   const updates = releases(port, redraw, bounded);
   const news = newsLine(port, redraw, bounded);
   const localFiles = selectedFiles(port, redraw);
+  const browserPicture = mirroredSurface(port, document.getElementById("surface"));
   const voice = dictation(
     (serial, kind, text) => {
       if (closed) return;
@@ -1070,6 +1086,7 @@ export async function transport(port, redraw, options) {
       push.frame();
       fonts.frame();
       localFiles.frame(frame);
+      browserPicture.frame(frame);
       themeIO.frame();
       serverIO.frame();
       scheduleRead();
@@ -1129,6 +1146,7 @@ export async function transport(port, redraw, options) {
       push.close();
       voice.close();
       localFiles.close();
+      browserPicture.close();
       themeIO.close();
       serverIO.close();
       updates.close();

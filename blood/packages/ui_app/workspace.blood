@@ -71,7 +71,7 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
             let target=if tight {24.0} else {std.f32.min(maximum,extent+34.0)}
             action_with_leading(mut v,"project",project.name,project.name,t,ActionStyle {
                 width:target,height:24.0,radius:5.0,inset:if tight {0.0} else {6.0},
-                muted:true,face:ui.FACE_REGULAR,size:13.0,center:tight,label:!tight
+                project_context:true,muted:true,face:ui.FACE_REGULAR,size:13.0,center:tight,label:!tight
             },.Project(i)) {mut v=>project_avatar(s,mut v,"avatar",project,t)}
             hero.text(mut v, "separator", "/", t, hero.Text { size: 12.0, muted: true })
         }
@@ -126,14 +126,16 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let browser_home = desktop_web && (s.page == .Start || s.page == .Home) && !s.terminal_open
         let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
         let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
-        let usage=s.usage_rail.open
+        let browser=s.browser.requested && !small
+        let usage=s.usage_rail.open && !browser
         // An inline document is the main content. Preserve the selected
         // right panel and its visibility independently of the editor.
-        let panel=if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
+        let panel=if browser {if v.width()-sidebar>=1020.0 {480.0} else {0.0}}
+            else if usage {if !small && v.width()-sidebar>=900.0 {360.0} else {0.0}}
             else if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) }
             else { panel_width(s, v.width(), sidebar) }
         let panels=s.terminal_hub_open()
-        let right_terminal=panels && !small && s.terminal_prefs.values.position=="right"
+        let right_terminal=panels && !small && !browser && s.terminal_prefs.values.position=="right"
         if right_terminal {
             panel=std.f32.min(std.f32.max(1.0,v.width()-sidebar),if panel>0.0 {panel} else {380.0})
         }
@@ -170,7 +172,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                             else {home(s,mut v)}
                         }
                     }
-                    if panels && !right_terminal {
+                    if panels && s.terminal_prefs.values.position!="right" {
                         let height=std.f32.min(v.height()*0.5,std.f32.clamp(v.height()*0.42,180.0,360.0))
                         v.col("terminal-hub",ui.Box {h:.Fixed(height),w:.Fill}) {mut v=>
                             terminal_hub_view_for(s,mut v,.Bottom)
@@ -185,13 +187,15 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
             }
+            else if browser && panel>0.0 {browser_view(s,mut v,panel,false)}
             else if panel>0.0 && s.workflow.open && !usage { workflow_view(s,mut v,panel) }
             else if usage && panel>0.0 {usage_rail_panel(s,mut v,panel)}
             else if s.ports.open && panel>0.0 {ports_content(s,mut v,panel)}
             else if panel > 0.0 { git_panel(s, mut v, panel) }
         }
         if panel==0.0 {
-            if usage {usage_rail_overlay(s,mut v)}
+            if browser {browser_drawer(s,mut v)}
+            else if usage {usage_rail_overlay(s,mut v)}
             else if s.workflow.open {workflow_view(s,mut v,width)}
             else if s.ports.open {ports_drawer(s,mut v)}
             else if s.git.visible {git_overlay(s,mut v)}
@@ -202,6 +206,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         if !small && s.context_hover.visible {context_hover_card(s,mut v)}
     }
     terminal_hub_toast(s,mut v)
+    if s.project_context_visible() {project_context_menu(s,mut v)}
     if s.workspaces_ui.switcher_open {workspace_switcher_overlay(s,mut v)}
     if small && !s.workflow.open && !s.git.visible && !s.terminal_open && s.mobile_pages.page==.None && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)

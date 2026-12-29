@@ -120,8 +120,14 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     v.col("sidebar", ui.Box { w:.Fixed(48.0),h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))}), pad: ui.Insets { top: if has_inset_chrome(s) {32.0} else {8.0}, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         rail_button(s,mut v,"home",.Home,t,.Home)
         rail_button(s,mut v,"search",.Search,t,.Navigate(.Search))
-        rail_button(s,mut v,"git",.Git,t,.Git(.Toggle))
-        rail_button(s,mut v,"terminal",.OpenTerminal,t,.ToggleTerminal)
+        if s.browser.available(s.connection) {
+            rail_button(s,mut v,"browser",.Browser,t,.Browser(.Toggle(s.browser.target())),
+                RailAppearance {active:s.browser.requested})
+        }
+        if s.surface==.Desktop {
+            rail_button(s,mut v,"terminal",.Terminal,t,.TerminalHub(.ToggleGlobal),
+                RailAppearance {active:s.terminal_hub_open() && s.terminal_hub.tabs.dev.source==.Global})
+        }
         let draft=s.page==.Draft || (s.surface==.Desktop && s.page==.Start)
         rail_button(s,mut v,"new",.NewThread,t,.NewThread,RailAppearance {active:draft})
         v.scroll("threads", ui.Box { h: .Fill, w:.Fixed(32.0), align: .Center, gap:2.0,pad:ui.Insets {top:6.0} }) { mut v =>
@@ -187,17 +193,33 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
     let t = page_theme(s)
     let fill=sidebar_color(s)
     v.col("sidebar", ui.Box {
-        w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }), gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }
+        w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }),
+        pad: ui.Insets { left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>
         let web = s.surface != .Desktop
-        let pad=if has_inset_chrome(s) && !floating {ui.Insets {left:78.0,top:6.0}} else {ui.Insets.zero()}
+        let margin=s.appearance_ui.css.metrics.unit
+        let browser=s.browser.available(s.connection)
+        let inset=has_inset_chrome(s) && !floating
+        let pad=if inset {ui.Insets {left:78.0,top:6.0}} else {ui.Insets.zero()}
+        let count=3.0f32+(if browser {1.0} else {0.0})+(if web {0.0} else {2.0})
+        let title_width=s.appearance_ui.css.metrics.chrome_wordmark_width
+        let title_space=width-17.0-pad.left-count*30.0
         v.row("actions",ui.Box {h:.Fixed(32.0),align:.Center,gap:6.0,pad}) {mut v=>
-            brand_control(s,mut v,t,false,.Home)
+            if title_space<title_width {
+                header_action(s,mut v,"brand",s.catalog.text("Poracode"),.Builtin(.House),t,false,.Home)
+            } else {brand_control(s,mut v,t,false,.Home)}
             header_action(s,mut v,"search",s.catalog.text("Search"),.Builtin(.Search),t,false,.Navigate(.Search))
             header_action(s,mut v,"add",s.catalog.text("Add Project"),.Builtin(.FolderPlus),t,false,.AddProject)
             header_action(s,mut v,"list",s.catalog.text("List options"),.Builtin(.ArrowUpDown),t,false,.Navigate(.Filter))
-            header_action(s,mut v,"git",s.catalog.text("Git"),.Extra(.FileDiff),t,false,.Git(.Toggle))
-            header_action(s,mut v,"terminal",s.catalog.text("Open terminal"),.Extra(.SquareTerminal),t,false,.ToggleTerminal)
+            if browser {
+                let name=s.catalog.text(if s.browser.requested {"Hide browser"} else {"Open browser"})
+                header_action(s,mut v,"browser",name,.Builtin(.Globe),t,false,.Browser(.Toggle(s.browser.target())))
+            }
+            if !web {
+                let selected=s.terminal_hub_open() && s.terminal_hub.tabs.dev.source==.Global && !s.browser.requested
+                header_action(s,mut v,"terminal",s.catalog.text("Terminal"),.Extra(.SquareTerminal),t,false,
+                    .TerminalHub(.ToggleGlobal),.Some(selected))
+            }
         }
         v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
             action(mut v, "all", s.catalog.text("Filter by project"), filter_name(s), t,
@@ -206,9 +228,10 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             action(mut v, "new", label, label, t,
                 ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: s.page == .Draft || (s.page == .Start && !web) }, .NewThread)
         }
-        v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
+        v.scroll("threads", ui.Box { h: .Fill, gap: 2.0, pad:ui.Insets {top:2.0} }) { mut v => thread_rows(s, mut v, false) }
         quota_rail(s,mut v,.None)
-        sidebar_footer_edge(s, mut v, t, 4.0)
+        v.spacer("footer-margin",.Hug,.Fixed(margin))
+        sidebar_footer_edge(s, mut v, t)
         let entry=sidebar_entry(s,ActionStyle {})
         let actions=chrome_row_theme(s,t,true)
         let short=v.height()<500.0
@@ -217,11 +240,14 @@ fn expanded_sidebar(s:Model,mut v:ui.View<Msg>,width:f32,floating:bool) {
             return
         }
         workspace_switcher(s, mut v, false)
+        if s.workspaces.filter.names.len()>1 {v.spacer("workspace-gap",.Hug,.Fixed(margin))}
         let room=std.f32.max(1.0,std.f32.floor((v.height()-341.0)/36.0)).to_u64()
         release_link(s,mut v,false)
+        if s.releases.visible() {v.spacer("release-gap",.Hug,.Fixed(margin))}
         pinned_links(s,mut v,false,room)
         action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), actions,
             ActionStyle {icon:.Some(.Settings2),..entry}, .Settings)
+        v.spacer("bottom-gap",.Hug,.Fixed(margin))
         v.row("bottom",ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
             action(mut v, "hide", s.catalog.text("Hide sidebar"), s.catalog.text("Hide sidebar"), actions,
                 ActionStyle {extra:.Some(.PanelLeftClose),..entry}, if floating {.Dismiss} else {.Sidebar})

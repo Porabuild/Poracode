@@ -67,6 +67,11 @@ def compare(args, env, session):
             if quick_failed:
                 raise SystemExit(2)
             return
+    if args.browser_only:
+        run(["node","blood/tests/visual.mjs",str(session),"browser-integration","1440x900","dark"],
+            env=env,label="mirror")
+        print((TMP/"visual-mirror.log").read_text().strip())
+        return
     regular=[scene for scene in args.scene if scene!="quick-composer"]
     # A previous build can outlive a renderer fix in the same worktree.
     # Never use the stale client as the visual reference after a style change.
@@ -97,8 +102,16 @@ def main():
     parser.add_argument("--guard-kit", action="store_true", help="lint and run the fixture guards before capture")
     parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
     parser.add_argument("--scene", choices=(*SCENES, *KIT_SCENES), nargs="+")
+    parser.add_argument("--verify-browser", action="store_true", help="verify the browser panel against the disposable Electron owner")
     parser.add_argument("--verify-fork", action="store_true", help="exercise the last tools capture against a disposable owner")
     args = parser.parse_args()
+    args.browser_only = args.verify_browser and args.scene is None
+    if args.verify_browser and (args.session or args.kit or any(s in KIT_SCENES or s=="quick-composer" for s in (args.scene or []))):
+        parser.error("--verify-browser needs its own disposable owner")
+    if args.browser_only:
+        if args.size or args.verify_fork:
+            parser.error("Pass --scene with --size or --verify-fork")
+        args.scene = ["browser-integration"]
     full_kit = args.kit and not (args.scene or args.size or args.surface or args.backend or args.variant) and set(args.theme) == {"dark", "light"}
     args.scene = args.scene or (KIT_SCENES if args.kit else SCENES)
     if args.kit or any(name in KIT_SCENES for name in args.scene):
@@ -127,10 +140,12 @@ def main():
         parser.error("--verify-fork requires a new disposable owner and tools as the final scene")
     TMP.mkdir(exist_ok=True, parents=True)
     OUT.mkdir(exist_ok=True, parents=True)
-    import kit_build
-    kit_build.ensure_pages()
+    if not args.browser_only:
+        import kit_build
+        kit_build.ensure_pages()
     env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
                PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
+    env["PORACODE_BLOOD_VERIFY_BROWSER"] = "1" if args.verify_browser else "0"
     env["PORACODE_BLOOD_VERIFY_FORK"] = "1" if args.verify_fork else "0"
     if args.session:
         session = args.session.resolve(strict=True)

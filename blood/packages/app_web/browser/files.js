@@ -1,3 +1,5 @@
+import { browserSlot, placeSurfaceImage } from "./surface-image.js";
+
 // File bytes stay in a per-window registry. A selected host never sees
 // paths or handles and cannot issue a browser File or synthetic picker.
 const previews = new Set([
@@ -39,7 +41,7 @@ export function selectedFiles(port, redraw) {
   function stage(grant, picked) {
     if (closed || !grant) return;
     for (const blob of picked) {
-      if (!(blob instanceof File) || next > 0xffffffff) continue;
+      if (!(blob instanceof File) || next >= browserSlot) continue;
       const handle = next++;
       const mime = blob.type.toLowerCase();
       const ok = port.stageFile(grant, { handle, name: blob.name, mime, size: blob.size });
@@ -106,7 +108,7 @@ export function selectedFiles(port, redraw) {
       const chosen = files.get(item.slotId);
       if (!chosen?.url || !item.visible || (frame.modal && !item.overlay)) continue;
       const id = item.slotId + "-" + item.overlay;
-      const [x, y, width, height] = item.rect;
+      const [, , width, height] = item.rect;
       if (width <= 0 || height <= 0) continue;
       let img = layers.get(id);
       if (!img) {
@@ -118,20 +120,7 @@ export function selectedFiles(port, redraw) {
         surface.append(img);
         layers.set(id, img);
       }
-      const [l, t, w, h] = item.clip;
-      const inset = [
-        Math.max(0, t - y),
-        Math.max(0, x + width - l - w),
-        Math.max(0, y + height - t - h),
-        Math.max(0, l - x),
-      ];
-      Object.assign(img.style, {
-        transform: "translate3d(" + x + "px," + y + "px,0)",
-        width: width + "px",
-        height: height + "px",
-        borderRadius: item.radii.map((v) => v + "px").join(" "),
-        clipPath: w > 0 && h > 0 ? "inset(" + inset.map((v) => v + "px").join(" ") + ")" : "none",
-      });
+      placeSurfaceImage(img, item);
       visible.add(id);
     }
     for (const [id, node] of layers)

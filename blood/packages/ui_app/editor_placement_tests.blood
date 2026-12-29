@@ -69,7 +69,7 @@ test "opening from a Git review retains the selected review, and hiding its pane
     let .Some(center)=h.find("surface/workspace/body/source") else {assert false;return}
     assert center.x==350.0 && center.w==930.0
     assert h.model.explorer.editor.value()=="const value = 2"
-    assert h.click("surface/workspace/sidebar/actions/git/action")
+    assert h.click("surface/workspace/body/source/toolbar/git/action")
     h.redraw()
     assert h.model.git.visible && !h.model.git.files && h.model.explorer.session.ready()
     let _=h.settle(90)

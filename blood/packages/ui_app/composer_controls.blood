@@ -22,7 +22,8 @@ fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
         // Fit the model first, then the effort label. Long model names
         // collapse to the agent mark before any trailing control can clip.
         let budget=width-reserve-extra-(if !efforts {0.0} else {side+4.0})
-        let natural = v.measure_text(label, ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+(if phone {54.0f32} else {57.0f32})
+        let face=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+        let natural = std.f32.ceil(advance(s,mut v,label,face))+(if phone {54.0f32} else {57.0f32})
         let label_width=std.f32.clamp(natural,if phone {73.0} else {76.0},if compact {118.0} else {205.0})
         let narrow=budget<label_width
         let used=if narrow {side} else {label_width}
@@ -35,7 +36,7 @@ fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
             let selected:view str=if selection.effort.is_empty() {surface.preferred_reasoning(key)} else {selection.effort}
             let level=state.effort_indicator(levels.view_of(),selected)
             let label=if selected.is_empty() {s.catalog.text("Options")} else {effort_name(s,selected)}
-            let natural_effort=std.f32.max(87.0,v.measure_text(label,ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM})+56.0)
+            let natural_effort=std.f32.max(87.0,std.f32.ceil(advance(s,mut v,label,face))+56.0)
             // Reserve the send target, trailing gaps and card insets before
             // expanding the label. Narrow cards can fit short effort names.
             let fits=!narrow && label_width+natural_effort+extra+reserve<=width

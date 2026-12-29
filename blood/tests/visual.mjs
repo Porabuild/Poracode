@@ -13,6 +13,7 @@ import {
   showPairedPorts,
 } from "./ports-capture.mjs";
 import { verifyFork } from "./fork.mjs";
+import { observeBrowserMirror, verifyBrowserMirror } from "./browser-mirror.mjs";
 import {
   requestEvent,
   resolveEvent,
@@ -362,6 +363,10 @@ async function browserClient(
     serviceWorkers: "block",
     reducedMotion: "reduce",
   });
+  const mirror =
+    process.env.PORACODE_BLOOD_VERIFY_BROWSER === "1" && !reference
+      ? observeBrowserMirror(page)
+      : null;
   const path = reference ? "tmp/blood/pwa" : "dist/web-blood";
   const url = await link();
   const failures = [];
@@ -479,11 +484,16 @@ async function browserClient(
       await button(page, "Allow").waitFor({ timeout: 7500 });
       await button(page, "Cancel").waitFor({ timeout: 7500 });
     }
-    return { page, reference, failures, viewport, current: "home", colorScheme, deliver };
+    return { page, reference, failures, viewport, current: "home", colorScheme, deliver, mirror };
   } catch (error) {
     await page.close();
     throw error;
   }
+}
+
+async function openReviewShortcut(page) {
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+Shift+g" : "Control+Shift+g");
 }
 
 async function openEditor(page, reference, compact, scene) {
@@ -514,8 +524,10 @@ async function openEditor(page, reference, compact, scene) {
     }
     await row.click({ timeout: 7000 });
   } else {
-    if (compact) await press(page, button(page, "Thread actions"));
-    await press(page, button(page, "Git"));
+    if (compact) {
+      await press(page, button(page, "Thread actions"));
+      await press(page, button(page, "Git"));
+    } else await openReviewShortcut(page);
     const tab = compact
       ? page.getByRole("tab", { name: "Files", exact: true })
       : button(page, "Files");
@@ -851,7 +863,8 @@ async function browserCapture(client, dir, scene, resized = false) {
             .click({ timeout: 7000 });
         else {
           if (compact && !reference) await select("Thread actions");
-          await select("Git");
+          if (compact || reference) await select("Git");
+          else await openReviewShortcut(page);
         }
       }
       const change = reference
@@ -1458,6 +1471,18 @@ async function main() {
   const browser = await chromium.launch();
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
+    if (scenes === "browser-integration") {
+      assert.equal(process.env.PORACODE_BLOOD_VERIFY_BROWSER, "1");
+      const client = await pair(() =>
+        browserClient(browser, { width: 1440, height: 900 }, "dark", false),
+      );
+      try {
+        await verifyBrowserMirror(client, press);
+      } finally {
+        await client.page.close();
+      }
+      return;
+    }
     const requested = scenes.split(",");
     const creation = requested.filter(projectCreation);
     const selected = requested.filter(
@@ -1675,6 +1700,16 @@ async function main() {
           await react.page.close();
           await wasm.page.close();
         }
+      }
+    }
+    if (process.env.PORACODE_BLOOD_VERIFY_BROWSER === "1") {
+      const client = await pair(() =>
+        browserClient(browser, { width: 1440, height: 900 }, "dark", false),
+      );
+      try {
+        await verifyBrowserMirror(client, press);
+      } finally {
+        await client.page.close();
       }
     }
   } finally {

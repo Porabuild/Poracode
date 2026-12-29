@@ -42,7 +42,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             let item = s.connection.workspace.projects[i]
             let width = std.f32.clamp(advance(s,mut v,item.name,ui.Font {size_pt:11.0,face:ui.FACE_SEMIBOLD,explicit_face:true})+44.0,72.0,if small {134.0} else {186.0})
             action(mut v, "project", s.catalog.text("Switch project"), item.name, t, ActionStyle {
-                icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width, height:if small {44.0} else {24.0}, muted_icon:true, active: s.composer.menu == .Project, ..button
+                project_context:!small,icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width, height:if small {44.0} else {24.0}, muted_icon:true, active: s.composer.menu == .Project, ..button
             }, .Show(.Project))
         } else {
             action(mut v, "add", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,

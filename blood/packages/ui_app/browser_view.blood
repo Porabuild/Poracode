@@ -1,0 +1,218 @@
+namespace ui_app
+
+/// Every platform paints the one validated frame owned by the active
+/// host. No document, page script, URL request or cookie jar lives here.
+pub const BROWSER_SLOT:u32=2147483646u32
+
+@derive(Copy)
+pub struct BrowserTexture {
+    pub texture:Option<Texture> = .None
+    pub lease:u64=0
+    pub shown:u64=0
+    pub pending:u64=0
+    pub failed:u64=0
+}
+
+pub enum BrowserEvent {
+    Toggle {owner:state.BrowserTarget}
+    Command {owner:state.BrowserTarget,kind:state.BrowserIntent,index:u64=0}
+    Address {owner:state.BrowserTarget,value:str}
+    Input {owner:state.BrowserTarget,event:ui.InputEvent}
+}
+
+pub fn Model.mount_browser(mut s:Model) {
+    if s.surface!=.ChatSidebar {s.browser.attached=true}
+}
+
+fn Model.sync_browser(mut s:Model) {
+    if !s.browser.attached {return}
+    let before=s.browser.available(s.connection)
+    s.browser.sync(mut s.connection)
+    if s.mobile_pages.page==.Browser && !s.browser.requested && s.connection.phase==.Live {
+        let _=state.mobile_pages_close(mut s.mobile_pages)
+    }
+    if before!=s.browser.available(s.connection) && s.surface==.Browser {s.refresh_mobile()}
+}
+
+fn Model.browser_action(mut s:Model,command:BrowserEvent) {
+    match command {
+        .Toggle(owner)=>{
+            if !s.browser.toggle(mut s.connection,owner) {return}
+            s.close_navigation()
+            s.workspaces_ui.switcher_open=false
+            if s.browser.requested && s.workspace_phone {s.mobile_pages.page=.Browser}
+            if !s.browser.requested && s.mobile_pages.page==.Browser {let _=state.mobile_pages_close(mut s.mobile_pages)}
+        }
+        .Address {owner,value}=>{let _=s.browser.change_address(s.connection,owner,value)}
+        .Command {owner,kind,index}=>{
+            let _=s.browser.apply(mut s.connection,owner,kind,index)
+            if !s.browser.requested && s.mobile_pages.page==.Browser {let _=state.mobile_pages_close(mut s.mobile_pages)}
+        }
+        .Input {owner,event}=>s.route_browser_input(owner,event)
+    }
+}
+
+priv fn mirror_key(key:ui.KeyIn) -> str {
+    match key {
+        .Enter=>"enter"
+        .Backspace=>"backspace"
+        .Tab=>"tab"
+        .Escape=>"escape"
+        .Up=>"arrow-up"
+        .Down=>"arrow-down"
+        .Left=>"arrow-left"
+        .Right=>"arrow-right"
+        _=>""
+    }
+}
+
+priv fn Model.route_browser_input(mut s:Model,owner:state.BrowserTarget,event:ui.InputEvent) {
+    if !s.browser.can_operate(s.connection) || s.browser.target()!=owner {return}
+    let area=protocol.ImageBounds {left:0.0,top:0.0,width:event.rect.w.to_f64(),height:event.rect.h.to_f64()}
+    let point=protocol.ViewportPoint {x:event.x.to_f64(),y:event.y.to_f64()}
+    let time=(event.time_ns/1000000).to_f64()
+    match event.kind {
+        .Wheel {dx,dy,..}=>{
+            let delta=protocol.ViewportPoint {x:dx.to_f64(),y:dy.to_f64()}
+            let _=s.browser.wheel(mut s.connection,owner,area,point,delta)
+        }
+        .Key {key,..}=>{
+            if event.mods.cmd || event.mods.ctrl || event.mods.opt {return}
+            if key==.Space {let _=s.browser.send(mut s.connection,owner,.InsertText(" "));return}
+            let code=mirror_key(key)
+            if !code.is_empty() {let _=s.browser.send(mut s.connection,owner,.Key(move code))}
+        }
+        .Text(text)=>if !text.is_empty() {let _=s.browser.send(mut s.connection,owner,.InsertText(text.clone()))}
+        .Blur | .Leave | .Cancel=>{
+            let _=s.browser.pointer(mut s.connection,owner,area,state.MirrorInputsPointerEvent {kind:.Cancel})
+        }
+        kind=>{
+            let phase:state.MirrorInputsPointerKind=match kind {
+                .Down {..}=>.Down
+                .Move=>.Move
+                .Up {..}=>.Up
+                _=>return
+            }
+            let _=s.browser.pointer(mut s.connection,owner,area,state.MirrorInputsPointerEvent {
+                kind:phase,client_x:point.x,client_y:point.y,now_ms:time
+            })
+        }
+    }
+}
+
+priv fn receive_mirror_input(move event:ui.InputEvent,owner:state.BrowserTarget) -> ui.Reply<Msg> {
+    match event.kind {
+        .Down {button,..} | .Up {button}=>if button!=.Left {return .Pass}
+        .Key {key,..}=>if (key!=.Space && mirror_key(key).is_empty()) ||
+            event.mods.ctrl || event.mods.cmd || event.mods.opt {return .Pass}
+        .Focus | .Mods | .Composing {..} | .KeyUp {..}=>return .Pass
+        _=>()
+    }
+    .Send(.Browser(.Input {owner,event:move event}))
+}
+
+priv fn mirror_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,glyph:hero.theme.IconName,
+    t:hero.theme.Theme,kind:state.BrowserIntent,index:u64,disabled:bool) {
+    app_button(s,mut v,key,s.catalog.text(label),t,hero.Button {
+        variant:.Ghost,size:.Sm,icon_only:true,disabled,icon:.Some(glyph)
+    },.Browser(.Command {owner:s.browser.target(),kind,index}),.Icon(IconOptions {size:.Sm,tone:.Subtle,compact:true}))
+}
+
+priv fn browser_tab_strip(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let presentation=s.browser.commands.presentation
+    let owner=s.browser.target()
+    let blocked=!s.browser.can_operate(s.connection)
+    let m=control_metrics(s,v.width())
+    v.row("tab-strip",ui.Box {h:.Fixed(m.unit*10.0),gap:m.unit,align:.Center}) {mut v=>
+        v.scroll("tabs",ui.Box {w:.Fill,h:.Fill}) {mut v=>
+            v.row("line",ui.Box {w:.Hug,h:.Fill,align:.Center,gap:m.unit}) {mut v=>
+                for i in 0..presentation.tabs.len() {
+                    let tab=presentation.tabs[i]
+                    let title:view str=if !tab.title.is_empty() {tab.title} else if !tab.url.is_empty() {tab.url} else {s.catalog.text("New tab")}
+                    let active=presentation.active_tab is .Some(id) && tab.id==id
+                    v.row_at("tab",i,ui.Box {w:.Fixed(148.0),align:.Center}) {mut v=>
+                        chrome_nav_row(s,mut v,"select",title,title,t,sidebar_entry(s,ActionStyle {
+                            icon:.Some(.Globe),muted:!active,active,toggle:.Some(active),disabled:blocked
+                        }),false,.Browser(.Command {owner,kind:.Select,index:i}))
+                        if !blocked {
+                            v.on_key(.Left,ui.Mods {shift:true},.Browser(.Command {owner,kind:.Earlier,index:i}))
+                            v.on_key(.Right,ui.Mods {shift:true},.Browser(.Command {owner,kind:.Later,index:i}))
+                        }
+                        mirror_action(s,mut v,"close","Close tab",.X,t,.Close,i,blocked)
+                    }
+                }
+            }
+        }
+        mirror_action(s,mut v,"new","New tab",.Plus,t,.New,0,blocked)
+        if !s.workspace_phone {mirror_action(s,mut v,"dismiss","Close browser",.X,t,.ClosePanel,0,false)}
+    }
+}
+
+priv fn browser_address(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme) {
+    let b=s.browser
+    let owner=b.target()
+    let disabled=!b.can_operate(s.connection)
+    let active=b.active()
+    let tabs=b.commands.presentation.tabs
+    let index=active??tabs.len()
+    let m=control_metrics(s,v.width())
+    v.row("navigation",ui.Box {gap:m.unit,align:.Center,h:.Fixed(m.unit*10.0)}) {mut v=>
+        mirror_action(s,mut v,"back","Back",.ArrowLeft,t,.Back,index,disabled || index>=tabs.len() || !tabs[index].back)
+        mirror_action(s,mut v,"forward","Forward",.ArrowRight,t,.Forward,index,disabled || index>=tabs.len() || !tabs[index].forward)
+        mirror_action(s,mut v,"reload","Reload",.RefreshCw,t,.Reload,index,disabled || index>=tabs.len())
+        v.col("field",ui.Box {w:.Fill,justify:.Center}) {mut v=>
+            app_input(s,mut v,"address",s.catalog.text("Search or enter address"),b.address,t,
+                hero.Input {size:.Sm,secondary:true,disabled}) {move value=>.Browser(.Address {owner,value:move value})}
+            if !disabled {input_enter(mut v,"address",.Browser(.Command {owner,kind:.Navigate}))}
+        }
+    }
+}
+
+fn browser_view(s:Model,mut v:ui.View<Msg>,width:f32,phone:bool) {
+    let b=s.browser
+    let owner=b.target()
+    let t=if phone {phone_theme(s)} else {right_panel_theme(s)}
+    let m=control_metrics(s,v.width())
+    let side=m.unit*2.0
+    v.col("browser",ui.Box {
+        w:.Fixed(width),h:.Fill,pad:ui.Insets.xy(side,m.unit),gap:m.unit,
+        style:v.style(ui.Style {bg:.Some(hero.ink(t.background))})
+    }) {mut v=>
+        browser_tab_strip(s,mut v,t)
+        browser_address(s,mut v,t)
+        v.stack("viewport",ui.Box {w:.Fill,h:.Fill,align:.Center,justify:.Center,
+            style:v.style(ui.Style {bg:.Some(hero.ink(t.surface)),clip_children:true})}) {mut v=>
+            if b.frame(s.connection).is_some() {
+                if s.surface==.Desktop {
+                    if s.browser_image.lease==b.frame_lease && s.browser_image.texture is .Some(texture) {
+                        let top=m.unit*24.0+(if phone {44.0} else {0.0})
+                        let scale=std.f32.min((width-2.0*side)/texture.width,std.f32.max(1.0,v.height()-top)/texture.height)
+                        v.image("image",ui.Size {w:scale*texture.width,h:scale*texture.height},texture.image)
+                    }
+                } else {
+                    v.surface_styled("image",BROWSER_SLOT,.Fill,.Fill,v.style(ui.Style {}))
+                }
+            } else {
+                let text=if !b.available(s.connection) || s.connection.mirror.status=="unavailable" {
+                    s.catalog.text("Browser forwarding isn't set up on this desktop.")
+                } else if b.commands.presentation.tabs.is_empty() {s.catalog.text("No browser tab open")} else {s.catalog.text("Loading")}
+                hero.text(mut v,"status",text,t,hero.Text {muted:true,size:m.text_sm.size,align:.Center,width:.Fill})
+            }
+        }
+        if b.can_operate(s.connection) && b.frame(s.connection).is_some() {
+            v.on_input {move event=>receive_mirror_input(move event,owner)}
+            v.describe(0u8,s.catalog.text("Browser"))
+        } else {v.describe(ui.READ_ONLY,s.catalog.text("Browser"))}
+        if b.commands.failed || s.connection.mirror.failed {
+            hero.field_error(mut v,"error",s.catalog.text("Device operation failed."),t)
+        }
+    }
+}
+
+fn browser_drawer(s:Model,mut v:ui.View<Msg>) {
+    let width=std.f32.clamp(v.width()-32.0,1.0,480.0)
+    let close=Msg.Browser(.Command {owner:s.browser.target(),kind:.ClosePanel})
+    app_drawer(s,mut v,"browser-drawer",.Right,hero.Panel {
+        width,padding:0.0,gap:0.0,close_button:false
+    },move close) {mut v=>browser_view(s,mut v,width,false)}
+}

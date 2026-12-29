@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { chooseFolder, registerFolder } from "./project-session.mjs";
+import { chooseFolder, projectContext, registerFolder } from "./project-session.mjs";
 import { standalone } from "./host.mjs";
 import { makeRepository } from "./git-fixture.mjs";
 
@@ -47,7 +47,9 @@ await test("Wasm reviews, stages and commits the selected project and hostd repo
       await chooseFolder(page);
       await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
       await registerFolder(page, repository, () => press(page, "Add Project"));
+      await projectContext(page);
       await press(page, "Git");
+      await press(page, "Review Changes");
       const file = button(page, filename);
       await file.waitFor();
       const patch = procedure(page, "getGitDiff");
@@ -114,7 +116,7 @@ await test("the commit field stays editable across drawer widths and the keyboar
         await chooseFolder(page);
         await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
         await registerFolder(page, repository, () => press(page, "Add Project"));
-        await press(page, "Git");
+        await press(page, "Review changes");
         const file = button(page, filename);
         await file.waitFor();
         const input = page.getByRole("textbox", { name: "Commit message" });
@@ -222,7 +224,7 @@ await test("one real Git patch toggles split and unified without refetching and 
       await chooseFolder(page);
       await page.getByRole("textbox", { name: "Folder path on the server" }).fill(repository);
       await registerFolder(page, repository, () => press(page, "Add Project"));
-      await press(page, "Git");
+      await press(page, "Review changes");
       const diff = procedure(page, "getGitDiff");
       await press(page, filename);
       const text = (await (await diff).json()).result.diff;

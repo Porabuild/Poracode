@@ -96,7 +96,13 @@ test "compact Browser header identifies the active connection" {
     assert h.find(action).is_some()
     assert h.speak(action).contains("Connections")
     assert h.speak(label).contains("Fixture Mac")
-    assert h.speak("surface/workspace/body/mobile-page/surface/message").contains("Browser")
+    let body="surface/workspace/body/mobile-page"
+    assert h.speak("$body/header/title").contains("Browser")
+    assert h.speak("$body/browser/viewport/status").contains("Browser")
+    assert h.find("$body/browser/navigation/field/address/edit").is_some()
+    assert h.click("$body/header/back/action")
+    h.redraw()
+    assert h.model.mobile_pages.page==.None && !h.model.browser.requested
 }
 
 test "compact Terminal opens as a dedicated page and closes through Back" {
