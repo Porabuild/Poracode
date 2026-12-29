@@ -4,6 +4,7 @@
 
 typedef struct {
     bool done;
+    uint32_t status;
     GVariant *values;
 } Answer;
 
@@ -19,11 +20,20 @@ static void response(GDBusConnection *bus, const char *sender, const char *path,
     uint32_t status;
     GVariant *values;
     g_variant_get(parameters, "(u@a{sv})", &status, &values);
+    result->status = status;
     if (!status)
         result->values = values;
     else
         g_variant_unref(values);
     result->done = true;
+}
+
+static const char *request_phase(const char *method, bool response_seen) {
+    if (!strcmp(method, "CreateSession")) return "create a session";
+    if (!strcmp(method, "SelectDevices")) return "select input devices";
+    if (!strcmp(method, "SelectSources")) return "select monitors";
+    if (!strcmp(method, "Start")) return response_seen ? "authorize a session" : "start a session";
+    return response_seen ? "capture screenshot" : "request screenshot";
 }
 
 GVariant *cu_request(GDBusConnection *bus, const char *iface, const char *method, const char *path,
@@ -52,9 +62,10 @@ GVariant *cu_request(GDBusConnection *bus, const char *iface, const char *method
         args = g_variant_new("(sa{sv})", "", options);
     else
         args = g_variant_new("(oa{sv})", path, options);
+    GError *error = NULL;
     GVariant *reply =
         g_dbus_connection_call_sync(bus, PORTAL, DESKTOP, iface, method, args, G_VARIANT_TYPE("(o)"),
-                                    G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
+                                    G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
     if (reply) {
         const char *request;
         g_variant_get(reply, "(&o)", &request);
@@ -69,6 +80,14 @@ GVariant *cu_request(GDBusConnection *bus, const char *iface, const char *method
         }
         g_variant_unref(reply);
     }
+    if (!answer.values && !pc_cu_cancelled(token)) {
+        const char *message = error                ? error->message
+                              : !answer.done       ? "Portal request didn't receive a response"
+                              : answer.status == 1 ? "Portal request was cancelled"
+                                                   : "Portal request didn't succeed with no information";
+        cu_bus_error(token, "Wayland portal could not", request_phase(method, answer.done), message);
+    }
+    g_clear_error(&error);
     g_dbus_connection_signal_unsubscribe(bus, sub);
     g_main_context_pop_thread_default(context);
     g_main_context_unref(context);

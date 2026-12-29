@@ -161,6 +161,11 @@ bool cu_describe(CuTree *tree, uint32_t index, CuAttributes *a, bool live, uint6
 int32_t cu_apply(const CuTree *tree, uint32_t index, uint32_t action, const uint8_t *value, size_t len,
                  uint64_t token) {
     if (pc_cu_cancelled(token) || tree->window.pid != 30) return -1;
+    if (mode("number-only")) return CU_NON_NUMERIC;
+    if (mode("atspi-error")) return cu_diagnostic(token, CU_ATSPI_ERROR, "AT-SPI set text: offline");
+    if (mode("uia-error")) return cu_diagnostic(token, CU_UIA_ACTION, "Unavailable (0x80004005)");
+    if (mode("uia-read-only")) return cu_diagnostic(token, CU_UIA_WRITE, "Read only (0x80070005)");
+    if (mode("uia-pattern")) return cu_diagnostic(token, CU_UIA_PATTERN, "Missing (0x80004002)");
     if (index == 1 && action == CU_INVOKE && (mode("cancel-watch") || mode("cancel-observed"))) {
         fputs("mock-action-pending\n", stderr);
         fflush(stderr);

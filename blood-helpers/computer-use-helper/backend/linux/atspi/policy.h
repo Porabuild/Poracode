@@ -3,6 +3,7 @@
 #include "../../input.h"
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // The low word returned by org.a11y.atspi.Accessible.GetState.
 #define STATE_ACTIVE (1u << 1)
@@ -17,6 +18,21 @@ static inline bool cu_cacheable_reference(bool unique_bus, bool object_path, con
 }
 
 static inline bool cu_window_active(uint32_t state) { return (state & (STATE_ACTIVE | STATE_FOCUSED)) != 0; }
+
+static inline bool cu_numeric_value(const char *text, double (*parse)(const char *, char **), double *out) {
+    // Rust accepts signed decimal and IEEE spellings but rejects leading
+    // whitespace, hexadecimal extensions and a NaN payload.
+    if (!*text) return false;
+    const char *body = text + (*text == '+' || *text == '-');
+    if (text[strspn(text, "+-0123456789.eE")] && strcasecmp(body, "inf") && strcasecmp(body, "infinity") &&
+        strcasecmp(body, "nan"))
+        return false;
+    char *end;
+    double value = parse(text, &end);
+    if (*end) return false;
+    *out = value;
+    return true;
+}
 
 static inline uint32_t cu_focus_notes(bool grabbed) {
     return CU_SEMANTIC | (grabbed ? CU_FOCUS_CHANGED : CU_VERIFIED);

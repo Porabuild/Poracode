@@ -24,13 +24,17 @@ priv fn key_problem(keys: Vec<str>, index: u32) -> str {
     "Unsupported key: $key"
 }
 
+priv fn portal_refusal(code: i32, reason: str) -> Refusal {
+    Refusal { code: if code == -14 { "wayland_raw_input_unsupported" } else { "permission_denied" },
+        reason: reason.clone(),
+        hint: "Grant Poracode's Remote Desktop portal request and retry. The portal controls the real pointer and keyboard." }
+}
+
 priv fn input_refusal(code: i32, source: str) -> Refusal {
     match code {
         -2 => screen_locked(),
-        -3 => if source == "atspi" {
-            Refusal { code: "permission_denied", reason: "Wayland portal permission was denied.",
-                hint: "Grant Poracode's Remote Desktop portal request and retry. The portal controls the real pointer and keyboard." }
-        } else { permission_refusal(false) },
+        -3 => if source == "atspi" { portal_refusal(code,"Wayland portal permission was denied.") }
+            else { permission_refusal(false) },
         -5 => background_unavailable("The target app did not accept an in-app accessibility focus change."),
         -7 => background_unavailable("Windows background messages cannot reliably deliver modifier keys. Use an accessibility action or type_text for literal text."),
         -8 => Refusal { code: "secure_desktop", reason: "The interactive desktop is not the user's Default desktop.",
@@ -50,13 +54,11 @@ priv fn input_refusal(code: i32, source: str) -> Refusal {
                 hint: "Activate the target window manually and retry, or use background element actions." }
         } else if source == "cg" { background_unavailable("macOS declined the window activation request.") }
         else { background_unavailable("Focus did not reach the target window. The desktop may be locked or another secure surface may be active.") },
-        -18 | -19 | -20 => Refusal { code: "permission_denied",
-            reason: match code {
+        -18 | -19 | -20 => portal_refusal(code,match code {
                 -18 => "The Wayland portal did not grant both keyboard and pointer access.",
                 -19 => "The Wayland portal did not grant a monitor for coordinate input.",
                 _ => "The target coordinate is outside the monitors shared through the Wayland portal."
-            },
-            hint: "Grant Poracode's Remote Desktop portal request and retry. The portal controls the real pointer and keyboard." },
+            }),
         -21 => background_unavailable("The compositor declined the AT-SPI focus request."),
         -22 => Refusal { code: "wayland_raw_input_unsupported",
             reason: "The target window did not become active after the AT-SPI focus request.",

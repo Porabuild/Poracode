@@ -42,13 +42,14 @@ int main(void) {
     assert(before);
     printf("%lu %lu %lu\n", a, b, overlay);
     fflush(stdout);
-    int presses = 0, keys = 0, x = 0, y = 0;
+    int presses = 0, keys = 0, x = 0, y = 0, wheel = 0;
     for (;;) {
         while (XPending(d)) {
             XEvent e;
             XNextEvent(d, &e);
             if (e.type == ButtonPress) {
                 presses++;
+                if (e.xbutton.button >= 4 && e.xbutton.button <= 7) wheel = 10 * wheel + e.xbutton.button;
                 x = e.xbutton.x;
                 y = e.xbutton.y;
             }
@@ -70,7 +71,7 @@ int main(void) {
         assert(after);
         int steady = focus == b && before->x == after->x && before->y == after->y;
         XFree(after);
-        printf("%d %d %d %d %d\n", presses, keys, x, y, steady);
+        printf("%d %d %d %d %d %d\n", presses, keys, x, y, steady, wheel);
         fflush(stdout);
     }
     XFree(before);

@@ -76,7 +76,7 @@ priv fn monitor_once(b: Backend) needs { Desktop, std.sys.Clock, std.sys.Stdio }
 priv fn monitor(b: Backend) needs { Desktop, std.sys.Clock, std.sys.Stdio } {
     if wire.platform() != "darwin" { return }
     while !b.closing.load(.Acquire) {
-        let (active,paused) = b.guard.with { mut g => (g.active,g.paused && g.writable) }
+        let (active,paused) = b.guard.with { mut g => (g.active,g.paused) }
         if active || paused {
             let timeout: u64 = if active { 25000000 } else { 2000000000 }
             let _ = b.wake.recv_timeout(timeout)

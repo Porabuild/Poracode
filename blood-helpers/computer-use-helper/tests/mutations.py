@@ -16,6 +16,7 @@ import edges
 import guard_changes
 import mock_changes
 from fixtures import workspace
+from parity import obligations, read
 
 
 def fingerprint(data):
@@ -30,6 +31,17 @@ def test_names(helper):
                 raise ValueError(f"duplicate test name: {name}")
             tests[name] = path
     return tests
+
+
+def mock_test(name):
+    import guard_cases
+    import mock_host
+    import retirement
+
+    tests = [getattr(module, name) for module in (guard_cases, mock_host, retirement) if hasattr(module, name)]
+    if len(tests) != 1 or not callable(tests[0]):
+        raise ValueError(f"unknown or ambiguous mock scenario: {name}")
+    return tests[0]
 
 
 def cases(helper):
@@ -53,15 +65,7 @@ def cases(helper):
                 test_file = tests[test]
             elif kind == "mock":
                 test = prefix
-                test_file = (
-                    helper
-                    / "tests"
-                    / (
-                        "guard_cases.py"
-                        if test in ("guard_lifetime", "persistent_pause", "limits")
-                        else "mock_host.py"
-                    )
-                )
+                test_file = helper / "tests" / (mock_test(test).__module__ + ".py")
             else:
                 test = prefix
                 test_file = helper / "tests/darwin" / (test + adapters.extension(test))
@@ -116,13 +120,12 @@ def native(helper, output, test, mutated):
 
 
 def mock_image(helper, root, test, path, original, broken, mutated):
-    import guard_cases
     import mock_host
 
     binary = root / "mock"
     patch = (path.relative_to(helper), original, broken) if mutated else None
     mock_host.build(binary, patch)
-    run_test = getattr(guard_cases, test, None) or getattr(mock_host, test)
+    run_test = mock_test(test)
     try:
         run_test(binary)
     except AssertionError:
@@ -147,6 +150,8 @@ def receipt(helper, name, test, test_file, path, original, broken):
         dependencies.extend(
             ["tests/mock_host.py", "backend/mock/desktop.c", "backend/mock/guard.c", "backend/mock/fixture.h"]
         )
+        if test in ("abandoned_guard", "unread_guard", "congested_guard"):
+            dependencies.append("tests/guard_cases.py")
     if name.startswith("adapter."):
         dependencies.append("tests/darwin/expect.h")
     if test == "portable":
@@ -178,6 +183,7 @@ def run(output, pattern, resume=False):
             if previous["environment"] == metadata:
                 history = previous["killed"]
         checks = list(cases(helper))
+        bindings = obligations(read(helper / "evidence/ledger.json"))
         selected = [(name, *rest) for name, *rest in checks if re.search(pattern, name)]
         if not selected:
             raise ValueError("no mutation cases selected")
@@ -196,6 +202,7 @@ def run(output, pattern, resume=False):
         for case in selected:
             name, test, test_file, path, original, broken = case
             details = receipt(helper, name, test, test_file, path, original, broken)
+            details["obligations"] = bindings.get(name, [])
             if history.get(name) == details:
                 continue
             history.pop(name, None)

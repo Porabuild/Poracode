@@ -2,6 +2,7 @@
 #include "../keymap.h"
 #include "../../backend/linux/portal/coordinates.h"
 #include "../../backend/linux/atspi/policy.h"
+#include "../../backend/linux/x11/pointer.h"
 #include "../../backend/windows/policy.h"
 #include "../../capture/resize.h"
 #include "expect.h"
@@ -36,9 +37,17 @@ static void resize(void) {
 }
 
 static void coordinates(void) {
+    EXPECT(cu_pixel(-0.25) == 0 && cu_pixel(120.25) == 120 && cu_pixel(-0.5) == -1);
+    EXPECT(cu_pixel(1e40) == INT32_MAX && cu_pixel(-1e40) == INT32_MIN);
     CuPoint offset;
     CuRect window = {10, 20, 200, 100};
     CuRect area = {15, 25, 190, 90};
+    EXPECT(cu_frame_point(window, area, (CuPoint){40, 60}, &offset) && offset.x == 45 && offset.y == 65);
+    EXPECT(!cu_frame_point(window, area, (CuPoint){200, 60}, &offset));
+    EXPECT(!cu_frame_point(window, area, (CuPoint){9, 20}, &offset));
+    EXPECT(!cu_frame_point(window, (CuRect){INT32_MAX, 0, 100, 100}, (CuPoint){12, 21}, &offset));
+    EXPECT(cu_wheel_steps(-.25) == 1 && cu_wheel_steps(120.25) == 2 && cu_wheel_steps(-120) == 1);
+    EXPECT(!cu_wheel_steps(0) && cu_wheel_steps(1e40) == 100);
     EXPECT(cu_wgc_offset(window, area, 190, 90, &offset));
     EXPECT(offset.x == 5 && offset.y == 5);
     EXPECT(!cu_wgc_offset(window, area, 200, 100, &offset));
@@ -51,6 +60,11 @@ static void coordinates(void) {
     EXPECT(cu_stream_point(monitor, -100, 16.25, &x, &y) && x == 1820 && y == 16.25);
     EXPECT(!cu_stream_point(monitor, 0, 20, &x, &y));
     EXPECT(!cu_stream_point(monitor, -100, 1080, &x, &y));
+    CuPoint drag[] = {{30, 55}, {180, 90}};
+    EXPECT(cu_portal_coordinates(window, 199.875, 99.875, drag, 2));
+    EXPECT(!cu_portal_coordinates(window, 200, 1, NULL, 0));
+    window.width = 175;
+    EXPECT(!cu_portal_coordinates(window, 15, 20, drag, 2));
     EXPECT(cu_evdev(0) == 0x110 && cu_evdev(1) == 0x111 && cu_evdev(2) == 0x112);
 }
 
@@ -68,6 +82,17 @@ static void uri(void) {
 }
 
 static void accessibility(void) {
+    double value = 0;
+    EXPECT(cu_numeric_value("-0.125e2", strtod, &value) && value == -12.5);
+    EXPECT(cu_numeric_value("+.25", strtod, &value) && value == 0.25);
+    EXPECT(!cu_numeric_value("0x10", strtod, &value) && value == 0.25);
+    EXPECT(!cu_numeric_value(" 5", strtod, &value) && !cu_numeric_value("5 ", strtod, &value));
+    EXPECT(!cu_numeric_value("2.0z", strtod, &value) && !cu_numeric_value("", strtod, &value));
+    EXPECT(cu_numeric_value("inf", strtod, &value) && isinf(value));
+    EXPECT(cu_numeric_value("-Infinity", strtod, &value) && isinf(value) && value < 0);
+    EXPECT(cu_numeric_value("+NaN", strtod, &value) && isnan(value));
+    EXPECT(cu_numeric_value("1e400", strtod, &value) && isinf(value));
+    EXPECT(!cu_numeric_value("nan(1)", strtod, &value));
     EXPECT(cu_cacheable_reference(true, true, "/window"));
     EXPECT(!cu_cacheable_reference(false, true, "/window"));
     EXPECT(!cu_cacheable_reference(true, false, "window"));
@@ -95,6 +120,7 @@ static void accessibility(void) {
 }
 
 static void keyboard(void) {
+    EXPECT(cu_portal_keysym(0) && cu_portal_keysym(INT32_MAX) && !cu_portal_keysym(UINT32_MAX));
     uint32_t flags = 0;
     EXPECT(cu_ascii_virtual('a', &flags) == 'A' && !flags);
     EXPECT(cu_ascii_virtual('1', &flags) == '1' && !flags);

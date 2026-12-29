@@ -2,6 +2,7 @@
 
 import os
 import platform
+import shlex
 import subprocess as sp
 import sys
 import tempfile
@@ -14,6 +15,38 @@ from mock_host import Client
 
 ROOT = Path(__file__).resolve().parent
 WIN = platform.system() == "Windows"
+
+
+def linux_session(work, env):
+    flags = sp.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0", "json-c"], text=True)
+    test = work / "session"
+    sources = [
+        "tests/linux/session.c",
+        "backend/linux/atspi/tree.c",
+        "backend/linux/portal/token.c",
+        "backend/linux/portal/input.c",
+        "backend/linux/portal/request.c",
+        "host/tokens.c",
+        "elements/tree.c",
+    ]
+    sp.run(
+        [
+            "cc",
+            "-std=c11",
+            "-D_GNU_SOURCE",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            *(ROOT.parent / source for source in sources),
+            *shlex.split(flags),
+            "-lm",
+            "-o",
+            test,
+        ],
+        cwd=work,
+        check=True,
+    )
+    sp.run([test], env=env, cwd=work, timeout=5, check=True)
 
 
 @contextmanager
@@ -58,6 +91,7 @@ def isolated_platform(work):
     env.pop("XDG_RUNTIME_DIR", None)
     env.pop("XAUTHORITY", None)
     env.pop("DISPLAY", None)
+    linux_session(work, env)
     with sp.Popen(
         [
             "Xvfb",
@@ -113,23 +147,31 @@ def exercise(program, env, image):
                     key = c.result("press_key", {**data, "key": "a"})
                     assert key["delivery"]["delivered"] == "background"
 
-                    def expect(presses, x, y):
+                    def expect(presses, x, y, buttons):
                         until = time.monotonic() + 2
                         while True:
                             window.stdin.write(b"?")
                             window.stdin.flush()
                             observed = list(map(int, window.stdout.readline().split()))
-                            if observed == [presses, 1, x, y, 1]:
+                            if observed == [presses, 1, x, y, 1, buttons]:
                                 return
                             assert time.monotonic() < until, observed
                             time.sleep(0.02)
 
-                    expect(1, 30, 40)
+                    expect(1, 30, 40, 0)
                     drag = c.result(
                         "drag", {**data, "from_x": 30, "from_y": 40, "to_x": 140, "to_y": 20, "steps": 4}
                     )
                     assert drag["delivery"]["delivered"] == "background"
-                    expect(2, 140, 20)
+                    # Win32 starts a drag with MK_LBUTTON in the down message.
+                    expect(2, 140, 20, 1 if WIN else 0)
+                    if not WIN:
+                        wheel = c.result(
+                            "scroll", {**data, "x": 20, "y": 30, "scrollX": 120.25, "scrollY": -0.25}
+                        )
+                        assert wheel["delivery"]["delivered"] == "background"
+                        # X11 emits a detent for each started 120-unit interval, vertical first.
+                        expect(5, 20, 30, 477)
                     response = c.result("click", {"window": rows[other], "x": 30, "y": 40})
                     if WIN:
                         assert "chromium_synthetic_input_may_be_ignored" in response["delivery"]["notes"]
@@ -139,13 +181,21 @@ def exercise(program, env, image):
                         )
                         from windows_session import controls
 
-                        controls(window, c, rows[target], rows[other])
+                        native_failure = controls(window, c, rows[target], rows[other])
                     else:
                         assert response["refused"]["code"] == "background_unavailable"
+                        # The fixture has no executable bits and cannot launch an app.
+                        blocked = program.parent / "non-executable"
+                        blocked.write_bytes(b"")
+                        blocked.chmod(0o600)
+                        error = c.request("launch_app", {"app": str(blocked)})
+                        assert not error["ok"] and error["code"] == "internal", error
+                        native_failure = error["error"]
+                        assert native_failure == f"Failed to launch {blocked}: Permission denied (os error 13)"
                     assert c.result("shutdown") == {"shuttingDown": True}
                     helper.stdin.close()
                     assert helper.wait(timeout=5) == 0
-                    return capture["captureMethod"], click["delivery"]["route"]
+                    return capture["captureMethod"], click["delivery"]["route"], native_failure
                 finally:
                     if helper.poll() is None:
                         helper.kill()
@@ -170,7 +220,7 @@ def compare(images, reference=None):
         isolated_platform(Path(directory)) as pair,
     ):
         result = [exercise(*pair, image) for image in images]
-        assert result[0] == result[1]
+        assert result[0] == result[1], result
         print("matched background clicks, drag coordinates, keyboard, capture, overlay exclusion and focus")
         if reference:
             return rust_suite.run(reference, pair[1], directory, smoke=True)

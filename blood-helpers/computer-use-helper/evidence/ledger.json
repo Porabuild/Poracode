@@ -18,10 +18,17 @@
       "blood.version",
       "blood.display",
       "blood.client",
-      "blood.platform"
+      "blood.platform",
+      "adapter.off-console"
     ],
     "list_windows": ["mock.app-overlay", "blood.dedup", "blood.merge-title"],
-    "list_apps": ["blood.app", "mock.active-app", "blood.catalog-cap", "blood.catalog-cancel"],
+    "list_apps": [
+      "blood.app",
+      "mock.active-app",
+      "blood.catalog-cap",
+      "blood.catalog-cancel",
+      "blood.expired-catalog"
+    ],
     "get_window": ["blood.identity", "blood.title", "blood.leaf", "blood.single-array"],
     "get_window_state": [
       "blood.tree-limit",
@@ -44,9 +51,29 @@
       "mock.browser-tree",
       "mock.effect-early"
     ],
-    "press_key": ["blood.keyboard-mode", "blood.virtual", "blood.aliases"],
-    "type_text": ["blood.valid-unicode", "blood.keyboard-mode"],
-    "scroll": ["blood.scroll", "blood.pointer-scroll", "blood.wayland", "blood.wayland-note"],
+    "press_key": [
+      "blood.keyboard-mode",
+      "blood.virtual",
+      "blood.aliases",
+      "adapter.key-target",
+      "adapter.zero-keysym"
+    ],
+    "type_text": [
+      "blood.valid-unicode",
+      "blood.keyboard-mode",
+      "adapter.key-target",
+      "adapter.ax-current",
+      "adapter.zero-keysym"
+    ],
+    "scroll": [
+      "blood.scroll",
+      "blood.pointer-scroll",
+      "blood.wayland",
+      "blood.wayland-note",
+      "blood.wheel-fraction",
+      "adapter.wheel",
+      "adapter.portal-bounds"
+    ],
     "drag": ["blood.drag", "blood.drag-distance", "blood.negative-origin", "mock.click-boundary"],
     "launch_app": [
       "blood.launch",
@@ -55,7 +82,10 @@
       "blood.desktop-class",
       "blood.desktop-start",
       "blood.launch-visible",
-      "blood.launch-lane"
+      "blood.launch-lane",
+      "blood.bundle-dotfile",
+      "blood.windows-slash",
+      "adapter.bundle-alias"
     ],
     "find_elements": [
       "blood.result-limit",
@@ -66,7 +96,15 @@
       "blood.preorder"
     ],
     "invoke_element": ["mock.invoke", "blood.element-id", "blood.unobservable", "blood.toggle"],
-    "set_element_value": ["mock.window-scope", "blood.element-moved", "mock.snapshot-order"],
+    "set_element_value": [
+      "mock.window-scope",
+      "blood.element-moved",
+      "mock.snapshot-order",
+      "adapter.numeric",
+      "mock.uia-denial",
+      "mock.bus-error",
+      "adapter.special-value"
+    ],
     "locked_use_begin": [
       "blood.unsupported-platform",
       "blood.guard-thread",
@@ -75,17 +113,28 @@
       "mock.active",
       "mock.takeover",
       "mock.consume",
-      "mock.dim"
+      "mock.dim",
+      "mock.unconsumed",
+      "adapter.cleanup",
+      "adapter.cleanup-count"
     ],
     "locked_use_end": [
       "mock.abort-validation",
       "mock.end-outcome",
       "mock.abort",
-      "mock.relock-fence"
+      "mock.relock-fence",
+      "mock.queued-begin",
+      "blood.admit-burst"
     ],
     "locked_use_status": ["mock.last-end", "mock.pause-reopen", "mock.active"],
-    "cancel": ["mock.cancel", "mock.duplicate", "blood.u64-id"],
-    "shutdown": ["mock.shutdown", "mock.disconnect", "mock.line-boundary"]
+    "cancel": ["mock.cancel", "mock.duplicate", "blood.u64-id", "mock.congested"],
+    "shutdown": [
+      "mock.shutdown",
+      "mock.disconnect",
+      "mock.line-boundary",
+      "mock.recycle",
+      "mock.unread"
+    ]
   },
   "rustTests": {
     "src/backend/linux/apps.rs::accepts_dbus_activated_entries_and_builds_specific_launch_hints": [
@@ -364,7 +413,8 @@
     ],
     "src/backend/macos/locked_use/engine.rs::an_unlock_without_our_approval_is_relocked": [
       "blood.consume-proof",
-      "mock.consume"
+      "mock.consume",
+      "mock.unconsumed"
     ],
     "src/backend/macos/locked_use/engine.rs::an_unlocked_screen_is_left_alone": ["blood.unlocked"],
     "src/backend/macos/locked_use/engine.rs::cancellation_during_trigger_revokes_approval": [
@@ -533,12 +583,14 @@
     ],
     "src/backend/macos/mod.rs::launch_target_matches_only_the_requested_application": [
       "blood.launch-match",
-      "blood.launch-scope"
+      "blood.launch-scope",
+      "adapter.bundle-alias"
     ],
     "src/backend/macos/mod.rs::launch_target_rejects_paths_and_urls_outside_the_contract": [
       "blood.launch",
       "blood.launch-null",
-      "blood.no-url"
+      "blood.no-url",
+      "blood.bundle-dotfile"
     ],
     "src/backend/macos/mod.rs::scales_the_verification_region_into_capture_pixels": [
       "blood.crop",
@@ -552,7 +604,8 @@
     "src/backend/macos/session.rs::background_input_is_allowed_while_locked": ["blood.lock"],
     "src/backend/macos/session.rs::foreground_input_is_refused_only_while_locked": [
       "blood.lock",
-      "blood.session-block"
+      "blood.session-block",
+      "adapter.off-console"
     ],
     "src/backend/macos/session.rs::locked_sessions_annotate_passive_results": ["mock.locked-note"],
     "src/backend/macos/session.rs::probing_the_real_session_does_not_panic": [
@@ -753,7 +806,8 @@
     "src/host/dispatcher.rs::locked_use_begin_holds_the_input_lane_and_end_does_not": [
       "blood.lane",
       "blood.lock-lane",
-      "mock.abort"
+      "mock.abort",
+      "mock.queued-begin"
     ],
     "src/host/dispatcher.rs::locked_use_inputs_are_validated_before_the_backend_runs": [
       "blood.guard-thread",
@@ -821,7 +875,10 @@
       "blood.installed-id",
       "blood.catalog-merge"
     ],
-    "src/protocol/actions.rs::scroll_uses_camel_case_deltas": ["blood.scroll"],
+    "src/protocol/actions.rs::scroll_uses_camel_case_deltas": [
+      "blood.scroll",
+      "blood.wheel-fraction"
+    ],
     "src/protocol/keys.rs::function_and_numpad_keys": [
       "blood.numkey",
       "blood.function",

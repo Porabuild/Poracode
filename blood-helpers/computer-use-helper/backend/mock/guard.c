@@ -3,9 +3,13 @@
 #include "fixture.h"
 
 static atomic_bool lock_flag, initialized, stopped;
-static atomic_bool relocking, checked_session;
+static atomic_bool relocking, checked_session, stalled;
 
 uint32_t pc_cu_probe(void) {
+    if (atomic_load(&stalled)) {
+        for (int j = 0; j < 380; ++j)
+            tick();
+    }
     if (!atomic_exchange(&initialized, true)) {
         atomic_store(&lock_flag, mode("locked") || mode("guard") || mode("validation"));
         if (mode("validation")) {
@@ -52,6 +56,19 @@ int32_t pc_cu_guard_start(const uint8_t *a, size_t na, const uint8_t *b, size_t 
     return 1;
 }
 int32_t pc_cu_guard_trigger(uint64_t token) {
+    if (fault("wedged")) {
+        atomic_store(&stalled, true);
+        fputs("mock-trigger-pending\n", stderr);
+        fflush(stderr);
+        // Model a native call that ignores cancellation while holding the
+        // guard operation. Only the test supervisor can end this fixture.
+        for (;;)
+            tick();
+    }
+    if (fault("unexpected-unlock")) {
+        atomic_store(&lock_flag, false);
+        return 3;
+    }
     if (fault("field")) return 1;
     if (fault("occupied")) return 2;
     if (fault("takeover")) {

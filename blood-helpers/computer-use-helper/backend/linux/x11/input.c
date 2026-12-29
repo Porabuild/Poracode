@@ -1,4 +1,5 @@
 #include "../linux.h"
+#include "pointer.h"
 #include <X11/Xatom.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/XInput2.h>
@@ -19,7 +20,7 @@ static bool belongs(Display *d, Window child, const XTarget *w) {
     return false;
 }
 
-static bool active(Display *d, XTarget *w) {
+bool cu_xactive(Display *d, XTarget *w) {
     Window focus;
     int revert;
     if (XGetInputFocus(d, &focus, &revert) && belongs(d, focus, w)) return true;
@@ -48,7 +49,7 @@ int cu_xactivate(Display *d, XTarget *w, uint64_t token) {
         return CU_ACTIVATION_FAILED;
     XFlush(d);
     for (int j = 0; j < 50 && !pc_cu_cancelled(token); ++j) {
-        if (active(d, w)) return CU_SENT;
+        if (cu_xactive(d, w)) return CU_SENT;
         usleep(10000);
     }
     return CU_ACTIVATION_FAILED;
@@ -124,26 +125,31 @@ static bool button(Display *d, Window target, CuPoint pt, bool foreground, unsig
     return XSendEvent(d, target, False, press ? ButtonPressMask : ButtonReleaseMask, &ev);
 }
 
-static int pointer(Display *d, XTarget *w, const CuGesture *g, const CuPoint *path, size_t steps,
+static int pointer(Display *d, XTarget *w, const CuGesture *g, const CuPoint *points, size_t steps,
                    uint64_t token, CuReport *out) {
-    CuPoint start = g->start;
+    CuPoint start, path[200];
     bool fg = g->foreground;
+    if (steps > G_N_ELEMENTS(path) || !cu_frame_point(g->window.frame, w->outer, g->start, &start))
+        return CU_BAD_COORDINATE;
     if (!fg && !client_point(w, start)) return CU_DECORATION;
+    for (size_t j = 0; j < steps; ++j) {
+        if (!cu_frame_point(g->window.frame, w->outer, points[j], &path[j])) return CU_BAD_COORDINATE;
+        if (!fg && !client_point(w, path[j])) return CU_DECORATION;
+    }
     Window target = fg ? w->id : deepest(d, w->id, start);
     long masks = ButtonPressMask | ButtonReleaseMask;
     if (g->kind == CU_DRAG) masks |= ButtonMotionMask;
     if (!fg && !selects(d, target, masks)) return CU_CORE_EVENTS;
     out->target = (int64_t)target;
-    if (!motion(d, target, start, fg, false)) return CU_SEND_FAILED;
+    if (pc_cu_cancelled(token) || (fg && !cu_xactive(d, w)) || !motion(d, target, start, fg, false))
+        return CU_SEND_FAILED;
     if (g->kind == CU_DRAG) {
-        if (!fg)
-            for (size_t j = 0; j < steps; ++j)
-                if (!client_point(w, path[j])) return CU_DECORATION;
         if (!button(d, target, start, fg, 1, true)) return CU_SEND_FAILED;
         CuPoint last = start;
         int result = CU_SENT;
         for (size_t i = 0; i < steps; ++i) {
-            if (pc_cu_cancelled(token) || !motion(d, target, path[i], fg, true)) {
+            if (pc_cu_cancelled(token) || (fg && !cu_xactive(d, w)) ||
+                !motion(d, target, path[i], fg, true)) {
                 result = CU_SEND_FAILED;
                 break;
             }
@@ -155,15 +161,15 @@ static int pointer(Display *d, XTarget *w, const CuGesture *g, const CuPoint *pa
         return result;
     }
     for (int axis = 0; axis < (g->kind == CU_WHEEL ? 2 : 1); ++axis) {
-        int64_t delta = axis ? g->dx : g->dy;
+        double delta = axis ? g->dx : g->dy;
         unsigned number = g->button == 1 ? 3 : g->button == 2 ? 2 : 1;
         unsigned count = g->count;
         if (g->kind == CU_WHEEL) {
             number = (axis ? 6 : 4) + (delta >= 0);
-            count = (unsigned)MIN(100, (llabs(delta) + 119) / 120);
+            count = cu_wheel_steps(delta);
         }
         for (unsigned j = 0; j < count; ++j) {
-            if (pc_cu_cancelled(token)) return CU_SEND_FAILED;
+            if (pc_cu_cancelled(token) || (fg && !cu_xactive(d, w))) return CU_SEND_FAILED;
             bool press = button(d, target, start, fg, number, true);
             bool release = button(d, target, start, fg, number, false);
             if (!press || !release) return CU_SEND_FAILED;
@@ -183,7 +189,7 @@ int32_t pc_cu_send(const CuGesture *g, const uint8_t *title, size_t title_len, c
     (void)title_len;
     if (g->window.flags & CU_ATSPI) {
         if (!g->foreground) return CU_BACKGROUND;
-        if (g->kind == CU_ACTIVATE) return cu_atspi_focus(&g->window, token, out);
+        if (g->kind == CU_ACTIVATE) return cu_atspi_focus(&g->window, token, out, NULL);
         return cu_portal_input(g, text, text_len, keys, count, path, steps, token, out);
     }
     Display *d = cu_xopen();
@@ -201,9 +207,12 @@ int32_t pc_cu_send(const CuGesture *g, const uint8_t *title, size_t title_len, c
         if (g->kind != CU_ACTIVATE && !XTestQueryExtension(d, &e, &err, &major, &minor))
             result = CU_SEND_FAILED;
     }
-    if (!result && g->kind != CU_ACTIVATE && !pc_cu_cancelled(token)) {
+    if (!result && pc_cu_cancelled(token)) result = CU_SEND_FAILED;
+    if (!result && g->kind != CU_ACTIVATE) {
         if (g->kind == CU_TEXT || g->kind == CU_KEY)
             result = cu_xkey(d, &target, g, text, text_len, keys, count, token, out);
+        else if (g->foreground && !cu_xowner(d, &g->window, &target))
+            result = CU_GONE;
         else
             result = pointer(d, &target, g, path, steps, token, out);
     }

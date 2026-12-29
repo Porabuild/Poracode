@@ -13,12 +13,15 @@ priv fn validate_pointer(w: Window, action: str, p: Pointer) fails { Failure } {
     if pointer && !(win && w.info.flags & 1 != 0) { check_pointer(w.info.frame,action,p)? }
 }
 
+priv fn refresh_win32(w: Window, token: u64) -> Option<Window> needs { Desktop, Tokens, std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(50))
+    let rows = enumerate(false,w.info.id,token) ?? []
+    for candidate in rows { if same_generation(w,candidate) { return .Some(candidate.clone()) } }
+    .None
+}
+
 priv fn updated(w: Window, token: u64) -> Window needs { Desktop, Tokens, std.sys.Clock } {
-    if w.source == "win32" {
-        std.sys.Clock.sleep(std.time.millis(50))
-        let rows = enumerate(false,w.info.id,token) ?? []
-        for candidate in rows { if same_generation(w,candidate) { return candidate.clone() } }
-    }
+    if w.source == "win32" && refresh_win32(w,token) is .Some(row) { return row }
     w.clone()
 }
 
@@ -36,12 +39,15 @@ priv fn event(b: Backend, original: Window, action: str, i: Input, token: u64) -
         if security == -1 { fail stale_window() }
         if security != 0 { return refused(w,input_refusal(security,w.source)) }
     }
-    if win && i.foreground && pointer && w.info.flags & 1 != 0 {
+    // Activation can move any window. Project and sample from the live
+    // bounds, and never retry with the old rectangle if identity changed.
+    if win && i.foreground && pointer {
         let _ = raw_event(w,"activate_window",i,info,token) catch {
             Refusal { code, reason, hint } => return refused(w,Refusal { code, reason, hint }),
             Failure { code, message } => fail Failure { code, message }
         }
-        w = updated(w,token)
+        let .Some(current) = refresh_win32(w,token) else { check_cancel(token)?; fail stale_window() }
+        w = move current
         if w.info.flags & 1 != 0 { return refused(w,window_minimized()) }
         check_pointer(w.info.frame,action,i.pointer)?
     }

@@ -17,7 +17,9 @@ test "canonical input names and action enum spellings" {
     assert std.text.join(action_list(319),",") == "invoke,toggle,select,expand,collapse,set_value,click"
     assert std.text.join(action_list(3),",") == "invoke,toggle"
     assert std.text.join(actions,",") == "invoke,toggle,select,expand,collapse,set_value,scroll,context_menu,click"
+    let labels = ["Invoke","Toggle","Select","Expand","Collapse","SetValue","Scroll","ContextMenu","Click"]
     for j in 0..actions.len() {
+        assert action_label(actions[j]) == labels[j]
         let raw = "{\"window\":{\"id\":17},\"action\":\"${actions[j]}\",\"element_id\":\"s1:1\"}"
         assert action_mask(input_of("invoke_element",raw)?.operation) == (1u32 << j.to_u8())
     }

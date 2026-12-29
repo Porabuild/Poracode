@@ -17,6 +17,7 @@ from parity import (
     check_benchmarks,
     check_inventory,
     check_receipt,
+    check_reference,
     read,
     source_order,
 )
@@ -59,7 +60,15 @@ class WindowsRequests(unittest.TestCase):
 
         window.stdout.readline.side_effect = lambda: f"1 1 {current['presses']} 0 1 220\n".encode()
         client.result.side_effect = result
-        controls(window, client, target, chromium)
+        client.request.return_value = {
+            "ok": False,
+            "code": "permission_denied",
+            "error": "SetValue failed: denied",
+        }
+        self.assertEqual(controls(window, client, target, chromium), "SetValue failed: denied")
+        client.request.assert_called_once_with(
+            "set_element_value", {"window": target, "element_id": "s2:1", "value": "blocked"}
+        )
         invoked = [args[1] for args, _ in client.result.call_args_list if args[0] == "invoke_element"]
         self.assertEqual(
             invoked,
@@ -149,6 +158,27 @@ class Evidence(unittest.TestCase):
 
     def test_missing_rust_test(self):
         self.wrong_inventory("ledger.json", lambda d: d["rustTests"].popitem(), "stale rustTests")
+
+    def test_swapping_verified_obligations_fails(self):
+        def swap(ledger):
+            entries = ledger["rustTests"]
+            first = next(name for name in entries if name.endswith("::decodes_local_file_uris"))
+            second = next(name for name in entries if name.endswith("::a_native_toggle_is_judged_by_its_value"))
+            self.assertNotEqual(entries[first], entries[second])
+            entries[first], entries[second] = entries[second], entries[first]
+
+        self.wrong_inventory("ledger.json", swap, "stale mutation mapping")
+
+    def test_reference_requires_the_exact_module(self):
+        data = read(PROOF / "darwin.json")
+        tests = data["referenceTests"]["library"]
+        # A same-named test in another subsystem cannot satisfy this obligation.
+        index = next(j for j, name in enumerate(tests) if name.endswith("::never_retries_a_truncated_walk"))
+        tests[index] = next(
+            name for name in tests if name != tests[index] and name.endswith("::never_retries_a_truncated_walk")
+        )
+        with self.assertRaisesRegex(ValueError, "incomplete platform library tests"):
+            check_reference(data, "darwin")
 
     def test_missing_flag(self):
         self.wrong_inventory("ledger.json", lambda d: d["flags"].pop("--state-dir"), "stale flags")

@@ -1,6 +1,8 @@
 """Backpressure, timeouts and detached-client cleanup on the inert backend."""
 
+import json
 import os
+import platform
 import subprocess as sp
 import tempfile
 from contextlib import contextmanager
@@ -10,7 +12,7 @@ from mock_host import TARGET, Client, prove_mock, session
 
 
 @contextmanager
-def process(binary, mode):
+def process(binary, mode, guard="normal"):
     prove_mock(binary)
     with tempfile.TemporaryDirectory(prefix="cu-retire-") as home:
         env = {
@@ -19,6 +21,7 @@ def process(binary, mode):
             "USERPROFILE": home,
             "PORACODE_BASE_DIR": home,
             "CU_TEST_SCENARIO": mode,
+            "CU_TEST_GUARD": guard,
         }
         for key in ("SystemRoot", "WINDIR"):
             if key in os.environ:
@@ -56,6 +59,57 @@ def abandoned(binary):
         assert p.wait(timeout=4) == 3
 
 
+def abandoned_guard(binary):
+    from guard_cases import wait_trigger
+
+    with process(binary, "guard", "wedged") as p:
+        c = Client(p)
+        c.send("locked_use_begin", {"threadId": "thread"})
+        wait_trigger(p.stderr)
+        for _ in range(3):
+            assert c.request("hello")["code"] == "timeout"
+        # A stuck guard worker must not block recycling in the shutdown path.
+        try:
+            assert p.wait(timeout=4) == 3
+        except sp.TimeoutExpired as stuck:
+            raise AssertionError("guard operation blocked native worker recycling") from stuck
+
+
+def unread_guard(binary):
+    from guard_cases import wait_trigger
+
+    with process(binary, "guard", "wedged") as p:
+
+        def send(key, action, data):
+            line = json.dumps({"id": key, "action": action, "input": data})
+            p.stdin.write((line + "\n").encode())
+            p.stdin.flush()
+
+        send(1, "locked_use_begin", {"threadId": "thread"})
+        wait_trigger(p.stderr)
+        # A large error fills the output pipe before the timeouts. Neither
+        # the writer nor the guard operation can participate in shutdown.
+        send(2, "x" * (1024 * 1024), {})
+        for key in range(3, 6):
+            send(key, "hello", {})
+        try:
+            assert p.wait(timeout=3 * 3 + 4) == 3
+        except sp.TimeoutExpired as stuck:
+            raise AssertionError("an unread output pipe prevented recycling") from stuck
+
+
+def congested_guard(binary):
+    from guard_cases import wait_trigger
+
+    with process(binary, "guard", "wedged") as p:
+        c = Client(p)
+        first = c.send("locked_use_begin", {"threadId": "thread"})
+        wait_trigger(p.stderr)
+        for _ in range(2049):
+            c.send("type_text", {})
+        assert c.result("cancel", {"id": first})["cancelled"]
+
+
 def overload(binary):
     with session(binary) as c:
         first = c.send("type_text", {"window": TARGET, "text": "wait"})
@@ -67,12 +121,24 @@ def overload(binary):
         assert [r["id"] for r in replies] == requests
         assert all(r["ok"] and r["result"]["delivery"]["delivered"] == "background" for r in replies)
         assert c.result("hello")["protocolVersion"] == 4
+    with session(binary) as c:
+        first = c.send("type_text", {"window": TARGET, "text": "wait"})
+        # A large input backlog must not prevent a later cancellation.
+        requests = [c.send("type_text", {}) for _ in range(2049)]
+        assert c.result("cancel", {"id": first})["cancelled"]
+        assert c.reply(first)["code"] == "cancelled"
+        assert all(c.reply(k)["code"] == "invalid_input" for k in requests)
+        assert c.result("hello")["protocolVersion"] == 4
 
 
 def run(binary):
     closed_reader(binary)
     overload(binary)
     abandoned(binary)
+    if platform.system() == "Darwin":
+        abandoned_guard(binary)
+        unread_guard(binary)
+        congested_guard(binary)
     print("detached stdout, lossless admission, timeout isolation and recycling passed")
 
 

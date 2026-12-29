@@ -108,6 +108,18 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
 
 
+def obligations(mapping):
+    # Bind a successful mutation to the exact obligations it ran for. A
+    # subsequent reassignment invalidates that receipt, even when both
+    # mutation ids exist and both named tests passed.
+    by_case = {}
+    for group in ("rustTests", "flags", "actions"):
+        for item, cases in mapping[group].items():
+            for case in cases:
+                by_case.setdefault(case, []).append(f"{group}/{item}")
+    return {case: sorted(names) for case, names in by_case.items()}
+
+
 def check_changes(directory):
     import mutations
 
@@ -117,12 +129,14 @@ def check_changes(directory):
     known = {}
     for key, test, test_file, path, original, mutant in mutations.cases(HELPER):
         known[key] = mutations.receipt(HELPER, key, test, test_file, path, original, mutant)
-    if known != evidence["killed"]:
-        bad = sorted(
-            k for k in set(known) | set(evidence["killed"]) if known.get(k) != evidence["killed"].get(k)
-        )
+    recorded = {
+        key: {k: v for k, v in record.items() if k != "obligations"}
+        for key, record in evidence["killed"].items()
+    }
+    if known != recorded:
+        bad = sorted(k for k in set(known) | set(recorded) if known.get(k) != recorded.get(k))
         raise ValueError(f"missing or stale mutation evidence: {bad}")
-    return known
+    return evidence["killed"]
 
 
 def check_inventory(directory):
@@ -148,6 +162,10 @@ def check_inventory(directory):
             used.update(names)
     if used != killed.keys():
         raise ValueError("unreferenced mutation cases: " + str(sorted(killed.keys() - used)))
+    expected_cases = obligations(mapping)
+    stale = sorted(case for case, record in killed.items() if record.get("obligations") != expected_cases[case])
+    if stale:
+        raise ValueError(f"stale mutation mapping: {stale}")
     return len(expected["rustTests"]), len(killed)
 
 
@@ -249,8 +267,12 @@ def check_reference(data, system):
             continue
         if name == "leaves_minimized_pointer_validation_to_the_windows_backend" and own != "windows":
             continue
-        library.append(name)
-    if sorted(x.rsplit("::", 1)[-1] for x in tests["library"]) != sorted(library):
+        # A leaf name can be shared by independent tests in two modules.
+        module = Path(file).with_suffix("").parts[1:]
+        if module[-1] == "mod":
+            module = module[:-1]
+        library.append("::".join((*module, "tests", name)))
+    if sorted(tests["library"]) != sorted(library):
         raise ValueError("incomplete platform library tests")
     if sorted(protocol) != tests["protocol"] or sorted(integration) != tests["platform"]:
         raise ValueError("incomplete original integration tests")

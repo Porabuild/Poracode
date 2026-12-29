@@ -55,7 +55,7 @@ static inline bool cu_win_owner(const CuWindow *w) {
 }
 int32_t cu_keyboard(HWND hwnd, const CuGesture *, const uint8_t *, size_t, const uint32_t *, size_t, uint64_t,
                     CuReport *);
-int32_t cu_post(HWND, UINT, WPARAM, LPARAM);
+int32_t cu_post(const CuWindow *, HWND, UINT, WPARAM, LPARAM);
 bool cu_chromium(HWND);
 #ifdef __cplusplus
 }

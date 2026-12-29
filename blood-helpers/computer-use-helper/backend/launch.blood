@@ -15,12 +15,12 @@ priv fn scheme(app: str, windows: bool) -> bool {
 priv fn validate_launch(app: str, os: str) fails { Failure } {
     let win = os == "win32"
     let mac = os == "darwin"
-    if app.is_empty() || app.contains("\u{0}") || app.len() > 32768 {
+    if app.is_empty() || app.contains("\u{0}") || (!win && app.len() > 32768) {
         if win { fail invalid("app is required") }
         if mac { fail invalid("app must be a non-empty application name or absolute .app path") }
         fail invalid("app must be a non-empty executable name or absolute path")
     }
-    if app.starts_with("\\\\") || app.starts_with("//") {
+    if app.starts_with("\\\\") || (!win && app.starts_with("//")) {
         if mac { fail invalid("UNC paths are not supported on macOS") }
         fail invalid("UNC paths are not allowed for launch_app.")
     }
@@ -31,14 +31,18 @@ priv fn validate_launch(app: str, os: str) fails { Failure } {
     }
     if !mac && scheme(app,win) { fail invalid("URL schemes are not allowed for launch_app.") }
     if !win {
+        let leaf = ""
         for part in std.text.split(app,"/") {
             if part == ".." || (mac && (app == "." || app.starts_with("./"))) {
                 if mac { fail invalid("app paths may not contain relative path components") }
                 fail invalid("Parent traversal is not allowed for launch_app.")
             }
+            if mac && !part.is_empty() && part != "." { leaf = part.clone() }
         }
         if app.starts_with("/") {
-            if mac && !app.ends_with(".app") { fail invalid("absolute macOS application paths must end in .app") }
+            if mac && (leaf.len() <= 4 || !leaf.ends_with(".app")) {
+                fail invalid("absolute macOS application paths must end in .app")
+            }
             return
         }
     }
@@ -76,6 +80,17 @@ priv fn launch_matches(w: Window, app: str, os: str) -> bool {
     }
     matches_app(w,app) || (name == "terminal" && matches_app(w,"x-terminal-emulator")) ||
         ((name == "files" || name == "file manager") && matches_app(w,"xdg-open"))
+}
+
+priv fn bundle_path(app: str) -> str needs { Desktop } {
+    if !app.starts_with("/") { return "" }
+    let path = [0u8;4096]
+    let n = Desktop.bundle_path(app,mut path)
+    std.text.from_utf8_slice(path[0..n]) ?? ""
+}
+
+priv fn matches_target(w: Window, app: str, os: str, canonical: str) -> bool needs { Desktop } {
+    launch_matches(w,app,os) || (!canonical.is_empty() && (w.app == canonical || bundle_path(w.app) == canonical))
 }
 
 priv fn settle(move w: Window, token: u64) -> Window needs { Desktop, Tokens, std.sys.Clock } {
@@ -117,9 +132,10 @@ priv fn launch(input: Input, info: Session, token: u64) -> str needs { Desktop, 
     }
     let old: Set<i64> = Set.new()
     let pids: Set<u32> = Set.new()
+    let canonical = if os == "darwin" { bundle_path(app) } else { "" }
     for w in enumerate(false,0,token)? {
         let _ = old.insert(w.info.id)
-        if launch_matches(w,app,os) { let _ = pids.insert(w.info.pid) }
+        if os == "darwin" && matches_target(w,app,os,canonical) { let _ = pids.insert(w.info.pid) }
     }
     let hints = launch_hints(app)
     let started = false
@@ -136,7 +152,7 @@ priv fn launch(input: Input, info: Session, token: u64) -> str needs { Desktop, 
                 if os == "linux" && pid > 0 && !target.ends_with(".desktop") && w.info.pid == pid.to_u32() {
                     return launched(.Some(w.clone()),foreground,info.locked,os)
                 }
-                if !launch_matches(w,app,os) && !matches_hints(w,hints) { continue }
+                if !matches_target(w,app,os,canonical) && !matches_hints(w,hints) { continue }
                 if os == "darwin" {
                     if !old.contains(w.info.id) || !pids.contains(w.info.pid) {
                         return launched(.Some(settle(w.clone(),token)),foreground,info.locked,os)
@@ -152,8 +168,8 @@ priv fn launch(input: Input, info: Session, token: u64) -> str needs { Desktop, 
     if started { return launched(.None,foreground,info.locked,os) }
     let message = match os {
         "darwin" => "/usr/bin/open could not launch $app",
-        "win32" => "Unable to launch app: $app",
-        _ => "Failed to launch $app: No such file or directory (os error 2)"
+        "win32" => "Unable to launch app: ${input.app}",
+        _ => "Failed to launch $app: ${native_detail(token)}"
     }
     fail Failure { code: "internal", message }
 }

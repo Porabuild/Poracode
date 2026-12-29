@@ -1,4 +1,4 @@
-// Filesystem operations used by desktop-entry discovery. No shell is
+// Filesystem operations for application discovery and matching. No shell is
 // involved and a TryExec field is only checked, never executed.
 #include <stdint.h>
 #include <stdbool.h>
@@ -78,3 +78,20 @@ int64_t pc_cu_app_file(const uint8_t *name, size_t length, uint8_t *buffer, size
     return -1;
 }
 #endif
+
+uint64_t pc_cu_bundle_path(const uint8_t *app, size_t length, uint8_t *out, size_t capacity) {
+#ifdef __APPLE__
+    char name[PATH_MAX], resolved[PATH_MAX];
+    if (!path_text(app, length, name) || name[0] != '/' || !realpath(name, resolved)) return 0;
+    size_t n = strlen(resolved);
+    if (n > capacity) return 0;
+    memcpy(out, resolved, n);
+    return n;
+#else
+    (void)app;
+    (void)length;
+    (void)out;
+    (void)capacity;
+    return 0;
+#endif
+}

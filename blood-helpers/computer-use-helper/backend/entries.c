@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,9 +82,9 @@ uint64_t pc_cu_window_text(uint64_t handle, uint64_t index, int32_t field, uint8
 }
 
 int32_t pc_cu_launch(const uint8_t *app, size_t length, int32_t foreground, uint64_t token) {
-    if (!length || length > 32768 || memchr(app, 0, length)) return -1;
+    if (!length || length > INT_MAX || memchr(app, 0, length)) return -1;
     char *name = malloc(length + 1);
-    if (!name) return -1;
+    if (!name) return cu_diagnostic(token, -1, "out of memory");
     memcpy(name, app, length);
     name[length] = 0;
     int32_t status = cu_launch(name, foreground != 0, token);

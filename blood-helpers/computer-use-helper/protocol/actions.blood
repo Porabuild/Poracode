@@ -28,6 +28,33 @@ priv struct Input {
     locked: GuardOptions = GuardOptions {}
 }
 
+// Wire spelling and Rust diagnostic name, in the native mask's bit order.
+priv const ELEMENT_ACTIONS: [(str,str);9] = [
+    ("invoke","Invoke"), ("toggle","Toggle"), ("select","Select"),
+    ("expand","Expand"), ("collapse","Collapse"), ("set_value","SetValue"),
+    ("scroll","Scroll"), ("context_menu","ContextMenu"), ("click","Click")
+]
+
+priv fn action_list(mask: u32) -> Vec<str> {
+    let actions: Vec<str> = []
+    for i in 0..ELEMENT_ACTIONS.len() {
+        if mask & (1u32 << i.to_u8()) != 0 { actions.push(ELEMENT_ACTIONS[i].0.clone()) }
+    }
+    actions
+}
+
+priv fn action_mask(operation: str) -> u32 {
+    for j in 0..ELEMENT_ACTIONS.len() {
+        if ELEMENT_ACTIONS[j].0 == operation { return 1u32 << j.to_u8() }
+    }
+    0
+}
+
+priv fn action_label(operation: str) -> str {
+    for item in ELEMENT_ACTIONS { if item.0 == operation { return item.1.clone() } }
+    operation.clone()
+}
+
 priv struct Field {
     name: str, required: bool = false, nullable: bool = false
 }

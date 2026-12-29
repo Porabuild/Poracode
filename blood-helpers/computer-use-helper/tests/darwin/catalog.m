@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 
 extern void pc_cu_windows_free(uint64_t);
+extern uint64_t pc_cu_bundle_path(const uint8_t *, size_t, uint8_t *, size_t);
 
 static void directory(NSString *path) {
     EXPECT([NSFileManager.defaultManager createDirectoryAtPath:path
@@ -33,6 +34,17 @@ int main(void) {
         }
         EXPECT(composed && decomposed && ordinary);
         pc_cu_windows_free((uintptr_t)rows);
+        // This fixture runs under a private temporary directory. Resolve a
+        // bundle alias without starting an application.
+        EXPECT(symlink("Other.app", "apps/Alias.app") == 0);
+        const char *alias = [[NSFileManager.defaultManager.currentDirectoryPath
+            stringByAppendingPathComponent:@"apps/Alias.app/"] fileSystemRepresentation];
+        char canonical[PATH_MAX];
+        uint8_t bytes[PATH_MAX];
+        EXPECT(realpath("apps/Other.app", canonical));
+        size_t n = pc_cu_bundle_path((const uint8_t *)alias, strlen(alias), bytes, sizeof(bytes));
+        EXPECT(n == strlen(canonical) && !memcmp(canonical, bytes, n));
+        EXPECT(!pc_cu_bundle_path((const uint8_t *)alias, strlen(alias), bytes, n - 1));
         EXPECT(cu_browser("apps/Other.app") == 0);
         EXPECT(cu_browser("Plain executable") == -1);
         directory(@"Arc Welder.app/Contents/Frameworks/Ordinary.framework");

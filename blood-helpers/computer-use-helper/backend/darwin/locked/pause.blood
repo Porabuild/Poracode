@@ -41,13 +41,20 @@ priv fn save_pause(b: Backend, reason: str, now: u64) needs { Desktop } {
 }
 
 priv fn check_pause(b: Backend) needs { Desktop, std.sys.Clock } {
-    let paused = b.guard.with { mut g => g.paused && g.writable }
+    let paused = b.guard.with { mut g => g.paused }
     if !paused { return }
     let locked_now = probe(b.persistent).locked
+    if locked_now { return }
+    // The record may have been repaired since startup. Reconfirm compatibility
+    // under the operation lock before either clearing or resuming.
+    let compatible = !b.persistent || read_pause().is_some()
     let now = wall_ms()
-    let clear = b.guard.with { mut g => should_resume(g,now,locked_now) }
+    let clear = b.guard.with { mut g =>
+        g.writable = compatible
+        should_resume(g,now,locked_now)
+    }
     if clear {
-        if b.persistent && (read_pause().is_none() || Desktop.write_pause("") == 0) { return }
+        if b.persistent && Desktop.write_pause("") == 0 && read_pause().is_none() { return }
         b.guard.with { mut g => resume(mut g) }
     }
 }

@@ -8,7 +8,7 @@ priv fn normalized(q: Query) -> Query {
 }
 
 priv fn matches_node(n: Node, q: Query) -> bool {
-    if !q.role.is_empty() && canonical_role(n.role) != q.role { return false }
+    if !q.role.is_empty() && n.role != q.role { return false }
     if !q.automation.is_empty() && n.automation != q.automation { return false }
     if !q.name.is_empty() && !ascii_lower(n.name).contains(q.name) { return false }
     q.text.is_empty() || ascii_lower("${n.name} ${n.value}").contains(q.text)

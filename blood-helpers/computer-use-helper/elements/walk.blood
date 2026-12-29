@@ -7,15 +7,6 @@ priv struct Attributes {
     parent: u32 = std.u32.MAX, depth: u32 = 0
 }
 
-priv fn action_list(mask: u32) -> Vec<str> {
-    let actions: Vec<str> = []
-    let names = ["invoke","toggle","select","expand","collapse","set_value","scroll","context_menu","click"]
-    for i in 0..names.len() {
-        if mask & (1u32 << i.to_u8()) != 0 { actions.push(names[i].clone()) }
-    }
-    actions
-}
-
 priv fn node_field(handle: u64, index: u32, mut buffer: Vec<u8>) -> str needs { Desktop } {
     let n = Desktop.node_field(handle,index,mut buffer.slice_mut(0,buffer.len()))
     if n > buffer.len() {

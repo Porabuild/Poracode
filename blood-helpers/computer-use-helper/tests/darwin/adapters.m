@@ -5,8 +5,29 @@
 #import "../../backend/darwin/ax_window.m"
 #import "../../backend/darwin/locked/consent.m"
 #import "../../backend/darwin/locked/brightness.m"
-#import "../../backend/darwin/input.m"
 #include "expect.h"
+
+// No event leaves this process, even if a test accidentally selects HID.
+static unsigned sent;
+static int interrupted;
+static void record(pid_t pid, CGEventRef event) {
+    EXPECT(pid == 42 || pid == 0);
+    EXPECT(CGEventGetType(event) == (sent % 2 == 0 ? kCGEventKeyDown : kCGEventKeyUp));
+    ++sent;
+}
+#define CGEventPost(tap, event) record(0, event)
+#define CGEventPostToPid(pid, event) record(pid, event)
+#define cu_owner(window) (sent < 2 || interrupted != CU_GONE)
+#define cu_screen_locked() (sent >= 2 && interrupted == CU_LOCKED)
+#define cu_focused_window(window, title) ((void)(title), sent < 2 || interrupted != CU_FOCUS)
+#define cu_frontmost(window) (sent < 2 || interrupted != CU_ACTIVATION_FAILED)
+#import "../../backend/darwin/input.m"
+#undef cu_frontmost
+#undef cu_focused_window
+#undef cu_screen_locked
+#undef cu_owner
+#undef CGEventPostToPid
+#undef CGEventPost
 
 extern bool cu_trigger_event(CGEventType, int64_t, int64_t);
 extern bool cu_can_relock(void);
@@ -120,11 +141,31 @@ static void event_test(void) {
     EXPECT(cu_keycode(CU_NAMED + 20, &code, &mods) && code == 24 && (mods & CU_SHIFT));
 }
 
+static void interrupted_keyboard(void) {
+    // The target vanishes between chunks. Release the first key and stop.
+    const uint8_t text[] = "12345678901234567890do not send";
+    CuGesture g = {.window = {.id = 123, .pid = 42}, .kind = CU_TEXT};
+    CuReport out = {0};
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    EXPECT(source);
+    for (g.foreground = 0; g.foreground <= 1; ++g.foreground) {
+        const int events[] = {CU_GONE, CU_FOCUS, CU_LOCKED, CU_ACTIVATION_FAILED};
+        for (size_t j = 0; j < (g.foreground ? 4u : 2u); ++j) {
+            sent = 0;
+            interrupted = events[j];
+            int status = keyboard(&g, @"Editor", source, text, sizeof(text) - 1, NULL, 0, 0, &out);
+            EXPECT(sent == 2 && status == (interrupted == CU_ACTIVATION_FAILED ? CU_FOCUS : interrupted));
+        }
+    }
+    CFRelease(source);
+}
+
 int main(void) {
     @autoreleasepool {
         guard_decisions();
         image_test();
         event_test();
+        interrupted_keyboard();
         puts("signing, entropy, trigger, event metadata and synthetic CG images passed");
     }
     return 0;

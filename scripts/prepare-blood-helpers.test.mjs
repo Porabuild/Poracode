@@ -425,6 +425,40 @@ else:
   ]);
 });
 
+void test("computer-use reference and contract edits qualify the Blood helper", () => {
+  for (const path of [
+    "native/computer-use-helper/src/host/dispatcher.rs",
+    "native/computer-use-helper/tests/protocol_roundtrip.rs",
+    "scripts/prepare-computer-use-helper.mjs",
+    "src/shared/contracts/computerUse.ts",
+  ]) {
+    assert.equal(affectsBloodHelpers([path]), true, path);
+  }
+  for (const path of [
+    "native/computer-use-helper-other/src/lib.rs",
+    "scripts/prepare-computer-use-helper-preview.mjs",
+    "src/shared/contracts/computerUse.test.ts",
+  ]) {
+    assert.equal(affectsBloodHelpers([path]), false, path);
+  }
+});
+
+void test("computer-use qualification runs on the Nightly inputs before signing", () => {
+  const { steps } = parse(readFileSync(".github/workflows/_blood-helpers.yml", "utf8")).jobs
+    .helpers;
+  const stage = steps.findIndex((step) => step.run?.includes("computer-use-helper/stage.py"));
+  const verify = steps.findIndex((step) =>
+    step.run?.includes("computer-use-helper/tests/test_evidence.py"),
+  );
+  const sign = steps.findIndex((step) => step.run?.includes("sign-mac-execd.mjs"));
+  assert(stage >= 0 && verify > stage && sign > verify);
+  assert.equal(steps[stage].if, undefined);
+  assert.doesNotMatch(steps[stage].run, /inputs\.release/u);
+  assert.match(steps[stage].run, /--verify --receipt/u);
+  assert.equal(steps[verify].if, undefined);
+  assert.match(steps[verify].run, /check_parity\.py --recorded --platform darwin computer-use/u);
+});
+
 void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS slices only on relevant changes", () => {
   for (const path of [
     "blood-helpers/execd/main.blood",

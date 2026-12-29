@@ -321,18 +321,46 @@ def cancel_observation(binary):
             assert answer["ok"] and answer["result"]["delivery"]["verified"] == expected, answer
 
 
+def action_errors(binary):
+    for mode, code, error in (
+        ("uia-read-only", "permission_denied", "SetValue failed: Read only (0x80070005)"),
+        ("uia-pattern", "internal", "ValuePattern unavailable: Missing (0x80004002)"),
+        ("atspi-error", "internal", "AT-SPI set text: offline"),
+    ):
+        with session(binary, mode) as c:
+            data = {"window": TARGET}
+            (edit,) = c.result("find_elements", {**data, "role": "edit"})["elements"]
+            reply = c.request("set_element_value", {**data, "element_id": edit["id"], "value": "new"})
+            assert reply == {"id": c.identity, "ok": False, "code": code, "error": error}, reply
+    with session(binary, "number-only") as c:
+        (edit,) = c.result("find_elements", {"window": TARGET, "role": "edit"})["elements"]
+        reply = c.result("set_element_value", {"window": TARGET, "element_id": edit["id"], "value": "0x10"})
+        assert reply["refused"]["code"] == "capability_unavailable"
+        assert "non-numeric value assignment" in reply["refused"]["reason"]
+    with session(binary, "uia-error") as c:
+        (button,) = c.result("find_elements", {"window": TARGET, "role": "button"})["elements"]
+        reply = c.result("invoke_element", {"window": TARGET, "element_id": button["id"]})
+        assert reply["refused"] == {
+            "code": "element_action_unsupported",
+            "reason": "UI Automation could not perform Invoke: Unavailable (0x80004005)",
+            "hint": "Refresh the accessibility tree and check the element's actions, or use a coordinate click.",
+        }
+
+
 def test(binary):
     elements(binary)
+    action_errors(binary)
     lanes(binary)
     if platform.system() == "Darwin":
         observations(binary)
         cancel_observation(binary)
         page_polling(binary)
-        from guard_cases import guard_lifetime, limits, persistent_pause
+        import guard_cases
 
-        guard_lifetime(binary)
-        limits(binary)
-        persistent_pause(binary)
+        guard_cases.guard_lifetime(binary)
+        guard_cases.unexpected_unlock(binary)
+        guard_cases.limits(binary)
+        guard_cases.persistent_pause(binary)
 
 
 if __name__ == "__main__":

@@ -42,7 +42,8 @@ enum {
 typedef struct {
     CuWindow window;
     CuPoint start;
-    int32_t dx, dy;
+    // Wayland accepts continuous axes. Other APIs quantize at the call site.
+    double x, y, dx, dy;
     uint32_t kind, foreground, button, count, modifiers;
 } CuGesture;
 

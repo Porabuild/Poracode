@@ -4,12 +4,13 @@ priv fn serve(b: Backend) -> u8 needs { Desktop, Tokens, childio.Input, std.sys.
     let requests = std.sync.Mutex.new(Registry {})
     let input = std.sync.Channel.new<bool>(1)
     let passive = std.sync.Channel.new<bool>(1)
-    let replies = std.sync.Channel.new<str>(16)
+    let replies = std.sync.Channel.new<Reply>(16)
     let jobs = std.sync.Channel.new<Job>(4)
     let input_done = std.sync.Channel.new<Completed>(4)
     let passive_done = std.sync.Channel.new<Completed>(4)
     let work = Work { jobs, input: input_done, passive: passive_done }
-    let s = Host { input, passive, replies, requests, budget: std.sync.Semaphore.new(REPLY_BYTES),
+    let s = Host { input, passive, replies, requests, guard_epoch: b.epoch,
+        budget: std.sync.Semaphore.new(REPLY_BYTES),
         outstanding: std.sync.Atomic.new<u64>(0), broken: std.sync.Atomic.new<bool>(false),
         abandoned: std.sync.Atomic.new<u64>(0) }
     let startup = Tokens.new()

@@ -2,6 +2,13 @@
 
 P = "backend/darwin/locked/"
 CASES = [
+    ("congested", "congested_guard", "host/lanes", "if state.active.lookup(id)", "if state.active.len() > 2048 { false } else if state.active.lookup(id)"),
+    ("queued-begin", "guard_lifetime", "host/lanes", "job.token, job.guard_epoch", "job.token, b.epoch.load(.Acquire)"),
+    ("unconsumed", "unexpected_unlock", P + "attempt", "status == 3 && !probe", "status == 4 && !probe"),
+    ("recycle", "abandoned_guard", "host/lanes", "s.abandoned.fetch_add(1, .AcqRel) >= 2", "s.abandoned.fetch_add(1, .AcqRel) >= 3"),
+    ("unread", "unread_guard", "host/stdio", "    Tokens.exit(3)\n}", "    if s.broken.load(.Acquire) { Tokens.exit(3) }\n}"),
+    ("uia-denial", "action_errors", "protocol/element_refusals", 'code: "permission_denied"', 'code: "internal"'),
+    ("bus-error", "action_errors", "protocol/element_refusals", '-3 => fail Failure { code: "internal"', '-3 => fail Failure { code: "invalid_input"'),
     ("first-effect", "cancel_observation", "elements/action", "let sample_token: u64 = 0", "let sample_token: u64 = token"),
     (
         "stop-poll",
@@ -53,7 +60,7 @@ CASES = [
     ("click-boundary", "elements", "host/input", "if pointer && !(win", "if !pointer && !(win"),
     ("window-scope", "elements", "elements/cache", "history.id != w.id", "history.id == w.id"),
     ("node-cycle", "elements", "elements/tree.c", "if (cu_same(tree->items[at].object, object))", "if (!cu_same(tree->items[at].object, object))"),
-    ("snapshot-order", "elements", "elements/walk", "1u32 << i.to_u8()", "2u32 << i.to_u8()"),
+    ("snapshot-order", "elements", "protocol/actions", "1u32 << i.to_u8()", "2u32 << i.to_u8()"),
     ("unknown-snapshot", "elements", "host/observe", "return refused(w,stale_snapshot())", "return refused(w,window_minimized())"),
     ("cancel", "lanes", "host/stdio", "let stopped = cancel_request(s, id)", "let stopped = !cancel_request(s, id)"),
     ("duplicate", "lanes", "host/lanes", 'fail invalid("request id $id is already active")', "fail stale_window()"),

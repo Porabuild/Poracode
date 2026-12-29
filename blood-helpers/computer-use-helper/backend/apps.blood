@@ -43,6 +43,10 @@ priv fn catalog_fresh(c: Catalog, now: u64) -> bool {
     if c.loaded is .Some(at) { now.saturating_sub(at) < 600000 } else { false }
 }
 
+priv fn search_catalog(c: Catalog, query: str, now: u64) -> Vec<App> {
+    if catalog_fresh(c,now) { catalog_matches(c.entries,query) } else { [] }
+}
+
 priv fn install_catalog(mut c: Catalog, started: u64, now: u64, move entries: Vec<App>, stopped: bool) {
     // A cancelled OS scan can return no rows, skipping both per-row checks.
     // Never let that partial result suppress a pending list_apps query.
@@ -106,7 +110,8 @@ priv fn list_apps(b: Backend, query: str, token: u64) -> str needs { Desktop, To
         running.retain { app => app_contains(app,q) }
         load_catalog(b.catalog, token)
         check_cancel(token)?
-        let installed = b.catalog.with { mut c => catalog_matches(c.entries,q) }
+        let now = wire.milliseconds()
+        let installed = b.catalog.with { mut c => search_catalog(c,q,now) }
         running = merge_apps(move running,move installed)
     }
     let w = std.json.Writer.new()

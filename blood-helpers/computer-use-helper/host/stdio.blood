@@ -7,7 +7,10 @@ priv fn submit(s: Host, move r: Request) needs { Tokens } fails { Failure } {
         enqueue_reply(s,success(r.id, "{\"cancelled\":$stopped,\"id\":$id}"))
         return
     }
-    register(s,move r)?
+    // A turn end can overtake a begin that is still in the input queue.
+    // UPSTREAM(blood/mutex-block-expand): sample before the fallible mutex callback.
+    let epoch = if r.action == "locked_use_begin" { current_epoch(s.guard_epoch) } else { 0u64 }
+    register(s,move r,epoch)?
 }
 
 priv fn receive(s: Host, line: str) -> bool needs { Tokens } {
@@ -54,28 +57,46 @@ priv fn read_loop(s: Host) -> u8 needs { childio.Input, Tokens, std.sys.Stdio } 
 // budget alone. Release its permits even on a write failure or peer exit.
 priv const REPLY_BYTES: u64 = 67108864
 
-priv fn enqueue_reply(s: Host, move line: str) {
-    if s.broken.load(.Acquire) { return }
+priv fn framed_reply(move line: str, recycle: bool) -> Reply {
     line.push("\n")
-    let bytes = std.num.min(line.len(),REPLY_BYTES)
-    s.budget.acquire(bytes)
-    if s.replies.send(move line).is_err() { s.budget.release(bytes) }
+    Reply { line: move line, recycle }
 }
 
-priv fn written(s: Host, size: u64) {
+priv fn enqueue_reply(s: Host, move line: str) {
+    if s.broken.load(.Acquire) { return }
+    let reply = framed_reply(move line,false)
+    let bytes = std.num.min(reply.line.len(),REPLY_BYTES)
+    s.budget.acquire(bytes)
+    if s.replies.send(move reply).is_err() { s.budget.release(bytes) }
+}
+
+// Give a healthy writer a chance to flush the final timeout. Never take
+// a budget permit or wait on stdout here. The guard relocks on parent EOF
+// even if a wedged native call also holds the guard operation.
+priv fn recycle_after(s: Host, move line: str) needs { Tokens, std.sys.Clock } {
+    if !s.broken.load(.Acquire) && line.len() < 4096 {
+        let _ = s.replies.try_send(framed_reply(move line,true))
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    Tokens.exit(3)
+}
+
+priv fn written(s: Host, size: u64, recycle: bool) needs { Tokens } {
+    if recycle { Tokens.exit(3); return }
     s.budget.release(size)
     let _ = s.outstanding.fetch_sub(1,.AcqRel)
 }
 
 priv fn writer(s: Host) needs { std.sys.Stdio, Tokens } {
     loop {
-        let line = s.replies.recv() catch { std.sync.ChannelClosed { .. } => break }
-        let bytes = std.num.min(line.len(),REPLY_BYTES)
-        defer written(s,bytes)
+        let reply = s.replies.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let bytes = std.num.min(reply.line.len(),REPLY_BYTES)
+        defer written(s,bytes,reply.recycle)
         if s.broken.load(.Acquire) { continue }
-        std.sys.Stdio.write_out_no_sigpipe(line) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.write_out_no_sigpipe(reply.line) catch { std.sys.IoError { .. } => {
             s.broken.store(true, .Release)
             s.requests.with { mut state =>
+                state.disconnected = true
                 for token in state.active.values_view() { Tokens.cancel(token) }
             }
         } }

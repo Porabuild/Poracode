@@ -31,8 +31,24 @@ GDBusConnection *cu_access_bus(void) {
 
 GVariant *cu_call(GDBusConnection *c, const Accessible *node, const char *iface, const char *method,
                   GVariant *parameters, const char *reply) {
-    return g_dbus_connection_call_sync(c, node->name, node->path, iface, method, parameters,
-                                       G_VARIANT_TYPE(reply), G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
+    return cu_action_call(c, node, iface, method, parameters, reply, 0, NULL);
+}
+
+GVariant *cu_action_call(GDBusConnection *c, const Accessible *node, const char *iface, const char *method,
+                         GVariant *parameters, const char *reply, uint64_t token, const char *phase) {
+    if (token && pc_cu_cancelled(token)) {
+        if (parameters) g_variant_unref(g_variant_ref_sink(parameters));
+        return NULL;
+    }
+    GError *error = NULL;
+    GVariant *response = g_dbus_connection_call_sync(c, node->name, node->path, iface, method, parameters,
+                                                     G_VARIANT_TYPE(reply), G_DBUS_CALL_FLAGS_NONE, 500, NULL,
+                                                     phase ? &error : NULL);
+    if (error) {
+        cu_bus_error(token, "AT-SPI", phase, error->message);
+        g_error_free(error);
+    }
+    return response;
 }
 
 GVariant *cu_property(GDBusConnection *c, const Accessible *node, const char *iface, const char *key) {

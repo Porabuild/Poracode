@@ -17,6 +17,8 @@ typedef struct {
 GDBusConnection *cu_access_bus(void);
 GVariant *cu_call(GDBusConnection *, const Accessible *, const char *, const char *, GVariant *,
                   const char *);
+GVariant *cu_action_call(GDBusConnection *, const Accessible *, const char *, const char *, GVariant *,
+                         const char *, uint64_t token, const char *phase);
 GVariant *cu_property(GDBusConnection *, const Accessible *, const char *, const char *);
 char *cu_string(GDBusConnection *, const Accessible *, const char *, const char *);
 char *cu_role(GDBusConnection *, const Accessible *);

@@ -6,7 +6,9 @@
 #include "guard.h"
 #include <unistd.h>
 
-static AXUIElementRef marked;
+// Keep the owner of our write. The system can replace the field itself
+// while handling the request.
+static AXUIElementRef marked_app;
 enum { FIELD_MISSING = 1, FIELD_OCCUPIED = 2, INTERRUPTED = 3 };
 
 typedef struct {
@@ -26,7 +28,7 @@ static bool unique_user(Candidates found) {
     return found.user_count == 1;
 }
 
-static Candidates inspect(AXUIElementRef app, uint64_t token) {
+static Candidates inspect(AXUIElementRef app, uint64_t token, bool clearing) {
     struct Entry {
         AXUIElementRef node;
         unsigned depth;
@@ -36,7 +38,9 @@ static Candidates inspect(AXUIElementRef app, uint64_t token) {
     Candidates found = {0};
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2;
     for (size_t j = 0; j < count; ++j) {
-        if (cu_interrupted(token) || NSProcessInfo.processInfo.systemUptime >= deadline) break;
+        if ((clearing ? !cu_guard_alive() : cu_interrupted(token)) ||
+            NSProcessInfo.processInfo.systemUptime >= deadline)
+            return (Candidates){0};
         AXUIElementRef node = queue[j].node;
         NSString *identifier = cu_attr(node, @"AXIdentifier");
         if ([identifier isEqual:@"UserPasswordTextField"]) {
@@ -102,7 +106,7 @@ static int present(AXUIElementRef app, uint64_t token) {
     bool revealed = false;
     while (NSProcessInfo.processInfo.systemUptime < deadline) {
         if (cu_interrupted(token) || !cu_screen_locked()) return INTERRUPTED;
-        Candidates found = inspect(app, token);
+        Candidates found = inspect(app, token, false);
         AXUIElementRef field = choose(found);
         if (field) {
             id count = cu_attr(field, @"AXNumberOfCharacters");
@@ -110,7 +114,7 @@ static int present(AXUIElementRef app, uint64_t token) {
             if (!cu_screen_locked() || cu_interrupted(token)) return INTERRUPTED;
             if (AXUIElementSetAttributeValue(field, CFSTR("AXValue"), CFSTR("-")) != kAXErrorSuccess)
                 return FIELD_MISSING;
-            marked = (AXUIElementRef)CFRetain(field);
+            marked_app = (AXUIElementRef)CFRetain(app);
             for (int j = 0; j < 12; ++j) {
                 if (cu_interrupted(token)) return INTERRUPTED;
                 usleep(25000);
@@ -148,9 +152,18 @@ int32_t pc_cu_guard_trigger(uint64_t token) {
 }
 
 void cu_clear_trigger(bool clear) {
-    if (!marked) return;
-    if (clear && cu_guard_alive() && cu_screen_locked())
-        (void)AXUIElementSetAttributeValue(marked, CFSTR("AXValue"), CFSTR(""));
-    CFRelease(marked);
-    marked = NULL;
+    if (!marked_app) return;
+    @autoreleasepool {
+        if (clear && cu_guard_alive() && cu_screen_locked()) {
+            AXUIElementRef field = choose(inspect(marked_app, 0, true));
+            id count = field ? cu_attr(field, @"AXNumberOfCharacters") : nil;
+            // Some providers omit count metadata, including just after an
+            // interrupted write. Clear only while the same guard owns input.
+            bool ours = ![count isKindOfClass:NSNumber.class] || [count longLongValue] == 1;
+            if (field && ours && cu_guard_alive() && cu_screen_locked())
+                (void)AXUIElementSetAttributeValue(field, CFSTR("AXValue"), CFSTR(""));
+        }
+        CFRelease(marked_app);
+        marked_app = NULL;
+    }
 }

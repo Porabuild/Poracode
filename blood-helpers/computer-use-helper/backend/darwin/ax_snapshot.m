@@ -65,10 +65,6 @@ static uint32_t actions(AXUIElementRef node, NSString *role, bool expanded, bool
     return flags;
 }
 
-static int32_t rounded(double n) {
-    return isfinite(n) ? (int32_t)fmax(INT32_MIN, fmin(INT32_MAX, round(n))) : 0;
-}
-
 bool cu_describe(CuTree *tree, uint32_t index, CuAttributes *out, bool live, uint64_t token) {
     @autoreleasepool {
         AXUIElementRef node = (AXUIElementRef)tree->items[index].object;
@@ -98,8 +94,8 @@ bool cu_describe(CuTree *tree, uint32_t index, CuAttributes *out, bool live, uin
         bool position = extract(attr[5], kAXValueCGPointType, &p);
         extract(attr[6], kAXValueCGSizeType, &s);
         CuRect frame = tree->window.frame;
-        out->info.bounds = (CuRect){rounded(p.x - frame.x), rounded(p.y - frame.y), rounded(fmax(0, s.width)),
-                                    rounded(fmax(0, s.height))};
+        out->info.bounds = (CuRect){cu_pixel(p.x - frame.x), cu_pixel(p.y - frame.y),
+                                    cu_pixel(fmax(0, s.width)), cu_pixel(fmax(0, s.height))};
         bool expansion = CFGetTypeID((CFTypeRef)attr[10]) == CFBooleanGetTypeID();
         out->info.flags =
             (!bool_at(attr, 7, true) ? CU_DISABLED : 0) | (bool_at(attr, 8, false) ? CU_FOCUSED : 0) |

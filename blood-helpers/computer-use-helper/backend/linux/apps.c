@@ -49,6 +49,12 @@ static gpointer reap(gpointer ptr) {
     return NULL;
 }
 
+static int32_t launch_failed(uint64_t token, int err) {
+    char detail[512];
+    g_snprintf(detail, sizeof(detail), "%s (os error %d)", g_strerror(err), err);
+    return cu_diagnostic(token, -1, detail);
+}
+
 int32_t cu_launch(const char *name, bool foreground, uint64_t token) {
     (void)foreground;
     char *argv[4] = {(char *)name, NULL, NULL, NULL};
@@ -63,18 +69,16 @@ int32_t cu_launch(const char *name, bool foreground, uint64_t token) {
         argv[1] = ".";
     }
     posix_spawn_file_actions_t files;
-    if (posix_spawn_file_actions_init(&files)) return -1;
-    int err = 0;
+    int err = posix_spawn_file_actions_init(&files);
+    if (err) return launch_failed(token, err);
     for (int fd = 0; fd < 3 && !err; fd++)
         err = posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd ? O_WRONLY : O_RDONLY, 0);
     if (!err) err = posix_spawn_file_actions_addclosefrom_np(&files, 3);
     pid_t pid;
-    if (!err && !pc_cu_cancelled(token))
-        err = posix_spawnp(&pid, argv[0], &files, NULL, argv, environ);
-    else
-        err = -1;
+    if (!err)
+        err = pc_cu_cancelled(token) ? ECANCELED : posix_spawnp(&pid, argv[0], &files, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&files);
-    if (err) return -1;
+    if (err) return launch_failed(token, err);
     g_thread_unref(g_thread_new("cu-reap", reap, GINT_TO_POINTER(pid)));
     return pid;
 }

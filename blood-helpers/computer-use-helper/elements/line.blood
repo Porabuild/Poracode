@@ -39,7 +39,7 @@ priv fn ambient(action: str) -> bool {
 }
 
 priv fn collapsible(n: Node) -> bool {
-    let role = canonical_role(n.role)
+    let role = n.role
     if role != "group" && role != "pane" && role != "splitgroup" { return false }
     for action in n.actions { if !ambient(action) { return false } }
     n.enabled && !n.focused && !n.offscreen && display_text(n.name,1).is_empty() &&
@@ -60,7 +60,7 @@ priv fn render_line(n: Node, id: str, index: u64, depth: u64) -> str {
     if !value.is_empty() { line.push(" value=\"$value\"") }
     let automation = automation_id(n)
     if !automation.is_empty() { line.push(" id=$automation") }
-    let role = canonical_role(n.role)
+    let role = n.role
     let implicit = role == "button" || role == "link" || role == "menuitem" || role == "splitbutton"
     let first = true
     for action in n.actions {

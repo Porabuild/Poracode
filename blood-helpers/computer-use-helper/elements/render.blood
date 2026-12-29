@@ -17,7 +17,7 @@ priv fn links(nodes: Vec<Node>) -> Vec<Link> {
         }
         let parent = if open.is_empty() { n } else { open[open.len()-1] }
         if parent != n { rows[parent].children += 1 }
-        let role = canonical_role(nodes[i].role)
+        let role = nodes[i].role
         let chrome = role == "toolbar" || role == "tablist" || role == "menubar"
         rows.push(Link { parent, end: n, chrome })
         open.push(i)
@@ -34,7 +34,7 @@ priv fn links(nodes: Vec<Node>) -> Vec<Link> {
 priv fn page_path(nodes: Vec<Node>, rows: Vec<Link>, prefer: bool) -> Vec<u64> {
     let path: Vec<u64> = []
     for j in 0..nodes.len() {
-        let role = canonical_role(nodes[j].role)
+        let role = nodes[j].role
         if role != "webarea" && role != "document" { continue }
         let beside = false
         let current = j
@@ -61,13 +61,14 @@ priv fn clipped(n: Node, row: Link) -> bool {
 
 priv fn clipped_group(nodes: Vec<Node>, rows: Vec<Link>, start: u64, depth: u64) -> (str,u64) {
     let last = start + 1
-    let role = canonical_role(nodes[start].role)
+    let role = nodes[start].role
+    let uniform = true
     while last < nodes.len() && rows[last].parent == rows[start].parent && clipped(nodes[last],rows[last]) {
-        if !role.is_empty() && role != canonical_role(nodes[last].role) { role = "" }
+        if role != nodes[last].role { uniform = false }
         last += 1
     }
     if last - start < 3 { return ("",start) }
-    let hint = if role.is_empty() { "" } else { " $role" }
+    let hint = if !uniform || role.is_empty() { "" } else { " $role" }
     ("${std.text.repeat(" ",depth)}... ${last-start} clipped$hint siblings\n",last)
 }
 

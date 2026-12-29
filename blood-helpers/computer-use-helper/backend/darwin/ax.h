@@ -10,5 +10,7 @@ id cu_attr(AXUIElementRef node, NSString *attribute);
 AXUIElementRef cu_find_window(AXUIElementRef app, const CuWindow *window, NSString *title);
 bool cu_window_matches(AXUIElementRef node, const CuWindow *window, NSString *title);
 bool cu_belongs(AXUIElementRef node, const CuWindow *window, NSString *title);
+bool cu_focused_window(const CuWindow *window, NSString *title);
+bool cu_frontmost(const CuWindow *window);
 bool cu_focus(const CuWindow *window, NSString *title, bool raise, bool *changed);
 #endif

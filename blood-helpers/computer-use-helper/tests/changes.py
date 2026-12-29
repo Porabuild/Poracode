@@ -28,7 +28,7 @@ BLOOD = [
     ("window-number", "window object and numeric", "protocol/values", "if parsed is .Some(id) { return id }", "if parsed is .Some(id) { return id + 1 }"),
     ("shape", "positional arrays", "protocol/decode", "fail length_error(j, spec.name", "fail length_error(j+1, spec.name"),
     ("scroll", "canonical input names", "protocol/actions", 'required("scrollX")', 'required("scroll_x")'),
-    ("actions", "canonical input names", "elements/walk", '"scroll","context_menu","click"', '"click","scroll","context_menu"'),
+    ("actions", "canonical input names", "protocol/actions", '("scroll","Scroll")', '("wheel","Scroll")'),
     ("chord", "key synonyms", "protocol/keys", "c.modifiers | CONTROL", "c.modifiers | ALT"),
     ("aliases", "key synonyms", "protocol/keys", '"option" | "alt"', '"opt" | "alt"'),
     ("plus", "key synonyms", "protocol/keys", 'if text.ends_with("+")', 'if text.ends_with("-")'),

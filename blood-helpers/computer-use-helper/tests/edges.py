@@ -1,6 +1,11 @@
 """Independent mutations for remaining edges within shared test scenarios."""
 
 BLOOD = [
+    ("admit-burst", "admission preserves", "host/lanes", "state.serial += 1", "state.serial += 2"),
+    ("wheel-fraction", "a refused Wayland gesture", "backend/gesture", "dx: p.dx", "dx: round_pixel(p.dx).to_f64()"),
+    ("expired-catalog", "catalog refresh", "backend/apps", "if catalog_fresh(c,now)", "if !catalog_fresh(c,now)"),
+    ("bundle-dotfile", "bundle extensions use", "backend/launch", "leaf.len() <= 4", "leaf.len() < 4"),
+    ("windows-slash", "Windows distinguishes", "backend/launch", '(!win && app.starts_with("//"))', 'app.starts_with("//")'),
     ("live-automation-id", "semantic observations", "elements/action", "cached.automation == live.automation", "cached.automation != live.automation"),
     ("win32-background", "Win32 messages", "backend/gesture", 'Delivery { route: "message" }', 'Delivery { route: "input" }'),
     ("x11-background", "Win32 messages", "backend/gesture", 'Delivery { route: "event", target:', 'Delivery { route: "input", target:'),
@@ -47,7 +52,7 @@ BLOOD = [
     ("merge-title", "X11 and AT-SPI", "backend/windows", "a.title.is_empty() || a.title != b.title", "a.title.is_empty() && a.title != b.title"),
     ("merged-id", "X11 and AT-SPI", "backend/windows", "return a.info.id == b.info.id", "return a.info.id != b.info.id"),
     ("launch-null", "launch validation", "backend/launch", r'app.contains("\u{0}")', r'app.contains("\u{1}")'),
-    ("launch-mac", "launch validation", "backend/launch", '!app.ends_with(".app")', '!app.ends_with(".exe")'),
+    ("launch-mac", "launch validation", "backend/launch", '!leaf.ends_with(".app")', '!leaf.ends_with(".exe")'),
     (
         "launch-scope",
         "launch validation",
@@ -79,7 +84,7 @@ BLOOD = [
     ("snapshot-find", "roles, case-sensitive", "elements/find", "if count == q.max_results", "if count > q.max_results"),
     ("render-truncate", "render emits", "elements/line", "count == limit", "count > limit"),
     ("tree-disabled", "tree hides ambient", "elements/line", "n.enabled && !n.focused", "n.enabled && n.focused"),
-    ("clipped-group", "only long runs", "elements/render", 'role = ""', 'role = "button"'),
+    ("clipped-group", "only long runs", "elements/render", "uniform = false", "uniform = true"),
     ("page-pref", "page preference", "elements/render", "if !prefer && !beside", "if !beside"),
     ("browser-sibling", "page preference", "elements/render", 'role == "toolbar"', 'role == "unknown"'),
     ("no-chrome", "page preference", "elements/render", "!prefer && !beside", "prefer && !beside"),
@@ -117,7 +122,13 @@ BLOOD = [
     ("cli-subtitle", "all entry flags", "protocol/arguments", "opts.subtitle = move value", "opts.title = move value"),
     ("cli-brightness", "raw OS paths", "protocol/arguments", '"--restore-brightness" =>', '"--brightness" =>'),
     ("cli-utf8", "raw OS paths", "protocol/arguments", "$flag requires a UTF-8 value", "$flag needs a value"),
-    ("uia-order", "canonical input names", "elements/walk", '"select","expand","collapse"', '"select","collapse","expand"'),
+    (
+        "uia-order",
+        "canonical input names",
+        "protocol/actions",
+        '("expand","Expand"), ("collapse","Collapse")',
+        '("collapse","Collapse"), ("expand","Expand")',
+    ),
     ("minimized", "only minimized Win32", "host/input", "win && w.info.flags & 1 != 0", "!win && w.info.flags & 1 != 0"),
     ("editable", "native names retain", "elements/walk", "flags & 128 != 0", "flags & 128 == 0"),
     ("atspi-page", "native names retain", "elements/page", 'role == "documentframe"', 'role == "frame"'),

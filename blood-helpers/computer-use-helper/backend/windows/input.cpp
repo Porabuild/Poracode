@@ -53,7 +53,8 @@ extern "C" bool cu_chromium(HWND hwnd) {
                              [](HWND h) { return GetAncestor(h, GA_PARENT); });
 }
 
-extern "C" int32_t cu_post(HWND hwnd, UINT kind, WPARAM key, LPARAM data) {
+extern "C" int32_t cu_post(const CuWindow *root, HWND hwnd, UINT kind, WPARAM key, LPARAM data) {
+    if (!cu_win_owner(root) || (hwnd != cu_hwnd(root) && !IsChild(cu_hwnd(root), hwnd))) return CU_GONE;
     if (PostMessageW(hwnd, kind, key, data)) return CU_SENT;
     return GetLastError() == ERROR_ACCESS_DENIED ? CU_ELEVATED : CU_BACKGROUND;
 }
@@ -95,14 +96,14 @@ static int activate(HWND hwnd, uint64_t token) {
 
 static HWND deepest(HWND hwnd, POINT screen, POINT &client) {
     client = screen;
-    ScreenToClient(hwnd, &client);
+    if (!ScreenToClient(hwnd, &client)) return 0;
     for (int j = 0; j < 16; ++j) {
         HWND child =
             ChildWindowFromPointEx(hwnd, client, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
         if (!child || child == hwnd) break;
         hwnd = child;
         client = screen;
-        ScreenToClient(hwnd, &client);
+        if (!ScreenToClient(hwnd, &client)) return 0;
     }
     return hwnd;
 }
@@ -117,13 +118,16 @@ static int messages(HWND hwnd, const CuGesture *g, const CuPoint *path, size_t s
                     CuReport *out) {
     POINT start{g->start.x, g->start.y}, client{};
     HWND target = deepest(hwnd, start, client);
+    if (!target) return CU_GONE;
+    auto post = [&](UINT kind, WPARAM key, LPARAM location) {
+        return cu_post(&g->window, target, kind, key, location);
+    };
     if (cu_chromium(target)) out->notes |= CU_CHROMIUM;
     if (g->kind == CU_WHEEL) {
         int result = CU_SENT;
-        if (g->dy)
-            result =
-                cu_post(target, WM_MOUSEWHEEL, MAKEWPARAM(0, 0u - static_cast<UINT>(g->dy)), packed(start));
-        if (!result && g->dx) result = cu_post(target, WM_MOUSEHWHEEL, MAKEWPARAM(0, g->dx), packed(start));
+        int32_t dx = cu_pixel(g->dx), dy = cu_pixel(g->dy);
+        if (dy) result = post(WM_MOUSEWHEEL, MAKEWPARAM(0, 0u - static_cast<UINT>(dy)), packed(start));
+        if (!result && dx) result = post(WM_MOUSEHWHEEL, MAKEWPARAM(0, dx), packed(start));
         return result;
     }
     static const UINT down[] = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN};
@@ -131,27 +135,29 @@ static int messages(HWND hwnd, const CuGesture *g, const CuPoint *path, size_t s
     static const UINT dbl[] = {WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_MBUTTONDBLCLK};
     if (g->button > 2) return CU_SEND_FAILED;
     if (g->button == 1) out->notes |= CU_CONTEXT_NOTE;
-    int result = cu_post(target, WM_MOUSEMOVE, 0, packed(client));
+    int result = post(WM_MOUSEMOVE, 0, packed(client));
     for (uint32_t j = 0; !result && j < g->count; ++j) {
         if (pc_cu_cancelled(token)) return CU_SEND_FAILED;
         bool twice = j == 1 && (GetClassLongPtrW(target, GCL_STYLE) & CS_DBLCLKS);
-        result = cu_post(target, twice ? dbl[g->button] : down[g->button], 0, packed(client));
+        result = post(twice ? dbl[g->button] : down[g->button], g->kind == CU_DRAG ? MK_LBUTTON : 0,
+                      packed(client));
         if (result) break;
         for (size_t i = 0; i < steps; i++) {
             if (pc_cu_cancelled(token)) {
                 result = CU_SEND_FAILED;
                 break;
             }
-            client = POINT{path[i].x, path[i].y};
-            if (!ScreenToClient(target, &client)) {
+            POINT next{path[i].x, path[i].y};
+            if (!ScreenToClient(target, &next)) {
                 result = CU_GONE;
                 break;
             }
-            result = cu_post(target, WM_MOUSEMOVE, MK_LBUTTON, packed(client));
+            client = next;
+            result = post(WM_MOUSEMOVE, MK_LBUTTON, packed(client));
             if (result) break;
             Sleep(8);
         }
-        int released = cu_post(target, up[g->button], 0, packed(client));
+        int released = post(up[g->button], 0, packed(client));
         if (!result) result = released;
     }
     return result;
@@ -174,20 +180,29 @@ static int physical(HWND hwnd, const CuGesture *g, const CuPoint *path, size_t s
                point.y < frame.bottom;
     };
     if (!valid(g->start) || (steps && !valid(path[steps - 1]))) return CU_BAD_COORDINATE;
+    auto owns = [&](CuPoint point) {
+        HWND target = WindowFromPoint(POINT{point.x, point.y});
+        return target && (target == hwnd || IsChild(hwnd, target)) && GetForegroundWindow() == hwnd &&
+               cu_win_owner(&g->window) && !pc_cu_cancelled(token);
+    };
+    if (!owns(g->start)) return CU_ACTIVATION_FAILED;
     if (!SetCursorPos(g->start.x, g->start.y)) return CU_SEND_FAILED;
     if (g->kind == CU_WHEEL) {
-        if (g->dy && mouse(MOUSEEVENTF_WHEEL, 0u - static_cast<DWORD>(g->dy))) return CU_SEND_FAILED;
-        return g->dx ? mouse(MOUSEEVENTF_HWHEEL, static_cast<DWORD>(g->dx)) : CU_SENT;
+        int32_t dx = cu_pixel(g->dx), dy = cu_pixel(g->dy);
+        if (dy && (!owns(g->start) || mouse(MOUSEEVENTF_WHEEL, 0u - static_cast<DWORD>(dy))))
+            return CU_SEND_FAILED;
+        if (dx && (!owns(g->start) || mouse(MOUSEEVENTF_HWHEEL, static_cast<DWORD>(dx))))
+            return CU_SEND_FAILED;
+        return CU_SENT;
     }
     static const DWORD down[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_MIDDLEDOWN};
     static const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP};
     if (g->button > 2) return CU_SEND_FAILED;
     for (uint32_t j = 0; j < g->count; ++j) {
-        if (pc_cu_cancelled(token) || GetForegroundWindow() != hwnd || mouse(down[g->button]))
-            return CU_SEND_FAILED;
+        if (!owns(g->start) || mouse(down[g->button])) return CU_SEND_FAILED;
         bool ok = true;
         for (size_t i = 0; i < steps; ++i) {
-            if (pc_cu_cancelled(token) || !SetCursorPos(path[i].x, path[i].y)) {
+            if (!owns(path[i]) || !SetCursorPos(path[i].x, path[i].y)) {
                 ok = false;
                 break;
             }
@@ -203,14 +218,15 @@ extern "C" int32_t pc_cu_send(const CuGesture *g, const uint8_t *, size_t, const
                               uint64_t token, CuReport *out) {
     if (!cu_win_owner(&g->window) || pc_cu_cancelled(token)) return CU_GONE;
     HWND hwnd = cu_hwnd(&g->window);
-    if (g->foreground) {
+    // Pointer activation has already run before Blood projects the new frame.
+    if (g->foreground && (g->kind == CU_ACTIVATE || g->kind >= CU_TEXT)) {
         int status = activate(hwnd, token);
         if (status) return status;
         if (g->kind == CU_ACTIVATE) {
             out->notes |= CU_VERIFIED;
             return CU_SENT;
         }
-    } else {
+    } else if (!g->foreground) {
         if (IsIconic(hwnd)) return CU_MINIMIZED_WINDOW;
         int status = pc_cu_win_probe(&g->window);
         if (status) return status;
@@ -227,5 +243,11 @@ extern "C" int32_t pc_cu_send(const CuGesture *g, const uint8_t *, size_t, const
     }
     if (!cu_win_owner(&g->window) || pc_cu_cancelled(token)) return CU_GONE;
     if (g->kind >= CU_TEXT) return cu_keyboard(hwnd, g, text, length, keys, count, token, out);
+    RECT frame;
+    const CuRect &expected = g->window.frame;
+    if (!GetWindowRect(hwnd, &frame) || frame.left != expected.x || frame.top != expected.y ||
+        static_cast<int64_t>(frame.right) - frame.left != expected.width ||
+        static_cast<int64_t>(frame.bottom) - frame.top != expected.height)
+        return CU_GONE;
     return g->foreground ? physical(hwnd, g, path, steps, token) : messages(hwnd, g, path, steps, token, out);
 }

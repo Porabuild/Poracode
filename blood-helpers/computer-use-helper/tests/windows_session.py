@@ -88,8 +88,16 @@ def controls(window, client, target, chromium):
     unicode_value = "édité via UIA 語 🙂"
     send("set_element_value", element_id=edit["id"], value=unicode_value)
     assert find(snapshot(), "edit")["value"] == unicode_value
+    poll(b"R")
+    denied = client.request(
+        "set_element_value", {"window": target, "element_id": edit["id"], "value": "blocked"}
+    )
+    assert not denied["ok"] and denied["code"] == "permission_denied", denied
+    assert denied["error"].startswith("SetValue failed: "), denied
+    assert find(snapshot(), "edit")["value"] == unicode_value
     button = find(updated, "button", name="Invoke me")
     poll(b"M")
     minimized = send("invoke_element", element_id=button["id"], action="invoke")
     assert minimized["window"]["minimized"]
     wait_for(1, 4)
+    return denied["error"]

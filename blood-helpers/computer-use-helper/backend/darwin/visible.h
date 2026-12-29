@@ -4,10 +4,6 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include "../desktop.h"
 
-static inline int32_t cu_pixel(double n) {
-    return isfinite(n) ? (int32_t)fmax(INT32_MIN, fmin(INT32_MAX, round(n))) : 0;
-}
-
 static inline NSString *cu_window_text(id object) {
     return [object isKindOfClass:NSString.class] ? object : @"";
 }

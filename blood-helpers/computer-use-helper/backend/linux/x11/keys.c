@@ -68,7 +68,7 @@ int cu_xkey(Display *d, XTarget *w, const CuGesture *g, const uint8_t *text, siz
     const char *s = (const char *)text;
     size_t at = 0;
     for (size_t j = 0; g->kind == CU_TEXT ? at < length : j < n; ++j) {
-        if (pc_cu_cancelled(token)) return CU_SEND_FAILED;
+        if (pc_cu_cancelled(token) || (g->foreground && !cu_xactive(d, w))) return CU_SEND_FAILED;
         uint32_t key;
         if (g->kind == CU_TEXT) {
             key = g_utf8_get_char(s + at);

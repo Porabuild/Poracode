@@ -5,7 +5,14 @@ priv shareable extern service Tokens {
     fn release(handle: u64) = "pc_cu_release"
     fn cancel(handle: u64) = "pc_cu_cancel"
     fn stopped(handle: u64) -> i32 = "pc_cu_cancelled"
+    fn diagnostic(handle: u64, mut buffer: [u8]) -> u64 = "pc_cu_diagnostic"
     fn exit(status: i32) = "pc_cu_exit"
+}
+
+priv fn native_detail(token: u64) -> str needs { Tokens } {
+    let bytes = [0u8;4096]
+    let n = Tokens.diagnostic(token,mut bytes)
+    std.text.from_utf8_lossy(bytes[0..n])
 }
 
 priv fn check_cancel(token: u64) needs { Tokens } fails { Failure } {
@@ -31,14 +38,16 @@ priv fn timeout_ms(action: str) -> u64 {
     }
 }
 
-priv struct Job { request: Request, token: u64, serial: u64 }
+priv struct Job { request: Request, token: u64, serial: u64, guard_epoch: u64 }
 priv struct Completed { serial: u64, line: str }
+priv struct Reply { line: str, recycle: bool }
 
 // The Rust API accepts a burst without rejecting requests or preventing a
 // later cancel from overtaking a blocked lane. Coalesce only wakeups. Each
 // request owns one payload until dequeued, and only the workers execute jobs.
 priv struct Registry {
     active: Map<u64,u64> = Map.new(), serial: u64 = 0,
+    disconnected: bool = false,
     input: std.VecDeque<Job> = std.VecDeque.new<Job>(),
     passive: std.VecDeque<Job> = std.VecDeque.new<Job>()
 }
@@ -46,10 +55,11 @@ priv struct Registry {
 priv struct Host {
     input: view std.sync.Channel<bool>,
     passive: view std.sync.Channel<bool>,
-    replies: view std.sync.Channel<str>,
+    replies: view std.sync.Channel<Reply>,
     budget: std.sync.Semaphore,
     outstanding: std.sync.Atomic<u64>,
     requests: view std.sync.Mutex<Registry>,
+    guard_epoch: view std.sync.Atomic<u64>,
     abandoned: std.sync.Atomic<u64>,
     broken: std.sync.Atomic<bool>,
 }
@@ -63,17 +73,24 @@ priv fn cancel_request(s: Host, id: u64) -> bool needs { Tokens } {
     }
 }
 
-priv fn register(s: Host, move request: Request) needs { Tokens } fails { Failure } {
+priv fn current_epoch(epoch: std.sync.Atomic<u64>) -> u64 { epoch.load(.Acquire) }
+
+priv fn queue_request(mut state: Registry, move request: Request, token: u64, guard_epoch: u64, input: bool) {
+    state.active.insert(request.id,token)
+    state.serial += 1
+    let job = Job { request: move request, token, serial: state.serial, guard_epoch }
+    if input { state.input.push_back(move job) } else { state.passive.push_back(move job) }
+}
+
+priv fn register(s: Host, move request: Request, guard_epoch: u64) needs { Tokens } fails { Failure } {
     let input = changing(request.action)
     let id = request.id
     s.requests.with { mut state =>
+        if state.disconnected { fail cancelled() }
         if state.active.contains(id) { fail invalid("request id $id is already active") }
         let token = Tokens.new()
         if token == 0 { fail Failure { code: "internal", message: "cannot allocate cancellation token" } }
-        state.active.insert(id,token)
-        state.serial += 1
-        let job = Job { request: move request, token, serial: state.serial }
-        if input { state.input.push_back(move job) } else { state.passive.push_back(move job) }
+        queue_request(mut state,move request,token,guard_epoch,input)
     }
     if input { let _ = s.input.try_send(true) } else { let _ = s.passive.try_send(true) }
 }
@@ -92,7 +109,7 @@ priv fn run_job(b: Backend, job: Job) -> str needs { Desktop, Tokens, std.sys.Cl
     let result = try {
         check_cancel(job.token)?
         let input = decode(r)?
-        dispatch(b, r.action, input, job.token)?
+        dispatch(b, r.action, input, job.token, job.guard_epoch)?
     } catch { failure => return error_line(.Some(r.id), failure) }
     success(r.id, result)
 }
@@ -147,8 +164,9 @@ priv fn lane(s: Host, input: bool, signal: std.sync.Channel<bool>, work: Work, d
             enqueue_reply(s,move line)
         } else {
             let recycle = s.abandoned.fetch_add(1, .AcqRel) >= 2
-            enqueue_reply(s,error_line(.Some(id), Failure { code: "timeout", message: "$action timed out" }))
-            if recycle { break }
+            let timeout = error_line(.Some(id), Failure { code: "timeout", message: "$action timed out" })
+            if recycle { recycle_after(s,move timeout); break }
+            enqueue_reply(s,move timeout)
         }
     }
 }

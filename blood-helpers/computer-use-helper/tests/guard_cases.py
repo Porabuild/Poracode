@@ -9,8 +9,7 @@ from pathlib import Path
 from mock_host import TARGET, session
 
 
-def wait_trigger(c):
-    pipe = c.p.stderr
+def wait_trigger(pipe):
     assert select.select([pipe], [], [], 5)[0], "no pending mock trigger"
     assert pipe.readline() == b"mock-trigger-pending\n"
 
@@ -27,6 +26,18 @@ def guard_lifetime(binary):
         assert reply.get("code") == "cancelled", reply
         status = c.result("locked_use_status")
         assert status["screenLocked"] and not status["active"] and not status["paused"]
+    # An end can overtake a pending begin on the passive lane. Once it
+    # acknowledges the turn end, the queued request must never start a guard.
+    with session(binary, "guard") as c:
+        blocker = c.send("type_text", {"window": TARGET, "text": "wait"})
+        pending = c.send("locked_use_begin", begin)
+        assert c.result("locked_use_end", end) == {"outcome": "inactive"}
+        assert c.result("cancel", {"id": blocker})["cancelled"]
+        assert c.reply(blocker)["code"] == "cancelled"
+        assert c.reply(pending).get("code") == "cancelled", "guard started after turn ended"
+        assert c.result("locked_use_status")["screenLocked"]
+        assert c.result("locked_use_begin", begin)["outcome"] == "unlocked"
+        assert c.result("locked_use_end", end) == {"outcome": "relocked"}
     # Hold the fake lock operation open. The foreground action must observe
     # an active guard while the simulated console is still unlocked.
     with session(binary, "guard", "barrier") as c:
@@ -80,9 +91,19 @@ def guard_lifetime(binary):
                 assert c.result("locked_use_end", end) == {"outcome": "inactive"}
     with session(binary, "guard", "cancel") as c:
         key = c.send("locked_use_begin", begin)
-        wait_trigger(c)
+        wait_trigger(c.p.stderr)
         assert c.result("cancel", {"id": key})["cancelled"]
         assert c.reply(key)["code"] == "cancelled" and not c.result("locked_use_status")["paused"]
+
+
+def unexpected_unlock(binary):
+    with session(binary, "guard", "unexpected-unlock") as c:
+        begin = {"threadId": "thread"}
+        for _ in range(2):
+            result = c.result("locked_use_begin", begin)
+            assert result == {"outcome": "failed", "stage": "not_consumed"}
+            assert c.result("locked_use_status")["screenLocked"]
+        assert c.result("locked_use_status")["paused"]
 
 
 def limits(binary):
@@ -96,7 +117,7 @@ def limits(binary):
     with session(binary, "guard", "abort") as c:
         # Keep the trigger waiting until the passive lane explicitly revokes it.
         key = c.send("locked_use_begin", {"threadId": "first"})
-        wait_trigger(c)
+        wait_trigger(c.p.stderr)
         assert c.result("locked_use_end", {"reason": "disabled"})["outcome"] == "inactive"
         pipe = c.p.stderr
         assert select.select([pipe], [], [], 1)[0] and pipe.readline() == b"mock-trigger-aborted\n"
@@ -138,3 +159,13 @@ def persistent_pause(binary):
             assert c.result("locked_use_status")["paused"]
             assert c.result("locked_use_begin", begin) == {"outcome": "paused"}
         assert path.read_bytes() == future
+        with session(binary, "manual-unlock", state=directory) as c:
+            assert c.result("locked_use_status")["paused"]
+            # The current owner replaces the unknown record with a compatible
+            # one. Recovery must not require restarting a long-lived helper.
+            path.write_bytes(before)
+            until = time.monotonic() + 4
+            while c.result("locked_use_status")["paused"] and time.monotonic() < until:
+                time.sleep(0.025)
+            assert not path.exists()
+            assert c.result("locked_use_begin", begin) == {"outcome": "not_locked"}

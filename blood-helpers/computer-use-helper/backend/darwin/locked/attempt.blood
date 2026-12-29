@@ -58,6 +58,9 @@ priv fn attempt(b: Backend, epoch: u64, opt: GuardOptions, token: u64) -> str
         let event = Desktop.guard_event(if status == 0 { 25 } else { 0 })
         let stopped = aborted(b,epoch,token)
         checked_event(event,stopped)?
+        // Losing the lock without consuming approval is a failed attempt.
+        // Explicit cancellation and local input have already won above.
+        if status == 3 && !probe(b.persistent).locked { fail Interruption { stage: "not_consumed" } }
         verify_trigger(status)?
         if event == 5 || event == 6 {
             let line = if event == 5 { "CONSUME 1\n" } else { "" }
@@ -109,11 +112,8 @@ priv fn begin_serial(b: Backend, opt: GuardOptions, epoch: u64, token: u64) -> s
     begin_result("unlocked","",id)
 }
 
-priv fn begin_guard(b: Backend, opt: GuardOptions, token: u64) -> str
+priv fn begin_guard(b: Backend, opt: GuardOptions, epoch: u64, token: u64) -> str
     needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
-    // Code validation may block. Capture the generation before that call
-    // so an end during validation still invalidates this attempt.
-    let epoch = b.epoch.load(.Acquire)
     let mac = wire.platform() == "darwin"
     if !mac || !probe(b.persistent).signed { return unavailable_guard(mac) }
     // UPSTREAM(blood/mutex-block-expand): the operation may fail while using the guard state.

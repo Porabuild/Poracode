@@ -91,6 +91,26 @@ test "launch validation rejects schemes, traversal, relative paths and NUL" {
     assert !launch_matches(example_window(1,"Foo"),"Foo","linux")
 }
 
+test "bundle extensions use the final normal path component" {
+    validate_launch("/Applications/Editor.app/","darwin")?
+    validate_launch("/Applications/Editor.app/./","darwin")?
+    assert (try validate_launch("/Applications/.app","darwin")).is_err()
+    assert (try validate_launch("/Applications/Foo.App","darwin")).is_err()
+    assert (try validate_launch("/Applications/Editor.app/../Editor.app","darwin")).is_err()
+    assert (try validate_launch("//Applications/Editor.app","darwin")).is_err()
+}
+
+test "Windows distinguishes slash paths from UNC and passes long names to the launcher" {
+    let problem = try validate_launch("//example/share","win32")
+    let .Err(error) = problem else { assert false; return }
+    assert error.message == "Relative paths are not allowed for launch_app."
+    let raw = ""
+    for _ in 0..4097 { raw.push("abcdefgh") }
+    validate_launch(raw,"win32")?
+    assert (try validate_launch(raw,"linux")).is_err()
+    assert (try validate_launch(raw,"darwin")).is_err()
+}
+
 test "delivery labels describe actual launch and refusals never offer takeover" {
     assert launched(.None,true,false,"linux").contains("\"delivered\":\"foreground\"")
     assert launched(.Some(example_window(1,"title")),false,true,"darwin").contains("\"screen_locked\"")
@@ -109,6 +129,10 @@ test "catalog refresh retries misses, expires and never overwrites a newer scan"
     install_catalog(mut c,2,3,[App { id: "A", display: "Éditeur", running: false }],false)
     assert catalog_fresh(c,600002) && !catalog_fresh(c,600003)
     assert catalog_matches(c.entries,"édit").len() == 1
+    assert search_catalog(c,"édit",600002).len() == 1
+    // A failed refresh leaves the previous stamp in place. Omit those
+    // results while a later request retries the scan.
+    assert search_catalog(c,"édit",600003).is_empty()
     install_catalog(mut c,1,5,[],false)
     assert c.entries.len() == 1 && c.loaded == .Some(3)
     let many: Vec<App> = []

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-static int presses, doubles, keys, x, y;
+static int presses, doubles, keys, x, y, down_buttons;
 static HWND primary, edit;
 static int invoked, misplaced, minimize, recording;
 static wchar_t typed[48];
@@ -16,6 +16,7 @@ static LRESULT CALLBACK proc(HWND window, UINT msg, WPARAM key, LPARAM data) {
     switch (msg) {
     case WM_LBUTTONDOWN:
         presses++;
+        down_buttons = (int)key;
         x = GET_X_LPARAM(data);
         y = GET_Y_LPARAM(data);
         return 0;
@@ -107,6 +108,11 @@ int main(void) {
             DWORD n;
             if (!ReadFile(in, &c, 1, &n, NULL) || !n) break;
             if (c == 'T') recording = 1;
+            if (c == 'R') {
+                assert(SendMessageW(edit, EM_SETREADONLY, TRUE, 0));
+                EnableWindow(edit, FALSE);
+                assert(!IsWindowEnabled(edit));
+            }
             if (c == 'E')
                 assert(SetWindowPos(edit, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
             if (c == 'M') minimize = 1;
@@ -116,7 +122,7 @@ int main(void) {
             HWND fg = GetForegroundWindow();
             int steady = fg == prior && fg != a && fg != b;
             if (c == '?') {
-                printf("%d %d %d %d %d\n", presses, keys, x, y, steady);
+                printf("%d %d %d %d %d %d\n", presses, keys, x, y, steady, down_buttons);
             } else {
                 RECT bounds;
                 assert(GetWindowRect(edit, &bounds));

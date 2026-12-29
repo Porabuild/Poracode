@@ -19,8 +19,8 @@ static WORD virtual_key(uint32_t key, uint32_t &flags) {
     return cu_ascii_virtual(key, &flags);
 }
 
-static int keypress(HWND hwnd, WORD key, bool foreground, bool up, bool unicode) {
-    if (foreground) {
+static int keypress(const CuGesture *g, HWND hwnd, WORD key, bool up, bool unicode) {
+    if (g->foreground) {
         INPUT input{};
         input.type = INPUT_KEYBOARD;
         if (unicode)
@@ -32,7 +32,7 @@ static int keypress(HWND hwnd, WORD key, bool foreground, bool up, bool unicode)
     }
     uint32_t bits = 1 | ((MapVirtualKeyW(key, MAPVK_VK_TO_VSC) & 255) << 16);
     if (up) bits |= 0xc0000000U;
-    return cu_post(hwnd, up ? WM_KEYUP : WM_KEYDOWN, key, static_cast<int32_t>(bits));
+    return cu_post(&g->window, hwnd, up ? WM_KEYUP : WM_KEYDOWN, key, static_cast<int32_t>(bits));
 }
 
 static HWND focused(HWND root, CuReport *out) {
@@ -60,15 +60,17 @@ extern "C" int32_t cu_keyboard(HWND hwnd, const CuGesture *g, const uint8_t *tex
         if (g->kind == CU_TEXT) {
             std::wstring units = wide(text, n);
             for (wchar_t unit : units) {
-                if (pc_cu_cancelled(token) || (fg && GetForegroundWindow() != hwnd)) return CU_SEND_FAILED;
+                if (pc_cu_cancelled(token) ||
+                    (fg && (!cu_win_owner(&g->window) || GetForegroundWindow() != hwnd)))
+                    return CU_SEND_FAILED;
                 if (!fg && unit != 9 && unit != 10 && unit != 13) {
-                    int result = cu_post(target, WM_CHAR, unit, 1);
+                    int result = cu_post(&g->window, target, WM_CHAR, unit, 1);
                     if (result) return result;
                 } else {
                     WORD vk = fg ? unit : unit == 9 ? VK_TAB : VK_RETURN;
-                    int result = keypress(target, vk, fg, false, fg);
+                    int result = keypress(g, target, vk, false, fg);
                     if (result) return result;
-                    result = keypress(target, vk, fg, true, fg);
+                    result = keypress(g, target, vk, true, fg);
                     if (result) return result;
                 }
             }
@@ -94,18 +96,22 @@ extern "C" int32_t cu_keyboard(HWND hwnd, const CuGesture *g, const uint8_t *tex
         int result = CU_SENT;
         size_t held = 0;
         for (; held < sequence.size(); ++held) {
-            if (pc_cu_cancelled(token) || (fg && GetForegroundWindow() != hwnd)) {
+            if (pc_cu_cancelled(token) ||
+                (fg && (!cu_win_owner(&g->window) || GetForegroundWindow() != hwnd))) {
                 result = CU_SEND_FAILED;
                 break;
             }
-            result = keypress(target, sequence[held], fg, false, false);
+            result = keypress(g, target, sequence[held], false, false);
             if (result) break;
         }
         while (held > 0) {
-            int released = keypress(target, sequence[--held], fg, true, false);
+            int released = keypress(g, target, sequence[--held], true, false);
             if (!result) result = released;
         }
-        if (!result && !fg && count == 1 && keys[0] < CU_NAMED) result = cu_post(target, WM_CHAR, keys[0], 1);
+        if (!result && !fg && count == 1 && keys[0] < CU_NAMED) {
+            if (pc_cu_cancelled(token)) return CU_SEND_FAILED;
+            result = cu_post(&g->window, target, WM_CHAR, keys[0], 1);
+        }
         return result;
     } catch (...) {
         return CU_SEND_FAILED;

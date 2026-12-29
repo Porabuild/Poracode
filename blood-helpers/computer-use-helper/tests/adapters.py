@@ -26,7 +26,7 @@ FRAMEWORKS = (
 def extension(section):
     if section == "automation":
         return ".cpp"
-    return ".m" if section in ("adapters", "catalog", "ownership") else ".c"
+    return ".m" if section in ("adapters", "catalog", "cleanup", "ownership", "session") else ".c"
 
 
 def compile_adapter(helper, section, dest, sanitize=False):
@@ -45,7 +45,7 @@ def compile_adapter(helper, section, dest, sanitize=False):
             "host/tokens.c",
         ]
     elif section == "catalog":
-        inputs = ["tests/darwin/catalog.m", "backend/entries.c", "host/tokens.c"]
+        inputs = ["tests/darwin/catalog.m", "backend/entries.c", "backend/app_file.c", "host/tokens.c"]
     else:
         inputs = [f"tests/darwin/{section}" + extension(section)]
     args = FLAGS + (["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if sanitize else [])
@@ -67,7 +67,17 @@ def exercise(binary):
 
 def run():
     with tempfile.TemporaryDirectory(prefix="cu-link-") as root:
-        for section in ("custody", "process", "adapters", "catalog", "ownership", "portable", "automation"):
+        for section in (
+            "custody",
+            "process",
+            "adapters",
+            "catalog",
+            "cleanup",
+            "ownership",
+            "session",
+            "portable",
+            "automation",
+        ):
             binary = Path(root) / section
             compile_adapter(HELPER, section, binary, True)
             result = exercise(binary)

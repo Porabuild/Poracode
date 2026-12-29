@@ -65,6 +65,10 @@ int main(void) {
         EXPECT(!only_window(&w));
         rows = @[ editor, window(37, 500, 1, @"Editor") ];
         EXPECT(only_window(&w));
+        // A sole remaining window for this PID may be a different one.
+        CuWindow replaced = w;
+        replaced.id++;
+        EXPECT(!only_window(&replaced));
         rows = @[ editor, window(42, 500, 1, @"Second") ];
         EXPECT(!only_window(&w));
         rows = @[ editor, window(42, 1, 1, @"Helper") ];

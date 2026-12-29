@@ -5,7 +5,7 @@ priv fn tree_fixture(move nodes: Vec<Node>) -> Snapshot {
 }
 
 priv fn node_fixture(role: str, depth: u32) -> Node {
-    Node { role: role.clone(), depth, bounds: Rect { width: 100, height: 20 } }
+    Node { role: canonical_role(role), depth, bounds: Rect { width: 100, height: 20 } }
 }
 
 test "render emits complete lines, ordinary quotes and a budgeted header" {

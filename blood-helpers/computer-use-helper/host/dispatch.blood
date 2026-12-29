@@ -15,7 +15,7 @@ priv struct Backend {
     closing: std.sync.Atomic<bool>
 }
 
-priv fn dispatch(b: Backend, action: str, i: Input, token: u64) -> str
+priv fn dispatch(b: Backend, action: str, i: Input, token: u64, guard_epoch: u64) -> str
     needs { Desktop, Tokens, std.sys.Clock } fails { Failure } {
     check_cancel(token)?
     match action {
@@ -28,7 +28,7 @@ priv fn dispatch(b: Backend, action: str, i: Input, token: u64) -> str
         "invoke_element" | "set_element_value" => element_action(b,resolve(i.window,token)?,i,action == "set_element_value",token)?,
         "get_window" => window_json(resolve(i.window,token)?),
         "locked_use_status" => locked_status(b),
-        "locked_use_begin" => begin_guard(b,i.locked,token)?,
+        "locked_use_begin" => begin_guard(b,i.locked,guard_epoch,token)?,
         "locked_use_end" => end_guard(b,i.locked.reason)?,
         _ => event(b,resolve(i.window,token)?,action,i,token)?
     }

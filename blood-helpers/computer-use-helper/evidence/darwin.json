@@ -155,9 +155,9 @@
   ],
   "system": "Darwin",
   "arch": "arm64",
-  "rust": "b7d0492c092d4d5ad58c5d8cda52494489b24b34bd72133c2a361779bce3e549",
-  "blood": "2bb61aa372b41797fdfcd24c29fea593156ed64ca52cd6aef300370e306388d7",
-  "source": "1bce0a0c1b54ed51e07759756240d7de748105f38f53026a71ccd388df5bed88",
+  "rust": "1179691c9496e70b1b96d849d6e040f111ea61bfb3ea0ada7d6db475c37cea3b",
+  "blood": "040ea5ee9f6f54423a9cb3e74ace708c568b3a9cf6925ca98329eed8d01c1f23",
+  "source": "aaef2d550734b5749cd214b929402993c479c45b2a42105cad002facf1436a27",
   "reference": "4a770cefe0bbce88e6f35a677a5694f5f000a72d1d7aafcd51c438937a001a24",
   "hostedWindow": false,
   "cases": {
@@ -234,7 +234,7 @@
     "stdio.burst": 512,
     "stdio.large": 2,
     "darwin.list_windows": 1,
-    "darwin.get_window": 2,
+    "darwin.get_window": 3,
     "darwin.list_apps": 4,
     "darwin.missing-window": 2,
     "darwin.pause-v1": 9,
@@ -262,11 +262,11 @@
     "mock.invoke_element": 83,
     "mock.set_element_value": 83
   },
-  "total": 2399,
+  "total": 2400,
   "drivers": {
-    "rust": "6342a0703f58ca9725e0963a32ba96d98271390623ac4edee24433ad27b847fb",
-    "blood": "6cbc8e1386b152bf38438b39c6d0fc15260dbfcdf0b97ebc009320f5d514f18b",
-    "mock": "58814733d769de4683257626764e4bc97b3a2724ff594c5c44d31889f9c36b81"
+    "rust": "abca6abb5e8124b9a87969465a07b40fa4e2d9eb52a4e086aa103f5f2ef7befd",
+    "blood": "f43c38750f87731d66a99c428914f1ac7dbd1a174aa55cc0cc7f72da9d58b917",
+    "mock": "f8a74ddc8dc6a0793b2f83a85c4daf8024d54cba8c8b821da1a1172b21f6dbef"
   },
   "referenceTests": {
     "library": [
@@ -506,14 +506,14 @@
     "platform": []
   },
   "universal": {
-    "image": "994759a4948451c83991f1b730e748b3aa956b9830e612ac024250379471e00e",
+    "image": "728d90fc479110d61a66188b5aae1a1aaf320aeacf9e92ae60bce9777eb6445f",
     "arm64": {
-      "blood": "2bb61aa372b41797fdfcd24c29fea593156ed64ca52cd6aef300370e306388d7",
-      "rust": "b7d0492c092d4d5ad58c5d8cda52494489b24b34bd72133c2a361779bce3e549"
+      "blood": "040ea5ee9f6f54423a9cb3e74ace708c568b3a9cf6925ca98329eed8d01c1f23",
+      "rust": "1179691c9496e70b1b96d849d6e040f111ea61bfb3ea0ada7d6db475c37cea3b"
     },
     "x86_64": {
-      "blood": "c5d800f6635403249419024b2833b65f3d3e444746b696a915ae29b8ecdc6d33",
-      "rust": "37bb76db466c948fb9d65d9062222d1841dc1b63ed1edf519974d63f36ccc63f"
+      "blood": "3c6ddd02aab41c1b6f955577d39d7fc56719c6fbbdd112c5c8c75cebba66cc27",
+      "rust": "04fc243c5bcf3dfcc3236b30b8bd9d2a13e00d77542866724abbd6b4fa64a30d"
     }
   }
 }

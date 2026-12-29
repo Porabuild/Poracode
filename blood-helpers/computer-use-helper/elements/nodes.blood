@@ -4,6 +4,8 @@ priv const MAX_TREE_BYTES: u64 = 40960
 priv const MAX_DEPTH: u32 = 128
 priv const MAX_NODES: u64 = 20000
 
+// Native readers normalize the role once at ingress. Snapshot consumers
+// compare that spelling directly, even on repeated searches and renderings.
 priv struct Node {
     role: str, slot: u32 = 0, parent: u32 = std.u32.MAX, flags: u32 = 0,
     name: str = "", value: str = "", automation: str = "",

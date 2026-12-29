@@ -110,16 +110,19 @@ jobs:
       - name: Build and verify both handshakes and native image formats
         run: |
           python scripts/build-blood-helpers.py --install
-          args=()
-          if [[ "${{ inputs.release }}" != "true" ]]; then
-            args=(--verify --receipt "tmp/computer-use-results/computer-use-${{ matrix.target }}.json")
-            if [[ "${{ runner.os }}" == "macOS" ]]; then
-              args+=(--benchmarks tmp/computer-use-results/benchmarks.json)
-            fi
+          args=(--verify --receipt "tmp/computer-use-results/computer-use-${{ matrix.target }}.json")
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            args+=(--benchmarks tmp/computer-use-results/benchmarks.json)
           fi
           python blood-helpers/computer-use-helper/stage.py --installed "${args[@]}"
           node scripts/prepare-blood-helpers.mjs --from-bin
           node --test scripts/prepare-blood-helpers.test.mjs
+      # Qualify the exact unsigned input on every runner before it can reach
+      # signing. The recorded proof also ties all targets to the same sources.
+      - name: Verify the recorded computer-use ledger and negative controls
+        run: |
+          python blood-helpers/parity/check_parity.py --recorded --platform darwin computer-use
+          python blood-helpers/computer-use-helper/tests/test_evidence.py
       - name: Sign and notarize the universal binaries and both executor slices
         if: inputs.release && runner.os == 'macOS'
         env:
@@ -135,15 +138,7 @@ jobs:
           xcrun notarytool submit tmp/blood.zip --wait --output-format json \
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
           node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
-      # Every OS must reproduce the archived input hashes, even if its own
-      # freshly produced receipt was locally self-consistent.
-      - name: Verify the recorded computer-use ledger and negative controls
-        if: ${{ !inputs.release }}
-        run: |
-          python blood-helpers/parity/check_parity.py --recorded --platform darwin computer-use
-          python blood-helpers/computer-use-helper/tests/test_evidence.py
       - name: Save computer-use qualification evidence
-        if: ${{ !inputs.release }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         with:
           name: computer-use-${{ matrix.target }}

@@ -37,7 +37,7 @@ priv fn read_field(mut i: Input, f: Field, n: std.json.DocNode, action: str) fai
         "automation_id" => { i.query.automation = string_value(n)? },
         "snapshot_id" => { i.query.snapshot = .Some(string_value(n)?) },
         "max_results" => { i.query.max_results = std.num.clamp(unsigned_value(n, "usize")?, 1, 200) },
-        "action" => { i.operation = choice(n, ["invoke", "toggle", "select", "expand", "collapse", "set_value", "scroll", "context_menu", "click"])? },
+        "action" => { i.operation = choice(n, action_list(std.u32.MAX))? },
         "element_id" => { i.element = string_value(n)? },
         "value" => { i.value = string_value(n)? },
         "threadId" => { i.locked.thread = string_value(n)? },

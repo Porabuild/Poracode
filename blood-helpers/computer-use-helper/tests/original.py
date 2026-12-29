@@ -6,6 +6,7 @@ import re
 import subprocess as sp
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 HELPERS = Path(__file__).resolve().parents[2]
@@ -21,6 +22,7 @@ def run(rust, blood, libraries=None):
     from rust_contracts import link_dir, locate, target_flags
     from verify_computer_use import Comparison, isolated
 
+    version = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     pair = Comparison(rust, blood)
     with tempfile.TemporaryDirectory(prefix="cu-original-") as raw:
         root = Path(raw)
@@ -44,7 +46,7 @@ def run(rust, blood, libraries=None):
             ]
             for dependency in ("serde_json", "poracode_computer_use"):
                 flags.extend(["--extern", f"{dependency}={locate(deps, dependency)}"])
-            env = dict(os.environ, CARGO_PKG_VERSION="0.5.1", CARGO_MANIFEST_DIR=str(CRATE))
+            env = dict(os.environ, CARGO_PKG_VERSION=version, CARGO_MANIFEST_DIR=str(CRATE))
             env["CARGO_BIN_EXE_poracode-computer-use"] = str(image)
             sp.run(flags, cwd=CRATE, env=env, check=True)
             home = root / ("data-" + label)

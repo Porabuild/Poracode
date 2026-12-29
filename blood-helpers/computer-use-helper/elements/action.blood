@@ -7,20 +7,8 @@ priv fn permission_refusal(element: bool) -> Refusal {
         hint: "Grant Accessibility permission to Poracode in System Settings, then retry." }
 }
 
-priv fn action_mask(operation: str) -> u32 {
-    match operation {
-        "invoke" => 1, "toggle" => 2, "select" => 4, "expand" => 8, "collapse" => 16,
-        "set_value" => 32, "scroll" => 64, "context_menu" => 128, "click" => 256,
-        _ => 0
-    }
-}
-
 priv fn unsupported(operation: str) -> Refusal {
-    let name = match operation {
-        "invoke" => "Invoke", "toggle" => "Toggle", "select" => "Select",
-        "expand" => "Expand", "collapse" => "Collapse", "set_value" => "SetValue",
-        "scroll" => "Scroll", "context_menu" => "ContextMenu", _ => "Click"
-    }
+    let name = action_label(operation)
     Refusal { code: "element_action_unsupported",
         reason: "The element does not support the $name action.",
         hint: "find_elements reports each node's real \u{60}actions\u{60} list — the tree text omits some of them — so check there for an action this node does support, or for a nearby node that supports the one you want." }
@@ -133,7 +121,8 @@ priv fn element_action(b: Backend, w: Window, i: Input, setting: bool, token: u6
         let status = Desktop.apply(item.handle,before.slot,action_mask(op),i.value,token)
         if status < 0 {
             check_cancel(token)?
-            return refused(w,stale_snapshot())
+            if status == -1 { return refused(w,stale_snapshot()) }
+            return refused(w,action_failure(status,op,native_detail(token))?)
         }
         if status > 0 {
             if step > 0 { d.notes.push("scrolled_ancestor") }
@@ -147,9 +136,7 @@ priv fn element_action(b: Backend, w: Window, i: Input, setting: bool, token: u6
         before = move parent
     }
     if setting && source == "ax" {
-        return refused(w,Refusal { code: "capability_unavailable",
-            reason: "setting this accessibility value is not available on this platform.",
-            hint: "Use coordinate actions from the latest get_window_state screenshot instead." })
+        return refused(w,unavailable_action("setting this accessibility value"))
     }
     if source == "atspi" {
         return refused(w,Refusal { code: "element_action_unsupported",

@@ -33,6 +33,17 @@ BLOOD = [
 ]
 
 NATIVE = [
+    ("special-value", "portable", "backend/linux/atspi/policy.h", 'strcasecmp(body, "inf")', 'strcasecmp(body, "inf-disabled")'),
+    ("zero-keysym", "portable", "backend/linux/portal/coordinates.h", "return symbol <= INT32_MAX", "return symbol && symbol <= INT32_MAX"),
+    ("cleanup-count", "cleanup", P + "consent.m", "![count isKindOfClass:NSNumber.class]", "[count isKindOfClass:NSNumber.class]"),
+    ("off-console", "session", "backend/darwin/session.m", "(__bridge NSString *)kCGSessionOnConsoleKey", '@"kCGSessionOnConsoleKey"'),
+    ("ax-current", "ownership", "backend/darwin/ax_window.m", "requested && count == 1", "(requested || count == 1) && count == 1"),
+    ("key-target", "adapters", "backend/darwin/input.m", "g->kind >= CU_TEXT &&", "g->kind > CU_TEXT &&"),
+    ("cleanup", "cleanup", P + "consent.m", "[count longLongValue] == 1", "[count longLongValue] == 2"),
+    ("numeric", "portable", "backend/linux/atspi/policy.h", "+-0123456789.eE", "+-0123456789.eEx"),
+    ("wheel", "portable", "backend/linux/x11/pointer.h", "ceil(fabs(delta)", "round(fabs(delta)"),
+    ("portal-bounds", "portable", "backend/linux/portal/coordinates.h", "x < frame.width", "x <= frame.width"),
+    ("bundle-alias", "catalog", "backend/app_file.c", "!realpath(name, resolved)", "realpath(name, resolved) != NULL"),
     ("scale-pixels", "adapters", "backend/darwin/capture.m", "round(fmax(points, 1) * scale)", "floor(fmax(points, 1) * scale)"),
     ("image-size", "adapters", "backend/darwin/capture.m", "width = CGImageGetWidth(image)", "width = CGImageGetWidth(image) - 1"),
     ("unsigned", "adapters", "backend/darwin/session.m", "(pc_cu_probe() & 8) != 0", "(pc_cu_probe() & 8) == 0"),
@@ -50,7 +61,7 @@ NATIVE = [
     ("ax-overlay", "ownership", "backend/darwin/visible.h", "Poracode Computer Use Overlay", "Other Overlay"),
     ("ax-name", "ownership", "backend/darwin/ax_window.m", "requested.length && !", "requested.length && "),
     ("ax-empty", "ownership", "backend/darwin/ax_window.m", "if (requested.length && !", "if (!"),
-    ("ax-many", "ownership", "backend/darwin/ax_window.m", "return count == 1;", "return count >= 1;"),
+    ("ax-many", "ownership", "backend/darwin/ax_window.m", "requested && count == 1", "requested && count >= 1"),
     ("x11-name", "portable", "backend/linux/x11/symbols.h", "XK_Caps_Lock, XK_Left", "XK_Caps_Lock, XK_Right"),
     ("x11-function", "portable", "backend/linux/x11/symbols.h", "CU_FN + 24", "CU_FN + 23"),
     ("x11-numpad", "portable", "backend/linux/x11/symbols.h", "CU_KP + 10", "CU_KP + 9"),

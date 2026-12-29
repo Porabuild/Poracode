@@ -25,6 +25,15 @@ enum {
     CU_KNOWN_VALUE = 64,
     CU_EDITABLE_TEXT = 128
 };
+enum {
+    CU_ELEMENT_STALE = -1,
+    CU_NON_NUMERIC = -2,
+    CU_ATSPI_ERROR = -3,
+    CU_UIA_ACTION = -4,
+    CU_UIA_WRITE = -5,
+    CU_UIA_PATTERN = -6,
+    CU_ELEMENT_UNSUPPORTED = -7
+};
 typedef struct {
     CuRect bounds;
     uint32_t flags, actions, parent, depth;

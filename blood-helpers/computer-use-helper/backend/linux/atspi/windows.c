@@ -87,7 +87,7 @@ Accessible *cu_root_for_window(GDBusConnection *c, const CuWindow *w, uint64_t t
     return discover(c, NULL, w, token);
 }
 
-int cu_atspi_focus(const CuWindow *w, uint64_t token, CuReport *out) {
+int cu_atspi_focus(const CuWindow *w, uint64_t token, CuReport *out, CuRect *live_frame) {
     GDBusConnection *c = cu_access_bus();
     if (!c) return CU_WAYLAND;
     Accessible *node = cu_root_for_window(c, w, token);
@@ -97,7 +97,7 @@ int cu_atspi_focus(const CuWindow *w, uint64_t token, CuReport *out) {
         if (cu_window_active(cu_state(c, node))) {
             out->notes |= cu_focus_notes(false);
             result = CU_SENT;
-        } else {
+        } else if (!pc_cu_cancelled(token)) {
             GVariant *response = cu_call(c, node, COMPONENT, "GrabFocus", NULL, "(b)");
             gboolean ok = FALSE;
             if (response) {
@@ -115,6 +115,7 @@ int cu_atspi_focus(const CuWindow *w, uint64_t token, CuReport *out) {
             }
         }
     }
+    if (result == CU_SENT && live_frame && !cu_extents(c, node, live_frame)) result = CU_GONE;
     cu_release_object(node);
     g_object_unref(c);
     return result;

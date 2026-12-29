@@ -15,7 +15,9 @@ Automation automation_client() {
 
 static std::vector<int> runtime_id(const Element &element) {
     SAFEARRAY *values = nullptr;
-    if (FAILED(element->GetRuntimeId(&values)) || !values) return {};
+    HRESULT status = element->GetRuntimeId(&values);
+    std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> owned(values, &SafeArrayDestroy);
+    if (FAILED(status) || !values) return {};
     LONG lo = 0, hi = -1;
     std::vector<int> result;
     if (SafeArrayGetDim(values) == 1 && SafeArrayGetElemsize(values) == sizeof(int) &&
@@ -29,7 +31,6 @@ static std::vector<int> runtime_id(const Element &element) {
         } else
             result.clear();
     }
-    SafeArrayDestroy(values);
     return result;
 }
 

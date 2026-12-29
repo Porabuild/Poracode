@@ -3,7 +3,8 @@ namespace computer_use
 @repr(C)
 priv struct Gesture {
     window: WindowInfo, start: Point,
-    dx: i32, dy: i32, kind: u32, foreground: u32, button: u32, count: u32, modifiers: u32
+    x: f64, y: f64, dx: f64, dy: f64,
+    kind: u32, foreground: u32, button: u32, count: u32, modifiers: u32
 }
 
 @repr(C)
@@ -25,7 +26,7 @@ priv fn gesture(w: WindowInfo, action: str, i: Input) -> Gesture {
     let p = i.pointer
     Gesture {
         window: w, start: screen_point(w.frame,p.x,p.y),
-        dx: round_pixel(p.dx), dy: round_pixel(p.dy),
+        x: p.x, y: p.y, dx: p.dx, dy: p.dy,
         kind: match action {
             "click" => 1, "scroll" => 2, "drag" => 3, "type_text" => 4, "press_key" => 5, _ => 0
         },
@@ -79,8 +80,12 @@ priv fn raw_event(w: Window, action: str, i: Input, info: Session, token: u64) -
     let g = gesture(w.info,action,i)
     let path: Vec<Point> = []
     if action == "drag" {
-        let end = screen_point(w.info.frame,i.pointer.to_x,i.pointer.to_y)
-        path = interpolate(g.start,end,drag_steps(g.start,end,i.pointer.steps))
+        // The portal resolves the live window origin after consent. Its
+        // drag path stays window-relative until that point.
+        let frame = if w.source == "atspi" { Rect {} } else { w.info.frame }
+        let start = screen_point(frame,i.pointer.x,i.pointer.y)
+        let end = screen_point(frame,i.pointer.to_x,i.pointer.to_y)
+        path = interpolate(start,end,drag_steps(start,end,i.pointer.steps))
     }
     let keys: Vec<u32> = []
     for key in i.chord.keys { keys.push(token_code(key)) }
@@ -96,6 +101,10 @@ priv fn raw_event(w: Window, action: str, i: Input, info: Session, token: u64) -
         }
         if status == -16 { fail Failure { code: "internal", message: "Input delivery failed." } }
         if status == -17 { fail invalid("pointer coordinate is outside the window") }
+        if w.source == "atspi" && (status == -3 || status == -14) {
+            let detail = native_detail(token)
+            if !detail.is_empty() { fail portal_refusal(status,detail) }
+        }
         fail input_refusal(status,w.source)
     }
     event_delivery(w,g,result,info,i.verify)

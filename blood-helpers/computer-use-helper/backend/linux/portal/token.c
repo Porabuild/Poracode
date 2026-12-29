@@ -31,8 +31,14 @@ static bool compatible(int dir, char **token) {
                  json_object_is_type(version, json_type_int) && json_object_get_int64(version) == 1 &&
                  json_object_object_get_ex(root, "restoreToken", &value) &&
                  json_object_is_type(value, json_type_string);
-    if (valid && token && json_object_get_string_len(value) > 0)
-        *token = g_strdup(json_object_get_string(value));
+    if (valid) {
+        const char *text = json_object_get_string(value);
+        size_t length = (size_t)json_object_get_string_len(value);
+        // A D-Bus string cannot represent an embedded NUL. Never reuse
+        // a truncated token, or overwrite a record we cannot interpret.
+        valid = text && strlen(text) == length && g_utf8_validate(text, -1, NULL);
+        if (valid && token && length) *token = g_strdup(text);
+    }
     if (root) json_object_put(root);
     return valid;
 }

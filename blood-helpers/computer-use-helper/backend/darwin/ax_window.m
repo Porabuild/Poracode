@@ -66,12 +66,15 @@ static bool only_window(const CuWindow *w) {
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
     if (!list) return false;
     int count = 0;
+    bool requested = false;
     for (NSDictionary *row in (__bridge NSArray *)list) {
         CuWindow item;
-        if (cu_visible_window(row,&item) && item.pid == w->pid && ++count > 1) break;
+        if (!cu_visible_window(row, &item) || item.pid != w->pid) continue;
+        if (item.id == w->id) requested = true;
+        if (++count > 1) break;
     }
     CFRelease(list);
-    return count == 1;
+    return requested && count == 1;
 }
 
 static bool unambiguous(size_t matches, bool single) {
@@ -104,13 +107,32 @@ AXUIElementRef cu_find_window(AXUIElementRef app, const CuWindow *w, NSString *t
     return unambiguous(found.count, found.count == 1 && only_window(w)) ? found.candidate : NULL;
 }
 
+bool cu_frontmost(const CuWindow *w) {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == (pid_t)w->pid;
+}
+
+static bool focused_window(AXUIElementRef app, const CuWindow *w, NSString *title) {
+    return cu_window_matches(as_element(cu_attr(app, @"AXFocusedWindow")), w, title);
+}
+
+// Check the in-app destination without raising a window or writing to AX.
+bool cu_focused_window(const CuWindow *w, NSString *title) {
+    @autoreleasepool {
+        AXUIElementRef app = AXUIElementCreateApplication((pid_t)w->pid);
+        if (!app) return false;
+        AXUIElementSetMessagingTimeout(app, 1.0);
+        bool matches = focused_window(app, w, title);
+        CFRelease(app);
+        return matches;
+    }
+}
+
 bool cu_focus(const CuWindow *w, NSString *title, bool raise, bool *changed) {
     if (!AXIsProcessTrusted() || !cu_owner(w)) return false;
     AXUIElementRef app = AXUIElementCreateApplication((pid_t)w->pid);
     if (!app) return false;
     AXUIElementSetMessagingTimeout(app, 1.0);
-    AXUIElementRef focused = as_element(cu_attr(app, @"AXFocusedWindow"));
-    bool already = cu_window_matches(focused, w, title);
+    bool already = focused_window(app, w, title);
     bool ok = already;
     if (raise || !already) {
         AXUIElementRef node = cu_find_window(app, w, title);
@@ -121,7 +143,7 @@ bool cu_focus(const CuWindow *w, NSString *title, bool raise, bool *changed) {
                 AXUIElementSetAttributeValue(node, CFSTR("AXFocused"), kCFBooleanTrue) == kAXErrorSuccess;
             ok = main || focus;
             if (raise && AXUIElementPerformAction(node, CFSTR("AXRaise")) == kAXErrorSuccess) ok = true;
-            if (!raise) ok = ok && cu_window_matches(as_element(cu_attr(app, @"AXFocusedWindow")), w, title);
+            if (!raise) ok = ok && focused_window(app, w, title);
         }
     }
     *changed = ok && !already;

@@ -1,0 +1,23 @@
+namespace computer_use
+
+test "admission preserves large and tiny requests and keeps end on the passive lane" {
+    let queue = Registry {}
+    let payload = std.text.repeat("x",65536)
+    queue_request(mut queue,Request { id: 1, action: "type_text", input: payload.clone() },1,0,true)
+    for id in 2u64..2051 {
+        queue_request(mut queue,Request { id, action: "type_text" },id,0,true)
+    }
+    let end = Request { id: 2051, action: "locked_use_end" }
+    let input = changing(end.action)
+    queue_request(mut queue,move end,2051,0,input)
+    let .Some(control) = queue.passive.pop_front() else { assert false; return }
+    assert control.request.id == 2051 && control.serial == 2051
+    assert queue.active.len() == 2051 && queue.passive.is_empty()
+    let .Some(first) = queue.input.pop_front() else { assert false; return }
+    assert first.request.input == payload
+    for id in 2u64..2051 {
+        let .Some(job) = queue.input.pop_front() else { assert false; return }
+        assert job.request.id == id && job.serial == id && job.token == id
+    }
+    assert queue.input.is_empty()
+}

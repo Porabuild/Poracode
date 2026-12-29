@@ -6,6 +6,7 @@ priv shareable extern service Desktop {
     fn text(handle: u64, index: u64, field: i32, mut buffer: [u8]) -> u64 = "pc_cu_window_text"
     fn free_windows(handle: u64) = "pc_cu_windows_free"
     fn launch(app: [u8], foreground: i32, token: u64) -> i32 = "pc_cu_launch"
+    fn bundle_path(app: [u8], mut buffer: [u8]) -> u64 = "pc_cu_bundle_path"
     fn frame() -> u64 = "pc_cu_frame"
     fn drop_frame(handle: u64) = "pc_cu_frame_drop"
     fn load(handle: u64, width: i32, height: i32, bytes: [u8]) -> i32 = "pc_cu_load_pixels"

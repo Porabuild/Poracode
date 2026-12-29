@@ -47,6 +47,14 @@ test "background gestures keep the foreground window, keyboard focus changes onc
 
 test "a refused Wayland gesture never asks the portal for access or touches focus" {
     let d = mock_desktop("atspi")
+    let input = input_of("scroll","{\"window\":{\"id\":17},\"x\":1.25,\"y\":2.5,\"scrollX\":120.25,\"scrollY\":-0.25}")?
+    let wheel = gesture(d.windows[0].info,"scroll",input)
+    assert wheel.x == 1.25 && wheel.y == 2.5
+    assert wheel.dx == 120.25 && wheel.dy == -0.25
+    let reason = "Wayland portal could not authorize a session: Portal request was cancelled"
+    assert portal_refusal(-3,reason).reason == reason
+    assert portal_refusal(-3,reason).code == "permission_denied"
+    assert portal_refusal(-14,"missing window").code == "wayland_raw_input_unsupported"
     let r = mock_event(mut d,"scroll","{\"window\":{\"id\":17},\"x\":1,\"y\":2,\"scrollX\":1,\"scrollY\":-1}")?
     assert r.contains("\"code\":\"background_unavailable\"")
     assert mock_event(mut d,"type_text","{\"window\":{\"id\":17},\"text\":\"abc\"}")?.contains("requires foreground keyboard")

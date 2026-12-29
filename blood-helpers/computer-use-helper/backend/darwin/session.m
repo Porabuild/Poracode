@@ -49,7 +49,7 @@ bool cu_screen_locked(void) {
     if (!current) return false;
     NSDictionary *session = (__bridge NSDictionary *)current;
     id locked = session[@"CGSSessionScreenIsLocked"];
-    id console = session[@"kCGSessionOnConsoleKey"];
+    id console = session[(__bridge NSString *)kCGSessionOnConsoleKey];
     bool result = ([locked isKindOfClass:NSNumber.class] && [locked boolValue]) ||
                   ([console isKindOfClass:NSNumber.class] && ![console boolValue]);
     CFRelease(current);

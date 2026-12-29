@@ -44,7 +44,7 @@ test "tree rendering never splits a UTF-8 scalar or exceeds the byte limit" (see
     let roles = ["AXWebArea","tablist","document","group","pane","text","edit","toolbar"]
     let s = Snapshot { id: snapshot_id(seed),window: WindowInfo {} }
     for _ in 0..t.pick(64) {
-        s.nodes.push(Node { role: roles[t.pick(roles.len())].clone(), depth: t.pick(8).to_u32(),
+        s.nodes.push(Node { role: canonical_role(roles[t.pick(roles.len())]), depth: t.pick(8).to_u32(),
             name: "🧊\\\n\"", bounds: Rect { width: t.pick(3).to_i32(), height: 7 } })
     }
     let limit = t.pick(1500)

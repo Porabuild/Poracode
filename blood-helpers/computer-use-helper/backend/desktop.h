@@ -3,6 +3,11 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <math.h>
+
+static inline int32_t cu_pixel(double n) {
+    return isfinite(n) ? (int32_t)fmax(INT32_MIN, fmin(INT32_MAX, round(n))) : 0;
+}
 
 // C owns transient OS handles. Blood owns all policy, string conversion,
 // matching and serialization. Each successful query transfers one list.
@@ -36,6 +41,7 @@ extern "C" {
 #endif
 const char *cu_directory(void);
 int32_t pc_cu_cancelled(uint64_t);
+int32_t cu_diagnostic(uint64_t token, int32_t status, const char *detail);
 uint32_t pc_cu_probe(void);
 void cu_append(CuList *, const CuWindow *, const char *app, const char *name, const char *title);
 void cu_enumerate(CuList *, bool catalog, int64_t target, uint64_t token);

@@ -49,13 +49,14 @@ static uint32_t mapped(const char *action) {
     return 0;
 }
 
-static int actions(GDBusConnection *c, Accessible *node, uint32_t *mask, unsigned sought) {
-    GVariant *v = cu_call(c, node, ACTION, "GetActions", NULL, "(a(sss))");
-    if (!v) return -1;
+static int actions(GDBusConnection *c, Accessible *node, uint32_t *mask, unsigned sought, uint64_t token) {
+    GVariant *v = cu_action_call(c, node, ACTION, "GetActions", NULL, "(a(sss))", token,
+                                 sought ? "list actions" : NULL);
+    if (!v) return CU_ATSPI_ERROR;
     const char *name, *description, *binding;
     GVariantIter *it;
     g_variant_get(v, "(a(sss))", &it);
-    int index = 0, selected = -1;
+    int index = 0, selected = CU_ELEMENT_UNSUPPORTED;
     while (g_variant_iter_next(it, "(&s&s&s)", &name, &description, &binding)) {
         char *lower = g_ascii_strdown(name, -1);
         uint32_t code = mapped(lower);
@@ -80,8 +81,9 @@ static bool supports(GVariant *interfaces, const char *name) {
     return false;
 }
 
-static GVariant *get_interfaces(GDBusConnection *c, Accessible *node) {
-    GVariant *reply = cu_call(c, node, ACCESS, "GetInterfaces", NULL, "(as)");
+static GVariant *get_interfaces(GDBusConnection *c, Accessible *node, uint64_t token) {
+    GVariant *reply = cu_action_call(c, node, ACCESS, "GetInterfaces", NULL, "(as)", token,
+                                     token ? "list interfaces" : NULL);
     if (!reply) return NULL;
     GVariant *interfaces = g_variant_get_child_value(reply, 0);
     g_variant_unref(reply);
@@ -121,7 +123,7 @@ bool cu_describe(CuTree *tree, uint32_t index, CuAttributes *a, bool live, uint6
     GDBusConnection *c = tree->context;
     Accessible *node = tree->items[index].object;
     if (live && !belongs(tree, node, token)) return false;
-    GVariant *interfaces = get_interfaces(c, node);
+    GVariant *interfaces = get_interfaces(c, node, 0);
     if (!interfaces) return false;
     uint32_t state = cu_state(c, node);
     char *role = cu_role(c, node);
@@ -143,7 +145,7 @@ bool cu_describe(CuTree *tree, uint32_t index, CuAttributes *a, bool live, uint6
     g_free(role);
     g_free(name);
     g_free(id);
-    if (supports(interfaces, ACTION)) actions(c, node, &a->info.actions, 0);
+    if (supports(interfaces, ACTION)) actions(c, node, &a->info.actions, 0, token);
     if (editable || supports(interfaces, VALUE)) a->info.actions |= CU_SET_VALUE;
     CuRect r = {0};
     if (supports(interfaces, COMPONENT)) {
@@ -161,8 +163,8 @@ bool cu_describe(CuTree *tree, uint32_t index, CuAttributes *a, bool live, uint6
     return true;
 }
 
-static bool accepted(GVariant *reply) {
-    if (!reply) return false;
+static int32_t accepted(GVariant *reply) {
+    if (!reply) return CU_ATSPI_ERROR;
     gboolean ok;
     g_variant_get(reply, "(b)", &ok);
     g_variant_unref(reply);
@@ -175,22 +177,29 @@ int32_t cu_apply(const CuTree *tree, uint32_t index, uint32_t action, const uint
     Accessible *node = tree->items[index].object;
     if (!belongs(tree, node, token)) return -1;
     if (action == CU_SCROLL)
-        return accepted(cu_call(c, node, COMPONENT, "ScrollTo", g_variant_new("(u)", 6u), "(b)"));
+        return accepted(
+            cu_action_call(c, node, COMPONENT, "ScrollTo", g_variant_new("(u)", 6u), "(b)", token, "scroll"));
     if (action == CU_SET_VALUE) {
         if (length && memchr(value, 0, length)) return 0;
+        GVariant *interfaces = get_interfaces(c, node, token);
+        if (!interfaces) return CU_ATSPI_ERROR;
         char *s = length ? g_strndup((const char *)value, length) : g_strdup("");
-        GVariant *interfaces = get_interfaces(c, node);
-        bool success = false;
+        int32_t success = 0;
         if (supports(interfaces, EDIT)) {
-            success = accepted(cu_call(c, node, EDIT, "SetTextContents", g_variant_new("(s)", s), "(b)"));
+            success = accepted(cu_action_call(c, node, EDIT, "SetTextContents", g_variant_new("(s)", s),
+                                              "(b)", token, "set text"));
         } else if (supports(interfaces, VALUE)) {
-            char *end;
-            double number = g_ascii_strtod(s, &end);
-            if (*s && !*end && isfinite(number)) {
-                GVariant *v = cu_call(
+            double number;
+            if (!cu_numeric_value(s, g_ascii_strtod, &number)) {
+                success = CU_NON_NUMERIC;
+            } else {
+                GVariant *v = cu_action_call(
                     c, node, PROPERTIES, "Set",
-                    g_variant_new("(ssv)", VALUE, "CurrentValue", g_variant_new_double(number)), "()");
-                if (v) {
+                    g_variant_new("(ssv)", VALUE, "CurrentValue", g_variant_new_double(number)), "()", token,
+                    "set numeric value");
+                if (!v) {
+                    success = CU_ATSPI_ERROR;
+                } else {
                     g_variant_unref(v);
                     v = cu_property(c, node, VALUE, "CurrentValue");
                     success = v && g_variant_is_of_type(v, G_VARIANT_TYPE_DOUBLE) &&
@@ -199,12 +208,13 @@ int32_t cu_apply(const CuTree *tree, uint32_t index, uint32_t action, const uint
                 }
             }
         }
-        if (interfaces) g_variant_unref(interfaces);
+        g_variant_unref(interfaces);
         g_free(s);
         return success;
     }
     uint32_t mask = 0;
-    int selected = actions(c, node, &mask, action == CU_CLICK ? CU_INVOKE : action);
-    if (selected < 0 || pc_cu_cancelled(token)) return 0;
-    return accepted(cu_call(c, node, ACTION, "DoAction", g_variant_new("(i)", selected), "(b)"));
+    int selected = actions(c, node, &mask, action == CU_CLICK ? CU_INVOKE : action, token);
+    if (selected < 0) return selected;
+    return accepted(cu_action_call(c, node, ACTION, "DoAction", g_variant_new("(i)", selected), "(b)", token,
+                                   "perform action"));
 }
