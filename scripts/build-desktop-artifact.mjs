@@ -55,13 +55,7 @@ const { supportEmail } = requireFromHere("../branding/contact.json");
 
 // Runtime externals — packages tsdown does NOT inline into dist/main/*.cjs.
 // Regenerate with `node scripts/scan-runtime-externals.mjs`.
-const RUNTIME_DEPS = [
-  "@anthropic-ai/claude-agent-sdk",
-  "@sentry/electron",
-  "@sentry/node",
-  "qrcode",
-  "ws",
-];
+const RUNTIME_DEPS = ["@anthropic-ai/claude-agent-sdk", "@sentry/electron", "@sentry/node", "ws"];
 
 // devDependencies the stage needs to run electron-builder.
 const STAGE_DEV_DEPS = ["electron", "electron-builder"];
