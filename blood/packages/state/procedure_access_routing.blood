@@ -1,0 +1,265 @@
+namespace state
+
+priv fn pa_rewrite_segment(effective: Option<ProcedureAccessHost>, owner_desktop: str,
+    managed_foreign: bool, segment: std.json.Value) -> std.json.Value {
+    if !segment.is_object() { return segment.clone() }
+    let kind = pa_string_field(segment, "kind")
+    let .Some(kind_name) = kind else { return segment.clone() }
+    if kind_name != "thread" { return segment.clone() }
+    let thread_id = pa_string_field(segment, "threadId")
+    let .Some(mentioned_id) = thread_id else { return segment.clone() }
+    if protocol.procedure_access_portable_cross_host_reference(mentioned_id) {
+        return segment.clone()
+    }
+    let mentioned_owner: Option<ProcedureAccessOwnerRow> = match effective.clone() {
+        .Some(host) => pa_thread_owner(host, mentioned_id),
+        .None => .None
+    }
+    let mentioned_remote: Option<str> = if mentioned_owner is .Some(row) && row.desktop_id == owner_desktop {
+        .Some(row.remote_id.clone())
+    } else {
+        protocol.procedure_access_unproject_thread_id(owner_desktop, mentioned_id)
+    }
+    if mentioned_remote is .Some(remote_id) {
+        if !remote_id.is_empty() {
+            return protocol.procedure_access_value_replace(segment, "threadId", .Str(remote_id))
+        }
+    }
+    if managed_foreign &&
+        protocol.procedure_access_is_projected_entity(mentioned_id, "thread") {
+        return segment.clone()
+    }
+    let title = pa_string_field(segment, "title")
+    let label = if title is .Some(value) && !value.is_empty() {
+        value
+    } else {
+        mentioned_id
+    }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    std.buf.push(mut keys, "kind")
+    std.buf.push(mut values, .Str("text"))
+    std.buf.push(mut keys, "content")
+    std.buf.push(mut values, .Str("@$label"))
+    .Object { keys: move keys, values: move values }
+}
+
+priv fn pa_rewrite_segments(effective: Option<ProcedureAccessHost>, owner_desktop: str,
+    managed_foreign: bool, value: std.json.Value) -> std.json.Value {
+    match value.clone() {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, pa_rewrite_segment(effective, owner_desktop,
+                    managed_foreign, items[i].clone()))
+            }
+            .List { items: move out }
+        }
+        _ => value.clone()
+    }
+}
+
+priv fn pa_route_desktop(effective: Option<ProcedureAccessHost>, root: std.json.Value)
+    -> ProcedureAccessRouteResult {
+    let payload = if root.is_object() { root.encode() } else { "{}" }
+    let .Some(host) = effective else { return pa_result_local() }
+    if host.desktop_id.is_empty() { return pa_result_local() }
+    pa_result_routed(ProcedureAccessRoute { desktop_id: host.desktop_id.clone(), payload })
+}
+
+priv fn pa_route_thread(router: ProcedureAccessRouter, effective: Option<ProcedureAccessHost>,
+    root: std.json.Value) -> ProcedureAccessRouteResult {
+    if !root.is_object() { return pa_result_local() }
+    let thread_id_opt = pa_string_field(root, "threadId")
+    let .Some(thread_id) = thread_id_opt else { return pa_result_local() }
+    let scan_opt: Option<protocol.ProcedureAccessLocationScan> =
+        try protocol.procedure_access_scan_locations(root)
+    let .Some(locations) = scan_opt else { return pa_result_rejected("invalid-payload") }
+    let projected = protocol.procedure_access_is_projected_entity(thread_id, "thread")
+    let owner_row: Option<ProcedureAccessOwnerRow> = match effective.clone() {
+        .Some(host) => pa_thread_owner(host, thread_id),
+        .None => .None
+    }
+    if owner_row is .None {
+        if projected || !locations.owners.is_empty() {
+            return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+        }
+        return pa_result_local()
+    }
+    let .Some(row) = owner_row.clone() else { return pa_result_local() }
+    if !pa_locations_single(locations, row.desktop_id) {
+        return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+    }
+    let managed_foreign = pa_managed_can_read_foreign(router, effective,
+        row.desktop_id)
+    let mut_payload = protocol.procedure_access_unproject_value(root.clone())
+    let segments = protocol.procedure_access_value_field(root, "segments")
+    if segments is .Some(list) && list.is_array() {
+        mut_payload = protocol.procedure_access_value_replace(mut_payload, "segments",
+            pa_rewrite_segments(effective, row.desktop_id, managed_foreign, list))
+    }
+    mut_payload = protocol.procedure_access_value_replace(mut_payload, "threadId",
+        .Str(row.remote_id.clone()))
+    pa_result_routed(ProcedureAccessRoute {
+        desktop_id: row.desktop_id.clone(), payload: mut_payload.encode()
+    })
+}
+
+priv fn pa_route_project(effective: Option<ProcedureAccessHost>, root: std.json.Value)
+    -> ProcedureAccessRouteResult {
+    if !root.is_object() { return pa_result_local() }
+    let project_id_opt = pa_string_field(root, "projectId")
+    let .Some(project_id) = project_id_opt else { return pa_result_local() }
+    let scan_opt: Option<protocol.ProcedureAccessLocationScan> =
+        try protocol.procedure_access_scan_locations(root)
+    let .Some(locations) = scan_opt else { return pa_result_rejected("invalid-payload") }
+    let projected = protocol.procedure_access_is_projected_entity(project_id, "project")
+    let owner_row: Option<ProcedureAccessOwnerRow> = match effective {
+        .Some(host) => pa_project_owner(host, project_id),
+        .None => .None
+    }
+    if owner_row is .None {
+        if projected || !locations.owners.is_empty() {
+            return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+        }
+        return pa_result_local()
+    }
+    let .Some(row) = owner_row.clone() else { return pa_result_local() }
+    if !pa_locations_single(locations, row.desktop_id) {
+        return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+    }
+    let mut_payload = protocol.procedure_access_unproject_value(root.clone())
+    mut_payload = protocol.procedure_access_value_replace(mut_payload, "projectId",
+        .Str(row.remote_id.clone()))
+    pa_result_routed(ProcedureAccessRoute {
+        desktop_id: row.desktop_id.clone(), payload: mut_payload.encode(),
+        projected_project_id: project_id
+    })
+}
+
+priv fn pa_route_terminal(router: ProcedureAccessRouter, effective: Option<ProcedureAccessHost>,
+    root: std.json.Value) -> ProcedureAccessRouteResult {
+    if !root.is_object() { return pa_result_local() }
+    let mut_terminal_opt: Option<str> = .None
+    let shell_field = pa_string_field(root, "shellId")
+    if shell_field is .Some(id) {
+        mut_terminal_opt = .Some(id)
+    } else {
+        mut_terminal_opt = pa_string_field(root, "threadId")
+    }
+    let .Some(terminal_id) = mut_terminal_opt else { return pa_result_local() }
+    for entry in router.terminals {
+        if entry.terminal_id == terminal_id {
+            let payload = protocol.procedure_access_unproject_value(root.clone())
+            return pa_result_routed(ProcedureAccessRoute {
+                desktop_id: entry.desktop_id.clone(), payload: payload.encode(),
+                terminal_id: terminal_id.clone(), terminal_kind: "shell",
+                terminal_entry: entry.entry,
+                managed_loopback: entry.owner_kind == "managed-loopback"
+            })
+        }
+    }
+    let owner_row: Option<ProcedureAccessOwnerRow> = match effective {
+        .Some(host) => pa_thread_owner(host, terminal_id),
+        .None => .None
+    }
+    if owner_row is .None {
+        if protocol.procedure_access_is_projected_entity(terminal_id, "thread") {
+            return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+        }
+        return pa_result_local()
+    }
+    let .Some(row) = owner_row.clone() else { return pa_result_local() }
+    let mut_payload = protocol.procedure_access_unproject_value(root.clone())
+    if pa_string_field(root, "threadId") is .Some(_) {
+        mut_payload = protocol.procedure_access_value_replace(mut_payload, "threadId",
+            .Str(row.remote_id.clone()))
+    }
+    pa_result_routed(ProcedureAccessRoute {
+        desktop_id: row.desktop_id.clone(), payload: mut_payload.encode(),
+        terminal_id: row.remote_id.clone(), terminal_kind: "thread"
+    })
+}
+
+priv fn pa_route_location(effective: Option<ProcedureAccessHost>,
+    owner: protocol.ProcedureOwner, root: std.json.Value) -> ProcedureAccessRouteResult {
+    if !root.is_object() { return pa_result_local() }
+    let key = pa_location_key(owner)
+    let mut_remote_id = ""
+    let loc_field = protocol.procedure_access_value_field(root, key)
+    if loc_field is .Some(loc) {
+        let remote_opt: Option<Option<str>> = try protocol.procedure_access_location_remote(loc)
+        let .Some(remote) = remote_opt else { return pa_result_rejected("invalid-payload") }
+        if remote is .Some(id) { mut_remote_id = id }
+    }
+    let scan_opt: Option<protocol.ProcedureAccessLocationScan> =
+        try protocol.procedure_access_scan_locations(root)
+    let .Some(locations) = scan_opt else { return pa_result_rejected("invalid-payload") }
+    if mut_remote_id.is_empty() {
+        if !locations.owners.is_empty() {
+            return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+        }
+        return pa_result_local()
+    }
+    if !pa_locations_single(locations, mut_remote_id) {
+        return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+    }
+    let mut_payload = protocol.procedure_access_unproject_value(root.clone())
+    let mut_projected = ""
+    let project_id_field = pa_string_field(root, "projectId")
+    if project_id_field is .Some(project_id) && !project_id.is_empty() {
+        let project_owner: Option<ProcedureAccessOwnerRow> = match effective {
+            .Some(host) => pa_project_owner(host, project_id),
+            .None => .None
+        }
+        if project_owner is .Some(row) && row.desktop_id == mut_remote_id {
+            mut_projected = project_id
+            mut_payload = protocol.procedure_access_value_replace(mut_payload, "projectId",
+                .Str(row.remote_id.clone()))
+        }
+    }
+    pa_result_routed(ProcedureAccessRoute {
+        desktop_id: mut_remote_id, payload: mut_payload.encode(),
+        projected_project_id: mut_projected
+    })
+}
+
+priv fn pa_route_skills(effective: Option<ProcedureAccessHost>, root: std.json.Value)
+    -> ProcedureAccessRouteResult {
+    if !root.is_object() { return pa_result_local() }
+    let skills = protocol.procedure_access_value_field(root, "skills")
+    let .Some(skill_value) = skills else { return pa_result_local() }
+    if !skill_value.is_array() { return pa_result_local() }
+    let scan_opt: Option<protocol.ProcedureAccessLocationScan> =
+        try protocol.procedure_access_scan_locations(root)
+    let .Some(locations) = scan_opt else { return pa_result_rejected("invalid-payload") }
+    if locations.owners.is_empty() { return pa_result_local() }
+    if !pa_locations_single(locations, "") {
+        return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+    }
+    let desktop_id = locations.owners[0].clone()
+    let global_owner = match effective {
+        .Some(host) => host.desktop_id.clone(),
+        .None => ""
+    }
+    if !protocol.procedure_access_skill_locations_belong(root, desktop_id,
+        global_owner) {
+        return pa_result_rejected(PROCEDURE_ACCESS_UNREACHABLE)
+    }
+    let payload = protocol.procedure_access_unproject_value(root.clone())
+    pa_result_routed(ProcedureAccessRoute { desktop_id, payload: payload.encode() })
+}
+
+fn pa_route_for(router: ProcedureAccessRouter, effective: Option<ProcedureAccessHost>,
+    owner: protocol.ProcedureOwner, root: std.json.Value) -> ProcedureAccessRouteResult {
+    match owner {
+        .Desktop => pa_route_desktop(effective, root)
+        .Thread => pa_route_thread(router, effective, root)
+        .Project => pa_route_project(effective, root)
+        .Terminal => pa_route_terminal(router, effective, root)
+        .ProjectLocation | .OptionalProjectLocation | .WorktreeLocation | .Location |
+            .ParentLocation | .Runtime => pa_route_location(effective, owner, root)
+        .SkillLocations => pa_route_skills(effective, root)
+        _ => pa_result_local()
+    }
+}

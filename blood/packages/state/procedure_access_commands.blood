@@ -1,0 +1,300 @@
+namespace state
+
+fn pa_command_id(c: Connection, procedure_name: str, payload_json: str,
+    options: ProcedureAccessOptions) -> str {
+    if !options.command_id.is_empty() { return options.command_id.clone() }
+    if procedure_name == "revertCheckpoint" {
+        if pa_payload_string(payload_json, "operationKey") is .Some(key) {
+            if !key.is_empty() { return "checkpoint-revert:$key" }
+        }
+    }
+    if procedure_name == "sendThreadInput" {
+        if pa_payload_string(payload_json, "userMessageItemId") is .Some(id) {
+            if !id.is_empty() { return id }
+        }
+        return c.identity("thread-send")
+    }
+    ""
+}
+
+priv fn pa_query_encode(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let buf = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 42 || b == 45 || b == 46 || b == 95 {
+            buf.push_byte(b)
+        } else if b == 32 {
+            buf.push_byte(43)
+        } else {
+            buf.push_byte(37)
+            buf.push_byte(hex.byte(b.to_u64() / 16))
+            buf.push_byte(hex.byte(b.to_u64() % 16))
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn pa_schedule_cursor_valid(value: str) -> bool {
+    if value.len() != 61 { return false }
+    for i in 0..61 {
+        let b = value.byte(i)
+        let digit = b >= 48 && b <= 57
+        let lower_hex = digit || (b >= 97 && b <= 102)
+        if i >= 25 {
+            if i == 33 || i == 38 || i == 43 || i == 48 {
+                if b != 45 { return false }
+            } else if !lower_hex {
+                return false
+            }
+            continue
+        }
+        if i == 4 || i == 7 {
+            if b != 45 { return false }
+        } else if i == 10 {
+            if b != 84 { return false }
+        } else if i == 13 || i == 16 {
+            if b != 58 { return false }
+        } else if i == 19 {
+            if b != 46 { return false }
+        } else if i == 23 {
+            if b != 90 { return false }
+        } else if i == 24 {
+            if b != 124 { return false }
+        } else if !digit {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pa_schedule_query_command(route_id: str, payload_json: str) -> Option<PaCommand> {
+    let route_path = if route_id == "automations-snapshot" {
+        "/api/automations"
+    } else if route_id == "schedule-run-inbox" {
+        "/api/schedules/inbox"
+    } else { return .None }
+    let request:Option<PaCommand> = try pa_schedule_fields(route_path,payload_json)
+    request
+}
+
+priv fn pa_schedule_fields(route:str, payload:str) -> PaCommand fails {std.json.Bad,protocol.Rejection} {
+    let checked=std.json.Cursor.new(payload)
+    checked.skip_value()?
+    if !checked.at_end() {fail .Invalid}
+    let row=std.json.Cursor.new(payload)
+    let filter=row.field("filter")?.as_str()?
+    if filter!="unread" && filter!="all" && filter!="archived" {fail .Invalid}
+    let path="$route?filter=${pa_query_encode(filter)}"
+    // Read optional fields only after validating the entire document.
+    // Present null or malformed values must not silently become defaults.
+    let limit_field:Option<std.json.Cursor> = try row.field("limit")
+    if limit_field is .Some(field) {
+        let limit=field.as_u64()?
+        if limit<1 || limit>100 {fail .Invalid}
+        path.push("&limit=$limit")
+    }
+    let continuation:Option<std.json.Cursor> = try row.field("cursor")
+    if continuation is .Some(field) {
+        let cursor=field.as_str()?
+        if !pa_schedule_cursor_valid(cursor) {fail .Invalid}
+        path.push("&cursor=")
+        path.push(pa_query_encode(cursor))
+    }
+    let search_field:Option<std.json.Cursor> = try row.field("search")
+    if search_field is .Some(field) {
+        let search=protocol.trim_js(field.as_str()?)
+        if protocol.utf16_len(search)>200 {fail .Invalid}
+        if !search.is_empty() {
+            path.push("&search=")
+            path.push(pa_query_encode(search))
+        }
+    }
+    PaCommand {path,body:""}
+}
+
+priv fn pa_schedule_runs_command(payload_json: str) -> Option<PaCommand> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload_json)
+    let .Some(root) = parsed else { return .None }
+    if !root.is_object() { return .None }
+    let id_field = protocol.procedure_access_value_field(root, "id")
+    let .Some(id_value) = id_field else { return .None }
+    let id_opt = id_value.as_str()
+    let .Some(id) = id_opt else { return .None }
+    if id.is_empty() { return .None }
+    .Some(PaCommand { path: "/api/schedules/runs?id=${pa_query_encode(id)}", body: "" })
+}
+
+priv fn pa_schedule_command(graph: protocol.Schema, route_id: str, procedure_name: str,
+    payload_json: str) -> Option<PaCommand> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload_json)
+    let .Some(root) = parsed else { return .None }
+    if !root.is_object() { return .None }
+    let data = ""
+    if procedure_name == "updateScheduleRunState" {
+        data = "{\"kind\":\"update-state\",\"payload\":${root.clone().encode()}}"
+    } else if procedure_name == "cancelScheduleRun" {
+        let id_field = protocol.procedure_access_value_field(root, "id")
+        let .Some(id_value) = id_field else { return .None }
+        let id_opt = id_value.as_str()
+        let .Some(id) = id_opt else { return .None }
+        data = "{\"kind\":\"cancel\",\"id\":${std.json.encode(id)}}"
+    } else if procedure_name == "createSchedule" {
+        data = "{\"kind\":\"create\",\"task\":${root.clone().encode()}}"
+    } else if procedure_name == "updateSchedule" {
+        let id_field = protocol.procedure_access_value_field(root.clone(), "id")
+        let .Some(id_value) = id_field else { return .None }
+        let id_opt = id_value.as_str()
+        let .Some(id) = id_opt else { return .None }
+        let task_field = protocol.procedure_access_value_field(root, "task")
+        let .Some(task_value) = task_field else { return .None }
+        data = "{\"kind\":\"update\",\"id\":${std.json.encode(id)},\"task\":${task_value.encode()}}"
+    } else if procedure_name == "deleteSchedule" || procedure_name == "runScheduleNow" {
+        let id_field = protocol.procedure_access_value_field(root, "id")
+        let .Some(id_value) = id_field else { return .None }
+        let id_opt = id_value.as_str()
+        let .Some(id) = id_opt else { return .None }
+        let kind = if procedure_name == "deleteSchedule" { "delete" } else { "run" }
+        data = "{\"kind\":\"$kind\",\"id\":${std.json.encode(id)}}"
+    } else {
+        return .None
+    }
+    pa_schema_command(graph, route_id, data)
+}
+
+priv fn pa_schema_command(graph: protocol.Schema, route_id: str, payload_json: str)
+    -> Option<PaCommand> {
+    let route_spec = protocol.route(route_id)
+    let .Some(spec) = route_spec else { return .None }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload_json)
+    let .Some(root) = parsed else { return .None }
+    if !root.is_object() { return .None }
+    let param_names: Vec<str> = []
+    let i = 0u64
+    while i < spec.path.len() {
+        if spec.path.byte(i) == 123 {
+            let rest = spec.path[i + 1..spec.path.len()]
+            let close_rel = rest.find("}") ?? rest.len()
+            if close_rel == 0 || close_rel == rest.len() { return .None }
+            param_names.push(rest[0..close_rel].clone())
+            i = i + close_rel + 2
+        } else {
+            i += 1
+        }
+    }
+    let params = "{"
+    let body = "{"
+    let params_first = true
+    let body_first = true
+    let found = 0u64
+    match root.clone() {
+        .Object { keys, values } => {
+            for index in 0..keys.len() {
+                let key = keys[index]
+                if param_names.contains(key.clone()) {
+                    let value_opt = values[index].clone().as_str()
+                    let .Some(text) = value_opt else { return .None }
+                    if text.is_empty() { return .None }
+                    if !params_first { params.push(",") }
+                    params.push(std.json.encode(key.clone()))
+                    params.push(":")
+                    params.push(std.json.encode(text))
+                    params_first = false
+                    found += 1
+                } else {
+                    if !body_first { body.push(",") }
+                    body.push(std.json.encode(key.clone()))
+                    body.push(":")
+                    body.push(values[index].clone().encode())
+                    body_first = false
+                }
+            }
+        }
+        _ => return .None
+    }
+    params.push("}")
+    body.push("}")
+    if found != param_names.len() { return .None }
+    let data = if spec.body == "empty" {
+        ""
+    } else if spec.body == "json" {
+        body
+    } else {
+        return .None
+    }
+    let prepared_opt: Option<protocol.Prepared> = try protocol.Schema.prepare(graph,
+        route_id, params, data)
+    let .Some(prepared) = prepared_opt else { return .None }
+    .Some(PaCommand { path: prepared.path, body: prepared.body })
+}
+
+fn pa_prepare_connection(c: Connection, decision: ProcedureAccessDecision,
+    procedure_name: str) -> Option<PaCommand> {
+    match decision.path_kind {
+        .Schema | .ShellStart | .ShellClose => {
+            let .Some(graph) = c.contract else { return .None }
+            pa_schema_command(graph, decision.route, decision.payload)
+        }
+        .History => {
+            let thread_id = pa_payload_string(decision.payload, "threadId") ?? ""
+            if thread_id.is_empty() { return .None }
+            let limit = if procedure_name == "dbGetThreadCompletedTurns" {
+                protocol.HISTORY_COMPLETED_TURNS_MAX_LIMIT
+            } else { 1u64 }
+            let path_opt: Option<str> = try protocol.bounded_history_path(thread_id,
+                protocol.HistoryReadOptions {}, limit, .None)
+            let .Some(path) = path_opt else { return .None }
+            .Some(PaCommand { path, body: "" })
+        }
+        .Items => {
+            let parsed: Option<std.json.Value> = try std.json.Value.parse(decision.payload)
+            let .Some(root) = parsed else { return .None }
+            let thread_id = pa_payload_string(decision.payload, "threadId") ?? ""
+            if thread_id.is_empty() { return .None }
+            let before: Option<u64> = .None
+            let before_field = protocol.procedure_access_value_field(root, "beforePosition")
+            if before_field is .Some(field) {
+                if !field.is_null() {
+                    let number = field.as_u64()
+                    let .Some(value) = number else { return .None }
+                    before = .Some(value)
+                }
+            }
+            let limit_field = protocol.procedure_access_value_field(root, "limit")
+            let .Some(limit_value) = limit_field else { return .None }
+            let limit_opt = limit_value.as_u64()
+            let .Some(limit) = limit_opt else { return .None }
+            let path_opt: Option<str> = try protocol.bounded_items_path(thread_id, before, limit,
+                protocol.HistoryReadOptions {}, .None)
+            let .Some(path) = path_opt else { return .None }
+            .Some(PaCommand { path, body: "" })
+        }
+        .Prompts => {
+            let thread_id = pa_payload_string(decision.payload, "threadId") ?? ""
+            if thread_id.is_empty() { return .None }
+            let path = protocol.prompt_index_path(thread_id)
+            if path.is_empty() { return .None }
+            .Some(PaCommand { path, body: "" })
+        }
+        .PrWatchRead => {
+            let parsed: Option<std.json.Value> = try std.json.Value.parse(decision.payload)
+            let .Some(root) = parsed else { return .None }
+            let project_id = pa_payload_string(decision.payload, "projectId") ?? ""
+            if project_id.is_empty() { return .None }
+            let pr_field = protocol.procedure_access_value_field(root, "prNumber")
+            let .Some(pr_value) = pr_field else { return .None }
+            let pr_opt = pr_value.as_u64()
+            let .Some(pr_number) = pr_opt else { return .None }
+            if pr_number == 0 { return .None }
+            .Some(PaCommand { path: protocol.pr_flow_watch_read_path(project_id, pr_number), body: "" })
+        }
+        .ScheduleQuery => pa_schedule_query_command(decision.route.clone(), decision.payload.clone())
+        .ScheduleRuns => pa_schedule_runs_command(decision.payload.clone())
+        .ScheduleCommand => {
+            let .Some(graph) = c.contract else { return .None }
+            pa_schedule_command(graph, decision.route.clone(), procedure_name.clone(),
+                decision.payload.clone())
+        }
+    }
+}

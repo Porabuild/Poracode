@@ -1,0 +1,200 @@
+namespace protocol
+
+priv fn pa_location_key(key: str) -> bool {
+    key == "projectLocation" || key == "worktreeLocation" || key == "sourceProjectLocation" ||
+        key == "newLocation" || key == "location" || key == "parentLocation" || key == "runtime"
+}
+
+pub fn procedure_access_location_kind(value: std.json.Value) -> str {
+    let kind_field = procedure_access_value_field(value, "kind")
+    let .Some(field) = kind_field else { return "" }
+    let kind = field.as_str()
+    let .Some(text) = kind else { return "" }
+    if text == "windows" || text == "wsl" || text == "posix" { return text }
+    ""
+}
+
+pub fn procedure_access_location_remote(value: std.json.Value) -> Option<str> fails { Rejection } {
+    if procedure_access_location_kind(value).is_empty() { return .None }
+    let remote = procedure_access_value_field(value, "remoteServerId")
+    let .Some(field) = remote else { return .None }
+    if field.is_null() { return .None }
+    let text = field.as_str()
+    let .Some(id) = text else { fail .Invalid }
+    if id.is_empty() { return .None }
+    .Some(move id)
+}
+
+priv fn pa_scan_into(value: std.json.Value, mut scan: ProcedureAccessLocationScan) fails { Rejection } {
+    for key in ["projectLocation", "worktreeLocation", "sourceProjectLocation", "newLocation",
+        "location", "parentLocation", "runtime"] {
+        let field = procedure_access_value_field(value, key)
+        if field is .Some(loc) {
+            if !procedure_access_location_kind(loc).is_empty() {
+                let remote: Option<Option<str>> = try procedure_access_location_remote(loc)
+                let .Some(owner) = remote else { fail .Invalid }
+                if owner is .Some(id) {
+                    if !scan.owners.contains(id.clone()) { scan.owners.push(id) }
+                } else {
+                    scan.has_local = true
+                }
+            }
+        }
+    }
+    let skills = procedure_access_value_field(value, "skills")
+    if skills is .Some(skill_value) {
+        match skill_value {
+            .List(items) => {
+                for i in 0..items.len() {
+                    if items[i].is_object() { pa_scan_into(items[i].clone(), mut scan)? }
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn procedure_access_scan_locations(value: std.json.Value) -> ProcedureAccessLocationScan
+    fails { Rejection } {
+    let scan = ProcedureAccessLocationScan {}
+    pa_scan_into(value, mut scan)?
+    move scan
+}
+
+priv fn pa_skill_location_ok(skill: std.json.Value, key: str, desktop_id: str,
+    global_owner_id: str) -> bool {
+    let field = procedure_access_value_field(skill, key)
+    if field is .None { return !desktop_id.is_empty() && desktop_id == global_owner_id }
+    let .Some(loc) = field else { return false }
+    if procedure_access_location_kind(loc).is_empty() { return false }
+    let remote: Option<Option<str>> = try procedure_access_location_remote(loc)
+    let .Some(owner) = remote else { return false }
+    if owner is .Some(id) { return id == desktop_id }
+    false
+}
+
+pub fn procedure_access_skill_locations_belong(value: std.json.Value, desktop_id: str,
+    global_owner_id: str) -> bool {
+    let skills = procedure_access_value_field(value, "skills")
+    let .Some(skill_value) = skills else { return false }
+    match skill_value {
+        .List(items) => {
+            for i in 0..items.len() {
+                if !items[i].is_object() { return false }
+                let skill = items[i].clone()
+                if !pa_skill_location_ok(skill, "projectLocation", desktop_id, global_owner_id) {
+                    return false
+                }
+                if !pa_skill_location_ok(skill, "sourceProjectLocation", desktop_id, global_owner_id) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn pa_unproject_skills(move value: std.json.Value) -> std.json.Value {
+    match value.clone() {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, procedure_access_unproject_value(items[i].clone()))
+            }
+            .List { items: move out }
+        }
+        _ => value.clone()
+    }
+}
+
+pub fn procedure_access_unproject_value(move value: std.json.Value) -> std.json.Value {
+    match value.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                let key = keys[i]
+                let child = values[i].clone()
+                let next = if pa_location_key(key) &&
+                    !procedure_access_location_kind(child).is_empty() {
+                    procedure_access_value_remove(child, "remoteServerId")
+                } else if key == "skills" {
+                    pa_unproject_skills(child.clone())
+                } else { child }
+                std.buf.push(mut out_keys, key.clone())
+                std.buf.push(mut out_values, move next)
+            }
+            .Object { keys: move out_keys, values: move out_values }
+        }
+        _ => value.clone()
+    }
+}
+
+pub fn procedure_access_unproject_payload(text: str) -> str fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    if !root.is_object() { return text.clone() }
+    procedure_access_unproject_value(move root).encode()
+}
+
+priv fn pa_stamp_location(loc: std.json.Value, remote_server_id: str) -> std.json.Value
+    fails { Rejection } {
+    let current = procedure_access_value_field(loc, "remoteServerId")
+    if current is .Some(field) {
+        if !field.is_null() {
+            let text = field.as_str()
+            let .Some(id) = text else { fail .Invalid }
+            if !id.is_empty() { return loc.clone() }
+        }
+    }
+    procedure_access_value_replace(loc, "remoteServerId", .Str(remote_server_id.clone()))
+}
+
+priv fn pa_stamp_skills(move value: std.json.Value, remote_server_id: str) -> std.json.Value
+    fails { Rejection } {
+    match value.clone() {
+        .List(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, pa_stamp_value(items[i].clone(), remote_server_id)?)
+            }
+            .List { items: move out }
+        }
+        _ => value.clone()
+    }
+}
+
+priv fn pa_stamp_value(move value: std.json.Value, remote_server_id: str) -> std.json.Value
+    fails { Rejection } {
+    match value.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                let key = keys[i]
+                let child = values[i].clone()
+                let next = if pa_location_key(key) &&
+                    !procedure_access_location_kind(child).is_empty() {
+                    pa_stamp_location(child, remote_server_id)?
+                } else if key == "skills" {
+                    pa_stamp_skills(child.clone(), remote_server_id)?
+                } else { child }
+                std.buf.push(mut out_keys, key.clone())
+                std.buf.push(mut out_values, move next)
+            }
+            .Object { keys: move out_keys, values: move out_values }
+        }
+        _ => value.clone()
+    }
+}
+
+/// Stamp a desktop's own locations before managed-routing resolution. Only a
+/// recognized location without a remote owner is stamped; unknown shapes pass
+/// through untouched.
+pub fn procedure_access_stamp_payload(text: str, remote_server_id: str) -> str
+    fails { std.json.Bad, Rejection } {
+    if remote_server_id.is_empty() { fail .Invalid }
+    let root = std.json.Value.parse(text)?
+    if !root.is_object() { return text.clone() }
+    pa_stamp_value(move root, remote_server_id)?.encode()
+}

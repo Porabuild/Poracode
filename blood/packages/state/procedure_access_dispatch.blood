@@ -1,0 +1,238 @@
+/// Connection adapter for resolved procedure routes. Dynamic procedures use
+/// `Connection.call`; adapter/special procedures use `Connection.request_json`
+/// over the generated v3 route and schema. Pending replies keep the issuing
+/// `CatalogAuthority`, are consumed only while that authority and permission
+/// still match, and are released/retired without touching a replacement host.
+namespace state
+
+pub struct ProcedureAccessOptions {
+    pub command_id: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum ProcedureAccessDispatchStatus {
+    Local
+    Rejected
+    Queued
+    Watch
+    Unsupported
+    WrongHost
+}
+
+pub struct ProcedureAccessDispatchResult {
+    pub status: ProcedureAccessDispatchStatus = .Rejected
+    pub error: str = ""
+    pub token: u64 = 0
+    pub procedure: str = ""
+    pub desktop_id: str = ""
+    pub managed: bool = false
+    pub route: str = ""
+    pub handler: protocol.ProcedureAccessHandler = .Passthrough
+    pub terminal_entry: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum ProcedureAccessCompletionStatus { Pending, Missing, Ready, Rejected, Stale }
+
+pub struct ProcedureAccessCompletion {
+    pub status: ProcedureAccessCompletionStatus = .Pending
+    pub data: str = ""
+    pub error: str = ""
+    pub code: u64 = 0
+    pub procedure: str = ""
+    pub desktop_id: str = ""
+    /// Continuation receipt token when an active derived-history walk issues
+    /// its next page; callers pass this token to the next complete call.
+    pub token: u64 = 0
+}
+
+struct ProcedureAccessPending {
+    pub token: u64 = 0
+    pub procedure: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub origin: str = ""
+    pub desktop_id: str = ""
+    pub projected_project_id: str = ""
+    pub handler: protocol.ProcedureAccessHandler = .Passthrough
+    pub route: str = ""
+    pub terminal_id: str = ""
+    pub terminal_kind: str = ""
+    pub terminal_entry: u64 = 0
+    pub history_kind: str = ""
+    pub history_thread_id: str = ""
+    pub history_cursor: str = ""
+    pub history_pages: u64 = 0
+    pub history_turns: Vec<protocol.CompletedTurn> = []
+}
+
+pub struct ProcedureAccessState {
+    pub router: ProcedureAccessRouter = ProcedureAccessRouter {}
+    priv pending: Vec<ProcedureAccessPending> = []
+}
+
+struct PaCommand {
+    pub path: str = ""
+    pub body: str = ""
+}
+
+pub fn procedure_access_state_new() -> ProcedureAccessState { ProcedureAccessState {} }
+
+pub fn procedure_access_pending_count(state: ProcedureAccessState) -> u64 {
+    state.pending.len()
+}
+
+pub fn procedure_access_dispatch(mut state: ProcedureAccessState, mut c: Connection,
+    host_override: Option<ProcedureAccessHost>, procedure_name: str, payload_json: str,
+    managed_leg: bool, options: ProcedureAccessOptions) -> ProcedureAccessDispatchResult {
+    let decision = procedure_access_resolve(state.router, host_override,
+        procedure_name, payload_json)
+    if decision.kind == .Local {
+        return ProcedureAccessDispatchResult {
+            status: .Local, procedure: procedure_name.clone(), desktop_id: decision.desktop_id,
+            managed: decision.managed, route: decision.route, handler: decision.handler,
+            terminal_entry: decision.terminal_entry
+        }
+    }
+    if decision.kind == .Rejected {
+        return ProcedureAccessDispatchResult {
+            status: .Rejected, error: decision.error, procedure: procedure_name.clone(),
+            desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+            handler: decision.handler, terminal_entry: decision.terminal_entry
+        }
+    }
+    if decision.managed != managed_leg {
+        return ProcedureAccessDispatchResult {
+            status: .WrongHost, error: "wrong-host", procedure: procedure_name.clone(),
+            desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+            handler: decision.handler, terminal_entry: decision.terminal_entry
+        }
+    }
+    if decision.kind == .Watch {
+        let project_id_opt = pa_payload_string(decision.payload, "projectId")
+        let .Some(project_id) = project_id_opt else {
+            return ProcedureAccessDispatchResult {
+                status: .Rejected, error: "invalid-payload", procedure: procedure_name.clone(),
+                desktop_id: decision.desktop_id, managed: false, route: decision.route,
+                handler: decision.handler, terminal_entry: decision.terminal_entry
+            }
+        }
+        state.router.git_watches.push(ProcedureAccessGitWatch {
+            desktop_id: decision.desktop_id.clone(), project_id: project_id,
+            paths: decision.watch_paths.clone()
+        })
+        return ProcedureAccessDispatchResult {
+            status: .Watch, procedure: procedure_name.clone(), desktop_id: decision.desktop_id,
+            managed: false, route: decision.route, handler: decision.handler,
+            terminal_entry: decision.terminal_entry
+        }
+    }
+    if decision.handler == .UploadClipboard || decision.handler == .UploadHandoff {
+        return ProcedureAccessDispatchResult {
+            status: .Unsupported, error: "upload-transport", procedure: procedure_name.clone(),
+            desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+            handler: decision.handler, terminal_entry: decision.terminal_entry
+        }
+    }
+    let shell_id = ""
+    let entry = 0u64
+    if decision.handler == .ShellStart {
+        let id_opt = pa_payload_string(decision.payload, "shellId")
+        let .Some(id) = id_opt else {
+            return ProcedureAccessDispatchResult {
+                status: .Rejected, error: "invalid-payload", procedure: procedure_name.clone(),
+                desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+                handler: decision.handler, terminal_entry: decision.terminal_entry
+            }
+        }
+        if id.is_empty() {
+            return ProcedureAccessDispatchResult {
+                status: .Rejected, error: "invalid-payload", procedure: procedure_name.clone(),
+                desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+                handler: decision.handler, terminal_entry: decision.terminal_entry
+            }
+        }
+        shell_id = id
+        entry = procedure_access_terminal_begin(mut state.router, shell_id,
+            decision.desktop_id, decision.managed)
+    }
+    let token = 0u64
+    let mut_error = ""
+    if decision.handler == .Passthrough {
+        if !c.can_call(procedure_name) {
+            mut_error = "scopes"
+        } else {
+            let issued: Option<u64> = try c.call(procedure_name, decision.payload)
+            if issued is .Some(value) { token = value } else { mut_error = "request-failed" }
+        }
+    } else {
+        let route_spec = protocol.route(decision.route)
+        if route_spec is .None {
+            mut_error = "unsupported"
+        } else if c.phase != .Live || c.awaiting_baseline() {
+            mut_error = "stale"
+        } else if !c.permits(decision.route) {
+            mut_error = "scopes"
+        } else if c.contract.is_none() {
+            mut_error = "contract"
+        } else {
+            let prepared = pa_prepare_connection(c, decision, procedure_name)
+            let .Some(command) = prepared else {
+                if decision.handler == .ShellStart {
+                    procedure_access_terminal_start_failed(mut state.router, shell_id, entry)
+                }
+                return ProcedureAccessDispatchResult {
+                    status: .Rejected, error: "invalid-payload", procedure: procedure_name.clone(),
+                    desktop_id: decision.desktop_id, managed: decision.managed,
+                    route: decision.route, handler: decision.handler, terminal_entry: entry
+                }
+            }
+            let command_id = pa_command_id(c.clone(), procedure_name.clone(),
+                decision.payload.clone(), options)
+            let issued: Option<u64> = try c.request_json(decision.route.clone(), Command {
+                path: command.path.clone(), body: command.body.clone(), id: command_id
+            })
+            if issued is .Some(value) { token = value } else { mut_error = "request-failed" }
+        }
+    }
+    if token == 0 {
+        if decision.handler == .ShellStart {
+            procedure_access_terminal_start_failed(mut state.router, shell_id, entry)
+        }
+        return ProcedureAccessDispatchResult {
+            status: .Rejected, error: mut_error, procedure: procedure_name.clone(),
+            desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+            handler: decision.handler, terminal_entry: entry
+        }
+    }
+    let observed_terminal_id = if decision.handler == .ShellStart {
+        shell_id.clone()
+    } else {
+        decision.terminal_id.clone()
+    }
+    let observed_entry = if decision.handler == .ShellStart { entry } else { decision.terminal_entry }
+    let history_kind = if procedure_name == "dbGetThreadCompletedTurns" {
+        "turns"
+    } else if procedure_name == "dbGetLatestThreadGoalItem" {
+        "goal"
+    } else if procedure_name == "dbGetThreadContextUsage" {
+        "context"
+    } else { "" }
+    let history_thread_id = if decision.path_kind == .History {
+        pa_payload_string(decision.payload.clone(), "threadId") ?? ""
+    } else { "" }
+    let history_pages = if history_kind == "turns" { 1u64 } else { 0u64 }
+    state.pending.push(ProcedureAccessPending {
+        token, procedure: procedure_name.clone(), owner: CatalogAuthority.capture(c),
+        origin: c.origin.clone(), desktop_id: decision.desktop_id.clone(),
+        projected_project_id: decision.projected_project_id.clone(),
+        handler: decision.handler, route: decision.route.clone(),
+        terminal_id: observed_terminal_id, terminal_kind: decision.terminal_kind.clone(),
+        terminal_entry: observed_entry,
+        history_kind, history_thread_id, history_pages
+    })
+    ProcedureAccessDispatchResult {
+        status: .Queued, token, procedure: procedure_name.clone(),
+        desktop_id: decision.desktop_id, managed: decision.managed, route: decision.route,
+        handler: decision.handler, terminal_entry: observed_entry
+    }
+}

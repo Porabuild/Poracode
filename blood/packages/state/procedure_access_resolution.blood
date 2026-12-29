@@ -1,0 +1,169 @@
+namespace state
+
+/// Resolve one procedure call to a local, rejected or remote owner route.
+/// `host_override` selects the effective host view (used by the managed leg)
+/// without consulting any desktop-id string.
+pub fn procedure_access_resolve(router: ProcedureAccessRouter,
+    host_override: Option<ProcedureAccessHost>, procedure_name: str, payload_json: str)
+    -> ProcedureAccessDecision {
+    let ownership = protocol.procedure_access_ownership(procedure_name)
+    let adapter = protocol.procedure_access_adapter(procedure_name)
+    let mut_owner: protocol.ProcedureOwner = .None
+    let mut_handler: protocol.ProcedureAccessHandler = .Passthrough
+    let mut_route: str = ""
+    let mut_path_kind: protocol.ProcedureAccessPathKind = .Schema
+    match ownership {
+        .Routed(owner) => {
+            mut_owner = owner
+            mut_handler = .Passthrough
+        }
+        .Local => {
+            return ProcedureAccessDecision {
+                kind: .Local, owner: .None, handler: .Passthrough
+            }
+        }
+        .Invalid => {
+            return ProcedureAccessDecision {
+                kind: .Rejected, error: "invalid-owner", owner: .None,
+                handler: .Passthrough
+            }
+        }
+        .Unknown => {
+            let .Some(spec) = adapter else {
+                return ProcedureAccessDecision {
+                    kind: .Local, owner: .None, handler: .Passthrough
+                }
+            }
+            mut_owner = spec.owner
+            mut_handler = spec.handler
+            mut_route = spec.route.clone()
+            mut_path_kind = spec.path_kind
+        }
+    }
+    if mut_owner == .None {
+        return ProcedureAccessDecision {
+            kind: .Local, owner: mut_owner, handler: mut_handler
+        }
+    }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload_json)
+    let .Some(root) = parsed else {
+        return ProcedureAccessDecision {
+            kind: .Rejected, error: "invalid-payload", owner: mut_owner,
+            handler: mut_handler, route: mut_route, path_kind: mut_path_kind
+        }
+    }
+    let effective: Option<ProcedureAccessHost> = match host_override {
+        .Some(host) => .Some(host.clone()),
+        .None => router.host.clone()
+    }
+    let resolved = pa_route_for(router, effective, mut_owner, root)
+    if resolved.outcome == .Local {
+        return ProcedureAccessDecision {
+            kind: .Local, owner: mut_owner, handler: mut_handler,
+            route: mut_route, path_kind: mut_path_kind
+        }
+    }
+    if resolved.outcome == .Rejected {
+        return ProcedureAccessDecision {
+            kind: .Rejected, error: resolved.error, owner: mut_owner,
+            handler: mut_handler, route: mut_route, path_kind: mut_path_kind
+        }
+    }
+    let route = resolved.route
+    let managed_opt = pa_managed_for(router, route.desktop_id,
+        route.managed_loopback, effective)
+    if route.managed_loopback && managed_opt.is_none() {
+        return ProcedureAccessDecision {
+            kind: .Rejected, error: PROCEDURE_ACCESS_UNREACHABLE, owner: mut_owner,
+            handler: mut_handler, route: mut_route, path_kind: mut_path_kind
+        }
+    }
+    let managed = managed_opt.is_some()
+    if !managed && effective is .None {
+        return ProcedureAccessDecision {
+            kind: .Rejected, error: PROCEDURE_ACCESS_UNREACHABLE, owner: mut_owner,
+            handler: mut_handler, route: mut_route, path_kind: mut_path_kind
+        }
+    }
+    if mut_handler == .ShellClose {
+        mut_route = if route.terminal_kind == "shell" { "terminal-close" } else { "thread-close" }
+    }
+    if mut_handler != .Passthrough {
+        let route_spec = protocol.route(mut_route)
+        let .Some(spec) = route_spec else {
+            return ProcedureAccessDecision {
+                kind: .Rejected, error: "unsupported", owner: mut_owner,
+                handler: mut_handler, route: mut_route, path_kind: mut_path_kind
+            }
+        }
+        if spec.dynamic || spec.auth != "bearer" || spec.wire != "json" {
+            return ProcedureAccessDecision {
+                kind: .Rejected, error: "unsupported", owner: mut_owner,
+                handler: mut_handler, route: mut_route, path_kind: mut_path_kind
+            }
+        }
+    }
+    let watch_procedure = procedure_name == "gitWatchProject" ||
+        procedure_name == "gitWatchWorktrees" || procedure_name == "gitUnwatchProject"
+    if !managed && watch_procedure {
+        let .Some(host) = effective.clone() else {
+            return pa_decision_rejected(PROCEDURE_ACCESS_UNREACHABLE, mut_owner,
+                mut_handler, mut_route, mut_path_kind)
+        }
+        if host.git_watch_sink {
+            let project_id_opt = pa_payload_string(route.payload, "projectId")
+            if project_id_opt is .Some(project_id) {
+                let mut_paths: Option<Vec<str>> = .None
+                if procedure_name == "gitWatchProject" {
+                    mut_paths = .Some([])
+                } else if procedure_name == "gitWatchWorktrees" {
+                    let parsed_payload: Option<std.json.Value> = try std.json.Value.parse(route.payload)
+                    let .Some(payload_root) = parsed_payload else {
+                        return pa_decision_rejected("invalid-payload", mut_owner, mut_handler,
+                            mut_route, mut_path_kind)
+                    }
+                    let paths_field = protocol.procedure_access_value_field(payload_root,
+                        "worktreePaths")
+                    let .Some(paths_value) = paths_field else {
+                        return pa_decision_rejected("invalid-payload", mut_owner, mut_handler,
+                            mut_route, mut_path_kind)
+                    }
+                    let paths_opt = pa_string_list(paths_value)
+                    let .Some(paths) = paths_opt else {
+                        return pa_decision_rejected("invalid-payload", mut_owner, mut_handler,
+                            mut_route, mut_path_kind)
+                    }
+                    mut_paths = .Some(paths)
+                }
+                return ProcedureAccessDecision {
+                    kind: .Watch, owner: mut_owner, handler: mut_handler, route: mut_route,
+                    path_kind: mut_path_kind, desktop_id: route.desktop_id, managed: false,
+                    payload: route.payload, projected_project_id: route.projected_project_id,
+                    terminal_id: route.terminal_id, terminal_kind: route.terminal_kind,
+                    terminal_entry: route.terminal_entry, watch_paths: mut_paths
+                }
+            }
+        }
+    }
+    ProcedureAccessDecision {
+        kind: .Remote, owner: mut_owner, handler: mut_handler, route: mut_route,
+        path_kind: mut_path_kind, desktop_id: route.desktop_id, managed: managed,
+        payload: route.payload, projected_project_id: route.projected_project_id,
+        terminal_id: route.terminal_id, terminal_kind: route.terminal_kind,
+        terminal_entry: route.terminal_entry
+    }
+}
+
+priv fn pa_decision_rejected(error: str, owner: protocol.ProcedureOwner,
+    handler: protocol.ProcedureAccessHandler, route: str,
+    path_kind: protocol.ProcedureAccessPathKind) -> ProcedureAccessDecision {
+    ProcedureAccessDecision {
+        kind: .Rejected, error: error.clone(), owner, handler, route: route.clone(), path_kind
+    }
+}
+
+priv fn pa_payload_string(payload_json: str, key: str) -> Option<str> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload_json)
+    let .Some(root) = parsed else { return .None }
+    pa_string_field(root, key)
+}

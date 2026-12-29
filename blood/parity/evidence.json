@@ -26799,6 +26799,333 @@
       }
     }
   },
+  "procedure-access-remoteProcedureRouter-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood",
+      "packages/protocol/procedure_access.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router routes every generated procedure by its declared owner",
+      "packages/state/procedure_access_tests.blood#procedure router sends a move to several repositories whole with the paired host thread id",
+      "packages/state/procedure_access_tests.blood#procedure router routes shared procedure getThreadFollowUpQueue by its declared owner",
+      "packages/state/procedure_access_tests.blood#procedure router keeps shared procedures local without a remote owner",
+      "packages/state/procedure_access_tests.blood#procedure router routes former no-op names over the passthrough",
+      "packages/state/procedure_access_tests.blood#procedure router forwards desktop-scoped passthrough payloads untouched",
+      "packages/state/procedure_access_tests.blood#procedure router routes provider usage to the attached owner with filters and force intact",
+      "packages/state/procedure_access_tests.blood#procedure router routes host agent management through the attached desktop passthrough",
+      "packages/state/procedure_access_tests.blood#procedure router keeps desktop-scoped procedures local when no desktop owner is attached"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [1, 2, 3, 4, 19, 21, 22, 23, 25]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access_dispatch.blood",
+      "packages/protocol/procedure_access.blood",
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router persists remote runtime truncation on the authoritative host",
+      "packages/state/procedure_access_tests.blood#procedure router serves bounded thread-history reads through the adapter never the supervisor passthrough",
+      "packages/state/procedure_access_tests.blood#procedure router reads a remote thread prompt index from its owning host never the local database",
+      "packages/state/procedure_access_tests.blood#procedure router projects thread mention ids in remote runtime history",
+      "packages/state/procedure_access_tests.blood#procedure router projects thread mentions in a remote queue snapshot",
+      "packages/state/procedure_access_tests.blood#procedure router routes desktop-scoped adapter procedures to the attached host desktop",
+      "packages/state/procedure_access_tests.blood#procedure router projects project ids returned by remote notes and PR watch handlers",
+      "packages/state/procedure_access_tests.blood#procedure router projects the guarded Notes saved and conflict results",
+      "packages/state/procedure_access_tests.blood#procedure router dispatches PR and checkpoint adapters with exact payloads and results",
+      "packages/state/procedure_access_tests.blood#procedure router dispatches schedule adapters with exact queries commands and unwrapped results",
+      "packages/state/procedure_access_tests.blood#procedure router walks completed turns across ct1 pages and fences invalid continuations",
+      "packages/protocol/procedure_access_tests.blood#procedure access unwraps adapter domains and projects derived history results"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [5, 7, 13, 18, 20, 41]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access_dispatch.blood",
+      "packages/protocol/procedure_access.blood",
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router persists remote runtime truncation on the authoritative host",
+      "packages/state/procedure_access_tests.blood#procedure router serves bounded thread-history reads through the adapter never the supervisor passthrough",
+      "packages/state/procedure_access_tests.blood#procedure router reads a remote thread prompt index from its owning host never the local database",
+      "packages/state/procedure_access_tests.blood#procedure router projects thread mention ids in remote runtime history",
+      "packages/state/procedure_access_tests.blood#procedure router projects thread mentions in a remote queue snapshot",
+      "packages/state/procedure_access_tests.blood#procedure router routes desktop-scoped adapter procedures to the attached host desktop",
+      "packages/state/procedure_access_tests.blood#procedure router projects project ids returned by remote notes and PR watch handlers",
+      "packages/state/procedure_access_tests.blood#procedure router projects the guarded Notes saved and conflict results",
+      "packages/state/procedure_access_tests.blood#procedure router dispatches PR and checkpoint adapters with exact payloads and results",
+      "packages/state/procedure_access_tests.blood#procedure router dispatches schedule adapters with exact queries commands and unwrapped results",
+      "packages/state/procedure_access_tests.blood#procedure router walks completed turns across ct1 pages and fences invalid continuations",
+      "packages/protocol/procedure_access_tests.blood#procedure access unwraps adapter domains and projects derived history results"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [6, 42]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/procedure_access.blood",
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/protocol/procedure_access_tests.blood#procedure access ownership comes from generated metadata and adapters point to generated routes",
+      "packages/state/procedure_access_tests.blood#procedure router classifies generated and adapter procedures without overlap"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [8]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router unprojects thread mention ids for the same remote host",
+      "packages/state/procedure_access_tests.blood#procedure router unprojects deleted same-host thread mentions from their projected id",
+      "packages/state/procedure_access_tests.blood#procedure router degrades cross-host thread mentions to text instead of an unresolvable id",
+      "packages/state/procedure_access_tests.blood#procedure router preserves foreign references only through the capable managed routing registration"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [9, 10, 11, 12]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/procedure_access_projection.blood"],
+    "checks": [
+      "packages/protocol/procedure_access_tests.blood#procedure access projects thread mention ids in live runtime events",
+      "packages/protocol/procedure_access_tests.blood#procedure access keeps already-projected thread mention ids intact",
+      "packages/protocol/procedure_access_tests.blood#procedure access projects thread mention ids inside pending-steer events",
+      "packages/protocol/procedure_access_tests.blood#procedure access projects queued follow-up mentions without changing cancellation ids"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [14, 15, 16, 17]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router rejects payloads that mix owners from different remote servers",
+      "packages/state/procedure_access_tests.blood#procedure router rejects actions that mix local and remote project locations",
+      "packages/state/procedure_access_tests.blood#procedure router never falls projected remote owners through to local when their mirror disappears",
+      "packages/state/procedure_access_tests.blood#procedure router fails closed for projected owners when no remote host is registered"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [29, 30, 31, 32]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router rejects skill imports that cross local and remote hosts",
+      "packages/state/procedure_access_tests.blood#procedure router rejects implicit global skill locations without the matching global-scope owner",
+      "packages/state/procedure_access_tests.blood#procedure router routes global-sourced skill imports whose absent sourceProjectLocation scopes to the resolved owner",
+      "packages/state/procedure_access_tests.blood#procedure router routes global-destination skill imports whose absent projectLocation scopes to the resolved owner",
+      "packages/state/procedure_access_tests.blood#procedure router scopes a fully location-less skill to the owner a sibling skill resolved",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a skill import whose present sourceProjectLocation is not a location",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a skill import whose two optional locations stamp to different remote owners",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a nested skill that escapes to a different remote owner"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [33, 34, 35, 36, 37]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-7-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router rejects skill imports that cross local and remote hosts",
+      "packages/state/procedure_access_tests.blood#procedure router rejects implicit global skill locations without the matching global-scope owner",
+      "packages/state/procedure_access_tests.blood#procedure router routes global-sourced skill imports whose absent sourceProjectLocation scopes to the resolved owner",
+      "packages/state/procedure_access_tests.blood#procedure router routes global-destination skill imports whose absent projectLocation scopes to the resolved owner",
+      "packages/state/procedure_access_tests.blood#procedure router scopes a fully location-less skill to the owner a sibling skill resolved",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a skill import whose present sourceProjectLocation is not a location",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a skill import whose two optional locations stamp to different remote owners",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a nested skill that escapes to a different remote owner"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [38, 39, 40]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-8-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router uses the paired socket for checkout watches and never mutates the desktop watch",
+      "packages/state/procedure_access_tests.blood#procedure router sends the hosts project id with a location-owned project watch"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [43, 44]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-9-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router distinguishes remote shell teardown from remote thread close",
+      "packages/state/procedure_access_tests.blood#procedure router retries a failed remote shell close through the shell endpoint"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [46]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-9-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router distinguishes remote shell teardown from remote thread close",
+      "packages/state/procedure_access_tests.blood#procedure router retries a failed remote shell close through the shell endpoint"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [47]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-10-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router routes a managed-owned shell start and its writes resize and close through the live managed host",
+      "packages/state/procedure_access_tests.blood#procedure router fails a managed-owned route truthfully when the leg is down and never reassigns it to a persisted host",
+      "packages/state/procedure_access_tests.blood#procedure router routes a persisted owner whose desktop id equals the managed routing identity through the persisted host",
+      "packages/state/procedure_access_tests.blood#procedure router reports paired desktop ids for persisted owners and releases them by server key",
+      "packages/state/procedure_access_tests.blood#procedure router clears managed ownership when the managed start fails",
+      "packages/state/procedure_access_tests.blood#procedure router rejects a managed-leg watch before mutating the watch sink"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [49, 50, 51, 52, 53]
+      }
+    }
+  },
+  "procedure-access-remoteProcedureRouter-11-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/procedure_access_projection.blood",
+      "packages/state/procedure_access.blood",
+      "packages/state/procedure_access_dispatch.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_tests.blood#procedure router routes the smoke gates global-source import through the actual stamp-route path"
+    ],
+    "suites": {
+      "src/renderer/remoteProcedureRouter.test.ts": {
+        "digest": "1c3529f71b99934d93d5c31f3f843068d76f6554f8409ca47ae20d00f98bade1",
+        "cases": [54]
+      }
+    }
+  },
+  "procedure-access-runtimeTruncation-12-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/events.blood",
+      "packages/state/timeline.blood",
+      "packages/state/runtime_envelope.blood",
+      "packages/protocol/procedure_access_projection.blood"
+    ],
+    "checks": [
+      "packages/state/procedure_access_truncation_tests.blood#remote truncations only affect the addressed projected owner across single, batch and multi envelopes"
+    ],
+    "suites": {
+      "src/renderer/state/remote/runtimeTruncation.test.ts": {
+        "digest": "e3c7ff7cdbd2deeabab88f3554c9c1f998c44e2144df3c39c708af49ae52c4e1",
+        "cases": [1]
+      }
+    }
+  },
   "stream-projection-alert-ThreadErrorDock-1": {
     "complete": true,
     "features": [],

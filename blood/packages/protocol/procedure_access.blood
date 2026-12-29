@@ -1,0 +1,213 @@
+/// Procedure owner vocabulary shared by the portable router. The dynamic
+/// procedure table is the generated v3 contract (`procedure`); only the
+/// renderer-side adapter/special redirections that Blood has no generated
+/// name for are declared here, and each points at a generated route id.
+namespace protocol
+
+@derive(Copy, Eq)
+pub enum ProcedureOwner {
+    None
+    Desktop
+    ProjectLocation
+    OptionalProjectLocation
+    WorktreeLocation
+    Location
+    ParentLocation
+    Runtime
+    SkillLocations
+    Thread
+    Project
+    Terminal
+}
+
+@derive(Copy, Eq)
+pub enum ProcedureAccessOwnership {
+    Routed(ProcedureOwner)
+    Local
+    Unknown
+    Invalid
+}
+
+@derive(Copy, Eq)
+pub enum ProcedureAccessHandler {
+    Passthrough
+    Route
+    ShellStart
+    ShellClose
+    UploadClipboard
+    UploadHandoff
+}
+
+@derive(Copy, Eq)
+pub enum ProcedureAccessPathKind {
+    Schema
+    History
+    Items
+    Prompts
+    PrWatchRead
+    ScheduleQuery
+    ScheduleRuns
+    ScheduleCommand
+    ShellStart
+    ShellClose
+}
+
+@derive(Eq)
+pub struct ProcedureAccessAdapter {
+    pub owner: ProcedureOwner = .None
+    pub route: str = ""
+    pub handler: ProcedureAccessHandler = .Route
+    pub path_kind: ProcedureAccessPathKind = .Schema
+}
+
+pub fn procedure_access_owner_name(owner: ProcedureOwner) -> str {
+    match owner {
+        .None => "none"
+        .Desktop => "desktop"
+        .ProjectLocation => "projectLocation"
+        .OptionalProjectLocation => "optionalProjectLocation"
+        .WorktreeLocation => "worktreeLocation"
+        .Location => "location"
+        .ParentLocation => "parentLocation"
+        .Runtime => "runtime"
+        .SkillLocations => "skillLocations"
+        .Thread => "thread"
+        .Project => "project"
+        .Terminal => "terminal"
+    }
+}
+
+pub fn procedure_access_owner_parse(name: str) -> Option<ProcedureOwner> {
+    match name {
+        "none" => .Some(.None)
+        "desktop" => .Some(.Desktop)
+        "projectLocation" => .Some(.ProjectLocation)
+        "optionalProjectLocation" => .Some(.OptionalProjectLocation)
+        "worktreeLocation" => .Some(.WorktreeLocation)
+        "location" => .Some(.Location)
+        "parentLocation" => .Some(.ParentLocation)
+        "runtime" => .Some(.Runtime)
+        "skillLocations" => .Some(.SkillLocations)
+        "thread" => .Some(.Thread)
+        "project" => .Some(.Project)
+        "terminal" => .Some(.Terminal)
+        _ => .None
+    }
+}
+
+/// Read ownership from the generated v3 procedure metadata first. Unknown
+/// names are not remote-routable; a malformed owner string fails closed.
+pub fn procedure_access_ownership(procedure_name: str) -> ProcedureAccessOwnership {
+    let .Some(spec) = procedure(procedure_name) else { return .Unknown }
+    let parsed = procedure_access_owner_parse(spec.owner)
+    let .Some(owner) = parsed else { return .Invalid }
+    if owner == .None { return .Local }
+    .Routed(owner)
+}
+
+/// Renderer/IPC adapter names that redirect to generated canonical v3
+/// routes. These names are absent from the generated procedure table; the
+/// route id, method, scope, body and response validation all come from the
+/// generated route metadata and contract graph.
+pub fn procedure_access_adapter(procedure_name: str) -> Option<ProcedureAccessAdapter> {
+    match procedure_name {
+        "dbGetProjectNotes" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "project-notes-read", handler: .Route, path_kind: .Schema
+        })
+        "dbSetProjectNotes" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "project-notes-write", handler: .Route, path_kind: .Schema
+        })
+        "getPrWatch" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "pr-watch-read", handler: .Route, path_kind: .PrWatchRead
+        })
+        "checkPrWatch" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "pr-watch-check", handler: .Route, path_kind: .Schema
+        })
+        "upsertPrWatch" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "pr-watch-upsert", handler: .Route, path_kind: .Schema
+        })
+        "upsertForgePrWatch" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "pr-watch-scoped-upsert", handler: .Route, path_kind: .Schema
+        })
+        "deletePrWatch" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "pr-watch-delete", handler: .Route, path_kind: .Schema
+        })
+        "syncPrWatchAgent" => .Some(ProcedureAccessAdapter {
+            owner: .Project, route: "pr-watch-agent-sync", handler: .Route, path_kind: .Schema
+        })
+        "dbGetThreadRuntimeItemsPage" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-history-items", handler: .Route, path_kind: .Items
+        })
+        "dbGetThreadPromptIndex" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-history-prompts", handler: .Route, path_kind: .Prompts
+        })
+        "dbTruncateThreadRuntimeAfter" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-runtime-truncate", handler: .Route, path_kind: .Schema
+        })
+        "revertCheckpoint" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-checkpoint-revert", handler: .Route, path_kind: .Schema
+        })
+        "dbGetLatestThreadGoalItem" | "dbGetThreadCompletedTurns" | "dbGetThreadContextUsage" => {
+            .Some(ProcedureAccessAdapter {
+                owner: .Thread, route: "thread-history", handler: .Route, path_kind: .History
+            })
+        }
+        "sendThreadInput" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-send", handler: .Route, path_kind: .Schema
+        })
+        "interruptThread" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-interrupt", handler: .Route, path_kind: .Schema
+        })
+        "controlThreadGoal" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-goal", handler: .Route, path_kind: .Schema
+        })
+        "setPendingSteer" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-steer-set", handler: .Route, path_kind: .Schema
+        })
+        "clearPendingSteer" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "thread-steer-clear", handler: .Route, path_kind: .Schema
+        })
+        "resolveThreadServerRequest" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "request-resolve", handler: .Route, path_kind: .Schema
+        })
+        "writeTerminal" => .Some(ProcedureAccessAdapter {
+            owner: .Terminal, route: "terminal-write", handler: .Route, path_kind: .Schema
+        })
+        "resizeTerminal" => .Some(ProcedureAccessAdapter {
+            owner: .Terminal, route: "terminal-resize", handler: .Route, path_kind: .Schema
+        })
+        "getSchedules" => .Some(ProcedureAccessAdapter {
+            owner: .Desktop, route: "schedules-read", handler: .Route, path_kind: .Schema
+        })
+        "getAutomationsSnapshot" => .Some(ProcedureAccessAdapter {
+            owner: .Desktop, route: "automations-snapshot", handler: .Route, path_kind: .ScheduleQuery
+        })
+        "getScheduleRunInbox" => .Some(ProcedureAccessAdapter {
+            owner: .Desktop, route: "schedule-run-inbox", handler: .Route, path_kind: .ScheduleQuery
+        })
+        "getScheduleRuns" => .Some(ProcedureAccessAdapter {
+            owner: .Desktop, route: "schedule-runs-read", handler: .Route, path_kind: .ScheduleRuns
+        })
+        "updateScheduleRunState" | "cancelScheduleRun" => .Some(ProcedureAccessAdapter {
+            owner: .Desktop, route: "schedule-run-command", handler: .Route, path_kind: .ScheduleCommand
+        })
+        "createSchedule" | "updateSchedule" | "deleteSchedule" | "runScheduleNow" => {
+            .Some(ProcedureAccessAdapter {
+                owner: .Desktop, route: "schedules-command", handler: .Route, path_kind: .ScheduleCommand
+            })
+        }
+        "startShell" => .Some(ProcedureAccessAdapter {
+            owner: .ProjectLocation, route: "terminal-start", handler: .ShellStart, path_kind: .ShellStart
+        })
+        "closeThread" => .Some(ProcedureAccessAdapter {
+            owner: .Terminal, route: "", handler: .ShellClose, path_kind: .ShellClose
+        })
+        "saveClipboardImage" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "attachment-upload", handler: .UploadClipboard, path_kind: .Schema
+        })
+        "saveHandoffContext" => .Some(ProcedureAccessAdapter {
+            owner: .Thread, route: "attachment-upload", handler: .UploadHandoff, path_kind: .Schema
+        })
+        _ => .None
+    }
+}

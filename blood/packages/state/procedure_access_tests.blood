@@ -1,0 +1,1646 @@
+namespace state
+
+priv fn pa_test_json_equal(actual: str, expected: str) -> bool {
+    let actual_value: Option<std.json.Value> = try std.json.Value.parse(actual)
+    let expected_value: Option<std.json.Value> = try std.json.Value.parse(expected)
+    let .Some(left) = actual_value else { return false }
+    let .Some(right) = expected_value else { return false }
+    left.encode() == right.encode()
+}
+
+priv fn pa_test_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    let c = Connection.new()
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    c.grant = protocol.Tokens { access: "token" }
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn pa_test_light_connection() -> Connection {
+    let c = Connection.new()
+    c.phase = .Live
+    c.epoch = 1
+    c.host_id = "host-fixture"
+    c.endpoint = "https://host.example.test"
+    c.nonce = "client-fixture"
+    c.grant = protocol.Tokens { access: "token" }
+    c.scopes = protocol.ALL_SCOPES
+    move c
+}
+
+priv fn pa_test_standard_host() -> ProcedureAccessHost {
+    ProcedureAccessHost {
+        key: "persisted", desktop_id: "d1",
+        threads: [
+            ProcedureAccessOwnerRow { id: "projected-thread", desktop_id: "d1", remote_id: "remote-thread" }
+        ],
+        projects: [
+            ProcedureAccessOwnerRow { id: "projected-project", desktop_id: "d1", remote_id: "remote-project" }
+        ]
+    }
+}
+
+priv fn pa_test_standard_router() -> ProcedureAccessRouter {
+    let router = procedure_access_router_new()
+    procedure_access_register_host(mut router, .Some(pa_test_standard_host()))
+    move router
+}
+
+priv fn pa_test_managed_host() -> ProcedureAccessHost {
+    ProcedureAccessHost {
+        key: "managed", desktop_id: "managed-loopback",
+        threads: [
+            ProcedureAccessOwnerRow {
+                id: "local-thread", desktop_id: "managed-loopback", remote_id: "local-thread"
+            }
+        ],
+        projects: []
+    }
+}
+
+priv fn c_accept_ok(mut c: Connection, req: protocol.Request) -> bool {
+    c.accept(req, 200, "{\"ok\":true}", "")
+}
+
+priv fn pa_test_payload_for_owner(owner: str, remote: bool) -> str {
+    let location = if remote {
+        "{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}"
+    } else {
+        "{\"kind\":\"posix\",\"path\":\"/local/project\"}"
+    }
+    match owner {
+        "projectLocation" | "optionalProjectLocation" => "{\"projectLocation\":$location}"
+        "worktreeLocation" => "{\"worktreeLocation\":$location}"
+        "location" => "{\"location\":$location}"
+        "parentLocation" => "{\"parentLocation\":$location}"
+        "runtime" => "{\"runtime\":$location}"
+        "skillLocations" => "{\"skills\":[{\"projectLocation\":$location,\"sourceProjectLocation\":$location}]}"
+        "thread" | "terminal" => {
+            let id = if remote { "projected-thread" } else { "local-thread" }
+            "{\"threadId\":\"$id\"}"
+        }
+        "project" => {
+            let id = if remote { "projected-project" } else { "local-project" }
+            "{\"projectId\":\"$id\"}"
+        }
+        _ => "{}"
+    }
+}
+
+priv fn pa_test_expected_payload(owner: str) -> str {
+    let location = "{\"kind\":\"posix\",\"path\":\"/remote/project\"}"
+    match owner {
+        "projectLocation" | "optionalProjectLocation" => "{\"projectLocation\":$location}"
+        "worktreeLocation" => "{\"worktreeLocation\":$location}"
+        "location" => "{\"location\":$location}"
+        "parentLocation" => "{\"parentLocation\":$location}"
+        "runtime" => "{\"runtime\":$location}"
+        "skillLocations" => "{\"skills\":[{\"projectLocation\":$location,\"sourceProjectLocation\":$location}]}"
+        "thread" | "terminal" => "{\"threadId\":\"remote-thread\"}"
+        "project" => "{\"projectId\":\"remote-project\"}"
+        _ => "{}"
+    }
+}
+
+priv fn pa_test_join(mut out: str, items: Vec<str>) {
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        out.push(items[i].clone())
+    }
+}
+
+priv fn pa_test_thread_json(id: str) -> str {
+    "{\"id\":${std.json.encode(id)},\"projectId\":\"project\",\"title\":\"History\",\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":\"idle\",\"attention\":\"none\",\"canResumeWithConfig\":true,\"archived\":false,\"done\":false,\"starred\":false,\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"}"
+}
+
+priv fn pa_test_history_page(thread_id: str, items: Vec<str>, turns: Vec<str>,
+    context_usage: str, bounded: bool, next_cursor: Option<str>) -> str {
+    let out = "{\"snapshotSeq\":1,\"thread\":${pa_test_thread_json(thread_id)},\"runtimeItems\":["
+    pa_test_join(mut out, items)
+    out.push("],\"runtimeNextCursor\":null,\"completedTurns\":[")
+    pa_test_join(mut out, turns)
+    out.push("],\"contextUsage\":$context_usage,\"updatedAt\":\"2026-01-01T00:00:00.000Z\"")
+    if bounded {
+        out.push(",\"reads\":\"bounded-v1\",\"completedTurnsNextCursor\":")
+        if next_cursor is .Some(cursor) {
+            out.push(std.json.encode(cursor))
+        } else {
+            out.push("null")
+        }
+    }
+    out.push("}")
+    move out
+}
+
+priv fn pa_test_turns_page(turns: Vec<str>, next_cursor: Option<str>) -> str {
+    let out = "{\"turns\":["
+    pa_test_join(mut out, turns)
+    out.push("],\"completedTurnsNextCursor\":")
+    if next_cursor is .Some(cursor) {
+        out.push(std.json.encode(cursor))
+    } else {
+        out.push("null")
+    }
+    out.push(",\"reads\":\"bounded-v1\"}")
+    move out
+}
+
+priv fn pa_test_cursor(index: u64) -> str {
+    let encoded = std.enc.base64_str("{\"i\":$index}", .UrlNoPad)
+    "ct1.$encoded"
+}
+
+test "procedure router routes every generated procedure by its declared owner" {
+    let source = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../protocol/remote/v3/generated/ir.json")?
+    }
+    let ir = std.json.Cursor.new(source)
+    let procedures = ir.field("procedures")?
+    let router = pa_test_standard_router()
+    let checked = 0u64
+    while procedures.next_elem()? is .Some(row) {
+        let name = row.field("name")?.as_str()?
+        let owner = row.field("owner")?.as_str()?
+        if owner == "none" || name == "getThreadFollowUpQueue" { continue }
+        let payload = pa_test_payload_for_owner(owner, true)
+        let decision = procedure_access_resolve(router, .None, name, payload)
+        assert decision.kind == .Remote
+        assert protocol.procedure_access_owner_name(decision.owner) == owner
+        assert decision.handler == .Passthrough
+        assert decision.desktop_id == "d1" && !decision.managed
+        assert pa_test_json_equal(decision.payload, pa_test_expected_payload(owner))
+        checked += 1
+    }
+    assert checked == 210
+}
+
+test "procedure router sends a move to several repositories whole with the paired host thread id" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"threadId\":\"projected-thread\",\"selections\":[{\"repositoryId\":\"api\",\"baseBranch\":\"main\"}],\"withChanges\":true,\"operationKey\":\"operation-1\"}"
+    let result = procedure_access_dispatch(mut state, mut c, .None,
+        "moveThreadToRepositoryWorktree", payload, false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.token != 0 && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call" && req.method == "POST" && req.path == "/api/git/call"
+    assert protocol.call_name(req.body)? == "moveThreadToRepositoryWorktree"
+    let routed = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert pa_test_json_equal(routed, "{\"threadId\":\"remote-thread\",\"selections\":[{\"repositoryId\":\"api\",\"baseBranch\":\"main\"}],\"withChanges\":true,\"operationKey\":\"operation-1\"}")
+    assert c.accept(req, 200, "{\"result\":{\"threadId\":\"remote-thread\",\"worktreePath\":\"/worktrees/api\",\"branch\":\"topic\"}}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready && completion.code == 200
+    assert c.receipts_idle()
+}
+
+test "procedure router routes shared procedure getThreadFollowUpQueue by its declared owner" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None,
+        "getThreadFollowUpQueue", "{\"threadId\":\"projected-thread\"}", false,
+        ProcedureAccessOptions {})
+    assert result.status == .Queued && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "getThreadFollowUpQueue"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"threadId\":\"remote-thread\"}"
+    assert c.accept(req, 200, "{\"result\":null}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready && completion.data == "null"
+    assert c.receipts_idle()
+}
+
+test "procedure router keeps shared procedures local without a remote owner" {
+    let source = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../protocol/remote/v3/generated/ir.json")?
+    }
+    let ir = std.json.Cursor.new(source)
+    let procedures = ir.field("procedures")?
+    let router = pa_test_standard_router()
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router.clone()
+    let checked = 0u64
+    while procedures.next_elem()? is .Some(row) {
+        let name = row.field("name")?.as_str()?
+        let owner = row.field("owner")?.as_str()?
+        if owner == "desktop" { continue }
+        let payload = pa_test_payload_for_owner(owner, false)
+        let decision = procedure_access_resolve(router, .None, name, payload)
+        assert decision.kind == .Local
+        let result = procedure_access_dispatch(mut state, mut c, .None, name,
+            payload, false, ProcedureAccessOptions {})
+        assert result.status == .Local && c.take().is_none()
+        checked += 1
+    }
+    assert checked == 181
+}
+
+test "procedure router persists remote runtime truncation on the authoritative host" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None,
+        "dbTruncateThreadRuntimeAfter",
+        "{\"threadId\":\"projected-thread\",\"itemId\":\"item-2\"}", false,
+        ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "thread-runtime-truncate"
+    assert result.desktop_id == "d1" && result.handler == .Route
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-runtime-truncate" && req.method == "POST"
+    assert req.path == "/api/threads/remote-thread/runtime/truncate"
+    assert req.body == "{\"itemId\":\"item-2\"}"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready && completion.code == 200
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "procedure router serves bounded thread-history reads through the adapter never the supervisor passthrough" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let user = r#"{"id":"user-1","type":"user_message","state":"completed","payload":{},"streams":{}}"#
+    let goal1 = r#"{"id":"goal-1","type":"goal","state":"completed","payload":{"objective":"first"},"streams":{}}"#
+    let goal2 = r#"{"id":"goal-2","type":"goal","state":"completed","payload":{"objective":"last"},"streams":{}}"#
+    let turn = r#"{"startedAt":"2026-01-01T00:00:00.000Z","endedAt":"2026-01-01T00:00:05.000Z","anchorItemId":null}"#
+    let context = r#"{"usedTokens":10,"maxTokens":100}"#
+    let names = ["dbGetLatestThreadGoalItem", "dbGetThreadCompletedTurns", "dbGetThreadContextUsage"]
+    for name in names {
+        let result = procedure_access_dispatch(mut state, mut c, .None, name,
+            "{\"threadId\":\"projected-thread\"}", false, ProcedureAccessOptions {})
+        assert result.status == .Queued && result.route == "thread-history"
+        let .Some(req) = c.take() else { assert false; return }
+        assert req.operation == "thread-history" && req.method == "GET" && req.body.is_empty()
+        assert req.path.starts_with("/api/threads/remote-thread/history?")
+        assert req.path.contains("reads=bounded-v1")
+        assert !req.path.starts_with("/api/git/call")
+        if name == "dbGetThreadCompletedTurns" {
+            assert req.path.contains("completedTurnsLimit=500")
+        } else {
+            assert req.path.contains("completedTurnsLimit=1")
+        }
+        let response = if name == "dbGetLatestThreadGoalItem" {
+            pa_test_history_page("remote-thread", [user.clone(), goal1.clone(), goal2.clone()],
+                [], "null", true, .None)
+        } else if name == "dbGetThreadCompletedTurns" {
+            pa_test_history_page("remote-thread", [], [turn.clone()], "null", true, .None)
+        } else {
+            pa_test_history_page("remote-thread", [], [], context, true, .None)
+        }
+        assert c.accept(req, 200, response, "")
+        let completion = procedure_access_complete(mut state, mut c, result.token)
+        assert completion.status == .Ready && completion.code == 200
+        if name == "dbGetLatestThreadGoalItem" {
+            assert completion.data == goal2
+        } else if name == "dbGetThreadCompletedTurns" {
+            assert completion.data == "[$turn]"
+        } else { assert completion.data == context }
+        assert c.receipts_idle()
+    }
+    assert procedure_access_pending_count(state) == 0
+}
+
+test "procedure router reads a remote thread prompt index from its owning host never the local database" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None,
+        "dbGetThreadPromptIndex", "{\"threadId\":\"projected-thread\"}", false,
+        ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "thread-history-prompts"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-history-prompts" && req.method == "GET"
+    assert req.path == "/api/threads/remote-thread/history/prompts" && req.body.is_empty()
+    assert c.accept(req, 200, "{\"prompts\":[],\"truncated\":false}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready && completion.code == 200
+    let body = std.json.Cursor.new(completion.data)
+    assert !body.field("truncated")?.as_bool()?
+    let values = body.field("prompts")?
+    assert values.next_elem()?.is_none()
+    assert c.receipts_idle()
+}
+
+test "procedure router unprojects thread mention ids for the same remote host" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let router = procedure_access_router_new()
+    procedure_access_register_host(mut router, .Some(ProcedureAccessHost {
+        key: "persisted", desktop_id: "d1",
+        threads: [
+            ProcedureAccessOwnerRow { id: "projected-thread", desktop_id: "d1", remote_id: "remote-thread" },
+            ProcedureAccessOwnerRow { id: "projected-source", desktop_id: "d1", remote_id: "remote-source" }
+        ],
+        projects: []
+    }))
+    let state = procedure_access_state_new()
+    state.router = router
+    let payload = "{\"threadId\":\"projected-thread\",\"prompt\":\"use this context\",\"config\":{\"model\":\"test-model\"},\"segments\":[{\"kind\":\"thread\",\"threadId\":\"projected-source\",\"title\":\"Source\"}]}"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "sendThreadInput",
+        payload, false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "thread-send"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-send" && req.method == "POST"
+    assert req.path == "/api/threads/remote-thread/send"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("prompt")?.as_str()? == "use this context"
+    assert body.field("config")?.field("model")?.as_str()? == "test-model"
+    let segments = body.field("segments")?
+    let .Some(segment) = segments.next_elem()? else { assert false; return }
+    assert segment.field("kind")?.as_str()? == "thread"
+    assert segment.field("threadId")?.as_str()? == "remote-source"
+    assert segment.field("title")?.as_str()? == "Source"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready
+}
+
+test "procedure router unprojects deleted same-host thread mentions from their projected id" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"threadId\":\"projected-thread\",\"prompt\":\"use this context\",\"config\":{\"model\":\"test-model\"},\"segments\":[{\"kind\":\"thread\",\"threadId\":\"remote:d1:thread:deleted-source\",\"title\":\"Source\"}]}"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "sendThreadInput",
+        payload, false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "thread-send"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.path == "/api/threads/remote-thread/send"
+    let segments = std.json.Cursor.new(req.body).field("segments")?
+    let .Some(segment) = segments.next_elem()? else { assert false; return }
+    assert segment.field("threadId")?.as_str()? == "deleted-source"
+    assert segment.field("title")?.as_str()? == "Source"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready
+}
+
+test "procedure router degrades cross-host thread mentions to text instead of an unresolvable id" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"threadId\":\"projected-thread\",\"prompt\":\"use this context\",\"config\":{\"model\":\"test-model\"},\"segments\":[{\"kind\":\"thread\",\"threadId\":\"local-thread\",\"title\":\"Local\"},{\"kind\":\"thread\",\"threadId\":\"remote:d2:thread:foreign\",\"title\":\"Foreign\"}]}"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "sendThreadInput",
+        payload, false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "thread-send"
+    let .Some(req) = c.take() else { assert false; return }
+    let body = std.json.Cursor.new(req.body)
+    let segments = body.field("segments")?
+    let .Some(first) = segments.next_elem()? else { assert false; return }
+    assert first.field("kind")?.as_str()? == "text" && first.field("content")?.as_str()? == "@Local"
+    let .Some(second) = segments.next_elem()? else { assert false; return }
+    assert second.field("kind")?.as_str()? == "text" && second.field("content")?.as_str()? == "@Foreign"
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready
+}
+
+test "procedure router preserves foreign references only through the capable managed routing registration" {
+    let managed = provide { std.sys.Host } { pa_test_connection()? }
+    let persisted = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let managed_host = pa_test_managed_host()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: managed_host.clone(), current: true
+    }))
+    procedure_access_set_managed_cross_host_reads(mut state.router, true)
+    let foreign = "{\"kind\":\"thread\",\"threadId\":\"remote:d2:thread:foreign\",\"title\":\"Foreign\"}"
+    let payload = "{\"threadId\":\"local-thread\",\"prompt\":\"look\",\"config\":{\"model\":\"test-model\"},\"segments\":[$foreign]}"
+    let result = procedure_access_dispatch(mut state, mut managed, .Some(managed_host),
+        "sendThreadInput", payload, true, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.managed && result.desktop_id == "managed-loopback"
+    assert persisted.take().is_none()
+    let .Some(req) = managed.take() else { assert false; return }
+    assert req.operation == "thread-send" && req.method == "POST"
+    assert req.path == "/api/threads/local-thread/send"
+    let segments = std.json.Cursor.new(req.body).field("segments")?
+    let .Some(segment) = segments.next_elem()? else { assert false; return }
+    assert segment.field("kind")?.as_str()? == "thread"
+    assert segment.field("threadId")?.as_str()? == "remote:d2:thread:foreign"
+    assert segment.field("title")?.as_str()? == "Foreign"
+    assert managed.accept(req, 200, "{\"ok\":true}", "")
+    let completion = procedure_access_complete(mut state, mut managed, result.token)
+    assert completion.status == .Ready
+}
+
+test "procedure router projects thread mention ids in remote runtime history" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"threadId\":\"projected-thread\",\"beforePosition\":10,\"limit\":500}"
+    let result = procedure_access_dispatch(mut state, mut c, .None,
+        "dbGetThreadRuntimeItemsPage", payload, false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "thread-history-items"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "thread-history-items" && req.method == "GET"
+    assert req.path == "/api/threads/remote-thread/history/items?reads=bounded-v1&limit=500&beforePosition=10&maxBytes=33554432&maxDecodeBytes=67108864"
+    let items_response = "{\"items\":[{\"id\":\"user-1\",\"type\":\"user_message\",\"state\":\"completed\",\"payload\":{\"content\":[{\"kind\":\"thread\",\"threadId\":\"remote-source\",\"title\":\"Source\"}]},\"streams\":{}}],\"nextCursor\":null}"
+    assert c.accept(req, 200, items_response, "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready
+    let output = std.json.Cursor.new(completion.data.clone())
+    let items = output.field("items")?
+    let .Some(item) = items.next_elem()? else { assert false; return }
+    let content = item.field("payload")?.field("content")?
+    let .Some(block) = content.next_elem()? else { assert false; return }
+    assert block.field("threadId")?.as_str()? == "remote:d1:thread:remote-source"
+    assert block.field("title")?.as_str()? == "Source"
+    assert completion.data.contains("\"nextCursor\":null")
+    assert completion.data.contains("\"streams\":{}")
+    assert !completion.data.contains("remote:d1:thread:remote:d1")
+    assert c.receipts_idle()
+}
+
+test "procedure router projects thread mentions in a remote queue snapshot" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None,
+        "getThreadFollowUpQueue", "{\"threadId\":\"projected-thread\"}", false,
+        ProcedureAccessOptions {})
+    assert result.status == .Queued && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "getThreadFollowUpQueue"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"threadId\":\"remote-thread\"}"
+    let response = "{\"result\":{\"paused\":false,\"items\":[{\"id\":\"item\",\"prompt\":\"See source\",\"stagedAt\":1,\"segments\":[{\"kind\":\"thread\",\"threadId\":\"source\",\"title\":\"Source\"}]}]}}"
+    assert c.accept(req, 200, response, "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready
+    let output = std.json.Cursor.new(completion.data)
+    let items = output.field("items")?
+    let .Some(item) = items.next_elem()? else { assert false; return }
+    assert item.field("id")?.as_str()? == "item"
+    assert completion.data.contains("\"paused\":false")
+    assert item.field("prompt")?.as_str()? == "See source"
+    assert item.field("stagedAt")?.as_u64()? == 1
+    let segments = item.field("segments")?
+    let .Some(segment) = segments.next_elem()? else { assert false; return }
+    assert segment.field("threadId")?.as_str()? == "remote:d1:thread:source"
+    assert c.receipts_idle()
+}
+
+test "procedure router routes former no-op names over the passthrough" {
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let location = "{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}"
+    let started = procedure_access_dispatch(mut state, mut c, .None, "startThread",
+        "{\"threadId\":\"thread-fixture\",\"projectLocation\":$location}", false,
+        ProcedureAccessOptions {})
+    assert started.status == .Queued && started.handler == .Passthrough
+    let .Some(start_req) = c.take() else { assert false; return }
+    assert start_req.operation == "procedure-call" && start_req.method == "POST"
+    assert protocol.call_name(start_req.body)? == "startThread"
+    assert protocol.field_json(std.json.Cursor.new(start_req.body), "payload")? == "{\"threadId\":\"thread-fixture\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\"}}"
+    assert c.accept(start_req, 200, "{\"result\":{\"threadId\":\"thread-fixture\"}}", "")
+    assert procedure_access_complete(mut state, mut c, started.token).status == .Ready
+    let snapshot = procedure_access_dispatch(mut state, mut c, .None, "readTerminalSnapshot",
+        "{\"threadId\":\"projected-thread\"}", false, ProcedureAccessOptions {})
+    assert snapshot.status == .Queued && snapshot.handler == .Passthrough
+    let .Some(snapshot_req) = c.take() else { assert false; return }
+    assert protocol.call_name(snapshot_req.body)? == "readTerminalSnapshot"
+    assert c.accept(snapshot_req, 200, "{\"result\":null}", "")
+    assert procedure_access_complete(mut state, mut c, snapshot.token).status == .Ready
+}
+
+test "procedure router routes desktop-scoped adapter procedures to the attached host desktop" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let decision = procedure_access_resolve(state.router, .None, "getSchedules", "{}")
+    assert decision.kind == .Remote && decision.owner == .Desktop && decision.desktop_id == "d1"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "getSchedules", "{}",
+        false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.route == "schedules-read" && result.handler == .Route
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "schedules-read" && req.method == "GET" && req.path == "/api/schedules"
+    assert req.body.is_empty()
+    assert c.accept(req, 200, "{\"schedules\":[]}", "")
+    let completion = procedure_access_complete(mut state, mut c, result.token)
+    assert completion.status == .Ready && completion.code == 200 && completion.data == "[]"
+    assert c.receipts_idle()
+}
+
+test "procedure router forwards desktop-scoped passthrough payloads untouched" {
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None, "listSkillMarketplace",
+        "{\"marketplace\":\"official\",\"sort\":\"rank\"}", false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.handler == .Passthrough && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "listSkillMarketplace"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == "{\"marketplace\":\"official\",\"sort\":\"rank\"}"
+    assert procedure_access_release(mut state, mut c, result.token)
+    assert c.accept(req, 200, "", "")
+    assert c.receipts_idle()
+}
+
+test "procedure router routes provider usage to the attached owner with filters and force intact" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let names = ["getProviderUsage", "refreshProviderUsage"]
+    for name in names {
+        let payload = "{\"providerIds\":[\"provider:profile\"],\"force\":true}"
+        let result = procedure_access_dispatch(mut state, mut c, .None, name, payload, false,
+            ProcedureAccessOptions {})
+        assert result.status == .Queued && result.desktop_id == "d1"
+        let .Some(req) = c.take() else { assert false; return }
+        assert protocol.call_name(req.body)? == name
+        assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == payload
+        let .Some(spec) = protocol.procedure(name) else { assert false; return }
+        assert spec.owner == "desktop"
+        if name == "getProviderUsage" {
+            assert spec.scope == protocol.scope_bit("session:read") && spec.retryable
+        } else {
+            assert spec.scope == protocol.scope_bit("session:operate") && !spec.retryable
+        }
+        let response = "{\"result\":{\"snapshots\":[],\"fromCache\":false}}"
+        assert c.accept(req, 200, response, "")
+        let completion = procedure_access_complete(mut state, mut c, result.token)
+        assert completion.status == .Ready
+    }
+    assert c.receipts_idle()
+}
+
+test "procedure router routes host agent management through the attached desktop passthrough" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let cases = [
+        ("getLatestAgentVersion", "{\"agentKind\":\"sample-agent\"}"),
+        ("listAcpRegistry", "{}"),
+        ("updateAgentBinary", "{\"agentKind\":\"sample-agent\",\"envKind\":\"posix\"}"),
+        ("updateAcpRegistryAgent", "{\"agentId\":\"registry-agent\"}")
+    ]
+    for item in cases {
+        let name = item.0.clone()
+        let payload = item.1.clone()
+        let result = procedure_access_dispatch(mut state, mut c, .None, name,
+            payload, false, ProcedureAccessOptions {})
+        assert result.status == .Queued && result.handler == .Passthrough
+        let .Some(req) = c.take() else { assert false; return }
+        assert protocol.call_name(req.body)? == name
+        assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == payload
+        let decision = procedure_access_resolve(state.router, .None, name,
+            payload)
+        assert decision.owner == .Desktop
+        assert procedure_access_release(mut state, mut c, result.token)
+        assert c.accept(req, 200, "", "")
+    }
+    let .Some(probe) = protocol.procedure("getLatestAgentVersion") else { assert false; return }
+    assert probe.scope == protocol.scope_bit("session:read") && probe.retryable && !probe.long
+    for name in ["listAcpRegistry", "updateAgentBinary", "updateAcpRegistryAgent"] {
+        let .Some(spec) = protocol.procedure(name) else { assert false; return }
+        assert spec.scope == protocol.scope_bit("session:operate") && spec.long && !spec.retryable
+    }
+    assert c.receipts_idle()
+}
+
+test "procedure router keeps desktop-scoped procedures local when no desktop owner is attached" {
+    let router = procedure_access_router_new()
+    procedure_access_register_host(mut router, .Some(ProcedureAccessHost {
+        key: "persisted", desktop_id: "", threads: [], projects: []
+    }))
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    assert procedure_access_resolve(state.router, .None, "getSchedules", "{}").kind == .Local
+    assert procedure_access_resolve(state.router, .None, "listSkillMarketplace",
+        "{\"marketplace\":\"official\"}").kind == .Local
+    let result = procedure_access_dispatch(mut state, mut c, .None, "listSkillMarketplace",
+        "{\"marketplace\":\"official\"}", false, ProcedureAccessOptions {})
+    assert result.status == .Local && c.take().is_none()
+}
+
+test "procedure router keeps unknown and main-local procedures local without remote dispatch" {
+    let router = pa_test_standard_router()
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    for name in ["controlAcpAuthentication", "controlMcpAuthentication", "probeSelectedAgent",
+        "controlThreadExecution", "reserveThreadExecution", "controlledThreadRequest",
+        "dbGetProjects", "getSharedSettings", "pickFolder"] {
+        let decision = procedure_access_resolve(state.router, .None, name, "{}")
+        assert decision.kind == .Local
+        let result = procedure_access_dispatch(mut state, mut c, .None, name, "{}", false,
+            ProcedureAccessOptions {})
+        assert result.status == .Local && c.take().is_none()
+    }
+}
+
+test "procedure router rejects payloads that mix owners from different remote servers" {
+    let router = pa_test_standard_router()
+    let payload = "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"worktreeLocation\":{\"kind\":\"posix\",\"path\":\"/other/worktree\",\"remoteServerId\":\"d2\"}}"
+    let decision = procedure_access_resolve(router, .None, "gitMergeToSource", payload)
+    assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None, "gitMergeToSource", payload,
+        false, ProcedureAccessOptions {})
+    assert result.status == .Rejected && result.error == PROCEDURE_ACCESS_UNREACHABLE
+    assert c.take().is_none()
+}
+
+test "procedure router rejects actions that mix local and remote project locations" {
+    let router = pa_test_standard_router()
+    let payload = "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"worktreeLocation\":{\"kind\":\"posix\",\"path\":\"/local/worktree\"}}"
+    let decision = procedure_access_resolve(router, .None, "gitMergeToSource", payload)
+    assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None, "gitMergeToSource", payload,
+        false, ProcedureAccessOptions {})
+    assert result.status == .Rejected && c.take().is_none()
+}
+
+test "procedure router never falls projected remote owners through to local when their mirror disappears" {
+    let router = procedure_access_router_new()
+    procedure_access_register_host(mut router, .Some(ProcedureAccessHost {
+        key: "persisted", desktop_id: "d1", threads: [], projects: []
+    }))
+    let remote_location = "{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}"
+    let cases = [
+        ("sendThreadInput", "{\"threadId\":\"remote:d1:thread:rt-1\",\"prompt\":\"test\",\"config\":{\"model\":\"test-model\"}}"),
+        ("createFileCheckpoint", "{\"threadId\":\"remote:d1:thread:rt-1\",\"checkpointItemId\":\"checkpoint-1\",\"projectLocation\":$remote_location}"),
+        ("dbGetProjectNotes", "{\"projectId\":\"remote:d1:project:p1\"}"),
+        ("writeTerminal", "{\"threadId\":\"remote:d1:thread:rt-1\",\"data\":\"x\"}")
+    ]
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    for item in cases {
+        let decision = procedure_access_resolve(state.router, .None, item.0,
+            item.1)
+        assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+        let result = procedure_access_dispatch(mut state, mut c, .None, item.0,
+            item.1, false, ProcedureAccessOptions {})
+        assert result.status == .Rejected && c.take().is_none()
+    }
+}
+
+test "procedure router fails closed for projected owners when no remote host is registered" {
+    let router = procedure_access_router_new()
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    let projected = procedure_access_dispatch(mut state, mut c, .None, "sendThreadInput",
+        "{\"threadId\":\"remote:d1:thread:rt-1\",\"prompt\":\"test\",\"config\":{\"model\":\"test-model\"}}",
+        false, ProcedureAccessOptions {})
+    assert projected.status == .Rejected && projected.error == PROCEDURE_ACCESS_UNREACHABLE
+    let local = procedure_access_resolve(state.router, .None, "sendThreadInput",
+        "{\"threadId\":\"remote-local-looking-id\",\"prompt\":\"test\",\"config\":{\"model\":\"test-model\"}}")
+    assert local.kind == .Local && c.take().is_none()
+}
+
+test "procedure router rejects skill imports that cross local and remote hosts" {
+    let router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourceProjectLocation\":{\"kind\":\"posix\",\"path\":\"/local/project\"}}]}"
+    let decision = procedure_access_resolve(router, .None, "importSkills", payload)
+    assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills", payload,
+        false, ProcedureAccessOptions {})
+    assert result.status == .Rejected && c.take().is_none()
+}
+
+test "procedure router rejects implicit global skill locations without the matching global-scope owner" {
+    let remote_location = "{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}"
+    let first = "{\"skills\":[{\"sourcePath\":\"/local/global-skill\",\"projectLocation\":$remote_location,\"destinationScope\":\"project\",\"mode\":\"copy\"}]}"
+    let second = "{\"skills\":[{\"sourcePath\":\"/remote/project-skill\",\"sourceProjectLocation\":$remote_location,\"destinationScope\":\"global\",\"mode\":\"copy\"}]}"
+    for desktop in ["", "other-host"] {
+        let router = procedure_access_router_new()
+        procedure_access_register_host(mut router, .Some(ProcedureAccessHost {
+            key: "persisted", desktop_id: desktop.clone(), threads: [], projects: []
+        }))
+        let first_decision = procedure_access_resolve(router, .None, "importSkills", first)
+        let second_decision = procedure_access_resolve(router, .None, "importSkills", second)
+        assert first_decision.kind == .Rejected && first_decision.error == PROCEDURE_ACCESS_UNREACHABLE
+        assert second_decision.kind == .Rejected && second_decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    }
+}
+
+test "procedure router routes global-sourced skill imports whose absent sourceProjectLocation scopes to the resolved owner" {
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourcePath\":\"/remote/global-skill\"}]}"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills", payload,
+        false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "importSkills"
+    let routed = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert pa_test_json_equal(routed, "{\"skills\":[{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\"},\"sourcePath\":\"/remote/global-skill\"}]}")
+    assert c.accept(req, 200, "{\"result\":{\"imported\":[]}}", "")
+    assert procedure_access_complete(mut state, mut c, result.token).status == .Ready
+    assert c.receipts_idle()
+}
+
+test "procedure router routes global-destination skill imports whose absent projectLocation scopes to the resolved owner" {
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"sourceProjectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourcePath\":\"/remote/project/SKILL.md\"}]}"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills", payload,
+        false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "importSkills"
+    let routed = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert pa_test_json_equal(routed, "{\"skills\":[{\"sourceProjectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\"},\"sourcePath\":\"/remote/project/SKILL.md\"}]}")
+    assert c.accept(req, 200, "{\"result\":{\"imported\":[]}}", "")
+    assert procedure_access_complete(mut state, mut c, result.token).status == .Ready
+    assert c.receipts_idle()
+}
+
+test "procedure router scopes a fully location-less skill to the owner a sibling skill resolved" {
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"sourcePath\":\"/remote/global-skill\"},{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourcePath\":\"/remote/project-skill\"}]}"
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills", payload,
+        false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.desktop_id == "d1"
+    let .Some(req) = c.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "importSkills"
+    let routed = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert pa_test_json_equal(routed, "{\"skills\":[{\"sourcePath\":\"/remote/global-skill\"},{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\"},\"sourcePath\":\"/remote/project-skill\"}]}")
+    assert c.accept(req, 200, "{\"result\":{\"imported\":[]}}", "")
+    assert procedure_access_complete(mut state, mut c, result.token).status == .Ready
+}
+
+test "procedure router rejects a skill import whose present sourceProjectLocation is not a location" {
+    let router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourceProjectLocation\":\"/not/a/location\"}]}"
+    let decision = procedure_access_resolve(router, .None, "importSkills", payload)
+    assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills",
+        payload, false, ProcedureAccessOptions {})
+    assert result.status == .Rejected && result.error == PROCEDURE_ACCESS_UNREACHABLE &&
+        c.take().is_none()
+}
+
+test "procedure router rejects a skill import whose two optional locations stamp to different remote owners" {
+    let router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourceProjectLocation\":{\"kind\":\"posix\",\"path\":\"/elsewhere\",\"remoteServerId\":\"d2\"}}]}"
+    let decision = procedure_access_resolve(router, .None, "importSkills", payload)
+    assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills",
+        payload, false, ProcedureAccessOptions {})
+    assert result.status == .Rejected && result.error == PROCEDURE_ACCESS_UNREACHABLE &&
+        c.take().is_none()
+}
+
+test "procedure router rejects a nested skill that escapes to a different remote owner" {
+    let router = pa_test_standard_router()
+    let payload = "{\"skills\":[{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"},\"sourcePath\":\"/remote/one\"},{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/other\",\"remoteServerId\":\"d2\"},\"sourcePath\":\"/two\"}]}"
+    let decision = procedure_access_resolve(router, .None, "importSkills", payload)
+    assert decision.kind == .Rejected && decision.error == PROCEDURE_ACCESS_UNREACHABLE
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    state.router = router
+    let result = procedure_access_dispatch(mut state, mut c, .None, "importSkills",
+        payload, false, ProcedureAccessOptions {})
+    assert result.status == .Rejected && result.error == PROCEDURE_ACCESS_UNREACHABLE &&
+        c.take().is_none()
+}
+
+test "procedure router projects project ids returned by remote notes and PR watch handlers" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let notes_payload = "{\"projectId\":\"projected-project\"}"
+    let notes_result = procedure_access_dispatch(mut state, mut c, .None, "dbGetProjectNotes",
+        notes_payload, false, ProcedureAccessOptions {})
+    assert notes_result.status == .Queued && notes_result.desktop_id == "d1"
+    let .Some(notes_req) = c.take() else { assert false; return }
+    assert notes_req.operation == "project-notes-read" && notes_req.method == "GET"
+    assert notes_req.path == "/api/projects/remote-project/notes"
+    assert c.accept(notes_req, 200, "{\"notes\":{\"projectId\":\"remote-project\",\"doc\":null,\"todos\":[],\"updatedAt\":\"2026-08-12T10:00:00Z\"},\"guardedWrites\":1}", "")
+    let notes_done = procedure_access_complete(mut state, mut c, notes_result.token)
+    assert notes_done.status == .Ready
+    assert std.json.Cursor.new(notes_done.data).field("projectId")?.as_str()? == "projected-project"
+    let upsert_payload = "{\"projectId\":\"projected-project\",\"prNumber\":465,\"headBranch\":\"remote-branch\",\"watchEnabled\":false,\"autoMerge\":false}"
+    let upsert_result = procedure_access_dispatch(mut state, mut c, .None, "upsertPrWatch",
+        upsert_payload, false, ProcedureAccessOptions {})
+    assert upsert_result.status == .Queued
+    let .Some(upsert_req) = c.take() else { assert false; return }
+    assert upsert_req.operation == "pr-watch-upsert" && upsert_req.method == "POST"
+    assert upsert_req.path == "/api/pr-watches"
+    assert pa_test_json_equal(upsert_req.body, "{\"projectId\":\"remote-project\",\"prNumber\":465,\"headBranch\":\"remote-branch\",\"watchEnabled\":false,\"autoMerge\":false}")
+    let watch_response = "{\"watch\":{\"projectId\":\"remote-project\",\"prNumber\":465,\"headBranch\":\"remote-branch\",\"watchEnabled\":false,\"autoMerge\":false,\"lastCommentCursor\":null,\"lastReviewCommentCursor\":null,\"lastReviewCursor\":null,\"lastCheckKey\":null,\"activeThreadId\":null,\"lastError\":null,\"blockedReason\":null}}"
+    assert c.accept(upsert_req, 200, watch_response, "")
+    let upsert_done = procedure_access_complete(mut state, mut c, upsert_result.token)
+    assert upsert_done.status == .Ready
+    assert std.json.Cursor.new(upsert_done.data).field("projectId")?.as_str()? == "projected-project"
+    let watch_result = procedure_access_dispatch(mut state, mut c, .None, "getPrWatch",
+        "{\"projectId\":\"projected-project\",\"prNumber\":465}", false, ProcedureAccessOptions {})
+    assert watch_result.status == .Queued
+    let .Some(watch_req) = c.take() else { assert false; return }
+    assert watch_req.operation == "pr-watch-read" && watch_req.method == "GET"
+    assert watch_req.path == "/api/pr-watches?projectId=remote-project&prNumber=465"
+    assert c.accept(watch_req, 200, watch_response, "")
+    let watch_done = procedure_access_complete(mut state, mut c, watch_result.token)
+    assert watch_done.status == .Ready
+    assert std.json.Cursor.new(watch_done.data).field("projectId")?.as_str()? == "projected-project"
+    let sync_payload = "{\"projectId\":\"projected-project\",\"agentKind\":\"sample-agent\",\"config\":{\"model\":\"sample-model\"}}"
+    let sync_result = procedure_access_dispatch(mut state, mut c, .None, "syncPrWatchAgent",
+        sync_payload, false, ProcedureAccessOptions {})
+    assert sync_result.status == .Queued
+    let .Some(sync_req) = c.take() else { assert false; return }
+    assert sync_req.operation == "pr-watch-agent-sync" && sync_req.method == "POST"
+    assert sync_req.path == "/api/pr-watches/agent"
+    let routed_sync = protocol.field_json(std.json.Cursor.new(sync_req.body), "config")?
+    assert pa_test_json_equal(sync_req.body, "{\"projectId\":\"remote-project\",\"agentKind\":\"sample-agent\",\"config\":{\"model\":\"sample-model\"}}")
+    assert routed_sync.contains("sample-model")
+    assert c.accept(sync_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, sync_result.token).status == .Ready
+    assert c.receipts_idle()
+}
+
+test "procedure router projects the guarded Notes saved and conflict results" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    for status in ["saved", "conflict"] {
+        let payload = "{\"projectId\":\"projected-project\",\"baseRevision\":\"base\",\"replacement\":{\"doc\":null,\"todos\":[]}}"
+        let result = procedure_access_dispatch(mut state, mut c, .None, "dbSetProjectNotes",
+            payload, false, ProcedureAccessOptions {})
+        assert result.status == .Queued && result.route == "project-notes-write"
+        let .Some(req) = c.take() else { assert false; return }
+        assert req.operation == "project-notes-write" && req.method == "POST"
+        assert req.path == "/api/projects/remote-project/notes"
+        assert pa_test_json_equal(req.body, "{\"baseRevision\":\"base\",\"replacement\":{\"doc\":null,\"todos\":[]}}")
+        let response = "{\"result\":{\"status\":\"$status\",\"notes\":{\"projectId\":\"remote-project\",\"doc\":null,\"todos\":[],\"updatedAt\":\"now\",\"revision\":\"next\"}}}"
+        assert c.accept(req, 200, response, "")
+        let completion = procedure_access_complete(mut state, mut c, result.token)
+        assert completion.status == .Ready
+        let body = std.json.Cursor.new(completion.data)
+        assert body.field("status")?.as_str()? == status
+        assert body.field("notes")?.field("projectId")?.as_str()? == "projected-project"
+        assert body.field("notes")?.str_or("updatedAt", "")? == "now"
+        assert body.field("notes")?.str_or("revision", "")? == "next"
+    }
+    assert c.receipts_idle()
+}
+
+test "procedure router uses the paired socket for checkout watches and never mutates the desktop watch" {
+    let c = pa_test_light_connection()
+    let router = procedure_access_router_new()
+    let mut_host = pa_test_standard_host()
+    mut_host.git_watch_sink = true
+    procedure_access_register_host(mut router, .Some(mut_host))
+    let state = procedure_access_state_new()
+    state.router = router
+    let first = procedure_access_dispatch(mut state, mut c, .None, "gitWatchProject",
+        "{\"projectId\":\"projected-project\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}}",
+        false, ProcedureAccessOptions {})
+    assert first.status == .Watch && c.take().is_none()
+    let second = procedure_access_dispatch(mut state, mut c, .None, "gitWatchWorktrees",
+        "{\"projectId\":\"projected-project\",\"worktreePaths\":[\"/repo/topic\"]}", false,
+        ProcedureAccessOptions {})
+    assert second.status == .Watch && c.take().is_none()
+    let third = procedure_access_dispatch(mut state, mut c, .None, "gitUnwatchProject",
+        "{\"projectId\":\"projected-project\"}", false, ProcedureAccessOptions {})
+    assert third.status == .Watch && c.take().is_none()
+    let watches = state.router.git_watches
+    assert watches.len() == 3
+    assert watches[0].desktop_id == "d1" && watches[0].project_id == "remote-project"
+    assert watches[0].paths is .Some(paths0) && paths0.is_empty()
+    assert watches[1].desktop_id == "d1" && watches[1].project_id == "remote-project"
+    assert watches[1].paths is .Some(paths1) && paths1.len() == 1 && paths1[0] == "/repo/topic"
+    assert watches[2].desktop_id == "d1" && watches[2].project_id == "remote-project"
+    assert watches[2].paths.is_none()
+}
+
+test "procedure router sends the hosts project id with a location-owned project watch" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let result = procedure_access_dispatch(mut state, mut c, .None, "gitWatchProject",
+        "{\"projectId\":\"projected-project\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}}",
+        false, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.handler == .Passthrough
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "gitWatchProject"
+    let routed = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert pa_test_json_equal(routed, "{\"projectId\":\"remote-project\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\"}}")
+    assert c.accept(req, 200, "{}", "")
+    assert procedure_access_complete(mut state, mut c, result.token).status == .Ready
+}
+
+test "procedure router routes thread controls through one owner-aware dispatch seam" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let cases = [
+        ("sendThreadInput", "{\"threadId\":\"projected-thread\",\"prompt\":\"test\",\"config\":{\"model\":\"test-model\"}}", "thread-send", "/api/threads/remote-thread/send", "POST"),
+        ("interruptThread", "{\"threadId\":\"projected-thread\"}", "thread-interrupt", "/api/threads/remote-thread/interrupt", "POST"),
+        ("controlThreadGoal", "{\"threadId\":\"projected-thread\",\"action\":\"pause\"}", "thread-goal", "/api/threads/remote-thread/goal", "POST"),
+        ("setPendingSteer", "{\"threadId\":\"projected-thread\",\"prompt\":\"next\",\"config\":{\"model\":\"test-model\"}}", "thread-steer-set", "/api/threads/remote-thread/steer/set", "POST"),
+        ("clearPendingSteer", "{\"threadId\":\"projected-thread\"}", "thread-steer-clear", "/api/threads/remote-thread/steer/clear", "POST"),
+        ("resolveThreadServerRequest", "{\"threadId\":\"projected-thread\",\"requestId\":\"request-1\",\"method\":\"item/tool/call\",\"response\":{\"approved\":true}}", "request-resolve", "/api/threads/remote-thread/requests/resolve", "POST")
+    ]
+    for item in cases {
+        let result = procedure_access_dispatch(mut state, mut c, .None, item.0.clone(),
+            item.1.clone(), false, ProcedureAccessOptions {})
+        assert result.status == .Queued && result.route == item.2
+        let .Some(req) = c.take() else { assert false; return }
+        assert req.operation == item.2 && req.method == item.4 && req.path == item.3
+        assert c.accept(req, 200, "{\"ok\":true}", "")
+        assert procedure_access_complete(mut state, mut c, result.token).status == .Ready
+        assert c.take().is_none()
+    }
+    assert c.receipts_idle()
+}
+
+test "procedure router distinguishes remote shell teardown from remote thread close" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let started = procedure_access_dispatch(mut state, mut c, .None, "startShell",
+        "{\"shellId\":\"shell-1\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}}",
+        false, ProcedureAccessOptions {})
+    assert started.status == .Queued && started.route == "terminal-start"
+    let .Some(start_req) = c.take() else { assert false; return }
+    assert start_req.operation == "terminal-start" && start_req.method == "POST"
+    assert start_req.path == "/api/terminal/start"
+    let location = std.json.Cursor.new(start_req.body).field("projectLocation")?
+    assert location.field("path")?.as_str()? == "/remote/project" && location.opt_str("remoteServerId")?.is_none()
+    assert procedure_access_remote_terminal_owner(state.router, "shell-1") == .Some("d1")
+    assert c.accept(start_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, started.token).status == .Ready
+    let shell_close = procedure_access_dispatch(mut state, mut c, .None, "closeThread",
+        "{\"threadId\":\"shell-1\"}", false, ProcedureAccessOptions {})
+    assert shell_close.status == .Queued && shell_close.route == "terminal-close"
+    let .Some(shell_req) = c.take() else { assert false; return }
+    assert shell_req.operation == "terminal-close" && shell_req.method == "POST"
+    assert shell_req.path == "/api/threads/shell-1/terminal/close" && shell_req.body == "{}"
+    assert c.accept(shell_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, shell_close.token).status == .Ready
+    assert procedure_access_terminal_owner(state.router, "shell-1").is_none()
+    let thread_close = procedure_access_dispatch(mut state, mut c, .None, "closeThread",
+        "{\"threadId\":\"projected-thread\"}", false, ProcedureAccessOptions {})
+    assert thread_close.status == .Queued && thread_close.route == "thread-close"
+    let .Some(thread_req) = c.take() else { assert false; return }
+    assert thread_req.operation == "thread-close" && thread_req.method == "POST"
+    assert thread_req.path == "/api/threads/remote-thread/close" && thread_req.body == "{}"
+    assert c.accept(thread_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, thread_close.token).status == .Ready
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "procedure router retries a failed remote shell close through the shell endpoint" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let started = procedure_access_dispatch(mut state, mut c, .None, "startShell",
+        "{\"shellId\":\"shell-1\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}}",
+        false, ProcedureAccessOptions {})
+    let .Some(start_req) = c.take() else { assert false; return }
+    assert c.accept(start_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, started.token).status == .Ready
+    let first = procedure_access_dispatch(mut state, mut c, .None, "closeThread",
+        "{\"threadId\":\"shell-1\"}", false, ProcedureAccessOptions {})
+    assert first.status == .Queued && first.route == "terminal-close"
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert first_req.operation == "terminal-close"
+    assert first_req.path == "/api/threads/shell-1/terminal/close"
+    assert c.accept(first_req, 500, "{\"code\":\"offline\",\"message\":\"offline\"}", "")
+    let failed = procedure_access_complete(mut state, mut c, first.token)
+    assert failed.status == .Rejected && failed.code == 500
+    assert procedure_access_terminal_owner(state.router.clone(), "shell-1").is_some()
+    assert procedure_access_pending_count(state) == 0 && c.receipts_idle()
+    let second = procedure_access_dispatch(mut state, mut c, .None, "closeThread",
+        "{\"threadId\":\"shell-1\"}", false, ProcedureAccessOptions {})
+    assert second.status == .Queued && second.route == "terminal-close"
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert second_req.operation == "terminal-close" && second_req.path == "/api/threads/shell-1/terminal/close"
+    assert c.accept(second_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, second.token).status == .Ready
+    assert procedure_access_terminal_owner(state.router, "shell-1").is_none()
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "procedure router routes a managed-owned shell start and its writes resize and close through the live managed host" {
+    let managed = provide { std.sys.Host } { pa_test_connection()? }
+    let persisted = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let managed_host = pa_test_managed_host()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: managed_host.clone(), current: true
+    }))
+    let started = procedure_access_dispatch(mut state, mut managed, .Some(managed_host.clone()),
+        "startShell",
+        "{\"shellId\":\"shell-managed\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/managed/project\",\"remoteServerId\":\"managed-loopback\"}}",
+        true, ProcedureAccessOptions {})
+    assert started.status == .Queued && started.managed && started.desktop_id == "managed-loopback"
+    let .Some(start_req) = managed.take() else { assert false; return }
+    assert persisted.take().is_none()
+    assert start_req.operation == "terminal-start" && start_req.path == "/api/terminal/start"
+    let location = std.json.Cursor.new(start_req.body).field("projectLocation")?
+    assert location.field("path")?.as_str()? == "/managed/project" && location.opt_str("remoteServerId")?.is_none()
+    assert procedure_access_remote_terminal_owner(state.router, "shell-managed").is_none()
+    assert c_accept_ok(mut managed, start_req)
+    assert procedure_access_complete(mut state, mut managed, started.token).status == .Ready
+    let write = procedure_access_dispatch(mut state, mut managed, .None, "writeTerminal",
+        "{\"threadId\":\"shell-managed\",\"data\":\"echo hi\\r\"}", true,
+        ProcedureAccessOptions {})
+    assert write.status == .Queued && write.managed && write.desktop_id == "managed-loopback"
+    let .Some(write_req) = managed.take() else { assert false; return }
+    assert persisted.take().is_none()
+    assert write_req.operation == "terminal-write" && write_req.path == "/api/threads/shell-managed/terminal/write"
+    assert write_req.body == "{\"data\":\"echo hi\\r\"}"
+    assert c_accept_ok(mut managed, write_req)
+    assert procedure_access_complete(mut state, mut managed, write.token).status == .Ready
+    let resize = procedure_access_dispatch(mut state, mut managed, .None, "resizeTerminal",
+        "{\"threadId\":\"shell-managed\",\"cols\":120,\"rows\":30}", true,
+        ProcedureAccessOptions {})
+    assert resize.status == .Queued && resize.managed
+    let .Some(resize_req) = managed.take() else { assert false; return }
+    assert persisted.take().is_none()
+    assert resize_req.operation == "terminal-resize" && resize_req.path == "/api/threads/shell-managed/terminal/resize"
+    assert resize_req.body == "{\"cols\":120,\"rows\":30}"
+    assert c_accept_ok(mut managed, resize_req)
+    assert procedure_access_complete(mut state, mut managed, resize.token).status == .Ready
+    let close = procedure_access_dispatch(mut state, mut managed, .None, "closeThread",
+        "{\"threadId\":\"shell-managed\"}", true, ProcedureAccessOptions {})
+    assert close.status == .Queued && close.managed && close.route == "terminal-close"
+    let .Some(close_req) = managed.take() else { assert false; return }
+    assert persisted.take().is_none()
+    assert close_req.operation == "terminal-close" && close_req.path == "/api/threads/shell-managed/terminal/close"
+    assert c_accept_ok(mut managed, close_req)
+    assert procedure_access_complete(mut state, mut managed, close.token).status == .Ready
+    assert procedure_access_terminal_owner(state.router, "shell-managed").is_none()
+    assert persisted.take().is_none() && managed.receipts_idle()
+}
+
+test "procedure router fails a managed-owned route truthfully when the leg is down and never reassigns it to a persisted host" {
+    let managed = provide { std.sys.Host } { pa_test_connection()? }
+    let persisted = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let managed_host = pa_test_managed_host()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: managed_host.clone(), current: true
+    }))
+    let started = procedure_access_dispatch(mut state, mut managed, .Some(managed_host),
+        "startShell",
+        "{\"shellId\":\"shell-managed\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/managed/project\",\"remoteServerId\":\"managed-loopback\"}}",
+        true, ProcedureAccessOptions {})
+    let .Some(start_req) = managed.take() else { assert false; return }
+    assert c_accept_ok(mut managed, start_req)
+    assert procedure_access_complete(mut state, mut managed, started.token).status == .Ready
+    procedure_access_register_managed(mut state.router, .None)
+    let down = procedure_access_dispatch(mut state, mut persisted, .None, "writeTerminal",
+        "{\"threadId\":\"shell-managed\",\"data\":\"x\"}", false,
+        ProcedureAccessOptions {})
+    assert down.status == .Rejected && down.error == PROCEDURE_ACCESS_UNREACHABLE
+    assert persisted.take().is_none() && managed.take().is_none()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: pa_test_managed_host(), current: false
+    }))
+    let retired = procedure_access_dispatch(mut state, mut persisted, .None, "writeTerminal",
+        "{\"threadId\":\"shell-managed\",\"data\":\"y\"}", false,
+        ProcedureAccessOptions {})
+    assert retired.status == .Rejected && retired.error == PROCEDURE_ACCESS_UNREACHABLE
+    assert persisted.take().is_none() && managed.take().is_none()
+}
+
+test "procedure router routes a persisted owner whose desktop id equals the managed routing identity through the persisted host" {
+    let persisted = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    procedure_access_register_host(mut state.router, .Some(ProcedureAccessHost {
+        key: "collision", desktop_id: "managed-loopback",
+        threads: [], projects: []
+    }))
+    let managed_host = pa_test_managed_host()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: managed_host, current: true
+    }))
+    let started = procedure_access_dispatch(mut state, mut persisted, .None, "startShell",
+        "{\"shellId\":\"shell-collision\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/managed/project\",\"remoteServerId\":\"managed-loopback\"}}",
+        false, ProcedureAccessOptions {})
+    assert started.status == .Queued && !started.managed
+    let .Some(start_req) = persisted.take() else { assert false; return }
+    assert start_req.operation == "terminal-start"
+    let location = std.json.Cursor.new(start_req.body).field("projectLocation")?
+    assert location.field("path")?.as_str()? == "/managed/project"
+    assert c_accept_ok(mut persisted, start_req)
+    assert procedure_access_complete(mut state, mut persisted, started.token).status == .Ready
+    let write = procedure_access_dispatch(mut state, mut persisted, .None, "writeTerminal",
+        "{\"threadId\":\"shell-collision\",\"data\":\"x\"}", false,
+        ProcedureAccessOptions {})
+    assert write.status == .Queued && !write.managed
+    let .Some(write_req) = persisted.take() else { assert false; return }
+    assert write_req.operation == "terminal-write" && write_req.path == "/api/threads/shell-collision/terminal/write"
+    assert write_req.body == "{\"data\":\"x\"}"
+    assert procedure_access_remote_terminal_owner(state.router, "shell-collision") == .Some("managed-loopback")
+    assert c_accept_ok(mut persisted, write_req)
+    assert procedure_access_complete(mut state, mut persisted, write.token).status == .Ready
+    assert procedure_access_release_terminal(mut state.router, "shell-collision")
+    assert procedure_access_terminal_owner(state.router, "shell-collision").is_none()
+}
+
+test "procedure router reports paired desktop ids for persisted owners and releases them by server key" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let started = procedure_access_dispatch(mut state, mut c, .None, "startShell",
+        "{\"shellId\":\"shell-remote\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/remote/project\",\"remoteServerId\":\"d1\"}}",
+        false, ProcedureAccessOptions {})
+    let .Some(req) = c.take() else { assert false; return }
+    assert c_accept_ok(mut c, req)
+    assert procedure_access_complete(mut state, mut c, started.token).status == .Ready
+    assert procedure_access_remote_terminal_owner(state.router, "shell-remote") == .Some("d1")
+    assert procedure_access_release_terminals_for_server(mut state.router, "owned-elsewhere") == 0
+    assert procedure_access_remote_terminal_owner(state.router, "shell-remote") == .Some("d1")
+    assert procedure_access_release_terminals_for_server(mut state.router, "d1") == 1
+    assert procedure_access_remote_terminal_owner(state.router, "shell-remote").is_none()
+}
+
+test "procedure router clears managed ownership when the managed start fails" {
+    let managed = provide { std.sys.Host } { pa_test_connection()? }
+    let persisted = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let managed_host = pa_test_managed_host()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: managed_host.clone(), current: true
+    }))
+    let started = procedure_access_dispatch(mut state, mut managed, .Some(managed_host),
+        "startShell",
+        "{\"shellId\":\"shell-failed\",\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/managed/project\",\"remoteServerId\":\"managed-loopback\"}}",
+        true, ProcedureAccessOptions {})
+    assert started.status == .Queued
+    let .Some(req) = managed.take() else { assert false; return }
+    assert managed.accept(req, 500, "{\"code\":\"host_error\",\"message\":\"start refused\"}", "")
+    let failed = procedure_access_complete(mut state, mut managed, started.token)
+    assert failed.status == .Rejected
+    assert procedure_access_terminal_owner(state.router.clone(), "shell-failed").is_none()
+    assert procedure_access_pending_count(state) == 0 && managed.receipts_idle()
+    let later = procedure_access_dispatch(mut state, mut persisted, .None, "writeTerminal",
+        "{\"threadId\":\"shell-failed\",\"data\":\"x\"}", false, ProcedureAccessOptions {})
+    assert later.status == .Local && persisted.take().is_none() && managed.take().is_none()
+}
+
+test "procedure router routes the smoke gates global-source import through the actual stamp-route path" {
+    let managed = provide { std.sys.Host } { pa_test_connection()? }
+    let persisted = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let managed_host = pa_test_managed_host()
+    procedure_access_register_managed(mut state.router, .Some(ProcedureAccessManaged {
+        desktop_id: "managed-loopback", host: managed_host.clone(), current: true
+    }))
+    let gate = "{\"skills\":[{\"sourcePath\":\"/tmp/smoke-external/SKILL.md\",\"destinationScope\":\"project\",\"mode\":\"copy\",\"replace\":false,\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/tmp/smoke-project\"}}]}"
+    let stamped = protocol.procedure_access_stamp_payload(gate, "managed-loopback")?
+    assert stamped.contains("\"remoteServerId\":\"managed-loopback\"")
+    assert !gate.contains("remoteServerId")
+    let result = procedure_access_dispatch(mut state, mut managed, .Some(managed_host),
+        "importSkills", stamped, true, ProcedureAccessOptions {})
+    assert result.status == .Queued && result.managed && result.desktop_id == "managed-loopback"
+    assert persisted.take().is_none()
+    let .Some(req) = managed.take() else { assert false; return }
+    assert req.operation == "procedure-call"
+    assert protocol.call_name(req.body)? == "importSkills"
+    let routed = protocol.field_json(std.json.Cursor.new(req.body), "payload")?
+    assert !routed.contains("remoteServerId")
+    assert pa_test_json_equal(routed, "{\"skills\":[{\"sourcePath\":\"/tmp/smoke-external/SKILL.md\",\"destinationScope\":\"project\",\"mode\":\"copy\",\"replace\":false,\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/tmp/smoke-project\"}}]}")
+    assert managed.accept(req, 200, "{\"result\":{\"imported\":[]}}", "")
+    assert procedure_access_complete(mut state, mut managed, result.token).status == .Ready
+    assert managed.receipts_idle()
+}
+
+test "procedure router fails closed on malformed payloads locations and unauthorized scopes" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let malformed = procedure_access_dispatch(mut state, mut c, .None, "sendThreadInput",
+        "{bad", false, ProcedureAccessOptions {})
+    assert malformed.status == .Rejected && malformed.error == "invalid-payload"
+    assert c.take().is_none()
+    let bad_location = procedure_access_dispatch(mut state, mut c, .None, "gitMergeToSource",
+        "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/x\",\"remoteServerId\":5}}", false,
+        ProcedureAccessOptions {})
+    assert bad_location.status == .Rejected && bad_location.error == "invalid-payload"
+    assert c.take().is_none()
+    let wrong_host = procedure_access_dispatch(mut state, mut c, .None, "writeTerminal",
+        "{\"threadId\":\"projected-thread\",\"data\":\"x\"}", true, ProcedureAccessOptions {})
+    assert wrong_host.status == .WrongHost && wrong_host.error == "wrong-host"
+    assert c.take().is_none()
+    let upload = procedure_access_dispatch(mut state, mut c, .None, "saveClipboardImage",
+        "{\"threadId\":\"projected-thread\",\"data\":[1,2,3],\"extension\":\"png\"}", false,
+        ProcedureAccessOptions {})
+    assert upload.status == .Unsupported && upload.error == "upload-transport"
+    assert c.take().is_none()
+    c.scopes = protocol.scope_bit("session:read")
+    let denied = procedure_access_dispatch(mut state, mut c, .None, "dbTruncateThreadRuntimeAfter",
+        "{\"threadId\":\"projected-thread\",\"itemId\":\"item-2\"}", false,
+        ProcedureAccessOptions {})
+    assert denied.status == .Rejected && denied.error == "scopes"
+    assert c.take().is_none()
+}
+
+test "procedure router fences late replies across authority and epoch changes and releases cleanup" {
+    let old = provide { std.sys.Host } { pa_test_connection()? }
+    let replacement = provide { std.sys.Host } { pa_test_connection()? }
+    replacement.nonce = "client-replacement"
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let first = procedure_access_dispatch(mut state, mut old, .None, "dbGetProjectNotes",
+        "{\"projectId\":\"projected-project\"}", false, ProcedureAccessOptions {})
+    assert first.status == .Queued
+    let .Some(old_req) = old.take() else { assert false; return }
+    // Another connection cannot consume or release a reused serial number.
+    let foreign = procedure_access_complete(mut state, mut replacement, first.token)
+    assert foreign.status == .Missing
+    assert procedure_access_pending_count(state) == 1
+    // A changed epoch on the issuing connection makes its pending reply stale
+    // and releases the old job without delivering data.
+    old.epoch = 2
+    old.scopes = protocol.scope_bit("session:read")
+    let stale = procedure_access_complete(mut state, mut old, first.token)
+    assert stale.status == .Stale && stale.data.is_empty()
+    assert procedure_access_pending_count(state) == 0
+    assert !old.accept(old_req, 200, "{\"notes\":{}}", "")
+    old.disconnect()
+    assert old.receipts_idle()
+    // A replacement connection may reuse the serial; the old connection still
+    // cannot touch the replacement receipt.
+    let other = procedure_access_dispatch(mut state, mut replacement, .None, "dbGetProjectNotes",
+        "{\"projectId\":\"projected-project\"}", false, ProcedureAccessOptions {})
+    assert other.status == .Queued && other.token == first.token
+    let .Some(new_req) = replacement.take() else { assert false; return }
+    assert procedure_access_complete(mut state, mut old, other.token).status == .Missing
+    assert replacement.accept(new_req, 200, "{\"notes\":null}", "")
+    let completed = procedure_access_complete(mut state, mut replacement, other.token)
+    assert completed.status == .Ready && completed.data == "null"
+    // A scope reduction after dispatch also fences the already-completed reply.
+    let denied = procedure_access_dispatch(mut state, mut replacement, .None, "dbSetProjectNotes",
+        "{\"projectId\":\"projected-project\",\"baseRevision\":null,\"replacement\":{\"doc\":null,\"todos\":[]}}",
+        false, ProcedureAccessOptions {})
+    assert denied.status == .Queued
+    let .Some(denied_req) = replacement.take() else { assert false; return }
+    replacement.scopes = protocol.scope_bit("session:read")
+    assert replacement.accept(denied_req, 200, "{\"result\":{\"status\":\"conflict\",\"notes\":null}}", "")
+    let refused = procedure_access_complete(mut state, mut replacement, denied.token)
+    assert refused.status == .Stale && refused.error == "scopes" && refused.data.is_empty()
+    assert replacement.receipts_idle()
+    replacement.scopes = protocol.ALL_SCOPES
+    let disposed = procedure_access_dispatch(mut state, mut replacement, .None, "dbGetProjectNotes",
+        "{\"projectId\":\"projected-project\"}", false, ProcedureAccessOptions {})
+    assert disposed.status == .Queued && procedure_access_pending_count(state) == 1
+    let .Some(disposed_req) = replacement.take() else { assert false; return }
+    procedure_access_dispose(mut state, mut replacement)
+    assert procedure_access_pending_count(state) == 0
+    assert replacement.accept(disposed_req, 200, "", "")
+    assert replacement.receipts_idle()
+}
+
+test "procedure router retries a failed adapter request without reusing the old receipt" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let first = procedure_access_dispatch(mut state, mut c, .None, "dbTruncateThreadRuntimeAfter",
+        "{\"threadId\":\"projected-thread\",\"itemId\":\"item-2\"}", false,
+        ProcedureAccessOptions {})
+    assert first.status == .Queued
+    let .Some(first_req) = c.take() else { assert false; return }
+    assert c.accept(first_req, 500, "{\"code\":\"host_error\",\"message\":\"busy\"}", "")
+    let failed = procedure_access_complete(mut state, mut c, first.token)
+    assert failed.status == .Rejected && failed.error == "host_error"
+    let second = procedure_access_dispatch(mut state, mut c, .None, "dbTruncateThreadRuntimeAfter",
+        "{\"threadId\":\"projected-thread\",\"itemId\":\"item-2\"}", false,
+        ProcedureAccessOptions {})
+    assert second.status == .Queued && second.token != first.token
+    let .Some(second_req) = c.take() else { assert false; return }
+    assert c.accept(second_req, 200, "{\"ok\":true}", "")
+    assert procedure_access_complete(mut state, mut c, second.token).status == .Ready
+    assert c.receipts_idle() && procedure_access_pending_count(state) == 0
+}
+
+test "procedure router classifies generated and adapter procedures without overlap" {
+    let source = provide { std.sys.Host } {
+        std.sys.Fs.read_text("../protocol/remote/v3/generated/ir.json")?
+    }
+    let ir = std.json.Cursor.new(source)
+    let procedures = ir.field("procedures")?
+    let adapters = [
+        "dbGetProjectNotes", "dbSetProjectNotes", "getPrWatch", "checkPrWatch",
+        "upsertPrWatch", "upsertForgePrWatch", "deletePrWatch", "syncPrWatchAgent",
+        "dbGetThreadRuntimeItemsPage", "dbGetThreadPromptIndex",
+        "dbTruncateThreadRuntimeAfter", "revertCheckpoint", "dbGetLatestThreadGoalItem",
+        "dbGetThreadCompletedTurns", "dbGetThreadContextUsage", "sendThreadInput",
+        "interruptThread", "controlThreadGoal", "setPendingSteer", "clearPendingSteer",
+        "resolveThreadServerRequest", "writeTerminal", "resizeTerminal", "getSchedules",
+        "getAutomationsSnapshot", "getScheduleRunInbox",
+        "updateScheduleRunState", "cancelScheduleRun", "createSchedule", "updateSchedule",
+        "deleteSchedule", "runScheduleNow", "getScheduleRuns",
+        "startShell", "closeThread", "saveClipboardImage", "saveHandoffContext"
+    ]
+    for name in adapters {
+        assert protocol.procedure(name).is_none()
+        let spec = protocol.procedure_access_adapter(name.clone())
+        let .Some(entry) = spec else { assert false; return }
+        assert entry.route.is_empty() || protocol.route(entry.route.clone()).is_some()
+    }
+    let count = 0u64
+    while procedures.next_elem()? is .Some(row) {
+        let name = row.field("name")?.as_str()?
+        let owner = row.field("owner")?.as_str()?
+        assert protocol.procedure_access_owner_parse(owner).is_some()
+        for adapter in adapters {
+            assert name != adapter
+        }
+        let decision = procedure_access_resolve(pa_test_standard_router(), .None, name,
+            pa_test_payload_for_owner(owner, true))
+        assert decision.kind == .Remote || owner == "none"
+        count += 1
+    }
+    assert count == 212
+}
+
+test "procedure router dispatches PR and checkpoint adapters with exact payloads and results" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let pr_key = r#"{"projectId":"projected-project","prNumber":465}"#
+    let check = procedure_access_dispatch(mut state, mut c, .None, "checkPrWatch", pr_key,
+        false, ProcedureAccessOptions {})
+    assert check.status == .Queued && check.route == "pr-watch-check"
+    let .Some(check_req) = c.take() else { assert false; return }
+    assert check_req.operation == "pr-watch-check" && check_req.method == "POST"
+    assert check_req.path == "/api/pr-watches/check"
+    assert pa_test_json_equal(check_req.body,
+        r#"{"projectId":"remote-project","prNumber":465}"#)
+    assert c.accept(check_req, 200, r#"{"ok":true}"#, "")
+    let checked = procedure_access_complete(mut state, mut c, check.token)
+    assert checked.status == .Ready && checked.data.is_empty()
+    let delete = procedure_access_dispatch(mut state, mut c, .None, "deletePrWatch", pr_key,
+        false, ProcedureAccessOptions {})
+    assert delete.status == .Queued && delete.route == "pr-watch-delete"
+    let .Some(delete_req) = c.take() else { assert false; return }
+    assert delete_req.operation == "pr-watch-delete" && delete_req.method == "DELETE"
+    assert delete_req.path == "/api/pr-watches"
+    assert pa_test_json_equal(delete_req.body,
+        r#"{"projectId":"remote-project","prNumber":465}"#)
+    assert c.accept(delete_req, 200, r#"{"ok":true}"#, "")
+    let deleted = procedure_access_complete(mut state, mut c, delete.token)
+    assert deleted.status == .Ready && deleted.data.is_empty()
+    let forge_payload = r#"{"projectId":"projected-project","prNumber":465,"headBranch":"remote-branch","watchEnabled":false,"autoMerge":false,"reviewScope":{"version":1,"forge":"github","host":"https://github.com","repository":"org/repo","account":{"forge":"github","host":"https://github.com","login":"octo"}}}"#
+    let forge = procedure_access_dispatch(mut state, mut c, .None, "upsertForgePrWatch",
+        forge_payload, false, ProcedureAccessOptions {})
+    assert forge.status == .Queued && forge.route == "pr-watch-scoped-upsert"
+    let .Some(forge_req) = c.take() else { assert false; return }
+    assert forge_req.operation == "pr-watch-scoped-upsert" && forge_req.method == "POST"
+    assert forge_req.path == "/api/pr-watches/scoped"
+    let forge_project = std.json.Cursor.new(forge_req.body).field("projectId")?.as_str()?
+    assert forge_project == "remote-project"
+    let forge_scope = protocol.field_json(std.json.Cursor.new(forge_req.body), "reviewScope")?
+    assert forge_scope.contains("\"repository\":\"org/repo\"")
+    let forge_watch = r#"{"projectId":"remote-project","prNumber":465,"headBranch":"remote-branch","watchEnabled":false,"autoMerge":false,"lastCommentCursor":null,"lastReviewCommentCursor":null,"lastReviewCursor":null,"lastCheckKey":null,"activeThreadId":null,"lastError":null,"blockedReason":null}"#
+    assert c.accept(forge_req, 200, "{\"watch\":$forge_watch}", "")
+    let forged = procedure_access_complete(mut state, mut c, forge.token)
+    assert forged.status == .Ready
+    assert std.json.Cursor.new(forged.data).field("projectId")?.as_str()? == "projected-project"
+    let revert_payload = r#"{"threadId":"projected-thread","checkpointItemId":"checkpoint-1","operationKey":"operation-123"}"#
+    let revert = procedure_access_dispatch(mut state, mut c, .None, "revertCheckpoint",
+        revert_payload, false, ProcedureAccessOptions {})
+    assert revert.status == .Queued && revert.route == "thread-checkpoint-revert"
+    let .Some(revert_req) = c.take() else { assert false; return }
+    assert revert_req.operation == "thread-checkpoint-revert" && revert_req.method == "POST"
+    assert revert_req.path == "/api/threads/remote-thread/checkpoint-revert"
+    assert revert_req.command == "checkpoint-revert:operation-123"
+    assert pa_test_json_equal(revert_req.body,
+        r#"{"checkpointItemId":"checkpoint-1","operationKey":"operation-123"}"#)
+    let revert_result = r#"{"outcome":"completed","replayed":false,"numTurns":2,"providerPhase":"completed","filesPhase":"completed","truncatePhase":"completed","removedCompletedTurnAnchors":["a"]}"#
+    assert c.accept(revert_req, 200, revert_result, "")
+    let reverted = procedure_access_complete(mut state, mut c, revert.token)
+    assert reverted.status == .Ready && pa_test_json_equal(reverted.data, revert_result)
+    assert c.receipts_idle() && procedure_access_pending_count(state) == 0
+}
+
+test "procedure router dispatches schedule adapters with exact queries commands and unwrapped results" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let inbox_payload = "{\"filter\":\"unread\",\"limit\":25,\"cursor\":\"2026-08-02T00:00:00.000Z|00000000-0000-4000-8000-000000000001\",\"search\":\" check \"}"
+    let snapshot = procedure_access_dispatch(mut state, mut c, .None, "getAutomationsSnapshot",
+        inbox_payload, false, ProcedureAccessOptions {})
+    assert snapshot.status == .Queued && snapshot.route == "automations-snapshot"
+    let .Some(snapshot_req) = c.take() else { assert false; return }
+    assert snapshot_req.operation == "automations-snapshot" && snapshot_req.method == "GET"
+    assert snapshot_req.path == "/api/automations?filter=unread&limit=25&cursor=2026-08-02T00%3A00%3A00.000Z%7C00000000-0000-4000-8000-000000000001&search=check"
+    let snapshot_body = r#"{"schedules":[],"runs":[],"unreadCount":0}"#
+    assert c.accept(snapshot_req, 200, snapshot_body, "")
+    let snapshot_done = procedure_access_complete(mut state, mut c, snapshot.token)
+    assert snapshot_done.status == .Ready && pa_test_json_equal(snapshot_done.data, snapshot_body)
+    let inbox = procedure_access_dispatch(mut state, mut c, .None, "getScheduleRunInbox",
+        r#"{"filter":"archived","search":"two words"}"#, false, ProcedureAccessOptions {})
+    assert inbox.status == .Queued && inbox.route == "schedule-run-inbox"
+    let .Some(inbox_req) = c.take() else { assert false; return }
+    assert inbox_req.path == "/api/schedules/inbox?filter=archived&search=two+words"
+    assert c.accept(inbox_req, 200, r#"{"runs":[]}"#, "")
+    let inbox_done = procedure_access_complete(mut state, mut c, inbox.token)
+    assert inbox_done.status == .Ready && inbox_done.data == "[]"
+    let id = "00000000-0000-4000-8000-000000000001"
+    let runs = procedure_access_dispatch(mut state, mut c, .None, "getScheduleRuns",
+        "{\"id\":\"$id\"}", false, ProcedureAccessOptions {})
+    assert runs.status == .Queued && runs.route == "schedule-runs-read"
+    let .Some(runs_req) = c.take() else { assert false; return }
+    assert runs_req.path == "/api/schedules/runs?id=$id"
+    assert c.accept(runs_req, 200, r#"{"runs":[]}"#, "")
+    let runs_done = procedure_access_complete(mut state, mut c, runs.token)
+    assert runs_done.status == .Ready && runs_done.data == "[]"
+    let run_id = "00000000-0000-4000-8000-000000000002"
+    let update_run = procedure_access_dispatch(mut state, mut c, .None,
+        "updateScheduleRunState", "{\"id\":\"$run_id\",\"unread\":true}", false,
+        ProcedureAccessOptions {})
+    assert update_run.status == .Queued && update_run.route == "schedule-run-command"
+    let .Some(update_run_req) = c.take() else { assert false; return }
+    assert update_run_req.operation == "schedule-run-command" && update_run_req.method == "POST"
+    assert update_run_req.path == "/api/schedules/runs/command"
+    assert pa_test_json_equal(update_run_req.body,
+        "{\"kind\":\"update-state\",\"payload\":{\"id\":\"$run_id\",\"unread\":true}}")
+    assert c.accept(update_run_req, 200, r#"{"run":null}"#, "")
+    let update_run_done = procedure_access_complete(mut state, mut c, update_run.token)
+    assert update_run_done.status == .Ready && update_run_done.data == "null"
+    let cancel_id = "00000000-0000-4000-8000-000000000003"
+    let cancel = procedure_access_dispatch(mut state, mut c, .None, "cancelScheduleRun",
+        "{\"id\":\"$cancel_id\"}", false, ProcedureAccessOptions {})
+    let .Some(cancel_req) = c.take() else { assert false; return }
+    assert cancel_req.path == "/api/schedules/runs/command"
+    assert pa_test_json_equal(cancel_req.body,
+        "{\"kind\":\"cancel\",\"id\":\"$cancel_id\"}")
+    assert c.accept(cancel_req, 200, r#"{"cancelled":true}"#, "")
+    let cancelled = procedure_access_complete(mut state, mut c, cancel.token)
+    assert cancelled.status == .Ready && cancelled.data == "true"
+    let task_id = "00000000-0000-4000-8000-000000000004"
+    let task_input = r#"{"name":"Check","prompt":"Run checks","agentKind":"sample-agent","config":{"model":"sample-model"},"recurrence":{"kind":"hourly","minute":0},"enabled":true}"#
+    let task = "{\"id\":\"$task_id\",\"name\":\"Check\",\"prompt\":\"Run checks\",\"agentKind\":\"sample-agent\",\"config\":{\"model\":\"sample-model\"},\"recurrence\":{\"kind\":\"hourly\",\"minute\":0},\"enabled\":true,\"createdAt\":\"2026-08-02T00:00:00.000Z\",\"updatedAt\":\"2026-08-02T00:00:00.000Z\",\"nextRunAt\":null,\"lastRunAt\":null,\"lastCompletedAt\":null,\"lastStatus\":\"never\",\"lastResult\":null,\"lastError\":null}"
+    let create = procedure_access_dispatch(mut state, mut c, .None, "createSchedule",
+        task_input, false, ProcedureAccessOptions {})
+    let .Some(create_req) = c.take() else { assert false; return }
+    assert create_req.operation == "schedules-command" && create_req.method == "POST"
+    assert create_req.path == "/api/schedules/command"
+    assert pa_test_json_equal(create_req.body, "{\"kind\":\"create\",\"task\":$task_input}")
+    assert c.accept(create_req, 200, "{\"schedules\":[],\"schedule\":$task}", "")
+    let created = procedure_access_complete(mut state, mut c, create.token)
+    assert created.status == .Ready && pa_test_json_equal(created.data, task)
+    let update_task = "{\"id\":\"$task_id\",\"task\":$task_input}"
+    let update = procedure_access_dispatch(mut state, mut c, .None, "updateSchedule",
+        update_task, false, ProcedureAccessOptions {})
+    let .Some(update_req) = c.take() else { assert false; return }
+    assert pa_test_json_equal(update_req.body,
+        "{\"kind\":\"update\",\"id\":\"$task_id\",\"task\":$task_input}")
+    assert c.accept(update_req, 200, "{\"schedules\":[],\"schedule\":$task}", "")
+    let updated = procedure_access_complete(mut state, mut c, update.token)
+    assert updated.status == .Ready && pa_test_json_equal(updated.data, task)
+    let delete = procedure_access_dispatch(mut state, mut c, .None, "deleteSchedule",
+        "{\"id\":\"$task_id\"}", false, ProcedureAccessOptions {})
+    let .Some(delete_req) = c.take() else { assert false; return }
+    assert pa_test_json_equal(delete_req.body, "{\"kind\":\"delete\",\"id\":\"$task_id\"}")
+    assert c.accept(delete_req, 200, r#"{"schedules":[]}"#, "")
+    let deleted = procedure_access_complete(mut state, mut c, delete.token)
+    assert deleted.status == .Ready && deleted.data.is_empty()
+    let run_now = procedure_access_dispatch(mut state, mut c, .None, "runScheduleNow",
+        "{\"id\":\"$task_id\"}", false, ProcedureAccessOptions {})
+    let .Some(run_now_req) = c.take() else { assert false; return }
+    assert pa_test_json_equal(run_now_req.body, "{\"kind\":\"run\",\"id\":\"$task_id\"}")
+    assert c.accept(run_now_req, 200, "{\"schedules\":[],\"schedule\":$task}", "")
+    let ran = procedure_access_complete(mut state, mut c, run_now.token)
+    assert ran.status == .Ready && pa_test_json_equal(ran.data, task)
+    let bad_query = procedure_access_dispatch(mut state, mut c, .None, "getScheduleRunInbox",
+        r#"{"filter":"future"}"#, false, ProcedureAccessOptions {})
+    assert bad_query.status == .Rejected && bad_query.error == "invalid-payload" &&
+        c.take().is_none()
+    let bad_command = procedure_access_dispatch(mut state, mut c, .None, "cancelScheduleRun",
+        r#"{}"#, false, ProcedureAccessOptions {})
+    assert bad_command.status == .Rejected && bad_command.error == "invalid-payload" &&
+        c.take().is_none()
+    let missing_schedule = procedure_access_dispatch(mut state, mut c, .None,
+        "createSchedule", task_input, false, ProcedureAccessOptions {})
+    let .Some(missing_req) = c.take() else { assert false; return }
+    assert c.accept(missing_req, 200, r#"{"schedules":[]}"#, "")
+    let missing_done = procedure_access_complete(mut state, mut c, missing_schedule.token)
+    assert missing_done.status == .Rejected && missing_done.error == "invalid-result"
+    assert c.receipts_idle() && procedure_access_pending_count(state) == 0
+}
+
+test "procedure router walks completed turns across ct1 pages and fences invalid continuations" {
+    let c = provide { std.sys.Host } { pa_test_connection()? }
+    c.origin = "origin-a"
+    let state = procedure_access_state_new()
+    state.router = pa_test_standard_router()
+    let t450 = r#"{"startedAt":"2026-01-01T00:00:00.000Z","endedAt":"2026-01-01T00:00:05.000Z","anchorItemId":null}"#
+    let t451 = r#"{"startedAt":"2026-01-01T00:00:10.000Z","endedAt":"2026-01-01T00:00:15.000Z","anchorItemId":"a"}"#
+    let t250 = r#"{"startedAt":"2026-01-01T00:10:00.000Z","endedAt":"2026-01-01T00:10:05.000Z","anchorItemId":null}"#
+    let c450 = pa_test_cursor(450u64)
+    let c250 = pa_test_cursor(250u64)
+    let c50 = pa_test_cursor(50u64)
+    let c0 = pa_test_cursor(0u64)
+    let first = procedure_access_dispatch(mut state, mut c, .None, "dbGetThreadCompletedTurns",
+        r#"{"threadId":"projected-thread"}"#, false, ProcedureAccessOptions {})
+    let .Some(req1) = c.take() else { assert false; return }
+    assert req1.operation == "thread-history" && req1.path.contains("completedTurnsLimit=500")
+    assert c.accept(req1, 200, pa_test_history_page("remote-thread", [], [t450.clone(), t451.clone()],
+        "null", true, .Some(c450.clone())), "")
+    let next1 = procedure_access_complete(mut state, mut c, first.token)
+    assert next1.status == .Pending && next1.token != first.token &&
+        procedure_access_pending_count(state) == 1
+    let .Some(req2) = c.take() else { assert false; return }
+    assert req2.operation == "thread-turns" && req2.method == "GET"
+    assert req2.path.contains("limit=500") && req2.path.contains("cursor=$c450")
+    assert c.accept(req2, 200, pa_test_turns_page([t250.clone()], .None), "")
+    let done = procedure_access_complete(mut state, mut c, next1.token)
+    assert done.status == .Ready
+    assert pa_test_json_equal(done.data, "[$t250,$t450,$t451]")
+    assert c.receipts_idle() && procedure_access_pending_count(state) == 0
+    let budget = procedure_access_dispatch(mut state, mut c, .None, "dbGetThreadCompletedTurns",
+        r#"{"threadId":"projected-thread"}"#, false, ProcedureAccessOptions {})
+    let .Some(b1) = c.take() else { assert false; return }
+    assert c.accept(b1, 200, pa_test_history_page("remote-thread", [], [t450.clone()],
+        "null", true, .Some(c450.clone())), "")
+    let bnext1 = procedure_access_complete(mut state, mut c, budget.token)
+    assert bnext1.status == .Pending
+    let .Some(b2) = c.take() else { assert false; return }
+    assert c.accept(b2, 200, pa_test_turns_page([t250.clone()], .Some(c250.clone())), "")
+    let bnext2 = procedure_access_complete(mut state, mut c, bnext1.token)
+    assert bnext2.status == .Pending
+    let .Some(b3) = c.take() else { assert false; return }
+    assert b3.path.contains("cursor=$c250")
+    assert c.accept(b3, 200, pa_test_turns_page([t250.clone()], .Some(c50.clone())), "")
+    let bnext3 = procedure_access_complete(mut state, mut c, bnext2.token)
+    assert bnext3.status == .Pending
+    let .Some(b4) = c.take() else { assert false; return }
+    assert b4.path.contains("cursor=$c50")
+    assert c.accept(b4, 200, pa_test_turns_page([t250.clone()], .Some(c0.clone())), "")
+    let exhausted = procedure_access_complete(mut state, mut c, bnext3.token)
+    assert exhausted.status == .Rejected && exhausted.code == 500 &&
+        exhausted.error == "completed_turns_budget_exhausted"
+    assert procedure_access_pending_count(state) == 0 && c.receipts_idle()
+    let bad = procedure_access_dispatch(mut state, mut c, .None, "dbGetThreadCompletedTurns",
+        r#"{"threadId":"projected-thread"}"#, false, ProcedureAccessOptions {})
+    let .Some(bad1) = c.take() else { assert false; return }
+    assert c.accept(bad1, 200, pa_test_history_page("remote-thread", [], [t450.clone()],
+        "null", true, .Some(c450.clone())), "")
+    let bad_next = procedure_access_complete(mut state, mut c, bad.token)
+    assert bad_next.status == .Pending
+    let .Some(bad2) = c.take() else { assert false; return }
+    assert c.accept(bad2, 200, pa_test_turns_page([t250.clone()], .Some(c450.clone())), "")
+    let invalid = procedure_access_complete(mut state, mut c, bad_next.token)
+    assert invalid.status == .Rejected && invalid.error == "invalid-result" &&
+        procedure_access_pending_count(state) == 0 && c.receipts_idle()
+    let stale = procedure_access_dispatch(mut state, mut c, .None, "dbGetThreadCompletedTurns",
+        r#"{"threadId":"projected-thread"}"#, false, ProcedureAccessOptions {})
+    let .Some(stale1) = c.take() else { assert false; return }
+    assert c.accept(stale1, 200, pa_test_history_page("remote-thread", [], [t450.clone()],
+        "null", true, .Some(c450.clone())), "")
+    let stale_next = procedure_access_complete(mut state, mut c, stale.token)
+    assert stale_next.status == .Pending
+    let .Some(stale2) = c.take() else { assert false; return }
+    c.origin = "origin-b"
+    assert c.accept(stale2, 200, pa_test_turns_page([t250.clone()], .None), "")
+    let changed = procedure_access_complete(mut state, mut c, stale_next.token)
+    assert changed.status == .Stale && changed.error == "stale" && changed.data.is_empty()
+    assert procedure_access_pending_count(state) == 0 && c.receipts_idle()
+}
+
+test "procedure router rejects a managed-leg watch before mutating the watch sink" {
+    let c = pa_test_light_connection()
+    let state = procedure_access_state_new()
+    let mut_host = pa_test_standard_host()
+    mut_host.git_watch_sink = true
+    procedure_access_register_host(mut state.router, .Some(mut_host))
+    let result = procedure_access_dispatch(mut state, mut c, .None, "gitWatchProject",
+        r#"{"projectId":"projected-project","projectLocation":{"kind":"posix","path":"/remote/project","remoteServerId":"d1"}}"#,
+        true, ProcedureAccessOptions {})
+    assert result.status == .WrongHost && result.error == "wrong-host"
+    assert state.router.git_watches.is_empty() && c.take().is_none()
+}

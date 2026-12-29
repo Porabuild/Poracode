@@ -1,0 +1,192 @@
+namespace protocol
+
+pub fn procedure_access_history_goal_result(raw_data: str) -> str
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Value.parse(raw_data)?
+    if !root.is_object() { fail .Invalid }
+    let items_field = procedure_access_value_field(root, "runtimeItems")
+    let .Some(items_value) = items_field else { fail .Invalid }
+    let found: Option<str> = .None
+    match items_value {
+        .List(items) => {
+            for i in 0..items.len() {
+                let item = items[i].clone()
+                if !item.is_object() { fail .Invalid }
+                let kind_field = procedure_access_value_field(item.clone(), "type")
+                let .Some(kind_value) = kind_field else { fail .Invalid }
+                let kind_opt = kind_value.as_str()
+                let .Some(kind) = kind_opt else { fail .Invalid }
+                if kind == "goal" { found = .Some(item.encode()) }
+            }
+        }
+        _ => fail .Invalid
+    }
+    found ?? "null"
+}
+
+pub fn procedure_access_history_context_result(raw_data: str) -> str
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Value.parse(raw_data)?
+    if !root.is_object() { fail .Invalid }
+    let context = procedure_access_value_field(root, "contextUsage")
+    let .Some(value) = context else { fail .Invalid }
+    value.encode()
+}
+
+pub fn procedure_access_history_turns(raw_data: str) -> Vec<CompletedTurn>
+    fails { std.json.Bad, Rejection } {
+    let root = std.json.Value.parse(raw_data)?
+    if !root.is_object() { fail .Invalid }
+    let turns_field = procedure_access_value_field(root, "completedTurns")
+    let .Some(turns_value) = turns_field else { fail .Invalid }
+    let turns: Vec<CompletedTurn> = []
+    match turns_value {
+        .List(items) => {
+            for i in 0..items.len() {
+                let item = items[i].clone()
+                if !item.is_object() { fail .Invalid }
+                let started_field = procedure_access_value_field(item.clone(), "startedAt")
+                let .Some(started_value) = started_field else { fail .Invalid }
+                let started_opt = started_value.as_str()
+                let .Some(started_at) = started_opt else { fail .Invalid }
+                let ended_field = procedure_access_value_field(item.clone(), "endedAt")
+                let .Some(ended_value) = ended_field else { fail .Invalid }
+                let ended_opt = ended_value.as_str()
+                let .Some(ended_at) = ended_opt else { fail .Invalid }
+                let anchor_field = procedure_access_value_field(item, "anchorItemId")
+                let .Some(anchor_value) = anchor_field else { fail .Invalid }
+                let anchor: Option<str> = if anchor_value.is_null() {
+                    .None
+                } else {
+                    let anchor_opt = anchor_value.as_str()
+                    let .Some(text) = anchor_opt else { fail .Invalid }
+                    .Some(text)
+                }
+                turns.push(CompletedTurn {
+                    started_at: started_at.clone(), ended_at: ended_at.clone(), anchor
+                })
+            }
+        }
+        _ => fail .Invalid
+    }
+    move turns
+}
+
+pub fn procedure_access_completed_turns_result(turns: Vec<CompletedTurn>) -> str {
+    let out = "["
+    for i in 0..turns.len() {
+        if i > 0 { out.push(",") }
+        let turn = turns[i].clone()
+        out.push("{\"startedAt\":")
+        out.push(std.json.encode(turn.started_at))
+        out.push(",\"endedAt\":")
+        out.push(std.json.encode(turn.ended_at))
+        out.push(",\"anchorItemId\":")
+        match turn.anchor {
+            .Some(anchor) => { out.push(std.json.encode(anchor)) }
+            .None => { out.push("null") }
+        }
+        out.push("}")
+    }
+    out.push("]")
+    move out
+}
+
+/// Extract the same domain result the renderer adapter methods returned, then
+/// apply the router's project-id / runtime-items projection.
+pub fn procedure_access_adapter_result(procedure_name: str, raw_data: str,
+    projected_project_id: str, remote_server_id: str) -> str
+    fails { std.json.Bad, Rejection } {
+    if procedure_name == "dbGetLatestThreadGoalItem" {
+        return procedure_access_history_goal_result(raw_data)?
+    }
+    if procedure_name == "dbGetThreadContextUsage" {
+        return procedure_access_history_context_result(raw_data)?
+    }
+    if procedure_name == "checkPrWatch" || procedure_name == "deletePrWatch" ||
+        procedure_name == "syncPrWatchAgent" || procedure_name == "dbTruncateThreadRuntimeAfter" ||
+        procedure_name == "sendThreadInput" || procedure_name == "interruptThread" ||
+        procedure_name == "controlThreadGoal" || procedure_name == "setPendingSteer" ||
+        procedure_name == "clearPendingSteer" || procedure_name == "resolveThreadServerRequest" ||
+        procedure_name == "writeTerminal" || procedure_name == "resizeTerminal" ||
+        procedure_name == "startShell" || procedure_name == "closeThread" ||
+        procedure_name == "deleteSchedule" {
+        return ""
+    }
+    let root = std.json.Value.parse(raw_data)?
+    if !root.is_object() { fail .Invalid }
+    if procedure_name == "dbGetProjectNotes" {
+        let notes = procedure_access_value_field(root, "notes")
+        let .Some(value) = notes else { fail .Invalid }
+        if value.is_null() { return "null" }
+        let encoded = value.encode()
+        return procedure_access_project_result(procedure_name, encoded,
+            projected_project_id, remote_server_id)?
+    }
+    if procedure_name == "dbSetProjectNotes" {
+        let result = procedure_access_value_field(root, "result")
+        let .Some(value) = result else { return "" }
+        if value.is_null() { return "" }
+        let encoded = value.encode()
+        return procedure_access_project_result(procedure_name, encoded,
+            projected_project_id, remote_server_id)?
+    }
+    if procedure_name == "getPrWatch" {
+        let watch = procedure_access_value_field(root, "watch")
+        let .Some(value) = watch else { fail .Invalid }
+        if value.is_null() { return "null" }
+        let encoded = value.encode()
+        return procedure_access_project_result(procedure_name, encoded,
+            projected_project_id, remote_server_id)?
+    }
+    if procedure_name == "upsertPrWatch" || procedure_name == "upsertForgePrWatch" {
+        let watch = procedure_access_value_field(root, "watch")
+        let .Some(value) = watch else { fail .Invalid }
+        if value.is_null() { fail .Invalid }
+        let encoded = value.encode()
+        return procedure_access_project_result(procedure_name, encoded,
+            projected_project_id, remote_server_id)?
+    }
+    if procedure_name == "dbGetThreadRuntimeItemsPage" {
+        return procedure_access_project_result(procedure_name, raw_data,
+            projected_project_id, remote_server_id)?
+    }
+    if procedure_name == "dbGetThreadPromptIndex" || procedure_name == "revertCheckpoint" ||
+        procedure_name == "getAutomationsSnapshot" {
+        return raw_data.clone()
+    }
+    if procedure_name == "getSchedules" || procedure_name == "getScheduleRunInbox" ||
+        procedure_name == "getScheduleRuns" {
+        let key = if procedure_name == "getSchedules" { "schedules" } else { "runs" }
+        let list = procedure_access_value_field(root, key)
+        let .Some(value) = list else { fail .Invalid }
+        if !value.is_array() { fail .Invalid }
+        return value.encode()
+    }
+    if procedure_name == "updateScheduleRunState" {
+        let run = procedure_access_value_field(root, "run")
+        if run is .Some(value) {
+            if value.is_null() { return "null" }
+            return value.encode()
+        }
+        return "null"
+    }
+    if procedure_name == "cancelScheduleRun" {
+        let cancelled = procedure_access_value_field(root, "cancelled")
+        if cancelled is .Some(value) {
+            let flag = value.as_bool()
+            let .Some(ok) = flag else { fail .Invalid }
+            let text = if ok { "true" } else { "false" }
+            return text
+        }
+        return "false"
+    }
+    if procedure_name == "createSchedule" || procedure_name == "updateSchedule" ||
+        procedure_name == "runScheduleNow" {
+        let schedule = procedure_access_value_field(root, "schedule")
+        let .Some(value) = schedule else { fail .Invalid }
+        if value.is_null() { fail .Invalid }
+        return value.encode()
+    }
+    raw_data.clone()
+}

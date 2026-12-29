@@ -1,0 +1,227 @@
+/// Location stamping, projected thread-id and mention projection shared by the
+/// procedure router. These functions only transform JSON values; authority and
+/// connection lifecycle stay in `state.procedure_access`.
+namespace protocol
+
+pub struct ProcedureAccessEntityId {
+    pub desktop_id: str
+    pub remote_id: str
+}
+
+pub struct ProcedureAccessLocationScan {
+    pub owners: Vec<str> = []
+    pub has_local: bool = false
+}
+
+pub fn procedure_access_remote_project_id(desktop_id: str, remote_id: str) -> str {
+    "remote:$desktop_id:project:$remote_id"
+}
+
+pub fn procedure_access_remote_thread_id(desktop_id: str, remote_id: str) -> str {
+    "remote:$desktop_id:thread:$remote_id"
+}
+
+pub fn procedure_access_parse_projected_id(value: str, kind: str) -> Option<ProcedureAccessEntityId> {
+    if !value.starts_with("remote:") { return .None }
+    let marker = if kind == "project" { ":project:" } else { ":thread:" }
+    let at = value.find(marker) ?? value.len()
+    if at <= 7 || at + marker.len() >= value.len() { return .None }
+    .Some(ProcedureAccessEntityId {
+        desktop_id: value[7..at].clone(),
+        remote_id: value[at + marker.len()..value.len()].clone()
+    })
+}
+
+pub fn procedure_access_is_projected_entity(value: str, kind: str) -> bool {
+    procedure_access_parse_projected_id(value, kind).is_some()
+}
+
+pub fn procedure_access_unproject_thread_id(desktop_id: str, value: str) -> Option<str> {
+    let prefix = "remote:$desktop_id:thread:"
+    if value.starts_with(prefix) && value.len() > prefix.len() {
+        return .Some(value[prefix.len()..value.len()].clone())
+    }
+    .None
+}
+
+priv fn pa_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn pa_uuid4(value: str) -> bool {
+    if value.len() != 36 { return false }
+    for i in 0..36 {
+        let b = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+            continue
+        }
+        if i == 14 {
+            if b != 52 { return false }
+            continue
+        }
+        if i == 19 {
+            let lower = std.text.ascii_lower(b)
+            if lower != 56 && lower != 57 && lower != 97 && lower != 98 { return false }
+            continue
+        }
+        if !pa_hex(b) { return false }
+    }
+    true
+}
+
+priv fn pa_b64url_43(value: str) -> bool {
+    if value.len() != 43 { return false }
+    for i in 0..43 {
+        let b = value.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn pa_portable_identifier(value: str, max: u64) -> bool {
+    if value.is_empty() || value.len() > max { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn pa_b64url_text(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+/// Portable cross-host thread references are canonical, credential-free
+/// strings. Anything malformed, aliased, future-versioned or non-canonical is
+/// not a portable reference and must follow the ordinary mention path.
+pub fn procedure_access_portable_cross_host_reference(value: str) -> bool {
+    let v1 = "xhost-thread-read:v1."
+    let v2 = "xhost-thread-read:v2."
+    if value.len() > 2048 { return false }
+    let bound = value.starts_with(v2)
+    let prefix = if bound { v2 } else if value.starts_with(v1) { v1 } else { return false }
+    if value.len() <= prefix.len() { return false }
+    let suffix = value[prefix.len()..value.len()].clone()
+    if !pa_b64url_text(suffix) { return false }
+    let bytes = std.enc.base64_decode_vec(suffix, .UrlNoPad) catch {
+        std.Malformed { .. } => return false
+    }
+    let text = std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => return false
+    }
+    let checked = std.json.Cursor.new(text.clone())
+    checked.skip_value() catch { std.json.Bad { .. } => return false }
+    if !checked.at_end() { return false }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(root) = parsed else { return false }
+    if !root.is_object() { return false }
+    let keys = match root.clone() {
+        .Object { keys, values } => {
+            let _ = values
+            keys.len()
+        }
+        _ => 0
+    }
+    let expected_keys = if bound { 7u64 } else { 3u64 }
+    if keys != expected_keys { return false }
+    let source_host = procedure_access_value_field(root, "sourceHostId")
+    let source_thread = procedure_access_value_field(root, "sourceThreadId")
+    let grant = procedure_access_value_field(root, "grantId")
+    let .Some(host_value) = source_host else { return false }
+    let .Some(thread_value) = source_thread else { return false }
+    let .Some(grant_value) = grant else { return false }
+    let .Some(source_host_id) = host_value.as_str() else { return false }
+    let .Some(source_thread_id) = thread_value.as_str() else { return false }
+    let .Some(grant_id) = grant_value.as_str() else { return false }
+    if !pa_portable_identifier(source_host_id, 256) ||
+        !pa_portable_identifier(source_thread_id, 512) || !pa_uuid4(grant_id) {
+        return false
+    }
+    let canonical = if bound {
+        let epoch_value = procedure_access_value_field(root, "brokerEpoch")
+        let owner_value = procedure_access_value_field(root, "owner")
+        let responder_value = procedure_access_value_field(root, "responder")
+        let proof_value = procedure_access_value_field(root, "proof")
+        let .Some(epoch) = epoch_value else { return false }
+        let .Some(owner) = owner_value else { return false }
+        let .Some(responder) = responder_value else { return false }
+        let .Some(proof) = proof_value else { return false }
+        let .Some(broker_epoch) = epoch.as_str() else { return false }
+        let .Some(owner_key) = owner.as_str() else { return false }
+        let .Some(mode) = responder.as_str() else { return false }
+        let .Some(proof_key) = proof.as_str() else { return false }
+        if !pa_uuid4(broker_epoch) || !pa_b64url_43(owner_key) ||
+            !pa_b64url_43(proof_key) || (mode != "relay" && mode != "managed") {
+            return false
+        }
+        "{\"sourceHostId\":${std.json.encode(source_host_id)},\"sourceThreadId\":${std.json.encode(source_thread_id)},\"grantId\":${std.json.encode(grant_id)},\"brokerEpoch\":${std.json.encode(broker_epoch)},\"owner\":${std.json.encode(owner_key)},\"responder\":${std.json.encode(mode)},\"proof\":${std.json.encode(proof_key)}}"
+    } else {
+        "{\"sourceHostId\":${std.json.encode(source_host_id)},\"sourceThreadId\":${std.json.encode(source_thread_id)},\"grantId\":${std.json.encode(grant_id)}}"
+    }
+    std.enc.base64_str(canonical, .UrlNoPad) == suffix
+}
+
+pub fn procedure_access_value_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn procedure_access_value_remove(value: std.json.Value, key: str) -> std.json.Value {
+    match value.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if keys[i] == key { continue }
+                std.buf.push(mut out_keys, keys[i].clone())
+                std.buf.push(mut out_values, values[i].clone())
+            }
+            .Object { keys: move out_keys, values: move out_values }
+        }
+        _ => value.clone()
+    }
+}
+
+pub fn procedure_access_value_replace(value: std.json.Value, key: str,
+    replacement: std.json.Value) -> std.json.Value {
+    match value.clone() {
+        .Object { keys, values } => {
+            let out_keys = std.buf.new<str>()
+            let out_values = std.buf.new<std.json.Value>()
+            let found = false
+            for i in 0..keys.len() {
+                if keys[i] == key {
+                    std.buf.push(mut out_keys, key.clone())
+                    std.buf.push(mut out_values, replacement.clone())
+                    found = true
+                } else {
+                    std.buf.push(mut out_keys, keys[i].clone())
+                    std.buf.push(mut out_values, values[i].clone())
+                }
+            }
+            if !found {
+                std.buf.push(mut out_keys, key.clone())
+                std.buf.push(mut out_values, replacement.clone())
+            }
+            .Object { keys: move out_keys, values: move out_values }
+        }
+        _ => value.clone()
+    }
+}

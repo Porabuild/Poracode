@@ -1,0 +1,37 @@
+namespace state
+
+priv fn projected_truncation_client(owner:str) -> Connection fails {protocol.Rejection} {
+    let c=Connection.new()
+    c.phase=.Live
+    c.socket=5
+    c.host_id=owner.clone()
+    c.timeline=Timeline.new(protocol.procedure_access_remote_thread_id(owner,"shared-thread-id"),"")
+    for id in ["checkpoint","removed"] {
+        c.timeline.append(Item {id:id.clone(),kind:"assistant_message",status:"started"})?
+    }
+    c.timeline.turns.push(Turn {start:"1",end:"2",anchor:"removed"})
+    move c
+}
+
+test "remote truncations only affect the addressed projected owner across single, batch and multi envelopes" {
+    let id="shared-thread-id"
+    let event=r#"{"type":"runtime.truncated","threadId":"shared-thread-id","itemId":"checkpoint","removedCompletedTurnAnchors":["removed"]}"#
+    let batch="{\"threadId\":\"$id\",\"events\":[$event]}"
+    let shapes=["{\"type\":\"thread-runtime-event\",\"threadId\":\"$id\",\"event\":$event}",
+                "{\"type\":\"thread-runtime-events\",\"threadId\":\"$id\",\"events\":[$event]}",
+                "{\"type\":\"thread-runtime-events-multi\",\"batches\":[$batch]}"]
+    for shape in shapes {
+        let a=projected_truncation_client("host-a")?
+        let b=projected_truncation_client("host-b")?
+        let projected=protocol.procedure_access_project_thread_event("host-a",shape)?
+        assert a.apply(std.json.Cursor.new(projected),1)?
+        assert b.apply(std.json.Cursor.new(projected),1)?
+        assert a.timeline.thread!=b.timeline.thread
+        assert a.timeline.items.len()==1 && a.timeline.items[0].id=="checkpoint"
+        assert a.timeline.turns.is_empty() && a.timeline.index("removed").is_none()
+        assert b.timeline.items.len()==2 && b.timeline.items[0].id=="checkpoint" && b.timeline.items[1].id=="removed"
+        assert b.timeline.turns.len()==1 && b.timeline.turns[0].anchor=="removed"
+        assert b.timeline.turns[0].start=="1" && b.timeline.turns[0].end=="2"
+        assert !a.timeline.loading && !b.timeline.loading
+    }
+}
