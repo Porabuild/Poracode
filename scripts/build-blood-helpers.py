@@ -177,6 +177,31 @@ def verify_cli():
         run(sys.executable, "scripts/verify_poracode_cli.py", **env)
 
 
+def linux_prefix():
+    prefix = CACHE / "musl"
+    CACHE.mkdir(parents=True, exist_ok=True)
+    if not prefix.exists():
+        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+            work = Path(directory)
+            musl(work / "prefix", work)
+            (work / "prefix").rename(prefix)
+    return prefix
+
+
+def build_cli():
+    """The CLI alone, for a package without the opt-in helpers."""
+    if sys.platform == "linux":
+        prefix = linux_prefix()
+        with linux_linker() as clang:
+            run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, "poracode-cli", BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
+        return
+    if sys.platform == "win32":
+        run(sys.executable, "scripts/build.py", "poracode-cli", BLOOD_CC=shutil.which("clang.exe") or "clang.exe")
+        return
+    run(sys.executable, "scripts/build.py", "poracode-cli")
+    run(sys.executable, "scripts/macos_universal.py", "--cli")
+
+
 def build():
     if sys.platform == "darwin":
         # UPSTREAM(blood/macos-deployment-floor): match the minimum that Blood writes.
@@ -187,20 +212,20 @@ def build():
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native))
         run(sys.executable, "scripts/macos_universal.py", intel)
         return
-    linux = sys.platform == "linux"
-    prefix = CACHE / ("musl" if linux else "schannel")
-    CACHE.mkdir(parents=True, exist_ok=True)
-    if not prefix.exists():
-        with tempfile.TemporaryDirectory(dir=CACHE) as directory:
-            work = Path(directory)
-            (musl if linux else schannel)(work / "prefix", work)
-            (work / "prefix").rename(prefix)
-    if linux:
+    if sys.platform == "linux":
+        prefix = linux_prefix()
         native = cargo(CPU + "-unknown-linux-gnu", "git-helper", "execd")
         with linux_linker() as clang:
             run(sys.executable, "scripts/build.py", "--linux-musl-prefix", prefix, RUST_BIN_DIR=str(native),
                 BLOOD_CC=clang, BLOOD_MUSL_CC="clang")
     else:
+        prefix = CACHE / "schannel"
+        CACHE.mkdir(parents=True, exist_ok=True)
+        if not prefix.exists():
+            with tempfile.TemporaryDirectory(dir=CACHE) as directory:
+                work = Path(directory)
+                schannel(work / "prefix", work)
+                (work / "prefix").rename(prefix)
         native = cargo("x86_64-pc-windows-msvc", "git-helper", "execd",
                        CARGO_ENCODED_RUSTFLAGS="-C\x1ftarget-feature=+crt-static", LIBZ_SYS_STATIC="1")
         run(sys.executable, "scripts/build.py", RUST_BIN_DIR=str(native), CURL_PREFIX=str(prefix),
@@ -210,6 +235,7 @@ def build():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--cli", action="store_true", help="Build only the CLI")
     mode.add_argument("--install", action="store_true", help="Install the checksum-pinned compiler into the CI scratch directory")
     mode.add_argument("--verify-cli", action="store_true", help="Compare the built CLI with the Rust one on this system")
     mode.add_argument("--verify-staged", action="store_true", help="Run the real host resolver against the finished package")
@@ -223,5 +249,7 @@ if __name__ == "__main__":
         compiler(False)
         verify_cli()
     else:
-        compiler(args.install)
-        build()
+        # A developer machine without the compiler gets the same pinned one as CI.
+        known = os.environ.get("BLOOD") or shutil.which("blood") or (Path.home() / ".blood/bin/blood").is_file() or (ROOT / "tmp/blood-toolchain").is_dir()
+        compiler(args.install or (args.cli and not known))
+        build_cli() if args.cli else build()

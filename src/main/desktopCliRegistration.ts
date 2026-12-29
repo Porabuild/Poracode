@@ -20,7 +20,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "@/shared/atomicFile";
 import type { PoracodeChannel } from "@/shared/channel";
 import { readSelectedDesktopBundle } from "../../packages/poracode-cli/lib/desktopBundle.mjs";
-import { appImageCliLauncher } from "@/shared/desktopAppImage";
+import { appImageCliLauncher } from "./desktopCliAppImage";
 
 // OS-local shell bookkeeping, independent of host roots and service prefixes.
 // Unknown versions preserve their bytes and refuse all binding effects.
@@ -28,6 +28,8 @@ import { appImageCliLauncher } from "@/shared/desktopAppImage";
 // existing format-1 registrations remain valid and retain their custody.
 // Linux is a new OS-local writer of that same format; AppImage records bind
 // the durable image/shim rather than the changing mount. Windows stays separate.
+// The launcher text (now v2, native program) is not part of this format: a
+// record made for a v1 launcher stays valid and gets the new digest.
 export const DESKTOP_CLI_REGISTRATION_VERSION = 1;
 const absolutePath = z
   .string()
@@ -82,12 +84,20 @@ function fileInfo(path: string) {
   }
 }
 
+function syncPath(path: string): void {
+  const fd = openSync(path, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Publish only the exact selected bundle's command, preserving existing commands. */
 export function registerPosixDesktopCli(input: {
   readonly resourcesDir: string;
   readonly executablePath: string;
   readonly appVersion: string;
-  readonly electronVersion: string;
   readonly channel: PoracodeChannel;
   readonly appDataDir: string;
   readonly path: string;
@@ -105,7 +115,6 @@ export function registerPosixDesktopCli(input: {
   const bundle = readSelectedDesktopBundle({
     resourcesDir: input.resourcesDir,
     execPath: input.executablePath,
-    electronVersion: input.electronVersion,
     platform,
   });
   if (bundle.channel !== input.channel || bundle.appVersion !== input.appVersion)
@@ -198,17 +207,20 @@ export function registerPosixDesktopCli(input: {
       );
     // The AppImage shim is stable across remounts and in-place app updates.
     // Its format-1 record binds the outer image and exact shim bytes, never /tmp/.mount_*.
+    // A shim that still has its recorded bytes is ours to replace, such as the
+    // v1 shim of an older release.
     const imageLauncherInfo = imageLauncher ? fileInfo(launcherPath) : undefined;
-    if (
-      imageLauncher &&
-      imageLauncherInfo &&
-      (!previous ||
-        !imageLauncherInfo.isFile() ||
-        imageLauncherInfo.uid !== account.id ||
-        imageLauncherInfo.size !== Buffer.byteLength(imageLauncher) ||
-        createHash("sha256").update(readFileSync(launcherPath)).digest("hex") !== launcherSha256)
-    )
-      throw new Error("The AppImage CLI launcher changed; its bytes were preserved.");
+    const imageLauncherSha256 = () => {
+      const info = fileInfo(launcherPath);
+      if (!previous || !info?.isFile() || info.uid !== account.id || info.size > 16_384)
+        throw new Error("The AppImage CLI launcher changed; its bytes were preserved.");
+      const digest = createHash("sha256").update(readFileSync(launcherPath)).digest("hex");
+      if (digest !== launcherSha256 && digest !== previous.launcherSha256)
+        throw new Error("The AppImage CLI launcher changed; its bytes were preserved.");
+      return digest;
+    };
+    const replacesImageLauncher =
+      imageLauncherInfo !== undefined && imageLauncherSha256() !== launcherSha256;
     const isOwnedLink = (path: string) => {
       const info = fileInfo(path);
       return (
@@ -311,16 +323,17 @@ export function registerPosixDesktopCli(input: {
         throw new Error("Desktop CLI registration metadata changed; no replacement was published.");
       const bytes = `${JSON.stringify({ ...record, state }, null, 2)}\n`;
       writeFileAtomic(recordPath, bytes, { mode: 0o600 });
-      for (const path of [recordPath, stateDir]) {
-        const fd = openSync(path, "r");
-        try {
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
-      }
+      for (const path of [recordPath, stateDir]) syncPath(path);
       previousBytes = bytes;
     };
+    // Before the record: a retry after a crash here finds the wanted bytes. The
+    // other order would leave old bytes that no record explains.
+    if (imageLauncher && replacesImageLauncher) {
+      assertClaim();
+      imageLauncherSha256();
+      writeFileAtomic(launcherPath, imageLauncher, { mode: 0o755 });
+      for (const path of [launcherPath, stateDir]) syncPath(path);
+    }
     // Persist the exact intended binding before publishing it. Interrupted
     // prepared records are retried only for this same account/app/link target.
     saveRecord("prepared");

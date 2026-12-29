@@ -804,7 +804,7 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(assemble.run, /--target/u);
   assert.match(assemble.run, /assemble-server-tarball/u);
   assert.match(assemble.run, /prepare-server-native/u);
-  assert.match(assemble.run, /prepare-cli\.mjs --host-only --require/u);
+  assert.doesNotMatch(assemble.run, /prepare-cli/u);
   assert.match(assemble.run, /prepare-relay\.mjs --host-only --require/u);
   assert.doesNotMatch(assemble.run, /bun run prepare:execd/u);
   assert.match(

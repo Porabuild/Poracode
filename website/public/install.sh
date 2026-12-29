@@ -281,7 +281,7 @@ $reason"
         [ "$service_registered" = 0 ] || [ "$prior_train" = "$next_train" ] || fail "stable and nightly require separate prefixes and profiles; the recovered service was not changed"
       fi
     elif [ "$pending_migration" = 1 ] || { [ "$service_registered" = 1 ] && [ "$prior_version" != "$version" ]; }; then
-      fail "this older release cannot safely migrate the service profile; install a current release first"
+      fail "an older Poracode registered its service here, and this release cannot take it over; remove it as ${prefix}/current/bin/poracode doctor describes, then run the installer again. Your data is kept"
     fi
   fi
 
@@ -324,7 +324,7 @@ $reason"
       "$release_dir/bin/poracode" install-activate "$prefix" "$release_dir" </dev/null ||
         fail "could not select the release while another install or migration is active; retry"
     elif { [ -z "${PORACODE_INSTALL_DIR:-}" ] && [ -d "$HOME/.poracode/server/current" ]; } || [ -e "${prefix}/legacy-install-migration.json" ]; then
-      fail "this older release cannot safely migrate the existing installation; install a current release first"
+      fail "an older installation is in $HOME/.poracode/server; stop its server, delete that folder, then run the installer again. Your data is kept"
     else
       ln -sfn "releases/${version}" "${prefix}/current"
     fi
@@ -338,7 +338,7 @@ $reason"
       "$release_dir/bin/poracode" migrate-install </dev/null ||
         fail "legacy migration did not finish; run the installer again to resume it"
     elif [ -d "$HOME/.poracode/server/current" ]; then
-      fail "this older release cannot migrate the existing installation; install a current release first"
+      fail "an older installation is in $HOME/.poracode/server; stop its server, delete that folder, then run the installer again. Your data is kept"
     fi
   fi
   if [ -e "${prefix}/service-registration.json" ] &&

@@ -215,7 +215,6 @@ if (!hasSingleInstanceLock) {
             resourcesDir: process.resourcesPath,
             executablePath: process.execPath,
             appVersion: app.getVersion(),
-            electronVersion: process.versions.electron,
             channel,
             appDataDir: app.getPath("appData"),
             path: process.env.PATH ?? "",

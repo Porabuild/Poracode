@@ -108,6 +108,21 @@ Section
   !insertmacro Expect "$PoraCliReadKind" "2" "remove preserves type"
   !insertmacro Expect "$PoraCliReadRaw" "%SystemRoot%\literal ü;C:\existing;;" "remove preserves repeated/trailing delimiters"
 
+  ; Pre-upgrade: an older release registered its own launcher bytes. The update
+  ; replaced the command file before this installer runs.
+  DeleteRegKey HKCU "${FIXTURE_REG_ROOT}"
+  WriteRegStr HKCU "${PORACODE_CLI_ENV_KEY}" "Path" "C:\keep"
+  StrCpy $PoraCliAction "install"
+  Call PoraCliManage
+  StrCpy $8 $PoraCliId
+  WriteRegStr HKCU "${PORACODE_CLI_REG_KEY}" "Registration" "1|$PoraCliId|$PoraCliSid|installed|$PoraCliPrefix|${PORACODE_CLI_COMMAND}|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|1|1|1"
+  Call PoraCliManage
+  !insertmacro Expect "$PoraCliResult" "registered" "older launcher bytes are replaced"
+  Call PoraCliReadRecord
+  !insertmacro Expect "$PoraCliReadRaw" "1|$8|$PoraCliSid|installed|$PoraCliPrefix|${PORACODE_CLI_COMMAND}|${PORACODE_CLI_LAUNCHER_SHA256}|1|1|1" "older registration keeps its identity"
+  Call PoraCliReadPath
+  !insertmacro Expect "$PoraCliReadRaw" "C:\keep;$PoraCliEntry" "update keeps the single PATH entry"
+
   DeleteRegKey HKCU "${FIXTURE_REG_ROOT}"
   WriteRegStr HKCU "${PORACODE_CLI_ENV_KEY}" "Path" "C:\earlier npm;$PoraCliEntry"
   StrCpy $PoraCliAction "install"

@@ -32,7 +32,12 @@ import {
   verifyLockedComputerUseResources,
   writeLinuxIcons,
 } from "./build-desktop-artifact.mjs";
-import { checkDiscovery, hasTerminalResponse, seedUpgrade } from "./qualify-desktop-launch.mjs";
+import {
+  checkCommand,
+  checkDiscovery,
+  hasTerminalResponse,
+  seedUpgrade,
+} from "./qualify-desktop-launch.mjs";
 
 const requireFromBuilder = createRequire(
   createRequire(import.meta.url).resolve("electron-builder"),
@@ -56,6 +61,31 @@ void test("packaged discovery rejects missing or malformed inventories", async (
   await assert.rejects(checkDiscovery(page({ windows: [{}], wsl: [] })));
   await assert.rejects(checkDiscovery(page({ windows: [], wsl: null })));
 });
+
+void test(
+  "packaged command must report the version of its package",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const resources = mkdtempSync(join(tmpdir(), "desktop command-"));
+    t.after(() => rmSync(resources, { recursive: true, force: true }));
+    mkdirSync(join(resources, "desktop-cli"));
+    const manifest = {
+      platform: process.platform,
+      appVersion: "2.0.0",
+      files: [{ path: "desktop-cli/poracode" }],
+    };
+    const command = (body) =>
+      writeFileSync(join(resources, "desktop-cli/poracode"), `#!/bin/sh\n${body}\n`, {
+        mode: 0o755,
+      });
+    command('[ "$*" = --version ] && echo 2.0.0');
+    checkCommand(resources, manifest);
+    command("echo 1.9.0");
+    assert.throws(() => checkCommand(resources, manifest), /another version/u);
+    command("exit 127");
+    assert.throws(() => checkCommand(resources, manifest), /command failed/u);
+  },
+);
 
 void test("desktop launch checks gate both release channels before upload", () => {
   const workflow = (name) =>
@@ -159,10 +189,21 @@ void test("Windows signing preserves both hash-verified helpers", async (t) => {
   writeFileSync(join(source, "other.exe"), "ordinary executable");
 
   const config = parse(buildElectronBuilderConfig("branded", "win"));
-  assert.deepEqual(config.win.signExts, ["!execd-v1.exe", "!poracode-pty-job-owner.exe"]);
+  assert.deepEqual(config.win.signExts, [
+    "!execd-v1.exe",
+    "!poracode-pty-job-owner.exe",
+    "!resources\\cli\\win32-x64\\poracode-cli.exe",
+  ]);
   const packager = Object.create(WinPackager.prototype);
   packager.platformSpecificBuildOptions = config.win;
   packager.signingQueue = Promise.resolve();
+  // Only the native command of the package stays unsigned, not one elsewhere.
+  for (const [file, isSigned] of [
+    ["resources\\cli\\win32-x64\\poracode-cli.exe", false],
+    ["resources\\hostd\\win32-x64\\poracode-hostd.exe", true],
+    ["resources\\other\\poracode-cli.exe", true],
+  ])
+    assert.equal(packager.shouldSignFile(`C:\\win-unpacked\\${file}`), isSigned, file);
   const signed = [];
   packager._sign = async (file) => {
     signed.push(file);
@@ -364,13 +405,9 @@ void test("preserves supported Electron locales on Windows/Linux and macOS", () 
   for (const platform of ["win", "mac", "linux"]) {
     const platformConfig = parse(buildElectronBuilderConfig("branded", platform));
     assert.ok(platformConfig.asarUnpack.includes("dist/main/sidecarEntry.cjs"));
-    assert.ok(platformConfig.asarUnpack.includes("dist/cli-runtime/lib/sidecarEntry.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/wslStagingWorker.cjs"));
-    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/wslStagingWorker.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/remoteHttpBridge.cjs"));
-    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/remoteHttpBridge.cjs"));
     assert.ok(!platformConfig.asarUnpack.includes("dist/main/sshEnvironmentWorker.cjs"));
-    assert.ok(!platformConfig.asarUnpack.includes("dist/cli-runtime/lib/sshEnvironmentWorker.cjs"));
   }
 });
 

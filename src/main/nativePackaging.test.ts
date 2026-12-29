@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -89,6 +97,52 @@ describe("native N-API packaging", () => {
     vi.stubEnv("PORACODE_ALLOW_MISSING_COMPUTER_USE_HELPER", "1");
     rmSync(join(fixture, "resources", "computer-use-helper", "manifest.json"));
     await expect(pack("linux", 1)).rejects.toThrow(/computer-use helper manifest missing/);
+  });
+
+  function prepareCommand(platform: string, program: string) {
+    prepare(platform);
+    const resources =
+      platform === "darwin"
+        ? join(fixture, "Poracode.app/Contents/Resources")
+        : join(fixture, "resources");
+    mkdirSync(join(resources, "desktop-cli"));
+    writeFileSync(
+      join(resources, "desktop-cli/manifest.json"),
+      JSON.stringify({ executableName: "poracode-desktop", program }),
+    );
+    const path = join(resources, program);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "native program", { mode: 0o644 });
+    return path;
+  }
+
+  it.each([
+    ["darwin", 1, "cli/darwin-universal/poracode-cli"],
+    ["darwin", 3, "cli/darwin-universal/poracode-cli"],
+    ["linux", 1, "cli/linux-x64/poracode-cli"],
+    ["linux", 3, "cli/linux-arm64/poracode-cli"],
+    ["win32", 1, "cli/win32-x64/poracode-cli.exe"],
+    ["win32", 3, "cli/win32-x64/poracode-cli.exe"],
+  ])("requires the native command in a %s package of arch %i", async (platform, arch, program) => {
+    const path = prepareCommand(platform, program);
+    await pack(platform, arch);
+    rmSync(path);
+    if (platform === "win32") writeFileSync(join(fixture, "electron_wer.dll"), "vendor helper");
+    await expect(pack(platform, arch)).rejects.toThrow(/desktop CLI program missing/);
+  });
+
+  it.skipIf(process.platform === "win32")("prepares the AppImage entry", async () => {
+    const path = prepareCommand("linux", "cli/linux-arm64/poracode-cli");
+    await pack("linux", 3);
+    expect(statSync(path).mode & 0o111).toBe(0o111);
+    expect(readFileSync(join(fixture, "AppRun"), "utf8")).toContain(
+      "/resources/cli/linux-arm64/poracode-cli",
+    );
+  });
+
+  it("rejects a native command for another architecture", async () => {
+    prepareCommand("linux", "cli/linux-x64/poracode-cli");
+    await expect(pack("linux", 3)).rejects.toThrow(/not cli\/linux-arm64/);
   });
 
   it("requires the complete staged set on nightly even when all Rust files are present", async () => {

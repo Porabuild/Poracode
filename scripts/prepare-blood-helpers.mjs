@@ -236,7 +236,7 @@ export function publishBlood(resources, stage) {
   }
 }
 
-function assemble(root) {
+function assembleBlood(root, entries) {
   const platform = process.platform;
   const mac = platform === "darwin";
   const bin = join(source, "bin", mac ? "darwin-universal" : "");
@@ -248,7 +248,7 @@ function assemble(root) {
       { cwd: join(source, "scripts"), encoding: "utf8" },
     ).trim();
   const stamp = { builtAt: new Date().toISOString(), gitSha: gitSha(repoRoot) };
-  for (const entry of blood.layout(platform, hostArches)) {
+  for (const entry of entries) {
     const { slot, dir, pinned, files } = entry;
     const original = join(bin, "poracode-" + slot + suffix);
     assert(lstatSync(original).isFile(), "Expected a regular Blood binary");
@@ -298,9 +298,8 @@ function assemble(root) {
 
 export function checkBlood(root, platform, arches) {
   const paths = blood.verifyBlood(root, platform, arches);
-  execdResource(join(root, "execd"));
-  const wsl = platform === "win32" && blood.hasWsl(root);
-  for (const { slot, dir, pinned, files } of blood.layout(platform, arches, wsl)) {
+  for (const { slot, dir, pinned, files } of blood.contents(root, platform, arches)) {
+    if (slot === "execd") execdResource(join(root, dir));
     // Both readers check the strict manifest, the digest and the GUI format.
     if (slot === "service-launcher") readServiceLauncherArtifact(join(root, dir), "win32-x64");
     if (slot === "pty-job-owner") readPtyJobOwnerArtifact(join(root, dir), "win32-x64");
@@ -344,6 +343,8 @@ if (isMain(import.meta.url)) {
     );
   } else if (args[0] === "--check-host") {
     checkHostSelection(resolve(args[1]));
+  } else if (args[0] === "--cli-to") {
+    assembleBlood(resolve(args[1]), blood.cliLayout(process.platform, hostArches));
   } else if (blood.includeBlood(process.env, process.platform, process.arch)) {
     if (!args.length)
       execFileSync(
@@ -352,7 +353,12 @@ if (isMain(import.meta.url)) {
         { cwd: repoRoot, stdio: "inherit" },
       );
     else assert.deepEqual(args, ["--from-bin"]);
-    publishBlood(join(repoRoot, "resources"), assemble);
+    publishBlood(join(repoRoot, "resources"), (root) =>
+      assembleBlood(root, [
+        ...blood.layout(process.platform, hostArches),
+        ...blood.cliLayout(process.platform, hostArches),
+      ]),
+    );
     console.log("Verified Blood helpers in " + destination);
   }
 }

@@ -175,6 +175,28 @@ function assertComputerUseHelper(resourcesDir, electronPlatformName, archName) {
   console.log(`[afterPack] verified computer-use helper for ${target.directory}`);
 }
 
+// electron-builder only warns about a missing extra resource. A package without
+// the program, or with one for another machine, would ship a broken command.
+function checkDesktopCli(resourcesDir, electronPlatformName, archName) {
+  const manifestPath = join(resourcesDir, "desktop-cli", "manifest.json");
+  if (!existsSync(manifestPath)) return;
+  const { program } = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const windows = electronPlatformName === "win32";
+  const target = windows
+    ? "win32-x64"
+    : electronPlatformName === "linux"
+      ? `linux-${archName}`
+      : "darwin-universal";
+  const expected = `cli/${target}/poracode-cli${windows ? ".exe" : ""}`;
+  if (program !== expected)
+    throw new Error(`[afterPack] FATAL: desktop command starts ${program}, not ${expected}`);
+  const path = join(resourcesDir, ...expected.split("/"));
+  const info = statSync(path, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.size === 0)
+    throw new Error(`[afterPack] FATAL: desktop CLI program missing or empty: ${path}`);
+  if (!windows) ensureExecutable(path);
+}
+
 // Electron looks up this Windows Error Reporting DLL by the executable's basename.
 function stageWindowsCrashHelper(appOutDir, productFilename) {
   const source = join(appOutDir, "electron_wer.dll");
@@ -203,6 +225,7 @@ module.exports = async function afterPack(context) {
   if (!archName) {
     throw new Error(`[afterPack] FATAL: unknown electron-builder Arch enum value ${context.arch}`);
   }
+  checkDesktopCli(resourcesDir, context.electronPlatformName, archName);
   const removedHelpers = pruneForeignComputerUseHelpers(
     resourcesDir,
     context.electronPlatformName,

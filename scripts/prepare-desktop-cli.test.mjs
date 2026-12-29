@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,16 +27,15 @@ import { buildElectronBuilderConfig, verifyDesktopPtyTargets } from "./build-des
 import { parse as parseYaml } from "yaml";
 import { PLATFORM_PATTERNS } from "../website/src/lib/releases.ts";
 import {
-  DESKTOP_CLI_BOOTSTRAP_VERSION,
-  DESKTOP_CLI_PREFIX,
+  DESKTOP_CLI_MANIFEST_VERSION,
   readDesktopBundle,
-  runDesktopBundle,
+  readSelectedDesktopBundle,
 } from "../packages/poracode-cli/lib/desktopBundle.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const scratch = join(repoRoot, "tmp");
 const roots = [];
-const hooks = [];
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 void test("Windows packaging includes the verified owner for Windows and omits it on macOS", () => {
   const config = parseYaml(buildElectronBuilderConfig("branded", "win", true));
@@ -47,7 +49,7 @@ void test("Windows packaging includes the verified owner for Windows and omits i
 });
 
 void test("Windows packaging requires the exact helper for every selected architecture", () => {
-  const { root } = fixture();
+  const root = temporaryRoot();
   const ownerRoot = join(root, "pty-job-owner");
   mkdirSync(join(ownerRoot, "win32-x64"), { recursive: true });
   const bytes = Buffer.alloc(512);
@@ -68,7 +70,7 @@ void test("Windows packaging requires the exact helper for every selected archit
       "win32-x64": {
         relativePath: "win32-x64/poracode-pty-job-owner.exe",
         bytes: bytes.length,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
+        sha256: sha256(bytes),
       },
     },
   };
@@ -84,110 +86,54 @@ void test("Windows packaging requires the exact helper for every selected archit
   manifest.targets["win32-arm64"] = {
     relativePath: "win32-arm64/poracode-pty-job-owner.exe",
     bytes: arm.length,
-    sha256: createHash("sha256").update(arm).digest("hex"),
+    sha256: sha256(arm),
   };
   writeFileSync(manifestPath, JSON.stringify(manifest));
   verifyDesktopPtyTargets(root, ["x64", "arm64"]);
 });
 after(() => {
-  for (const handle of hooks) handle.deregister();
   for (const root of roots) {
     assert.ok(resolve(root).startsWith(`${resolve(scratch)}${sep}`));
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-function fixture(platform = "win32", channel = "stable") {
+function temporaryRoot() {
   mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(join(scratch, "desktop-cli-fixture-"));
+  const root = realpathSync.native(mkdtempSync(join(scratch, "desktop cli fixture-")));
   roots.push(root);
-  const main = join(root, "main"),
-    renderer = join(root, "renderer"),
-    stageRoot = join(root, "stage");
-  mkdirSync(main);
-  mkdirSync(renderer);
-  writeFileSync(join(renderer, "index.html"), "<html>owned shared renderer</html>");
-  const marker = `poracode-desktop-cli-fixture:${root}`;
-  const source = `exports.DESKTOP_CLI_INTEGRATION_VERSION = 1; exports.runDesktopCli = () => { globalThis[Symbol.for(${JSON.stringify(marker)})] = require('./lazy.cjs').value; };\n`;
-  const bodies = {
-    "server.cjs": source,
-    "sidecarEntry.cjs": "// owned sidecar\n",
-    "lazy.cjs": "exports.value = 'captured';\n",
-  };
-  const files = Object.entries(bodies).map(([path, bytes]) => {
-    writeFileSync(join(main, path), bytes);
-    return {
-      path,
-      format: "commonjs",
-      bytes: Buffer.byteLength(bytes),
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-    };
-  });
-  writeFileSync(
-    join(main, "server.ssh-runtime-manifest.json"),
-    JSON.stringify({
-      version: SSH_RUNTIME_MANIFEST_VERSION,
-      entry: "server",
-      sourceHash: "a".repeat(64),
-      captureProtocolVersion: 1,
-      settingsServiceVersion: 0,
-      files,
-      dependencies: [],
-      resources: [],
-    }),
-  );
-  const prepared = prepareDesktopCli({
-    stageRoot,
-    mainBundleDir: main,
-    rendererDir: renderer,
-    appVersion: "2.0.0",
-  });
-  const executableName =
-    platform === "darwin"
-      ? channel === "nightly"
-        ? "Poracode Nightly"
-        : "Poracode"
-      : platform === "linux"
-        ? channel === "nightly"
-          ? "poracode-nightly-desktop"
-          : "poracode-desktop"
-        : channel === "nightly"
-          ? "Poracode Nightly.exe"
-          : "Poracode.exe";
-  const manifest = prepared.writeManifest({
-    platform,
-    channel,
-    executableName,
-    electronVersion: "44.4.4",
-  });
+  return root;
+}
+
+const PROGRAMS = {
+  darwin: "cli/darwin-universal/poracode-cli",
+  linux: "cli/linux-x64/poracode-cli",
+  win32: "cli/win32-x64/poracode-cli.exe",
+};
+const EXECUTABLES = {
+  darwin: ["Poracode", "Poracode Nightly"],
+  linux: ["poracode-desktop", "poracode-nightly-desktop"],
+  win32: ["Poracode.exe", "Poracode Nightly.exe"],
+};
+
+/** A stage and the installed package that its resources make. */
+function fixture(platform = "win32", channel = "stable") {
+  const root = temporaryRoot();
+  const stageRoot = join(root, "stage");
+  const program = PROGRAMS[platform];
+  mkdirSync(join(stageRoot, "resources", dirname(program)), { recursive: true });
+  writeFileSync(join(stageRoot, "resources", program), "owned native program\n", { mode: 0o755 });
+  const prepared = prepareDesktopCli({ stageRoot, appVersion: "2.0.0", platform, arch: "x64" });
+  const executableName = EXECUTABLES[platform][channel === "nightly" ? 1 : 0];
+  const manifest = prepared.writeManifest({ channel, executableName });
   const contents =
     platform === "darwin" ? join(root, "Selected.app", "Contents") : join(root, "selected install");
-  const resources = join(contents, "resources");
-  mkdirSync(resources, { recursive: true });
-  // A normal directory models the archive's virtual filesystem. This is not
-  // evidence that Electron's real ASAR/native loading has been qualified.
-  cpSync(join(stageRoot, "dist"), join(resources, "app.asar", "dist"), { recursive: true });
-  // The desktop app ships one renderer tree in the package; the CLI shares it
-  // instead of staging a second copy under dist/cli-runtime.
-  cpSync(renderer, join(resources, "app.asar", "dist", "renderer"), { recursive: true });
-  cpSync(join(stageRoot, "resources", "desktop-cli"), join(resources, "desktop-cli"), {
-    recursive: true,
-  });
+  const resources = join(contents, platform === "darwin" ? "Resources" : "resources");
+  cpSync(join(stageRoot, "resources"), resources, { recursive: true });
   const executable = join(contents, ...(platform === "darwin" ? ["MacOS"] : []), executableName);
   mkdirSync(dirname(executable), { recursive: true });
   writeFileSync(executable, "owned executable fixture\n");
-  return {
-    root,
-    main,
-    stageRoot,
-    prepared,
-    manifest,
-    resources,
-    executable,
-    marker,
-    platform,
-    entry: join(resources, ...DESKTOP_CLI_PREFIX.split("/"), "lib", "server.cjs"),
-  };
+  return { root, stageRoot, prepared, manifest, resources, executable, platform, channel };
 }
 
 void test("Linux packages include both the verified CLI and a separate GUI executable", () => {
@@ -216,51 +162,19 @@ void test("Linux packages include both the verified CLI and a separate GUI execu
       .replace("${ext}", "pacman"),
     PLATFORM_PATTERNS["linux-pacman-arm64"],
   );
-  assert(config.files.includes("dist/cli-runtime/**/*"));
   assert(config.extraResources.some((entry) => entry.from === "resources/desktop-cli"));
   for (const channel of ["stable", "nightly"]) {
-    const input = fixture("linux", channel);
-    const bundle = readDesktopBundle(input.resources);
+    const bundle = readDesktopBundle(fixture("linux", channel).resources);
     assert.equal(bundle.platform, "linux");
     assert.equal(bundle.commandName, channel === "nightly" ? "poracode-next" : "poracode");
-    const launcher = readFileSync(join(input.prepared.helperDir, bundle.commandName), "utf8");
-    assert.match(launcher, /app="\$dir\/\.\.\/\.\.\/"/u);
-    assert.doesNotMatch(launcher, /MacOS/u);
   }
-});
-
-void test("AppImage Node entry bypasses GUI sandbox flags while the GUI keeps them", () => {
-  if (process.platform === "win32") return;
-  const require = createRequire(import.meta.url);
-  const { createLinuxAppRun } = require("../build/linux-cli.cjs");
-  const { root } = fixture("linux");
-  const appDir = join(root, "mount");
-  mkdirSync(appDir);
-  writeFileSync(join(appDir, "unshare"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  writeFileSync(join(appDir, "poracode-desktop"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', {
-    mode: 0o755,
-  });
-  const appRun = join(appDir, "AppRun");
-  writeFileSync(appRun, createLinuxAppRun("poracode-desktop"), { mode: 0o755 });
-  const env = { PATH: "/usr/bin:/bin", APPDIR: appDir };
-  assert.equal(
-    execFileSync(appRun, ["-e", "bootstrap", "--", "poracode", "two words"], {
-      encoding: "utf8",
-      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
-    }),
-    "-e\nbootstrap\n--\nporacode\ntwo words\n",
-  );
-  assert.equal(
-    execFileSync(appRun, ["gui-arg"], { encoding: "utf8", env }),
-    "--no-sandbox\ngui-arg\n",
-  );
 });
 
 void test("the actual AppImage updater preserves the CLI's stable image path", () => {
   if (process.platform === "win32") return;
   const require = createRequire(import.meta.url);
   const { AppImageUpdater } = require("electron-updater/out/AppImageUpdater");
-  const { root } = fixture("linux");
+  const root = temporaryRoot();
   const config = parseYaml(buildElectronBuilderConfig("branded", "linux", false));
   const filename = config.appImage.artifactName
     .replace("${arch}", "x64")
@@ -289,335 +203,302 @@ void test("the actual AppImage updater preserves the CLI's stable image path", (
   }
 });
 
-await test("stages one supported prefix from the declared code closure without a second renderer copy", () => {
-  const input = fixture();
-  const bundle = readDesktopBundle(input.resources);
-  assert.equal(bundle.formatVersion, DESKTOP_CLI_BOOTSTRAP_VERSION);
-  assert.equal(bundle.entry, input.entry);
-  assert.equal(bundle.commandName, "poracode");
-  assert.equal(bundle.appVersion, "2.0.0");
-  assert.ok(
-    !existsSync(join(input.prepared.prefix, "renderer")),
-    "The CLI prefix must not duplicate the desktop package's renderer tree.",
-  );
-  assert.equal(
-    readFileSync(join(input.resources, "app.asar", "dist", "renderer", "index.html"), "utf8"),
-    "<html>owned shared renderer</html>",
-  );
-  assert.ok(
-    !existsSync(join(input.prepared.prefix, "node_modules")),
-    "Native dependencies remain with the same packaged Electron app.",
-  );
-  const launcher = readFileSync(join(input.prepared.helperDir, "poracode.cmd"), "utf8");
-  assert.match(launcher, /DisableDelayedExpansion/u);
-  assert.match(launcher, /set "NODE_OPTIONS="/u);
-  assert.match(launcher, /set "ELECTRON_RUN_AS_NODE=1"/u);
-  assert.match(launcher, /"%~dp0bootstrap\.mjs" %\*/u);
-  assert.doesNotMatch(launcher, /\bcall\b|\bchcp\b|npm|npx/u);
-  const nsis = readFileSync(join(input.stageRoot, "build", "desktop-cli-config.nsh"), "utf8");
-  assert.match(nsis, /PORACODE_CLI_CHANNEL "stable"/u);
-  assert.match(nsis, /PORACODE_CLI_COMMAND "poracode"/u);
+void test("every desktop package carries the native command and no Node command", () => {
+  for (const [platform, target] of [
+    ["mac", "darwin-universal"],
+    ["linux", "linux-${arch}"],
+    ["win", "win32-x64"],
+  ]) {
+    for (const arch of [undefined, "x64", "arm64"]) {
+      const config = parseYaml(buildElectronBuilderConfig("branded", platform, undefined, arch));
+      assert.deepEqual(
+        config.extraResources.filter((entry) =>
+          /^resources\/(?:cli|desktop-cli)\b/u.test(entry.from),
+        ),
+        [
+          { from: "resources/desktop-cli", to: "desktop-cli", filter: ["**/*"] },
+          { from: `resources/cli/${target}`, to: `cli/${target}`, filter: ["**/*"] },
+        ],
+      );
+      assert.ok(
+        ![...config.files, ...config.asarUnpack].some((file) => file.includes("cli-runtime")),
+      );
+    }
+  }
+});
+
+void test("macOS signs the native command like the other helpers", () => {
+  for (const presigned of ["", "1"]) {
+    const previous = process.env.PORACODE_PRESIGNED_EXECD;
+    process.env.PORACODE_PRESIGNED_EXECD = presigned;
+    try {
+      const { mac } = parseYaml(buildElectronBuilderConfig("branded", "mac"));
+      assert.equal(mac.hardenedRuntime, true);
+      const program = "/tmp/Poracode.app/Contents/Resources/cli/darwin-universal/poracode-cli";
+      assert.ok(!(mac.signIgnore ?? []).some((pattern) => new RegExp(pattern, "u").test(program)));
+    } finally {
+      if (previous === undefined) delete process.env.PORACODE_PRESIGNED_EXECD;
+      else process.env.PORACODE_PRESIGNED_EXECD = previous;
+    }
+  }
+});
+
+void test("ships the terminal UI manifest only when it was staged, and checks its format", () => {
+  const input = fixture("linux");
+  assert.equal(input.prepared.includeTuiManifest, false);
+  const entry = { from: "resources/tui/manifest.json", to: "tui/manifest.json" };
+  const resources = (includeTuiManifest) =>
+    parseYaml(
+      buildElectronBuilderConfig("branded", "linux", false, "x64", true, { includeTuiManifest }),
+    ).extraResources.filter(({ from }) => from.startsWith("resources/tui"));
+  assert.deepEqual(resources(false), []);
+  assert.deepEqual(resources(true), [entry]);
+  const options = {
+    stageRoot: input.stageRoot,
+    appVersion: "2.0.0",
+    platform: "linux",
+    arch: "x64",
+  };
+  mkdirSync(join(input.stageRoot, "resources/tui"));
+  const path = join(input.stageRoot, entry.from);
+  writeFileSync(path, JSON.stringify({ formatVersion: 1 }));
+  assert.equal(prepareDesktopCli(options).includeTuiManifest, true);
+  writeFileSync(path, JSON.stringify({ formatVersion: 2 }));
+  assert.throws(() => prepareDesktopCli(options), /Invalid TUI manifest/u);
+});
+
+void test("fails the stage when the native program was not prepared", () => {
+  const stageRoot = temporaryRoot();
+  const options = { stageRoot, appVersion: "2.0.0", platform: "linux", arch: "arm64" };
+  const missing = /resources\/cli\/linux-arm64\/poracode-cli\. Run node scripts\/prepare-cli\.mjs/u;
+  assert.throws(() => prepareDesktopCli(options), missing);
+  const folder = join(stageRoot, "resources/cli/linux-arm64");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "poracode-cli"), "");
+  assert.throws(() => prepareDesktopCli(options), missing);
+  assert.ok(!existsSync(join(stageRoot, "resources/desktop-cli")));
+});
+
+void test("stages the version 2 manifest with the launcher as its only file", () => {
+  for (const [platform, launcher] of [
+    ["darwin", "poracode-next"],
+    ["linux", "poracode-next"],
+    ["win32", "poracode-next.cmd"],
+  ]) {
+    const input = fixture(platform, "nightly");
+    const bytes = readFileSync(join(input.prepared.helperDir, launcher));
+    assert.deepEqual(input.manifest, {
+      formatVersion: 2,
+      runtime: "native",
+      platform,
+      channel: "nightly",
+      commandName: "poracode-next",
+      appVersion: "2.0.0",
+      executableName: EXECUTABLES[platform][1],
+      program: PROGRAMS[platform],
+      files: [{ path: `desktop-cli/${launcher}`, bytes: bytes.length, sha256: sha256(bytes) }],
+    });
+    assert.deepEqual(readdirSync(input.prepared.helperDir).toSorted(), ["manifest.json", launcher]);
+    assert.match(bytes.toString(), /^(?:rem|#) poracode-desktop-cli-v2\r?$/mu);
+    assert.doesNotMatch(bytes.toString(), /ELECTRON|NODE|\benv\b|bootstrap/u);
+    const bundle = readDesktopBundle(input.resources);
+    assert.equal(bundle.programPath, join(input.resources, PROGRAMS[platform]));
+    // Signing changes the program after staging.
+    writeFileSync(bundle.programPath, "signed native program");
+    readDesktopBundle(input.resources);
+  }
+});
+
+void test("the native program and the manifest agree on the format", () => {
+  const source = readFileSync(join(repoRoot, "blood-helpers/poracode-cli/desktop.blood"), "utf8");
   assert.match(
-    nsis,
-    new RegExp(
-      `PORACODE_CLI_LAUNCHER_SHA256 "${createHash("sha256").update(launcher).digest("hex")}"`,
-      "u",
-    ),
+    source,
+    new RegExp(`pub const DESKTOP_MANIFEST: u64 = ${DESKTOP_CLI_MANIFEST_VERSION}\\b`, "u"),
+  );
+  assert.match(
+    readFileSync(join(repoRoot, "packages/poracode-cli/lib/desktopBundle.d.mts"), "utf8"),
+    new RegExp(`readonly formatVersion: ${DESKTOP_CLI_MANIFEST_VERSION};`, "u"),
   );
 });
 
-await test("resolves the desktop app's single packaged renderer and the standalone install layout", () => {
-  const input = fixture("darwin");
-  const packagedLib = join(input.resources, "app.asar", "dist", "cli-runtime", "lib");
-  assert.equal(
-    resolveBundledWebClientDir(packagedLib),
-    join(input.resources, "app.asar", "dist", "renderer"),
-  );
-  const unpackedLib = join(input.resources, "app.asar.unpacked", "dist", "cli-runtime", "lib");
-  assert.equal(
-    resolveBundledWebClientDir(unpackedLib),
-    join(input.resources, "app.asar", "dist", "renderer"),
-  );
-
-  const standalone = join(input.root, "standalone-prefix");
-  mkdirSync(join(standalone, "lib"), { recursive: true });
-  mkdirSync(join(standalone, "renderer"), { recursive: true });
-  writeFileSync(join(standalone, "renderer", "index.html"), "<html>standalone renderer</html>");
-  assert.equal(resolveBundledWebClientDir(join(standalone, "lib")), join(standalone, "renderer"));
-
-  const apiOnly = join(input.root, "api-only-prefix");
-  mkdirSync(join(apiOnly, "lib"), { recursive: true });
-  assert.equal(resolveBundledWebClientDir(join(apiOnly, "lib")), join(apiOnly, "renderer"));
+void test("the POSIX launcher finds the program through links and forwards everything", () => {
+  if (process.platform === "win32") return;
+  for (const platform of ["darwin", "linux"]) {
+    const input = fixture(platform);
+    const program = join(input.resources, PROGRAMS[platform]);
+    writeFileSync(
+      program,
+      '#!/bin/sh\nprintf "program=%s\\n" "$0"\nfor argument in "$@"; do printf "<%s>\\n" "$argument"; done\ncat\nexit 7\n',
+    );
+    chmodSync(program, 0o755);
+    const bin = join(input.root, "user bin");
+    mkdirSync(bin);
+    // The registered command, and a relative link to it.
+    symlinkSync(join(input.resources, "desktop-cli/poracode"), join(bin, "poracode"));
+    symlinkSync("poracode", join(bin, "alias"));
+    const args = ["-p", "two words", "", `"quoted" 'text'`, "$(echo unsafe) \\ *", "--"];
+    for (const command of [
+      join(input.resources, "desktop-cli/poracode"),
+      join(bin, "poracode"),
+      join(bin, "alias"),
+    ]) {
+      const result = spawnSync(command, args, {
+        cwd: input.root,
+        input: "piped input",
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin", CDPATH: "/" },
+      });
+      assert.equal(result.stderr, "");
+      assert.equal(
+        result.stdout,
+        `program=${program}\n${args.map((argument) => `<${argument}>\n`).join("")}piped input`,
+      );
+      assert.equal(result.status, 7);
+    }
+    rmSync(program);
+    const missing = spawnSync(join(bin, "poracode"), args, { encoding: "utf8" });
+    assert.equal(missing.status, 127);
+    assert.match(missing.stderr, /moved or been removed/u);
+  }
 });
 
-await test("rerenders the two macOS executable-name variants without duplicate or stale file identities", () => {
+void test("the Windows launcher starts the x64 program without rereading itself", () => {
+  const input = fixture("win32");
+  const lines = readFileSync(join(input.prepared.helperDir, "poracode.cmd"), "utf8").split("\r\n");
+  const program = '"%~dp0..\\cli\\win32-x64\\poracode-cli.exe"';
+  assert.deepEqual(lines.slice(0, 3), [
+    "@echo off",
+    "rem poracode-desktop-cli-v2",
+    `if not exist ${program} (`,
+  ]);
+  // Nothing may follow the line that ends batch processing.
+  assert.deepEqual(lines.slice(-2), [
+    `goto #_undefined_# 2>NUL || title %COMSPEC% & ${program} %*`,
+    "",
+  ]);
+  for (const channel of ["stable", "nightly"]) {
+    const { stageRoot, prepared, manifest } = fixture("win32", channel);
+    const launcher = readFileSync(join(prepared.helperDir, `${manifest.commandName}.cmd`));
+    assert.equal(
+      readFileSync(join(stageRoot, "build/desktop-cli-config.nsh"), "utf8"),
+      `!define PORACODE_CLI_CHANNEL "${channel}"\n` +
+        `!define PORACODE_CLI_COMMAND "${manifest.commandName}"\n` +
+        `!define PORACODE_CLI_LAUNCHER_SHA256 "${sha256(launcher)}"\n`,
+    );
+  }
+});
+
+void test("rewrites the command for the two macOS executable names and drops a Node command", () => {
   const input = fixture("darwin", "nightly");
-  input.prepared.writeManifest({
-    platform: "darwin",
-    channel: "nightly",
-    executableName: "Lightcode Nightly",
-    electronVersion: "44.4.4",
-  });
+  writeFileSync(join(input.prepared.helperDir, "bootstrap.mjs"), "older build");
+  input.prepared.writeManifest({ channel: "nightly", executableName: "Lightcode Nightly" });
   const last = input.prepared.writeManifest({
-    platform: "darwin",
     channel: "nightly",
     executableName: "Poracode Nightly",
-    electronVersion: "44.4.4",
   });
-  assert.equal(new Set(last.files.map((file) => file.path)).size, last.files.length);
-  cpSync(input.prepared.helperDir, join(input.resources, "desktop-cli"), { recursive: true });
-  assert.equal(readDesktopBundle(input.resources).executableName, "Poracode Nightly");
-  const launcher = readFileSync(join(input.prepared.helperDir, "poracode-next"), "utf8");
-  assert.match(launcher, /hops.*-lt 16/u);
-  assert.match(launcher, /"\$@"/u);
-  assert.match(launcher, /Poracode Nightly/u);
-  assert.doesNotMatch(launcher, /Lightcode Nightly|npm|npx/u);
+  assert.equal(last.executableName, "Poracode Nightly");
+  assert.deepEqual(readdirSync(input.prepared.helperDir).toSorted(), [
+    "manifest.json",
+    "poracode-next",
+  ]);
   if (process.platform !== "win32")
     assert.equal(statSync(join(input.prepared.helperDir, "poracode-next")).mode & 0o777, 0o755);
 });
 
-await test("pins the Nightly Windows registration to its own command and exact staged bytes", () => {
-  const input = fixture("win32", "nightly");
-  const launcher = readFileSync(join(input.prepared.helperDir, "poracode-next.cmd"));
-  const configuration = readFileSync(
-    join(input.stageRoot, "build", "desktop-cli-config.nsh"),
-    "utf8",
-  );
-  assert.match(configuration, /PORACODE_CLI_CHANNEL "nightly"/u);
-  assert.match(configuration, /PORACODE_CLI_COMMAND "poracode-next"/u);
-  assert.match(
-    configuration,
-    new RegExp(
-      `PORACODE_CLI_LAUNCHER_SHA256 "${createHash("sha256").update(launcher).digest("hex")}"`,
-      "u",
-    ),
-  );
-  assert.equal(readDesktopBundle(input.resources).commandName, "poracode-next");
-});
-
-await test("refuses old/future/unknown bootstrap metadata without loading code, changing environment, or replacing bytes", () => {
+void test("refuses other manifest versions and inconsistent metadata", () => {
   const input = fixture();
-  const path = join(input.resources, "desktop-cli", "manifest.json");
-  for (const replacement of [
-    { ...input.manifest, formatVersion: 0 },
-    { ...input.manifest, formatVersion: 2 },
-    { ...input.manifest, unknown: true },
-    { ...input.manifest, serverPrefixRelative: "../other-install" },
-    { ...input.manifest, commandName: "poracode-next" },
-    { ...input.manifest, channel: "nightly", commandName: "poracode-nightly" },
+  const path = join(input.resources, "desktop-cli/manifest.json");
+  const [launcher] = input.manifest.files;
+  for (const change of [
+    // Pre-upgrade: what a release with the Node command shipped.
+    {
+      formatVersion: 1,
+      runtime: "electron-run-as-node",
+      electronVersion: "44.4.4",
+      serverPrefixRelative: "app.asar/dist/cli-runtime",
+      entryRelative: "lib/server.cjs",
+    },
+    { formatVersion: 3 },
+    { runtime: "electron-run-as-node" },
+    { unknown: true },
+    { commandName: "poracode-next" },
+    { channel: "nightly", commandName: "poracode-nightly" },
+    { executableName: "../Poracode.exe" },
+    { program: "cli/linux-x64/poracode-cli" },
+    { program: "../cli/win32-x64/poracode-cli.exe" },
+    { files: [] },
+    { files: [launcher, launcher] },
+    { files: [{ ...launcher, path: "desktop-cli/other.cmd" }] },
   ]) {
-    const bytes = JSON.stringify(replacement);
-    writeFileSync(path, bytes);
-    const env = { NODE_OPTIONS: "private preexisting option", PORACODE_BASE_DIR: "exact-profile" };
-    assert.throws(
-      () =>
-        runDesktopBundle({
-          resourcesDir: input.resources,
-          env,
-          loadServer() {
-            assert.fail("Cannot load an unsupported bundle.");
-          },
-        }),
-      /refused/u,
-    );
-    assert.deepEqual(env, {
-      NODE_OPTIONS: "private preexisting option",
-      PORACODE_BASE_DIR: "exact-profile",
-    });
-    assert.equal(readFileSync(path, "utf8"), bytes);
+    writeFileSync(path, JSON.stringify({ ...input.manifest, ...change }));
+    assert.throws(() => readDesktopBundle(input.resources), /refused/u, JSON.stringify(change));
   }
 });
 
-await test("refuses a tampered declared source or ambiguous inventory before loading", () => {
-  const input = fixture();
-  writeFileSync(input.entry, "// substituted code\n");
-  assert.throws(() => readDesktopBundle(input.resources), /differs|identity/u);
-  cpSync(join(input.prepared.prefix, "lib", "server.cjs"), input.entry);
-  const path = join(input.resources, "desktop-cli", "manifest.json");
-  for (const files of [
-    [...input.manifest.files, input.manifest.files[0]],
-    input.manifest.files.filter(
-      (file) => file.path !== `${DESKTOP_CLI_PREFIX}/lib/sidecarEntry.cjs`,
-    ),
-    [
-      ...input.manifest.files,
-      { path: `${DESKTOP_CLI_PREFIX}/lib/../other.cjs`, bytes: 1, sha256: "a".repeat(64) },
-    ],
-  ]) {
-    writeFileSync(path, JSON.stringify({ ...input.manifest, files }));
-    assert.throws(() => readDesktopBundle(input.resources), /invalid|duplicate|incomplete/u);
-  }
-});
-
-await test("refuses linked first-party code without following it outside the package", (context) => {
-  const input = fixture();
-  const outside = join(input.root, "outside.cjs");
-  writeFileSync(outside, readFileSync(input.entry));
-  rmSync(input.entry);
-  try {
-    symlinkSync(outside, input.entry);
-  } catch (error) {
-    if (error.code === "EPERM") {
-      context.skip("This account cannot create the owned symlink fixture.");
-      return;
-    }
-    throw error;
-  }
-  assert.throws(() => readDesktopBundle(input.resources), /linked/u);
-});
-
-await test("pins selected Electron identity, channel namespace and explicit resource/profile overrides before delegation", () => {
+void test("refuses a changed launcher, a missing program and another app's executable", (context) => {
   const input = fixture("darwin", "nightly");
-  let calls = 0;
-  const env = {
-    node_options: "private",
-    NODE_PATH: "private",
-    electron_run_as_node: "0",
-    PORACODE_BASE_DIR: "exact-profile",
-    PORACODE_WSL_HELPERS_DIR: "explicit-assets",
-    PROVIDER_TOKEN: "retained-on-own-host",
-  };
-  const options = {
-    resourcesDir: input.resources,
-    execPath: input.executable,
-    platform: input.platform,
-    electronVersion: "44.4.4",
-    env,
-    loadServer(entry) {
-      calls += 1;
-      assert.equal(entry, input.entry);
-      return {
-        DESKTOP_CLI_INTEGRATION_VERSION: 1,
-        runDesktopCli(context) {
-          assert.deepEqual(context, {
-            formatVersion: 1,
-            build: {
-              version: "2.0.0",
-              sourceRevision: null,
-              root: join(input.resources, ...DESKTOP_CLI_PREFIX.split("/")),
-              layoutKind: "prefix",
-              entrypointSha256: input.manifest.files.find(
-                (file) => file.path === `${DESKTOP_CLI_PREFIX}/lib/server.cjs`,
-              ).sha256,
-            },
-          });
-        },
-      };
-    },
-  };
-  const handle = runDesktopBundle(options);
-  hooks.push(handle);
-  assert.equal(calls, 1);
-  assert.equal(env.PORACODE_BASE_DIR, "exact-profile");
-  assert.equal(env.PORACODE_WSL_HELPERS_DIR, "explicit-assets");
-  assert.equal(env.PORACODE_BUNDLED_PLUGINS_DIR, join(input.resources, "plugins"));
-  assert.equal(env.ELECTRON_RUN_AS_NODE, "1");
-  assert.equal(env.PORACODE_APP_VERSION, "2.0.0");
-  assert.equal(env.PROVIDER_TOKEN, "retained-on-own-host");
-  assert.ok(
-    !Object.hasOwn(env, "node_options") &&
-      !Object.hasOwn(env, "electron_run_as_node") &&
-      !Object.hasOwn(env, "NODE_PATH"),
-  );
-  assert.throws(
-    () => runDesktopBundle({ ...options, electronVersion: "99.0.0" }),
-    /matching Electron/u,
-  );
-  const foreign = join(input.root, "other", "Poracode Nightly");
-  mkdirSync(dirname(foreign));
+  const select = (execPath = input.executable) =>
+    readSelectedDesktopBundle({ resourcesDir: input.resources, execPath, platform: "darwin" });
+  assert.equal(select().appVersion, "2.0.0");
+  const foreign = join(input.root, "Poracode Nightly");
   writeFileSync(foreign, "other executable");
-  assert.throws(() => runDesktopBundle({ ...options, execPath: foreign }), /matching Electron/u);
-  assert.equal(calls, 1);
-  const defaultEnv = {};
-  hooks.push(runDesktopBundle({ ...options, env: defaultEnv, home: input.root }));
-  assert.equal(defaultEnv.PORACODE_BASE_DIR, join(input.root, ".poracode-nightly"));
-});
-
-await test("preserves exact CLI arguments and process stdio while delegating to the same server entry", () => {
-  const input = fixture();
-  const originalArgv = process.argv;
-  const argv = [
-    input.executable,
-    join(input.resources, "desktop-cli", "bootstrap.mjs"),
-    "serve",
-    "--no-open",
-    "--base-dir",
-    "profile with ! and % characters",
-  ];
-  const stdout = process.stdout,
-    stdin = process.stdin,
-    stderr = process.stderr;
+  assert.throws(() => select(foreign), /does not belong/u);
+  const launcher = join(input.resources, "desktop-cli/poracode-next");
+  const original = readFileSync(launcher);
+  writeFileSync(launcher, "#!/bin/sh\n");
+  assert.throws(() => select(), /declared identity/u);
+  writeFileSync(launcher, original);
+  const program = join(input.resources, PROGRAMS.darwin);
+  rmSync(program);
+  assert.throws(() => select(), /ENOENT/u);
   try {
-    process.argv = argv;
-    hooks.push(
-      runDesktopBundle({
-        resourcesDir: input.resources,
-        execPath: input.executable,
-        platform: input.platform,
-        electronVersion: "44.4.4",
-        env: {},
-        loadServer() {
-          return {
-            DESKTOP_CLI_INTEGRATION_VERSION: 1,
-            runDesktopCli() {
-              assert.equal(process.argv, argv);
-              assert.equal(process.stdin, stdin);
-              assert.equal(process.stdout, stdout);
-              assert.equal(process.stderr, stderr);
-            },
-          };
-        },
-      }),
-    );
-    assert.equal(process.argv, argv);
-  } finally {
-    process.argv = originalArgv;
+    symlinkSync(foreign, program);
+  } catch (error) {
+    if (error.code !== "EPERM") throw error;
+    context.skip("This account cannot create the owned symlink fixture.");
+    return;
   }
+  assert.throws(() => select(), /linked/u);
 });
 
-await test("uses captured entry and lazy code when files are replaced after verification", () => {
-  const input = fixture();
-  const loadSelectedEntry = createRequire(import.meta.url);
-  const handle = runDesktopBundle({
-    resourcesDir: input.resources,
-    execPath: input.executable,
-    platform: input.platform,
-    electronVersion: "44.4.4",
-    env: {},
-    loadServer(entry) {
-      writeFileSync(
-        entry,
-        "exports.runDesktopCli = () => { throw new Error('replacement entry executed'); };\n",
-      );
-      writeFileSync(join(dirname(entry), "lazy.cjs"), "exports.value = 'replacement';\n");
-      return loadSelectedEntry(entry);
-    },
+void test("the standalone install layout has its own renderer", () => {
+  const root = temporaryRoot();
+  const standalone = join(root, "standalone-prefix");
+  mkdirSync(join(standalone, "lib"), { recursive: true });
+  assert.equal(resolveBundledWebClientDir(join(standalone, "lib")), join(standalone, "renderer"));
+});
+
+/** The frozen runtime declaration that release builds inject source maps into. */
+function runtimeFixture() {
+  const root = temporaryRoot();
+  const main = join(root, "main");
+  mkdirSync(main);
+  const files = Object.entries({
+    "server.cjs": "exports.value = require('./lazy.cjs').value;\n",
+    "sidecarEntry.cjs": "// owned sidecar\n",
+    "lazy.cjs": "exports.value = 'captured';\n",
+  }).map(([path, bytes]) => {
+    writeFileSync(join(main, path), bytes);
+    return { path, format: "commonjs", bytes: Buffer.byteLength(bytes), sha256: sha256(bytes) };
   });
-  hooks.push(handle);
-  assert.equal(globalThis[Symbol.for(input.marker)], "captured");
-  delete globalThis[Symbol.for(input.marker)];
-});
-
-await test("fails packaging on a missing or changed declared runtime rather than creating a partial advertised CLI", () => {
-  const input = fixture();
-  writeFileSync(join(input.main, "server.cjs"), "// changed after declaration\n");
-  assert.throws(
-    () =>
-      prepareDesktopCli({
-        stageRoot: join(input.root, "other-stage"),
-        mainBundleDir: input.main,
-        rendererDir: join(input.root, "renderer"),
-        appVersion: "2.0.0",
-      }),
-    /input hash differs/u,
+  writeFileSync(
+    join(main, "server.ssh-runtime-manifest.json"),
+    JSON.stringify({
+      version: SSH_RUNTIME_MANIFEST_VERSION,
+      entry: "server",
+      sourceHash: "a".repeat(64),
+      captureProtocolVersion: 1,
+      settingsServiceVersion: 0,
+      files,
+      dependencies: [],
+      resources: [],
+    }),
   );
-  assert.ok(
-    !existsSync(join(input.root, "other-stage", "resources", "desktop-cli", "manifest.json")),
-  );
-});
+  return { root, main };
+}
 
-await test("packages real Sentry-injected bytes from the existing runtime manifest format", () => {
-  const input = fixture("linux", "nightly");
+void test("recaptures real Sentry-injected bytes in the existing runtime manifest format", () => {
+  const input = runtimeFixture();
   const manifestPath = join(input.main, "server.ssh-runtime-manifest.json");
   const before = JSON.parse(readFileSync(manifestPath, "utf8"));
   const moduleCode = "export const value = 'captured';\n";
@@ -626,7 +507,7 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
     path: "worker.mjs",
     format: "module",
     bytes: Buffer.byteLength(moduleCode),
-    sha256: createHash("sha256").update(moduleCode).digest("hex"),
+    sha256: sha256(moduleCode),
   });
   writeFileSync(manifestPath, JSON.stringify(before));
   // Injection only covers code with a source map beside it, as in a release build.
@@ -634,12 +515,6 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
     const map = { version: 3, sources: ["source.ts"], names: [], mappings: "AAAA" };
     writeFileSync(join(input.main, `${path}.map`), JSON.stringify(map));
   }
-  const options = {
-    stageRoot: join(input.root, "injected-stage"),
-    mainBundleDir: input.main,
-    rendererDir: join(input.root, "renderer"),
-    appVersion: "2.0.0",
-  };
   const inject = () =>
     execFileSync(
       process.execPath,
@@ -653,32 +528,23 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
         },
       },
     );
-  transformRuntimeClosure(input.main, () => {
-    inject();
-    // Reproduce the previous release failure before the hashes are recaptured.
-    assert.throws(() => prepareDesktopCli(options), /input hash differs/u);
-  });
+  transformRuntimeClosure(input.main, inject);
   const injectedManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   assert.notDeepEqual(injectedManifest.files, before.files);
   assert.deepEqual({ ...injectedManifest, files: before.files }, before);
-  prepareDesktopCli(options);
   for (const file of injectedManifest.files) {
     const bytes = readFileSync(join(input.main, file.path));
     assert.match(bytes.toString(), /debugId=/u);
     assert.equal(file.bytes, bytes.length);
-    assert.equal(file.sha256, createHash("sha256").update(bytes).digest("hex"));
-    assert.deepEqual(
-      readFileSync(join(options.stageRoot, "dist/cli-runtime/lib", file.path)),
-      bytes,
-    );
+    assert.equal(file.sha256, sha256(bytes));
   }
   // Upload retries run injection again; already-injected code remains valid.
   transformRuntimeClosure(input.main, inject);
   assert.deepEqual(JSON.parse(readFileSync(manifestPath, "utf8")), injectedManifest);
 });
 
-await test("refuses drift and future runtime manifests before source-map injection", () => {
-  const input = fixture();
+void test("refuses drift and future runtime manifests before source-map injection", () => {
+  const input = runtimeFixture();
   const manifestPath = join(input.main, "server.ssh-runtime-manifest.json");
   const original = readFileSync(manifestPath, "utf8");
   const codePath = join(input.main, "lazy.cjs");
@@ -692,43 +558,4 @@ await test("refuses drift and future runtime manifests before source-map injecti
   writeFileSync(manifestPath, JSON.stringify(future));
   assert.throws(() => transformRuntimeClosure(input.main, refuse));
   assert.deepEqual(JSON.parse(readFileSync(manifestPath, "utf8")), future);
-});
-
-await test("refuses legacy or future server entry versions before command delegation", () => {
-  const input = fixture();
-  for (const version of [undefined, 0, 2]) {
-    assert.throws(
-      () =>
-        runDesktopBundle({
-          resourcesDir: input.resources,
-          execPath: input.executable,
-          platform: input.platform,
-          electronVersion: "44.4.4",
-          env: {},
-          loadServer() {
-            return {
-              DESKTOP_CLI_INTEGRATION_VERSION: version,
-              runCli() {
-                assert.fail("Cannot fall back to an unversioned entry.");
-              },
-              runDesktopCli() {
-                assert.fail("Cannot delegate to another entry version.");
-              },
-            };
-          },
-        }),
-      /versioned packaged entry/u,
-    );
-  }
-  assert.match(
-    readFileSync(join(repoRoot, "src", "server", "cli.ts"), "utf8"),
-    new RegExp(
-      `export const DESKTOP_CLI_INTEGRATION_VERSION = ${DESKTOP_CLI_BOOTSTRAP_VERSION};`,
-      "u",
-    ),
-  );
-  assert.match(
-    readFileSync(join(repoRoot, "packages", "poracode-cli", "lib", "desktopBundle.d.mts"), "utf8"),
-    new RegExp(`readonly formatVersion: ${DESKTOP_CLI_BOOTSTRAP_VERSION};`, "u"),
-  );
 });

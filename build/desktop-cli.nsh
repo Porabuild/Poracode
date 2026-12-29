@@ -423,6 +423,8 @@ Function ${PORACODE_CLI_PREFIX}PoraCliManage
     StrCpy $PoraCliResult "absent"
     Goto done
   ${EndIf}
+  ; The recorded digest may be of an older launcher (v1 started Electron as Node).
+  ; An install only checks the new file and then records its digest.
   StrCpy $PoraCliReason "The installed command differs from this installer's validated bytes; reinstall the matching desktop release before repair."
   ${StdUtils.HashFile} $0 "SHA2-256" "$PoraCliEntry\${PORACODE_CLI_COMMAND}.cmd"
   StrCmp $0 "${PORACODE_CLI_LAUNCHER_SHA256}" 0 refused

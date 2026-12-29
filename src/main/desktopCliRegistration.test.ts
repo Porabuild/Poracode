@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -93,28 +94,23 @@ describe.skipIf(process.platform === "win32")("owned macOS command binding", () 
       resourcesDir,
       executablePath,
       appVersion: "2.0.0",
-      electronVersion: "44.4.4",
       channel: "stable",
       appDataDir,
       path: bin,
       platform: "darwin",
     };
     bundle = {
-      formatVersion: 1,
-      runtime: "electron-run-as-node",
+      formatVersion: 2,
+      runtime: "native",
       channel: "stable",
       commandName: "poracode",
       appVersion: "2.0.0",
-      electronVersion: "44.4.4",
       platform: "darwin",
       executableName: "Poracode",
-      serverPrefixRelative: "app.asar/dist/cli-runtime",
-      entryRelative: "lib/server.cjs",
+      program: "cli/darwin-universal/poracode-cli",
+      programPath: join(resourcesDir, "cli", "darwin-universal", "poracode-cli"),
       resourcesDir,
-      prefix: join(resourcesDir, "app.asar", "dist", "cli-runtime"),
-      entry: "unused selected entry",
       files: [{ path: "desktop-cli/poracode", bytes: 22, sha256: "a".repeat(64) }],
-      sources: new Map(),
     };
     vi.mocked(readSelectedDesktopBundle).mockReturnValue(bundle);
     const stateDir = join(appDataDir, "poracode-desktop-cli-stable");
@@ -199,7 +195,7 @@ describe.skipIf(process.platform === "win32")("owned macOS command binding", () 
     const before = JSON.parse(readFileSync(recordPath, "utf8"));
     expect(before.appExecutable).toBe(image);
     const wrapper = readFileSync(result.launcherPath, "utf8");
-    expect(wrapper).toContain("process.env.APPDIR");
+    expect(wrapper).toContain("# poracode-appimage-cli-v2");
     expect(wrapper).not.toContain(input.resourcesDir);
     vi.mocked(readSelectedDesktopBundle).mockReturnValue({
       ...bundle,
@@ -218,6 +214,53 @@ describe.skipIf(process.platform === "win32")("owned macOS command binding", () 
       "launcher changed",
     );
     expect(readFileSync(result.launcherPath, "utf8")).toBe("foreign changed wrapper");
+  });
+
+  // Pre-upgrade regression: a record and shim that a release with the Node command wrote.
+  function registerOlderAppImage() {
+    const image = join(root, "Poracode Nightly's release.AppImage");
+    writeFileSync(image, "owned AppImage fixture");
+    const linux = { ...input, platform: "linux" as const, appImagePath: image };
+    const { launcherPath } = registerPosixDesktopCli(linux);
+    const current = readFileSync(launcherPath, "utf8");
+    const older = "#!/bin/sh\n# poracode-appimage-cli-v1\nexec older-command\n";
+    writeFileSync(launcherPath, older);
+    const record = {
+      ...JSON.parse(readFileSync(recordPath, "utf8")),
+      launcherSha256: createHash("sha256").update(older).digest("hex"),
+    };
+    writeFileSync(recordPath, JSON.stringify(record));
+    return { linux, launcherPath, current, record };
+  }
+
+  it("replaces the v1 AppImage shim of an older release under the same registration", () => {
+    const { linux, launcherPath, current, record } = registerOlderAppImage();
+    expect(registerPosixDesktopCli(linux).state).toBe("registered");
+    expect(readFileSync(launcherPath, "utf8")).toBe(current);
+    expect(lstatSync(launcherPath).mode & 0o111).not.toBe(0);
+    expect(readlinkSync(linkPath)).toBe(launcherPath);
+    expect(JSON.parse(readFileSync(recordPath, "utf8"))).toEqual({
+      ...record,
+      launcherSha256: createHash("sha256").update(current).digest("hex"),
+    });
+  });
+
+  it("finishes a v1 shim replacement that stopped before its record was written", () => {
+    const { linux, launcherPath, current, record } = registerOlderAppImage();
+    writeFileSync(launcherPath, current);
+    expect(registerPosixDesktopCli(linux).state).toBe("registered");
+    expect(JSON.parse(readFileSync(recordPath, "utf8"))).toMatchObject({
+      installationId: record.installationId,
+      state: "installed",
+      launcherSha256: createHash("sha256").update(current).digest("hex"),
+    });
+  });
+
+  it("preserves an edited v1 AppImage shim", () => {
+    const { linux, launcherPath } = registerOlderAppImage();
+    writeFileSync(launcherPath, "# poracode-appimage-cli-v1\nedited");
+    expect(() => registerPosixDesktopCli(linux)).toThrow("launcher changed");
+    expect(readFileSync(launcherPath, "utf8")).toBe("# poracode-appimage-cli-v1\nedited");
   });
 
   it("prefers an existing writable shell directory over creating the fallback", () => {

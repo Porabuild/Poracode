@@ -9,6 +9,18 @@ on:
       release:
         type: boolean
         default: false
+      # Every package needs the CLI. Only Nightly also takes the other helpers.
+      cli_only:
+        type: boolean
+        default: false
+      # For a package that is not released. A release always uploads.
+      upload:
+        type: boolean
+        default: false
+      # Pre-merge qualification needs one system.
+      linux_x64_only:
+        type: boolean
+        default: false
     secrets:
       MAC_CSC_LINK:
         required: false
@@ -30,19 +42,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            target: linux-x64
-            rust: x86_64-unknown-linux-musl
-          - os: ubuntu-24.04-arm
-            target: linux-arm64
-            rust: aarch64-unknown-linux-musl
-          - os: macos-15
-            target: darwin-universal
-            rust: x86_64-apple-darwin
-          - os: windows-latest
-            target: win32-x64
-            rust: x86_64-pc-windows-msvc
+        include: >-
+          ${{ fromJSON(inputs.linux_x64_only && '[
+            {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"}
+          ]' || '[
+            {"os": "ubuntu-24.04", "target": "linux-x64", "rust": "x86_64-unknown-linux-musl"},
+            {"os": "ubuntu-24.04-arm", "target": "linux-arm64", "rust": "aarch64-unknown-linux-musl"},
+            {"os": "macos-15", "target": "darwin-universal", "rust": "x86_64-apple-darwin"},
+            {"os": "windows-latest", "target": "win32-x64", "rust": "x86_64-pc-windows-msvc"}
+          ]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -96,21 +104,28 @@ jobs:
       # The ordinary PR Rust checks run on Linux. Use the existing Windows
       # builder to exercise the resolver tests and the pinned service contract.
       - name: Lint the Windows helper resolver and service launcher
-        if: runner.os == 'Windows' && !inputs.release
+        if: runner.os == 'Windows' && !inputs.release && !inputs.cli_only
         shell: pwsh
         working-directory: native
         run: cargo clippy --locked --all-targets --all-features -p poracode-hello -p poracode-service-launcher -- -D warnings
       - name: Check Windows service helper isolation
-        if: runner.os == 'Windows' && !inputs.release
+        if: runner.os == 'Windows' && !inputs.release && !inputs.cli_only
         shell: pwsh
         run: node --test scripts/prepare-service-launcher.test.mjs
+      - name: Build and verify only the CLI
+        if: inputs.cli_only
+        run: |
+          python scripts/build-blood-helpers.py --install --cli
+          mkdir -p resources/blood-helpers
+          node scripts/prepare-blood-helpers.mjs --cli-to resources/blood-helpers
       - name: Build and verify both handshakes and native image formats
+        if: ${{ !inputs.cli_only }}
         run: |
           python scripts/build-blood-helpers.py --install
           node scripts/prepare-blood-helpers.mjs --from-bin
           node --test scripts/prepare-blood-helpers.test.mjs
       - name: Compare the CLI with its Rust reference
-        if: ${{ !inputs.release }}
+        if: ${{ !inputs.release && !inputs.cli_only }}
         timeout-minutes: 20
         run: python scripts/build-blood-helpers.py --verify-cli
       - name: Sign and notarize the universal binaries and both executor slices
@@ -129,13 +144,14 @@ jobs:
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
           node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
       - name: Verify the staged bundle with the host resolver
+        if: ${{ !inputs.cli_only }}
         run: python scripts/build-blood-helpers.py --verify-staged
       - name: Freeze the verified resource tree
         run: |
           node scripts/prepare-blood-helpers.mjs --check
           COPYFILE_DISABLE=1 tar -cf tmp/${{ matrix.target }}.tar -C resources/blood-helpers .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.release
+        if: inputs.release || inputs.upload
         with:
           name: blood-helpers-${{ matrix.target }}
           path: tmp/${{ matrix.target }}.tar

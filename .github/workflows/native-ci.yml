@@ -984,9 +984,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  server_cli:
+    name: Build the CLI of the server artifact
+    needs: changes
+    if: ${{ needs.changes.outputs.server_install == 'true' }}
+    uses: ./.github/workflows/_blood-helpers.yml
+    with:
+      ref: ${{ github.sha }}
+      cli_only: true
+      upload: true
+      linux_x64_only: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
   server_install_qualification:
     name: Server install qualification
-    needs: changes
+    needs: [changes, server_cli]
     if: ${{ needs.changes.outputs.server_install == 'true' }}
     # Plan D3: qualification runs the one reusable artifact workflow, on the
     # exact bytes the release job promotes (release.yml calls the same file).

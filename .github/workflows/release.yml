@@ -54,9 +54,26 @@ jobs:
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           echo "source_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  # ── Step 1b: Build and sign the CLI ──────────────────────────────
+  # Desktop and server packages take these exact bytes.
+  cli:
+    needs: prepare
+    if: ${{ !inputs.dry_run }}
+    uses: ./.github/workflows/_blood-helpers.yml
+    with:
+      ref: ${{ needs.prepare.outputs.source_ref }}
+      release: true
+      cli_only: true
+    secrets:
+      MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+      MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
   # ── Step 2: Build installers for each platform ───────────────────
   build:
-    needs: prepare
+    needs: [prepare, cli]
     if: ${{ !inputs.dry_run }}
     uses: ./.github/workflows/_build.yml
     with:
@@ -88,7 +105,7 @@ jobs:
   # Plan D3: the release promotes the exact bytes this job qualified; it never
   # rebuilds the tarball after tests.
   server_artifact:
-    needs: prepare
+    needs: [prepare, cli]
     if: ${{ !inputs.dry_run }}
     uses: ./.github/workflows/_server-artifact.yml
     with:

@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -25,6 +26,7 @@ import {
 } from "./prepare-blood-helpers.mjs";
 import { signMacBlood, verifyMacCodeSignature, verifySignature } from "./sign-mac-execd.mjs";
 import { installBlood } from "./install-blood-helpers.mjs";
+import { cliTarget, stageCliFromArchives } from "./prepare-cli.mjs";
 import { buildElectronBuilderConfig } from "./build-desktop-artifact.mjs";
 import { affectsBloodHelpers } from "./ci-change-scope.mjs";
 
@@ -49,9 +51,9 @@ function pe(subsystem) {
   return bytes;
 }
 
-function fixture(root, platform, arches) {
+function fixture(root, platform, arches, entries = blood.layout(platform, arches)) {
   const evidence = platform === "win32" ? "windows" : platform;
-  for (const { slot, dir, pinned, files } of blood.layout(platform, arches)) {
+  for (const { slot, dir, pinned, files } of entries) {
     const records = {};
     for (const { target, filename } of files) {
       mkdirSync(join(root, dir, target), { recursive: true });
@@ -177,7 +179,7 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
   writeFileSync(join(rust, "manifest.json"), "rust generation");
   const dest = join(root, "blood-helpers");
   publishBlood(root, (next) => fixture(next, "linux", ["x64"]));
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 11);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 10);
   assert.throws(
     () =>
       publishBlood(root, () => {
@@ -185,15 +187,19 @@ void test("publication preserves Rust, keeps the previous Blood tree on failure 
       }),
     /failed stage/u,
   );
-  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 11);
+  assert.equal(checkBlood(dest, "linux", ["x64"]).length, 10);
   writeFileSync(join(dest, "extra"), "unexpected");
   assert.throws(() => checkBlood(dest, "linux", ["x64"]), /Unexpected Blood resources/u);
   assert.equal(readFileSync(join(rust, "manifest.json"), "utf8"), "rust generation");
 });
 
 function archive(root, platform, arch) {
-  const src = join(root, platform + "-" + arch);
-  fixture(src, platform, [arch]);
+  fixture(join(root, platform + "-" + arch), platform, [arch]);
+  pack(root, platform + "-" + arch);
+}
+
+function pack(root, target) {
+  const src = join(root, target);
   execFileSync(...tarCommand(resolveTar(), ["-cf", src + ".tar", "-C", src, "."]), {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
   });
@@ -211,12 +217,47 @@ void test("each system ships exactly the programs it can run", () => {
     "execd",
     "hook",
     "chrome-native-host",
-    "cli",
   ]);
   assert.deepEqual(names("linux", ["x64"]), [...shared, "wslfs", "wslexec"]);
   assert.deepEqual(names("win32", ["x64"]), [...shared, "service-launcher", "pty-job-owner"]);
   assert.throws(() => blood.layout("linux", ["x64"], true), /Only a Windows package/u);
   assert.throws(() => blood.layout("win32", ["arm64"]));
+  assert.deepEqual(blood.cliLayout("darwin", ["arm64", "x64"])[0].files, [
+    { target: "darwin-universal", filename: "poracode-cli" },
+  ]);
+});
+
+void test("every package takes the CLI from the archives, with or without the other helpers", (t) => {
+  const root = scratch(t);
+  for (const [platform, arch, more] of [
+    ["linux", "x64", true],
+    ["linux", "arm64", false],
+    ["win32", "x64", false],
+  ]) {
+    const src = join(root, platform + "-" + arch);
+    if (more) fixture(src, platform, [arch]);
+    fixture(src, platform, [arch], blood.cliLayout(platform, [arch]));
+    assert.equal(checkBlood(src, platform, [arch]).length, more ? 11 : 1);
+    pack(root, platform + "-" + arch);
+  }
+  stageCliFromArchives(root, root, ["linux-x64", "linux-arm64"]);
+  const manifest = JSON.parse(readFileSync(join(root, "cli/manifest.json"), "utf8"));
+  assert.deepEqual(manifest.targets, ["linux-x64", "linux-arm64"]);
+  for (const target of manifest.targets) {
+    const path = join(root, "cli", target, "poracode-cli");
+    assert.deepEqual(blood.fingerprint(path), manifest.artifacts[target]);
+  }
+  // A Windows package replaces it, also the one for ARM.
+  assert.equal(cliTarget("win32", "arm64"), "win32-x64");
+  stageCliFromArchives(root, root, ["win32-x64"]);
+  assert.deepEqual(readdirSync(join(root, "cli")).sort(), ["manifest.json", "win32-x64"]);
+  // The opt-in helpers come without another copy of it.
+  installBlood(root, root, "linux", ["x64"]);
+  assert(!existsSync(join(root, "blood-helpers/cli")));
+  appendFileSync(join(root, "linux-arm64/cli/linux-arm64/poracode-cli"), "changed");
+  pack(root, "linux-arm64");
+  assert.throws(() => stageCliFromArchives(root, root, ["linux-arm64"]), /Wrong Blood size/u);
+  assert.deepEqual(readdirSync(join(root, "cli")).sort(), ["manifest.json", "win32-x64"]);
 });
 
 void test("a Windows package adds the WSL programs of both Linux archives", (t) => {
@@ -227,7 +268,7 @@ void test("a Windows package adds the WSL programs of both Linux archives", (t) 
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "win32", ["x64"]);
   const guest = files.filter((path) => !path.endsWith(".exe"));
-  assert.equal(files.length, 17);
+  assert.equal(files.length, 16);
   assert.deepEqual(
     guest.map((path) => path.slice(dest.length + 1).replaceAll("\\", "/")).sort(),
     ["hook", "wslexec", "wslfs"].flatMap((slot) =>
@@ -247,7 +288,7 @@ void test("Linux server combines exact x64 and arm64 manifests without losing ei
   installBlood(root, root, "linux", ["arm64", "x64"]);
   const dest = join(root, "blood-helpers");
   const files = checkBlood(dest, "linux", ["x64", "arm64"]);
-  assert.equal(files.length, 22);
+  assert.equal(files.length, 20);
   appendFileSync(files[0], "changed");
   assert.throws(() => checkBlood(dest, "linux", ["x64", "arm64"]), /Wrong Blood size/u);
 });
@@ -272,9 +313,10 @@ void test("rejects foreign identities, CPU, protocol, versions and missing relay
   }
 });
 
-void test("macOS signs all ten files and refreshes the byte inventory", (t) => {
+void test("macOS signs all nine files and the CLI and refreshes the byte inventory", (t) => {
   const root = scratch(t);
   fixture(root, "darwin", ["arm64", "x64"]);
+  fixture(root, "darwin", ["arm64", "x64"], blood.cliLayout("darwin", ["arm64", "x64"]));
   const signed = [];
   signMacBlood(root, (path) => {
     signed.push(path);
@@ -317,7 +359,7 @@ void test("Windows uses GUI programs without a console and rejects changed bytes
   const root = scratch(t);
   fixture(root, "win32", ["x64"]);
   const files = checkBlood(root, "win32", ["x64"]);
-  assert.equal(files.length, 11);
+  assert.equal(files.length, 10);
   for (const slot of blood.windowsGui) {
     const file = join(root, slot + ".exe");
     writeFileSync(file, pe(3));
@@ -384,11 +426,12 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert(!affectsBloodHelpers(["src/renderer/app.tsx", "native/hostd/src/main.rs"]));
   const workflow = (file) => parse(readFileSync(".github/workflows/" + file + ".yml", "utf8"));
   const build = workflow("_blood-helpers").jobs.helpers;
-  assert.deepEqual(build.strategy.matrix.include.map((row) => row.target).sort(), [
-    "darwin-universal",
-    "linux-arm64",
-    "linux-x64",
-    "win32-x64",
+  const rows = [...build.strategy.matrix.include.matchAll(/'(\[[^']+\])'/gu)].map((match) =>
+    JSON.parse(match[1]).map((row) => row.target),
+  );
+  assert.deepEqual(rows, [
+    ["linux-x64"],
+    ["linux-x64", "linux-arm64", "darwin-universal", "win32-x64"],
   ]);
   assert(build.steps.some((step) => step.run?.includes("build-blood-helpers.py --install")));
   const resolver = build.steps.findIndex((step) =>
@@ -420,7 +463,24 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
   assert(ci.ci_gate.needs.includes("blood_helpers"));
   assert.equal(ci.blood_helpers.secrets, undefined);
   assert.equal(workflow("release-nightly").jobs.blood_helpers.with.release, true);
-  assert.equal(workflow("release").jobs.blood_helpers, undefined);
+  // Stable packages take only the CLI, from the same signed build.
+  const stable = workflow("release").jobs;
+  assert.equal(stable.blood_helpers, undefined);
+  assert.deepEqual([stable.cli.with.release, stable.cli.with.cli_only], [true, true]);
+  for (const job of [stable.build, stable.server_artifact]) assert(job.needs.includes("cli"));
+  const packages = [
+    workflow("_build").jobs.build,
+    workflow("_build").jobs.mac_prepare,
+    workflow("_server-artifact").jobs.build,
+  ];
+  for (const job of packages) {
+    const from = job.steps.findIndex((step) => /blood-helpers-/u.test(step.with?.pattern ?? ""));
+    const staged = job.steps.findIndex((step) =>
+      step.run?.includes("prepare-cli.mjs --from-archives tmp/blood-archives"),
+    );
+    assert(from >= 0 && staged > from);
+    assert.deepEqual([job.steps[from].if, job.steps[staged].if], [undefined, undefined]);
+  }
   // Windows programs ship unsigned. A step that needs a certificate stops the whole Nightly.
   for (const name of ["_blood-helpers", "_build", "_server-artifact", "release-nightly"])
     assert.doesNotMatch(JSON.stringify(workflow(name)), /AZURE_|sign-windows/u);
@@ -434,4 +494,20 @@ void test("CI builds real Linux x64 and arm64 images, Windows x64 and both macOS
       "inputs.channel == 'nightly'",
     );
   }
+});
+
+void test("the Blood CLI names the same contract versions as the parts it talks to", () => {
+  const number = (path, pattern) => Number(pattern.exec(readFileSync(path, "utf8"))[1]);
+  assert.equal(
+    number("blood-helpers/poracode-cli/tui.blood", /const TUI_BOOTSTRAP: u64 = (\d+)/u),
+    number("src/shared/tuiBootstrap.ts", /TUI_BOOTSTRAP_VERSION = (\d+)/u),
+  );
+  assert.equal(
+    number("blood-helpers/poracode-cli/desktop.blood", /const DESKTOP_MANIFEST: u64 = (\d+)/u),
+    number("packages/poracode-cli/lib/desktopBundle.mjs", /DESKTOP_CLI_[A-Z_]*VERSION = (\d+)/u),
+  );
+  assert.equal(
+    number("blood-helpers/poracode-cli/doctor.blood", /const REMOTE_PROTOCOL: u64 = (\d+)/u),
+    number("src/shared/remote/protocol/core.ts", /PORACODE_REMOTE_PROTOCOL_VERSION = (\d+)/u),
+  );
 });

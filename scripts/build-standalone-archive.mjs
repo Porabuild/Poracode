@@ -178,6 +178,8 @@ function stageNativeCli({ stage, target, cliBinary }) {
   const cliExecutable = join(stage, ...cliRelative.split("/"));
   mkdirSync(dirname(cliExecutable), { recursive: true });
   copyFileSync(source, cliExecutable);
+  // An installation starts it from bin/. The copies for other systems are of no use either.
+  rmSync(join(stage, "resources", "cli"), { recursive: true, force: true });
   if (isWindowsTarget(target)) {
     writeFileSync(join(stage, "bin", "poracode.cmd"), WINDOWS_LAUNCHER);
   } else {
