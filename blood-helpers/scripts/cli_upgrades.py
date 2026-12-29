@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 
-from cli_lab import ARCHIVES, EXT, OWN, steady, tree, write
+from cli_lab import ARCHIVES, EXT, OWN, steady, tree, write, masked
 from lab import WINDOWS, digest
 
 
@@ -113,7 +113,7 @@ def update(suite):
             stage.call("update", "1.1.0", program=command)
             stage.wait_owner()
             stage.call("status", "--json", program=command)
-            stage.seen = [tuple(str(part).replace(str(stage.owner()), "PID") for part in row) for row in stage.seen]
+            stage.seen = [tuple(masked(part, stage.owner(), "PID") for part in row) for row in stage.seen]
         return tree(stage.prefix), tree(stage.root)
 
     suite.case("update-running", running)

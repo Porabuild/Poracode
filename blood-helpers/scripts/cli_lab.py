@@ -64,6 +64,11 @@ def steady(text):
     return text
 
 
+def masked(text, pid, name):
+    """The text without a process number, which can be a single digit on Windows."""
+    return re.sub(rf"(?<![0-9A-Za-z]){pid}(?![0-9A-Za-z])", name, str(text))
+
+
 def write(path, data="", mode=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(data, (dict, list)):

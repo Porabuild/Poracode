@@ -8,7 +8,7 @@ import signal
 import subprocess as sp
 import time
 
-from cli_lab import EXT, OWN, SHARED, difference, laboratory, script, steady, tree, write
+from cli_lab import EXT, OWN, SHARED, difference, laboratory, script, steady, tree, write, masked
 import verify_admin_cli
 from cli_units import internals, units
 from cli_upgrades import archives, interruptions, journals, update, upgrades
@@ -691,7 +691,7 @@ def requests(suite):
             stage.call("stop", "--if-pid", os.getpid(), PORACODE_HOSTD_BIN=host)
         write(stage.root / ".host-owner.json", own)
         stage.seen.append(("parent", stage.call("stop", "--if-pid", os.getppid(), PORACODE_HOSTD_BIN=host)[1:]))
-        stage.seen = [tuple(str(part).replace(str(os.getpid()), "SELF").replace(str(os.getppid()), "PARENT") for part in row) for row in stage.seen]
+        stage.seen = [tuple(masked(masked(part, os.getpid(), "SELF"), os.getppid(), "PARENT") for part in row) for row in stage.seen]
         write(stage.root / ".host-owner.json", own)
         for pid in (1, 999999, 4294967294):
             stage.call("stop", "--if-pid", pid, PORACODE_HOSTD_BIN=host)
