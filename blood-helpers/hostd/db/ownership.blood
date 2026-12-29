@@ -1,0 +1,248 @@
+namespace hostd_db
+
+pub const OWNER_DB_FILE: str = ".host-owner.sqlite"
+pub const OWNER_JSON_FILE: str = ".host-owner.json"
+pub const DATA_DB_FILE: str = ".host-data.sqlite"
+pub const FENCING_EPOCH_FILE: str = ".host-fencing-epoch"
+pub const HOST_ROOT_MANIFEST_FILE: str = "host-root.json"
+pub const HOST_V1_SUFFIX: str = ".host-v1"
+pub const OWNER_JSON_FORMAT_VERSION: u64 = 1
+
+pub enum OwnershipError {
+    Busy { message: str }
+    Io { message: str }
+    Sqlite { message: str }
+}
+
+pub struct OwnerLease {
+    pub root: str
+    pub owner_db: hostdb.Db
+    pub data_db: Option<hostdb.Db>
+    pub owner_generation: str
+    pub fencing_epoch: u64
+    pub host_root_id_hex: str
+    pub released: bool = false
+}
+
+priv fn is_busy_fault(f: hostdb.Fault) -> bool {
+    let code = f.code
+    code == "SQLITE_BUSY" || code == "SQLITE_LOCKED" || f.message.contains("database is locked") || f.message.contains("busy")
+}
+
+priv fn assert_root_usable(root: str) needs { std.sys.Fs } fails { OwnershipError } {
+    let st = try std.sys.Fs.lstat(root)
+    match st {
+        .Ok(meta) => {
+            if meta.kind is .Symlink {
+                fail OwnershipError.Busy { message: "host root $root is a symbolic link; refusing to own a linked root" }
+            }
+            if !(meta.kind is .Dir) {
+                fail OwnershipError.Io { message: "host root $root is not a directory" }
+            }
+        },
+        .Err(_) => {}
+    }
+}
+
+priv fn host_root_id_hex(root: str) -> str needs { oscrypto.Native } {
+    let digest = oscrypto.sha256(std.bytes.of_str(root)) ?? Vec.filled<u8>(32, 0)
+    std.enc.hex_str(digest)
+}
+
+priv fn next_fencing_epoch(root: str) -> u64 needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { OwnershipError } {
+    let path = std.path.join(root, FENCING_EPOCH_FILE)
+    let epoch_stat = try std.sys.Fs.lstat(path)
+    if epoch_stat is .Ok(st) {
+        if !(st.kind is .File) {
+            fail OwnershipError.Busy { message: "invalid fencing epoch file" }
+        }
+    }
+    let current: u64 = 0
+    if hostd_core.read_private_text(path, 128) is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() {
+            current = std.num.parse_u64(trimmed) catch {
+                std.Malformed { .. } | std.Overflow { .. } => {
+                    fail OwnershipError.Busy { message: "fencing epoch counter $path is invalid" }
+                }
+            }
+        }
+    }
+    let next = current.checked_add(1) ?? fail OwnershipError.Busy { message: "owner lease fencing epoch is exhausted" }
+    hostd_core.replace_private_text(path, "$next\n") catch {
+        std.sys.IoError { .. } => fail OwnershipError.Io { message: "failed to persist fencing epoch" }
+    }
+    next
+}
+
+priv fn sibling_ts_owner_candidates(root: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let flavor = std.path.host_flavor()
+    let parent = std.path.parent_in(flavor, root) ?? ""
+    let fname = std.path.file_name_in(flavor, root) ?? ""
+    if fname.ends_with(HOST_V1_SUFFIX) && !parent.is_empty() {
+        let stem = fname[0..fname.len() - HOST_V1_SUFFIX.len()].clone()
+        let p = std.path.join(parent, "$stem$OWNER_DB_FILE")
+        if !out.contains(p) { out.push(p) }
+    }
+    let literal = "$root$OWNER_DB_FILE"
+    if !out.contains(literal) { out.push(literal) }
+    if !parent.is_empty() {
+        let beside = std.path.join(parent, OWNER_DB_FILE)
+        if !out.contains(beside) { out.push(beside) }
+    }
+    out
+}
+
+priv fn assert_no_ts_sibling_lease(root: str) needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
+    for candidate in sibling_ts_owner_candidates(root) {
+        let st = try std.sys.Fs.lstat(candidate)
+        let .Ok(meta) = st else { continue }
+        if meta.kind is .Symlink || !(meta.kind is .File) {
+            fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate is not a regular file" }
+        }
+        let probe = hostdb.Db.open(candidate, hostdb.READ_ONLY) catch {
+            _ => fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate could not be verified" }
+        }
+        let check = try probe.batch("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; SELECT count(*) FROM sqlite_master;")
+        if check is .Ok(_) {
+            let _ = try { probe.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+            probe.close()
+        } else {
+            probe.close()
+            fail OwnershipError.Busy { message: "sibling TypeScript host owner lease $candidate is held by a running TS host" }
+        }
+    }
+}
+
+priv fn normalize_lease_path(path: str) -> str {
+    if std.os.target() is .MacOs {
+        if path.starts_with("/var/") {
+            return "/private$path"
+        }
+        if path.starts_with("/tmp/") {
+            return "/private$path"
+        }
+    }
+    path.clone()
+}
+
+priv fn open_exclusive_lease(raw_path: str, label: str) -> hostdb.Db needs { std.sys.Fs, hostdb.Sqlite } fails { OwnershipError } {
+    let lease_stat = try std.sys.Fs.lstat(raw_path)
+    if lease_stat is .Ok(st) {
+        if st.kind is .Symlink || !(st.kind is .File) {
+            fail OwnershipError.Busy { message: "$label lease $raw_path is not a regular file; refusing symlink" }
+        }
+    }
+    let path = normalize_lease_path(raw_path)
+    let db = hostdb.Db.open(path, hostdb.READ_WRITE) catch {
+        f => {
+            if is_busy_fault(f) { fail OwnershipError.Busy { message: "$label lease for $path is held by another owner" } }
+            fail OwnershipError.Sqlite { message: "$label open failed: ${f.message}" }
+        }
+    }
+    db.batch("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE;") catch {
+        f => {
+            db.close()
+            if is_busy_fault(f) { fail OwnershipError.Busy { message: "$label lease for $path is held by another owner" } }
+            fail OwnershipError.Sqlite { message: "$label pragma failed: ${f.message}" }
+        }
+    }
+    db.batch("BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS hostd_lease_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);") catch {
+        f => {
+            db.close()
+            if is_busy_fault(f) { fail OwnershipError.Busy { message: "$label lease for $path is held by another owner" } }
+            fail OwnershipError.Sqlite { message: "$label lock failed: ${f.message}" }
+        }
+    }
+    db
+}
+
+pub fn ensure_host_root_manifest(root: str, profile_namespace: str, now_ms: u64) needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { OwnershipError } {
+    let path = std.path.join(root, HOST_ROOT_MANIFEST_FILE)
+    let manifest_stat = try std.sys.Fs.lstat(path)
+    if manifest_stat is .Ok(st) {
+        if !(st.kind is .File) {
+            fail OwnershipError.Busy { message: "invalid host root manifest" }
+        }
+        return
+    }
+    for marker in ["host-import.json", "host-activation.json", "poracode-backup.json"] {
+        if (try std.sys.Fs.lstat(std.path.join(root, marker))).is_ok() {
+            fail OwnershipError.Busy { message: "interrupted import marker present; refusing to initialize empty root" }
+        }
+    }
+    let ts = hostd_core.now_iso(now_ms)
+    let ns = if profile_namespace.trim().is_empty() { root } else { profile_namespace }
+    let body = "{\n  \"layoutVersion\": 1,\n  \"profileNamespace\": ${hostd_core.json_escape(ns)},\n  \"dataRoot\": ${hostd_core.json_escape(root)},\n  \"createdAt\": ${hostd_core.json_escape(ts)},\n  \"source\": {\n    \"kind\": \"empty\",\n    \"activation\": \"ready\"\n  }\n}\n"
+    hostd_core.replace_private_text(path, body) catch {
+        std.sys.IoError { .. } => fail OwnershipError.Io { message: "failed to write host-root.json" }
+    }
+}
+
+pub fn OwnerLease.acquire(root: str, profile_namespace: str, now_ms: u64, pid: u32) -> OwnerLease
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite } fails { OwnershipError } {
+    assert_root_usable(root)?
+    std.sys.Fs.make_dir_all(root) catch {
+        std.sys.IoError { .. } => fail OwnershipError.Io { message: "failed to create host root $root" }
+    }
+    assert_no_ts_sibling_lease(root)?
+    let owner_path = std.path.join(root, OWNER_DB_FILE)
+    let owner_db = open_exclusive_lease(owner_path, "owner")?
+    let data_path = std.path.join(root, DATA_DB_FILE)
+    let data_db = open_exclusive_lease(data_path, "data") catch {
+        e => {
+            let _ = try { owner_db.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+            owner_db.close()
+            fail e
+        }
+    }
+    let epoch = next_fencing_epoch(root) catch {
+        e => {
+            let _ = try { data_db.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+            data_db.close()
+            let _ = try { owner_db.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+            owner_db.close()
+            fail e
+        }
+    }
+    let gen = oscrypto.uuid() ?? "owner-$epoch-$pid"
+    let root_id = host_root_id_hex(root)
+    let owner_json = "{\n  \"formatVersion\": $OWNER_JSON_FORMAT_VERSION,\n  \"ownerGeneration\": ${hostd_core.json_escape(gen)},\n  \"fencingEpoch\": $epoch,\n  \"hostRootId\": ${hostd_core.json_escape(root_id)},\n  \"pid\": $pid,\n  \"acquiredAt\": ${hostd_core.json_escape(hostd_core.now_iso(now_ms))}\n}\n"
+    hostd_core.replace_private_text(std.path.join(root, OWNER_JSON_FILE), owner_json) catch {
+        std.sys.IoError { .. } => {
+            let _ = try { data_db.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+            data_db.close()
+            let _ = try { owner_db.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+            owner_db.close()
+            fail OwnershipError.Io { message: "failed to write owner metadata" }
+        }
+    }
+    ensure_host_root_manifest(root, profile_namespace, now_ms)?
+    OwnerLease {
+        root: root.clone(),
+        owner_db,
+        data_db: .Some(data_db),
+        owner_generation: gen,
+        fencing_epoch: epoch,
+        host_root_id_hex: root_id,
+    }
+}
+
+// Release order invariant: data fence MUST release BEFORE owner lease.
+pub fn OwnerLease.release_data_fence(mut lease: OwnerLease) needs { hostdb.Sqlite } {
+    if lease.data_db is .Some(db) {
+        let _ = try { db.batch("COMMIT")?; true } catch { hostdb.Fault { .. } => false }
+        db.close()
+        lease.data_db = .None
+    }
+}
+
+pub fn OwnerLease.release(mut lease: OwnerLease) needs { std.sys.Fs, hostdb.Sqlite } {
+    if lease.released { return }
+    lease.release_data_fence()
+    let _ = try { std.sys.Fs.remove(std.path.join(lease.root, OWNER_JSON_FILE))?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { lease.owner_db.batch("COMMIT")?; true } catch { hostdb.Fault { .. } => false }
+    lease.owner_db.close()
+    lease.released = true
+}

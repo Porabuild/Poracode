@@ -1,0 +1,86 @@
+namespace hostd_transport
+
+test "http request head parser handles query, headers and bearer token" {
+    let raw = std.bytes.of_str("GET /api/settings?foo=a%20b&k=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok_123\r\nConnection: keep-alive\r\n")
+    let parsed_opt = parse_request_head(raw)
+    assert parsed_opt.is_some()
+    let .Some((req, cl, chunked)) = parsed_opt else { return }
+    assert req.method == "GET"
+    assert req.path == "/api/settings"
+    assert req.query_param("foo") == .Some("a b")
+    assert req.bearer_token() == .Some("tok_123")
+    assert req.keep_alive
+    assert cl == 0 && !chunked
+}
+
+test "auth store handles pairing exchange, refresh rotation, replay grace and reuse revocation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, oscrypto.Native, hostd_core.SignalNative } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-auth-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let s = AuthStoreData.new(tmp.path())
+    let p = s.mint_pairing(operator_scopes(), .Some("test"), 1000, .None)
+    let first = s.exchange_pairing(p, 1001)?
+    assert (try s.exchange_pairing(p, 1002)).is_err()
+    assert s.verify_access(first.access_token, 1003).is_some()
+
+    // Rotate refresh token.
+    let second = s.rotate_refresh(first.refresh_token, 2000)?
+    // Replay within 24h grace before successor access is used succeeds.
+    let third = s.rotate_refresh(first.refresh_token, 3000)?
+    // Using third access token clears grace; reusing first refresh revokes session.
+    assert s.verify_access(third.access_token, 3001).is_some()
+    let reused = try s.rotate_refresh(first.refresh_token, 4000)
+    assert reused.is_err()
+    assert s.is_session_revoked(first.session_id)
+    assert s.verify_access(third.access_token, 4001).is_none()
+    let _ = second
+
+    // WS tickets are single-use and check revocation.
+    let p2 = s.mint_pairing(operator_scopes(), .None, 5000, .None)
+    let ex2 = s.exchange_pairing(p2, 5001)?
+    let ticket = s.mint_ws_ticket(ex2.session_id, 5002)
+    assert s.consume_ws_ticket(ticket, 5003) == .Some(ex2.session_id)
+    assert s.consume_ws_ticket(ticket, 5004).is_none()
+    }
+}
+
+test "event bus separates local and remote feeds and detects epoch mismatch" {
+    provide { oscrypto.Native } {
+    let b = EventBusData.new()
+    // Local-only event bumps local seq but must never consume a remote seq.
+    let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"v\":1}")
+    assert b.current_seq() == 1
+    assert b.remote_current_seq() == 0
+    // Desktop-internal event touches neither feed.
+    let _ = b.publish("git-changed", "{\"type\":\"git-changed\"}")
+    assert b.current_seq() == 1
+    assert b.remote_current_seq() == 0
+    // Remotely consumed event bumps both feeds and replays on the remote stream.
+    let _ = b.publish("remote-projects-changed", "{\"type\":\"remote-projects-changed\"}")
+    let _ = b.publish("remote-threads-changed", "{\"type\":\"remote-threads-changed\"}")
+    assert b.current_seq() == 3
+    assert b.remote_current_seq() == 2
+    match b.replay_after(1, b.epoch) {
+        .Replay(items) => {
+            assert items.len() == 2
+            assert items[0].seq == 2
+        },
+        _ => assert false
+    }
+    match b.remote_replay_after(1, b.remote_epoch) {
+        .Replay(items) => {
+            assert items.len() == 1
+            assert items[0].seq == 2
+            assert items[0].event_type == "remote-threads-changed"
+            let frame = items[0].to_ws_frame_json()
+            assert frame.contains("\"space\":\"loopback\"")
+            assert frame.contains("\"event\":{\"type\":\"remote-threads-changed\"}")
+        },
+        _ => assert false
+    }
+    match b.remote_replay_after(0, "wrong-epoch") {
+        .ResyncRequired { current_seq, .. } => assert current_seq == 2,
+        _ => assert false
+    }
+    }
+}

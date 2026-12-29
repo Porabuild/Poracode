@@ -1,0 +1,30 @@
+Package {
+    name: "hostd_core"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+        Dep { name: "provider_child", caps: [], allow_ffi: true }
+        Dep { name: "hello", caps: [.Env, .Clock, .Process, .Fs], allow_ffi: true }
+        Dep { name: "hostd_generated", caps: [] }
+    ]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process]
+    ffi: Ffi {
+        symbols: [
+            "pc_hd_aes_gcm_seal", "pc_hd_aes_gcm_open",
+            "pc_hd_hkdf_sha256", "pc_hd_ecdh_p256",
+            "pc_hd_ecdsa_p256_gen", "pc_hd_ecdsa_p256_sign", "pc_hd_ecdsa_p256_verify",
+            "pc_hd_os_signal_init", "pc_hd_os_signal_wait", "pc_hd_os_signal_wake",
+            "pc_hd_os_pid", "pc_hd_os_stdin_poll_eof", "pc_hd_os_write_private"
+        ]
+        common: Link {
+            c_sources: ["aead.c", "signals.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["crypto"]
+        }
+        macos: Link { libs: ["pthread"] }
+        linux: Link { libs: ["pthread", "dl", "m"] }
+        windows: Link { libs: ["ws2_32", "crypt32", "advapi32", "bcrypt"] }
+    }
+    test_caps: [.Env, .Fs, .Clock]
+}

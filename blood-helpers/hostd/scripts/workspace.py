@@ -27,8 +27,11 @@ _crates_spec = importlib.util.spec_from_file_location(
 assert _crates_spec and _crates_spec.loader
 sys.path.insert(0, str(CRATES / "verification"))
 sys.path.insert(0, str(HELPERS / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 crates_ws = importlib.util.module_from_spec(_crates_spec)
 _crates_spec.loader.exec_module(crates_ws)
+import codegen as hostd_codegen  # noqa: E402
+import sqlite_deps  # noqa: E402
 
 
 def compiler() -> str:
@@ -130,6 +133,41 @@ def stage(work: Path, *, with_hostdb: bool = True, with_crates: bool = True) -> 
             HOSTD / rel, dest, ignore=shutil.ignore_patterns("__pycache__", ".blood")
         )
         members.append(f"hostd/{rel}")
+
+    gen_dir = out / "hostd/generated"
+    hostd_codegen.generate(gen_dir, write_manifest=True)
+    members.append("hostd/generated")
+
+    if with_hostdb:
+        sqlite_prefix = os.environ.get("SQLITE_PREFIX")
+        rust_bin = os.environ.get("RUST_BIN_DIR")
+        if sqlite_prefix or rust_bin:
+            if rust_bin:
+                sqlite_deps.RUST = Path(rust_bin).resolve()
+            sqlite = sqlite_deps.archive_and_header(sqlite_prefix)
+            sqlite_deps.stage_files(
+                "hostdb-writer", {**sqlite, **sqlite_deps.zlib_sources()}, out
+            )
+
+    openssl_prefix = os.environ.get("OPENSSL_PREFIX")
+    if openssl_prefix is None and sys.platform == "darwin":
+        brew_ssl = Path("/opt/homebrew/opt/openssl@3")
+        if (brew_ssl / "lib/libssl.a").is_file() and (brew_ssl / "lib/libcrypto.a").is_file():
+            openssl_prefix = str(brew_ssl)
+    if openssl_prefix:
+        ssl_src = Path(openssl_prefix)
+        for pkg in ("hostd/core", "hostd/transport"):
+            if (out / pkg).is_dir():
+                vendor = out / pkg / "vendor"
+                (vendor / "lib").mkdir(parents=True, exist_ok=True)
+                (vendor / "include").mkdir(parents=True, exist_ok=True)
+                for lib_name in ("libssl.a", "libcrypto.a", "libssl.lib", "libcrypto.lib"):
+                    cand = ssl_src / "lib" / lib_name
+                    if cand.is_file():
+                        shutil.copyfile(cand, vendor / "lib" / lib_name)
+                inc_src = ssl_src / "include/openssl"
+                if inc_src.is_dir():
+                    shutil.copytree(inc_src, vendor / "include/openssl", dirs_exist_ok=True)
 
     if with_crates and (CRATES / "package.lock").is_file():
         shutil.copyfile(CRATES / "package.lock", out / "package.lock")

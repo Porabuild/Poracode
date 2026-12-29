@@ -1,0 +1,83 @@
+namespace hostd_core
+
+pub shareable extern service CryptoNative {
+    fn aes_gcm_seal(
+        key: [u8], iv: [u8], aad: [u8], pt: [u8],
+        mut ct_out: [u8], mut tag_out: [u8]
+    ) -> i32 = "pc_hd_aes_gcm_seal"
+    fn aes_gcm_open(
+        key: [u8], iv: [u8], aad: [u8], ct: [u8], tag: [u8],
+        mut pt_out: [u8]
+    ) -> i32 = "pc_hd_aes_gcm_open"
+    fn hkdf_sha256(
+        salt: [u8], ikm: [u8], info: [u8], mut out: [u8]
+    ) -> i32 = "pc_hd_hkdf_sha256"
+    fn ecdh_p256(priv97: [u8], peer65: [u8], mut out: [u8]) -> i32 = "pc_hd_ecdh_p256"
+    fn ecdsa_p256_gen(mut out: [u8]) -> i32 = "pc_hd_ecdsa_p256_gen"
+    fn ecdsa_p256_sign(key97: [u8], msg: [u8], mut sig_out: [u8]) -> i32 = "pc_hd_ecdsa_p256_sign"
+    fn ecdsa_p256_verify(pub65: [u8], msg: [u8], sig: [u8]) -> i32 = "pc_hd_ecdsa_p256_verify"
+}
+
+pub shareable extern service SignalNative {
+    fn init() -> i32 = "pc_hd_os_signal_init"
+    fn wait(timeout_ms: i32) -> i32 = "pc_hd_os_signal_wait"
+    fn wake() = "pc_hd_os_signal_wake"
+    fn pid() -> u32 = "pc_hd_os_pid"
+    fn stdin_poll_eof(timeout_ms: i32) -> i32 = "pc_hd_os_stdin_poll_eof"
+    fn write_private(path: [u8], data: [u8]) -> i32 = "pc_hd_os_write_private"
+}
+
+pub struct SealedBox { pub ciphertext: Vec<u8>, pub tag: Vec<u8> }
+
+pub fn aes_gcm_seal(key: [u8], iv: [u8], aad: [u8], plaintext: [u8]) -> Option<SealedBox> needs { CryptoNative } {
+    let ct = Vec.filled<u8>(plaintext.len(), 0)
+    let tag = Vec.filled<u8>(16, 0)
+    let written = CryptoNative.aes_gcm_seal(
+        key, iv, aad, plaintext,
+        mut ct.items.slice_mut(0, plaintext.len()),
+        mut tag.items.slice_mut(0, 16)
+    )
+    if written < 0 || written.to_u64() != plaintext.len() { return .None }
+    .Some(SealedBox { ciphertext: ct, tag })
+}
+
+pub fn aes_gcm_open(key: [u8], iv: [u8], aad: [u8], ciphertext: [u8], tag: [u8]) -> Option<Vec<u8>> needs { CryptoNative } {
+    let pt = Vec.filled<u8>(ciphertext.len(), 0)
+    let written = CryptoNative.aes_gcm_open(
+        key, iv, aad, ciphertext, tag,
+        mut pt.items.slice_mut(0, ciphertext.len())
+    )
+    if written < 0 || written.to_u64() != ciphertext.len() { return .None }
+    .Some(pt)
+}
+
+pub fn hkdf_sha256(salt: [u8], ikm: [u8], info: [u8], out_len: u64) -> Option<Vec<u8>> needs { CryptoNative } {
+    if out_len == 0 || out_len > 255 * 32 { return .None }
+    let out = Vec.filled<u8>(out_len, 0)
+    if CryptoNative.hkdf_sha256(salt, ikm, info, mut out.items.slice_mut(0, out_len)) != 1 { return .None }
+    .Some(out)
+}
+
+pub fn ecdsa_p256_gen() -> Option<Vec<u8>> needs { CryptoNative } {
+    let key = Vec.filled<u8>(97, 0)
+    if CryptoNative.ecdsa_p256_gen(mut key.items.slice_mut(0, 97)) != 97 { return .None }
+    .Some(key)
+}
+
+pub fn ecdsa_p256_sign(key97: [u8], msg: [u8]) -> Option<Vec<u8>> needs { CryptoNative } {
+    let sig = Vec.filled<u8>(80, 0)
+    let n = CryptoNative.ecdsa_p256_sign(key97, msg, mut sig.items.slice_mut(0, 80))
+    if n <= 0 || n.to_u64() > 80 { return .None }
+    sig.truncate(n.to_u64())
+    .Some(sig)
+}
+
+pub fn ecdsa_p256_verify(pub65: [u8], msg: [u8], sig: [u8]) -> bool needs { CryptoNative } {
+    CryptoNative.ecdsa_p256_verify(pub65, msg, sig) == 1
+}
+
+pub fn ecdh_p256(priv97: [u8], peer65: [u8]) -> Option<Vec<u8>> needs { CryptoNative } {
+    let out = Vec.filled<u8>(32, 0)
+    if CryptoNative.ecdh_p256(priv97, peer65, mut out.items.slice_mut(0, 32)) != 32 { return .None }
+    .Some(out)
+}

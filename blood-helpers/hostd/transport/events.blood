@@ -1,0 +1,129 @@
+namespace hostd_transport
+
+pub const EVENT_LOG_CAPACITY: u64 = 1024
+pub const EVENT_LOG_MAX_BYTES: u64 = 8388608
+
+pub struct BusEvent {
+    pub seq: u64
+    pub event_type: str
+    pub payload_json: str
+}
+
+pub enum ReplayPlan {
+    Replay(Vec<BusEvent>)
+    ResyncRequired { current_seq: u64, epoch: str }
+}
+
+pub fn is_remotely_consumed_event_type(event_type: str) -> bool {
+    match event_type {
+        "thread-runtime-event" | "thread-runtime-events" | "thread-runtime-events-multi" |
+        "thread-state" | "thread-pending-steer" | "thread-follow-up-queue" |
+        "thread-reset" | "thread-scrollback-resync" | "thread-stream-generation" |
+        "thread-exited" | "agent-status-updated" | "windows-agent-statuses" |
+        "wsl-agent-statuses" | "remote-forge-activity" | "remote-git-summaries" |
+        "remote-git-state" | "remote-projects-changed" | "remote-threads-changed" |
+        "remote-user-notification" | "schedule-upserted" | "schedule-deleted" |
+        "schedule-run-updated" => true,
+        _ => false
+    }
+}
+
+pub fn is_desktop_internal_event_type(event_type: str) -> bool {
+    match event_type {
+        "crossagent-routing-override-changed" | "crossagent-selection-used" |
+        "experiment-judge-progress" | "thread-voice" | "thread-osc-notification" |
+        "thread-osc-shell" | "agent-detected" | "provider-usage" |
+        "provider-usage-all" | "git-changed" | "project-tree-changed" |
+        "lsp-message" | "lsp-status" => true,
+        _ => false
+    }
+}
+
+pub struct EventBusData {
+    pub epoch: str
+    pub next_seq: u64 = 1
+    pub entries: Vec<BusEvent> = []
+    pub total_bytes: u64 = 0
+    pub remote_epoch: str
+    pub remote_next_seq: u64 = 1
+    pub remote_entries: Vec<BusEvent> = []
+    pub remote_total_bytes: u64 = 0
+}
+
+pub fn EventBusData.new() -> EventBusData needs { oscrypto.Native } {
+    EventBusData {
+        epoch: oscrypto.uuid() ?? "epoch-1",
+        remote_epoch: oscrypto.uuid() ?? "remote-epoch-1",
+    }
+}
+
+pub fn EventBusData.current_seq(b: EventBusData) -> u64 {
+    b.next_seq - 1
+}
+
+pub fn EventBusData.remote_current_seq(b: EventBusData) -> u64 {
+    b.remote_next_seq - 1
+}
+
+priv fn push_bounded(mut entries: Vec<BusEvent>, total_bytes: u64, move ev: BusEvent) -> u64 {
+    let total = total_bytes + ev.payload_json.len()
+    entries.push(move ev)
+    while entries.len() > EVENT_LOG_CAPACITY || total > EVENT_LOG_MAX_BYTES {
+        let drop_len = entries[0].payload_json.len()
+        let next_e: Vec<BusEvent> = []
+        for i in 1..entries.len() { next_e.push(entries[i].clone()) }
+        entries = next_e
+        total = total.saturating_sub(drop_len)
+    }
+    total
+}
+
+pub fn EventBusData.publish(mut b: EventBusData, event_type: str, payload_json: str) -> BusEvent {
+    if is_desktop_internal_event_type(event_type) {
+        return BusEvent { seq: 0, event_type: event_type.clone(), payload_json: payload_json.clone() }
+    }
+    let seq = b.next_seq
+    b.next_seq += 1
+    let ev = BusEvent { seq, event_type: event_type.clone(), payload_json: payload_json.clone() }
+    b.total_bytes = push_bounded(mut b.entries, b.total_bytes, move ev.clone())
+    if is_remotely_consumed_event_type(event_type) {
+        let rseq = b.remote_next_seq
+        b.remote_next_seq += 1
+        let rev = BusEvent { seq: rseq, event_type: event_type.clone(), payload_json: payload_json.clone() }
+        b.remote_total_bytes = push_bounded(mut b.remote_entries, b.remote_total_bytes, move rev)
+    }
+    ev
+}
+
+priv fn plan_replay(entries: Vec<BusEvent>, current: u64, expected_epoch: str, after_seq: u64, epoch: str) -> ReplayPlan {
+    if epoch != expected_epoch || after_seq > current {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
+    }
+    if after_seq == current {
+        return .Replay([])
+    }
+    if entries.is_empty() {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
+    }
+    let oldest = entries[0].seq
+    if after_seq + 1 < oldest {
+        return .ResyncRequired { current_seq: current, epoch: expected_epoch.clone() }
+    }
+    let out: Vec<BusEvent> = []
+    for entry in entries {
+        if entry.seq > after_seq { out.push(entry.clone()) }
+    }
+    .Replay(out)
+}
+
+pub fn EventBusData.replay_after(b: EventBusData, after_seq: u64, epoch: str) -> ReplayPlan {
+    plan_replay(b.entries, b.current_seq(), b.epoch, after_seq, epoch)
+}
+
+pub fn EventBusData.remote_replay_after(b: EventBusData, after_seq: u64, epoch: str) -> ReplayPlan {
+    plan_replay(b.remote_entries, b.remote_current_seq(), b.remote_epoch, after_seq, epoch)
+}
+
+pub fn BusEvent.to_ws_frame_json(ev: BusEvent) -> str {
+    "{\"type\":\"event\",\"seq\":${ev.seq},\"space\":\"loopback\",\"event\":${ev.payload_json}}"
+}

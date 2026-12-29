@@ -135,10 +135,10 @@ Blood `0.0.25` requires all workspace members under a single root with zero syml
 - `hostdb-writer` (`blood-helpers/hostdb-writer`, with SQLite 3.55.0 + zlib prepared)
 - All 30 Wave 3B runtime packages from `blood-helpers/crates/` (excluding `probe`, `contracts`, `bench`; copying `execd/regex_*.blood` into `terminal` and `execd/{win.h,child.h,argv_windows.c}` into `supervisor/child`)
 - All `blood-helpers/hostd/*` domain packages
-- Generated `ssh_remote_scripts.blood` & `contract_schemas.blood` (`scripts/codegen.py`)
+- Generated `hostd_generated` package (`scripts/codegen.py --out <stage>/hostd/generated`, mirroring `native/hostd/build.rs` into `$OUT_DIR`)
 
 ## Known Risks / Open Decisions
 
-1. **TLS server + AEAD library choice:** Confirm Option 1 (static OpenSSL 3.5.10 uniformly across macOS/Linux/Windows) vs Option 2 (OS-native).
-2. **`hostdb-writer` library import:** `blood-helpers/hostdb-writer/package.blood` currently declares `entry: "hostdb.main"` and `ffi.c_sources` referencing `vendor/zlib` and `vendor/lib/libsqlite3.a`. Staging must verify in Phase 1 that Blood `0.0.25` lets `hostd/db` depend on `hostdb` without entry-point conflict or duplicate zlib symbols (if `hostdb` needs `entry` separated into `hostdb/cli`, note as an explicit small refactor in Phase 1).
+1. **TLS server + AEAD library choice (resolved):** Option 1 locked — static OpenSSL 3.5.10 uniformly across macOS/Linux/Windows (`core/aead.c` + `transport/tls_server.c`). Local macOS dev links statically against `/opt/homebrew/opt/openssl@3/lib/lib{ssl,crypto}.a`.
+2. **`hostdb-writer` library import:** Confirm in Phase 1 whether Blood `0.0.25` allows `hostd/db` to depend directly on `hostdb` while `hostdb-writer/package.blood` declares `entry: "hostdb.main"`.
 3. **`hostd` scale (503k LOC / 3,662 tests):** Porting 100% of `native/hostd` to Blood with mutation-verified parity across all 4,318 obligations is a very large multi-session undertaking; incremental vertical commits + continuously updated `HANDOVER.md` + `parity/ledger.json` ensure clean resumability across sessions.

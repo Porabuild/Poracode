@@ -1,0 +1,103 @@
+namespace hostd_transport
+
+pub const PAIRING_TTL_MS: u64 = 600000
+pub const ACCESS_TTL_MS: u64 = 86400000
+pub const REFRESH_TTL_MS: u64 = 7776000000
+pub const REFRESH_REPLAY_GRACE_MS: u64 = 86400000
+pub const WS_TICKET_TTL_MS: u64 = 30000
+pub const AUTH_FILE_NAME: str = "remote-access-auth.json"
+
+pub fn operator_scopes() -> Vec<str> {
+    [
+        "session:read", "session:operate", "terminal:read", "terminal:operate",
+        "requests:resolve", "projects:manage", "ports:forward"
+    ]
+}
+
+pub fn viewer_scopes() -> Vec<str> {
+    ["session:read", "terminal:read"]
+}
+
+pub struct AuthSession {
+    pub id: str
+    pub token_hash: str
+    pub scopes: Vec<str>
+    pub issued_at_ms: u64
+    pub expires_at_ms: u64
+    pub last_connected_at_ms: Option<u64> = .None
+    pub refresh_token_hash: Option<str> = .None
+    pub refresh_expires_at_ms: Option<u64> = .None
+    pub ephemeral: bool = false
+}
+
+pub struct PairingRecord {
+    pub id: str
+    pub token_hash: str
+    pub scopes: Vec<str>
+    pub label: Option<str> = .None
+    pub expires_at_ms: u64
+    pub ephemeral: bool = false
+    pub session_ttl_ms: Option<u64> = .None
+}
+
+pub struct RevokedToken {
+    pub token_hash: str
+    pub expires_at_ms: u64
+}
+
+pub struct RotatedRefresh {
+    pub token_hash: str
+    pub session_id: str
+    pub expires_at_ms: u64
+}
+
+pub struct ReplayGrace {
+    pub presented_hash: str
+    pub session_id: str
+    pub successor_token_hash: str
+    pub successor_refresh_hash: str
+    pub rotated_at_ms: u64
+}
+
+pub struct WsTicket {
+    pub token: str
+    pub session_id: str
+    pub expires_at_ms: u64
+}
+
+pub struct TokenExchange {
+    pub session_id: str
+    pub access_token: str
+    pub refresh_token: str
+    pub expires_in: u64
+    pub scopes: Vec<str>
+}
+
+pub struct AuthStoreData {
+    pub path: str
+    pub sessions: Vec<AuthSession> = []
+    pub pairings: Vec<PairingRecord> = []
+    pub revoked: Vec<RevokedToken> = []
+    pub rotated: Vec<RotatedRefresh> = []
+    pub replay_grace: Vec<ReplayGrace> = []
+    pub tickets: Vec<WsTicket> = []
+    pub revoked_session_ids: Vec<str> = []
+}
+
+pub fn sha256_hex(input: str) -> str needs { oscrypto.Native } {
+    let d = oscrypto.sha256(std.bytes.of_str(input)) ?? Vec.filled<u8>(32, 0)
+    std.enc.hex_str(d)
+}
+
+pub fn random_token(prefix: str) -> str needs { oscrypto.Native } {
+    let bytes = oscrypto.random(32) ?? Vec.filled<u8>(32, 0)
+    "$prefix${std.enc.base64_str(bytes, .UrlNoPad)}"
+}
+
+pub fn constant_eq(a: str, b: str) -> bool needs { oscrypto.Native } {
+    oscrypto.same(std.bytes.of_str(a), std.bytes.of_str(b))
+}
+
+pub fn has_scope(scopes: Vec<str>, required: str) -> bool {
+    scopes.contains(required)
+}

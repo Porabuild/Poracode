@@ -1,0 +1,105 @@
+namespace hostd_ws
+
+pub const OP_CONT: u8 = 0
+pub const OP_TEXT: u8 = 1
+pub const OP_BINARY: u8 = 2
+pub const OP_CLOSE: u8 = 8
+pub const OP_PING: u8 = 9
+pub const OP_PONG: u8 = 10
+
+pub const CLOSE_NORMAL: u16 = 1000
+pub const CLOSE_GOING_AWAY: u16 = 1001
+pub const CLOSE_PROTOCOL_ERROR: u16 = 1002
+pub const CLOSE_INVALID_PAYLOAD: u16 = 1007
+pub const CLOSE_POLICY_VIOLATION: u16 = 1008
+pub const CLOSE_MESSAGE_TOO_BIG: u16 = 1009
+pub const MAX_MESSAGE_BYTES: u64 = 16777216
+
+pub struct WsFrame {
+    pub opcode: u8
+    pub fin: bool
+    pub payload: Vec<u8>
+}
+
+pub enum DecodeOutcome {
+    More
+    Error(u16)
+    Frame { frame: WsFrame, consumed: u64 }
+}
+
+pub fn accept_header(key: str) -> Option<str> needs { oscrypto.Native } {
+    if key.len() != 24 { return .None }
+    let accepted = oscrypto.ws_accept(key)?
+    .Some("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accepted\r\n\r\n")
+}
+
+pub fn is_upgrade_request(req: hostd_transport.HttpRequest) -> bool {
+    let up = std.text.ascii_lower_str(req.header("upgrade") ?? "")
+    let conn = std.text.ascii_lower_str(req.header("connection") ?? "")
+    up == "websocket" && conn.contains("upgrade")
+}
+
+pub fn encode_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(payload.len() + 10)
+    out.push_byte(128 | opcode)
+    let n = payload.len()
+    if n < 126 {
+        out.push_byte(n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(126)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(n)
+    }
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_text(text: str) -> Vec<u8> {
+    encode_frame(OP_TEXT, std.bytes.of_str(text))
+}
+
+pub fn encode_close(code: u16, reason: str) -> Vec<u8> {
+    let payload = std.bytes.Bytes.with_capacity(2 + reason.len())
+    payload.push_u16_be(code)
+    let cap = std.num.min(reason.len(), 123u64)
+    let bound = reason.floor_char_boundary(cap)
+    payload.push_str(reason[0..bound].clone())
+    encode_frame(OP_CLOSE, payload)
+}
+
+pub fn decode_frame(input: [u8]) -> DecodeOutcome {
+    if input.len() < 2 { return .More }
+    let b0 = input[0]
+    let b1 = input[1]
+    // RSV1..3 must be 0 when no extension was negotiated.
+    if (b0 & 112) != 0 { return .Error(CLOSE_PROTOCOL_ERROR) }
+    let fin = (b0 & 128) != 0
+    let opcode = b0 & 15
+    if (opcode > 2 && opcode < 8) || opcode > 10 { return .Error(CLOSE_PROTOCOL_ERROR) }
+    let masked = (b1 & 128) != 0
+    if !masked { return .Error(CLOSE_PROTOCOL_ERROR) }
+    let length = (b1 & 127).to_u64()
+    let pos: u64 = 2
+    if length == 126 {
+        if input.len() < 4 { return .More }
+        length = std.bytes.load_u16_be(input, 2).to_u64()
+        pos = 4
+    } else if length == 127 {
+        if input.len() < 10 { return .More }
+        length = std.bytes.load_u64_be(input, 2)
+        pos = 10
+    }
+    if opcode >= 8 && (!fin || length > 125) { return .Error(CLOSE_PROTOCOL_ERROR) }
+    if length > MAX_MESSAGE_BYTES { return .Error(CLOSE_MESSAGE_TOO_BIG) }
+    if input.len() < pos + 4 + length { return .More }
+    let payload = Vec.filled<u8>(length, 0)
+    for i in 0..length {
+        payload[i] = input[pos + 4 + i] ^ input[pos + (i & 3)]
+    }
+    .Frame {
+        frame: WsFrame { opcode, fin, payload },
+        consumed: pos + 4 + length,
+    }
+}

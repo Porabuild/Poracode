@@ -1,0 +1,117 @@
+namespace hostd_desktop_ipc
+
+pub const BACKEND_HOST_PROTOCOL_VERSION: u64 = 19
+pub const FRAMED_IPC_PROTOCOL_VERSION: u64 = 1
+pub const FRAMED_IPC_MAX_FRAME_BYTES: u64 = 16777216
+pub const FRAME_KIND_JSON: u8 = 1
+
+pub fn encode_json_frame(payload: str) -> Option<Vec<u8>> {
+    let bytes = std.bytes.of_str(payload)
+    if bytes.len() > FRAMED_IPC_MAX_FRAME_BYTES { return .None }
+    let out = std.bytes.Bytes.with_capacity(5 + bytes.len())
+    out.push_u32_be(bytes.len().to_u32())
+    out.push_byte(FRAME_KIND_JSON)
+    out.push_bytes(bytes)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+pub fn read_json_frame(conn: hostd_transport.Conn) -> Option<str> needs { hostd_transport.NetNative } {
+    let hdr = Vec.filled<u8>(5, 0)
+    if !read_exact(conn, mut hdr) { return .None }
+    let length = std.bytes.load_u32_be(hdr, 0).to_u64()
+    let kind = hdr[4]
+    if kind != FRAME_KIND_JSON || length > FRAMED_IPC_MAX_FRAME_BYTES { return .None }
+    let body = Vec.filled<u8>(length, 0)
+    if length > 0 && !read_exact(conn, mut body) { return .None }
+    (try std.text.from_utf8(body)).ok()
+}
+
+priv fn read_exact(conn: hostd_transport.Conn, mut out: Vec<u8>) -> bool needs { hostd_transport.NetNative } {
+    let got: u64 = 0
+    let total = out.len()
+    while got < total {
+        let n = conn.read(mut out.items.slice_mut(got, total))
+        if n <= 0 { return false }
+        got += n.to_u64()
+    }
+    true
+}
+
+pub fn host_hello_frame() -> str {
+    "{\"kind\":\"hello\",\"protocolVersion\":$FRAMED_IPC_PROTOCOL_VERSION,\"role\":\"host\"}"
+}
+
+pub fn verify_peer_hello(raw: str, expected_token: str) -> bool needs { oscrypto.Native } {
+    let doc = wire.parse(std.bytes.of_str(raw)) catch { std.json.Bad { .. } => return false }
+    if !doc.is_object() { return false }
+    if wire.string(doc, "kind") != "hello" { return false }
+    if hostd_core.json_u64(doc, "protocolVersion") != .Some(FRAMED_IPC_PROTOCOL_VERSION) { return false }
+    let role = wire.string(doc, "role")
+    if role != "main" && role != "supervisor" { return false }
+    let presented = wire.string(doc, "token")
+    hostd_transport.constant_eq(expected_token, presented)
+}
+
+pub fn handle_desktop_message(ctx: hostd_http_v3.ServerContext, raw: str) -> str
+    needs { hostdb.Engine, oscrypto.Native } {
+    let doc = wire.parse(std.bytes.of_str(raw)) catch { std.json.Bad { .. } => {
+        return "{\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid JSON\"}}"
+    } }
+    let id = wire.string(doc, "id")
+    let kind = wire.string(doc, "kind")
+    if kind == "dispose" {
+        ctx.shutdown.with_mutex { mut s => { s = true } }
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true}"
+    }
+    if kind == "initialize" {
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"protocolVersion\":$BACKEND_HOST_PROTOCOL_VERSION,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"schemaVersion\":${ctx.schema_version}}"
+    }
+    if kind == "service-request" || kind == "service" {
+        let op = wire.string(doc, "op")
+        if op == "ping" {
+            return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"pong\":true}}"
+        }
+        if op == "host-describe" {
+            return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${hostd_http_v3.environment_descriptor_json(ctx)}}"
+        }
+        return "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"unsupported\",\"message\":\"unsupported service op\"}}"
+    }
+    if kind == "db-request" || kind == "db" {
+        let op = wire.string(doc, "op")
+        let parsed_j = hostdb.parse_json(raw) catch {
+            hostdb.Unreadable { .. } => return "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid db payload\"}}"
+        }
+        let params = if parsed_j.get("params") is .Some(p) { p.serde() } else { "{}" }
+        let reply = ctx.db.with_mutex { mut db => { try db.dispatch(op, params) } }
+        return match reply {
+            .Ok(j) => "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${j.serde()}}",
+            .Err(e) => "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"db_error\",\"message\":${hostd_core.json_escape(e.message)}}}"
+        }
+    }
+    "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"unknown_kind\",\"message\":\"unsupported desktop ipc kind\"}}"
+}
+
+pub fn serve_desktop_connection(
+    conn: hostd_transport.Conn,
+    token: str,
+    ctx: hostd_http_v3.ServerContext
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    defer conn.close()
+    if !conn.is_pipe {
+        let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 5000)
+    }
+    let .Some(hello_bytes) = encode_json_frame(host_hello_frame()) else { return }
+    if !conn.write_all(hello_bytes) { return }
+    let .Some(peer_hello) = read_json_frame(conn) else { return }
+    if !verify_peer_hello(peer_hello, token) { return }
+    if !conn.is_pipe {
+        let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 30000)
+    }
+    while true {
+        if (ctx.shutdown.with_mutex { mut s => s }) { return }
+        let .Some(msg) = read_json_frame(conn) else { return }
+        let reply = handle_desktop_message(ctx, msg)
+        let .Some(frame) = encode_json_frame(reply) else { return }
+        if !conn.write_all(frame) { return }
+    }
+}

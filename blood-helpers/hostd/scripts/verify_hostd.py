@@ -111,7 +111,9 @@ def check_ledger() -> dict:
     return counts
 
 
-def run_blood_checks() -> None:
+def run_blood_checks(
+    *, skip_tests: bool = False, build_out: Path | None = None, extra_test_pkgs: list[str] | None = None
+) -> None:
     members = hostd_ws.hostd_members()
     if not members:
         print("OK: 0 Blood hostd packages yet (Phase 0 baseline)")
@@ -122,6 +124,11 @@ def run_blood_checks() -> None:
         env = hostd_ws.scratch_env(work)
         ws = hostd_ws.stage(work)
         print(hostd_ws.assert_blood_version(binary, ws, env))
+        if (ws / "package.lock").is_file() and "LockedDep" in (ws / "package.lock").read_text(encoding="utf-8"):
+            fetch = sp.run([binary, "pkg", "fetch"], cwd=ws, env=env, capture_output=True, text=True)
+            if fetch.returncode != 0:
+                raise RuntimeError(f"blood pkg fetch failed:\n{(fetch.stdout + fetch.stderr)[:4000]}")
+            print("OK: blood pkg fetch")
         for args in (
             ("load", ".", "--all-errors"),
             ("check", "--all-errors"),
@@ -130,7 +137,7 @@ def run_blood_checks() -> None:
             proc = sp.run([binary, *args], cwd=ws, env=env, capture_output=True, text=True)
             out = proc.stdout + proc.stderr
             if proc.returncode != 0 or (args[0] == "lint" and "lint[" in out):
-                raise RuntimeError(f"blood {' '.join(args)} failed:\n{out[:4000]}")
+                raise RuntimeError(f"blood {' '.join(args)} failed:\n{out[:16000]}")
             print(f"OK: blood {' '.join(args)}")
         test_pkgs = [
             f"hostd/{m}"
@@ -141,7 +148,9 @@ def run_blood_checks() -> None:
                 for line in p.read_text(encoding="utf-8").splitlines()
             )
         ]
-        if test_pkgs:
+        if extra_test_pkgs:
+            test_pkgs.extend(extra_test_pkgs)
+        if not skip_tests and test_pkgs:
             proc = sp.run(
                 [binary, "--json", "test", "--guard", *test_pkgs],
                 cwd=ws,
@@ -150,13 +159,57 @@ def run_blood_checks() -> None:
                 text=True,
             )
             if proc.returncode != 0:
-                raise RuntimeError(f"blood test --guard failed:\n{(proc.stdout + proc.stderr)[:4000]}")
-            print(f"OK: blood test --guard ({len(test_pkgs)} packages)")
+                try:
+                    report = json.loads(proc.stdout)
+                    choices = report.get("choices", [])
+                    failures = [
+                        (
+                            c["name"],
+                            (c.get("observation") or {}).get("stop") or "Refused",
+                            c.get("refusal") or (c.get("observation") or {}).get("detail", ""),
+                        )
+                        for c in choices
+                        if (c.get("observation") or {}).get("stop") != "Complete"
+                    ]
+                    passed = len(choices) - len(failures)
+                    lines = [f"passed={passed}, failed={len(failures)}"]
+                    for name, stop, detail in failures:
+                        lines.append(f"  FAIL [{stop}] {name}: {detail.strip()}")
+                    summary = "\n".join(lines)
+                except Exception:
+                    summary = (proc.stdout + proc.stderr)[:8000]
+                raise RuntimeError(f"blood test --guard failed:\n{summary}")
+            report = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
+            passed = sum(
+                1 for c in report.get("choices", [])
+                if c.get("observation", {}).get("stop") == "Complete"
+            )
+            print(f"OK: blood test --guard ({len(test_pkgs)} packages, {passed} tests passed)")
+
+
+        if build_out is not None:
+            build_out = build_out.resolve()
+            build_out.parent.mkdir(parents=True, exist_ok=True)
+            proc = sp.run(
+                [binary, "build", "hostd_bin.main", "--release", "-o", str(build_out)],
+                cwd=ws,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            out = proc.stdout + proc.stderr
+            if proc.returncode != 0:
+                raise RuntimeError(f"blood build hostd_bin.main failed:\n{out[:16000]}")
+            print(f"OK: blood build --release -> {build_out} ({build_out.stat().st_size} bytes)")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--static-only", action="store_true", help="Skip staging/Blood checks")
+    parser.add_argument("--check-only", action="store_true", help="Run load/check/lint without tests")
+    parser.add_argument("--build", type=Path, default=None, help="Build release hostd_bin.main binary to path")
+    parser.add_argument("--skip-tests", action="store_true", help="Skip guarded unit tests")
+    parser.add_argument("--extra-test-pkg", action="append", default=[], help="Additional workspace package to test")
     args = parser.parse_args()
 
     symlinks = check_symlinks()
@@ -181,7 +234,11 @@ def main() -> int:
         return proc.returncode
 
     if not args.static_only:
-        run_blood_checks()
+        run_blood_checks(
+            skip_tests=args.check_only or args.skip_tests,
+            build_out=args.build,
+            extra_test_pkgs=args.extra_test_pkg,
+        )
     return 0
 
 

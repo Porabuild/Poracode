@@ -1,0 +1,67 @@
+namespace hostd_transport
+
+pub struct HttpResponse {
+    pub status: u64
+    pub content_type: str
+    pub body: Vec<u8>
+    pub extra_headers: Vec<(str, str)> = []
+    pub keep_alive: bool = false
+}
+
+pub fn reason_phrase(status: u64) -> str {
+    match status {
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        426 => "Upgrade Required",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "OK"
+    }
+}
+
+pub fn json_response(status: u64, json: str, keep_alive: bool) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: "application/json; charset=utf-8",
+        body: std.bytes.of_str(json),
+        keep_alive,
+    }
+}
+
+pub fn error_response(status: u64, code: str, message: str, keep_alive: bool) -> HttpResponse {
+    let body = "{\"error\":{\"code\":${hostd_core.json_escape(code)},\"message\":${hostd_core.json_escape(message)}}}"
+    json_response(status, body, keep_alive)
+}
+
+pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative } {
+    let out = std.bytes.Bytes.with_capacity(256 + resp.body.len())
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(resp.status)
+    out.push_byte(32)
+    out.push_str(reason_phrase(resp.status))
+    out.push_str("\r\ncontent-type: ")
+    out.push_str(resp.content_type)
+    out.push_str("\r\ncontent-length: ")
+    out.push_u64(resp.body.len())
+    out.push_str("\r\ncache-control: no-store\r\n")
+    for (k, v) in resp.extra_headers {
+        out.push_str(k)
+        out.push_str(": ")
+        out.push_str(v)
+        out.push_str("\r\n")
+    }
+    out.push_str(if resp.keep_alive { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
+    out.push_bytes(resp.body)
+    conn.write_all(out)
+}

@@ -1,0 +1,128 @@
+namespace hostd_core
+
+priv fn split_flag(raw: str) -> (str, Option<str>) {
+    let eq = raw.find("=") catch { NotFound { .. } => return (raw.clone(), .None) }
+    (raw[0..eq].clone(), .Some(raw[eq + 1..raw.len()].clone()))
+}
+
+priv fn take_value(args: Vec<str>, mut idx: u64, inline: Option<str>, name: str) -> str fails { CliError } {
+    if inline is .Some(v) {
+        if v.is_empty() { fail bad_cli("$name requires a value") }
+        return v.clone()
+    }
+    idx += 1
+    let v = args.get_cloned(idx) ?? ""
+    if v.is_empty() { fail bad_cli("$name requires a value") }
+    v
+}
+
+priv fn parse_u64_flag(raw: str, name: str) -> u64 fails { CliError } {
+    std.num.parse_u64(raw) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail bad_cli("invalid numeric value for $name: $raw")
+    }
+}
+
+priv fn parse_u16_flag(raw: str, name: str) -> u16 fails { CliError } {
+    let n = parse_u64_flag(raw, name)?
+    if n > 65535 { fail bad_cli("port out of range for $name: $raw") }
+    n.to_u16()
+}
+
+priv fn no_value(inline: Option<str>, name: str) fails { CliError } {
+    if inline.is_some() { fail bad_cli("$name does not take a value") }
+}
+
+pub fn parse_args(args: Vec<str>) -> Command fails { CliError } {
+    if args.is_empty() { fail bad_cli("missing mode flag (expected --hello or --serve)") }
+    if args.len() == 1 && args[0] == "--hello" { return .Hello }
+    if args[0] == "--helper-plan-v1" {
+        if args.len() != 2 || args[1].is_empty() {
+            fail bad_cli("usage: poracode-hostd --hello | --serve --root <dir> | --desktop-ipc --root <dir>")
+        }
+        return .HelperPlanV1 { resources: .Some(args[1].clone()) }
+    }
+    if args.len() == 1 && args[0] == "--tls-probe-stdio" { return .TlsProbeStdio }
+    if args[0] == "--read-schema-version" {
+        if args.len() != 3 || args[1] != "--database" || args[2].is_empty() {
+            fail bad_cli("--read-schema-version requires --database <path>")
+        }
+        return .ReadSchemaVersion { database: .Some(args[2].clone()) }
+    }
+    if args.len() == 3 && args[0] == "--ssh-probe" && args[1] == "--port" {
+        return .SshProbe { port: parse_u16_flag(args[2], "--port")? }
+    }
+    if known_submode(args[0]) {
+        return .Submode { flag: args[0].clone(), args: args.slice(1, args.len()) }
+    }
+    if args[0] == "--serve" || args.contains("--serve") {
+        return .Serve(parse_serve_args(args)?)
+    }
+    fail bad_cli("unknown argument: ${args[0]}")
+}
+
+pub fn parse_serve_args(args: Vec<str>) -> ServeOptions fails { CliError } {
+    let o = ServeOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let (name, inline) = split_flag(args[i])
+        match name {
+            "--serve" => no_value(inline, name)?,
+            "--desktop-ipc" => { no_value(inline, name)?; o.desktop_ipc = true },
+            "--fd3" | "--desktop-fd3" => { no_value(inline, name)?; o.desktop_fd3 = true },
+            "--delegated-owner" => { no_value(inline, name)?; o.delegated_owner = true },
+            "--exit-on-stdin-eof" => { no_value(inline, name)?; o.exit_on_stdin_eof = true },
+            "--mint-pairing-token" => { no_value(inline, name)?; o.mint_pairing_token = true },
+            "--framed-ipc" => { no_value(inline, name)?; o.framed_ipc = true },
+            "--hook-ingress" => { no_value(inline, name)?; o.hook_ingress = true },
+            "--electron-run-as-node" => { no_value(inline, name)?; o.electron_run_as_node = true },
+            "--host-control" => { no_value(inline, name)?; o.host_control = true },
+            "--server-banner" => { no_value(inline, name)?; o.server_banner = true },
+            "--open" => { no_value(inline, name)?; o.open_browser = true },
+            "--staging" => { no_value(inline, name)?; o.staging = true },
+            "--root" => o.root = .Some(take_value(args, mut i, inline, name)?),
+            "--host" => o.host = take_value(args, mut i, inline, name)?,
+            "--port" => { o.port = parse_u16_flag(take_value(args, mut i, inline, name)?, name)?; o.port_explicit = true },
+            "--shutdown-drain-ms" => o.shutdown_drain_ms = parse_u64_flag(take_value(args, mut i, inline, name)?, name)?,
+            "--session-ttl-ms" => o.session_ttl_ms = .Some(parse_u64_flag(take_value(args, mut i, inline, name)?, name)?),
+            "--hostdb-writer" => o.hostdb_writer = .Some(take_value(args, mut i, inline, name)?),
+            "--execd" => o.execd = .Some(take_value(args, mut i, inline, name)?),
+            "--mcp-relay" => o.mcp_relay = .Some(take_value(args, mut i, inline, name)?),
+            "--credstore" => o.credstore = .Some(take_value(args, mut i, inline, name)?),
+            "--database" => o.database = .Some(take_value(args, mut i, inline, name)?),
+            "--web-root" => o.web_root = .Some(take_value(args, mut i, inline, name)?),
+            "--acp-manifests" => o.acp_manifests = .Some(take_value(args, mut i, inline, name)?),
+            "--framed-ipc-token" => o.framed_ipc_token = .Some(take_value(args, mut i, inline, name)?),
+            "--supervisor-framed-addr" => o.supervisor_framed_addr = .Some(take_value(args, mut i, inline, name)?),
+            "--supervisor-framed-token" => o.supervisor_framed_token = .Some(take_value(args, mut i, inline, name)?),
+            "--hook-secret" => o.hook_secret = .Some(take_value(args, mut i, inline, name)?),
+            "--tls-cert" => o.tls_cert = .Some(take_value(args, mut i, inline, name)?),
+            "--tls-key" => o.tls_key = .Some(take_value(args, mut i, inline, name)?),
+            "--relay-url" => o.relay_url = .Some(take_value(args, mut i, inline, name)?),
+            "--relay-addr" => o.relay_addr = .Some(take_value(args, mut i, inline, name)?),
+            "--relay-server-id" => o.relay_server_id = .Some(take_value(args, mut i, inline, name)?),
+            "--relay-secret" => o.relay_secret = .Some(take_value(args, mut i, inline, name)?),
+            "--relay-origin-secret" => o.relay_origin_secret = .Some(take_value(args, mut i, inline, name)?),
+            "--trusted-proxies" => o.trusted_proxies = .Some(take_value(args, mut i, inline, name)?),
+            "--log-level" => o.log_level = .Some(take_value(args, mut i, inline, name)?),
+            "--log-max-bytes" => o.log_max_bytes = parse_u64_flag(take_value(args, mut i, inline, name)?, name)?,
+            "--log-max-files" => o.log_max_files = parse_u64_flag(take_value(args, mut i, inline, name)?, name)?.to_u32(),
+            "--data-fence" => o.data_fence = .Some(take_value(args, mut i, inline, name)?),
+            "--owner-generation" => o.owner_generation = .Some(take_value(args, mut i, inline, name)?),
+            "--supervisor-executable" => o.supervisor_executable = .Some(take_value(args, mut i, inline, name)?),
+            "--device-hub-root" => o.device_hub_root = .Some(take_value(args, mut i, inline, name)?),
+            "--device-hub-abi" => o.device_hub_abi = .Some(take_value(args, mut i, inline, name)?),
+            "--supervisor-entry" => o.supervisor_entry = .Some(take_value(args, mut i, inline, name)?),
+            "--profile-namespace" => o.profile_namespace = take_value(args, mut i, inline, name)?,
+            "--host-mode" => o.host_mode = take_value(args, mut i, inline, name)?,
+            "--build-version" => o.build_version = .Some(take_value(args, mut i, inline, name)?),
+            "--build-revision" => o.build_revision = .Some(take_value(args, mut i, inline, name)?),
+            "--build-entrypoint-sha256" => o.build_entrypoint_sha256 = .Some(take_value(args, mut i, inline, name)?),
+            "--build-root" => o.build_root = .Some(take_value(args, mut i, inline, name)?),
+            "--build-layout-kind" => o.build_layout_kind = .Some(take_value(args, mut i, inline, name)?),
+            _ => fail bad_cli("unknown --serve flag: $name")
+        }
+        i += 1
+    }
+    if o.root.is_none() { fail bad_cli("--serve requires --root <dir>") }
+    o
+}

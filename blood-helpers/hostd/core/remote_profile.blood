@@ -1,0 +1,37 @@
+namespace hostd_core
+
+pub const IDENTITY_FILE: str = "remote-access-identity.json"
+pub const MAX_IDENTITY_BYTES: u64 = 65536
+
+pub struct RemoteIdentity {
+    pub desktop_id: str
+    pub label: str
+}
+
+pub fn load_or_create_identity(root: str, default_label: str) -> RemoteIdentity needs { std.sys.Fs, oscrypto.Native, SignalNative } {
+    let path = std.path.join(root, IDENTITY_FILE)
+    let existing_id = ""
+    let existing_label = ""
+    if read_private_text(path, MAX_IDENTITY_BYTES) is .Some(raw) {
+        if (try wire.parse(std.bytes.of_str(raw))) is .Ok(doc) {
+            if doc.is_object() {
+                existing_id = wire.string(doc, "desktopId").trim()
+                existing_label = wire.string(doc, "label")
+            }
+        }
+    }
+    let changed = false
+    if existing_id.is_empty() {
+        existing_id = oscrypto.uuid() ?? "00000000-0000-4000-8000-000000000000"
+        changed = true
+    }
+    if existing_label.is_empty() {
+        existing_label = default_label.clone()
+        changed = true
+    }
+    if changed {
+        let json = "{\n  \"desktopId\": ${json_escape(existing_id)},\n  \"label\": ${json_escape(existing_label)}\n}\n"
+        let _ = try { replace_private_text(path, json)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    RemoteIdentity { desktop_id: existing_id, label: existing_label }
+}

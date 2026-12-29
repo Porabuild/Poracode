@@ -1,0 +1,329 @@
+namespace hostd_bin
+
+priv const MAX_CONN_QUEUE: u64 = 128
+
+priv fn println_safe(line: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out_no_sigpipe("$line\n")?; 0 } catch { std.sys.IoError { .. } => 101 }
+}
+
+priv fn run_tls_probe_stdio() -> u8 needs { std.sys.Stdio, hostd_transport.NetNative } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() <= 65536 {
+        let n = std.sys.Stdio.read_in(mut buf) catch { std.sys.IoError { .. } => break }
+        if n == 0 { break }
+    }
+    let raw = std.text.from_utf8_lossy(buf)
+    println_safe(hostd_transport.handle_tls_probe_stdio(raw))
+}
+
+priv fn http_worker(
+    ch: std.sync.Channel<hostd_transport.Conn>,
+    move ctx: hostd_http_v3.ServerContext,
+    tls_ctx: i64
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    while true {
+        let accepted = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let ssl: i64 = 0
+        if tls_ctx != 0 {
+            ssl = hostd_transport.NetNative.tls_accept(tls_ctx, accepted.fd)
+            if ssl == 0 {
+                hostd_transport.NetNative.tcp_close(accepted.fd)
+                continue
+            }
+        }
+        let conn = hostd_transport.Conn { fd: accepted.fd, ssl }
+        let _ = hostd_transport.NetNative.tcp_set_timeout(accepted.fd, 15000)
+        let leftover = std.bytes.Bytes.new()
+        let count: u64 = 0
+        let alive = true
+        while alive && count < hostd_transport.MAX_REQUESTS_PER_CONN {
+            if hostd_transport.read_http_request(conn, mut leftover) is .Some(req) {
+                alive = hostd_http_v3.dispatch_http(ctx, conn, req)
+                count += 1
+            } else {
+                conn.close()
+                alive = false
+            }
+        }
+        if alive { conn.close() }
+    }
+}
+
+priv fn ipc_worker(
+    ch: std.sync.Channel<hostd_transport.Conn>,
+    ipc_tok: str,
+    move ctx: hostd_http_v3.ServerContext
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+    defer hostd_http_v3.ServerContext.release(move ctx)
+    while true {
+        let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
+        hostd_desktop_ipc.serve_desktop_connection(conn, ipc_tok, ctx)
+    }
+}
+
+priv fn build_ready_line(
+    host: str,
+    port: i32,
+    owner_gen: str,
+    host_root_id: str,
+    fencing_epoch: u64,
+    schema_ver: i64,
+    ipc_port: i32,
+    ipc_token: str,
+    pairing_token: Option<str>,
+    pairing_expires_at: Option<str>,
+    hook_enabled: bool,
+    tls_ctx: i64
+) -> str needs { hostd_transport.NetNative } {
+    let scheme = if tls_ctx != 0 { "https" } else { "http" }
+    let ready = std.bytes.Bytes.with_capacity(768)
+    ready.push_str("{\"type\":\"ready\",\"host\":${hostd_core.json_escape(host)},\"port\":$port,\"ownerGeneration\":${hostd_core.json_escape(owner_gen)},\"custody\":{\"hostRootId\":${hostd_core.json_escape(host_root_id)},\"fencingEpoch\":$fencing_epoch},\"schemaVersion\":$schema_ver,\"desktopIpc\":{\"transport\":\"tcp\",\"host\":\"127.0.0.1\",\"port\":$ipc_port,\"token\":${hostd_core.json_escape(ipc_token)}}")
+    if pairing_token is .Some(pt) {
+        ready.push_str(",\"pairingToken\":${hostd_core.json_escape(pt)}")
+        if pairing_expires_at is .Some(exp) {
+            ready.push_str(",\"pairingExpiresAt\":${hostd_core.json_escape(exp)}")
+        }
+    }
+    if hook_enabled {
+        ready.push_str(",\"hookIngress\":{\"url\":${hostd_core.json_escape("$scheme://127.0.0.1:$port/v1/agent-event")},\"protocolVersion\":${hostd_core.AGENT_EVENT_PROTOCOL_VERSION}}")
+    }
+    if tls_ctx != 0 {
+        ready.push_str(",\"tls\":true")
+        if hostd_transport.tls_ctx_fingerprint(tls_ctx) is .Some(fp) {
+            ready.push_str(",\"tlsFingerprint\":${hostd_core.json_escape(fp)}")
+        }
+    }
+    ready.push_str(",\"helpers\":{}}")
+    std.bytes.Bytes.into_str_lossy(move ready)
+}
+
+priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
+    needs {
+        std.sys.Host, std.tasks.Tasks,
+        hostdb.Engine, oscrypto.Native,
+        hostd_core.CryptoNative, hostd_core.SignalNative,
+        hostd_transport.NetNative
+    } {
+    let .Some(root) = opts.root else {
+        hostd_core.log_stderr("--serve requires --root <dir>")
+        return 1
+    }
+    let _ = hostd_core.SignalNative.init()
+    let now_ms = hostd_core.now_unix_ms()
+    let lease = hostd_db.OwnerLease.acquire(root, opts.profile_namespace, now_ms, hostd_core.SignalNative.pid()) catch {
+        e => {
+            let msg = match e { .Busy { message } | .Io { message } | .Sqlite { message } => message }
+            hostd_core.log_stderr(msg)
+            return 1
+        }
+    }
+    let db = hostd_db.EmbeddedDb.open(opts.database ?? std.path.join(root, "state.sqlite")) catch {
+        hostd_db.DbError { message } => { lease.release(); hostd_core.log_stderr(message); return 1 }
+    }
+    let identity = hostd_core.load_or_create_identity(root, "Poracode hostd")
+    let auth_data = hostd_transport.AuthStoreData.new(root)
+    let pairing_token: Option<str> = if opts.mint_pairing_token {
+        .Some(auth_data.mint_pairing(hostd_transport.operator_scopes(), .Some("startup"), now_ms, opts.session_ttl_ms))
+    } else {
+        .None
+    }
+    let tls_ctx: i64 = 0
+    if opts.tls_cert is .Some(cert) && opts.tls_key is .Some(key) {
+        tls_ctx = hostd_transport.NetNative.tls_ctx_new(std.bytes.of_str(cert), std.bytes.of_str(key))
+        if tls_ctx == 0 {
+            db.clean_shutdown(); lease.release()
+            hostd_core.log_stderr("failed to load TLS certificate or key")
+            return 1
+        }
+    }
+    let listen_fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str(opts.host), opts.port)
+    if listen_fd < 0 {
+        if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+        db.clean_shutdown(); lease.release()
+        hostd_core.log_stderr("failed to bind HTTP listener on ${opts.host}:${opts.port}")
+        return 1
+    }
+    let bound_port = hostd_transport.NetNative.tcp_port(listen_fd)
+    let ipc_token = opts.framed_ipc_token ?? hostd_transport.random_token("ipc_")
+    let ipc_fd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    let ipc_port = if ipc_fd >= 0 { hostd_transport.NetNative.tcp_port(ipc_fd) } else { 0 }
+
+    let pairing_expires_at: Option<str> = if pairing_token.is_some() {
+        .Some(hostd_core.now_iso(now_ms + hostd_transport.PAIRING_TTL_MS))
+    } else {
+        .None
+    }
+    let http_scheme = if tls_ctx != 0 { "https" } else { "http" }
+    let ws_scheme = if tls_ctx != 0 { "wss" } else { "ws" }
+    let hook_secret: Option<str> = if opts.hook_secret is .Some(hs) { .Some(hs.clone()) } else { std.sys.Env.var("PORACODE_HOSTD_HOOK_SECRET") }
+    let hook_enabled = opts.hook_ingress && hook_secret.is_some()
+    let shutdown = std.sync.Shared.new_mutex<bool>(false)
+    let schema_ver = db.schema_version
+    let owner_gen = lease.owner_generation.clone()
+    let host_root_id = lease.host_root_id_hex.clone()
+    let fencing_epoch = lease.fencing_epoch
+    let ctx = hostd_http_v3.ServerContext {
+        root: root.clone(),
+        owner_generation: owner_gen.clone(),
+        started_ms: now_ms,
+        schema_version: schema_ver,
+        tls_enabled: tls_ctx != 0,
+        host_mode: opts.host_mode.clone(),
+        app_version: hostd_core.HELPER_VERSION,
+        http_base_url: "$http_scheme://${opts.host}:$bound_port",
+        ws_base_url: "$ws_scheme://${opts.host}:$bound_port/ws",
+        hook_secret,
+        helpers_json: "{}",
+        desktop_id: identity.desktop_id.clone(),
+        label: identity.label.clone(),
+        requests_total: std.sync.Shared.new_mutex<u64>(0),
+        ws_active: std.sync.Shared.new_mutex<u64>(0),
+        shutdown: shutdown.share(),
+        auth: std.sync.Shared.new_mutex(auth_data),
+        bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+        db: std.sync.Shared.new_mutex(db),
+    }
+
+    let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx))
+
+    let http_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
+    let ipc_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
+    scope {
+        let sig_task = fork {
+            let sig_stop = shutdown.share()
+            defer std.sync.Shared.release_mutex(move sig_stop)
+            while !(sig_stop.with_mutex { mut s => s }) {
+                if hostd_core.SignalNative.wait(100) == 1 {
+                    sig_stop.with_mutex { mut s => { s = true } }
+                    break
+                }
+            }
+        }
+        let eof_enabled = opts.exit_on_stdin_eof
+        let eof_task = fork {
+            let eof_stop = shutdown.share()
+            defer std.sync.Shared.release_mutex(move eof_stop)
+            if eof_enabled {
+                while !(eof_stop.with_mutex { mut s => s }) {
+                    let state = hostd_core.SignalNative.stdin_poll_eof(100)
+                    if state == 1 {
+                        eof_stop.with_mutex { mut s => { s = true } }
+                        hostd_core.SignalNative.wake()
+                        break
+                    }
+                    if state == 2 {
+                        break
+                    }
+                }
+            }
+        }
+        let h1 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
+        let h2 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
+        let h3 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
+        let h4 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
+        let h5 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
+        let h6 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
+        let i1 = fork { ipc_worker(ipc_ch, ipc_token, move ctx.share()) }
+        let i2 = fork { ipc_worker(ipc_ch, ipc_token, move ctx.share()) }
+        let ipc_accept = fork {
+            let ipc_stop = shutdown.share()
+            let accept_ctx = ctx.share()
+            defer std.sync.Shared.release_mutex(move ipc_stop)
+            defer hostd_http_v3.ServerContext.release(move accept_ctx)
+            if opts.desktop_fd3 {
+                if !(std.os.target() is .Windows) {
+                    let pipe_conn = hostd_transport.Conn { fd: 3, is_pipe: true }
+                    hostd_desktop_ipc.serve_desktop_connection(pipe_conn, ipc_token, accept_ctx)
+                    ipc_stop.with_mutex { mut s => { s = true } }
+                    hostd_core.SignalNative.wake()
+                }
+            } else if ipc_fd >= 0 {
+                while !(ipc_stop.with_mutex { mut s => s }) {
+                    let cfd = hostd_transport.NetNative.tcp_accept(ipc_fd, 100)
+                    if cfd < 0 { continue }
+                    let sent = ipc_ch.try_send(hostd_transport.Conn { fd: cfd })
+                    if sent is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+                }
+            }
+        }
+        while !(shutdown.with_mutex { mut s => s }) {
+            let cfd = hostd_transport.NetNative.tcp_accept(listen_fd, 100)
+            if cfd < 0 { continue }
+            let sent = http_ch.try_send(hostd_transport.Conn { fd: cfd })
+            if sent is .Err(_) { hostd_transport.NetNative.tcp_close(cfd) }
+        }
+        shutdown.with_mutex { mut s => { s = true } }
+        hostd_core.SignalNative.wake()
+        http_ch.close()
+        ipc_ch.close()
+        std.tasks.Task.join_ok(move sig_task)
+        std.tasks.Task.join_ok(move eof_task)
+        std.tasks.Task.join_ok(move ipc_accept)
+        std.tasks.Task.join_ok(move h1)
+        std.tasks.Task.join_ok(move h2)
+        std.tasks.Task.join_ok(move h3)
+        std.tasks.Task.join_ok(move h4)
+        std.tasks.Task.join_ok(move h5)
+        std.tasks.Task.join_ok(move h6)
+        std.tasks.Task.join_ok(move i1)
+        std.tasks.Task.join_ok(move i2)
+    }
+    std.sync.Shared.release_mutex(move shutdown)
+    std.sync.Channel.release(move http_ch)
+    std.sync.Channel.release(move ipc_ch)
+
+    hostd_transport.NetNative.tcp_close(listen_fd)
+    if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+    if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.db.with_mutex { mut d => d.clean_shutdown() }
+    hostd_http_v3.ServerContext.release(move ctx)
+    lease.release()
+    0
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks,
+        hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.imports.Gunzip,
+        oscrypto.Native, oscrypto.Digests,
+        provider_child.Native, hello.Platform,
+        hostd_core.CryptoNative, hostd_core.SignalNative,
+        hostd_transport.NetNative
+    } {
+        let args: Vec<str> = []
+        for raw in std.os.args_bytes() {
+            args.push(raw.to_str() catch { std.Malformed { .. } => {
+                hostd_core.log_stderr("an argument is not valid UTF-8")
+                return 101
+            } })
+        }
+        let parsed = hostd_core.parse_args(args) catch {
+            hostd_core.CliError { message } => {
+                hostd_core.log_stderr(message)
+                return 1
+            }
+        }
+        match parsed {
+            .Hello => println_safe(hostd_core.hello_json()),
+            .HelperPlanV1 { resources } => println_safe(hostd_core.helper_plan_json(resources)),
+            .TlsProbeStdio => run_tls_probe_stdio(),
+            .ReadSchemaVersion { database } => {
+                if database is .Some(db_path) {
+                    let db = hostd_db.EmbeddedDb.open(db_path) catch {
+                        hostd_db.DbError { message } => { hostd_core.log_stderr(message); return 1 }
+                    }
+                    let ver = db.schema_version
+                    db.clean_shutdown()
+                    println_safe("{\"schemaVersion\":$ver}")
+                } else {
+                    hostd_core.log_stderr("--read-schema-version requires --database <path>")
+                    1
+                }
+            },
+            .Serve(opts) => run_serve(opts),
+            .SshProbe { .. } => { hostd_core.log_stderr("--ssh-probe pending Phase 2C managed_ssh"); 1 },
+            .Submode { flag, .. } => { hostd_core.log_stderr("submode $flag not yet implemented"); 1 }
+        }
+    }
+}

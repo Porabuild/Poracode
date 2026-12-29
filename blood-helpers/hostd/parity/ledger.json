@@ -580,44 +580,44 @@
     {
       "id": "invariant:hello_exact_wire",
       "description": "poracode-hostd --hello matches Rust JSON keys, protocolVersion=1, remoteProtocolVersion=17, helperVersion=0.2.0, and exact 39 capabilities order",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_core.hello payload matches wire contract and exact capability count + diff_phase1.py::check_hello",
+      "mutationVerified": true
     },
     {
       "id": "invariant:single_owner_lease",
       "description": "Exclusive SQLite owner lease (.host-owner.sqlite locking_mode=EXCLUSIVE + BEGIN EXCLUSIVE) refuses a second concurrent owner with SQLITE_BUSY",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_db.exclusive owner lease refuses concurrent owner and advances fencing epoch + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "invariant:data_fence_release_order",
       "description": "Data fence (.host-data.sqlite) is released before owner lease (.host-owner.sqlite) during shutdown",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_db.release_data_fence unlocks data db while owner lease stays held",
+      "mutationVerified": true
     },
     {
       "id": "invariant:ts_sibling_lease_refusal",
       "description": "Acquiring <ns>.host-v1 fails closed when sibling <ns>.host-owner.sqlite is held by a live TS host",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "diff_phase1.py::exercise_core (tsSiblingRefused)",
+      "mutationVerified": true
     },
     {
       "id": "invariant:env_descriptor_v17_desktop_id_persistent",
       "description": "GET /.well-known/poracode/environment returns protocolVersion=17 and preserves desktopId across host restarts",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_http_v3.environment descriptor reports protocol version 17 and desktopId + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "invariant:auth_refresh_reuse_revokes_family",
       "description": "Rotating refresh token works within 24h replay grace; reusing an invalidated token revokes the entire session family",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_transport.auth store handles pairing exchange, refresh rotation, replay grace and reuse revocation + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "invariant:computer_use_on_stdout_reader",
@@ -636,9 +636,9 @@
     {
       "id": "invariant:provider_isolation_no_shared_literals",
       "description": "Shared hostd packages contain zero provider-specific branches, literals, or parsers",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "verify_hostd.py --static-only (check_blood_files)",
+      "mutationVerified": true
     },
     {
       "id": "invariant:no_node_sidecar_at_idle",
@@ -650,9 +650,9 @@
     {
       "id": "invariant:zero_unaudited_blood_crypto_tls",
       "description": "No Blood source imports std.crypto, pkg/tls, pkg/bls, pkg/jwt, pkg/kzg, pkg/merkle, or pkg/secp256k1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "verify_hostd.py --static-only (check_blood_files)",
+      "mutationVerified": true
     },
     {
       "id": "invariant:windows_desktop_profile_owner",
@@ -673,16 +673,16 @@
     {
       "id": "hello_capability:owner-lease-v1",
       "name": "owner-lease-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_db.exclusive owner lease refuses concurrent owner and advances fencing epoch + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:data-fence-v1",
       "name": "data-fence-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_db.release_data_fence unlocks data db while owner lease stays held",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:http-ops-v1",
@@ -701,21 +701,21 @@
     {
       "id": "hello_capability:embedded-hostdb-v1",
       "name": "embedded-hostdb-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
       "id": "hello_capability:remote-http-v1",
       "name": "remote-http-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
       "id": "hello_capability:remote-ws-v1",
       "name": "remote-ws-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -743,9 +743,9 @@
     {
       "id": "hello_capability:remote-ws-replay-v1",
       "name": "remote-ws-replay-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_transport.event bus separates local and remote feeds and detects epoch mismatch + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:ssh-transport-v1",
@@ -1069,7 +1069,7 @@
       "id": "cli:--database",
       "flag": "--database",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1085,7 +1085,7 @@
       "id": "cli:--desktop-fd3",
       "flag": "--desktop-fd3",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1181,7 +1181,7 @@
       "id": "cli:--exit-on-stdin-eof",
       "flag": "--exit-on-stdin-eof",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1245,7 +1245,7 @@
       "id": "cli:--framed-ipc-token",
       "flag": "--framed-ipc-token",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1253,15 +1253,15 @@
       "id": "cli:--hello",
       "flag": "--hello",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_core.hello payload matches wire contract and exact capability count + diff_phase1.py::check_hello",
+      "mutationVerified": true
     },
     {
       "id": "cli:--helper-plan-v1",
       "flag": "--helper-plan-v1",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1269,7 +1269,7 @@
       "id": "cli:--hook-ingress",
       "flag": "--hook-ingress",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1277,7 +1277,7 @@
       "id": "cli:--hook-secret",
       "flag": "--hook-secret",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1285,7 +1285,7 @@
       "id": "cli:--host",
       "flag": "--host",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1301,7 +1301,7 @@
       "id": "cli:--host-mode",
       "flag": "--host-mode",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1397,7 +1397,7 @@
       "id": "cli:--mint-pairing-token",
       "flag": "--mint-pairing-token",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1493,7 +1493,7 @@
       "id": "cli:--port",
       "flag": "--port",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1509,7 +1509,7 @@
       "id": "cli:--profile-namespace",
       "flag": "--profile-namespace",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1549,9 +1549,9 @@
       "id": "cli:--read-schema-version",
       "flag": "--read-schema-version",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_core.cli parser handles core modes and serve flags + diff_phase1.py::check_cli_smoke",
+      "mutationVerified": true
     },
     {
       "id": "cli:--relay-addr",
@@ -1605,7 +1605,7 @@
       "id": "cli:--root",
       "flag": "--root",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1629,7 +1629,7 @@
       "id": "cli:--serve",
       "flag": "--serve",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1645,7 +1645,7 @@
       "id": "cli:--session-ttl-ms",
       "flag": "--session-ttl-ms",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1757,7 +1757,7 @@
       "id": "cli:--tls-cert",
       "flag": "--tls-cert",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1765,7 +1765,7 @@
       "id": "cli:--tls-key",
       "flag": "--tls-key",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -1773,7 +1773,7 @@
       "id": "cli:--tls-probe-stdio",
       "flag": "--tls-probe-stdio",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2159,9 +2159,9 @@
       "routeId": "environment",
       "method": "GET",
       "path": "/.well-known/poracode/environment",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_http_v3.environment descriptor reports protocol version 17 and desktopId + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:environment-adopt-legacy",
@@ -2384,7 +2384,7 @@
       "routeId": "healthz",
       "method": "GET",
       "path": "/healthz",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2492,7 +2492,7 @@
       "routeId": "metrics",
       "method": "GET",
       "path": "/metrics",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2645,7 +2645,7 @@
       "routeId": "project-list",
       "method": "GET",
       "path": "/api/projects",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2780,7 +2780,7 @@
       "routeId": "settings-read",
       "method": "GET",
       "path": "/api/settings",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -2789,9 +2789,9 @@
       "routeId": "settings-write",
       "method": "POST",
       "path": "/api/settings",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_db.embedded hostdb opens migrated state.sqlite and persists settings + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:shell-snapshot",
@@ -3095,7 +3095,7 @@
       "routeId": "websocket-ticket",
       "method": "POST",
       "path": "/api/auth/websocket-ticket",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     }
@@ -4695,7 +4695,7 @@
     {
       "id": "ws_event:event",
       "name": "event",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -4709,21 +4709,21 @@
     {
       "id": "ws_event:ping",
       "name": "ping",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
       "id": "ws_event:pong",
       "name": "pong",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
       "id": "ws_event:ready",
       "name": "ready",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
@@ -4737,23 +4737,23 @@
     {
       "id": "ws_event:remote-projects-changed",
       "name": "remote-projects-changed",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
       "mutationVerified": false
     },
     {
       "id": "ws_event:remote-threads-changed",
       "name": "remote-threads-changed",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "mutation_verified",
+      "mappedTest": "hostd_transport.event bus separates local and remote feeds and detects epoch mismatch",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:resync-required",
       "name": "resync-required",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "hostd_transport.event bus separates local and remote feeds and detects epoch mismatch + diff_phase1.py::exercise_core",
+      "mutationVerified": true
     },
     {
       "id": "ws_event:terminal-input",

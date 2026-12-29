@@ -1,0 +1,213 @@
+namespace hostd_http_v3
+
+priv fn require_auth(ctx: ServerContext, req: hostd_transport.HttpRequest, scope: str, now_ms: u64) -> Result<(str, Vec<str>), hostd_transport.HttpResponse>
+    needs { oscrypto.Native } {
+    let .Some(token) = req.bearer_token() else {
+        return .Err(hostd_transport.error_response(401, "unauthorized", "Missing bearer token.", req.keep_alive))
+    }
+    let found = ctx.auth.with_mutex { mut a => a.verify_access(token, now_ms) }
+    let .Some((sid, scopes)) = found else {
+        return .Err(hostd_transport.error_response(401, "invalid_access_token", "Invalid access token.", req.keep_alive))
+    }
+    if !hostd_transport.has_scope(scopes, scope) {
+        return .Err(hostd_transport.error_response(403, "forbidden", "Missing required scope: $scope", req.keep_alive))
+    }
+    .Ok((sid, scopes))
+}
+
+priv fn handle_settings(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native } {
+    if req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        let res = ctx.db.with_mutex { mut db => { try db.read_settings_json() } }
+        return match res {
+            .Ok((raw, ver)) => hostd_transport.json_response(200, "{\"settings\":$raw,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive),
+            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+        }
+    }
+    if req.method == "PUT" {
+        if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+        let body = std.text.from_utf8(req.body) catch {
+            std.Malformed { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid UTF-8 body", req.keep_alive)
+        }
+        let doc = wire.parse(std.bytes.of_str(body)) catch {
+            std.json.Bad { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid JSON body", req.keep_alive)
+        }
+        let expected: Option<i64> = if hostd_core.json_u64(doc, "expectedVersion") is .Some(v) { .Some(v.to_i64()) } else { .None }
+        let next_settings = if doc.get_view("settings").is_some() {
+            let extracted = hostdb.parse_json(body) catch { hostdb.Unreadable { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid settings", req.keep_alive) }
+            if extracted.get("settings") is .Some(s) { s.serde() } else { "{}" }
+        } else {
+            body
+        }
+        let saved = ctx.db.with_mutex { mut db => { try db.save_settings_json(next_settings, expected) } }
+        return match saved {
+            .Ok(.Ok(ver)) => {
+                ctx.bus.with_mutex { mut b => {
+                    let _ = b.publish("settings-updated", "{\"type\":\"settings-updated\",\"settings\":$next_settings,\"version\":$ver}")
+                } }
+                hostd_transport.json_response(200, "{\"settings\":$next_settings,\"sharedSettings\":$next_settings,\"version\":$ver,\"settingsVersion\":$ver}", req.keep_alive)
+            },
+            .Ok(.Err(cur)) => hostd_transport.error_response(409, "settings_conflict", "Settings version conflict; current version is $cur.", req.keep_alive),
+            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+        }
+    }
+    hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)
+}
+
+priv fn handle_ws_ticket(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { oscrypto.Native } {
+    if req.method != "POST" {
+        return hostd_transport.error_response(405, "method_not_allowed", "Method not allowed.", req.keep_alive)
+    }
+    let (sid, _) = match require_auth(ctx, req, "session:read", now_ms) {
+        .Ok(v) => v,
+        .Err(r) => return r
+    }
+    let ticket = ctx.auth.with_mutex { mut a => a.mint_ws_ticket(sid, now_ms) }
+    let expires_at = hostd_core.now_iso(now_ms + hostd_transport.WS_TICKET_TTL_MS)
+    hostd_transport.json_response(200, "{\"ticket\":${hostd_core.json_escape(ticket)},\"expiresAt\":${hostd_core.json_escape(expires_at)}}", req.keep_alive)
+}
+
+priv fn handle_sessions(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    if req.path == "/api/v1/auth/sessions" && req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        let json = ctx.auth.with_mutex { mut a => a.list_sessions_json() }
+        return hostd_transport.json_response(200, json, req.keep_alive)
+    }
+    let prefix = "/api/v1/auth/sessions/"
+    if req.path.starts_with(prefix) && req.method == "DELETE" {
+        if require_auth(ctx, req, "session:operate", now_ms) is .Err(r) { return r }
+        let target_id = req.path[prefix.len()..req.path.len()].clone()
+        let ok = ctx.auth.with_mutex { mut a => a.revoke_session(target_id, now_ms) }
+        if ok {
+            ctx.bus.with_mutex { mut b => {
+                let _ = b.publish("auth-session-revoked", "{\"type\":\"auth-session-revoked\",\"kind\":\"auth-session-revoked\",\"sessionId\":${hostd_core.json_escape(target_id)}}")
+            } }
+        }
+        let deleted_str = if ok { "true" } else { "false" }
+        return hostd_transport.json_response(200, "{\"ok\":true,\"deleted\":$deleted_str,\"sessionId\":${hostd_core.json_escape(target_id)}}", req.keep_alive)
+    }
+    hostd_transport.error_response(404, "not_found", "Not found.", req.keep_alive)
+}
+
+priv fn handle_hook_event(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool) -> hostd_transport.HttpResponse
+    needs { oscrypto.Native } {
+    let .Some(secret) = ctx.hook_secret else {
+        return hostd_transport.error_response(404, "not_found", "Hook ingress disabled.", req.keep_alive)
+    }
+    if !is_loopback {
+        return hostd_transport.error_response(403, "forbidden", "Hook ingress is loopback-only.", req.keep_alive)
+    }
+    if req.method != "POST" {
+        return hostd_transport.json_response(405, "{\"error\":\"method_not_allowed\"}", req.keep_alive)
+    }
+    let .Some(presented) = req.bearer_token() else {
+        return hostd_transport.json_response(401, "{\"error\":\"unauthorized\"}", req.keep_alive)
+    }
+    if !hostd_transport.constant_eq(secret, presented) {
+        return hostd_transport.json_response(401, "{\"error\":\"unauthorized\"}", req.keep_alive)
+    }
+    let validated = hook_contract.validate_agent_event(req.body) catch {
+        rej => {
+            return match rej {
+                .PayloadTooLarge(_) => hostd_transport.json_response(413, "{\"error\":\"payload_too_large\"}", req.keep_alive),
+                .InvalidJson(_) => hostd_transport.json_response(400, "{\"error\":\"invalid_json\"}", req.keep_alive),
+                .UpgradeRequired { supported_protocol, min_protocol } => hostd_transport.json_response(426, "{\"error\":\"upgrade_required\",\"supportedProtocol\":$supported_protocol,\"minProtocol\":$min_protocol}", req.keep_alive),
+                .InvalidEnvelope { issues } => {
+                    let arr = std.bytes.Bytes.new()
+                    for i in 0..issues.len() {
+                        if i > 0 { arr.push_byte(44) }
+                        arr.push_str(hostd_core.json_escape(issues[i]))
+                    }
+                    let issues_json = std.bytes.Bytes.into_str_lossy(move arr)
+                    hostd_transport.json_response(400, "{\"error\":\"invalid_envelope\",\"issues\":[$issues_json]}", req.keep_alive)
+                }
+            }
+        }
+    }
+    let raw = std.text.from_utf8_lossy(req.body)
+    ctx.bus.with_mutex { mut b => {
+        let _ = b.publish("agent-event", "{\"type\":\"agent-event\",\"kind\":\"agent-event\",\"event\":$raw}")
+    } }
+    match validated.disposition {
+        .Accepted => hostd_transport.json_response(202, "{\"ok\":true}", req.keep_alive),
+        .AcceptedDowngraded(supported_protocol) => hostd_transport.json_response(200, "{\"ok\":true,\"downgraded\":true,\"supportedProtocol\":$supported_protocol}", req.keep_alive)
+    }
+}
+
+pub fn dispatch_http(
+    ctx: ServerContext,
+    conn: hostd_transport.Conn,
+    req: hostd_transport.HttpRequest
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock } {
+    ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
+    let now_ms = hostd_core.now_unix_ms()
+    if req.path == "/ws" && hostd_ws.is_upgrade_request(req) {
+        let ticket = req.query_param("ticket") ?? ""
+        let sid_opt = ctx.auth.with_mutex { mut a => a.consume_ws_ticket(ticket, now_ms) }
+        let .Some(sid) = sid_opt else {
+            let _ = hostd_transport.write_response(conn, hostd_transport.error_response(401, "invalid_ticket", "Invalid or expired WebSocket ticket.", false))
+            conn.close()
+            return false
+        }
+        hostd_ws.serve_ws_connection(conn, req, sid, ctx.bus, ctx.auth, ctx.ws_active, ctx.shutdown)
+        return false
+    }
+    let resp = route_request(ctx, req, conn.is_loopback(), now_ms)
+    let ok = hostd_transport.write_response(conn, resp)
+    if !ok || !resp.keep_alive {
+        conn.close()
+        return false
+    }
+    true
+}
+
+priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative } {
+    if req.path == "/healthz" && req.method == "GET" {
+        return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
+    }
+    if req.path == "/metrics" && req.method == "GET" {
+        if !is_loopback {
+            return hostd_transport.error_response(403, "metrics_loopback_only", "Metrics are available only to loopback clients.", req.keep_alive)
+        }
+        return hostd_transport.json_response(200, metrics_json(ctx, now_ms), req.keep_alive)
+    }
+    if (req.path == "/.well-known/poracode/environment" || req.path == "/.well-known/lightcode/environment") && req.method == "GET" {
+        return hostd_transport.json_response(200, environment_descriptor_json(ctx), req.keep_alive)
+    }
+    if req.path == "/oauth/token" && req.method == "POST" {
+        return handle_oauth_token(ctx, req, now_ms)
+    }
+    if req.path == "/api/auth/websocket-ticket" {
+        return handle_ws_ticket(ctx, req, now_ms)
+    }
+    if req.path == "/api/v1/auth/sessions" || req.path.starts_with("/api/v1/auth/sessions/") {
+        return handle_sessions(ctx, req, now_ms)
+    }
+    if req.path == "/api/settings" {
+        return handle_settings(ctx, req, now_ms)
+    }
+    if req.path == "/v1/agent-event" && req.method == "POST" {
+        return handle_hook_event(ctx, req, is_loopback)
+    }
+    if req.path == "/api/snapshot" && req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        let res = ctx.db.with_mutex { mut db => { try db.dispatch("read_projects", "{}") } }
+        return match res {
+            .Ok(j) => hostd_transport.json_response(200, j.serde(), req.keep_alive),
+            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+        }
+    }
+    if req.path == "/api/projects" && req.method == "GET" {
+        if require_auth(ctx, req, "session:read", now_ms) is .Err(r) { return r }
+        let res = ctx.db.with_mutex { mut db => { try db.dispatch("read_projects", "{}") } }
+        return match res {
+            .Ok(j) => hostd_transport.json_response(200, j.serde(), req.keep_alive),
+            .Err(e) => hostd_transport.error_response(500, "db_error", e.message, req.keep_alive)
+        }
+    }
+    hostd_transport.error_response(404, "not_found", "Route not found.", req.keep_alive)
+}

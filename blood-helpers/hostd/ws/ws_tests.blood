@@ -1,0 +1,25 @@
+namespace hostd_ws
+
+test "websocket frame encode and masked client decode round-trip" {
+    let payload = std.bytes.of_str("hello-ws")
+    let mask: Vec<u8> = [1, 2, 3, 4]
+    let wire_buf = std.bytes.Bytes.new()
+    wire_buf.push_byte(129) // FIN + TEXT
+    wire_buf.push_byte(128 | payload.len().to_u8())
+    wire_buf.push_bytes(mask)
+    for i in 0..payload.len() { wire_buf.push_byte(payload[i] ^ mask[i & 3]) }
+    match decode_frame(wire_buf) {
+        .Frame { frame, consumed } => {
+            assert consumed == wire_buf.len()
+            assert frame.opcode == OP_TEXT && frame.fin
+            assert std.bytes.eq(frame.payload, payload)
+        },
+        _ => assert false
+    }
+    // Unmasked client frame must fail with 1002.
+    let unmasked = encode_text("bad")
+    match decode_frame(unmasked) {
+        .Error(code) => assert code == CLOSE_PROTOCOL_ERROR,
+        _ => assert false
+    }
+}

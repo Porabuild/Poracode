@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[3]
 GEN_DIR = Path(__file__).resolve().parents[1] / "generated"
 SHARED = ROOT / "src/shared"
 IR = ROOT / "protocol/remote/v3/generated/ir.json"
+TOOL_PRESENTATION_CATALOG = (
+    ROOT / "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json"
+)
 
 
 def blood_escape(text: str) -> str:
@@ -22,7 +25,7 @@ def blood_escape(text: str) -> str:
         elif ch == '"':
             out.append('\\"')
         elif ch == "$":
-            out.append("\\$")
+            out.append("$$")
         elif ch == "\n":
             out.append("\\n")
         elif ch == "\r":
@@ -153,32 +156,46 @@ def build_contract_schemas_blood() -> str:
         raise ValueError("Missing settings-read response jsonSchema")
     encoded_settings = json.dumps(settings_reply, separators=(",", ":"), sort_keys=True)
     lines.append(f"pub const SETTINGS_REPLY_SCHEMA: str = {blood_escape(encoded_settings)}")
+    catalog = json.loads(TOOL_PRESENTATION_CATALOG.read_text(encoding="utf-8"))
+    encoded_catalog = json.dumps(catalog, separators=(",", ":"), sort_keys=True)
+    lines.append(f"pub const CLIENT_TOOL_PRESENTATION_CATALOG: str = {blood_escape(encoded_catalog)}")
     return "\n".join(lines) + "\n"
+
+
+def generate(out_dir: Path, *, write_manifest: bool = False) -> dict[str, str]:
+    outputs = {
+        "ssh_remote_scripts.blood": build_ssh_scripts_blood(),
+        "contract_schemas.blood": build_contract_schemas_blood(),
+    }
+    if write_manifest:
+        outputs["package.blood"] = (
+            'Package {\n    name: "hostd_generated"\n    caps: []\n}\n'
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, content in outputs.items():
+        (out_dir / name).write_text(content, encoding="utf-8")
+    return outputs
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Verify generated files are up to date")
+    parser.add_argument("--out", type=Path, default=None, help="Output directory for generated Blood package")
+    parser.add_argument("--check", action="store_true", help="Validate codegen succeeds without writing into the repo")
     args = parser.parse_args()
 
-    outputs = {
-        GEN_DIR / "ssh_remote_scripts.blood": build_ssh_scripts_blood(),
-        GEN_DIR / "contract_schemas.blood": build_contract_schemas_blood(),
-    }
     if args.check:
-        stale = []
-        for path, expected in outputs.items():
-            if not path.is_file() or path.read_text(encoding="utf-8") != expected:
-                stale.append(path.relative_to(ROOT).as_posix())
-        if stale:
-            print(f"Stale generated files: {', '.join(stale)}", file=sys.stderr)
+        ssh = build_ssh_scripts_blood()
+        schemas = build_contract_schemas_blood()
+        if len(ssh) < 1000 or len(schemas) < 10000:
+            print("ERROR: generated output unexpectedly small", file=sys.stderr)
             return 1
-        print(f"OK: {len(outputs)} generated files up to date")
+        print(f"OK: codegen validated (ssh={len(ssh)}B, schemas={len(schemas)}B)")
         return 0
-    GEN_DIR.mkdir(parents=True, exist_ok=True)
-    for path, content in outputs.items():
-        path.write_text(content, encoding="utf-8")
-        print(f"wrote {path.relative_to(ROOT).as_posix()} ({len(content)} bytes)")
+    if args.out is None:
+        parser.error("specify --out <dir> or --check")
+    outputs = generate(args.out, write_manifest=True)
+    for name, content in outputs.items():
+        print(f"wrote {(args.out / name)} ({len(content)} bytes)")
     return 0
 
 

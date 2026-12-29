@@ -1,0 +1,93 @@
+namespace hostd_db
+
+pub const SETTINGS_KEY: str = "shared-settings"
+pub const SETTINGS_VERSION_KEY: str = "shared-settings-version"
+pub const HOME_PROJECT_ID: str = "__lightcode_home__"
+
+pub struct DbError { pub message: str }
+
+pub struct EmbeddedDb {
+    pub path: str
+    pub schema_version: i64
+    conn: hostdb.Db
+    state: hostdb.server.State
+}
+
+pub fn EmbeddedDb.open(path: str) -> EmbeddedDb needs { hostdb.Engine } fails { DbError } {
+    let version = hostdb.migrations.migrate_file(path) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+    let conn = hostdb.Db.open(path, hostdb.READ_WRITE) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+    EmbeddedDb {
+        path: path.clone(),
+        schema_version: version,
+        conn,
+        state: hostdb.server.State.new(),
+    }
+}
+
+pub fn EmbeddedDb.dispatch(mut db: EmbeddedDb, op: str, params_json: str) -> hostdb.J
+    needs { hostdb.Engine } fails { DbError } {
+    let parsed = hostdb.parse_json(params_json) catch {
+        hostdb.Unreadable { message } => fail DbError { message: "invalid params: $message" }
+    }
+    let req = hostdb.server.Request { id: .Int(1), op: op.clone(), params: parsed }
+    db.state.handle(db.conn, req) catch {
+        hostdb.Fault { message, .. } => fail DbError { message: message.clone() }
+    }
+}
+
+pub fn EmbeddedDb.get_state(mut db: EmbeddedDb, key: str) -> Option<str>
+    needs { hostdb.Engine } fails { DbError } {
+    let params = hostdb.J.object()
+    let keys = hostdb.J.array()
+    keys.push(.Str(key.clone()))
+    params.set("keys", keys)
+    let reply = db.dispatch("read_state_keys", params.serde())?
+    let .Some(res) = reply.get("result") else { return .None }
+    if res.str_at(key) is .Some(s) { .Some(s.to_owned()) } else { .None }
+}
+
+pub fn EmbeddedDb.set_state(mut db: EmbeddedDb, key: str, value: str)
+    needs { hostdb.Engine } fails { DbError } {
+    let params = hostdb.J.object()
+    params.set_text("key", key)
+    params.set_text("value", value)
+    let reply = db.dispatch("set_state", params.serde())?
+    if reply.get("error").is_some() {
+        fail DbError { message: "set_state failed: ${reply.serde()}" }
+    }
+}
+
+pub fn EmbeddedDb.read_settings_json(mut db: EmbeddedDb) -> (str, i64)
+    needs { hostdb.Engine } fails { DbError } {
+    let raw = db.get_state(SETTINGS_KEY)? ?? "{}"
+    let ver_str = db.get_state(SETTINGS_VERSION_KEY)? ?? "0"
+    let ver = std.num.parse_i64(ver_str.trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0
+    }
+    (raw, ver)
+}
+
+pub fn EmbeddedDb.save_settings_json(mut db: EmbeddedDb, next_json: str, expected_version: Option<i64>) -> Result<i64, i64>
+    needs { hostdb.Engine } fails { DbError } {
+    let (_, current) = db.read_settings_json()?
+    if expected_version is .Some(exp) && exp != current {
+        return .Err(current)
+    }
+    let next_ver = current + 1
+    db.set_state(SETTINGS_KEY, next_json)?
+    db.set_state(SETTINGS_VERSION_KEY, std.text.show(next_ver))?
+    .Ok(next_ver)
+}
+
+pub fn EmbeddedDb.clean_shutdown(db: EmbeddedDb) needs { hostdb.Sqlite } {
+    db.conn.attempt("PRAGMA wal_checkpoint(TRUNCATE);")
+    db.conn.close()
+}
+
+pub fn latest_schema_version() -> i64 {
+    hostdb.migrations.LATEST_SCHEMA_VERSION
+}

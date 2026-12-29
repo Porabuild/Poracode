@@ -1,0 +1,22 @@
+namespace hostd_desktop_ipc
+
+test "desktop ipc hello verification enforces version, role and constant-time token" {
+    provide { oscrypto.Native } {
+    let valid = "{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"main\",\"token\":\"secret-tok\"}"
+    assert verify_peer_hello(valid, "secret-tok")
+    assert !verify_peer_hello(valid, "wrong-tok")
+    let bad_ver = "{\"kind\":\"hello\",\"protocolVersion\":2,\"role\":\"main\",\"token\":\"secret-tok\"}"
+    assert !verify_peer_hello(bad_ver, "secret-tok")
+    let bad_role = "{\"kind\":\"hello\",\"protocolVersion\":1,\"role\":\"guest\",\"token\":\"secret-tok\"}"
+    assert !verify_peer_hello(bad_role, "secret-tok")
+    }
+}
+
+test "desktop ipc frame codec round-trips length and JSON kind" {
+    let encoded_opt = encode_json_frame("{\"kind\":\"ping\"}")
+    assert encoded_opt.is_some()
+    let .Some(encoded) = encoded_opt else { return }
+    assert encoded.len() == 5 + 15
+    assert encoded[4] == FRAME_KIND_JSON
+    assert std.bytes.load_u32_be(encoded, 0) == 15
+}

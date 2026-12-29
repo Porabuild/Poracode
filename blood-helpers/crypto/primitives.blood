@@ -1,6 +1,6 @@
 namespace oscrypto
 
-pub extern service Native {
+pub shareable extern service Native {
     fn digest(mode: u8, key: [u8], data: [u8], mut result: [u8]) -> i32 = "pc_digest"
     fn digest_file(file: i64, mut result: [u8]) -> i32 = "pc_digest_file"
     fn random(mut out: [u8]) -> i32 = "pc_random"

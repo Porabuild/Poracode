@@ -1,0 +1,94 @@
+namespace hostd_core
+
+test "hello payload matches wire contract and exact capability count" {
+    assert HELPER_NAME == "poracode-hostd"
+    assert HELPER_VERSION == "0.2.0"
+    assert PROTOCOL_VERSION == 1
+    assert REMOTE_PROTOCOL_VERSION == 17
+    assert supports_protocol(1)
+    assert !supports_protocol(2)
+    let caps = capabilities()
+    assert caps.len() == 39
+    assert caps[0] == "owner-lease-v1"
+    assert caps[38] == "upgrade-admission-v1"
+    let json = hello_json()
+    assert json.contains("\"helper\":\"poracode-hostd\"")
+    assert json.contains("\"remoteProtocolVersion\":17")
+    assert json.contains("\"ssh-transport-v1\"")
+}
+
+test "cli parser handles core modes and serve flags" {
+    assert (parse_args(["--hello"])?) is .Hello
+    assert (parse_args(["--tls-probe-stdio"])?) is .TlsProbeStdio
+    match parse_args(["--serve", "--root", "/tmp/x", "--port=4123", "--mint-pairing-token"])? {
+        .Serve(opts) => {
+            assert opts.root == .Some("/tmp/x")
+            assert opts.port == 4123
+            assert opts.port_explicit
+            assert opts.mint_pairing_token
+        },
+        _ => assert false
+    }
+    assert (try parse_args(["--serve"])).is_err()
+    assert (try parse_args(["--serve", "--root", "/tmp/x", "--port", "99999"])).is_err()
+    assert (try parse_args(["--read-schema-version"])).is_err()
+    assert (try parse_args(["--helper-plan-v1"])).is_err()
+    assert (parse_args(["--read-schema-version", "--database", "/tmp/a.sqlite"])?) is .ReadSchemaVersion { .. }
+    assert (parse_args(["--helper-plan-v1", "/tmp/res"])?) is .HelperPlanV1 { .. }
+}
+
+test "now_iso formats epoch and known timestamps" {
+    assert now_iso(0) == "1970-01-01T00:00:00.000Z"
+    assert now_iso(1735689600123) == "2025-01-01T00:00:00.123Z"
+}
+
+test "aead round-trips AES-GCM (12B and 16B IV), HKDF, ECDH and ECDSA" {
+    provide { CryptoNative } {
+    let key = Vec.filled<u8>(32, 7)
+    let iv12 = Vec.filled<u8>(12, 3)
+    let iv16 = Vec.filled<u8>(16, 9)
+    let aad = std.bytes.of_str("poracode-aad")
+    let pt = std.bytes.of_str("secret-payload")
+    let sealed12 = aes_gcm_seal(key, iv12, aad, pt)
+    assert sealed12.is_some()
+    let .Some(s12) = sealed12 else { return }
+    let opened12 = aes_gcm_open(key, iv12, aad, s12.ciphertext, s12.tag)
+    assert opened12.is_some()
+    let .Some(o12) = opened12 else { return }
+    assert std.bytes.eq(o12, pt)
+    let bad_tag = s12.tag.clone()
+    bad_tag[0] = bad_tag[0] ^ 1
+    assert aes_gcm_open(key, iv12, aad, s12.ciphertext, bad_tag).is_none()
+
+    let sealed16 = aes_gcm_seal(key, iv16, aad, pt)
+    assert sealed16.is_some()
+    let .Some(s16) = sealed16 else { return }
+    let opened16 = aes_gcm_open(key, iv16, aad, s16.ciphertext, s16.tag)
+    assert opened16.is_some()
+    let .Some(o16) = opened16 else { return }
+    assert std.bytes.eq(o16, pt)
+
+    let derived = hkdf_sha256(std.bytes.of_str("salt"), std.bytes.of_str("ikm"), std.bytes.of_str("info"), 32)
+    assert derived.is_some()
+    let .Some(dk) = derived else { return }
+    assert dk.len() == 32
+
+    let k1_opt = ecdsa_p256_gen()
+    let k2_opt = ecdsa_p256_gen()
+    assert k1_opt.is_some() && k2_opt.is_some()
+    let .Some(k1) = k1_opt else { return }
+    let .Some(k2) = k2_opt else { return }
+    let s1_opt = ecdh_p256(k1, k2.view_of()[0..65])
+    let s2_opt = ecdh_p256(k2, k1.view_of()[0..65])
+    assert s1_opt.is_some() && s2_opt.is_some()
+    let .Some(s1) = s1_opt else { return }
+    let .Some(s2) = s2_opt else { return }
+    assert std.bytes.eq(s1, s2)
+
+    let sig_opt = ecdsa_p256_sign(k1, pt)
+    assert sig_opt.is_some()
+    let .Some(sig) = sig_opt else { return }
+    assert ecdsa_p256_verify(k1.view_of()[0..65], pt, sig)
+    assert !ecdsa_p256_verify(k2.view_of()[0..65], pt, sig)
+    }
+}

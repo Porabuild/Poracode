@@ -1,0 +1,72 @@
+namespace hostd_db
+
+test "exclusive owner lease refuses concurrent owner and advances fencing epoch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-owner-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = std.path.join(tmp.path(), "owner")
+    let lease = OwnerLease.acquire(root, "default", 1735689600000, 1234)?
+    let first_epoch = lease.fencing_epoch
+    assert first_epoch == 1
+    assert std.sys.Fs.exists(std.path.join(root, OWNER_JSON_FILE))?
+    assert std.sys.Fs.exists(std.path.join(root, HOST_ROOT_MANIFEST_FILE))?
+
+    let second = try OwnerLease.acquire(root, "default", 1735689601000, 1235)
+    assert second.is_err()
+
+    lease.release()
+    assert !(std.sys.Fs.exists(std.path.join(root, OWNER_JSON_FILE))?)
+
+    let reacquired = OwnerLease.acquire(root, "default", 1735689602000, 1236)?
+    assert reacquired.fencing_epoch == 2
+    assert reacquired.owner_generation != lease.owner_generation
+    reacquired.release()
+    }
+}
+
+test "release_data_fence unlocks data db while owner lease stays held" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-fence-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let root = std.path.join(tmp.path(), "owner")
+    let lease = OwnerLease.acquire(root, "default", 1735689600000, 2234)?
+    let data_path = std.path.join(root, DATA_DB_FILE)
+    let owner_path = std.path.join(root, OWNER_DB_FILE)
+
+    // While held, both data fence and owner lease reject a second exclusive opener.
+    assert (try open_exclusive_lease(data_path, "probe-data")).is_err()
+    assert (try open_exclusive_lease(owner_path, "probe-owner")).is_err()
+
+    // Releasing the data fence unlocks data while keeping owner exclusively held.
+    lease.release_data_fence()
+    let data_probe = open_exclusive_lease(data_path, "probe-data")?
+    let _ = try { data_probe.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+    data_probe.close()
+    assert (try open_exclusive_lease(owner_path, "probe-owner")).is_err()
+
+    lease.release()
+    let owner_probe = open_exclusive_lease(owner_path, "probe-owner")?
+    let _ = try { owner_probe.batch("ROLLBACK")?; true } catch { hostdb.Fault { .. } => false }
+    owner_probe.close()
+    }
+}
+
+test "embedded hostdb opens migrated state.sqlite and persists settings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-db-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let db = EmbeddedDb.open(db_path)?
+    assert db.schema_version == latest_schema_version()
+    assert db.schema_version > 0
+
+    let saved = db.save_settings_json("{\"theme\":\"dark\"}", .Some(0))?
+    assert saved == .Ok(1)
+    let conflict = db.save_settings_json("{\"theme\":\"light\"}", .Some(0))?
+    assert conflict == .Err(1)
+    let (raw, ver) = db.read_settings_json()?
+    assert ver == 1
+    assert raw.contains("\"dark\"")
+    db.clean_shutdown()
+    }
+}

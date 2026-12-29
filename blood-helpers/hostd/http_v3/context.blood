@@ -1,0 +1,158 @@
+namespace hostd_http_v3
+
+pub struct ServerContext {
+    pub root: str
+    pub owner_generation: str
+    pub started_ms: u64
+    pub schema_version: i64
+    pub tls_enabled: bool
+    pub host_mode: str
+    pub app_version: str
+    pub http_base_url: str
+    pub ws_base_url: str
+    pub hook_secret: Option<str>
+    pub helpers_json: str
+    pub desktop_id: str
+    pub label: str
+    pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
+    pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
+    pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+    pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
+    pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
+    pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+}
+
+pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
+    ServerContext {
+        root: ctx.root.clone(),
+        owner_generation: ctx.owner_generation.clone(),
+        started_ms: ctx.started_ms,
+        schema_version: ctx.schema_version,
+        tls_enabled: ctx.tls_enabled,
+        host_mode: ctx.host_mode.clone(),
+        app_version: ctx.app_version.clone(),
+        http_base_url: ctx.http_base_url.clone(),
+        ws_base_url: ctx.ws_base_url.clone(),
+        hook_secret: ctx.hook_secret.clone(),
+        helpers_json: ctx.helpers_json.clone(),
+        desktop_id: ctx.desktop_id.clone(),
+        label: ctx.label.clone(),
+        requests_total: ctx.requests_total.share(),
+        ws_active: ctx.ws_active.share(),
+        shutdown: ctx.shutdown.share(),
+        auth: ctx.auth.share(),
+        bus: ctx.bus.share(),
+        db: ctx.db.share(),
+    }
+}
+
+pub fn ServerContext.release(move ctx: ServerContext) {
+    std.sync.Shared.release_mutex(move ctx.requests_total)
+    std.sync.Shared.release_mutex(move ctx.ws_active)
+    std.sync.Shared.release_mutex(move ctx.shutdown)
+    std.sync.Shared.release_mutex(move ctx.auth)
+    std.sync.Shared.release_mutex(move ctx.bus)
+    std.sync.Shared.release_mutex(move ctx.db)
+}
+
+priv fn push_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {
+    out.push_byte(91)
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(44) }
+        out.push_str(hostd_core.json_escape(items[i]))
+    }
+    out.push_byte(93)
+}
+
+pub fn environment_descriptor_json(ctx: ServerContext) -> str {
+    let event_epoch = ""
+    let event_seq: u64 = 0
+    ctx.bus.with_mutex { mut b => {
+        event_epoch = b.remote_epoch.clone()
+        event_seq = b.remote_current_seq()
+    } }
+    let out = std.bytes.Bytes.with_capacity(32768)
+    out.push_str("{\"protocolVersion\":${hostd_core.REMOTE_PROTOCOL_VERSION},\"toolPresentation\":${hostd_generated.CLIENT_TOOL_PRESENTATION_CATALOG}")
+    out.push_str(",\"kind\":${hostd_core.json_escape(hostd_core.HELPER_NAME)},\"runtime\":${hostd_core.json_escape(hostd_core.HELPER_NAME)}")
+    out.push_str(",\"hostMode\":${hostd_core.json_escape(ctx.host_mode)},\"desktopId\":${hostd_core.json_escape(ctx.desktop_id)}")
+    out.push_str(",\"label\":${hostd_core.json_escape(ctx.label)},\"appVersion\":${hostd_core.json_escape(ctx.app_version)}")
+    out.push_str(",\"helperVersion\":${hostd_core.json_escape(hostd_core.HELPER_VERSION)},\"platform\":${hostd_core.json_escape(hostd_core.platform_name())},\"arch\":${hostd_core.json_escape(hostd_core.arch_name())}")
+    out.push_str(",\"auth\":{\"policy\":\"remote-reachable\",\"bootstrapMethods\":[\"one-time-token\"],\"sessionMethods\":[\"bearer-access-token\"],\"scopes\":")
+    push_str_array(mut out, hostd_transport.operator_scopes())
+    out.push_str("},\"endpoints\":{\"httpBaseUrl\":${hostd_core.json_escape(ctx.http_base_url)},\"wsBaseUrl\":${hostd_core.json_escape(ctx.ws_base_url)}}")
+    out.push_str(",\"capabilities\":{\"boundedReads\":{\"versions\":[1]},\"threadConversationReads\":{\"versions\":[1]},\"conversationSearch\":{\"versions\":[1]},\"historyDetails\":{\"versions\":[1]},\"threadHistoryResume\":{\"versions\":[1]},\"conversationSnapshots\":{\"versions\":[1]},\"threadForks\":{\"versions\":[1]},\"deviceWorkspace\":{\"versions\":[1]},\"sessionImport\":{\"versions\":[1]},\"memoryCatalog\":{\"versions\":[1]},\"threadTransfer\":{\"versions\":[1],\"carriesCrew\":true},\"terminalCursorSync\":{\"versions\":[1,2]},\"terminalInput\":{\"versions\":[1]},\"catalogMutations\":{\"versions\":[1]},\"flatThreadReorder\":{\"versions\":[1]},\"boundedCatalogChanges\":{\"versions\":[1]},\"threadLaunchMetadata\":{\"versions\":[1]},\"threadRuntimeSelection\":{\"versions\":[1]},\"projectCommandResults\":{\"versions\":[1]},\"bulkThreadRemoval\":{\"versions\":[1]},\"automationOptions\":{\"versions\":[1]},\"runtimeHistoryNotices\":{\"versions\":[1]},\"pushRouting\":{\"versions\":[1]}}")
+    out.push_str(",\"hostdCapabilities\":")
+    push_str_array(mut out, hostd_core.capabilities())
+    out.push_str(",\"eventEpoch\":${hostd_core.json_escape(event_epoch)},\"eventSeq\":$event_seq,\"schemaVersion\":${ctx.schema_version}}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn metrics_json(ctx: ServerContext, now_ms: u64) -> str {
+    let uptime_ms = now_ms.saturating_sub(ctx.started_ms)
+    let reqs = ctx.requests_total.with_mutex { mut a => a }
+    let ws = ctx.ws_active.with_mutex { mut a => a }
+    let retained: u64 = 0
+    let last_seq: u64 = 0
+    ctx.bus.with_mutex { mut b => {
+        retained = b.entries.len()
+        last_seq = b.current_seq()
+    } }
+    let up_sec = uptime_ms / 1000
+    "{\"ok\":true,\"uptimeMs\":$uptime_ms,\"ownerGeneration\":${hostd_core.json_escape(ctx.owner_generation)},\"requestsTotal\":$reqs,\"helpers\":${ctx.helpers_json},\"schemaVersion\":${ctx.schema_version},\"dbSchemaVersion\":${ctx.schema_version},\"activeWebSocketConnections\":$ws,\"websocketConnections\":$ws,\"wsConnections\":$ws,\"process\":{\"uptimeSeconds\":$up_sec,\"rssBytes\":0,\"heapUsedBytes\":0},\"remote\":{\"activeWebSocketClients\":$ws,\"eventBufferEntries\":$retained,\"lastEventSeq\":$last_seq}}"
+}
+
+pub fn handle_oauth_token(ctx: ServerContext, req: hostd_transport.HttpRequest, now_ms: u64) -> hostd_transport.HttpResponse
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let body_text = std.text.from_utf8(req.body) catch {
+        std.Malformed { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid UTF-8 body", req.keep_alive)
+    }
+    let grant = ""
+    let pairing_tok = ""
+    let refresh_tok = ""
+    let ctype = std.text.ascii_lower_str(req.header("content-type") ?? "")
+    if ctype.contains("application/json") || body_text.trim().starts_with("{") {
+        let doc = wire.parse(std.bytes.of_str(body_text)) catch {
+            std.json.Bad { .. } => return hostd_transport.error_response(400, "bad_request", "Invalid JSON body", req.keep_alive)
+        }
+        grant = wire.string(doc, "grantType")
+        if grant.is_empty() { grant = wire.string(doc, "grant_type") }
+        pairing_tok = wire.string(doc, "credential")
+        if pairing_tok.is_empty() { pairing_tok = wire.string(doc, "pairingToken") }
+        if pairing_tok.is_empty() { pairing_tok = wire.string(doc, "token") }
+        if pairing_tok.is_empty() { pairing_tok = wire.string(doc, "pairing_token") }
+        refresh_tok = wire.string(doc, "refreshToken")
+        if refresh_tok.is_empty() { refresh_tok = wire.string(doc, "refresh_token") }
+    } else {
+        for pair in body_text.split("&") {
+            let eq = pair.find("=") catch { NotFound { .. } => continue }
+            let k = pair[0..eq].clone()
+            let v = hostd_transport.percent_decode(pair[eq + 1..pair.len()].clone()) ?? ""
+            if k == "grant_type" || k == "grantType" { grant = v }
+            else if k == "credential" || k == "pairing_token" || k == "pairingToken" { pairing_tok = v }
+            else if k == "refresh_token" || k == "refreshToken" { refresh_tok = v }
+        }
+    }
+    let exchanged: Result<hostd_transport.TokenExchange, hostd_transport.AuthError> = ctx.auth.with_mutex { mut a => {
+        if grant == "pairing-token" {
+            try a.exchange_pairing(pairing_tok, now_ms)
+        } else if grant == "refresh_token" || grant == "refresh-token" {
+            try a.rotate_refresh(refresh_tok, now_ms)
+        } else {
+            .Err(hostd_transport.AuthError { status: 400, code: "unsupported_grant_type", message: "Unsupported grant type." })
+        }
+    } }
+    match exchanged {
+        .Ok(ex) => {
+            let scope_arr = std.bytes.Bytes.new()
+            for i in 0..ex.scopes.len() {
+                if i > 0 { scope_arr.push_byte(44) }
+                scope_arr.push_str(hostd_core.json_escape(ex.scopes[i]))
+            }
+            let scopes_json = std.bytes.Bytes.into_str_lossy(move scope_arr)
+            let exp_at = hostd_core.json_escape(hostd_core.now_iso(now_ms + ex.expires_in * 1000))
+            let json = "{\"tokenType\":\"Bearer\",\"accessToken\":${hostd_core.json_escape(ex.access_token)},\"refreshToken\":${hostd_core.json_escape(ex.refresh_token)},\"expiresAt\":$exp_at,\"expiresIn\":${ex.expires_in},\"sessionId\":${hostd_core.json_escape(ex.session_id)},\"scopes\":[$scopes_json]}"
+            hostd_transport.json_response(200, json, req.keep_alive)
+        },
+        .Err(err) => hostd_transport.error_response(err.status, err.code, err.message, req.keep_alive)
+    }
+}

@@ -1,0 +1,374 @@
+namespace hostd_transport
+
+pub struct AuthError {
+    pub status: u64
+    pub code: str
+    pub message: str
+}
+
+priv fn auth_err(status: u64, code: str, message: str) -> AuthError {
+    AuthError { status, code: code.clone(), message: message.clone() }
+}
+
+pub fn AuthStoreData.new(root: str) -> AuthStoreData needs { std.sys.Fs } {
+    let path = std.path.join(root, AUTH_FILE_NAME)
+    let store = AuthStoreData { path }
+    store.load_if_present()
+    store
+}
+
+priv fn AuthStoreData.load_if_present(mut s: AuthStoreData) needs { std.sys.Fs } {
+    let raw = hostd_core.read_private_text(s.path, 4194304) ?? return
+    let doc = (try wire.document(std.bytes.of_str(raw), .LastWins)).ok() ?? return
+    let root = doc.root()
+    if !root.is_object() { return }
+    if root.get("accessSessions") is .Some(arr) {
+        let it = arr.elems()
+        while it.next(arr) is .Some(item) {
+            let id = if item.get("id") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let th = if item.get("tokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
+            if id.is_empty() || th.is_empty() { continue }
+            let scopes = read_str_list(item, "scopes")
+            let rth = if item.get("refreshTokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
+            s.sessions.push(AuthSession {
+                id, token_hash: th, scopes,
+                issued_at_ms: node_u64(item, "issuedAtMs") ?? 0,
+                expires_at_ms: node_u64(item, "expiresAtMs") ?? 0,
+                last_connected_at_ms: node_u64(item, "lastConnectedAtMs"),
+                refresh_token_hash: if rth.is_empty() { .None } else { .Some(rth) },
+                refresh_expires_at_ms: node_u64(item, "refreshExpiresAtMs"),
+                ephemeral: node_bool(item, "ephemeral") == .Some(true),
+            })
+        }
+    }
+    if root.get("revokedTokenHashes") is .Some(arr) {
+        let it = arr.elems()
+        while it.next(arr) is .Some(item) {
+            let th = if item.get("tokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
+            if !th.is_empty() {
+                s.revoked.push(RevokedToken { token_hash: th, expires_at_ms: node_u64(item, "expiresAtMs") ?? 0 })
+            }
+        }
+    }
+    if root.get("rotatedRefreshHashes") is .Some(arr) {
+        let it = arr.elems()
+        while it.next(arr) is .Some(item) {
+            let th = if item.get("tokenHash") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let sid = if item.get("sessionId") is .Some(v) { v.as_str() ?? "" } else { "" }
+            if !th.is_empty() && !sid.is_empty() {
+                s.rotated.push(RotatedRefresh { token_hash: th, session_id: sid, expires_at_ms: node_u64(item, "expiresAtMs") ?? 0 })
+            }
+        }
+    }
+}
+
+priv fn node_u64(obj: std.json.DocNode, key: str) -> Option<u64> {
+    let .Some(v) = obj.get(key) else { return .None }
+    v.as_u64()
+}
+
+priv fn node_bool(obj: std.json.DocNode, key: str) -> Option<bool> {
+    let .Some(v) = obj.get(key) else { return .None }
+    v.as_bool()
+}
+
+priv fn read_str_list(obj: std.json.DocNode, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if obj.get(key) is .Some(arr) {
+        let it = arr.elems()
+        while it.next(arr) is .Some(item) {
+            if item.as_str() is .Some(v) { out.push(v) }
+        }
+    }
+    out
+}
+
+pub fn AuthStoreData.persist(s: AuthStoreData) needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("{\"accessSessions\":[")
+    let wrote = false
+    for sess in s.sessions {
+        if sess.ephemeral { continue }
+        if wrote { out.push_byte(44) }
+        wrote = true
+        out.push_str("{\"id\":${hostd_core.json_escape(sess.id)},\"tokenHash\":${hostd_core.json_escape(sess.token_hash)},\"scopes\":[")
+        for j in 0..sess.scopes.len() {
+            if j > 0 { out.push_byte(44) }
+            out.push_str(hostd_core.json_escape(sess.scopes[j]))
+        }
+        out.push_str("],\"issuedAtMs\":${sess.issued_at_ms},\"expiresAtMs\":${sess.expires_at_ms}")
+        if sess.last_connected_at_ms is .Some(t) { out.push_str(",\"lastConnectedAtMs\":$t") }
+        if sess.refresh_token_hash is .Some(r) { out.push_str(",\"refreshTokenHash\":${hostd_core.json_escape(r)}") }
+        if sess.refresh_expires_at_ms is .Some(e) { out.push_str(",\"refreshExpiresAtMs\":$e") }
+        out.push_byte(125)
+    }
+    out.push_str("],\"revokedTokenHashes\":[")
+    for i in 0..s.revoked.len() {
+        if i > 0 { out.push_byte(44) }
+        let r = s.revoked[i]
+        out.push_str("{\"tokenHash\":${hostd_core.json_escape(r.token_hash)},\"expiresAtMs\":${r.expires_at_ms}}")
+    }
+    out.push_str("],\"rotatedRefreshHashes\":[")
+    for i in 0..s.rotated.len() {
+        if i > 0 { out.push_byte(44) }
+        let r = s.rotated[i]
+        out.push_str("{\"tokenHash\":${hostd_core.json_escape(r.token_hash)},\"sessionId\":${hostd_core.json_escape(r.session_id)},\"expiresAtMs\":${r.expires_at_ms}}")
+    }
+    out.push_str("],\"pairingCredentials\":[]}\n")
+    let _ = try { hostd_core.replace_private_file(s.path, out)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn AuthStoreData.mint_pairing(mut s: AuthStoreData, scopes: Vec<str>, label: Option<str>, now_ms: u64, session_ttl_ms: Option<u64>) -> str
+    needs { oscrypto.Native } {
+    let token = random_token("pair_")
+    let id = oscrypto.uuid() ?? "pair-$now_ms"
+    s.pairings.push(PairingRecord {
+        id,
+        token_hash: sha256_hex(token),
+        scopes: scopes.clone(),
+        label: label.clone(),
+        expires_at_ms: now_ms + PAIRING_TTL_MS,
+        session_ttl_ms,
+    })
+    token
+}
+
+pub fn AuthStoreData.exchange_pairing(mut s: AuthStoreData, raw_token: str, now_ms: u64) -> TokenExchange
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { AuthError } {
+    let presented_hash = sha256_hex(raw_token)
+    let found_idx: Option<u64> = .None
+    for i in 0..s.pairings.len() {
+        if constant_eq(s.pairings[i].token_hash, presented_hash) {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found_idx else { fail auth_err(401, "invalid_pairing_token", "Invalid pairing token.") }
+    let pair = s.pairings[idx].clone()
+    let kept_p: Vec<PairingRecord> = []
+    for i in 0..s.pairings.len() {
+        if i != idx { kept_p.push(s.pairings[i].clone()) }
+    }
+    s.pairings = kept_p
+    if now_ms >= pair.expires_at_ms {
+        fail auth_err(401, "invalid_pairing_token", "Pairing token expired.")
+    }
+    let access = random_token("pc_at_")
+    let refresh = random_token("pc_rt_")
+    let session_id = oscrypto.uuid() ?? "sess-$now_ms"
+    let ttl = pair.session_ttl_ms ?? ACCESS_TTL_MS
+    s.sessions.push(AuthSession {
+        id: session_id.clone(),
+        token_hash: sha256_hex(access),
+        scopes: pair.scopes.clone(),
+        issued_at_ms: now_ms,
+        expires_at_ms: now_ms + ttl,
+        refresh_token_hash: .Some(sha256_hex(refresh)),
+        refresh_expires_at_ms: .Some(now_ms + REFRESH_TTL_MS),
+        ephemeral: pair.ephemeral,
+    })
+    s.persist()
+    TokenExchange { session_id, access_token: access, refresh_token: refresh, expires_in: ttl / 1000, scopes: pair.scopes }
+}
+
+pub fn AuthStoreData.rotate_refresh(mut s: AuthStoreData, raw_refresh: str, now_ms: u64) -> TokenExchange
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } fails { AuthError } {
+    let presented_hash = sha256_hex(raw_refresh)
+    // Check live session refresh token.
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].refresh_token_hash is .Some(cur_hash) {
+            if constant_eq(cur_hash, presented_hash) {
+                let exp = s.sessions[i].refresh_expires_at_ms ?? 0
+                if now_ms >= exp {
+                    let sid = s.sessions[i].id.clone()
+                    s.revoke_session(sid, now_ms)
+                    fail auth_err(401, "invalid_refresh_token", "Refresh token expired.")
+                }
+                let new_access = random_token("pc_at_")
+                let new_refresh = random_token("pc_rt_")
+                let new_access_hash = sha256_hex(new_access)
+                let new_refresh_hash = sha256_hex(new_refresh)
+                let sid = s.sessions[i].id.clone()
+                let scopes = s.sessions[i].scopes.clone()
+                // Rotating a successor closes any predecessor replay-grace entry it anchored.
+                let kept_grace: Vec<ReplayGrace> = []
+                for g in s.replay_grace {
+                    if !constant_eq(g.successor_refresh_hash, presented_hash) {
+                        kept_grace.push(g.clone())
+                    }
+                }
+                s.replay_grace = kept_grace
+                s.rotated.push(RotatedRefresh {
+                    token_hash: presented_hash.clone(),
+                    session_id: sid.clone(),
+                    expires_at_ms: now_ms + REFRESH_TTL_MS,
+                })
+                s.replay_grace.push(ReplayGrace {
+                    presented_hash,
+                    session_id: sid.clone(),
+                    successor_token_hash: new_access_hash.clone(),
+                    successor_refresh_hash: new_refresh_hash.clone(),
+                    rotated_at_ms: now_ms,
+                })
+                s.sessions[i].token_hash = new_access_hash
+                s.sessions[i].expires_at_ms = now_ms + ACCESS_TTL_MS
+                s.sessions[i].refresh_token_hash = .Some(new_refresh_hash)
+                s.sessions[i].refresh_expires_at_ms = .Some(now_ms + REFRESH_TTL_MS)
+                s.persist()
+                return TokenExchange {
+                    session_id: sid, access_token: new_access, refresh_token: new_refresh,
+                    expires_in: ACCESS_TTL_MS / 1000, scopes,
+                }
+            }
+        }
+    }
+    // Check rotated history: reuse outside untouched 24h replay grace revokes family!
+    for rot in s.rotated {
+        if constant_eq(rot.token_hash, presented_hash) {
+            for gi in 0..s.replay_grace.len() {
+                if constant_eq(s.replay_grace[gi].presented_hash, presented_hash) && now_ms < s.replay_grace[gi].rotated_at_ms + REFRESH_REPLAY_GRACE_MS {
+                    // Within 24h replay grace: re-issue fresh pair, keep original rotated_at_ms clock,
+                    // and point successor hashes at the newly issued pair.
+                    let sid = s.replay_grace[gi].session_id.clone()
+                    for j in 0..s.sessions.len() {
+                        if s.sessions[j].id == sid {
+                            let new_access = random_token("pc_at_")
+                            let new_refresh = random_token("pc_rt_")
+                            let new_access_hash = sha256_hex(new_access)
+                            let new_refresh_hash = sha256_hex(new_refresh)
+                            let prev_rt_opt = s.sessions[j].refresh_token_hash.clone()
+                            if prev_rt_opt is .Some(prev_rt) {
+                                s.rotated.push(RotatedRefresh {
+                                    token_hash: prev_rt,
+                                    session_id: sid.clone(),
+                                    expires_at_ms: now_ms + REFRESH_TTL_MS,
+                                })
+                            }
+                            s.sessions[j].token_hash = new_access_hash.clone()
+                            s.sessions[j].expires_at_ms = now_ms + ACCESS_TTL_MS
+                            s.sessions[j].refresh_token_hash = .Some(new_refresh_hash.clone())
+                            s.sessions[j].refresh_expires_at_ms = .Some(now_ms + REFRESH_TTL_MS)
+                            s.replay_grace[gi].successor_token_hash = new_access_hash
+                            s.replay_grace[gi].successor_refresh_hash = new_refresh_hash
+                            let scopes = s.sessions[j].scopes.clone()
+                            s.persist()
+                            return TokenExchange {
+                                session_id: sid, access_token: new_access, refresh_token: new_refresh,
+                                expires_in: ACCESS_TTL_MS / 1000, scopes,
+                            }
+                        }
+                    }
+                }
+            }
+            s.revoke_session(rot.session_id.clone(), now_ms)
+            fail auth_err(401, "invalid_refresh_token", "Refresh token reuse detected; session revoked.")
+        }
+    }
+    fail auth_err(401, "invalid_refresh_token", "Invalid refresh token.")
+}
+
+pub fn AuthStoreData.verify_access(mut s: AuthStoreData, raw_token: str, now_ms: u64) -> Option<(str, Vec<str>)>
+    needs { oscrypto.Native } {
+    let presented_hash = sha256_hex(raw_token)
+    for rev in s.revoked {
+        if constant_eq(rev.token_hash, presented_hash) { return .None }
+    }
+    for i in 0..s.sessions.len() {
+        if constant_eq(s.sessions[i].token_hash, presented_hash) {
+            if now_ms >= s.sessions[i].expires_at_ms { return .None }
+            s.sessions[i].last_connected_at_ms = .Some(now_ms)
+            // Any use of a successor access token ends replay grace for its predecessor.
+            let kept: Vec<ReplayGrace> = []
+            for g in s.replay_grace {
+                if !constant_eq(g.successor_token_hash, presented_hash) { kept.push(g.clone()) }
+            }
+            s.replay_grace = kept
+            return .Some((s.sessions[i].id.clone(), s.sessions[i].scopes.clone()))
+        }
+    }
+    .None
+}
+
+pub fn AuthStoreData.revoke_session(mut s: AuthStoreData, session_id: str, now_ms: u64) -> bool
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative } {
+    let removed = false
+    let kept: Vec<AuthSession> = []
+    for sess in s.sessions {
+        if sess.id == session_id {
+            s.revoked.push(RevokedToken { token_hash: sess.token_hash.clone(), expires_at_ms: std.num.max(sess.expires_at_ms, now_ms + ACCESS_TTL_MS) })
+            removed = true
+        } else {
+            kept.push(sess.clone())
+        }
+    }
+    s.sessions = kept
+    if removed {
+        let kept_grace: Vec<ReplayGrace> = []
+        for g in s.replay_grace {
+            if g.session_id != session_id { kept_grace.push(g.clone()) }
+        }
+        s.replay_grace = kept_grace
+        let kept_tickets: Vec<WsTicket> = []
+        for t in s.tickets {
+            if t.session_id != session_id { kept_tickets.push(t.clone()) }
+        }
+        s.tickets = kept_tickets
+        if !s.revoked_session_ids.contains(session_id) { s.revoked_session_ids.push(session_id.clone()) }
+        s.persist()
+    }
+    removed
+}
+
+pub fn AuthStoreData.mint_ws_ticket(mut s: AuthStoreData, session_id: str, now_ms: u64) -> str
+    needs { oscrypto.Native } {
+    let ticket = random_token("pc_ws_")
+    s.tickets.push(WsTicket { token: ticket.clone(), session_id: session_id.clone(), expires_at_ms: now_ms + WS_TICKET_TTL_MS })
+    ticket
+}
+
+pub fn AuthStoreData.consume_ws_ticket(mut s: AuthStoreData, raw_ticket: str, now_ms: u64) -> Option<str>
+    needs { oscrypto.Native } {
+    let found: Option<u64> = .None
+    for i in 0..s.tickets.len() {
+        if constant_eq(s.tickets[i].token, raw_ticket) {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found else { return .None }
+    let t = s.tickets[idx].clone()
+    let kept_t: Vec<WsTicket> = []
+    for i in 0..s.tickets.len() {
+        if i != idx { kept_t.push(s.tickets[i].clone()) }
+    }
+    s.tickets = kept_t
+    if now_ms >= t.expires_at_ms { return .None }
+    if s.revoked_session_ids.contains(t.session_id) { return .None }
+    .Some(t.session_id)
+}
+
+pub fn AuthStoreData.is_session_revoked(s: AuthStoreData, session_id: str) -> bool {
+    s.revoked_session_ids.contains(session_id)
+}
+
+pub fn AuthStoreData.list_sessions_json(s: AuthStoreData) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"sessions\":[")
+    for i in 0..s.sessions.len() {
+        if i > 0 { out.push_byte(44) }
+        let sess = s.sessions[i]
+        out.push_str("{\"id\":${hostd_core.json_escape(sess.id)},\"scopes\":[")
+        for j in 0..sess.scopes.len() {
+            if j > 0 { out.push_byte(44) }
+            out.push_str(hostd_core.json_escape(sess.scopes[j]))
+        }
+        let connected_str = if sess.last_connected_at_ms.is_some() { "true" } else { "false" }
+        out.push_str("],\"issuedAt\":${hostd_core.json_escape(hostd_core.now_iso(sess.issued_at_ms))},\"expiresAt\":${hostd_core.json_escape(hostd_core.now_iso(sess.expires_at_ms))},\"connected\":$connected_str")
+        if sess.last_connected_at_ms is .Some(t) {
+            out.push_str(",\"lastConnectedAt\":${hostd_core.json_escape(hostd_core.now_iso(t))}")
+        }
+        out.push_byte(125)
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}

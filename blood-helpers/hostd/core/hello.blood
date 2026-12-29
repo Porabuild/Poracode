@@ -1,0 +1,125 @@
+namespace hostd_core
+
+pub const HELPER_NAME: str = "poracode-hostd"
+pub const HELPER_VERSION: str = "0.2.0"
+pub const PROTOCOL_VERSION: u64 = 1
+pub const AGENT_EVENT_PROTOCOL_VERSION: u64 = 1
+pub const MIN_AGENT_EVENT_PROTOCOL_VERSION: u64 = 1
+pub const REMOTE_PROTOCOL_VERSION: u64 = 17
+
+pub fn capabilities() -> Vec<str> {
+    [
+        "owner-lease-v1",
+        "data-fence-v1",
+        "http-ops-v1",
+        "helper-supervisor-v1",
+        "embedded-hostdb-v1",
+        "remote-http-v1",
+        "remote-ws-v1",
+        "static-web-v1",
+        "remote-env-v1",
+        "managed-stdio-v2",
+        "remote-ws-replay-v1",
+        "ssh-transport-v1",
+        "provider-registry-v1",
+        "supervisor-requests-v1",
+        "forge-http-v1",
+        "pr-watch-v1",
+        "push-gateway-v1",
+        "device-hub-v1",
+        "windows-setup-v1",
+        "runtime-download-v1",
+        "device-preview-v1",
+        "usage-http-v1",
+        "acp-rpc-v1",
+        "dev-servers-v1",
+        "image-preview-store-v1",
+        "muse-rpc-v1",
+        "mdns-v1",
+        "pi-rpc-v1",
+        "plugin-artwork-v1",
+        "image-variant-store-v1",
+        "child-media-v1",
+        "local-image-v1",
+        "plugin-digest-v1",
+        "loopback-proxy-v1",
+        "wsl-staging-v1",
+        "remote-http-bridge-v1",
+        "local-image-thumb-v1",
+        "ssh-environment-v1",
+        "upgrade-admission-v1",
+    ]
+}
+
+pub fn platform_name() -> str { wire.platform() }
+
+pub fn arch_name() -> str { wire.arch() }
+
+pub fn json_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    let .Some(v) = obj.get_view(key) else { return .None }
+    v.as_bool()
+}
+
+pub fn json_u64(obj: std.json.Value, key: str) -> Option<u64> {
+    let .Some(v) = obj.get_view(key) else { return .None }
+    v.as_u64()
+}
+
+pub fn now_unix_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns, 0i64).to_u64() / 1000000u64
+}
+
+pub fn json_escape(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len() + 2)
+    out.push_byte(34)
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        match b {
+            34 => out.push_str("\\\""),
+            92 => out.push_str("\\\\"),
+            8 => out.push_str("\\b"),
+            12 => out.push_str("\\f"),
+            10 => out.push_str("\\n"),
+            13 => out.push_str("\\r"),
+            9 => out.push_str("\\t"),
+            _ => {
+                if b < 32 {
+                    out.push_str("\\u00")
+                    out.push_hex(b.to_u64(), 2, .Lower)
+                } else {
+                    out.push_byte(b)
+                }
+            }
+        }
+    }
+    out.push_byte(34)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn hello_json() -> str {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("{\"arch\":")
+    out.push_str(json_escape(arch_name()))
+    out.push_str(",\"capabilities\":[")
+    let caps = capabilities()
+    for i in 0..caps.len() {
+        if i > 0 { out.push_byte(44) }
+        out.push_str(json_escape(caps[i]))
+    }
+    out.push_str("],\"helper\":")
+    out.push_str(json_escape(HELPER_NAME))
+    out.push_str(",\"helperVersion\":")
+    out.push_str(json_escape(HELPER_VERSION))
+    out.push_str(",\"platform\":")
+    out.push_str(json_escape(platform_name()))
+    out.push_str(",\"protocolVersion\":")
+    out.push_u64(PROTOCOL_VERSION)
+    out.push_str(",\"remoteProtocolVersion\":")
+    out.push_u64(REMOTE_PROTOCOL_VERSION)
+    out.push_byte(125)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn supports_protocol(version: u64) -> bool {
+    version == PROTOCOL_VERSION
+}

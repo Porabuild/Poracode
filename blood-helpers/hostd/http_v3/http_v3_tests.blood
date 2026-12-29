@@ -1,0 +1,40 @@
+namespace hostd_http_v3
+
+test "environment descriptor reports protocol version 17 and desktopId" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    let tmp = std.r#test.TempDir.with_prefix("hostd-v3-")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let db_path = std.path.join(tmp.path(), "state.sqlite")
+    let ctx = ServerContext {
+        root: tmp.path(),
+        owner_generation: "gen-1",
+        started_ms: 1000,
+        schema_version: hostd_db.latest_schema_version(),
+        tls_enabled: false,
+        host_mode: "helper",
+        app_version: "0.2.0",
+        http_base_url: "http://127.0.0.1:0",
+        ws_base_url: "ws://127.0.0.1:0/ws",
+        hook_secret: .None,
+        helpers_json: "{}",
+        desktop_id: "desk-abc",
+        label: "Poracode hostd",
+        requests_total: std.sync.Shared.new_mutex<u64>(0),
+        ws_active: std.sync.Shared.new_mutex<u64>(0),
+        shutdown: std.sync.Shared.new_mutex<bool>(false),
+        auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp.path())),
+        bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
+        db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
+    }
+    let desc = environment_descriptor_json(ctx)
+    ctx.db.with_mutex { mut d => d.clean_shutdown() }
+    ServerContext.release(move ctx)
+    assert desc.contains("\"protocolVersion\":17")
+    assert desc.contains("\"desktopId\":\"desk-abc\"")
+    assert desc.contains("\"kind\":\"poracode-hostd\"")
+    assert desc.contains("\"toolPresentation\":{")
+    assert desc.contains("\"capabilities\":{\"boundedReads\":{\"versions\":[1]}")
+    assert desc.contains("\"owner-lease-v1\"")
+    assert desc.contains("\"auth\":{\"policy\":\"remote-reachable\"")
+    }
+}

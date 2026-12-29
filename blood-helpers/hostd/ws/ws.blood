@@ -1,0 +1,154 @@
+namespace hostd_ws
+
+pub fn serve_ws_connection(
+    conn: hostd_transport.Conn,
+    req: hostd_transport.HttpRequest,
+    session_id: str,
+    bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>,
+    auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>,
+    active_ws: std.sync.Shared<std.sync.Mutex<u64>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let key = req.header("sec-websocket-key") ?? ""
+    let .Some(handshake) = accept_header(key) else {
+        let _ = hostd_transport.write_response(conn, hostd_transport.error_response(400, "bad_request", "Missing Sec-WebSocket-Key", false))
+        conn.close()
+        return
+    }
+    if !conn.write_all(std.bytes.of_str(handshake)) {
+        conn.close()
+        return
+    }
+    active_ws.with_mutex { mut a => { a = a + 1 } }
+    defer {
+        active_ws.with_mutex { mut a => { a = a.saturating_sub(1) } }
+        conn.close()
+    }
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 50)
+
+    let epoch = ""
+    let last_seq: u64 = 0
+    let replay_frames: Vec<str> = []
+    let after_raw = req.query_param("afterSeq")
+    let req_epoch = req.query_param("epoch")
+    bus.with_mutex { mut b => {
+        epoch = b.remote_epoch.clone()
+        last_seq = b.remote_current_seq()
+        let ready = "{\"type\":\"ready\",\"seq\":$last_seq,\"epoch\":${hostd_core.json_escape(epoch)}}"
+        replay_frames.push(ready)
+        if after_raw is .Some(raw_seq) {
+            let parsed = std.num.parse_u64(raw_seq) catch { std.Malformed { .. } | std.Overflow { .. } => u64.MAX }
+            match b.remote_replay_after(parsed, req_epoch ?? "") {
+                .Replay(events) => {
+                    for ev in events {
+                        replay_frames.push(ev.to_ws_frame_json())
+                    }
+                },
+                .ResyncRequired { current_seq, epoch: cur_epoch } => {
+                    replay_frames.push("{\"type\":\"resync-required\",\"seq\":$current_seq,\"epoch\":${hostd_core.json_escape(cur_epoch)}}")
+                }
+            }
+        }
+    } }
+    for frame in replay_frames {
+        if !conn.write_all(encode_text(frame)) { return }
+    }
+
+    let recv_buf = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(4096, 0)
+    let closed = false
+    while !closed {
+        if (shutdown.with_mutex { mut s => s }) {
+            let _ = conn.write_all(encode_close(CLOSE_GOING_AWAY, "shutdown"))
+            return
+        }
+        let revoked = auth.with_mutex { mut a => a.is_session_revoked(session_id) }
+        if revoked {
+            let _ = conn.write_all(encode_close(CLOSE_POLICY_VIOLATION, "session revoked"))
+            return
+        }
+        // Flush any newly published EventBus events.
+        let pending: Vec<str> = []
+        bus.with_mutex { mut b => {
+            if b.remote_current_seq() > last_seq {
+                match b.remote_replay_after(last_seq, epoch) {
+                    .Replay(events) => {
+                        for ev in events {
+                            pending.push(ev.to_ws_frame_json())
+                            last_seq = ev.seq
+                        }
+                    },
+                    .ResyncRequired { current_seq, epoch: cur_epoch } => {
+                        pending.push("{\"type\":\"resync-required\",\"seq\":$current_seq,\"epoch\":${hostd_core.json_escape(cur_epoch)}}")
+                        last_seq = current_seq
+                        epoch = cur_epoch
+                    }
+                }
+            }
+        } }
+        for frame in pending {
+            if !conn.write_all(encode_text(frame)) { return }
+        }
+        let n = conn.read(mut scratch.items.slice_mut(0, 4096))
+        if n == 0 { return }
+        if n > 0 {
+            recv_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+            loop {
+                match decode_frame(recv_buf) {
+                    .More => break,
+                    .Error(code) => {
+                        let _ = conn.write_all(encode_close(code, "protocol error"))
+                        return
+                    },
+                    .Frame { frame, consumed } => {
+                        let next = std.bytes.Bytes.new()
+                        if consumed < recv_buf.len() {
+                            next.push_bytes(recv_buf.view_range(consumed, recv_buf.len()))
+                        }
+                        recv_buf = next
+                        match frame.opcode {
+                            OP_CLOSE => {
+                                let _ = conn.write_all(encode_close(CLOSE_NORMAL, ""))
+                                closed = true
+                                break
+                            },
+                            OP_PING => {
+                                if !conn.write_all(encode_frame(OP_PONG, frame.payload)) { return }
+                            },
+                            OP_TEXT => {
+                                let text = std.text.from_utf8(frame.payload) catch {
+                                    std.Malformed { .. } => {
+                                        let _ = conn.write_all(encode_close(CLOSE_INVALID_PAYLOAD, "invalid utf-8"))
+                                        return
+                                    }
+                                }
+                                if !handle_client_text(conn, text, hostd_core.now_unix_ms()) { return }
+                            },
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn handle_client_text(conn: hostd_transport.Conn, text: str, now_ms: u64) -> bool needs { hostd_transport.NetNative } {
+    let doc = wire.parse(std.bytes.of_str(text)) catch { std.json.Bad { .. } => return true }
+    if !doc.is_object() { return true }
+    let kind = wire.string(doc, "type")
+    if kind == "ping" {
+        let id = wire.string(doc, "id")
+        let out = std.bytes.Bytes.with_capacity(96)
+        out.push_str("{\"type\":\"pong\",\"receivedAt\":$now_ms")
+        if !id.is_empty() {
+            out.push_str(",\"id\":${hostd_core.json_escape(id)}")
+        }
+        if hostd_core.json_u64(doc, "sentAt") is .Some(sent_at) {
+            out.push_str(",\"sentAt\":$sent_at")
+        }
+        out.push_byte(125)
+        return conn.write_all(encode_text(std.bytes.Bytes.into_str_lossy(move out)))
+    }
+    true
+}
