@@ -18,6 +18,7 @@ import itertools
 import json
 import os
 import random
+import re
 import shutil
 import subprocess as sp
 import tempfile
@@ -80,9 +81,9 @@ class Lab:
                     code, out, err = terminal(line, keys, work, merged, host)
                 require(not host.problems, f"{name}: {arm} sent {host.problems}")
                 sent = host.commands
-            tidy = lambda text: text.decode("utf-8", "backslashreplace").replace(str(folder), "@")
+            tidy = lambda text: neutral(text.decode("utf-8", "backslashreplace"), str(folder))
             made = {str(p.relative_to(work)): p.read_text() for p in sorted(work.rglob("*")) if p.is_file()}
-            return {"code": code, "out": tidy(out), "err": tidy(err) if keys is None else "", "sent": json.loads(json.dumps(sent).replace(str(folder), "@")), "files": made}
+            return {"code": code, "out": tidy(out), "err": tidy(err) if keys is None else "", "sent": json.loads(neutral(json.dumps(sent, ensure_ascii=False), json.dumps(str(folder), ensure_ascii=False)[1:-1])), "files": made}
 
     def case(self, name, args, replies=None, *, number=0, fault=None, data=b"", keys=None, files=None, env=None, says=None, instead=None, differs=None):
         """`says` is the sentence of the Blood CLI where Node prints a validator report.
@@ -93,7 +94,7 @@ class Lab:
             case = (args, replies, fault, data, keys, files, env)
             node, blood = self.answer(key, *case), self.once(key, "blood", *case)
             for run in (node, blood):
-                run["sent"] = settled(run["sent"])
+                run["sent"] = settled(run["sent"], keys is not None)
                 for operation in {c["operationId"] for _, c in run["sent"] if "operationId" in c}:
                     run.update(json.loads(json.dumps(run).replace(operation, "OPERATION")))
             if self.node_cli and "completion" in args:
@@ -120,7 +121,12 @@ class Lab:
             self.failures.append(f"{name} {args}: {error}")
 
 
-def settled(sent):
+def neutral(text, folder):
+    """The text with `@` for the folder, and the paths in it as the record has them."""
+    return re.sub(r"@(?:\\{1,2}[^\\\"'\s]+)+", lambda path: re.sub(r"\\+", "/", path[0]), text.replace(folder, "@"))
+
+
+def settled(sent, timed):
     """The requests without the repeated questions for more output, and with the typed keys as one text."""
     out = []
     for version, command in sent:
@@ -129,7 +135,8 @@ def settled(sent):
             last["data"] += command["data"]
         elif command["action"] not in ("auth-read", "run-read", "run-request-read") or not any(c == command for _, c in out):
             out.append([version, dict(command)])
-    if any(command["action"] == "auth-write" for _, command in out):
+    # How often it asked before a key was pressed depends on the time alone.
+    if timed:
         out = [item for item in out if item[1]["action"] != "auth-read"]
     # The start and the first look at a run go out side by side.
     return sorted(out, key=lambda item: item[1]["action"]) if any(command["action"] == "run-start" for _, command in out) else out
@@ -614,6 +621,7 @@ def catalogs(lab, run):
 
 RUN = {"formatVersion": 1, "scope": "controlled-run", "runId": UUID, "threadId": "thread-1"}
 DONE = {"type": "run.finished", "state": "completed", "historyCommitted": True, "retirementConfirmed": True}
+NATIVE_KIND = "windows" if WINDOWS else "posix"
 CHOICES = {"formatVersion": 1, "scope": "controlled-run-options", "projectId": "p", "agentKind": "codex", "models": [{"id": "m1", "label": "Model\t1", "efforts": ["low", "high"]}, {"id": "m2", "label": "Two", "efforts": []}], "approvalPolicies": [{"id": "ask", "label": "Ask"}, {"id": "never", "label": "Never"}], "sandboxModes": [{"id": "ro", "label": "Read only"}]}
 
 
@@ -640,14 +648,14 @@ def running(events=(), finished=DONE, *, pages=None, pause=0.0, **more):
         def start(c):
             ended.wait(5)
             return {**RUN, "result": finished}
-        prepared = lambda c: {**RUN, "threadId": inner(c).get("threadId", "thread-1")} if "directory" not in inner(c) else {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": "posix", "path": inner(c)["directory"]}), "created": True, "run": RUN}
+        prepared = lambda c: {**RUN, "threadId": inner(c).get("threadId", "thread-1")} if "directory" not in inner(c) else {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": NATIVE_KIND, "path": inner(c)["directory"]}), "created": True, "run": RUN}
 
         def inner(c):
             while "command" in c:
                 c = c["command"]
             return c
         options = lambda c: {**CHOICES, "agentKind": c["agentKind"], "projectId": c.get("projectId", "p"), **({"runtimeVariant": c["runtimeVariant"]} if "runtimeVariant" in c else {})}
-        folder = lambda c: {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": "posix", "path": c["directory"] + "/"}), "created": False, "options": options(c)}
+        folder = lambda c: {"formatVersion": 1, "scope": "controlled-directory-run", "project": project("p", {"kind": NATIVE_KIND, "path": c["directory"] + "/"}), "created": False, "options": options(c)}
         names = ["run-prepare", "run-files-prepare", "run-resume-prepare", "run-resume-files-prepare", "run-directory-prepare", "run-directory-files-prepare", "run-tool-events-prepare", "run-interactive-prepare", "run-repositories-prepare"]
         return {**{name: prepared for name in names}, "run-options": options, "run-directory-options": folder, "run-read": read, "run-start": start, "run-cancel": {**RUN, "retired": True}, "run-request-read": {**RUN, "request": None}, **more}
     return build
