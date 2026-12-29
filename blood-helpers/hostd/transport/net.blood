@@ -11,6 +11,7 @@ pub shareable extern service NetNative {
     fn tcp_read(fd: i64, mut out: [u8]) -> i64 = "pc_hd_tcp_read"
     fn tcp_write(fd: i64, data: [u8]) -> i64 = "pc_hd_tcp_write"
     fn tcp_peer_is_loopback(fd: i64) -> i32 = "pc_hd_tcp_peer_is_loopback"
+    fn tcp_probe_port(host: [u8], port: u16) -> i32 = "pc_hd_tcp_probe_port"
     fn fd_read(fd: i64, mut out: [u8]) -> i64 = "pc_hd_fd_read"
     fn fd_write(fd: i64, data: [u8]) -> i64 = "pc_hd_fd_write"
 

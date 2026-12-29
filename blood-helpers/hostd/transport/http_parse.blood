@@ -2,7 +2,9 @@ namespace hostd_transport
 
 pub const MAX_HEAD_BYTES: u64 = 131072
 pub const MAX_BODY_BYTES: u64 = 1048576
+pub const MAX_SETTINGS_BODY_BYTES: u64 = 16777216
 pub const MAX_MEMORY_SYNC_BODY_BYTES: u64 = 16777216
+pub const MAX_UPLOAD_BODY_BYTES: u64 = 22442326
 pub const MAX_REQUESTS_PER_CONN: u64 = 100
 pub const HTTP_IDLE_MS: i32 = 65000
 
@@ -145,11 +147,16 @@ pub fn parse_request_head(raw: [u8]) -> Option<(HttpRequest, u64, bool)> {
 }
 
 pub fn max_body_for_path(path: str) -> u64 {
-    if path == "/api/memory/sync" { MAX_MEMORY_SYNC_BODY_BYTES } else { MAX_BODY_BYTES }
+    if path == "/api/settings" { return MAX_SETTINGS_BODY_BYTES }
+    if path == "/api/memory/sync" { return MAX_MEMORY_SYNC_BODY_BYTES }
+    if path == "/api/v1/attachments" || path == "/api/files/attachment" { return MAX_UPLOAD_BODY_BYTES }
+    if path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk") { return MAX_UPLOAD_BODY_BYTES }
+    if path.starts_with("/api/thread-transfers/") && path.ends_with("/package") { return MAX_UPLOAD_BODY_BYTES }
+    MAX_BODY_BYTES
 }
 
 pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<HttpRequest> needs { NetNative } {
-    let scratch = Vec.filled<u8>(8192, 0)
+    let scratch = Vec.filled<u8>(65536, 0)
     let head_end: u64 = 0
     loop {
         if find_header_end(leftover) is .Some(pos) {
@@ -157,7 +164,7 @@ pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<Ht
             break
         }
         if leftover.len() > MAX_HEAD_BYTES { return .None }
-        let n = conn.read(mut scratch.items.slice_mut(0, 8192))
+        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
         if n <= 0 { return .None }
         leftover.push_bytes(scratch.view_of()[0..n.to_u64()])
     }
@@ -169,23 +176,24 @@ pub fn read_http_request(conn: Conn, mut leftover: std.bytes.Bytes) -> Option<Ht
         return read_chunked_body(conn, mut leftover, mut bs, max_body, mut req)
     }
     if content_len > max_body { return .None }
+    let body_buf = std.bytes.Bytes.with_capacity(content_len)
     let available = leftover.len() - body_start
-    while available < content_len {
-        let n = conn.read(mut scratch.items.slice_mut(0, 8192))
-        if n <= 0 { return .None }
-        leftover.push_bytes(scratch.view_of()[0..n.to_u64()])
-        available = leftover.len() - body_start
-    }
-    let body = Vec.with_capacity<u8>(content_len)
-    if content_len > 0 {
-        for b in leftover.view_range(body_start, body_start + content_len) { body.push(b) }
+    let take_initial = std.num.min(available, content_len)
+    if take_initial > 0 {
+        body_buf.push_bytes(leftover.view_range(body_start, body_start + take_initial))
     }
     let next = std.bytes.Bytes.new()
-    if leftover.len() > body_start + content_len {
+    if available > content_len {
         next.push_bytes(leftover.view_range(body_start + content_len, leftover.len()))
     }
     leftover = next
-    req.body = body
+    while body_buf.len() < content_len {
+        let want = std.num.min(65536u64, content_len - body_buf.len())
+        let n = conn.read(mut scratch.items.slice_mut(0, want))
+        if n <= 0 { return .None }
+        body_buf.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    req.body = std.bytes.Bytes.into_vec(move body_buf)
     .Some(req)
 }
 

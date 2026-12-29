@@ -144,7 +144,7 @@ pub fn dispatch_http(
     ctx: ServerContext,
     conn: hostd_transport.Conn,
     req: hostd_transport.HttpRequest
-) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock, std.sys.Fs } {
+) -> bool needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs } {
     ctx.requests_total.with_mutex { mut a => { a = a + 1 } }
     let now_ms = hostd_core.now_unix_ms()
     if req.path == "/ws" && hostd_ws.is_upgrade_request(req) {
@@ -168,7 +168,7 @@ pub fn dispatch_http(
 }
 
 priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_loopback: bool, now_ms: u64) -> hostd_transport.HttpResponse
-    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Fs } {
+    needs { hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Fs } {
     if req.path == "/healthz" && req.method == "GET" {
         return hostd_transport.json_response(200, "{\"ok\":true}", req.keep_alive)
     }
@@ -188,6 +188,24 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
     }
     if req.path == "/api/settings" { return handle_settings(ctx, req, now_ms) }
     if req.path == "/v1/agent-event" && req.method == "POST" { return handle_hook_event(ctx, req, is_loopback) }
+    if req.path == "/api/v1/attachments" && req.method == "POST" { return handle_v1_attachment_post(ctx, req, now_ms) }
+    if req.path.starts_with("/api/v1/attachments/") && (req.method == "GET" || req.method == "HEAD") {
+        let aid = req.path[20..req.path.len()].clone()
+        return handle_v1_attachment_get(ctx, req, aid, now_ms)
+    }
+    if req.path == "/api/files/attachment" && req.method == "POST" { return handle_attachment_upload(ctx, req, now_ms) }
+    if req.path == "/api/files/attachment-uploads" && req.method == "POST" { return handle_attachment_upload_create(ctx, req, now_ms) }
+    if req.path.starts_with("/api/files/attachment-uploads/") && req.method == "POST" {
+        let rest = req.path[30..req.path.len()].clone()
+        if rest.ends_with("/chunk") { return handle_attachment_upload_chunk(ctx, req, rest[0..rest.len() - 6].clone(), now_ms) }
+        if rest.ends_with("/cancel") { return handle_attachment_upload_cancel(ctx, req, rest[0..rest.len() - 7].clone(), now_ms) }
+    }
+    if req.path == "/api/files/media-ticket" && req.method == "POST" { return handle_file_media_ticket(ctx, req, now_ms) }
+    if req.path == "/api/files/media-renew" && req.method == "POST" { return handle_file_media_renew(ctx, req, now_ms) }
+    if req.path == "/api/files/media-release" && req.method == "POST" { return handle_file_media_release(ctx, req, now_ms) }
+    if req.path == "/api/files/media" && req.method == "GET" { return handle_file_media_get(ctx, req, now_ms) }
+    if req.path == "/api/files/image-ticket" && req.method == "POST" { return handle_local_image_ticket(ctx, req, now_ms) }
+    if req.path == "/api/files/image" && req.method == "GET" { return handle_local_image_get(ctx, req, now_ms) }
     if req.path == "/api/snapshot" && req.method == "GET" { return handle_snapshot(ctx, req, now_ms) }
     if req.path == "/api/projects" && req.method == "GET" { return handle_project_list(ctx, req, now_ms) }
     if req.path == "/api/projects/command" && req.method == "POST" { return handle_project_command(ctx, req, now_ms) }
@@ -224,7 +242,11 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
             if tail == "/turns" && req.method == "GET" { return handle_thread_turns(ctx, req, tid, now_ms) }
             if tail == "/runtime/gap" && req.method == "GET" { return handle_runtime_gap(ctx, req, tid, now_ms) }
             if tail == "/runtime/gap/acknowledge" && req.method == "POST" { return handle_runtime_gap_ack(ctx, req, tid, now_ms) }
+            if tail.starts_with("/items/") && tail.ends_with("/image") && req.method == "GET" {
+                let iid = tail[7..tail.len() - 6].clone()
+                return handle_runtime_image_get(ctx, req, tid, iid, now_ms)
+            }
         }
     }
-    hostd_transport.error_response(404, "not_found", "Route not found.", req.keep_alive)
+    handle_static_fallback(ctx, req)
 }

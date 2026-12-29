@@ -53,7 +53,7 @@ pub fn verify_peer_hello(raw: str, expected_token: str) -> bool needs { oscrypto
 }
 
 pub fn handle_desktop_message(ctx: hostd_http_v3.ServerContext, raw: str) -> str
-    needs { hostdb.Engine, oscrypto.Native } {
+    needs { hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative } {
     let doc = wire.parse(std.bytes.of_str(raw)) catch { std.json.Bad { .. } => {
         return "{\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid JSON\"}}"
     } }
@@ -73,6 +73,9 @@ pub fn handle_desktop_message(ctx: hostd_http_v3.ServerContext, raw: str) -> str
         }
         if op == "host-describe" {
             return "{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${hostd_http_v3.environment_descriptor_json(ctx)}}"
+        }
+        if handle_media_service_op(ctx, id, op, raw) is .Some(media_reply) {
+            return media_reply
         }
         return "{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"unsupported\",\"message\":\"unsupported service op\"}}"
     }
@@ -95,7 +98,7 @@ pub fn serve_desktop_connection(
     conn: hostd_transport.Conn,
     token: str,
     ctx: hostd_http_v3.ServerContext
-) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     defer conn.close()
     if !conn.is_pipe {
         let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 5000)

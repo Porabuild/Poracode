@@ -1,0 +1,326 @@
+namespace hostd_media
+
+priv const PREVIEW_STORE_NAME: str = "image-previews-v1"
+priv const MAX_PREVIEW_ENTRIES: u64 = 4096
+priv const MAX_PREVIEW_BYTES: u64 = 33554432
+priv const MAX_PRELOAD_ENTRIES: u64 = 512
+priv const MAX_PRELOAD_BYTES: u64 = 1048576
+priv const MAX_FIELD_BYTES: u64 = 4096
+priv const MAX_PREVIEW_FILE_BYTES: u64 = 32768
+
+priv const VARIANT_STORE_NAME: str = "image-card-variants-v1"
+priv const MAX_VARIANT_FILES: u64 = 512
+priv const MAX_VARIANT_BYTES: u64 = 134217728
+priv const MAX_VARIANT_CHUNK_BYTES: u64 = 2097152
+priv const MAX_VARIANT_WRITES: u64 = 8
+priv const MAX_VARIANT_MIME_BYTES: u64 = 64
+
+priv struct VariantWrite {
+    write_id: str
+    dir: str
+    path: str
+    key: str
+    expected_bytes: u64
+    received_bytes: u64
+}
+
+pub struct ImagePreviewVariantStore {
+    writes: Vec<VariantWrite> = []
+}
+
+pub fn ImagePreviewVariantStore.new() -> ImagePreviewVariantStore {
+    ImagePreviewVariantStore {}
+}
+
+priv fn valid_field(s: str) -> bool {
+    !s.is_empty() && s.len() <= MAX_FIELD_BYTES
+}
+
+priv fn valid_preview_data(s: str) -> bool {
+    valid_field(s) && std.text.ascii_lower_str(s).starts_with("data:image/")
+}
+
+priv fn is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+
+priv fn ensure_cache_dir(root: str, requested: str, store_name: str) -> Result<str, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let expected = std.path.join(std.path.join(root, "cache"), store_name)
+    if requested != expected { return .Err("invalid image store path") }
+    let .Some(root_real) = hostd_core.canonicalize_path(root) else { return .Err("image store unavailable") }
+    let cache_dir = std.path.join(root_real, "cache")
+    if hostd_core.lstat_info(cache_dir) is .Ok(.None) {
+        std.sys.Fs.create_dir(cache_dir) catch { std.sys.IoError { .. } => return .Err("image store unavailable") }
+    }
+    let cache_meta = match hostd_core.lstat_info(cache_dir) { .Ok(.Some(s)) => s, _ => return .Err("image store unavailable") }
+    if cache_meta.is_symlink() || !cache_meta.is_dir() { return .Err("image store path is unsafe") }
+    let store_dir = std.path.join(cache_dir, store_name)
+    if hostd_core.lstat_info(store_dir) is .Ok(.None) {
+        std.sys.Fs.create_dir(store_dir) catch { std.sys.IoError { .. } => return .Err("image store unavailable") }
+    }
+    let st_meta = match hostd_core.lstat_info(store_dir) { .Ok(.Some(s)) => s, _ => return .Err("image store unavailable") }
+    let .Some(store_real) = hostd_core.canonicalize_path(store_dir) else { return .Err("image store unavailable") }
+    if st_meta.is_symlink() || !st_meta.is_dir() || store_real != store_dir || !is_contained_path(root_real, store_real) {
+        return .Err("image store path is unsafe")
+    }
+    let _ = hostd_core.FsNative.chmod_private(std.bytes.of_str(store_real), 1)
+    .Ok(store_real)
+}
+
+priv struct CacheFile {
+    name: str
+    path: str
+    size: u64
+    mtime_ns: u64
+}
+
+priv fn sort_cache_files_desc(mut files: Vec<CacheFile>) {
+    let i: u64 = 1
+    while i < files.len() {
+        let cur = files[i].clone()
+        let j = i
+        while j > 0 && (files[j - 1].mtime_ns < cur.mtime_ns || (files[j - 1].mtime_ns == cur.mtime_ns && files[j - 1].name > cur.name)) {
+            files[j] = files[j - 1].clone()
+            j -= 1
+        }
+        files[j] = cur
+        i += 1
+    }
+}
+
+priv fn list_cache_files(dir: str, ext: str) -> Result<Vec<CacheFile>, str>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return .Err("image store unavailable") }
+    let out: Vec<CacheFile> = []
+    for e in entries {
+        if !e.name.ends_with(ext) || e.name.len() != 64 + ext.len() { continue }
+        if !is_hex64(e.name[0..64].clone()) { continue }
+        let p = std.path.join(dir, e.name)
+        if hostd_core.lstat_info(p) is .Ok(.Some(st)) {
+            if st.is_file() && !st.is_symlink() {
+                out.push(CacheFile { name: e.name.clone(), path: p, size: st.size, mtime_ns: st.mtime_ns })
+            }
+        }
+    }
+    sort_cache_files_desc(mut out)
+    .Ok(out)
+}
+
+priv fn prune_files(files: Vec<CacheFile>, max_count: u64, max_bytes: u64) -> Vec<CacheFile>
+    needs { std.sys.Fs } {
+    let kept: Vec<CacheFile> = []
+    let total: u64 = 0
+    for f in files {
+        if kept.len() < max_count && total.saturating_add(f.size) <= max_bytes {
+            total += f.size
+            kept.push(f.clone())
+        } else {
+            let _ = try { std.sys.Fs.remove(f.path)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+    kept
+}
+
+priv fn valid_variant_mime(mime: [u8]) -> bool {
+    if mime.len() < 7 { return false }
+    if !match_ascii_ci(mime, 0, "image/") { return false }
+    for i in 6..mime.len() {
+        let b = mime[i]
+        let ok = is_ascii_alnum(b) || b == 46 || b == 43 || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn validate_variant_envelope(bytes: [u8], expected: u64) -> bool {
+    if expected < 7 || bytes.len() != expected { return false }
+    if bytes[0] != 80 || bytes[1] != 67 || bytes[2] != 86 || bytes[3] != 49 { return false } // PCV1
+    let mime_len = bytes[4].to_u64()
+    if mime_len == 0 || mime_len > MAX_VARIANT_MIME_BYTES || expected <= 5 + mime_len { return false }
+    valid_variant_mime(bytes[5..(5 + mime_len)])
+}
+
+pub fn ImagePreviewVariantStore.dispatch(mut s: ImagePreviewVariantStore, root: str, op: str, params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative } {
+    let .Some(req_dir) = params.str_at("dir") else { return .Err("invalid image store request") }
+    if op == "host.imagePreview.list" {
+        let dir = ensure_cache_dir(root, req_dir, PREVIEW_STORE_NAME)?
+        let kept = prune_files(list_cache_files(dir, ".json")?, MAX_PREVIEW_ENTRIES, MAX_PREVIEW_BYTES)
+        let entries = hostdb.J.array()
+        let logical: u64 = 0
+        for f in kept {
+            let .Some(raw) = hostd_core.read_regular_bounded(f.path, MAX_PREVIEW_FILE_BYTES) else { continue }
+            let text = std.text.from_utf8(raw) catch { std.Malformed { .. } => continue }
+            let parsed = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => continue }
+            let .Some(k) = parsed.str_at("key") else { continue }
+            let .Some(pv) = parsed.str_at("preview") else { continue }
+            if !valid_field(k) || !valid_preview_data(pv) || "${hostd_transport.sha256_hex(k)}.json" != f.name { continue }
+            let sz = k.len() + pv.len()
+            if entries.len() >= MAX_PRELOAD_ENTRIES || logical + sz > MAX_PRELOAD_BYTES { break }
+            logical += sz
+            let item = hostdb.J.object()
+            item.set_text("key", k)
+            item.set_text("preview", pv)
+            entries.push(move item)
+        }
+        let out = hostdb.J.object()
+        out.set("entries", move entries)
+        return .Ok(out)
+    }
+    if op == "host.imagePreview.write" {
+        let dir = ensure_cache_dir(root, req_dir, PREVIEW_STORE_NAME)?
+        let .Some(k) = params.str_at("key") else { return .Err("invalid image preview entry") }
+        let .Some(pv) = params.str_at("preview") else { return .Err("invalid image preview entry") }
+        if !valid_field(k) || !valid_preview_data(pv) { return .Err("invalid image preview entry") }
+        let obj = hostdb.J.object()
+        obj.set_text("key", k)
+        obj.set_text("preview", pv)
+        let body = obj.serde()
+        if body.len() > MAX_PREVIEW_FILE_BYTES { return .Err("invalid image preview entry") }
+        let dest = std.path.join(dir, "${hostd_transport.sha256_hex(k)}.json")
+        hostd_core.replace_private_file(dest, std.bytes.of_str(body)) catch {
+            std.sys.IoError { .. } => return .Err("image preview store write failed")
+        }
+        let _ = prune_files(list_cache_files(dir, ".json")?, MAX_PREVIEW_ENTRIES, MAX_PREVIEW_BYTES)
+        let out = hostdb.J.object()
+        out.set("ok", .Bool(true))
+        return .Ok(out)
+    }
+    let dir = ensure_cache_dir(root, req_dir, VARIANT_STORE_NAME)?
+    s.dispatch_variant(dir, op, params)
+}
+
+priv fn ImagePreviewVariantStore.dispatch_variant(mut s: ImagePreviewVariantStore, dir: str, op: str, params: hostdb.J) -> Result<hostdb.J, str>
+    needs { std.sys.Fs, oscrypto.Native, hostd_core.FsNative } {
+    if op == "host.imageVariant.list" {
+        let kept = prune_files(list_cache_files(dir, ".bin")?, MAX_VARIANT_FILES, MAX_VARIANT_BYTES)
+        let arr = hostdb.J.array()
+        let i = kept.len()
+        while i > 0 {
+            i -= 1
+            let obj = hostdb.J.object()
+            obj.set_text("name", kept[i].name.clone())
+            obj.set("size", .Int(kept[i].size.to_i64()))
+            obj.set("modifiedMs", .Int((kept[i].mtime_ns / 1000000).to_i64()))
+            arr.push(move obj)
+        }
+        let out = hostdb.J.object()
+        out.set("entries", move arr)
+        return .Ok(out)
+    }
+    if op == "host.imageVariant.readChunk" {
+        let .Some(k) = params.str_at("key") else { return .Err("invalid image variant key") }
+        let .Some(offset) = params.unsigned_at("offset") else { return .Err("invalid image variant offset") }
+        if !valid_field(k) { return .Err("invalid image variant key") }
+        let path = std.path.join(dir, "${hostd_transport.sha256_hex(k)}.bin")
+        let st = match hostd_core.lstat_info(path) { .Ok(.Some(m)) => m, _ => return .Ok(.Null) }
+        if !st.is_file() || st.is_symlink() || offset >= st.size { return .Ok(.Null) }
+        let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+        if fd < 0 { return .Ok(.Null) }
+        defer { let _ = hostd_core.FsNative.close(fd) }
+        let want = std.num.min(MAX_VARIANT_CHUNK_BYTES, st.size - offset)
+        let .Some(bytes) = hostd_core.read_exact_at(fd, offset, want) else { return .Err("image variant read failed") }
+        let out = hostdb.J.object()
+        out.set_text("dataBase64", hostdb.images.encode64(bytes))
+        out.set("size", .Int(st.size.to_i64()))
+        return .Ok(out)
+    }
+    if op == "host.imageVariant.writeBegin" {
+        let .Some(k) = params.str_at("key") else { return .Err("invalid image variant key") }
+        let .Some(total) = params.unsigned_at("totalBytes") else { return .Err("invalid image variant length") }
+        if !valid_field(k) || total < 7 || total > MAX_VARIANT_BYTES { return .Err("invalid image variant length") }
+        if s.writes.len() >= MAX_VARIANT_WRITES { return .Err("too many image variant writes") }
+        let wid = strip_dashes_lower(oscrypto.uuid() ?? "00000000000000000000000000000002")
+        let path = std.path.join(dir, ".variant-write-$wid.tmp")
+        let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ | hostd_core.OPEN_WRITE | hostd_core.OPEN_CREATE_EXCL)
+        if fd < 0 { return .Err("image variant store write failed") }
+        let _ = hostd_core.FsNative.close(fd)
+        s.writes.push(VariantWrite { write_id: wid.clone(), dir: dir.clone(), path, key: k.to_owned(), expected_bytes: total, received_bytes: 0 })
+        let out = hostdb.J.object()
+        out.set_text("writeId", wid)
+        out.set("chunkBytes", .Int(MAX_VARIANT_CHUNK_BYTES.to_i64()))
+        return .Ok(out)
+    }
+    if op == "host.imageVariant.writeChunk" {
+        let .Some(wid) = params.str_at("writeId") else { return .Err("invalid image variant write id") }
+        let .Some(offset) = params.unsigned_at("offset") else { return .Err("invalid image variant offset") }
+        let .Some(b64) = params.str_at("dataBase64") else { return .Err("invalid image variant chunk") }
+        let .Some(data) = decode_strict_base64(b64) else { return .Err("invalid image variant chunk") }
+        if data.is_empty() || data.len() > MAX_VARIANT_CHUNK_BYTES { return .Err("invalid image variant chunk") }
+        for i in 0..s.writes.len() {
+            if s.writes[i].write_id == wid {
+                if s.writes[i].dir != dir || offset != s.writes[i].received_bytes || offset + data.len() > s.writes[i].expected_bytes {
+                    return .Err("invalid image variant write offset")
+                }
+                let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(s.writes[i].path), hostd_core.OPEN_READ | hostd_core.OPEN_WRITE)
+                if fd < 0 { return .Err("image variant store write failed") }
+                defer { let _ = hostd_core.FsNative.close(fd) }
+                if !hostd_core.write_all_at(fd, offset, data) { return .Err("image variant store write failed") }
+                s.writes[i].received_bytes += data.len()
+                let out = hostdb.J.object()
+                out.set("received", .Int(s.writes[i].received_bytes.to_i64()))
+                return .Ok(out)
+            }
+        }
+        return .Err("unknown image variant write")
+    }
+    if op == "host.imageVariant.writeCommit" {
+        let .Some(wid) = params.str_at("writeId") else { return .Err("invalid image variant write id") }
+        let target_idx: Option<u64> = .None
+        for i in 0..s.writes.len() {
+            if s.writes[i].write_id == wid { target_idx = .Some(i); break }
+        }
+        let .Some(idx) = target_idx else { return .Err("unknown image variant write") }
+        let w = s.writes[idx].clone()
+        let kept: Vec<VariantWrite> = []
+        for i in 0..s.writes.len() { if i != idx { kept.push(s.writes[i].clone()) } }
+        s.writes = kept
+        if w.dir != dir || w.received_bytes != w.expected_bytes { return .Err("incomplete image variant write") }
+        let .Some(bytes) = hostd_core.read_regular_bounded(w.path, MAX_VARIANT_BYTES) else { return .Err("image variant store read failed") }
+        if !validate_variant_envelope(bytes, w.expected_bytes) {
+            let _ = try { std.sys.Fs.remove(w.path)?; true } catch { std.sys.IoError { .. } => false }
+            return .Err("invalid image variant envelope")
+        }
+        let dest = std.path.join(dir, "${hostd_transport.sha256_hex(w.key)}.bin")
+        std.sys.Fs.rename(w.path, dest) catch { std.sys.IoError { .. } => return .Err("image variant store write failed") }
+        let _ = prune_files(list_cache_files(dir, ".bin")?, MAX_VARIANT_FILES, MAX_VARIANT_BYTES)
+        let out = hostdb.J.object()
+        out.set("ok", .Bool(true))
+        return .Ok(out)
+    }
+    if op == "host.imageVariant.writeCancel" {
+        let .Some(wid) = params.str_at("writeId") else { return .Err("invalid image variant write id") }
+        let kept: Vec<VariantWrite> = []
+        for w in s.writes {
+            if w.write_id == wid && w.dir == dir {
+                let _ = try { std.sys.Fs.remove(w.path)?; true } catch { std.sys.IoError { .. } => false }
+            } else {
+                kept.push(w.clone())
+            }
+        }
+        s.writes = kept
+        let out = hostdb.J.object()
+        out.set("ok", .Bool(true))
+        return .Ok(out)
+    }
+    if op == "host.imageVariant.remove" {
+        let .Some(k) = params.str_at("key") else { return .Err("invalid image variant key") }
+        if !valid_field(k) { return .Err("invalid image variant key") }
+        let dest = std.path.join(dir, "${hostd_transport.sha256_hex(k)}.bin")
+        if hostd_core.lstat_info(dest) is .Ok(.Some(st)) {
+            if st.is_file() && !st.is_symlink() {
+                let _ = try { std.sys.Fs.remove(dest)?; true } catch { std.sys.IoError { .. } => false }
+            }
+        }
+        let out = hostdb.J.object()
+        out.set("ok", .Bool(true))
+        return .Ok(out)
+    }
+    .Err("unsupported image store operation: $op")
+}

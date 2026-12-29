@@ -8,6 +8,7 @@ Package {
         Dep { name: "hostd_core", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "hostd_db", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Process], allow_ffi: true }
         Dep { name: "hostd_transport", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "hostd_media", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_http_v3", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]
     caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process]

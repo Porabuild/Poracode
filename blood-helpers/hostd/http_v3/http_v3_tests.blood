@@ -1,7 +1,7 @@
 namespace hostd_http_v3
 
 test "environment descriptor reports protocol version 17 and desktopId" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Sqlite, hostdb.Os, hostdb.Zlib } {
     let tmp = std.r#test.TempDir.with_prefix("hostd-v3-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     let db_path = std.path.join(tmp.path(), "state.sqlite")
@@ -25,6 +25,12 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         auth: std.sync.Shared.new_mutex(hostd_transport.AuthStoreData.new(tmp.path())),
         bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
         db: std.sync.Shared.new_mutex(hostd_db.EmbeddedDb.open(db_path)?),
+        uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
+        file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
+        image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
+        image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
+        local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
+        listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
     }
     defer {
         ctx.db.with_mutex { mut d => d.clean_shutdown() }
@@ -93,5 +99,91 @@ test "environment descriptor reports protocol version 17 and desktopId" {
         version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str(mem_body.serde()), keep_alive: true,
     }, true, 1003)
     assert bad_mem.status == 400
+    assert std.text.from_utf8_lossy(bad_mem.body).contains("200-id limit")
+
+    // Phase 2B-1 HTTP checks: v1 attachments, media ticket/range/409, image ticket/ETag-304/SVG.
+    let att_req = hostdb.J.object()
+    att_req.set_text("mimeType", "text/plain")
+    att_req.set_text("dataBase64", hostdb.images.encode64(std.bytes.of_str("hi-att")))
+    let att_post = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/v1/attachments", path: "/api/v1/attachments", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str(att_req.serde()), keep_alive: true,
+    }, true, 1004)
+    assert att_post.status == 201
+    let aid = hostdb.parse_json(std.text.from_utf8_lossy(att_post.body))?.text_at("id")
+    let att_get = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/v1/attachments/$aid", path: "/api/v1/attachments/$aid", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1004)
+    assert att_get.status == 200
+    assert std.text.from_utf8_lossy(att_get.body) == "hi-att"
+
+    let svg_path = std.path.join(tmp.path(), "pic.svg")
+    std.sys.Fs.write(svg_path, std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"))?
+    let img_tk = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/files/image-ticket", path: "/api/files/image-ticket", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: std.bytes.of_str("{\"path\":${hostd_core.json_escape(svg_path)}}"), keep_alive: true,
+    }, true, 1005)
+    assert img_tk.status == 200
+    let tk_val = hostdb.parse_json(std.text.from_utf8_lossy(img_tk.body))?.text_at("ticket")
+    let svg_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/image", path: "/api/files/image", query: "path=$svg_path&ticket=$tk_val",
+        version: "HTTP/1.1", headers: Map.new(), body: [], keep_alive: true,
+    }, true, 1006)
+    assert svg_resp.status == 200
+    let has_att = false
+    let etag_val = ""
+    for (k, v) in svg_resp.extra_headers {
+        if k == "content-disposition" && v.starts_with("attachment") { has_att = true }
+        if k == "etag" { etag_val = v.clone() }
+    }
+    assert has_att
+    let replay_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/image", path: "/api/files/image", query: "path=$svg_path&ticket=$tk_val",
+        version: "HTTP/1.1", headers: Map.new(), body: [], keep_alive: true,
+    }, true, 1007)
+    assert replay_resp.status == 401
+    let nm_hdrs = hdrs.clone()
+    nm_hdrs.insert("if-none-match", etag_val)
+    let nm_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/image", path: "/api/files/image", query: "path=$svg_path",
+        version: "HTTP/1.1", headers: nm_hdrs, body: [], keep_alive: true,
+    }, true, 1008)
+    assert nm_resp.status == 304
+
+    // Register tmp.path() as a project and test media ticket/range/409/release.
+    let proj_hdrs = hdrs.clone()
+    proj_hdrs.insert("x-poracode-protocol-version", "17")
+    let add_proj = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/projects/command", path: "/api/projects/command", query: "",
+        version: "HTTP/1.1", headers: proj_hdrs,
+        body: std.bytes.of_str("{\"kind\":\"add-existing\",\"path\":${hostd_core.json_escape(tmp.path())},\"name\":\"MediaProj\"}"),
+        keep_alive: true,
+    }, true, 1009)
+    assert add_proj.status == 200
+    let media_file = std.path.join(tmp.path(), "clip.png")
+    std.sys.Fs.write(media_file, std.bytes.of_str("0123456789ABCDEF"))?
+    let trav = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/files/media-ticket", path: "/api/files/media-ticket", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(),
+        body: std.bytes.of_str("{\"access\":\"project\",\"path\":\"../secret.png\",\"projectLocation\":{\"kind\":\"posix\",\"path\":${hostd_core.json_escape(tmp.path())}}}"),
+        keep_alive: true,
+    }, true, 1010)
+    assert trav.status == 403
+    let mt_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "POST", target: "/api/files/media-ticket", path: "/api/files/media-ticket", query: "",
+        version: "HTTP/1.1", headers: hdrs.clone(),
+        body: std.bytes.of_str("{\"access\":\"project\",\"path\":\"clip.png\",\"projectLocation\":{\"kind\":\"posix\",\"path\":${hostd_core.json_escape(tmp.path())}}}"),
+        keep_alive: true,
+    }, true, 1010)
+    assert mt_resp.status == 200
+    let mtk = hostdb.parse_json(std.text.from_utf8_lossy(mt_resp.body))?.text_at("ticket")
+    std.sys.Fs.write(media_file, std.bytes.of_str("CHANGED-CONTENT-BYTES!"))?
+    let chg_resp = route_request(ctx, hostd_transport.HttpRequest {
+        method: "GET", target: "/api/files/media", path: "/api/files/media", query: "ticket=$mtk",
+        version: "HTTP/1.1", headers: hdrs.clone(), body: [], keep_alive: true,
+    }, true, 1011)
+    assert chg_resp.status == 409
+    assert std.text.from_utf8_lossy(chg_resp.body).contains("media_file_changed")
     }
 }

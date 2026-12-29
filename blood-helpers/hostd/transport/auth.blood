@@ -351,6 +351,24 @@ pub fn AuthStoreData.is_session_revoked(s: AuthStoreData, session_id: str) -> bo
     s.revoked_session_ids.contains(session_id)
 }
 
+pub fn AuthStoreData.session_exists(s: AuthStoreData, session_id: str, now_ms: u64) -> bool {
+    if s.revoked_session_ids.contains(session_id) { return false }
+    for sess in s.sessions {
+        if sess.id == session_id {
+            return now_ms < sess.expires_at_ms
+        }
+    }
+    false
+}
+
+pub fn AuthStoreData.session_expiry_ms(s: AuthStoreData, session_id: str) -> Option<u64> {
+    if s.revoked_session_ids.contains(session_id) { return .None }
+    for sess in s.sessions {
+        if sess.id == session_id { return .Some(sess.expires_at_ms) }
+    }
+    .None
+}
+
 pub fn AuthStoreData.list_sessions_json(s: AuthStoreData) -> str {
     let out = std.bytes.Bytes.with_capacity(256)
     out.push_str("{\"sessions\":[")

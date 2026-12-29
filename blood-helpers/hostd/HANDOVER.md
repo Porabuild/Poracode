@@ -6,13 +6,13 @@
 
 ## Phase Status
 
-| Phase   | Scope                                                                                                                                                                     | Status                         | Commits                            | Verified                                                                                             |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Phase 0 | Audit `native/hostd`, `ARCHITECTURE.md`, `HANDOVER.md`, `parity/ledger.json`, codegen, workspace stager, verifier harness                                                 | Complete                       | `f1814a30334`                      | Audit + codegen + stager dry-check                                                                   |
-| Phase 1 | Wave 3B Windows `PATH` fix, `core`, `db` (`hostdb` wiring), `transport` (HTTP/1.1, TLS, auth, events), `ws`, `http_v3` core, `desktop_ipc` core, `bin`                    | Complete                       | `a63d562998a`, `5b391db24b1`       | 17/17 guarded tests, 9.8 MB static build, `diff_phase1.py`, 12/12 muts killed                        |
-| Phase 2 | Domain services (2A repos/projects/threads/transfers, 2B device/media/static, 2C relay/ssh/proxy, 2D admin/push/sandbox/`computer_use`, 2E `app_controls` + Windows bins) | In progress (2A done, 2B next) | Phase 2A uncommitted → next commit | 2A: 18/18 guarded tests, 9.96 MB static build, `diff_phase1.py` + `diff_phase2a.py`, 8/8 muts killed |
-| Phase 3 | Embedded `supervisor_host` (on `crates/supervisor/**`), `durable`, `execd_recovery`, 89 integration scenarios                                                             | Pending                        | -                                  | -                                                                                                    |
-| Phase 4 | Nightly side-by-side packaging, benchmarks (`BENCHMARKS.md`), full checks, `/deep-review`, draft PR                                                                       | Pending                        | -                                  | -                                                                                                    |
+| Phase   | Scope                                                                                                                                                                                                                 | Status                                  | Commits                                 | Verified                                                                                                    |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Phase 0 | Audit `native/hostd`, `ARCHITECTURE.md`, `HANDOVER.md`, `parity/ledger.json`, codegen, workspace stager, verifier harness                                                                                             | Complete                                | `f1814a30334`                           | Audit + codegen + stager dry-check                                                                          |
+| Phase 1 | Wave 3B Windows `PATH` fix, `core`, `db` (`hostdb` wiring), `transport` (HTTP/1.1, TLS, auth, events), `ws`, `http_v3` core, `desktop_ipc` core, `bin`                                                                | Complete                                | `a63d562998a`, `5b391db24b1`            | 17/17 guarded tests, 9.8 MB static build, `diff_phase1.py`, 12/12 muts killed                               |
+| Phase 2 | Domain services (2A repos/projects/threads/transfers, 2B-1 media/uploads/images/static/listener, 2B-2 `device_workspace`, 2C relay/ssh/proxy, 2D admin/push/sandbox/`computer_use`, 2E `app_controls` + Windows bins) | In progress (2A + 2B-1 done, 2B-2 next) | `fb9bdb296fa`, Phase 2B-1 → next commit | 2A: 18/18 tests, 9.96 MB, 8/8 muts; 2B-1: 25/25 tests, 10.25 MB, `diff_phase1/2a/2b1.py`, 12/12 muts killed |
+| Phase 3 | Embedded `supervisor_host` (on `crates/supervisor/**`), `durable`, `execd_recovery`, 89 integration scenarios                                                                                                         | Pending                                 | -                                       | -                                                                                                           |
+| Phase 4 | Nightly side-by-side packaging, benchmarks (`BENCHMARKS.md`), full checks, `/deep-review`, draft PR                                                                                                                   | Pending                                 | -                                       | -                                                                                                           |
 
 ## Audited Baseline (`native/hostd` at `20b7f0a4802`)
 
@@ -28,7 +28,7 @@ From `blood-helpers/hostd/parity/ledger.json` (generated by `scripts/audit_rust_
 - WS event/frame types: **33**
 - Desktop IPC `BACKEND_NATIVE_REQUEST_OPERATIONS`: **18** (53 RPC identifier strings in `desktop_ipc/`)
 - Core invariants: **13**
-- **Total ledger obligations:** **4,318** (`22` mutation/differential verified after Phase 2A: `8` invariants, `3` helloCapabilities, `2` cliFlags, `6` httpV3Routes, `3` wsEvents [`16` differential_verified, `6` mutation_verified]; `45` additional entries marked `implemented` pending dedicated mutation kills [`18` cliFlags, `3` helloCapabilities, `20` httpV3Routes, `4` wsEvents]; `4,251` pending)
+- **Total ledger obligations:** **4,318** (`29` mutation/differential verified after Phase 2B-1: `8` invariants, `4` helloCapabilities, `2` cliFlags, `12` httpV3Routes, `3` wsEvents [`16` differential_verified, `13` mutation_verified]; `53` additional entries marked `implemented` pending dedicated mutation kills [`18` cliFlags, `6` helloCapabilities, `25` httpV3Routes, `4` wsEvents]; `4,236` pending)
 
 ## Verification Commands
 
@@ -45,11 +45,14 @@ RUST_BIN_DIR="${TMPDIR:-/tmp}/poracode-hostd-wave4-rust/ci-release" \
   node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/hostd/scripts/verify_hostd.py \
   --extra-test-pkg crypto --build "${TMPDIR:-/tmp}/poracode-hostd-wave4-blood/poracode-hostd"
 
-# Run Phase 1 and Phase 2A Rust-vs-Blood differential suites
+# Run Phase 1, Phase 2A, and Phase 2B-1 Rust-vs-Blood differential suites
 node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/hostd/scripts/diff_phase1.py \
   --rust "${TMPDIR:-/tmp}/poracode-hostd-wave4-rust/ci-release/poracode-hostd" \
   --blood "${TMPDIR:-/tmp}/poracode-hostd-wave4-blood/poracode-hostd"
 node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/hostd/scripts/diff_phase2a.py \
+  --rust "${TMPDIR:-/tmp}/poracode-hostd-wave4-rust/ci-release/poracode-hostd" \
+  --blood "${TMPDIR:-/tmp}/poracode-hostd-wave4-blood/poracode-hostd"
+node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/hostd/scripts/diff_phase2b1.py \
   --rust "${TMPDIR:-/tmp}/poracode-hostd-wave4-rust/ci-release/poracode-hostd" \
   --blood "${TMPDIR:-/tmp}/poracode-hostd-wave4-blood/poracode-hostd"
 ```
@@ -63,14 +66,16 @@ node scripts/heavy-run-gate.mjs -- python3 -B blood-helpers/hostd/scripts/diff_p
 5. **Wave 3B Windows `PATH` fix:** Committed (`a63d562998a`) in `blood-helpers/crates/supervisor/child/windows_resolve.blood` and verified via `verify_supervisor_crates.py --smoke`.
 6. **Wave 2C `computer_use` stdout reader (Phase 2D):** Must use `O(n)` incremental newline scan with 64 KiB read chunks and per-line 64 MiB enforcement after draining complete lines.
 7. **Dual-feed `EventBus` parity:** `transport/events.blood` mirrors Rust's separate local/admin and paired remote feeds (`REMOTELY_CONSUMED_EVENT_TYPES` = 22, `DESKTOP_INTERNAL_EVENT_TYPES` = 13) so local events like `agent-event` and `settings-updated` never consume `remote_seq` or leak to paired `/ws` clients.
-8. **Phase 2A parity notes & follow-ups:** `47` `.blood` files (0 symlinks, 0 >450 LOC, 0 load/check/lint findings). Remote v3 writer routes require `x-poracode-protocol-version: 17` (`409 protocol_version_mismatch`, `PUT /api/settings` kept exempt for legacy compat). Two mutation-test tightenings remain open (neither obligation is marked verified): (a) `membership_200_id_cap` survived only because `hostdb-writer`'s `membership` op independently enforces the 200-ID cap — assert the HTTP-layer error message directly; (b) `project_icons_skip_dir` survived because `node_modules/pkg/icon.png` is not under an `ASSET_PARENTS` directory — switch the fixture to `node_modules/assets/icon.png` in `repositories_tests.blood`.
+8. **Phase 2A parity notes:** `fb9bdb296fa`. Remote v3 writer routes require `x-poracode-protocol-version: 17` (`409 protocol_version_mismatch`, `PUT /api/settings` kept exempt for legacy compat). Both previously open Phase 2A mutation-test tightenings (`membership_200_id_cap` HTTP-layer message assertion and `node_modules/assets/icon.png` for `project_icons_skip_dir`) are now **closed and killed** in Phase 2B-1.
+9. **Phase 2B-1 parity notes:** `62` `.blood` files (0 symlinks, 0 >450 LOC, 0 load/check/lint findings). Added `core/fs_native.{c,blood}` (`#ifndef __APPLE__` around `_POSIX_C_SOURCE 200809L` so Darwin keeps `O_NOFOLLOW`/`st_mtimespec`), `hostd_media` (`attachments`, `upload_paths`, `managed_upload`, `media_locations`, `file_media`, `local_image`, `image_store`, `static_html`, `static_web` reusing `hostdb.Gzip.writer()`/`hostdb.Zlib`, `managed_listener`), `http_v3/media.blood`, and `desktop_ipc/media_ops.blood`. `MAX_SETTINGS_BODY_BYTES = 16777216` matches `settings_authority.rs:59`; `POST /api/v1/attachments` returns `201`; legacy static paths (`/app`, `/desktop`, `/mobile.html`, `/pair`) return `308` preserving `?query`. Note from live Rust probe: unauthenticated `/api/*` returns `401` on Rust vs `404` in Blood fallback router (track when unifying auth middleware).
 
 ## Receipts & Benchmarks
 
-| Target       | Receipt                                            | Binary SHA-256                                                     | Notes                                                                  |
-| ------------ | -------------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| darwin-arm64 | Phase 1 (`diff_phase1.py` OK)                      | `9bcbcad2bea0485fa16e2b07262d59d191ef7be7d5a7929a05a8b779c93362a2` | 9.8 MB (10,297,947 B) vs 103 MB Rust `ci-release`; `libSystem.B.dylib` |
-| darwin-arm64 | Phase 2A (`diff_phase1.py` + `diff_phase2a.py` OK) | `878db064735230ed4c4c0025baac79db847570d39b2336610f0db18d0b31eed0` | 9.96 MB (10,446,859 B); `libSystem.B.dylib` only; 8/8 muts killed      |
-| linux-x64    | pending Phase 4 (CI)                               | -                                                                  | -                                                                      |
-| linux-arm64  | pending Phase 4 (CI)                               | -                                                                  | -                                                                      |
-| win32-x64    | pending Phase 4 (CI)                               | -                                                                  | -                                                                      |
+| Target       | Receipt                                            | Binary SHA-256                                                     | Notes                                                                   |
+| ------------ | -------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| darwin-arm64 | Phase 1 (`diff_phase1.py` OK)                      | `9bcbcad2bea0485fa16e2b07262d59d191ef7be7d5a7929a05a8b779c93362a2` | 9.8 MB (10,297,947 B) vs 103 MB Rust `ci-release`; `libSystem.B.dylib`  |
+| darwin-arm64 | Phase 2A (`diff_phase1.py` + `diff_phase2a.py` OK) | `878db064735230ed4c4c0025baac79db847570d39b2336610f0db18d0b31eed0` | 9.96 MB (10,446,859 B); `libSystem.B.dylib` only; 8/8 muts killed       |
+| darwin-arm64 | Phase 2B-1 (`diff_phase1.py` + `2a` + `2b1` OK)    | `a3f07dc078b07152608ded58bf46ab6c039fffd93dbc3c8d98edf8ea9253a99c` | 10.25 MB (10,746,939 B); `libSystem.B.dylib` only; 25 tests; 12/12 muts |
+| linux-x64    | pending Phase 4 (CI)                               | -                                                                  | -                                                                       |
+| linux-arm64  | pending Phase 4 (CI)                               | -                                                                  | -                                                                       |
+| win32-x64    | pending Phase 4 (CI)                               | -                                                                  | -                                                                       |

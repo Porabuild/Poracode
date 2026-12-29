@@ -1,0 +1,378 @@
+namespace hostd_media
+
+priv const WORKER_TOKEN: str = "__PORACODE_BUILD_VERSION__"
+priv const GZIP_MIN_BYTES: u64 = 1024
+priv const MAX_SAFE_INT: u64 = 9007199254740991
+priv const MAX_STATIC_BYTES: u64 = 67108864
+
+pub struct StaticWeb {
+    pub root: str
+}
+
+pub enum StaticOutcome {
+    Found {
+        status: u64
+        content_type: str
+        cache_control: str
+        headers: Vec<(str, str)>
+        body: Vec<u8>
+        content_length: Option<u64>
+    }
+    Redirect {
+        status: u64
+        location: str
+    }
+    Forbidden
+    NotFound
+}
+
+pub fn StaticWeb.open(root: str) -> Result<StaticWeb, str> needs { hostd_core.FsNative } {
+    let .Some(canonical) = hostd_core.canonicalize_path(root) else {
+        return .Err("web root $root is not usable")
+    }
+    match hostd_core.stat_info(canonical) {
+        .Ok(.Some(st)) => {
+            if !st.is_dir() { return .Err("web root $root is not a directory") }
+            .Ok(StaticWeb { root: canonical })
+        },
+        _ => .Err("web root $root is not usable")
+    }
+}
+
+pub fn is_legacy_client_path(path: str) -> bool {
+    path == "/app" || path == "/desktop" || path == "/mobile.html" || path == "/pair"
+        || path.starts_with("/desktop/") || path.starts_with("/app/")
+}
+
+pub fn normalized_static_path(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == 47 { end -= 1 }
+    if end == 0 { "/" } else { path[0..end].clone() }
+}
+
+pub fn is_reserved_static_path(path: str) -> bool {
+    let p = normalized_static_path(path)
+    p == "/ws" || p == "/healthz" || p == "/metrics"
+        || p == "/api" || p.starts_with("/api/")
+        || p == "/oauth" || p.starts_with("/oauth/")
+        || p == "/.well-known" || p.starts_with("/.well-known/")
+}
+
+priv fn unsafe_windows_segment(seg: str) -> bool {
+    seg.contains(":") || seg.ends_with(".") || seg.ends_with(" ")
+}
+
+pub fn allowed_relative_path(pathname: str) -> Option<str> {
+    let rel = if pathname == "/" || pathname == "/index.html" {
+        "index.html"
+    } else if pathname.starts_with("/") {
+        pathname[1..pathname.len()].clone()
+    } else {
+        return .None
+    }
+    if rel.is_empty() || rel.contains("\\") || rel.contains("\0") { return .None }
+    for seg in rel.split("/") {
+        if seg.is_empty() || seg == "." || seg == ".." || unsafe_windows_segment(seg) { return .None }
+    }
+    let exact = rel == "index.html" || rel == "app-icon-nightly.svg" || rel == "app-icon.svg"
+        || rel == "manifest.webmanifest" || rel == "notification.mp3" || rel == "robots.txt"
+        || rel == "service-worker.js"
+        || rel == "poracode-ssh-runtime/manifest.json" || rel == "poracode-ssh-runtime/runtime.bin"
+    let prefix_ok = (rel.starts_with("assets/") && rel.len() > 7)
+        || (rel.starts_with("icons/") && rel.len() > 6)
+    if exact || prefix_ok { .Some(rel) } else { .None }
+}
+
+priv fn file_extension(rel: str) -> str {
+    let slash: u64 = 0
+    let has_slash = false
+    for i in 0..rel.len() {
+        if rel.byte(i) == 47 { slash = i; has_slash = true }
+    }
+    let name = if has_slash { rel[slash + 1..rel.len()].clone() } else { rel.clone() }
+    let dot: u64 = 0
+    let has_dot = false
+    for i in 0..name.len() {
+        if name.byte(i) == 46 { dot = i; has_dot = true }
+    }
+    if !has_dot || dot == 0 { return "" }
+    std.text.ascii_lower_str(name[dot + 1..name.len()].clone())
+}
+
+pub fn static_content_type(rel: str) -> str {
+    match file_extension(rel) {
+        "avif" => "image/avif",
+        "bin" => "application/octet-stream",
+        "css" => "text/css; charset=utf-8",
+        "gif" => "image/gif",
+        "html" => "text/html; charset=utf-8",
+        "ico" => "image/x-icon",
+        "jpeg" | "jpg" => "image/jpeg",
+        "js" => "application/javascript; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "mp3" => "audio/mpeg",
+        "png" => "image/png",
+        "svg" => "image/svg+xml; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
+        "webp" => "image/webp",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn static_cache_control(rel: str) -> str {
+    if rel.starts_with("assets/") { return "public, max-age=31536000, immutable" }
+    if rel.starts_with("icons/") { return "public, max-age=604800" }
+    if rel == "service-worker.js" { return "no-cache, no-store, must-revalidate" }
+    "no-cache"
+}
+
+pub fn static_compressible(rel: str) -> bool {
+    let ext = file_extension(rel)
+    ext == "js" || ext == "css" || ext == "html" || ext == "json"
+        || ext == "svg" || ext == "txt" || ext == "webmanifest"
+}
+
+pub fn worker_is_finalized(bytes: [u8]) -> bool {
+    find_bytes_from(bytes, 0, WORKER_TOKEN).is_none()
+}
+
+pub fn available_pairing_paths(root: str) -> Vec<str> needs { std.sys.Fs, hostd_core.FsNative } {
+    let out: Vec<str> = []
+    let .Some(root_real) = hostd_core.canonicalize_path(root) else { return out }
+    for rel in ["index.html", "manifest.webmanifest", "app-icon.svg", "service-worker.js"] {
+        if lookup_static_file(root_real, rel).is_some() { out.push(rel.clone()) }
+    }
+    out
+}
+
+priv fn is_contained_path(root_real: str, candidate_real: str) -> bool {
+    if candidate_real == root_real { return true }
+    if !candidate_real.starts_with(root_real) { return false }
+    let sep_pos = root_real.len()
+    if sep_pos == 0 { return false }
+    let prev = root_real.byte(sep_pos - 1)
+    if prev == 47 || prev == 92 { return true }
+    let next = candidate_real.byte(sep_pos)
+    next == 47 || next == 92
+}
+
+priv fn join_relative(root: str, rel: str) -> str {
+    let out = root.clone()
+    for seg in rel.split("/") {
+        if !seg.is_empty() { out = std.path.join(out, seg) }
+    }
+    out
+}
+
+priv fn lookup_static_file(root_real: str, rel: str) -> Option<(Vec<u8>, u64)>
+    needs { std.sys.Fs, hostd_core.FsNative } {
+    let candidate = join_relative(root_real, rel)
+    let lst = match hostd_core.lstat_info(candidate) {
+        .Ok(.Some(s)) => s,
+        _ => return .None
+    }
+    if !lst.is_file() { return .None }
+    let real = hostd_core.canonicalize_path(candidate)?
+    if !is_contained_path(root_real, real) { return .None }
+    let bytes = hostd_core.read_regular_bounded(real, MAX_STATIC_BYTES)?
+    if rel == "service-worker.js" && !worker_is_finalized(bytes) { return .None }
+    let sz = bytes.len()
+    .Some((bytes, sz))
+}
+
+priv fn parse_safe_u64(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let start: u64 = 0
+    while start + 1 < raw.len() && raw.byte(start) == 48 { start += 1 }
+    let n = (try std.num.parse_u64(raw[start..raw.len()].clone())).ok()?
+    if n > MAX_SAFE_INT { .None } else { .Some(n) }
+}
+
+// Returns 0 = ignore, 1 = unsatisfiable (416), 2 = valid range (start, end).
+priv fn parse_byte_range(header: Option<str>, size: u64) -> (u8, u64, u64) {
+    let .Some(raw) = header else { return (0, 0, 0) }
+    let val = raw.trim()
+    if !val.starts_with("bytes=") { return (0, 0, 0) }
+    let spec = val[6..val.len()].clone()
+    if spec.contains(",") { return (0, 0, 0) }
+    let dash = spec.find("-") catch { NotFound { .. } => return (0, 0, 0) }
+    let rs = spec[0..dash].clone()
+    let re = spec[dash + 1..spec.len()].clone()
+    if re.contains("-") || (rs.is_empty() && re.is_empty()) { return (0, 0, 0) }
+    if size == 0 { return (1, 0, 0) }
+    if rs.is_empty() {
+        let .Some(suffix) = parse_safe_u64(re) else { return (1, 0, 0) }
+        if suffix == 0 { return (1, 0, 0) }
+        return (2, size.saturating_sub(suffix), size - 1)
+    }
+    let .Some(start) = parse_safe_u64(rs) else { return (1, 0, 0) }
+    if start >= size { return (1, 0, 0) }
+    if re.is_empty() { return (2, start, size - 1) }
+    let .Some(end) = parse_safe_u64(re) else { return (1, 0, 0) }
+    if end < start { return (1, 0, 0) }
+    (2, start, std.num.min(end, size - 1))
+}
+
+priv fn is_word_char(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 95
+}
+
+priv fn contains_word(header: str, word: str) -> bool {
+    let lower = std.text.ascii_lower_str(header)
+    let pos: u64 = 0
+    while pos + word.len() <= lower.len() {
+        let ok = for j in 0..word.len() {
+            if lower.byte(pos + j) != word.byte(j) { break false }
+        } else {
+            true
+        }
+        if ok {
+            let before_ok = pos == 0 || !is_word_char(lower.byte(pos - 1))
+            let after_pos = pos + word.len()
+            let after_ok = after_pos >= lower.len() || !is_word_char(lower.byte(after_pos))
+            if before_ok && after_ok { return true }
+        }
+        pos += 1
+    }
+    false
+}
+
+priv fn accepts_gzip(header: Option<str>) -> bool {
+    let .Some(h) = header else { return false }
+    if contains_word(h, "br") { return false }
+    contains_word(h, "gzip")
+}
+
+priv fn gzip_bytes(data: [u8]) -> Option<Vec<u8>> needs { hostdb.Zlib } {
+    let gz = hostdb.Gzip.writer() catch { hostdb.Fault { .. } => return .None }
+    defer gz.close()
+    let out = std.bytes.Bytes.with_capacity(data.len() / 2 + 64)
+    let scratch = Vec.filled<u8>(65536, 0)
+    let off: u64 = 0
+    loop {
+        let chunk = data[off..data.len()]
+        let finish = off == data.len() || (data.len() - off) <= 65536
+        let flow = gz.run(chunk, mut scratch.items.slice_mut(0, 65536), finish) catch {
+            hostdb.GzipProblem.Header | hostdb.GzipProblem.Data | hostdb.GzipProblem.Checksum => return .None
+        }
+        if flow.made > 0 { out.push_bytes(scratch.view_of()[0..flow.made]) }
+        off += flow.used
+        if flow.ended { break }
+        if flow.used == 0 && flow.made == 0 { return .None }
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+pub fn StaticWeb.serve(
+    web: StaticWeb,
+    method: str,
+    path: str,
+    query: str,
+    range_hdr: Option<str>,
+    accept_encoding: Option<str>,
+    accept: Option<str>
+) -> StaticOutcome needs { std.sys.Fs, hostd_core.FsNative, hostdb.Zlib } {
+    if method != "GET" && method != "HEAD" { return .NotFound }
+    if method == "GET" && is_legacy_client_path(path) {
+        let loc = if query.is_empty() { "/" } else { "/?$query" }
+        return .Redirect { status: 308, location: loc }
+    }
+    if is_reserved_static_path(path) || path.contains("\\") || path.contains("\0") { return .NotFound }
+    let segments: Vec<str> = []
+    for seg in path.split("/") {
+        if !seg.is_empty() {
+            if seg == ".." { return .Forbidden }
+            if seg.contains(":") { return .NotFound }
+            segments.push(seg.clone())
+        }
+    }
+    let rel = ""
+    if segments.is_empty() {
+        rel = "index.html"
+    } else {
+        let joined = std.text.join(segments, "/")
+        if allowed_relative_path("/$joined") is .Some(r) {
+            rel = r
+        } else {
+            let nav = if accept is .Some(a) { a.contains("text/html") } else { false }
+            let last = segments[segments.len() - 1]
+            if nav && !last.contains(".") { rel = "index.html" } else { return .NotFound }
+        }
+    }
+    let candidate = join_relative(web.root, rel)
+    let lst = match hostd_core.lstat_info(candidate) {
+        .Ok(.Some(s)) => s,
+        _ => return .NotFound,
+    }
+    if lst.is_symlink() {
+        let .Some(real_sym) = hostd_core.canonicalize_path(candidate) else { return .NotFound }
+        if !is_contained_path(web.root, real_sym) { return .Forbidden }
+    }
+    let .Some((raw, _)) = lookup_static_file(web.root, rel) else { return .NotFound }
+    serve_prepared_bytes(rel, method, raw, range_hdr, accept_encoding)
+}
+
+priv fn serve_prepared_bytes(
+    rel: str,
+    method: str,
+    raw: Vec<u8>,
+    range_hdr: Option<str>,
+    accept_encoding: Option<str>
+) -> StaticOutcome needs { hostdb.Zlib } {
+    let rep = if rel == "index.html" {
+        if rewrite_html_head(raw) is .Some(rw) {
+            let buf = std.bytes.Bytes.with_capacity(rw.bytes.len() + (raw.len() - rw.consumed))
+            buf.push_bytes(rw.bytes)
+            buf.push_bytes(raw[rw.consumed..raw.len()])
+            std.bytes.Bytes.into_vec(move buf)
+        } else {
+            raw
+        }
+    } else {
+        raw
+    }
+    let rep_size = rep.len()
+    let ctype = static_content_type(rel)
+    let cc = static_cache_control(rel)
+    let comp = static_compressible(rel)
+    let (rk, rs, re) = if method == "GET" { parse_byte_range(range_hdr, rep_size) } else { (0u8, 0u64, 0u64) }
+    if rk == 1 {
+        return .Found {
+            status: 416, content_type: ctype, cache_control: cc,
+            headers: [("content-range", "bytes */$rep_size"), ("content-length", "0")],
+            body: [], content_length: .Some(0),
+        }
+    }
+    let has_range = rk == 2
+    let should_gzip = method == "GET" && !has_range && rep_size >= GZIP_MIN_BYTES && comp && accepts_gzip(accept_encoding)
+    let headers: Vec<(str, str)> = [("accept-ranges", "bytes"), ("x-content-type-options", "nosniff")]
+    if comp { headers.push(("vary", "Accept-Encoding")) }
+    if has_range { headers.push(("content-range", "bytes $rs-$re/$rep_size")) }
+    if method == "HEAD" || rep_size == 0 {
+        let cl = if rep_size == 0 { 0 } else if has_range { re - rs + 1 } else { rep_size }
+        return .Found {
+            status: if has_range { 206 } else { 200 },
+            content_type: ctype, cache_control: cc, headers, body: [], content_length: .Some(cl),
+        }
+    }
+    if should_gzip {
+        if gzip_bytes(rep) is .Some(gz) {
+            headers.push(("content-encoding", "gzip"))
+            let gz_len = gz.len()
+            return .Found { status: 200, content_type: ctype, cache_control: cc, headers, body: gz, content_length: .Some(gz_len) }
+        }
+    }
+    let start = if has_range { rs } else { 0 }
+    let end = if has_range { re } else { rep_size - 1 }
+    let out = Vec.with_capacity<u8>(end - start + 1)
+    for i in start..(end + 1) { out.push(rep[i]) }
+    let cl = out.len()
+    .Found { status: if has_range { 206 } else { 200 }, content_type: ctype, cache_control: cc, headers, body: out, content_length: .Some(cl) }
+}

@@ -20,7 +20,7 @@ priv fn http_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     move ctx: hostd_http_v3.ServerContext,
     tls_ctx: i64
-) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, std.sys.Clock, std.sys.Fs } {
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, std.sys.Clock, std.sys.Fs } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while true {
         let accepted = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -54,7 +54,7 @@ priv fn ipc_worker(
     ch: std.sync.Channel<hostd_transport.Conn>,
     ipc_tok: str,
     move ctx: hostd_http_v3.ServerContext
-) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native } {
+) needs { hostd_transport.NetNative, hostdb.Engine, oscrypto.Native, std.sys.Fs, std.sys.Clock, hostd_core.SignalNative, hostd_core.FsNative } {
     defer hostd_http_v3.ServerContext.release(move ctx)
     while true {
         let conn = ch.recv() catch { std.sync.ChannelClosed { .. } => return }
@@ -102,7 +102,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     needs {
         std.sys.Host, std.tasks.Tasks,
         hostdb.Engine, oscrypto.Native,
-        hostd_core.CryptoNative, hostd_core.SignalNative,
+        hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
         hostd_transport.NetNative
     } {
     let .Some(root) = opts.root else {
@@ -163,6 +163,21 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     let owner_gen = lease.owner_generation.clone()
     let host_root_id = lease.host_root_id_hex.clone()
     let fencing_epoch = lease.fencing_epoch
+    let web_opt: Option<hostd_media.StaticWeb> = .None
+    if opts.web_root is .Some(wr) {
+        match hostd_media.StaticWeb.open(wr) {
+            .Ok(w) => { web_opt = .Some(w) },
+            .Err(msg) => {
+                std.sync.Shared.release_mutex(move shutdown)
+                hostd_transport.NetNative.tcp_close(listen_fd)
+                if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+                if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+                db.clean_shutdown(); lease.release()
+                hostd_core.log_stderr("static web root refused: $msg")
+                return 1
+            }
+        }
+    }
     let ctx = hostd_http_v3.ServerContext {
         root: root.clone(),
         owner_generation: owner_gen.clone(),
@@ -177,12 +192,19 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         helpers_json: "{}",
         desktop_id: identity.desktop_id.clone(),
         label: identity.label.clone(),
+        web: web_opt,
         requests_total: std.sync.Shared.new_mutex<u64>(0),
         ws_active: std.sync.Shared.new_mutex<u64>(0),
         shutdown: shutdown.share(),
         auth: std.sync.Shared.new_mutex(auth_data),
         bus: std.sync.Shared.new_mutex(hostd_transport.EventBusData.new()),
         db: std.sync.Shared.new_mutex(db),
+        uploads: std.sync.Shared.new_mutex(hostd_media.UploadManager.new()),
+        file_media: std.sync.Shared.new_mutex(hostd_media.FileMediaManager.new()),
+        image_tickets: std.sync.Shared.new_mutex(hostd_media.ImageTicketStore.new()),
+        image_store: std.sync.Shared.new_mutex(hostd_media.ImagePreviewVariantStore.new()),
+        local_images: std.sync.Shared.new_mutex(hostd_media.LocalImageStore.new()),
+        listeners: std.sync.Shared.new_mutex(hostd_media.ListenerManager.new()),
     }
 
     let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx))
@@ -276,6 +298,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
     hostd_transport.NetNative.tcp_close(listen_fd)
     if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
     if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+    ctx.listeners.with_mutex { mut l => l.close_all() }
     ctx.db.with_mutex { mut d => d.clean_shutdown() }
     hostd_http_v3.ServerContext.release(move ctx)
     lease.release()
@@ -288,7 +311,7 @@ pub fn main() -> u8 {
         hostdb.Sqlite, hostdb.Os, hostdb.Zlib, hostdb.imports.Gunzip,
         oscrypto.Native, oscrypto.Digests,
         provider_child.Native, hello.Platform,
-        hostd_core.CryptoNative, hostd_core.SignalNative,
+        hostd_core.CryptoNative, hostd_core.SignalNative, hostd_core.FsNative,
         hostd_transport.NetNative
     } {
         let args: Vec<str> = []

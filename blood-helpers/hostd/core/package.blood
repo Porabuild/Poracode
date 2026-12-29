@@ -14,10 +14,14 @@ Package {
             "pc_hd_hkdf_sha256", "pc_hd_ecdh_p256",
             "pc_hd_ecdsa_p256_gen", "pc_hd_ecdsa_p256_sign", "pc_hd_ecdsa_p256_verify",
             "pc_hd_os_signal_init", "pc_hd_os_signal_wait", "pc_hd_os_signal_wake",
-            "pc_hd_os_pid", "pc_hd_os_stdin_poll_eof", "pc_hd_os_write_private"
+            "pc_hd_os_pid", "pc_hd_os_stdin_poll_eof", "pc_hd_os_write_private",
+            "pc_hd_fs_canonicalize", "pc_hd_fs_stat", "pc_hd_fs_open_nofollow",
+            "pc_hd_fs_fstat", "pc_hd_fs_pread", "pc_hd_fs_pwrite",
+            "pc_hd_fs_ftruncate", "pc_hd_fs_fsync", "pc_hd_fs_close",
+            "pc_hd_fs_hardlink", "pc_hd_fs_chmod_private"
         ]
         common: Link {
-            c_sources: ["aead.c", "signals.c"]
+            c_sources: ["aead.c", "signals.c", "fs_native.c"]
             include_dirs: ["vendor/include"]
             lib_dirs: ["vendor/lib"]
             libs: ["crypto"]

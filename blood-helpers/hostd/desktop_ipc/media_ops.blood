@@ -1,0 +1,108 @@
+namespace hostd_desktop_ipc
+
+pub fn handle_media_service_op(
+    ctx: hostd_http_v3.ServerContext,
+    id: str,
+    op: str,
+    raw: str
+) -> Option<str> needs { std.sys.Fs, std.sys.Clock, oscrypto.Native, hostd_core.SignalNative, hostd_core.FsNative, hostd_transport.NetNative, hostdb.Zlib } {
+    let is_media = op.starts_with("host.upload.") || op == "host.attachment.saveEmpty"
+        || op.starts_with("host.imagePreview.") || op.starts_with("host.imageVariant.")
+        || op.starts_with("host.localImage.") || op.starts_with("host.listener.")
+        || op == "host.static.route"
+    if !is_media { return .None }
+    let parsed = hostdb.parse_json(raw) catch {
+        hostdb.Unreadable { .. } => return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"invalid service payload\"}}")
+    }
+    let params = if parsed.get("params") is .Some(p) { p.to_owned() } else { hostdb.J.object() }
+    let now_ms = hostd_core.now_unix_ms()
+    if op == "host.attachment.saveEmpty" {
+        let tid = params.str_at("threadId") ?? ""
+        let name = params.str_at("name") ?? ""
+        return match hostd_media.save_attachment(hostd_media.attachments_root(ctx.root), tid, name, []) {
+            .Ok(path) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"path\":${hostd_core.json_escape(path)}}}"),
+            .Err(msg) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"attachment_storage_error\",\"message\":${hostd_core.json_escape(msg)}}}"),
+        }
+    }
+    if op.starts_with("host.upload.") {
+        let scope = (params.str_at("scopeKey") ?? "").to_owned()
+        let ttl = params.unsigned_at("idleTtlMs") ?? hostd_media.DEFAULT_IDLE_TTL_MS
+        let reply = ctx.uploads.with_mutex { mut u => {
+            if op == "host.upload.create" {
+                let tid = (params.str_at("threadId") ?? "").to_owned()
+                let fname = (params.str_at("name") ?? "").to_owned()
+                u.create(hostd_media.UploadCreateReq {
+                    base_dir: ctx.root.clone(), scope, thread_id: tid, name: fname,
+                    size: params.unsigned_at("size") ?? 0,
+                    chunk_opt: params.unsigned_at("chunkBytes"),
+                    parallel_opt: params.unsigned_at("maxParallelChunks"),
+                }, now_ms, ttl)
+            } else if op == "host.upload.append" {
+                let b64 = params.str_at("dataBase64") ?? ""
+                let data = (try wire.base64_decode(std.bytes.of_str(b64))).ok() ?? []
+                u.append(scope, params.str_at("uploadId") ?? "", params.unsigned_at("offset") ?? 0, data, now_ms, ttl)
+            } else if op == "host.upload.cancel" {
+                u.cancel(scope, params.str_at("uploadId") ?? "")
+            } else if op == "host.upload.dispose" {
+                let ids: Option<Vec<str>> = if params.array_at("uploadIds") is .Some(arr) {
+                    let v: Vec<str> = []
+                    for item in arr { if item.as_str() is .Some(s) { v.push(s.to_owned()) } }
+                    .Some(v)
+                } else { .None }
+                u.dispose(scope, ids)
+            } else {
+                hostd_media.UploadReply { status: 400, json: "{\"error\":{\"code\":\"unsupported\",\"message\":\"unsupported upload op\"}}" }
+            }
+        } }
+        return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${reply.json}}")
+    }
+    if op.starts_with("host.imagePreview.") || op.starts_with("host.imageVariant.") {
+        let res = ctx.image_store.with_mutex { mut s => s.dispatch(ctx.root, op, params) }
+        return match res {
+            .Ok(j) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${j.serde()}}"),
+            .Err(msg) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"image_store_error\",\"message\":${hostd_core.json_escape(msg)}}}"),
+        }
+    }
+    if op.starts_with("host.localImage.") {
+        if op == "host.localImage.open" {
+            let res = ctx.local_images.with_mutex { mut s => s.open(params.str_at("path") ?? "", now_ms) }
+            return match res {
+                .Ok(o) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"readId\":${hostd_core.json_escape(o.read_id)},\"mime\":${hostd_core.json_escape(o.mime)},\"size\":${o.size}}}"),
+                .Err((st, code, msg)) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"error\":{\"code\":${hostd_core.json_escape(code)},\"status\":$st,\"message\":${hostd_core.json_escape(msg)}}}}"),
+            }
+        }
+        if op == "host.localImage.read" {
+            let res = ctx.local_images.with_mutex { mut s => s.read_chunk(params.str_at("readId") ?? "", params.unsigned_at("offset") ?? 0, now_ms) }
+            return match res {
+                .Ok(bytes) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"dataBase64\":${hostd_core.json_escape(hostdb.images.encode64(bytes))}}}"),
+                .Err(msg) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"local_image_error\",\"message\":${hostd_core.json_escape(msg)}}}"),
+            }
+        }
+        if op == "host.localImage.close" {
+            let _ = ctx.local_images.with_mutex { mut s => s.close(params.str_at("readId") ?? "") }
+            return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"closed\":true}}")
+        }
+    }
+    if op.starts_with("host.listener.") {
+        let res = ctx.listeners.with_mutex { mut l => l.dispatch(op, params) }
+        return match res {
+            .Ok(j) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":${j.serde()}}"),
+            .Err(msg) => .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"listener_error\",\"message\":${hostd_core.json_escape(msg)}}}"),
+        }
+    }
+    if op == "host.static.route" {
+        let meth = params.str_at("method") ?? ""
+        let path = params.str_at("path") ?? ""
+        if meth == "GET" || meth == "HEAD" {
+            if hostd_media.is_legacy_client_path(path) {
+                let redir = if meth == "GET" { "true" } else { "false" }
+                return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"redirect\":$redir}}")
+            }
+            if hostd_media.allowed_relative_path(path) is .Some(rel) {
+                return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{\"asset\":{\"relativePath\":${hostd_core.json_escape(rel)}}}}")
+            }
+        }
+        return .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":true,\"result\":{}}")
+    }
+    .Some("{\"id\":${hostd_core.json_escape(id)},\"ok\":false,\"error\":{\"code\":\"unsupported\",\"message\":\"unsupported service op\"}}")
+}

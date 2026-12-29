@@ -264,3 +264,54 @@ int64_t pc_hd_fd_write(int64_t fd, const uint8_t *data, size_t len) {
     }
 #endif
 }
+
+int32_t pc_hd_tcp_probe_port(const uint8_t *host, size_t host_len, uint16_t port) {
+    wsa_once();
+    char hbuf[256];
+    if (host_len == 0 || host_len >= sizeof(hbuf)) return -1;
+    memcpy(hbuf, host, host_len);
+    hbuf[host_len] = '\0';
+    char *target = hbuf;
+    if (target[0] == '[' && host_len > 2 && target[host_len - 1] == ']') {
+        target[host_len - 1] = '\0';
+        target++;
+    }
+    char pbuf[16];
+    int pn = 0;
+    unsigned v = port;
+    if (v == 0) { pbuf[0] = '0'; pbuf[1] = '\0'; }
+    else {
+        char tmp[16];
+        while (v > 0) { tmp[pn++] = (char)('0' + (v % 10)); v /= 10; }
+        for (int i = 0; i < pn; ++i) pbuf[i] = tmp[pn - 1 - i];
+        pbuf[pn] = '\0';
+    }
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    if (getaddrinfo(target, pbuf, &hints, &res) != 0 || !res) return -1;
+    int32_t result = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        pc_sock_t fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd == PC_INVALID_SOCK) continue;
+        set_cloexec(fd);
+        if (bind(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) == 0) {
+            close_sock(fd);
+            result = 1;
+            break;
+        }
+#ifdef _WIN32
+        int err = WSAGetLastError();
+        close_sock(fd);
+        if (err == WSAEADDRINUSE) { result = 0; break; }
+#else
+        int err = errno;
+        close_sock(fd);
+        if (err == EADDRINUSE) { result = 0; break; }
+#endif
+    }
+    freeaddrinfo(res);
+    return result;
+}

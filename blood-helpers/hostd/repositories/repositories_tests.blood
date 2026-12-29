@@ -57,12 +57,12 @@ test "project icon discovery finds assets and skips excluded dirs" {
     let tmp = std.r#test.TempDir.with_prefix("hostd-icons-")?
     defer std.r#test.TempDir.close_quiet(move tmp)
     std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "public"))?
-    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "node_modules/pkg"))?
+    std.sys.Fs.make_dir_all(std.path.join(tmp.path(), "node_modules/assets"))?
     std.sys.Fs.write(std.path.join(tmp.path(), "public/favicon.svg"), std.bytes.of_str("<svg/>"))?
-    std.sys.Fs.write(std.path.join(tmp.path(), "node_modules/pkg/icon.png"), std.bytes.of_str("pngdata"))?
+    std.sys.Fs.write(std.path.join(tmp.path(), "node_modules/assets/icon.png"), std.bytes.of_str("pngdata"))?
     let icons = discover_project_icons(tmp.path())
     assert icons.contains("public/favicon.svg")
-    assert !icons.contains("node_modules/pkg/icon.png")
+    assert !icons.contains("node_modules/assets/icon.png")
     }
 }
 

@@ -1,0 +1,258 @@
+namespace hostd_media
+
+pub const IMAGE_TICKET_TTL_MS: u64 = 30000
+priv const MAX_IMAGE_TICKETS: u64 = 256
+pub const MAX_LOCAL_IMAGE_BYTES: u64 = 20971520
+priv const MAX_READ_CHUNK_BYTES: u64 = 2097152
+priv const MAX_OPEN_IMAGES: u64 = 16
+priv const OPEN_IMAGE_TTL_MS: u64 = 30000
+
+priv struct ImageTicketEntry {
+    digest: str
+    path: str
+    session_id: str
+    expires_ms: u64
+}
+
+pub struct ImageTicketStore {
+    entries: Vec<ImageTicketEntry> = []
+}
+
+pub fn ImageTicketStore.new() -> ImageTicketStore {
+    ImageTicketStore {}
+}
+
+pub fn ImageTicketStore.issue(mut s: ImageTicketStore, path: str, session_id: str, now_ms: u64) -> Option<(str, str)>
+    needs { oscrypto.Native } {
+    let ticket = hostd_transport.random_token("pc_img_")
+    let expires_ms = now_ms + IMAGE_TICKET_TTL_MS
+    let digest = hostd_transport.sha256_hex(ticket)
+    let kept: Vec<ImageTicketEntry> = []
+    for e in s.entries {
+        if e.expires_ms > now_ms { kept.push(e.clone()) }
+    }
+    if kept.len() >= MAX_IMAGE_TICKETS {
+        let trimmed: Vec<ImageTicketEntry> = []
+        for i in 1..kept.len() { trimmed.push(kept[i].clone()) }
+        kept = trimmed
+    }
+    kept.push(ImageTicketEntry { digest, path: path.clone(), session_id: session_id.clone(), expires_ms })
+    s.entries = kept
+    .Some((ticket, hostd_core.now_iso(expires_ms)))
+}
+
+pub fn ImageTicketStore.consume(
+    mut s: ImageTicketStore,
+    ticket: str,
+    path: str,
+    auth_sid_check: Vec<str>,
+    now_ms: u64
+) -> Option<str> needs { oscrypto.Native } {
+    let digest = hostd_transport.sha256_hex(ticket)
+    let found: Option<ImageTicketEntry> = .None
+    let kept: Vec<ImageTicketEntry> = []
+    for e in s.entries {
+        if found.is_none() && hostd_transport.constant_eq(e.digest, digest) {
+            found = .Some(e.clone())
+        } else if e.expires_ms > now_ms {
+            kept.push(e.clone())
+        }
+    }
+    s.entries = kept
+    let .Some(entry) = found else { return .None }
+    if entry.path == path && entry.expires_ms > now_ms && auth_sid_check.contains(entry.session_id) {
+        .Some(entry.session_id)
+    } else {
+        .None
+    }
+}
+
+pub fn image_mime_for_path(path: str) -> Option<str> {
+    let ext = file_extension(path)
+    match ext {
+        "png" => .Some("image/png"),
+        "jpg" | "jpeg" => .Some("image/jpeg"),
+        "gif" => .Some("image/gif"),
+        "webp" => .Some("image/webp"),
+        "svg" => .Some("image/svg+xml"),
+        "bmp" => .Some("image/bmp"),
+        "avif" => .Some("image/avif"),
+        "ico" => .Some("image/x-icon"),
+        _ => .None,
+    }
+}
+
+priv fn is_windows_drive_abs(path: str) -> bool {
+    if path.len() < 3 { return false }
+    let d = path.byte(0)
+    let alpha = (d >= 65 && d <= 90) || (d >= 97 && d <= 122)
+    alpha && path.byte(1) == 58 && (path.byte(2) == 47 || path.byte(2) == 92)
+}
+
+priv fn is_abs_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    if std.os.target() is .Windows {
+        is_windows_drive_abs(path)
+    } else {
+        path.byte(0) == 47
+    }
+}
+
+pub struct OpenedLocalImage {
+    pub read_id: str
+    pub mime: str
+    pub size: u64
+}
+
+priv struct OpenImageHandle {
+    read_id: str
+    fd: i64
+    size: u64
+    last_activity_ms: u64
+}
+
+pub struct LocalImageStore {
+    handles: Vec<OpenImageHandle> = []
+}
+
+pub fn LocalImageStore.new() -> LocalImageStore {
+    LocalImageStore {}
+}
+
+priv fn strip_dashes_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != 45 {
+            out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn valid_hex32(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn LocalImageStore.expire(mut s: LocalImageStore, now_ms: u64) needs { hostd_core.FsNative } {
+    let kept: Vec<OpenImageHandle> = []
+    for h in s.handles {
+        if now_ms.saturating_sub(h.last_activity_ms) < OPEN_IMAGE_TTL_MS {
+            kept.push(h.clone())
+        } else {
+            let _ = hostd_core.FsNative.close(h.fd)
+        }
+    }
+    s.handles = kept
+}
+
+priv fn validate_and_open_image(raw_path: str) -> Result<(i64, str, u64), (u64, str, str)>
+    needs { hostd_core.FsNative } {
+    if raw_path.trim().is_empty() || raw_path.contains("\0") {
+        return .Err((400, "invalid_path", "Image path is required."))
+    }
+    if (std.os.target() is .Windows) && (raw_path.starts_with("\\\\") || raw_path.starts_with("//")) {
+        return .Err((400, "invalid_path", "Image path is invalid."))
+    }
+    if !(std.os.target() is .Windows) && is_windows_drive_abs(raw_path) {
+        return .Err((403, "invalid_path", "Image path must be canonical absolute."))
+    }
+    if !is_abs_path(raw_path) {
+        return .Err((403, "invalid_path", "Image path must be canonical absolute."))
+    }
+    let .Some(req_mime) = image_mime_for_path(raw_path) else {
+        return .Err((415, "unsupported_media_type", "Only image files can be served."))
+    }
+    let .Some(canonical) = hostd_core.canonicalize_path(raw_path) else {
+        return .Err((404, "image_not_found", "Image not found."))
+    }
+    let .Some(can_mime) = image_mime_for_path(canonical) else {
+        return .Err((415, "unsupported_media_type", "Only image files can be served."))
+    }
+    if can_mime != req_mime {
+        return .Err((415, "unsupported_media_type", "Only image files can be served."))
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(canonical), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err((404, "image_not_found", "Image not found.")) }
+    let .Some(opened) = hostd_core.fstat_info(fd) else {
+        let _ = hostd_core.FsNative.close(fd)
+        return .Err((404, "image_not_found", "Image not found."))
+    }
+    let path_st = match hostd_core.lstat_info(canonical) {
+        .Ok(.Some(s)) => s,
+        _ => { let _ = hostd_core.FsNative.close(fd); return .Err((404, "image_not_found", "Image not found.")) }
+    }
+    if !opened.is_file() || path_st.is_symlink() || !path_st.is_file()
+        || opened.dev != path_st.dev || opened.ino != path_st.ino {
+        let _ = hostd_core.FsNative.close(fd)
+        return .Err((404, "image_not_found", "Image not found."))
+    }
+    if opened.size > MAX_LOCAL_IMAGE_BYTES {
+        let _ = hostd_core.FsNative.close(fd)
+        return .Err((413, "image_too_large", "Image exceeds maximum size."))
+    }
+    .Ok((fd, req_mime, opened.size))
+}
+
+pub fn read_local_image_bytes(raw_path: str) -> Result<(str, Vec<u8>), (u64, str, str)>
+    needs { hostd_core.FsNative } {
+    let (fd, mime, size) = validate_and_open_image(raw_path)?
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(bytes) = hostd_core.read_exact_at(fd, 0, size) else {
+        return .Err((404, "image_not_found", "Image not found."))
+    }
+    .Ok((mime, bytes))
+}
+
+pub fn LocalImageStore.open(mut s: LocalImageStore, raw_path: str, now_ms: u64) -> Result<OpenedLocalImage, (u64, str, str)>
+    needs { oscrypto.Native, hostd_core.FsNative } {
+    s.expire(now_ms)
+    if s.handles.len() >= MAX_OPEN_IMAGES {
+        return .Err((429, "too_many_open_images", "Too many open images."))
+    }
+    let (fd, mime, size) = validate_and_open_image(raw_path)?
+    let read_id = strip_dashes_lower(oscrypto.uuid() ?? "00000000000000000000000000000001")
+    s.handles.push(OpenImageHandle { read_id: read_id.clone(), fd, size, last_activity_ms: now_ms })
+    .Ok(OpenedLocalImage { read_id, mime, size })
+}
+
+pub fn LocalImageStore.read_chunk(mut s: LocalImageStore, read_id: str, offset: u64, now_ms: u64) -> Result<Vec<u8>, str>
+    needs { hostd_core.FsNative } {
+    s.expire(now_ms)
+    if !valid_hex32(read_id) { return .Err("invalid local image read id") }
+    for i in 0..s.handles.len() {
+        if s.handles[i].read_id == read_id {
+            let h_size = s.handles[i].size
+            if offset >= h_size { return .Ok([]) }
+            let want = std.num.min(MAX_READ_CHUNK_BYTES, h_size - offset)
+            let .Some(chunk) = hostd_core.read_exact_at(s.handles[i].fd, offset, want) else {
+                return .Err("image read failed")
+            }
+            s.handles[i].last_activity_ms = now_ms
+            return .Ok(chunk)
+        }
+    }
+    .Err("image not found")
+}
+
+pub fn LocalImageStore.close(mut s: LocalImageStore, read_id: str) -> bool needs { hostd_core.FsNative } {
+    if !valid_hex32(read_id) { return false }
+    let kept: Vec<OpenImageHandle> = []
+    let found = false
+    for h in s.handles {
+        if h.read_id == read_id {
+            let _ = hostd_core.FsNative.close(h.fd)
+            found = true
+        } else {
+            kept.push(h.clone())
+        }
+    }
+    s.handles = kept
+    found
+}

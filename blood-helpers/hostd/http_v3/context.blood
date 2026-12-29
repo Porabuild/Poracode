@@ -14,12 +14,19 @@ pub struct ServerContext {
     pub helpers_json: str
     pub desktop_id: str
     pub label: str
+    pub web: Option<hostd_media.StaticWeb> = .None
     pub requests_total: std.sync.Shared<std.sync.Mutex<u64>>
     pub ws_active: std.sync.Shared<std.sync.Mutex<u64>>
     pub shutdown: std.sync.Shared<std.sync.Mutex<bool>>
     pub auth: std.sync.Shared<std.sync.Mutex<hostd_transport.AuthStoreData>>
     pub bus: std.sync.Shared<std.sync.Mutex<hostd_transport.EventBusData>>
     pub db: std.sync.Shared<std.sync.Mutex<hostd_db.EmbeddedDb>>
+    pub uploads: std.sync.Shared<std.sync.Mutex<hostd_media.UploadManager>>
+    pub file_media: std.sync.Shared<std.sync.Mutex<hostd_media.FileMediaManager>>
+    pub image_tickets: std.sync.Shared<std.sync.Mutex<hostd_media.ImageTicketStore>>
+    pub image_store: std.sync.Shared<std.sync.Mutex<hostd_media.ImagePreviewVariantStore>>
+    pub local_images: std.sync.Shared<std.sync.Mutex<hostd_media.LocalImageStore>>
+    pub listeners: std.sync.Shared<std.sync.Mutex<hostd_media.ListenerManager>>
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
@@ -37,12 +44,19 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         helpers_json: ctx.helpers_json.clone(),
         desktop_id: ctx.desktop_id.clone(),
         label: ctx.label.clone(),
+        web: ctx.web.clone(),
         requests_total: ctx.requests_total.share(),
         ws_active: ctx.ws_active.share(),
         shutdown: ctx.shutdown.share(),
         auth: ctx.auth.share(),
         bus: ctx.bus.share(),
         db: ctx.db.share(),
+        uploads: ctx.uploads.share(),
+        file_media: ctx.file_media.share(),
+        image_tickets: ctx.image_tickets.share(),
+        image_store: ctx.image_store.share(),
+        local_images: ctx.local_images.share(),
+        listeners: ctx.listeners.share(),
     }
 }
 
@@ -53,6 +67,12 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.auth)
     std.sync.Shared.release_mutex(move ctx.bus)
     std.sync.Shared.release_mutex(move ctx.db)
+    std.sync.Shared.release_mutex(move ctx.uploads)
+    std.sync.Shared.release_mutex(move ctx.file_media)
+    std.sync.Shared.release_mutex(move ctx.image_tickets)
+    std.sync.Shared.release_mutex(move ctx.image_store)
+    std.sync.Shared.release_mutex(move ctx.local_images)
+    std.sync.Shared.release_mutex(move ctx.listeners)
 }
 
 priv fn push_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {

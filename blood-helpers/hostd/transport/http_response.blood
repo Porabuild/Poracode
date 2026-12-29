@@ -6,6 +6,9 @@ pub struct HttpResponse {
     pub body: Vec<u8>
     pub extra_headers: Vec<(str, str)> = []
     pub keep_alive: bool = false
+    pub cache_control: Option<str> = .None
+    pub content_length_override: Option<u64> = .None
+    pub omit_content_length: bool = false
 }
 
 pub fn reason_phrase(status: u64) -> str {
@@ -15,16 +18,25 @@ pub fn reason_phrase(status: u64) -> str {
         201 => "Created",
         202 => "Accepted",
         204 => "No Content",
+        206 => "Partial Content",
+        304 => "Not Modified",
+        308 => "Permanent Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        410 => "Gone",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        422 => "Unprocessable Entity",
         426 => "Upgrade Required",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK"
     }
@@ -44,6 +56,36 @@ pub fn error_response(status: u64, code: str, message: str, keep_alive: bool) ->
     json_response(status, body, keep_alive)
 }
 
+pub fn binary_response(
+    status: u64,
+    content_type: str,
+    body: Vec<u8>,
+    cache_control: Option<str>,
+    extra_headers: Vec<(str, str)>,
+    keep_alive: bool
+) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: content_type.clone(),
+        body: body.clone(),
+        extra_headers: extra_headers.clone(),
+        keep_alive,
+        cache_control: cache_control.clone(),
+    }
+}
+
+pub fn redirect_response(status: u64, location: str, keep_alive: bool) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        body: [],
+        extra_headers: [("location", location.clone())],
+        keep_alive,
+        cache_control: .Some(""),
+        omit_content_length: false,
+    }
+}
+
 pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative } {
     let out = std.bytes.Bytes.with_capacity(256 + resp.body.len())
     out.push_str("HTTP/1.1 ")
@@ -52,16 +94,40 @@ pub fn write_response(conn: Conn, resp: HttpResponse) -> bool needs { NetNative 
     out.push_str(reason_phrase(resp.status))
     out.push_str("\r\ncontent-type: ")
     out.push_str(resp.content_type)
-    out.push_str("\r\ncontent-length: ")
-    out.push_u64(resp.body.len())
-    out.push_str("\r\ncache-control: no-store\r\n")
+    if !resp.omit_content_length {
+        let cl = resp.content_length_override ?? resp.body.len()
+        if resp.status != 304 || resp.content_length_override.is_some() {
+            out.push_str("\r\ncontent-length: ")
+            out.push_u64(cl)
+        }
+    }
+    let has_cc = for (k, _) in resp.extra_headers {
+        if std.text.eq_ignore_ascii_case(k, "cache-control") { break true }
+    } else {
+        false
+    }
+    if !has_cc {
+        match resp.cache_control {
+            .None => out.push_str("\r\ncache-control: no-store"),
+            .Some(cc) => {
+                if !cc.is_empty() {
+                    out.push_str("\r\ncache-control: ")
+                    out.push_str(cc)
+                }
+            }
+        }
+    }
+    out.push_str("\r\n")
     for (k, v) in resp.extra_headers {
+        if resp.omit_content_length && std.text.eq_ignore_ascii_case(k, "content-length") { continue }
         out.push_str(k)
         out.push_str(": ")
         out.push_str(v)
         out.push_str("\r\n")
     }
     out.push_str(if resp.keep_alive { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
-    out.push_bytes(resp.body)
+    if !resp.body.is_empty() {
+        out.push_bytes(resp.body)
+    }
     conn.write_all(out)
 }

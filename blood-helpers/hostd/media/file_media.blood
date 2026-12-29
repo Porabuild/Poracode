@@ -1,0 +1,325 @@
+namespace hostd_media
+
+pub const FILE_MEDIA_TICKET_TTL_MS: u64 = 120000
+priv const MAX_FILE_MEDIA_TICKETS: u64 = 512
+pub const MAX_LOCAL_PROJECT_FILE_BYTES: u64 = 67108864
+
+priv struct FileMediaTicket {
+    ticket: str
+    canonical_path: str
+    content_type: str
+    attachment: bool
+    name: str
+    session_id: str
+    expires_ms: u64
+    has_project: bool
+    project_loc: hostdb.J
+    include_home: bool
+    project_root: str
+    version: hostd_core.FsStat
+}
+
+pub struct FileMediaManager {
+    tickets: Vec<FileMediaTicket> = []
+}
+
+pub fn FileMediaManager.new() -> FileMediaManager {
+    FileMediaManager {}
+}
+
+pub fn media_content_type_for_path(path: str) -> Option<str> {
+    match file_extension(path) {
+        "png" => .Some("image/png"),
+        "jpg" | "jpeg" => .Some("image/jpeg"),
+        "gif" => .Some("image/gif"),
+        "webp" => .Some("image/webp"),
+        "bmp" => .Some("image/bmp"),
+        "avif" => .Some("image/avif"),
+        "svg" => .Some("image/svg+xml"),
+        "wav" => .Some("audio/wav"),
+        "mp3" => .Some("audio/mpeg"),
+        "ogg" => .Some("audio/ogg"),
+        "m4a" => .Some("audio/mp4"),
+        "flac" => .Some("audio/flac"),
+        "aac" => .Some("audio/aac"),
+        "webm" => .Some("video/webm"),
+        "mp4" => .Some("video/mp4"),
+        "mov" => .Some("video/quicktime"),
+        _ => .None,
+    }
+}
+
+priv fn validate_regular_media(path: str, attachment: bool) -> Result<hostd_core.FsStat, MediaError>
+    needs { hostd_core.FsNative } {
+    let st = match hostd_core.lstat_info(path) {
+        .Ok(.Some(s)) => s,
+        _ => return .Err(merr(404, "file_not_found", "File not found."))
+    }
+    if st.is_symlink() { return .Err(merr(403, "invalid_path", "Symlinks are not allowed.")) }
+    if st.is_dir() { return .Err(merr(400, "invalid_path", "Directories cannot be served as media.")) }
+    if !st.is_file() { return .Err(merr(403, "invalid_path", "Only regular files can be served as media.")) }
+    if !attachment && st.size > MAX_LOCAL_PROJECT_FILE_BYTES {
+        return .Err(merr(413, "file_too_large", "File exceeds the maximum supported media size."))
+    }
+    .Ok(st)
+}
+
+pub fn FileMediaManager.issue_ticket(
+    mut m: FileMediaManager,
+    db: hostd_db.EmbeddedDb,
+    session_id: str,
+    scopes: Vec<str>,
+    body: hostdb.J,
+    now_ms: u64
+) -> Result<str, MediaError> needs { hostdb.Sqlite, oscrypto.Native, hostd_core.FsNative } {
+    let access = match body.get("access") {
+        .None => "project",
+        .Some(v) => match v.as_str() {
+            .Some("project") => "project",
+            .Some("external") => "external",
+            _ => return .Err(merr(400, "invalid_request", "Media access mode must be \"project\" or \"external\"."))
+        }
+    }
+    let attachment = match body.get("disposition") {
+        .None => false,
+        .Some(v) => if v.is_null() { false } else if v.as_str() == .Some("attachment") { true } else {
+            return .Err(merr(400, "invalid_request", "Unsupported media disposition."))
+        }
+    }
+    let raw_path = (body.str_at("path") ?? (body.str_at("relativePath") ?? "")).to_owned()
+    if raw_path.is_empty() || raw_path.len() > 4096 || raw_path.contains("\0") {
+        return .Err(merr(400, "invalid_path", "A valid file path is required."))
+    }
+    if has_parent_segment(raw_path) {
+        return .Err(merr(403, "path_outside_root", "The file path is outside the project root."))
+    }
+    let include_home = hostd_transport.has_scope(scopes, "projects:manage")
+    let canonical_target = ""
+    let has_project = false
+    let proj_loc: hostdb.J = .Null
+    let proj_root = ""
+    if access == "external" {
+        if !include_home {
+            return .Err(merr(403, "insufficient_scope", "External media access requires projects:manage scope."))
+        }
+        if !is_abs_path(raw_path) {
+            return .Err(merr(400, "invalid_path", "External media path must be absolute."))
+        }
+        let .Some(ct) = hostd_core.canonicalize_path(raw_path) else {
+            return .Err(merr(404, "file_not_found", "File not found."))
+        }
+        canonical_target = ct
+    } else {
+        let .Some(req_loc) = body.get("projectLocation") else {
+            return .Err(merr(400, "invalid_project_location", "projectLocation is required."))
+        }
+        let stored_loc = authorize_location(db, req_loc, include_home)?
+        let root_raw = extract_loc_path(stored_loc)?
+        let .Some(root_real) = hostd_core.canonicalize_path(root_raw) else {
+            return .Err(merr(404, "project_not_found", "Project directory not found."))
+        }
+        if !(hostd_core.stat_info(root_real) is .Ok(.Some(rs)) && rs.is_dir()) {
+            return .Err(merr(400, "invalid_project_location", "Project location is not a directory."))
+        }
+        let candidate = if is_abs_path(raw_path) {
+            raw_path.clone()
+        } else {
+            let trimmed = raw_path.clone()
+            while trimmed.starts_with("/") || trimmed.starts_with("\\") { trimmed = trimmed[1..trimmed.len()].clone() }
+            if trimmed.is_empty() { return .Err(merr(400, "invalid_path", "A valid file path is required.")) }
+            join_relative(root_real, trimmed)
+        }
+        let .Some(target_real) = hostd_core.canonicalize_path(candidate) else {
+            return .Err(merr(404, "file_not_found", "File not found."))
+        }
+        if !is_contained_path(root_real, target_real) || target_real == root_real {
+            return .Err(merr(403, "path_outside_root", "The file path is outside the project root."))
+        }
+        canonical_target = target_real
+        has_project = true
+        proj_loc = req_loc.to_owned()
+        proj_root = root_real
+    }
+    let st = validate_regular_media(canonical_target, attachment)?
+    let content_type = if attachment {
+        "application/octet-stream"
+    } else {
+        let .Some(mime) = media_content_type_for_path(canonical_target) else {
+            return .Err(merr(415, "unsupported_media_type", "Unsupported media file type."))
+        }
+        mime
+    }
+    let ticket = hostd_transport.random_token("pc_media_")
+    let expires_ms = now_ms + FILE_MEDIA_TICKET_TTL_MS
+    let kept: Vec<FileMediaTicket> = []
+    for e in m.tickets {
+        if e.expires_ms > now_ms { kept.push(e.clone()) }
+    }
+    if kept.len() >= MAX_FILE_MEDIA_TICKETS {
+        let oldest_idx: u64 = 0
+        for i in 1..kept.len() {
+            if kept[i].expires_ms < kept[oldest_idx].expires_ms { oldest_idx = i }
+        }
+        let trimmed: Vec<FileMediaTicket> = []
+        for i in 0..kept.len() { if i != oldest_idx { trimmed.push(kept[i].clone()) } }
+        kept = trimmed
+    }
+    kept.push(FileMediaTicket {
+        ticket: ticket.clone(), canonical_path: canonical_target, content_type: content_type.clone(),
+        attachment, name: basename_of(raw_path), session_id: session_id.clone(), expires_ms,
+        has_project, project_loc: proj_loc, include_home, project_root: proj_root, version: st,
+    })
+    m.tickets = kept
+    let mod_ms = st.mtime_ns / 1000000
+    .Ok("{\"ticket\":${hostd_core.json_escape(ticket)},\"expiresAt\":${hostd_core.json_escape(hostd_core.now_iso(expires_ms))},\"sizeBytes\":${st.size},\"modifiedAtMs\":$mod_ms,\"contentType\":${hostd_core.json_escape(content_type)}}")
+}
+
+pub fn FileMediaManager.renew_ticket(
+    mut m: FileMediaManager,
+    db: hostd_db.EmbeddedDb,
+    session_id: str,
+    session_alive: bool,
+    ticket: str,
+    now_ms: u64
+) -> Result<str, MediaError> needs { hostdb.Sqlite, hostd_core.FsNative } {
+    let clean = ticket.trim()
+    if clean.is_empty() { return .Err(merr(400, "invalid_media_ticket", "A media ticket is required.")) }
+    let idx_opt: Option<u64> = .None
+    for i in 0..m.tickets.len() {
+        if m.tickets[i].ticket == clean { idx_opt = .Some(i); break }
+    }
+    let .Some(idx) = idx_opt else { return .Err(merr(404, "invalid_media_ticket", "Media ticket not found.")) }
+    let entry = m.tickets[idx].clone()
+    if entry.expires_ms <= now_ms || (!entry.session_id.is_empty() && !session_alive) {
+        return .Err(merr(410, "media_ticket_expired", "Media ticket has expired."))
+    }
+    if !entry.session_id.is_empty() && entry.session_id != session_id {
+        return .Err(merr(404, "invalid_media_ticket", "Media ticket not found."))
+    }
+    if entry.has_project { let _ = authorize_location(db, entry.project_loc, entry.include_home)? }
+    let st = validate_regular_media(entry.canonical_path, entry.attachment)?
+    if !st.same_version(entry.version) {
+        return .Err(merr(409, "media_file_changed", "The media file changed; reopen its preview."))
+    }
+    let new_exp = now_ms + FILE_MEDIA_TICKET_TTL_MS
+    m.tickets[idx].expires_ms = new_exp
+    let mod_ms = st.mtime_ns / 1000000
+    .Ok("{\"ticket\":${hostd_core.json_escape(clean)},\"expiresAt\":${hostd_core.json_escape(hostd_core.now_iso(new_exp))},\"sizeBytes\":${st.size},\"modifiedAtMs\":$mod_ms,\"contentType\":${hostd_core.json_escape(entry.content_type)}}")
+}
+
+pub fn FileMediaManager.release_ticket(mut m: FileMediaManager, session_id: str, ticket: str, now_ms: u64) {
+    let clean = ticket.trim()
+    let kept: Vec<FileMediaTicket> = []
+    for e in m.tickets {
+        let same_owner = e.session_id.is_empty() || e.session_id == session_id
+        if e.expires_ms > now_ms && !(e.ticket == clean && same_owner) { kept.push(e.clone()) }
+    }
+    m.tickets = kept
+}
+
+pub fn FileMediaManager.peek_owner(m: FileMediaManager, ticket: str, now_ms: u64) -> Option<str> {
+    let clean = ticket.trim()
+    for e in m.tickets {
+        if e.ticket == clean && e.expires_ms > now_ms { return .Some(e.session_id.clone()) }
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct MediaServeOptions {
+    pub owner_alive: bool
+    pub keep_alive: bool
+}
+
+pub fn FileMediaManager.serve_media(
+    m: FileMediaManager,
+    db: hostd_db.EmbeddedDb,
+    ticket: str,
+    caller_sid: Option<str>,
+    opts: MediaServeOptions,
+    range_hdr: Option<str>
+) -> hostd_transport.HttpResponse needs { hostdb.Sqlite, hostd_core.FsNative } {
+    let keep_alive = opts.keep_alive
+    let owner_alive = opts.owner_alive
+    let clean = ticket.trim()
+    let found: Option<FileMediaTicket> = .None
+    for e in m.tickets {
+        if e.ticket == clean { found = .Some(e.clone()); break }
+    }
+    let .Some(entry) = found else {
+        return hostd_transport.error_response(401, "invalid_media_ticket", "Invalid or expired media ticket.", keep_alive)
+    }
+    if !entry.session_id.is_empty() && !owner_alive {
+        return hostd_transport.error_response(401, "invalid_media_ticket", "Invalid or expired media ticket.", keep_alive)
+    }
+    if caller_sid is .Some(csid) {
+        if !entry.session_id.is_empty() && entry.session_id != csid {
+            return hostd_transport.error_response(403, "invalid_media_ticket", "Media ticket belongs to another session.", keep_alive)
+        }
+    }
+    if entry.has_project {
+        if authorize_location(db, entry.project_loc, entry.include_home) is .Err(e) {
+            return hostd_transport.error_response(e.status, e.code, e.message, keep_alive)
+        }
+    }
+    if validate_regular_media(entry.canonical_path, entry.attachment) is .Err(e) {
+        return hostd_transport.error_response(e.status, e.code, e.message, keep_alive)
+    }
+    if hostd_core.canonicalize_path(entry.canonical_path) != .Some(entry.canonical_path.clone()) {
+        return hostd_transport.error_response(403, "invalid_path", "Symlinks are not allowed.", keep_alive)
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(entry.canonical_path), hostd_core.OPEN_READ)
+    if fd < 0 { return hostd_transport.error_response(404, "file_not_found", "File not found.", keep_alive) }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(meta) = hostd_core.fstat_info(fd) else {
+        return hostd_transport.error_response(404, "file_not_found", "File not found.", keep_alive)
+    }
+    if !meta.is_file() { return hostd_transport.error_response(404, "file_not_found", "File not found.", keep_alive) }
+    if !meta.same_version(entry.version) {
+        return hostd_transport.error_response(409, "media_file_changed", "The media file changed; reopen its preview.", keep_alive)
+    }
+    let total = meta.size
+    let is_svg = std.text.eq_ignore_ascii_case(entry.content_type, "image/svg+xml")
+    let headers: Vec<(str, str)> = [
+        ("accept-ranges", "bytes"),
+        ("x-content-type-options", "nosniff"),
+        ("x-poracode-media-expires-at", hostd_core.now_iso(entry.expires_ms)),
+        ("content-security-policy", "sandbox; default-src 'none'"),
+        ("referrer-policy", "no-referrer"),
+        ("content-disposition", content_disposition(entry.name, entry.attachment || is_svg)),
+    ]
+    if range_hdr.is_some() {
+        let (rk, rs, re) = parse_byte_range(range_hdr, total)
+        if rk != 2 {
+            headers.push(("content-range", "bytes */$total"))
+            return hostd_transport.binary_response(416, "text/plain; charset=utf-8", [], .Some("no-store"), headers, keep_alive)
+        }
+        let count = re - rs + 1
+        let .Some(slice) = hostd_core.read_exact_at(fd, rs, count) else {
+            return hostd_transport.error_response(500, "internal_error", "Media file read failed.", keep_alive)
+        }
+        headers.push(("content-range", "bytes $rs-$re/$total"))
+        return hostd_transport.binary_response(206, entry.content_type, slice, .Some("no-store"), headers, keep_alive)
+    }
+    let .Some(all_bytes) = hostd_core.read_exact_at(fd, 0, total) else {
+        return hostd_transport.error_response(500, "internal_error", "Media file read failed.", keep_alive)
+    }
+    hostd_transport.binary_response(200, entry.content_type, all_bytes, .Some("no-store"), headers, keep_alive)
+}
+
+pub fn validate_playback_identity(path: str, project_root: Option<str>, dev: u64, ino: u64, size: u64, mtime_ns: u64) -> Result<(), str>
+    needs { hostd_core.FsNative } {
+    let .Some(real) = hostd_core.canonicalize_path(path) else { return .Err("media_not_found") }
+    if real != path { return .Err("media_not_found") }
+    if project_root is .Some(root) {
+        let .Some(real_root) = hostd_core.canonicalize_path(root) else { return .Err("media_not_found") }
+        if real_root != root || !is_contained_path(real_root, real) || real == real_root { return .Err("media_not_found") }
+    }
+    let fd = hostd_core.FsNative.open_nofollow(std.bytes.of_str(path), hostd_core.OPEN_READ)
+    if fd < 0 { return .Err("media_not_found") }
+    defer { let _ = hostd_core.FsNative.close(fd) }
+    let .Some(st) = hostd_core.fstat_info(fd) else { return .Err("media_not_found") }
+    if !st.is_file() { return .Err("media_not_found") }
+    if st.dev != dev || st.ino != ino || st.size != size || st.mtime_ns != mtime_ns { return .Err("media_file_changed") }
+    .Ok(())
+}

@@ -1,0 +1,210 @@
+namespace hostd_media
+
+pub struct MediaError {
+    pub status: u64
+    pub code: str
+    pub message: str
+}
+
+pub fn merr(status: u64, code: str, message: str) -> MediaError {
+    MediaError { status, code: code.clone(), message: message.clone() }
+}
+
+pub fn extract_loc_path(loc: hostdb.J) -> Result<str, MediaError> {
+    if !loc.is_object() { return .Err(merr(400, "invalid_project_location", "A valid projectLocation object is required.")) }
+    let kind = loc.str_at("kind") ?? ""
+    let raw: str = if kind == "posix" || kind == "windows" {
+        (loc.str_at("path") ?? "").to_owned()
+    } else if kind == "wsl" {
+        if std.os.target() is .Windows { (loc.str_at("uncPath") ?? "").to_owned() } else { (loc.str_at("linuxPath") ?? "").to_owned() }
+    } else {
+        ""
+    }
+    if raw.trim().is_empty() || raw.contains("\0") {
+        return .Err(merr(400, "invalid_project_location", "A valid projectLocation path is required."))
+    }
+    .Ok(raw)
+}
+
+priv fn normalize_posix_loc(raw: str) -> str {
+    let absolute = raw.starts_with("/")
+    let parts: Vec<str> = []
+    for seg in raw.split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." {
+            if !absolute && (parts.is_empty() || parts[parts.len() - 1] == "..") {
+                parts.push("..")
+            } else {
+                if !parts.is_empty() {
+                    let kept: Vec<str> = []
+                    for k in 0..(parts.len() - 1) { kept.push(parts[k].clone()) }
+                    parts = kept
+                }
+            }
+        } else {
+            parts.push(seg.clone())
+        }
+    }
+    if absolute {
+        if parts.is_empty() { "/" } else { "/${std.text.join(parts, "/")}" }
+    } else if parts.is_empty() {
+        "."
+    } else {
+        std.text.join(parts, "/")
+    }
+}
+
+priv fn normalize_win_loc(raw: str) -> str {
+    let end = raw.len()
+    while end > 0 && (raw.byte(end - 1) == 47 || raw.byte(end - 1) == 92) { end -= 1 }
+    let trimmed = raw[0..end].clone()
+    let out = std.bytes.Bytes.with_capacity(trimmed.len())
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        let ch = if b == 47 { 92 } else if b >= 65 && b <= 90 { b + 32 } else { b }
+        out.push_byte(ch)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn same_location(left: hostdb.J, right: hostdb.J) -> bool needs { hostd_core.FsNative } {
+    let lk = left.str_at("kind") ?? ""
+    let rk = right.str_at("kind") ?? ""
+    if lk.is_empty() || lk != rk { return false }
+    let lr = left.str_at("remoteServerId") ?? ""
+    let rr = right.str_at("remoteServerId") ?? ""
+    if lr != rr { return false }
+    if lk == "wsl" {
+        let ld = std.text.ascii_lower_str((left.str_at("distro") ?? "").to_owned())
+        let rd = std.text.ascii_lower_str((right.str_at("distro") ?? "").to_owned())
+        let ll = (left.str_at("linuxPath") ?? "").to_owned()
+        let rl = (right.str_at("linuxPath") ?? "").to_owned()
+        return !ld.is_empty() && ld == rd && !ll.is_empty() && normalize_posix_loc(ll) == normalize_posix_loc(rl)
+    }
+    if lk == "windows" {
+        let lp = (left.str_at("path") ?? "").to_owned()
+        let rp = (right.str_at("path") ?? "").to_owned()
+        return !lp.is_empty() && normalize_win_loc(lp) == normalize_win_loc(rp)
+    }
+    if lk == "posix" {
+        let lp = (left.str_at("path") ?? "").to_owned()
+        let rp = (right.str_at("path") ?? "").to_owned()
+        if lp.is_empty() || rp.is_empty() { return false }
+        if normalize_posix_loc(lp) == normalize_posix_loc(rp) { return true }
+        if hostd_core.canonicalize_path(lp) is .Some(cl) {
+            if hostd_core.canonicalize_path(rp) is .Some(cr) { return cl == cr }
+        }
+    }
+    false
+}
+
+priv fn build_wt_loc(project_loc: hostdb.J, wt_path: str) -> Option<hostdb.J> {
+    let kind = project_loc.str_at("kind") ?? ""
+    let out = hostdb.J.object()
+    if kind == "posix" || kind == "windows" {
+        out.set_text("kind", kind)
+        out.set_text("path", wt_path)
+        return .Some(out)
+    }
+    if kind == "wsl" {
+        let .Some(distro) = project_loc.str_at("distro") else { return .None }
+        let trimmed = wt_path.clone()
+        while trimmed.starts_with("/") { trimmed = trimmed[1..trimmed.len()].clone() }
+        let win_rel = std.bytes.Bytes.with_capacity(trimmed.len())
+        for i in 0..trimmed.len() {
+            let b = trimmed.byte(i)
+            win_rel.push_byte(if b == 47 { 92 } else { b })
+        }
+        let unc = "\\\\wsl.localhost\\$distro\\${std.bytes.Bytes.into_str_lossy(move win_rel)}"
+        out.set_text("kind", "wsl")
+        out.set_text("distro", distro)
+        out.set_text("linuxPath", wt_path)
+        out.set_text("uncPath", unc)
+        return .Some(out)
+    }
+    .None
+}
+
+pub fn authorize_location(db: hostd_db.EmbeddedDb, requested: hostdb.J, include_home: bool) -> Result<hostdb.J, MediaError>
+    needs { hostdb.Sqlite, hostd_core.FsNative } {
+    let _ = extract_loc_path(requested)?
+    let (projects, worktrees) = db.workspace_location_rows() catch {
+        hostd_db.DbError { .. } => return .Err(merr(503, "project_registry_unavailable", "Project ownership could not be verified."))
+    }
+    let proj_locs: Vec<(str, hostdb.J)> = []
+    for (id, loc) in projects {
+        if !include_home && id == hostd_db.HOME_PROJECT_ID { continue }
+        if same_location(loc, requested) { return .Ok(loc.clone()) }
+        proj_locs.push((id.clone(), loc.clone()))
+    }
+    for (pid, wt_path) in worktrees {
+        for (id, ploc) in proj_locs {
+            if id == pid {
+                if build_wt_loc(ploc, wt_path) is .Some(wt_loc) {
+                    if same_location(wt_loc, requested) { return .Ok(wt_loc) }
+                }
+                break
+            }
+        }
+    }
+    .Err(merr(403, "project_location_not_registered", "Project location is not registered on this desktop."))
+}
+
+pub fn has_parent_segment(raw: str) -> bool {
+    let replaced = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        replaced.push_byte(if b == 92 { 47 } else { b })
+    }
+    let norm = std.bytes.Bytes.into_str_lossy(move replaced)
+    for seg in norm.split("/") {
+        if seg == ".." { return true }
+    }
+    false
+}
+
+pub fn basename_of(raw: str) -> str {
+    let last_sep: u64 = 0
+    let found = false
+    let end = raw.len()
+    while end > 0 && (raw.byte(end - 1) == 47 || raw.byte(end - 1) == 92) { end -= 1 }
+    for i in 0..end {
+        let b = raw.byte(i)
+        if b == 47 || b == 92 { last_sep = i; found = true }
+    }
+    let start = if found { last_sep + 1 } else { 0 }
+    if start >= end { "preview" } else { raw[start..end].clone() }
+}
+
+pub fn content_disposition(name: str, attachment: bool) -> str {
+    let cleaned = if name.is_empty() { "preview" } else { name }
+    let ascii = std.bytes.Bytes.with_capacity(cleaned.len())
+    let enc = std.bytes.Bytes.with_capacity(cleaned.len() * 2)
+    let hex = "0123456789ABCDEF"
+    for ch in cleaned.chars() {
+        let code = ch.to_u64().to_u32()
+        let safe = if code == 47 || code == 92 || code < 32 || code == 127 { 95u32 } else { code }
+        if safe >= 32 && safe <= 126 && safe != 34 && safe != 92 {
+            ascii.push_byte(safe.to_u8())
+        } else {
+            ascii.push_byte(95)
+        }
+        let sbytes = std.bytes.Bytes.new()
+        push_utf8_char(mut sbytes, safe)
+        for b in sbytes.view_of() {
+            let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+                || b == 45 || b == 95 || b == 46 || b == 33 || b == 126
+            if unreserved {
+                enc.push_byte(b)
+            } else {
+                enc.push_byte(37)
+                enc.push_byte(hex.byte((b >> 4).to_u64()))
+                enc.push_byte(hex.byte((b & 15).to_u64()))
+            }
+        }
+    }
+    let kind = if attachment { "attachment" } else { "inline" }
+    let a = std.bytes.Bytes.into_str_lossy(move ascii)
+    let e = std.bytes.Bytes.into_str_lossy(move enc)
+    "$kind; filename=\"$a\"; filename*=UTF-8''$e"
+}

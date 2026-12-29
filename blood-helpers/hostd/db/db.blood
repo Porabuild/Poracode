@@ -117,6 +117,47 @@ pub fn EmbeddedDb.clean_shutdown(db: EmbeddedDb) needs { hostdb.Sqlite } {
     db.conn.close()
 }
 
+pub fn EmbeddedDb.workspace_location_rows(db: EmbeddedDb) -> (Vec<(str, hostdb.J)>, Vec<(str, str)>)
+    needs { hostdb.Sqlite } fails { DbError } {
+    let projects: Vec<(str, hostdb.J)> = []
+    let p_rows = db.conn.query(
+        "SELECT id, location_kind, location_path, location_distro, location_linux_path, location_unc_path FROM projects ORDER BY sort_order, id",
+        []
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    defer p_rows.end()
+    while p_rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+        let id = (p_rows.text_opt(0) catch { hostdb.Fault { .. } => .None }) ?? ""
+        let kind = (p_rows.text_opt(1) catch { hostdb.Fault { .. } => .None }) ?? ""
+        if id.is_empty() || kind.is_empty() { continue }
+        let loc = hostdb.J.object()
+        loc.set_text("kind", kind)
+        if kind == "wsl" {
+            let distro = (p_rows.text_opt(3) catch { hostdb.Fault { .. } => .None }) ?? ""
+            let lpath = (p_rows.text_opt(4) catch { hostdb.Fault { .. } => .None }) ?? ""
+            let upath = (p_rows.text_opt(5) catch { hostdb.Fault { .. } => .None }) ?? ""
+            if !distro.is_empty() { loc.set_text("distro", distro) }
+            if !lpath.is_empty() { loc.set_text("linuxPath", lpath) }
+            if !upath.is_empty() { loc.set_text("uncPath", upath) }
+        } else {
+            let path = (p_rows.text_opt(2) catch { hostdb.Fault { .. } => .None }) ?? ""
+            if !path.is_empty() { loc.set_text("path", path) }
+        }
+        projects.push((id, move loc))
+    }
+    let worktrees: Vec<(str, str)> = []
+    let w_rows = db.conn.query(
+        "SELECT project_id, worktree_path FROM threads WHERE worktree_path IS NOT NULL AND worktree_path <> '' UNION SELECT project_id, path FROM project_repositories WHERE source='added' AND path <> '' UNION SELECT project_id, checkout_path FROM worktree_repositories WHERE checkout_path <> '' UNION SELECT project_id, worktree_path FROM worktree_repositories WHERE worktree_path <> ''",
+        []
+    ) catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } }
+    defer w_rows.end()
+    while w_rows.next() catch { hostdb.Fault { message, .. } => fail DbError { message: message.clone() } } {
+        let pid = (w_rows.text_opt(0) catch { hostdb.Fault { .. } => .None }) ?? ""
+        let wt = (w_rows.text_opt(1) catch { hostdb.Fault { .. } => .None }) ?? ""
+        if !pid.is_empty() && !wt.is_empty() { worktrees.push((pid, wt)) }
+    }
+    (projects, worktrees)
+}
+
 pub fn latest_schema_version() -> i64 {
     hostdb.migrations.LATEST_SCHEMA_VERSION
 }

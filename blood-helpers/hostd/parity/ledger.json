@@ -722,9 +722,10 @@
     {
       "id": "hello_capability:static-web-v1",
       "name": "static-web-v1",
-      "status": "pending",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "static_unfinalized_sw_guard, static_reserved_no_spa_fallback, static_html_head_rewrite killed; diff_phase2b1.py"
     },
     {
       "id": "hello_capability:remote-env-v1",
@@ -841,9 +842,10 @@
     {
       "id": "hello_capability:image-preview-store-v1",
       "name": "image-preview-store-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "media_tests.blood ImagePreviewVariantStore preview CRUD"
     },
     {
       "id": "hello_capability:muse-rpc-v1",
@@ -876,9 +878,10 @@
     {
       "id": "hello_capability:image-variant-store-v1",
       "name": "image-variant-store-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "media_tests.blood PCV1 variant write/commit"
     },
     {
       "id": "hello_capability:child-media-v1",
@@ -890,9 +893,10 @@
     {
       "id": "hello_capability:local-image-v1",
       "name": "local-image-v1",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "hello_capability:plugin-digest-v1",
@@ -1916,36 +1920,40 @@
       "routeId": "attachment-upload",
       "method": "POST",
       "path": "/api/files/attachment",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:attachment-upload-cancel",
       "routeId": "attachment-upload-cancel",
       "method": "POST",
       "path": "/api/files/attachment-uploads/{uploadId}/cancel",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:attachment-upload-chunk",
       "routeId": "attachment-upload-chunk",
       "method": "POST",
       "path": "/api/files/attachment-uploads/{uploadId}/chunk",
-      "status": "pending",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "upload_offset_alignment killed in media_tests.blood; diff_phase2b1.py"
     },
     {
       "id": "http_v3_route:attachment-upload-create",
       "routeId": "attachment-upload-create",
       "method": "POST",
       "path": "/api/files/attachment-uploads",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:automations-snapshot",
@@ -1979,9 +1987,10 @@
       "routeId": "catalog-membership",
       "method": "POST",
       "path": "/api/catalog/membership",
-      "status": "implemented",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "membership_200_id_cap killed in http_v3_tests.blood; diff_phase2a.py"
     },
     {
       "id": "http_v3_route:conversation-search",
@@ -2339,36 +2348,40 @@
       "routeId": "file-media",
       "method": "GET",
       "path": "/api/files/media",
-      "status": "pending",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "file_media_version_409 killed in http_v3_tests.blood; diff_phase2b1.py"
     },
     {
       "id": "http_v3_route:file-media-release",
       "routeId": "file-media-release",
       "method": "POST",
       "path": "/api/files/media-release",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:file-media-renew",
       "routeId": "file-media-renew",
       "method": "POST",
       "path": "/api/files/media-renew",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:file-media-ticket",
       "routeId": "file-media-ticket",
       "method": "POST",
       "path": "/api/files/media-ticket",
-      "status": "pending",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "file_media_traversal_403 killed in http_v3_tests.blood; diff_phase2b1.py"
     },
     {
       "id": "http_v3_route:forward-enter",
@@ -2429,18 +2442,20 @@
       "routeId": "local-image",
       "method": "GET",
       "path": "/api/files/image",
-      "status": "pending",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "image_svg_attachment_disposition killed in http_v3_tests.blood; diff_phase2b1.py"
     },
     {
       "id": "http_v3_route:local-image-ticket",
       "routeId": "local-image-ticket",
       "method": "POST",
       "path": "/api/files/image-ticket",
-      "status": "pending",
+      "status": "mutation_verified",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": true,
+      "evidence": "image_ticket_single_use killed in media_tests.blood; diff_phase2b1.py"
     },
     {
       "id": "http_v3_route:mcp-settings-command",
@@ -2726,9 +2741,10 @@
       "routeId": "runtime-image",
       "method": "GET",
       "path": "/api/threads/{threadId}/items/{itemId}/image",
-      "status": "pending",
+      "status": "implemented",
       "mappedTest": null,
-      "mutationVerified": false
+      "mutationVerified": false,
+      "evidence": "diff_phase2b1.py passed; pending dedicated mutant kill"
     },
     {
       "id": "http_v3_route:schedule-run-command",
