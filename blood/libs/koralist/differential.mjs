@@ -138,3 +138,70 @@ for (const pinned of [false, true]) {
   }
 }
 console.log("640 live TanStack resizeItem adjustments");
+
+const decimal = model(Array.from({ length: 15 }, () => 0.1));
+try {
+  const edge = decimal.jump(7, 0, 0, 0.2);
+  assert.equal(decimal.frame(0, edge)[1], 7);
+  const [first, end] = decimal.frame(0.7, 0.2);
+  const oracle = reference(new Array(15).fill(0.1), 0.2, 0);
+  oracle.scrollOffset = 0.7;
+  const expected = oracle.calculateRange();
+  assert.deepEqual([first, end], [expected.startIndex, expected.endIndex + 1]);
+  for (let i = 0; i < 14; i++) {
+    const boundary = decimal.jump(i, 0, 0, 0.025);
+    assert.deepEqual(decimal.frame(boundary, 0.025).slice(0, 2), [i, i + 1]);
+  }
+} finally {
+  decimal.close();
+}
+
+const sticky = model(new Array(10).fill(20));
+try {
+  assert.equal(sticky.change(3, 0, 1, 40, 60), 40);
+  assert.equal(sticky.change(3, 5, 1, 40, 60), 40);
+  assert.equal(sticky.jump(2, 3, 40, 60), 20);
+  assert.equal(sticky.jump(4, 3, 90, 60), 60);
+  assert.equal(
+    sticky.api.koralist_navigate(sticky.tree, sticky.slots, 3, 0, 40, 60, sticky.out, 2),
+    2,
+  );
+  assert.deepEqual(Array.from(sticky.view(sticky.out, 2)), [2, 20]);
+} finally {
+  sticky.close();
+}
+console.log("Decimal bounds and sticky keyboard targets passed");
+
+const timeline = Array.from({ length: 300 }, (_, i) => 16 + (i % 41) * 0.25);
+const history = model(timeline, 3600);
+try {
+  let scroll = 2437.5;
+  for (let batch = 0; batch < 24; batch++) {
+    const page = Array.from({ length: 1 + ((batch * 149) % 265) }, (_, i) => 10 + (i % 23));
+    const pin = batch % 5 === 3;
+    if (pin) scroll = Math.max(0, timeline.reduce((a, b) => a + b, 0) - 320);
+    const previous = history.frame(scroll, 320, 3);
+    history.view(history.data, page.length).set(page);
+    const before = history.api.koralist_allocs();
+    const next = history.api.koralist_prepend(
+      history.tree,
+      history.slots,
+      history.data,
+      page.length,
+      scroll,
+      320,
+      +pin,
+    );
+    assert.equal(history.api.koralist_allocs(), before);
+    assert.equal(next, scroll + page.reduce((a, b) => a + b, 0));
+    timeline.unshift(...page);
+    const now = history.frame(next, 320, 3);
+    assert.equal(now[0], previous[0] + page.length);
+    assert.equal(now[5], previous[5]);
+    compare(history, reference(timeline, 320, 3), next, 320, 3, timeline.length);
+    scroll = next - 60;
+  }
+} finally {
+  history.close();
+}
+console.log(`Including 24 history pages, ${ranges} TanStack ranges and ${jumps} jumps matched`);

@@ -51,3 +51,23 @@ test "wheel and keyboard intent respect scroll boundaries" {
     assert key is .Send(action) && action is .Navigate(nav) && nav == .PageUp
     assert dispatch(.Key { key: .Escape, repeat: false }, 80.0, 100.0) is .Pass
 }
+
+priv fn dispatch_list(mut l: koralist.List, move a: Action, move cmds: ui.Cmds<Action>) -> ui.Cmds<Action> {
+    match a {
+        .Scroll(top) => { let _ = l.scroll(top) }
+        .Navigate(key) => { let _ = l.navigate(0, key) }
+    }
+    cmds
+}
+
+test "a real pointer press routes PageDown to the viewport" {
+    let .Some(list) = koralist.List.new(Vec.filled(64, 20.0f64), 100.0) else { assert false; return }
+    let scene = ui.Scene.open<Action>(128, 320.0, 100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(list, mut shell, ui.TestText {}, draw_list)
+    scene.input_with(mut list, .Down { x: 250.0, y: 30.0 }, draw_list, dispatch_list)
+    scene.input_with(mut list, .Up { x: 250.0, y: 30.0 }, draw_list, dispatch_list)
+    assert scene.focused() == ui.Id.root().child("items")
+    scene.input_with(mut list, .Key { key: .PageDown }, draw_list, dispatch_list)
+    assert list.scroll_top() == 20.0
+}

@@ -25,7 +25,11 @@ priv fn allowed(t: [Slot], i: u64, change: Edit) -> bool {
 priv fn apply_edit(mut t: [Slot], i: u64, change: Edit, scroll: f64, view: f64, pinned: bool) -> f64 {
     let at = root(t)
     let top = std.f64.clamp(scroll, 0.0, limit(t, view))
-    let anchor = seek(t, .Point { px: top, upper: false })
+    let anchor: Option<Row> = .None
+    if !pinned && !(change is .Heading(_)) && top < t[at].sum {
+        anchor = seek(t, .Point { px: top, upper: false })
+        if anchor.is_none() { return -1.0 }
+    }
     let head = at.to_u32()
     match change {
         .Insert(h) => {
@@ -39,8 +43,9 @@ priv fn apply_edit(mut t: [Slot], i: u64, change: Edit, scroll: f64, view: f64, 
     let bottom = limit(t, view)
     if pinned { return bottom }
     let .Some(a) = anchor else { return std.f64.min(top, bottom) }
+    if i > a.index { return std.f64.min(top, bottom) }
     let index = a.index
-    let local = top - a.top
+    let local = std.f64.max(0.0, top - a.top)
     if change is .Insert(_) && i <= index { index += 1 }
     if change is .Remove {
         if i < index { index -= 1 }
@@ -88,20 +93,5 @@ pub fn List.edit(mut l: List, index: u64, change: Edit) -> bool {
         l.slots.push(Slot {})
     }
     l.top = apply_edit(mut l.slots, index, change, l.top, l.viewport, l.pinned)
-    true
-}
-
-pub fn List.prepend(mut l: List, heights: [f64]) -> bool {
-    if !valid_input(heights) || heights.len() > MAX_ROWS - l.len() ||
-        heights.len() > std.u64.MAX - l.slots[1].key { return false }
-    // A batch loaded into an empty list has no reading anchor. Do not
-    // adopt an intermediate row as the anchor of the entire first page.
-    let first_page = l.len() == 0 && !l.pinned
-    let n = heights.len()
-    while n > 0 {
-        n -= 1
-        let _ = l.edit(0, .Insert(heights[n]))
-    }
-    if first_page { l.top = 0.0 }
     true
 }

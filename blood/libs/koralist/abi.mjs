@@ -37,9 +37,27 @@ try {
   assert.equal(m.change(1, 0, 10, 51, 70), -1);
   assert.deepEqual(m.frame(51, 70, 1), [2, 5, 1, 6, 51, 1, 221.5, 1, -6, 40, 6]);
   assert.equal(view(out, 12)[11], -9);
-  compare(Buffer.from(new Uint8Array(api.memory.buffer, out, 88)));
+  const frame = Buffer.from(new Uint8Array(api.memory.buffer, out, 88));
   state.fill(255, 48, 52);
   assert.equal(api.koralist_frame(tree, slots, 51, 70, 1, out, 11), 0);
+  view(data, 3).set([20, 500, 40]);
+  assert.equal(api.koralist_init(data, 3, tree, slots), 5);
+  assert.equal(api.koralist_navigate(tree, slots, 1, 5, 10, 80, out, 2), 2);
+  assert.deepEqual(Array.from(view(out, 2)), [1, 90]);
+  assert.equal(api.koralist_navigate(tree, slots, 2, 4, 480, 80, out, 2), 2);
+  assert.deepEqual(Array.from(view(out, 2)), [1, 440]);
+  const navigation = Buffer.from(new Uint8Array(api.memory.buffer, out, 16));
+  const saved = state.slice();
+  view(data, 4).set([9.5, 6.25, NaN, 10]);
+  assert.equal(api.koralist_prepend(tree, slots, data, 3, 440, 80, 0), -1);
+  view(data, 4)[2] = 4.25;
+  assert.equal(api.koralist_prepend(tree, slots, data, 4, 440, 80, 0), -1);
+  assert.deepEqual(state, saved);
+  const initial = api.koralist_allocs();
+  assert.equal(api.koralist_prepend(tree, slots, data, 3, 440, 80, 0), 460);
+  assert.deepEqual(m.frame(460, 80), [4, 5, 4, 5, 460, 420, 580, -1, 0, 0, 6]);
+  assert.equal(api.koralist_allocs(), initial);
+  compare(Buffer.concat([frame, navigation, new Uint8Array(api.memory.buffer, out, 88)]));
 } finally {
   m.close();
 }

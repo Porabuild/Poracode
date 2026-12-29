@@ -16,11 +16,10 @@ list.follow_end(true)
 let _ = list.edit(2, .Measure(212.0))
 let _ = list.prepend([33.0, 44.0])
 let frame = list.window(4)
-for i in frame.start..frame.stop {
-    if list.row(i) is .Some(row) {
-        // Position relative to the viewport with row.top - frame.top.
-        // Keep the content in your model and use row.key for identity.
-    }
+let rows = list.rows(frame.start, frame.stop)
+while rows.next() is .Some(row) {
+    // Position relative to the viewport with row.top - frame.top.
+    // Keep the content in your model and use row.key for identity.
 }
 ```
 
@@ -32,11 +31,14 @@ for i in frame.start..frame.stop {
   range `start..stop`. `offset` is the distance into the first visible row.
   `row(index)` includes a monotonic identity that survives edits and rotations.
   Set `.Heading(true)` to enable sticky push-off from the next section.
+  A header as tall as the viewport scrolls in the normal flow.
 - `scroll(top)` clamps to the reachable range. `resize(height)` updates the
   viewport. `jump(index, align)` supports `.Start`, `.Center`, `.End` and
-  `.Auto`. Auto leaves an oversized row in place if it fills the viewport.
+  `.Auto`. Auto keeps the target clear of a sticky header and leaves an
+  oversized row in place if it fills the remaining viewport.
   `navigate(focus, key)` returns a new index for Up, Down, Home, End, PageUp or
-  PageDown. The caller owns focus. `fling(pxPerSecond)` starts momentum and
+  PageDown. Page keys step within a tall item until its edge is reached.
+  The caller owns focus. `fling(pxPerSecond)` starts momentum and
   `tick(seconds)` returns whether to request another frame.
 - `follow_end(true)` pins immediately. A manual scroll away suspends following
   until the reader returns. Insertions and measurements above the anchor
@@ -55,7 +57,13 @@ flat arena. Each node stores subtree height, row count and section count.
 offset and sticky lookup **and** logarithmic arbitrary insert and delete.
 The Blood owner can grow its vector on insertion, with amortized constant
 storage growth. Bulk construction takes O(n), space is O(peak rows), a batch
-of k prepends takes O(k log(n+k)), and mounting v rows takes O(v log n).
+of k prepends takes O(k + log n) excluding vector reallocation, and mounting
+v rows takes O(log n + v). [History pages](core/history.blood) reuse vacant
+slots, form a balanced subtree, and join it to the old root. One anchor
+lookup before and after the join preserves the original reading point.
+The [range search](core/search.blood) shares the common path of both
+viewport edges. The row iterator descends once, then visits the visible
+interval in order. Parent boundaries resolve decimal summation differences.
 A viewport query, remeasurement or jump never scans the list. Removed slots
 go on a free list. The [motion controller](core/motion.blood) integrates drag
 in seconds and never schedules a timer itself.
@@ -84,14 +92,18 @@ heights after an ABI change. No pointer is retained by Blood.
 | init(heights, slots)                          | Required slots = n + 2. Reserve extra slots for inserts                                                                      |
 | frame(slots, top, height, overscan, out)      | 11 doubles in order first, end, start, stop, top, offset, total, sticky index (-1 if absent), sticky y, sticky height, count |
 | change(slots, op, i, value, top, height, pin) | 0 measure, 1 insert, 2 remove, 3 set heading (0 or 1). Pass pin=1 to follow the end. Returns corrected scroll offset         |
+| prepend(slots, heights, top, height, pin)     | Insert an entire history page in display order. Reserve k extra slots for k new heights. Returns corrected scroll offset     |
 | jump(slots, i, mode, top, height)             | 0 start, 1 center, 2 end, 3 auto. Returns target offset                                                                      |
 | navigate(slots, focus, key, top, height, out) | 2 doubles, new focus and top. Keys 0–5 are Up, Down, Home, End, PageUp and PageDown                                          |
 | step(slots, top, height, speed, seconds, out) | 2 doubles, new top and speed in pixels per second. Supply a positive time step until speed reaches zero                      |
 | allocs                                        | Blood allocation counter for the calling thread                                                                              |
 
 Short outputs return the required length without writing. Invalid input
-returns 0 from init/frame/navigate/step and -1 from change/jump. The C/JS caller owns the
-scroll offset and follow policy.
+returns 0 from init/frame/navigate/step and -1 from change/prepend/jump.
+A short page arena leaves the list unchanged. The C/JS caller owns the
+scroll offset and follow policy. Prepend is additive in ABI v1. A dynamically
+loaded consumer targeting earlier builds can fall back to inserting the
+page in reverse order with change.
 
 ## Reproduce
 
@@ -107,17 +119,18 @@ export BLOOD_DB="$out/store" BLOOD_CACHE_DIR="$out/cache" BLOOD_PKG_CACHE="$out/
 sh build.sh "$out"
 blood check
 blood lint
-blood test --guard core/list_tests.blood core/properties_tests.blood ui
-blood test --fuzz 150 -k 'edit tape'
+blood test --guard core/list_tests.blood core/properties_tests.blood core/geometry_tests.blood ui
+blood test --fuzz 256 -k 'edit tape'
 node abi.mjs "$out"
 node differential.mjs "$out"
 node benchmarks/run.mjs "$out"
+node benchmarks/history.mjs "$out"
 ```
 
 The seeded tests use an independent dense array oracle. The tape campaign
 runs in the VM because Blood runs guarded tests on the native engine. The
-differential checks 2,964 ranges and 46,680 aligned jumps, including 1,200
-edits, resizes and scrolls. Another 640 live `resizeItem` calls compare
+differential checks 2,988 ranges and 47,160 aligned jumps, including 1,200
+edits, resizes and scrolls plus 24 multi-row history pages. Another 640 live `resizeItem` calls compare
 scroll adjustments above the reader and at the pinned tail. It uses the actual single-lane Virtualizer,
 a deterministic scroll element and no DOM measurement latency.
 
@@ -129,14 +142,27 @@ after five warm-up batches, viewport 720, overscan 5. All three paths must
 produce the same checksum. Includes the native and JS/Wasm calls, excludes
 construction, rendering caller content and DOM updates.
 
-|    Rows |    Native |      Wasm | TanStack JS | Blood allocations per frame (native / Wasm) |
-| ------: | --------: | --------: | ----------: | ------------------------------------------: |
-|  10,000 | 220 / 256 | 204 / 265 |   801 / 873 |                                       0 / 0 |
-| 100,000 | 292 / 327 | 257 / 331 |   904 / 957 |                                       0 / 0 |
+|    Rows |        Native |          Wasm |   TanStack JS | Blood allocations per frame (native / Wasm) |
+| ------: | ------------: | ------------: | ------------: | ------------------------------------------: |
+|  10,000 | 155.3 / 176.3 | 176.5 / 211.6 | 767.6 / 833.3 |                                       0 / 0 |
+| 100,000 | 187.0 / 224.6 | 223.3 / 255.3 | 777.6 / 818.0 |                                       0 / 0 |
 
-Ten times as many rows took 1.33× native and 1.26× Wasm on this run. Timing
+Ten times as many rows took 1.20× native and 1.27× Wasm on this run. Timing
 depends on CPU cache and machine load. The scripts measure Blood allocations
 and V8 allocated bytes separately. V8 byte deltas include the harness and
 estimate byte volume. The guarded UI test uses warmed scene
 storage and a fixed-size row callback. A caller that allocates its own
 content or grows that storage can allocate during rendering.
+
+### Loading older messages
+
+The [history benchmark](benchmarks/history.mjs) prepends 1,024 varying
+heights to 100,000 rows. It alternates method order and checks the same
+final scroll offset on each run. Both paths reuse caller-owned storage.
+The numbers below are microseconds per page, median / p95 over 31 runs
+after five warm-ups. The clock resolution on the native run is 1 µs.
+
+| Operation                   |    Native |            Wasm | Blood allocations per page |
+| --------------------------- | --------: | --------------: | -------------------------: |
+| 1,024 individual insertions | 422 / 439 | 514.79 / 571.46 |                          0 |
+| One prepend                 |     6 / 7 |   10.83 / 20.04 |                          0 |

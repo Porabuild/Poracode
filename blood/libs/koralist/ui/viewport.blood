@@ -45,12 +45,11 @@ pub fn viewport<Msg>(mut v: ui.View<Msg>, key: str, list: koralist.List,
     }
     let style = v.style(ui.Style { clip_children: true })
     let group = v.open_list(key, ui.Box { w: .Fixed(width), h: .Fixed(list.height().to_f32()), style }, at)
-    for i in w.start..w.stop {
-        if list.row(i) is .Some(row) {
-            let item = v.open_stack_ix(row.key, ui.Box { h: .Fixed(row.height.to_f32()) })
-            draw(mut v, move row, false)
-            v.end(move item)
-        }
+    let rows = list.rows(w.start, w.stop)
+    while rows.next() is .Some(row) {
+        let item = v.open_stack_ix(row.key, ui.Box { h: .Fixed(row.height.to_f32()) })
+        draw(mut v, move row, false)
+        v.end(move item)
     }
     if w.sticky is .Some(s) {
         let pin = v.open_stack_at("sticky", s.row.key, ui.Box { h: .Fixed(s.row.height.to_f32()) })

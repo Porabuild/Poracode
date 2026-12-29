@@ -71,3 +71,27 @@ priv fn valid_edit(t: [Slot], index: u64, change: Edit) -> bool {
     }
     change is .Insert(_)
 }
+
+// A batch must fit before we touch any slot. Follow only the needed
+// prefix of the free chain. A cycle could hand out one slot twice.
+priv fn next_free(t: [Slot], id: u32) -> Option<u32> {
+    if id == 0 { return .Some(0) }
+    if !in_arena(t, id) { return .None }
+    let x = t[id.to_u64()]
+    if x.level != 0 || x.count != 0 || x.key != 0 || !in_arena(t, x.right) { return .None }
+    .Some(x.right)
+}
+
+priv fn page_fits(t: [Slot], n: u64) -> bool {
+    let slow = t[1].right
+    let fast = slow
+    let needed = n
+    while needed > 0 && slow != 0 {
+        slow = next_free(t, slow) ?? 1
+        fast = next_free(t, fast) ?? 1
+        fast = next_free(t, fast) ?? 1
+        if slow == 1 || fast == 1 || (slow != 0 && slow == fast) { return false }
+        needed -= 1
+    }
+    t[1].count.to_u64() + needed <= std.num.min(t.len(), MAX_ROWS + 2)
+}

@@ -1,0 +1,156 @@
+namespace koralist
+
+test "decimal joins have no holes or fallback to the end of the list" {
+    let .Some(l) = List.new(Vec.filled(15, 0.1f64), 0.2) else { assert false; return }
+    assert l.scroll(0.7)
+    let w = l.window()
+    assert w.first == 7 && w.end == 9 && w.offset == 0.0
+    let .Some(row) = l.row(7) else { assert false; return }
+    assert l.scroll(0.0) && l.resize(row.top)
+    assert l.window().end == 7
+    assert l.resize(0.025)
+    for i in 0u64..14 {
+        assert l.jump(i, .Start)
+        assert l.window().first == i && l.window().end == i + 1
+    }
+}
+
+test "auto and keyboard navigation reveal the target below sticky sections" {
+    let .Some(l) = List.new(Vec.filled(10, 20.0f64), 60.0) else { assert false; return }
+    assert l.edit(0, .Heading(true)) && l.edit(5, .Heading(true))
+    assert l.scroll(40.0) && l.navigate(3, .Up) == .Some(2)
+    assert l.scroll_top() == 20.0
+    assert l.scroll(90.0) && l.jump(4)
+    assert l.scroll_top() == 60.0
+    assert l.jump(5) && l.scroll_top() == 60.0
+    assert l.jump(5, .Start) && l.scroll_top() == 100.0
+    assert l.jump(6) && l.scroll_top() == 100.0
+}
+
+test "a section header cannot mask the whole viewport on resize" {
+    let .Some(l) = List.new([100.0, 20.0, 20.0], 120.0) else { assert false; return }
+    assert l.edit(0, .Heading(true))
+    assert l.window().sticky.is_some()
+    assert l.resize(60.0) && l.scroll(80.0)
+    assert l.window().sticky.is_none()
+    assert l.resize(100.0) && l.window().sticky.is_none()
+    assert l.resize(120.0) && l.window().sticky.is_some()
+}
+
+test "PageDown and PageUp traverse a row taller than the viewport" {
+    let .Some(l) = List.new([500.0], 80.0) else { assert false; return }
+    assert l.navigate(0, .PageDown) == .Some(0)
+    assert l.scroll_top() == 80.0
+    assert l.navigate(0, .PageDown) == .Some(0) && l.scroll_top() == 160.0
+    assert l.navigate(0, .PageUp) == .Some(0) && l.scroll_top() == 80.0
+    assert l.edit(1, .Insert(60.0))
+    assert l.navigate(0, .PageDown) == .Some(0) && l.scroll_top() == 160.0
+    assert l.scroll(419.0) && l.navigate(0, .PageDown) == .Some(0)
+    assert l.scroll_top() == 420.0 && l.navigate(0, .PageDown) == .Some(1)
+}
+
+test "a damaged in-range lookup cannot yield a half-valid range or edit" {
+    let cells = Vec.filled(9, Slot {})
+    initialize(mut cells, Vec.filled(7, 20.0f64))
+    cells[8].key = 0
+    let out = Vec.filled(11, -1.0f64)
+    assert frame(cells, 0.0, 125.0, 0, mut out) == 0
+    assert out[0] == -1.0 && out[10] == -1.0
+    assert change(mut cells, 0, 0, 42.0, 120.0, 10.0, 0) == -1.0
+    assert cells[2].height == 20.0 && cells[root(cells)].sum == 140.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn validate_span(l: List, start: u64, end: u64) {
+    let rows = l.rows(start, end)
+    let index = start
+    while rows.next() is .Some(row) {
+        let .Some(expected) = l.row(index) else { assert false; return }
+        assert row.index == index && row.key == expected.key && row.top == expected.top
+        assert row.height == expected.height && row.heading == expected.heading
+        assert row.before == expected.before
+        index += 1
+    }
+    assert index == std.num.max(start, std.num.min(end, l.len()))
+}
+
+test "range iteration prunes both edges and retains exact ranks after rotations" {
+    let .Some(l) = List.new(Vec.filled(500, 0.1f64), 5.0) else { assert false; return }
+    for i in 0u64..160 {
+        assert l.edit(i * 3, .Insert(i.to_f64() + 1.0))
+        assert l.edit(i * 2, .Heading(true))
+        assert l.edit(i + 9, .Remove)
+        let first = i * 5 % 600
+        validate_span(l, first, first + i)
+    }
+    validate_span(l, 0, std.u64.MAX)
+    validate_span(l, 3, 0)
+    validate_span(l, 1000, 1100)
+}
+
+test "paging never skips a tall row from either adjacent short row" {
+    let .Some(l) = List.new([20.0, 500.0, 40.0], 80.0) else { assert false; return }
+    assert l.scroll(10.0)
+    assert l.navigate(1, .PageDown) == .Some(1) && l.scroll_top() == 90.0
+    assert l.scroll(480.0)
+    assert l.navigate(2, .PageUp) == .Some(1) && l.scroll_top() == 440.0
+    assert l.scroll(470.0)
+    assert l.navigate(1, .PageUp) == .Some(1) && l.scroll_top() == 390.0
+    assert l.edit(0, .Heading(true))
+    assert l.scroll(0.0)
+    assert l.navigate(1, .PageDown) == .Some(1) && l.scroll_top() == 60.0
+    assert l.scroll(480.0)
+    assert l.navigate(2, .PageUp) == .Some(1) && l.scroll_top() == 440.0
+}
+
+test "history pages keep the same keyed anchor through free slot reuse and rotations" {
+    let .Some(l) = List.new(Vec.filled(135, 23.0f64), 100.0) else { assert false; return }
+    for _i in 0u64..128 { assert l.edit(0, .Remove) }
+    assert l.edit(0, .Heading(true)) && l.scroll(48.5)
+    let .Some(anchor) = l.row(2) else { assert false; return }
+    let old_len = l.len()
+    let prefix = 0u64
+    let shift = 0.0f64
+    for n in [0u64, 1, 3, 5, 65, 53, 4096, 4, 17, 256, 2000, 9] {
+        let page: Vec<f64> = []
+        for i in 0..n {
+            let size = (i % 80).to_f64() + 1.25
+            page.push(size)
+            shift += size
+        }
+        let before = std.perf.heap_allocs()
+        assert l.prepend(page)
+        if prefix + n <= 128 { assert std.perf.heap_allocs() == before }
+        prefix += n
+        assert l.len() == old_len + prefix && l.scroll_top() == shift + 48.5
+        let w = l.window()
+        assert w.first == prefix + 2 && w.offset == 2.5
+        assert w.sticky is .Some(header) && header.row.index == prefix
+        let .Some(row) = l.row(w.first) else { assert false; return }
+        assert row.key == anchor.key && row.height == anchor.height
+        for i in 0..n {
+            assert l.row(i) is .Some(item) && item.height == page[i]
+        }
+        assert valid_arena(l.slots)
+        for i in 2u64..l.slots.len() {
+            if l.slots[i].level > 0 { assert valid_cell(l.slots, i) }
+        }
+    }
+    l.follow_end(true)
+    assert l.prepend([9.75, 4.25]) && l.scroll_top() == l.total() - l.height()
+}
+
+test "a history page rejects torn free lists before writing a single slot" {
+    let arena = Vec.filled(10, Slot {})
+    initialize(mut arena, Vec.filled(8, 20.0f64))
+    for _i in 0u64..4 { assert change(mut arena, 2, 0, 0.0, 0.0, 20.0, 0) == 0.0 }
+    let head = arena[1].right
+    let second = arena[head.to_u64()].right
+    arena[second.to_u64()].right = head
+    let key = arena[1].key
+    assert prepend_page(mut arena, [25.0, 50.0, 42.0], 10.0, 20.0, 0) == -1.0
+    assert arena[1].key == key && arena[1].right == head
+    arena[second.to_u64()].right = 100
+    assert prepend_page(mut arena, [8.0, 9.0, 10.0], 10.0, 20.0, 0) == -1.0
+    assert arena[1].key == key && arena[1].right == head
+}

@@ -58,6 +58,25 @@ int main(void) {
     assert(out[7] == 1 && out[8] == -6 && out[11] == -9);
     assert(koralist_rt_last_trap_code() == 0);
     assert(fwrite(out, sizeof(double), 11, stdout) == 11);
+    const double pages[] = {20, 500, 40};
+    assert(koralist_init(pages, 3, slots, 8) == 5);
+    assert(koralist_navigate(slots, 8, 1, 5, 10, 80, out, 2) == 2);
+    assert(out[0] == 1 && out[1] == 90);
+    assert(koralist_navigate(slots, 8, 2, 4, 480, 80, out, 2) == 2);
+    assert(out[0] == 1 && out[1] == 440);
+    assert(koralist_rt_last_trap_code() == 0);
+    assert(fwrite(out, sizeof(double), 2, stdout) == 2);
+    const double history[] = {9.5, 6.25, 4.25, 10};
+    memcpy(before, slots, sizeof slots);
+    assert(koralist_prepend(slots, 8, bad, 2, 440, 80, 0) == -1);
+    assert(koralist_prepend(slots, 8, history, 4, 440, 80, 0) == -1);
+    assert(memcmp(before, slots, sizeof slots) == 0);
+    const uint64_t allocs = koralist_allocs();
+    assert(koralist_prepend(slots, 8, history, 3, 440, 80, 0) == 460);
+    assert(koralist_frame(slots, 8, 460, 80, 0, out, 11) == 11);
+    assert(out[0] == 4 && out[1] == 5 && out[5] == 420 && out[6] == 580);
+    assert(koralist_allocs() == allocs && koralist_rt_last_trap_code() == 0);
+    assert(fwrite(out, sizeof(double), 11, stdout) == 11);
     koralist_rt_thread_leave();
     return 0;
 }

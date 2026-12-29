@@ -109,3 +109,14 @@ pub fn advance(t: [Slot], top: f64, view: f64, speed: f64, seconds: f64, mut out
     if out.len() >= 2 { out[0] = next.top; out[1] = next.velocity }
     2
 }
+
+/// Prepend a page of heights in display order. Returns the reconciled
+/// scroll offset or -1 without mutation for a bad page or short arena.
+@export("koralist_prepend")
+pub fn prepend_page(mut t: [Slot], heights: [f64], top: f64, view: f64, pin: u32) -> f64 {
+    if !valid_arena(t) || !top.is_finite() || !valid_view(view) || pin > 1 ||
+        !can_prepend(t, heights) || !page_fits(t, heights.len()) ||
+        !valid_edit(t, 0, .Insert(1.0)) { return -1.0 }
+    let current = std.f64.clamp(top, 0.0, limit(t, view))
+    insert_page(mut t, heights, current, view, pin == 1)
+}

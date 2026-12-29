@@ -56,7 +56,22 @@ priv fn navigate(t: [Slot], focus: u64, key: Key, top: f64, view: f64) -> Option
         .PageUp | .PageDown => {
             let down = key == .PageDown
             let .Some(row) = seek(t, .Index(here)) else { return .None }
-            let delta = if down { view } else { -view }
+            let pad = inset(t, row, view)
+            if pad < 0.0 { return .None }
+            let room = view - pad
+            let start = row.top - pad
+            let bottom = row.top + row.height - view
+            // The focused row may overlap just one edge. Page a screen
+            // through unread content before moving focus to its neighbor.
+            if room > 0.0 && row.height > room {
+                if down && row.top < top + view && top < bottom {
+                    return .Some(Navigation { focus: here, top: std.f64.min(top + room, bottom) })
+                }
+                if !down && row.top + row.height > top + pad && top > start {
+                    return .Some(Navigation { focus: here, top: std.f64.max(top - room, start) })
+                }
+            }
+            let delta = if down { room } else { -room }
             let to = std.f64.max(0.0, row.top + delta)
             if seek(t, .Point { px: to, upper: false }) is .Some(next) {
                 if down { std.num.max(next.index, std.num.min(here + 1, last)) }
@@ -65,6 +80,12 @@ priv fn navigate(t: [Slot], focus: u64, key: Key, top: f64, view: f64) -> Option
         }
     }
     let align: Align = match key { .Home => Align.Start, .End => .End, _ => .Auto }
+    if key == .PageUp && index < here {
+        let .Some(prev) = seek(t, .Index(index)) else { return .None }
+        let pad = inset(t, prev, view)
+        if pad < 0.0 { return .None }
+        if prev.height > view - pad { align = .End }
+    }
     let .Some(to) = target(t, index, align, top, view) else { return .None }
     .Some(Navigation { focus: index, top: to })
 }
