@@ -11,8 +11,7 @@ pub struct Client {
     pub shape_options: Option<fn(mut std.json.Value) -> ()> = .None,
     priv next_id: u64 = 1,
     priv pending: Option<Pending> = .None,
-    priv unheard: std.VecDeque<SavedCommands> = std.VecDeque.new<SavedCommands>(),
-    priv saved_bytes: u64 = 0,
+    priv unheard: streams.Backlog<SessionUpdate> = streams.Backlog.new<SessionUpdate>(MAX_PENDING_REQUESTS),
     priv commands: Option<SessionUpdate> = .None,
     priv session_dropped: bool = false,
     priv late_reply: bool = false,
@@ -20,10 +19,9 @@ pub struct Client {
     priv unanswered_bytes: u64 = 0,
     priv extension_bytes: u64 = 0,
     priv unanswered: Set<str> = Set.new(),
-    priv extensions: Map<str, str> = Map.new()
+    priv extensions: Map<u64, str> = Map.new(),
+    priv cancelled: Set<u64> = Set.new()
 }
-
-priv struct SavedCommands { update: SessionUpdate, bytes: u64 }
 
 @derive(Copy, Eq)
 priv enum Call { Initialize, New, Load, Resume, Prompt, Config, Mode, Model, Close, Extension }
@@ -69,16 +67,15 @@ pub fn Client.has_buffered_input(client: Client) -> bool {
 
 pub fn Client.pump_buffered(mut client: Client) -> Option<SessionUpdate> {
     if client.waiting() { return .None }
-    let .Some(saved) = client.unheard.pop_front() else { return .None }
-    client.saved_bytes -= saved.bytes
-    .Some(saved.update)
+    client.unheard.pop_front()
 }
 
-priv fn request_id(mut client: Client) -> std.json.Value fails { ClientError } {
+priv fn request_id(mut client: Client) -> u64 fails { ClientError } {
+    if client.waiters.is_closed() { fail .Closed }
     if client.next_id == std.u64.MAX { fail .InvalidMessage("JSON-RPC request id overflow") }
     let id = client.next_id
     client.next_id += 1
-    std.json.Value.from_u64(id)
+    id
 }
 
 priv fn ensure_idle(client: Client) fails { ClientError } {
@@ -88,7 +85,7 @@ priv fn ensure_idle(client: Client) fails { ClientError } {
 priv fn begin(mut client: Client, call: Call, method: str, session: str, move params: std.json.Value)
     -> std.json.Value fails { ClientError } {
     ensure_idle(client)?
-    let id = request_id(mut client)?
+    let id = std.json.Value.from_u64(request_id(mut client)?)
     let message = streams.request(id, method, move params)
     client.pending = .Some(Pending { id, call, session: session.clone(), sent: false })
     message
@@ -119,19 +116,18 @@ pub fn Client.write_failed(mut client: Client, move reason: str) -> ClientError 
 priv fn finish_call(mut client: Client) fails { ClientError } {
     client.pending = .None
     if std.mem.replace(mut client.commands, .None) is .Some(update) {
-        let bytes = update.session_id.len() + update.payload.encode().len()
-        if client.unheard.len() >= MAX_PENDING_REQUESTS || bytes > streams.MAX_JSON_LINE_BYTES - client.saved_bytes {
+        let bytes = update.session_id.len() + streams.json_size(update.payload)
+        if !client.unheard.push_back(move update, bytes) {
             fail .InvalidMessage("unread command updates exceed the ACP buffer limit")
         }
-        client.saved_bytes += bytes
-        client.unheard.push_back(SavedCommands { update, bytes })
     }
 }
 
 pub fn Client.closed(mut client: Client) -> bool fails { ClientError } {
     let waiting = client.waiting()
-    client.waiters.clear()
+    client.waiters.close()
     client.extensions.clear()
+    client.cancelled.clear()
     client.extension_bytes = 0
     client.unanswered.clear()
     client.unanswered_bytes = 0

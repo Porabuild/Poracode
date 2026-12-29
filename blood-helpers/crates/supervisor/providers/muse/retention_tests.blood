@@ -1,5 +1,46 @@
 namespace muse
 
+test "one item cannot accumulate unlimited command echoes within a turn" {
+    let c = MuseClient.new(.Standard)
+    c.turn = Turn { id: 1, session_id: "s" }
+    for i in 0..MAX_PENDING {
+        let row = streams.object([("itemId", text("same")), ("kind", text("userMessage")), ("commandId", text("$i"))])
+        let _ = turn_notification(mut c, "item/started", streams.object([("item", row)]))?
+    }
+    let row = wire.parse(r#"{"item":{"itemId":"same","kind":"userMessage","commandId":"next"}}"#)?
+    assert (try feed(mut c, streams.notification("item/started", move row))) is .Err(.InvalidMessage(_))
+    assert !c.busy() && c.turn.echoed.is_empty()
+}
+
+test "accepted steer ids share the turn limit with echoes" {
+    let c = MuseClient.new(.Standard)
+    c.turn = Turn { id: 1, session_id: "s", expected: .Some("turn") }
+    assert c.waiters.register("poracode-steer-2")
+    for i in 0..MAX_PENDING { remember(mut c.turn, "$i", true)? }
+    let raw = wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-steer-2","result":{"status":"accepted","turnId":"turn","commandId":"next"}}"#)?
+    assert (try feed(mut c, raw)) is .Err(.InvalidMessage(_))
+    assert !c.busy() && c.turn.steers.is_empty()
+    assert c.waiters.take("poracode-steer-2") is .Some(.Err(reason)) && reason.contains("command")
+}
+
+test "a rejected goal turn also settles the registered recipient" {
+    let c = MuseClient.new(.Standard)
+    c.pending_goals = streams.Backlog.with_limits<str>(1, 1)
+    assert c.waiters.register("poracode-goal-1")
+    let raw = wire.parse(r#"{"jsonrpc":"2.0","id":"poracode-goal-1","result":{"turnId":"next"}}"#)?
+    assert (try feed(mut c, raw)) is .Err(.InvalidMessage(_))
+    assert c.waiters.take("poracode-goal-1") is .Some(.Err(reason)) && reason.contains("goal")
+    assert !c.waiters.contains("poracode-goal-1")
+}
+
+test "embedded arguments and labels use the same JSON policy as the outer message" {
+    let raw = wire.parse(r#"{"args":"{\"k\":1,\"\u005cu006b\":2,\"list\":[-0]}","displayLabel":"{\"active\":\"old\",\"active\":\"shown\"}"}"#)?
+    let tool = tool_call(raw, "tool", .Started)
+    assert tool.args is .Some(args) && args.encode() == r#"{"k":2,"list":[-0.0]}"#
+    assert tool.title == .Some("shown")
+    assert embedded_json(.Str("malformed")) == .Some(.Str("malformed"))
+}
+
 test "mixed deferrals share their byte budget and replay answered requests once" {
     let notice = streams.notification("tick", wire.parse(r#"{"text":"🌙\n"}"#)?)
     let request = wire.parse(r#"{"jsonrpc":"2.0","id":9,"method":"approval/request","params":{"a":1}}"#)?

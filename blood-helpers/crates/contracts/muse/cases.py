@@ -71,6 +71,17 @@ def registry_traces(rng):
 
 
 def transcripts(rng):
+    for key in ("args", "input"):
+        item = {
+            "itemId": key,
+            "kind": "toolCall",
+            "status": "inProgress",
+            key: r'{"k":1,"\u006b":2,"list":[-0,{"a":"old","a":"new"}]}',
+            "displayLabel": r'{"active":"old","active":"shown"}',
+        }
+        frame = {"jsonrpc": "2.0", "method": "item/started", "params": {"item": item}}
+        yield {"op": "events", "frames": [frame]}
+
     for _ in range(48):
         rows = []
         for i in range(25):

@@ -62,8 +62,8 @@
   },
   {
     "path": "paths/handles.blood",
-    "before": "if !strict_names && !valid_part(name, std.os.target() is .Windows)",
-    "after": "if !strict_names && (kind[0] == 0 || !valid_part(name, std.os.target() is .Windows))",
+    "before": "if mode is .Portable && !valid_part(name, std.os.target() is .Windows)",
+    "after": "if mode is .Portable && (kind[0] == 0 || !valid_part(name, std.os.target() is .Windows))",
     "tests": [
       "enumerates_entries_with_kinds",
       "independent_enumerations_do_not_share_scan_state",
@@ -219,5 +219,20 @@
     "before": "let child = Native.open(parent, name, ENTER)",
     "after": "let child = Native.open(parent, name, DIRECTORY)",
     "tests": ["create_dir_rejects_symlinked_intermediate"]
+  },
+  {
+    "path": "watch/linux.blood",
+    "before": "if mask & 0x100 != 0 { return .Some(if dir { .AddedFolder } else { .AddedFile }) }",
+    "after": "if mask & 0x100 != 0 { return .Some(.Rescan) }",
+    "tests": [
+      "covers_a_root_inside_an_ignored_folder_even_when_recreated",
+      "follows_linked_checkouts_that_come_go_and_return"
+    ]
+  },
+  {
+    "path": "paths/handles.blood",
+    "before": "if !native_component(entry.name)",
+    "after": "if entry.name.is_empty()",
+    "tests": ["native descent refuses fabricated relative paths and separators"]
   }
 ]

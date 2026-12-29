@@ -53,17 +53,17 @@ priv fn successful(raw: std.json.Value) -> bool {
 }
 
 priv fn deliver(mut c: PiClient, mut raw: std.json.Value) -> bool {
-    let .Some(id) = (try raw.get("id")).ok() else { return false }
+    let .Some(id) = raw.get_view("id") else { return false }
     let .Some(key) = streams.id_key(id) else { return false }
     if !c.oob_waiters.contains(key) {
         // A late fire-and-forget acknowledgement needs no copy of its payload.
-        return c.oob_waiters.deliver(id, .Ok(.Null))
+        return c.oob_waiters.deliver_key(move key, .Ok(.Null))
     }
     if successful(raw) {
         let data = streams.into_field(std.mem.replace(mut raw, .Null), "data") ?? std.json.Value.Null
-        return c.oob_waiters.deliver(id, .Ok(data))
+        return c.oob_waiters.deliver_key(move key, .Ok(data))
     }
-    c.oob_waiters.deliver(id, .Err(error_text(raw, "Pi steer rejected")))
+    c.oob_waiters.deliver_key(move key, .Err(error_text(raw, "Pi steer rejected")))
 }
 
 priv fn reject(raw: std.json.Value) -> PiClientError {

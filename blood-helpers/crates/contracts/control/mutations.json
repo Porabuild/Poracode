@@ -295,5 +295,11 @@
     "before": "runtime_lane: entry.runtime_lane,",
     "after": "runtime_lane: .NodeSidecar,",
     "tests": ["every_runtime_lane_round_trips"]
+  },
+  {
+    "path": "supervisor/core/event_size.blood",
+    "before": "text.byte(first) == 48 || !std.text.is_ascii_digit",
+    "after": "!std.text.is_ascii_digit",
+    "tests": ["malformed integer spellings cannot enter a serialized event"]
   }
 ]

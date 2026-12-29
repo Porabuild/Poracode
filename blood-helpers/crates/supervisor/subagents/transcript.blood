@@ -2,10 +2,16 @@ namespace subagents
 
 // The replacement coordinates are bytes from the end of the retained tail.
 // A replacement that disappeared completely must not reinsert material.
-pub fn splice_tail(mut text: str, from_end: u64, len: u64, replacement: str) {
+@budget(max_heap_allocs: 0)
+priv fn splice_range(text: str, from_end: u64, len: u64) -> Option<(u64, u64)> {
     let end = std.text.floor_char_boundary(text, text.len().saturating_sub(from_end))
-    if end == 0 { return }
+    if end == 0 { return .None }
     let start = std.text.floor_char_boundary(text, end.saturating_sub(len))
+    .Some((start, end))
+}
+
+pub fn splice_tail(mut text: str, from_end: u64, len: u64, replacement: str) {
+    let .Some((start, end)) = splice_range(text, from_end, len) else { return }
     let changed = text[0..start].clone()
     changed.push(replacement)
     changed.push(text[end..text.len()])
@@ -75,9 +81,7 @@ priv fn append(mut t: Tail, delta: str, limit: u64) {
 
 priv fn replace_tail(mut t: Tail, from_end: u64, len: u64, replacement: str, limit: u64) {
     let live = retained(t)
-    let end = std.text.floor_char_boundary(live, live.len().saturating_sub(from_end))
-    if end == 0 { return }
-    let start = std.text.floor_char_boundary(live, end.saturating_sub(len))
+    let .Some((start, end)) = splice_range(live, from_end, len) else { return }
     let changed = Tail { truncated: t.truncated }
     append(mut changed, live[0..start], limit)
     append(mut changed, replacement, limit)

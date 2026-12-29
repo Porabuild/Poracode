@@ -82,6 +82,21 @@ pub fn ContainedRoot.open_dir(root: ContainedRoot, relative: str, policy: LinkPo
 pub fn ContainedDir.open_child_dir(dir: ContainedDir, name: str, policy: LinkPolicy)
     -> ContainedDir needs { Native } fails { ContainmentError } {
     validate_component(name)?
+    child_dir(dir, name, policy)?
+}
+
+// A native listing can contain a literal colon or backslash on POSIX.
+// Validate the single component again and open relative to the pinned
+// descriptor with no following, even if the entry has since been replaced.
+pub fn ContainedDir.open_listed_dir(dir: ContainedDir, entry: ContainedEntry)
+    -> ContainedDir needs { Native } fails { ContainmentError } {
+    if !native_component(entry.name) { fail .Refused(.InvalidComponent) }
+    if entry.kind != .Directory { fail .Refused(.WrongKind) }
+    child_dir(dir, entry.name, .Reject)?
+}
+
+priv fn child_dir(dir: ContainedDir, name: str, policy: LinkPolicy)
+    -> ContainedDir needs { Native } fails { ContainmentError } {
     let names = dir.names.clone()
     names.push(name.clone())
     let pinned = if policy == .FollowContained { follow(dir.anchor, names, true)? }
@@ -122,7 +137,15 @@ pub fn ContainedDir.list(dir: ContainedDir) -> Listing needs { Native } fails { 
     Listing { handle: checked(Native.list(dir.fd))? }
 }
 
-priv fn next_entry(handle: i64, strict_names: bool)
+@derive(Copy)
+priv enum Names { Portable, NativeComponent, Exact }
+
+priv fn native_component(name: str) -> bool {
+    if std.os.target() is .Windows { return valid_part(name, true) }
+    !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+}
+
+priv fn next_entry(handle: i64, mode: Names)
     -> Option<ContainedEntry> needs { Native } fails { ContainmentError } {
     let kind = [0u8]
     let buffer = [0u8; 1024]
@@ -130,22 +153,35 @@ priv fn next_entry(handle: i64, strict_names: bool)
         let n = checked(Native.next(handle, mut kind, mut buffer))?
         if n == 0 { return .None }
         let name = path_text(buffer[0..n.to_u64()]) catch {
-            e => { if strict_names { fail e }; continue }
+            e => { if mode is .Exact { fail e }; continue }
         }
         if name == "." || name == ".." { continue }
-        if !strict_names && !valid_part(name, std.os.target() is .Windows) { continue }
+        if mode is .Portable && !valid_part(name, std.os.target() is .Windows) { continue }
+        if mode is .NativeComponent && !native_component(name) { continue }
         return .Some(ContainedEntry { name, kind: entry_kind(kind[0]) })
     }
 }
 
 pub fn Listing.next(mut listing: Listing) -> Option<ContainedEntry> needs { Native } fails { ContainmentError } {
-    next_entry(listing.handle, false)?
+    next_entry(listing.handle, .Portable)?
+}
+
+pub fn Listing.next_native(mut listing: Listing) -> Option<ContainedEntry> needs { Native } fails { ContainmentError } {
+    next_entry(listing.handle, .NativeComponent)?
 }
 
 pub fn ContainedDir.entries(dir: ContainedDir) -> Vec<ContainedEntry> needs { Native } fails { ContainmentError } {
+    collect_entries(dir, .Portable)?
+}
+
+pub fn ContainedDir.native_entries(dir: ContainedDir) -> Vec<ContainedEntry> needs { Native } fails { ContainmentError } {
+    collect_entries(dir, .NativeComponent)?
+}
+
+priv fn collect_entries(dir: ContainedDir, mode: Names) -> Vec<ContainedEntry> needs { Native } fails { ContainmentError } {
     let listing = dir.list()?
     defer Listing.close(move listing)
     let entries: Vec<ContainedEntry> = []
-    while listing.next()? is .Some(entry) { entries.push(move entry) }
+    while next_entry(listing.handle, mode)? is .Some(entry) { entries.push(move entry) }
     entries
 }

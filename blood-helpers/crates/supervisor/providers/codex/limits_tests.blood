@@ -122,6 +122,51 @@ test "owner expiry cannot restore a previous subscription beyond the deadline" {
     assert c.pending_bytes() == 0
 }
 
+test "a resume reply at the owner deadline retires only that replay" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.outer_deadline = .Some(10)
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"custom","params":{"thread":{"id":"other"}}}"#, mut h)?
+    let response = wire.parse(r#"{"id":2,"result":{"thread":{"id":"target"}}}"#)?
+    let result = try c.receive(move response, .{ now_ms: 10, unix_seconds: 0 }, mut h)
+    assert result is .Err(.TimedOut(method)) && method == "thread/resume"
+    assert !c.busy() && c.next_id == 3 && !c.abandoned.contains(2)
+    assert c.pending_notifications() == 1
+    let at = 0u64
+    assert c.next_notification("", mut at, true, clock())? is .Event(n) && n.thread_id() == .Some("other")
+    assert c.pending_bytes() == 0
+}
+
+test "a failed read at owner expiry cannot leave a tentative subscription replay" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.outer_deadline = .Some(10)
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":1,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    assert (try c.failed(.Closed, 10)) is .Err(.TimedOut(_))
+    assert !c.busy() && c.next_id == 3
+    assert c.pending_notifications() == 0 && c.pending_bytes() == 0
+}
+
+test "a rejected replay barrier releases notifications when no id remains" {
+    let c = Client.new()
+    let h = Recorder {}
+    let current = ThreadResume { thread_id: "target" }
+    c.next_id = std.u64.MAX - 2
+    let _ = c.reload_context_window(current, current, 0)?
+    let _ = feed(mut c, r#"{"id":18446744073709551613,"result":{}}"#, mut h)?
+    let _ = feed(mut c, r#"{"method":"thread/started","params":{"thread":{"id":"target"}}}"#, mut h)?
+    let reply = r#"{"id":18446744073709551614,"result":{"thread":{"id":"target"}}}"#
+    assert (try feed(mut c, reply, mut h)) is .Err(.Invalid("JSON-RPC request id overflow"))
+    assert !c.busy() && c.pending_notifications() == 0 && c.pending_bytes() == 0
+}
+
 test "a full backlog during a reload fails without more writes or leaked replay" {
     let c = Client.new()
     let h = Recorder {}

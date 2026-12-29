@@ -212,6 +212,10 @@ def skills(root: Path):
     (second / "lossy").mkdir()
     (second / "lossy/SKILL.md").write_bytes(b"---\nname: ok\ndescription: corrupt \xff\n---")
     if os.name == "posix":
+        for label in ("team:review", "team\\tools"):
+            directory = first / label
+            directory.mkdir()
+            (directory / "SKILL.md").write_text("plain", encoding="utf-8")
         (first / "link").symlink_to(second)
         (second / "loop").symlink_to(first)
         (first / "linked-file").mkdir()

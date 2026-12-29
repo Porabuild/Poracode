@@ -107,7 +107,7 @@ priv fn discard_replay(mut c: Client, queued: u64, thread: str) fails { ClientEr
     for i in 0..total {
         let bytes = c.pending.front_bytes()
         let .Some(n) = c.pending.pop_front() else { break }
-        if i < queued || (n.thread_id() is .Some(id) && id != thread) {
+        if i < queued || (thread_id_view(n) is .Some(id) && id != thread) {
             if !c.pending.push_back(move n, bytes) { fail .Invalid("Codex replay accounting failed") }
         }
     }

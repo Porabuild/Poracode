@@ -1,5 +1,51 @@
 namespace paths
 
+test "native descent refuses fabricated relative paths and separators" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let dir = root.root_dir()?
+        defer ContainedDir.close(move dir)
+        for bad in ["", ".", "..", "a/b", "/absolute", "a\0b"] {
+            let entry = ContainedEntry { name: bad.clone(), kind: .Directory }
+            assert dir_error(try dir.open_listed_dir(entry)) == .Some(.Refused(.InvalidComponent))
+        }
+        // Reject names before OS lookup. A Windows device name or an
+        // overlong POSIX path would otherwise reach platform-specific errors.
+        let invalid = if std.os.target() is .Windows { "NUL" } else { std.text.repeat("part/", 1024) }
+        let entry = ContainedEntry { name: invalid, kind: .Directory }
+        assert dir_error(try dir.open_listed_dir(entry)) == .Some(.Refused(.InvalidComponent))
+        let file = ContainedEntry { name: "file", kind: .File }
+        assert dir_error(try dir.open_listed_dir(file)) == .Some(.Refused(.WrongKind))
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "a POSIX-only listed directory cannot be replaced with a link" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let name = "team:review\\one"
+        let path = tmp.join(name)?
+        std.sys.Fs.create_dir(path)?
+        let root = ContainedRoot.open(tmp.path())?
+        defer ContainedRoot.close(move root)
+        let dir = root.root_dir()?
+        defer ContainedDir.close(move dir)
+        assert dir.entries()?.is_empty()
+        assert dir_error(try dir.open_child_dir(name, .Reject)) == .Some(.Refused(.InvalidComponent))
+        let entries = dir.native_entries()?
+        assert entries.len() == 1 && entries[0].name == name
+        assert dir_error(try dir.open_listed_dir(entries[0])).is_none()
+        let renamed = tmp.join("changed")?
+        std.sys.Fs.rename(path, renamed)?
+        std.os.symlink(renamed, path)?
+        assert dir_error(try dir.open_listed_dir(entries[0])).is_some()
+    }
+}
+
 @target(os: "macos", os: "linux")
 test "an open directory stays bound to its original target across a rename" {
     provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {

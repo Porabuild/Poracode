@@ -134,13 +134,12 @@ priv fn json_response(head: ResponseHead, bytes: [u8], command: bool)
     -> Option<std.json.Value> fails { OpenCodeClientError } {
     require_success(head, bytes)?
     if command || bytes.is_empty() { return .None }
-    let value = wire.parse(bytes) catch {
+    let value = streams.parse_json(bytes) catch {
         bad => fail .MalformedJson {
             context: "OpenCode HTTP response",
             body: std.text.from_utf8_lossy(bytes),
             message: wire.describe(bytes, wire.syntax(bytes, bad))
         }
     }
-    let _ = streams.normalize_members(mut value)
     .Some(value)
 }

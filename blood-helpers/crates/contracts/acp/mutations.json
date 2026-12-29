@@ -250,5 +250,29 @@
       "blank_model_and_reasoning_effort_never_emit_empty_flag_values",
       "launch_command_carries_the_binary_and_working_directory"
     ]
+  },
+  {
+    "path": "supervisor/acp/client.blood",
+    "before": "client.waiters.close()",
+    "after": "client.waiters.clear()",
+    "tests": ["EOF releases pending waiters but keeps completed replies until joined once"]
+  },
+  {
+    "path": "supervisor/acp/client.blood",
+    "before": "update.session_id.len() + streams.json_size(update.payload)",
+    "after": "streams.json_size(update.payload)",
+    "tests": ["the unread command backlog charges escaped bytes until replay"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "if c.cancelled.remove(number)",
+    "after": "if c.cancelled.remove(number) && number == 0",
+    "tests": ["cancelled extension replies cannot interrupt this prompt or its successor"]
+  },
+  {
+    "path": "supervisor/acp/inbound.blood",
+    "before": "c.extensions.len() + c.cancelled.len()",
+    "after": "c.extensions.len()",
+    "tests": ["cancelled extension ids occupy bounded slots until answered or closed"]
   }
 ]

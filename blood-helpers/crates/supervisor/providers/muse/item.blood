@@ -31,7 +31,7 @@ priv fn embedded_json(value: std.json.Value) -> Option<std.json.Value> {
     if value.is_null() { return .None }
     if value.as_str_view() is .Some(raw) {
         if raw.is_empty() { return .None }
-        return .Some(wire.parse(raw) ?? value.clone())
+        return .Some(streams.parse_json(raw) ?? value.clone())
     }
     .Some(value.clone())
 }

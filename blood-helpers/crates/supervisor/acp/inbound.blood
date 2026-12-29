@@ -54,9 +54,12 @@ priv fn outcome(move msg: std.json.Value) -> Result<std.json.Value, str> {
 
 priv fn inbound_response(mut c: Client, move msg: std.json.Value) -> Action fails { ClientError } {
     let .Some(id) = optional(msg, "id") else { fail .InvalidMessage("JSON-RPC response is missing an id") }
-    if !c.extensions.is_empty() && c.extensions.remove(id.encode()) is .Some(method) {
-        c.extension_bytes -= method.len()
-        return .ExtensionResponse { method, outcome: outcome(move msg) }
+    if id.as_u64() is .Some(number) {
+        if c.cancelled.remove(number) { return .Ignored }
+        if c.extensions.remove(number) is .Some(method) {
+            c.extension_bytes -= method.len()
+            return .ExtensionResponse { method, outcome: outcome(move msg) }
+        }
     }
     if c.pending is .Some(p) && p.id == id {
         if msg.get_view("error") is .Some(error) {
@@ -143,19 +146,25 @@ pub fn Client.end_prompt_early(mut c: Client) -> Action fails { ClientError } {
 // but have their own correlation table. They never claim an agent request.
 pub fn Client.extension_request(mut c: Client, move method: str, move params: std.json.Value)
     -> std.json.Value fails { ClientError } {
-    if c.extensions.len() >= MAX_PENDING_REQUESTS { fail .InvalidMessage("too many ACP extension requests") }
+    if c.extensions.len() + c.cancelled.len() >= MAX_PENDING_REQUESTS {
+        fail .InvalidMessage("too many ACP extension requests")
+    }
     if method.len() > streams.MAX_JSON_LINE_BYTES - c.extension_bytes {
         fail .InvalidMessage("ACP extension names exceed the buffer limit")
     }
     let id = request_id(mut c)?
-    let message = streams.request(id, method, move params)
+    let message = streams.request(std.json.Value.from_u64(id), method, move params)
     c.extension_bytes += method.len()
-    c.extensions.insert(id.encode(), move method)
+    c.extensions.insert(id, move method)
     message
 }
 
 pub fn Client.cancel_extension(mut c: Client, id: std.json.Value) -> bool {
-    let .Some(method) = c.extensions.remove(id.encode()) else { return false }
+    let .Some(number) = id.as_u64() else { return false }
+    let .Some(method) = c.extensions.remove(number) else { return false }
     c.extension_bytes -= method.len()
+    // Keep only the issued number until its answer or EOF. Releasing this
+    // slot now would let a late extension reply fail an unrelated prompt.
+    let _ = c.cancelled.insert(number)
     true
 }

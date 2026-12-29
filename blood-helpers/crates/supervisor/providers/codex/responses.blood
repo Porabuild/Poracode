@@ -32,6 +32,12 @@ priv fn legacy_params(move value: std.json.Value) -> std.json.Value {
 
 priv fn settle<H: Handler>(mut c: Client, move call: Call, move result: Result<std.json.Value, ClientError>,
     now: u64, mut handler: H) -> Step fails { ClientError } {
+    // The reply itself has retired its id. If it races the owner's timer,
+    // retire tentative replay before scheduling any retry or barrier.
+    if owner_expired(c, now) {
+        end_replay(mut c, call)?
+        fail .TimedOut(call.method)
+    }
     if result is .Err(error) {
         if wait_after_overload(call, error) {
             let delay: u64 = if call.attempts == 0 { 100 } else { 200 }
@@ -74,6 +80,7 @@ priv fn settle<H: Handler>(mut c: Client, move call: Call, move result: Result<s
 // Report an I/O failure to the owner, still allowing a failed context
 // update to restore the previous subscription.
 pub fn Client.failed(mut c: Client, move error: ClientError, now: u64) -> Step fails { ClientError } {
+    if c.busy() && owner_expired(c, now) { return c.tick(now)? }
     let .Some(call) = std.mem.replace(mut c.active, .None) else { fail error }
     if call.intent is .Reload(_) {
         let noop = NoopHandler {}
@@ -111,7 +118,7 @@ pub fn Client.tick(mut c: Client, now: u64) -> Step fails { ClientError } {
     let .Some(call) = std.mem.replace(mut c.active, .None) else { return Step {} }
     // Owner expiry wins even if the wakeup arrived after both timers.
     abandon(mut c, call)
-    if (c.outer_deadline is .Some(owner) && now >= owner) || c.abandoned.len() >= MAX_ABANDONED {
+    if owner_expired(c, now) || c.abandoned.len() >= MAX_ABANDONED {
         end_replay(mut c, call)?
         fail .TimedOut(call.method)
     }

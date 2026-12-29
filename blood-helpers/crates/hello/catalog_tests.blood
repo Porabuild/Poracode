@@ -78,6 +78,19 @@ test "verifies_every_slot_including_config_version_and_inventory_capability" {
     }
 }
 
+test "verified helper identities retain only the last value of each decoded key" {
+    let spec = SPECS[1]
+    let value = fixture_frame(spec, false)
+    let frame = value.encode()
+    let stdout = std.bytes.Bytes.new()
+    stdout.push_str(r#"{"helperVersion":"obsolete","extra":{"x":"old","\u0078":-0},"#)
+    stdout.push_str(frame[1..frame.len()])
+    let identity = response(spec, Output { status: .Code(0), stdout }, false)?
+    assert identity.len() == value.len() + 1
+    assert wire.string(identity, "helperVersion") == spec.version
+    assert wire.field(identity, "extra").encode() == r#"{"x":-0.0}"#
+}
+
 test "each_platform_requires_its_own_programs" {
     let common = specs("darwin")
     let linux = specs("linux")

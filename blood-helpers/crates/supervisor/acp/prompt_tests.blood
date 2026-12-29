@@ -133,3 +133,18 @@ test "the actor retains a steering result delivered before the prompt ends" {
     assert c.waiters.take("poracode-steer-3").is_none()
     assert !c.waiting()
 }
+
+test "EOF releases pending waiters but keeps completed replies until joined once" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    for id in ["steer", "rejected", "pending"] { assert c.waiters.register(id) }
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":"steer","result":{"stopReason":"cancelled"}}"#)? is .Ignored
+    assert c.receive_line(r#"{"jsonrpc":"2.0","id":"rejected","error":{"code":-1,"message":"refused"}}"#)? is .Ignored
+    assert (try c.closed()) is .Err(.Closed)
+    assert !c.closed()? && !c.waiters.contains("pending")
+    assert c.session_prompt_reply("steer")? is .Some(done) && done.stop_reason == "cancelled"
+    assert (try c.extension_reply("rejected")) is .Err(.DeliveredError(reason)) && reason.contains("refused")
+    assert (try c.session_prompt_reply("steer")) is .Err(.Closed)
+    assert (try c.extension_reply("pending")) is .Err(.Closed)
+    assert !c.waiters.register("new") && !c.waiting()
+}

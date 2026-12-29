@@ -67,6 +67,7 @@ priv fn join_request(mut c: Client, request: str, call: Call) -> Option<std.json
             .Err(reason) => fail .DeliveredError(reason)
         }
     }
+    if c.waiters.is_closed() { fail .Closed }
     let _ = c.waiters.cancel(request)
     c.pending = .Some(Pending { id: text(request), call, session: "", sent: true })
     .None

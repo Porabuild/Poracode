@@ -18,43 +18,39 @@ priv fn page_request(page: Page, base: str) -> Request {
     Request { method: "GET", path: "$base/message?$query&type=user&limit=$limit" }
 }
 
-priv fn field_text(value: std.json.Value, key: str) -> Option<str> {
-    let .Some(field) = value.get_view(key) else { return .None }
-    field.as_str()
-}
-
-priv fn info_field(value: std.json.Value, key: str) -> Option<str> {
+priv fn info_field(value: std.json.Value, key: str) -> Option<view str> from { value } {
     let .Some(info) = value.get_view("info") else { return .None }
-    field_text(info, key)
+    streams.str_field(info, key)
 }
 
-priv fn user_id(message: std.json.Value) -> Option<str> {
-    let role = field_text(message, "type") ?? field_text(message, "role") ?? info_field(message, "role") ?? ""
+@budget(max_heap_allocs: 0)
+priv fn user_id(message: std.json.Value) -> Option<view str> from { message } {
+    let role = streams.str_field(message, "type") ?? streams.str_field(message, "role") ?? info_field(message, "role") ?? ""
     if role != "user" { return .None }
-    if field_text(message, "id") is .Some(id) { return .Some(id) }
+    if streams.str_field(message, "id") is .Some(id) { return .Some(id) }
     info_field(message, "id")
 }
 
 priv fn read_page(mut page: Page, move response: Option<std.json.Value>) -> Option<str> fails { OpenCodeClientError } {
     let .Some(raw) = move response else { fail .InvalidMessage("session message response is empty") }
-    let next: Option<str> = .None
-    if raw.get_view("cursor") is .Some(cursor) { next = field_text(cursor, "next") }
-    let .List { items } = unwrap_data(move raw) else { fail .InvalidMessage("session message response is missing an array") }
+    let rows: view std.json.Value = if raw.get_view("data") is .Some(data) { data } else { raw }
+    let .List { items } = rows else { fail .InvalidMessage("session message response is missing an array") }
     for i in 0..items.len() {
-        if user_id(items[i]) is .Some(id) {
+        if user_id(items.view_of()[i]) is .Some(id) {
             page.remaining -= 1
-            if page.remaining == 0 { return .Some(id) }
+            if page.remaining == 0 { return .Some(id.to_owned()) }
         }
     }
-    if next is .Some(token) {
+    page.cursor = .None
+    if raw.get_view("cursor") is .Some(cursor) && streams.str_field(cursor, "next") is .Some(token) {
         if page.seen.contains(token) { fail .InvalidMessage("session message response repeated a cursor") }
         if page.seen.len() >= MAX_ROLLBACK_CURSORS || token.len() > MAX_BODY_BYTES - page.cursor_bytes {
             fail .InvalidMessage("session message cursor history exceeds the size limit")
         }
         page.cursor_bytes += token.len()
-        let _ = page.seen.insert(token.clone())
+        let _ = page.seen.insert_str_view(token)
+        page.cursor = .Some(token.to_owned())
     }
-    page.cursor = next
     .None
 }
 

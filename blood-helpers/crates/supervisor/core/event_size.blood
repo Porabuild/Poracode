@@ -8,17 +8,29 @@ priv fn text_bytes(text: str) -> u64 { std.json.str_encoded_len(text) }
 @derive(Copy)
 priv struct Rewrite { duplicates: bool = false, numbers: bool = false }
 
-priv fn number_bytes(text: str, mut rewrite: Rewrite) -> u64 fails { EventBufferError } {
-    if text != "-0" {
-        let unsigned: Option<u64> = try std.num.parse_u64(text)
-        if unsigned.is_some() { return text.len() }
+// A caller may build a Number directly. Integer conversion alone accepts
+// spellings such as 01 that would make the outgoing JSON frame unreadable.
+@budget(max_heap_allocs: 0)
+priv fn plain_integer(text: str) -> bool {
+    if text == "0" { return true }
+    let first = if text.starts_with("-") { 1u64 } else { 0u64 }
+    if text.len() <= first || text.byte(first) == 48 || !std.text.is_ascii_digit(text.byte(first)) { return false }
+    if first == 1 {
         let signed: Option<i64> = try std.num.parse_i64(text)
-        if signed.is_some() { return text.len() }
+        return signed.is_some()
     }
+    let unsigned: Option<u64> = try std.num.parse_u64(text)
+    unsigned.is_some()
+}
+
+priv fn number_bytes(text: str, mut rewrite: Rewrite) -> u64 fails { EventBufferError } {
+    if plain_integer(text) { return text.len() }
     // A JSON number may retain exponent notation. Charge for the spelling
     // serde_json writes, including the decimal point on a whole-valued float.
     let doc = wire.document(text, .LastWins) catch { _ => fail .Unserializable("invalid JSON number") }
-    if !doc.root().is_number() { fail .Unserializable("invalid JSON number") }
+    if !doc.root().is_number() || doc.root().raw_bytes().len() != text.len() {
+        fail .Unserializable("invalid JSON number")
+    }
     let compact = wire.number_text(text)
     if compact != text { rewrite.numbers = true }
     compact.len()

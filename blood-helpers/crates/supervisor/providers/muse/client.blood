@@ -31,6 +31,8 @@ pub struct MuseClient {
     priv history: History = History {},
     priv previous: History = History {},
     priv sent: std.VecDeque<str> = std.VecDeque.new<str>(),
+    priv sent_bytes: u64 = 0,
+    priv sent_limit: u64 = streams.MAX_JSON_LINE_BYTES,
     pub waiters: streams.OobResponseWaiters = streams.OobResponseWaiters.new()
 }
 
@@ -73,8 +75,17 @@ pub fn MuseClient.has_buffered_input(c: MuseClient) -> bool {
 }
 
 pub fn MuseClient.record_sent_command(mut c: MuseClient, id: str) {
-    if c.sent.len() == MAX_SENT_COMMANDS { let _ = c.sent.pop_front() }
-    c.sent.push_back(id.clone())
+    if id.len() > c.sent_limit { return }
+    push_sent(mut c, id.clone())
+}
+
+priv fn push_sent(mut c: MuseClient, move id: str) {
+    while c.sent.len() >= MAX_SENT_COMMANDS || id.len() > c.sent_limit - c.sent_bytes {
+        let .Some(old) = c.sent.pop_front() else { return }
+        c.sent_bytes -= old.len()
+    }
+    c.sent_bytes += id.len()
+    c.sent.push_back(move id)
 }
 
 pub fn MuseClient.sent_commands(c: MuseClient) -> view std.VecDeque<str> from { c } { c.sent }

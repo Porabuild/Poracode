@@ -77,18 +77,24 @@ pub fn Client.next_deadline(c: Client) -> Option<u64> {
 
 priv fn finish(move done: Outcome) -> Step { Step { done: .Some(done) } }
 
+priv fn owner_expired(c: Client, now: u64) -> bool {
+    c.outer_deadline is .Some(owner) && now >= owner
+}
+
 // Reserve room for a possible late reply before issuing an ID. Never evict
 // an unknown reply into a future request. At capacity, drain late replies
 // or reconnect with a fresh client and a fresh transport.
 priv fn can_issue(c: Client, method: str, now_ms: u64) fails { ClientError } {
     if c.busy() { fail .Invalid("a Codex request is already in flight") }
-    if c.outer_deadline is .Some(owner) && now_ms >= owner { fail .TimedOut(method.clone()) }
+    if owner_expired(c, now_ms) { fail .TimedOut(method.clone()) }
     if c.abandoned.len() >= MAX_ABANDONED { fail .Invalid("Codex abandoned request limit reached") }
     if c.next_id == std.u64.MAX { fail .Invalid("JSON-RPC request id overflow") }
 }
 
 priv fn issue(mut c: Client, move call: Call, now_ms: u64) -> Step fails { ClientError } {
-    can_issue(c, call.method, now_ms)?
+    can_issue(c, call.method, now_ms) catch {
+        error => { end_replay(mut c, call)?; fail error }
+    }
     call.id = c.next_id
     c.next_id += 1
     call.retry_at = .None

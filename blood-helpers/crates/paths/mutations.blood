@@ -90,7 +90,7 @@ priv fn descend(parent: i64, name: str) -> Level needs { Native } fails { Contai
     let level = Level { fd, name: name.clone() }
     // Read the complete directory first. Deleting while readdir is in
     // progress can invalidate the scan position. Never address a lossy name.
-    while next_entry(listing, true)? is .Some(entry) { level.remaining.push(move entry) }
+    while next_entry(listing, .Exact)? is .Some(entry) { level.remaining.push(move entry) }
     level.remaining.reverse()
     level
 }

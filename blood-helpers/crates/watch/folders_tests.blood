@@ -1,7 +1,7 @@
 namespace watch
 
-// Exercise the Linux registration policy on every build host. Real inotify
-// registration and kernel descriptor counts are checked in live_tests.
+// Exercise the Linux registration policy on every build host. On Linux the
+// worktree cases also check the kernel events and descriptor counts.
 priv layer Recording: Registration needs { std.sys.Fs } {
     fn add(_fd: i32, path: str) -> i32 fails { std.sys.IoError } {
         if path.ends_with("/denied") || !real_directory(path) { return -1 }
@@ -85,6 +85,11 @@ test "covers_a_root_inside_an_ignored_folder_even_when_recreated" {
         set_folders(mut t, mut filter, selected(["/root"]))?
         assert t.watched.keys_cloned() == ["/root", "/root/.poracode"]
     }
+    if std.os.target() is .Linux {
+        provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+            live_ignored_root()?
+        }
+    } else { file_record("/root/.poracode/worktrees/topic/src", "b.rs") }
 }
 
 test "follows_linked_checkouts_that_come_go_and_return" {
@@ -106,6 +111,11 @@ test "follows_linked_checkouts_that_come_go_and_return" {
             assert t.watched.keys_cloned() == ["/root", "/root/.git", "/root/.git/worktrees", "/root/src"]
         }
     }
+    if std.os.target() is .Linux {
+        provide { paths.Native, Inotify, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Live } {
+            live_linked_checkout()?
+        }
+    } else { file_record("/root/.git/worktrees/topic", "HEAD") }
 }
 
 test "dropping_a_root_never_watches_what_it_ignored" {

@@ -1,5 +1,18 @@
 namespace supervisor
 
+test "malformed integer spellings cannot enter a serialized event" {
+    let queue = RuntimeEventBuffer.new(.{})
+    defer RuntimeEventBuffer.close(move queue)
+    for number in ["01", "00", "-01", "+1", "+0", "1_0", "2 3", "Infinity", "", "1 ", " 1", "1\n"] {
+        let value = std.json.Value.Number(.{ text: number.clone() })
+        assert (try measure_event(value)) is .Err(.Unserializable(_))
+        assert (try queue.enqueue("thread", mut value)) is .Err(.Unserializable(_))
+        assert value is .Number(n) && n.text == number
+    }
+    assert queue.is_empty() && queue.pending_bytes() == 0
+    assert queue.append("thread", .Bool(true))?.seq == 1
+}
+
 test "noncanonical number measurement prepares exactly the charged bytes" {
     let zeros = std.text.repeat("0", 32768)
     let input = "1.$zeros"

@@ -2,6 +2,7 @@ Package {
     name: "hello"
     deps: [
         Dep { name: "provider_child", caps: [], allow_ffi: true }
+        Dep { name: "streams", caps: [] }
         Dep { name: "wire", caps: [] }
         Dep { name: "oscrypto", caps: [], allow_ffi: true }
     ]

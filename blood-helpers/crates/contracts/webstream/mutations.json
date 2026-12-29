@@ -19,8 +19,8 @@
   },
   {
     "path": "supervisor/providers/opencode/rollback.blood",
-    "before": "field_text(message, \"type\")",
-    "after": "field_text(message, \"kind\")",
+    "before": "streams.str_field(message, \"type\")",
+    "after": "streams.str_field(message, \"kind\")",
     "tests": [
       "rollback_boundary_reads_v2_page_data",
       "rollback_boundary_follows_escaped_user_cursors_and_stops_at_requested_turn"
@@ -220,8 +220,8 @@
   },
   {
     "path": "supervisor/providers/opencode/response.blood",
-    "before": "    let _ = streams.normalize_members(mut value)\n",
-    "after": "",
+    "before": "streams.parse_json(bytes)",
+    "after": "wire.parse(bytes)",
     "tests": ["duplicate HTTP members collapse to the last value in nested vendor fields"]
   }
 ]

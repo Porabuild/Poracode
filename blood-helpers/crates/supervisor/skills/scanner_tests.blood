@@ -40,6 +40,25 @@ test "pages_immediate_skill_root_entries" {
     }
 }
 
+@target(os: "macos", os: "linux")
+test "native skill names keep POSIX colons and literal backslashes" {
+    provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tree = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tree)?
+        let a = put(tree, "team:review/SKILL.md", "plain")?
+        let b = put(tree, "team\\tools/SKILL.md", "plain")?
+        let page = scan_skill_root_page(tree.path(), 0, 1)?
+        assert page.entries.len() == 1 && page.next_offset == .Some(1)
+        let rest = scan_skill_root_page(tree.path(), 1, 1)?
+        assert rest.entries.len() == 1 && rest.next_offset.is_none()
+        assert page.entries[0].name != rest.entries[0].name
+        let found = scan_skills([tree.path()])
+        assert found.len() == 2
+        assert found[0].name == "team:review" && found[0].path == a
+        assert found[1].name == "team\\tools" && found[1].path == b
+    }
+}
+
 test "scans_skill_file_at_the_root" {
     provide { paths.Native, std.sys.SystemFs, std.sys.SystemEnv } {
         let tree = std.r#test.TempDir.new()?

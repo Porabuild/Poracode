@@ -54,7 +54,7 @@ priv fn response(spec: Spec, output: Output, inventory: bool) -> std.json.Value 
         if std.text.from_utf8_lossy(output.stdout) != "poracode-${spec.slot} ${spec.version}\n" { fail .Invalid }
         return identity(spec, wire.platform(), host_arch())
     }
-    let result = wire.parse(output.stdout) catch { std.json.Bad { .. } => fail .Invalid }
+    let result = streams.parse_json(output.stdout) catch { std.json.Bad { .. } => fail .Invalid }
     if !validate(spec, result, inventory) { fail .Invalid }
     result
 }

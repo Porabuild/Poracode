@@ -16,8 +16,12 @@ priv fn begin(mut c: MuseClient, method: str, move params: std.json.Value, move 
     if (kind is .Provider(_) | .Session) && c.abandoned.len() >= c.abandoned_limit {
         fail .InvalidMessage("Muse abandoned request limit reached, drain late replies or reconnect")
     }
+    let command = streams.str_field(params, "commandId")
+    if command is .Some(key) && key.len() > c.sent_limit {
+        fail .InvalidMessage("Muse command id exceeded limit")
+    }
     let id = reserve(mut c)?
-    if optional_text(params, "commandId") is .Some(sent) { c.record_sent_command(sent) }
+    if command is .Some(sent) { push_sent(mut c, sent.to_owned()) }
     c.command = .Some(Invocation { id, method: method.clone(), kind })
     streams.request(std.json.Value.from_u64(id), method, move params)
 }
@@ -72,10 +76,25 @@ priv fn finish_command(mut c: MuseClient, move call: Invocation, move raw: std.j
     }
 }
 
+priv fn retain_acknowledgement(mut c: MuseClient, key: str, result: std.json.Value, pump: bool)
+    -> Option<std.json.Value> fails { MuseClientError } {
+    if key.starts_with("poracode-goal-") {
+        if pump { return .Some(result.clone()) }
+        if nonempty(result, "turnId") is .Some(turn) {
+            let size = turn.len()
+            if !c.pending_goals.push_back(move turn, size) {
+                fail .InvalidMessage("Muse pending goal turn limit exceeded")
+            }
+        }
+    } else if c.turn.id != 0 && key.starts_with("poracode-steer-") {
+        record_steer(mut c.turn, result)?
+    }
+    .None
+}
+
 priv fn oob_response(mut c: MuseClient, id: std.json.Value, move raw: std.json.Value, pump: bool)
     -> Step fails { MuseClientError } {
-    let key = id.as_str() ?? ""
-    let goal = key.starts_with("poracode-goal-")
+    let key = id.as_str_view() ?? ""
     let outcome: Result<std.json.Value, str> = .Ok(.Null)
     let step = Step {}
     if raw.get_view("error") is .Some(error) {
@@ -84,16 +103,12 @@ priv fn oob_response(mut c: MuseClient, id: std.json.Value, move raw: std.json.V
         outcome = .Err(oob_error(id, method, error))
     } else {
         let result = streams.into_field(move raw, "result") ?? .Null
-        if goal {
-            if pump { step.goal = .Some(result.clone()) }
-            else if nonempty(result, "turnId") is .Some(turn) {
-                let size = turn.len()
-                if !c.pending_goals.push_back(move turn, size) {
-                    fail .InvalidMessage("Muse pending goal turn limit exceeded")
-                }
+        step.goal = retain_acknowledgement(mut c, key, result, pump) catch {
+            error => {
+                let _ = c.waiters.deliver(id, .Err(error.describe()))
+                fail error
             }
         }
-        if c.turn.id != 0 && key.starts_with("poracode-steer-") { record_steer(mut c.turn, result) }
         outcome = .Ok(result)
     }
     if c.waiters.deliver(id, move outcome) { return step }

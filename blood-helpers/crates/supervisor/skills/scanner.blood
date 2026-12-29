@@ -27,7 +27,7 @@ pub fn scan_skill_root_page(root: str, offset: u64, limit: u64) -> SkillRootPage
     let entries = Vec.with_capacity<SkillRootEntry>(count)
     let skipped: u64 = 0
     let next_offset: Option<u64> = .None
-    while listing.next()? is .Some(entry) {
+    while listing.next_native()? is .Some(entry) {
         let directory = entry.kind == .Directory
         let symlink = entry.kind == .Symlink
         if !directory && !symlink { continue }
@@ -64,12 +64,12 @@ pub fn scan_skills(roots: Vec<str>) -> Vec<DiscoveredSkill> needs { paths.Native
 // Pin each directory while visiting its children. Both descent and file open
 // reject links even when another process changes an entry after enumeration.
 priv fn scan_directory(dir: paths.ContainedDir, base: str, depth: u64, mut search: Search) needs { paths.Native } {
-    let entries = dir.entries() catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => return }
+    let entries = dir.native_entries() catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => return }
     entries.sort_by { left, right => left.name.cmp(right.name) }
     for entry in entries {
         if entry.kind == .Directory {
             if depth >= MAX_SKILL_SCAN_DEPTH || entry.name.starts_with(".") || entry.name == "node_modules" { continue }
-            let child = dir.open_child_dir(entry.name, .Reject) catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => continue }
+            let child = dir.open_listed_dir(entry) catch { paths.ContainmentError.Refused(_) | paths.ContainmentError.Io(_) => continue }
             defer paths.ContainedDir.close(move child)
             scan_directory(child, wire.path(base, entry.name), depth + 1, mut search)
         } else if entry.kind == .File && entry.name == SKILL_FILE_NAME {

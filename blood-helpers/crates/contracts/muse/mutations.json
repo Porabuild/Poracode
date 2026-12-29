@@ -223,5 +223,44 @@
     "before": "(bytes[0] & 15) | 112",
     "after": "(bytes[0] & 15) | 64",
     "tests": ["mint_command_id_is_uuidv7_shaped_and_unique"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "t.echoed.len() >= MAX_PENDING",
+    "after": "t.echoed.len() > MAX_PENDING",
+    "tests": [
+      "one item cannot accumulate unlimited command echoes within a turn",
+      "accepted steer ids share the turn limit with echoes"
+    ]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "id.len() > t.command_limit - t.command_bytes",
+    "after": "id.len() > t.command_limit",
+    "tests": ["a repeated or reordered command consumes one slot across both sets"]
+  },
+  {
+    "path": "supervisor/providers/muse/turn.blood",
+    "before": "t.command_bytes -= id.len()",
+    "after": "t.command_bytes -= 0",
+    "tests": ["following a steer releases exactly its byte charge"]
+  },
+  {
+    "path": "supervisor/providers/muse/client.blood",
+    "before": "id.len() > c.sent_limit - c.sent_bytes",
+    "after": "id.len() > c.sent_limit",
+    "tests": ["oversized pinned ids cannot evict recent commands or reserve a request"]
+  },
+  {
+    "path": "supervisor/providers/muse/replies.blood",
+    "before": "let _ = c.waiters.deliver(id, .Err(error.describe()))",
+    "after": "let _ = c.waiters.cancel(key)",
+    "tests": ["a rejected goal turn also settles the registered recipient"]
+  },
+  {
+    "path": "supervisor/providers/muse/item.blood",
+    "before": "streams.parse_json(raw)",
+    "after": "wire.parse(raw)",
+    "tests": ["embedded arguments and labels use the same JSON policy as the outer message"]
   }
 ]

@@ -1,5 +1,17 @@
 namespace streams
 
+test "EOF does not release charges for completed out-of-band replies" {
+    let w = OobResponseWaiters { max_bytes: 12 }
+    assert w.register("1") && w.register("other")
+    assert w.deliver(std.json.Value.from_u64(1), .Ok(.Bool(true)))
+    assert w.used == 10 && !w.register("1")
+    w.close()
+    w.close()
+    assert w.used == 5 && !w.contains("other") && !w.register("2")
+    assert w.take("1") == .Some(.Ok(.Bool(true))) && w.used == 0
+    assert w.take("1").is_none()
+}
+
 test "pending ids stay bounded" {
     let w = OobResponseWaiters.new()
     for i in 0..16384 { assert w.register("id-$i") }

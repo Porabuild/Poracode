@@ -115,5 +115,17 @@
     "before": "end - start > b.limit",
     "after": "end - start > b.limit.saturating_add(1)",
     "tests": ["rejects_oversized_lines_without_allocating_unbounded_buffers"]
+  },
+  {
+    "path": "supervisor/streams/normalize.blood",
+    "before": "count <= 16 || kept",
+    "after": "count <= 8192 || kept",
+    "tests": ["a small retained value cannot pin thousands of duplicate member slots"]
+  },
+  {
+    "path": "supervisor/streams/waiters.blood",
+    "before": "w.closed = true",
+    "after": "w.closed = false",
+    "tests": ["EOF does not release charges for completed out-of-band replies"]
   }
 ]

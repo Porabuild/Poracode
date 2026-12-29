@@ -32,17 +32,22 @@ pub enum Notification {
 }
 
 pub fn Notification.thread_id(n: Notification) -> Option<str> {
-    match n {
+    let id = thread_id_view(n)?
+    .Some(id.to_owned())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn thread_id_view(n: Notification) -> Option<view str> from { n } {
+    let params: view std.json.Value = match n {
         .ThreadStarted { thread_id, .. } | .TurnStarted { thread_id, .. } |
         .AgentMessageDelta { thread_id, .. } | .ItemStarted { thread_id, .. } |
         .ItemCompleted { thread_id, .. } | .TurnCompleted { thread_id, .. } |
-        .Error { thread_id, .. } => .Some(thread_id.clone()),
-        .Other { params, .. } => {
-            if streams.str_field(params, "threadId") is .Some(id) { return .Some(id.to_owned()) }
-            let .Some(thread) = params.get_view("thread") else { return .None }
-            wire.field(thread, "id").as_str()
-        }
+        .Error { thread_id, .. } => return .Some(thread_id),
+        .Other { params, .. } => params
     }
+    if streams.str_field(params, "threadId") is .Some(id) { return .Some(id) }
+    let thread = params.get_view("thread")?
+    streams.str_field(thread, "id")
 }
 
 priv fn required_view(value: std.json.Value, field: str, context: str) -> view str from { value }

@@ -368,5 +368,23 @@
     "before": "w.field_u64(\"numTurns\", num_turns)\n        },\n        .CreateRevertAnchor",
     "after": "w.field_u64(\"numTurns\", num_turns.saturating_add(1))\n        },\n        .CreateRevertAnchor",
     "tests": ["interactive_rpc_and_request_frames_round_trip"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "dir.open_listed_dir(entry)",
+    "after": "dir.open_child_dir(entry.name, .Reject)",
+    "tests": ["native skill names keep POSIX colons and literal backslashes"]
+  },
+  {
+    "path": "supervisor/skills/scanner.blood",
+    "before": "listing.next_native()?",
+    "after": "listing.next()?",
+    "tests": ["native skill names keep POSIX colons and literal backslashes"]
+  },
+  {
+    "path": "supervisor/subagents/transcript.blood",
+    "before": "if end == 0 { return .None }",
+    "after": "if end == 0 && len == 0 { return .None }",
+    "tests": ["splice coordinates floor UTF-8 bytes and clip already evicted prefixes"]
   }
 ]

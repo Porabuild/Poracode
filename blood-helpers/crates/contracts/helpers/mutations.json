@@ -113,5 +113,11 @@
     "before": "request.proxy_url.is_some() || request.no_proxy.is_some()",
     "after": "request.proxy_url.is_some() && request.no_proxy.is_some()",
     "tests": ["distro_helper_rejects_caller_supplied_proxy_configuration"]
+  },
+  {
+    "path": "hello/batch.blood",
+    "before": "streams.parse_json(output.stdout)",
+    "after": "wire.parse(output.stdout)",
+    "tests": ["verified helper identities retain only the last value of each decoded key"]
   }
 ]

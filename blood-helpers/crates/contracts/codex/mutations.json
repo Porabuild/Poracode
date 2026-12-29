@@ -248,5 +248,17 @@
     "before": "keys.get(i) == \"excludeTurns\"",
     "after": "keys.get(i) == \"excludeTurn\"",
     "tests": ["thread_resume_sends_exclude_turns_and_falls_back_on_legacy_servers"]
+  },
+  {
+    "path": "supervisor/providers/codex/responses.blood",
+    "before": "if owner_expired(c, now) {",
+    "after": "if owner_expired(c, now) && now == 0 {",
+    "tests": ["a resume reply at the owner deadline retires only that replay"]
+  },
+  {
+    "path": "supervisor/providers/codex/client.blood",
+    "before": "error => { end_replay(mut c, call)?; fail error }",
+    "after": "error => fail error",
+    "tests": ["a rejected replay barrier releases notifications when no id remains"]
   }
 ]

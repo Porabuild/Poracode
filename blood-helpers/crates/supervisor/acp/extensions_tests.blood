@@ -70,3 +70,53 @@ test "extension cancellation and malformed injected updates release the correct 
     assert finish(mut c, 3, .Null)? is .Ignored
     assert c.unanswered_bytes == 0 && c.take_late_reply()
 }
+
+test "cancelled extension replies cannot interrupt this prompt or its successor" {
+    let c = Client.new()
+    let _ = start_prompt(mut c)?
+    for _ in 2..5 {
+        let req = c.extension_request("query", streams.object([]))?
+        assert c.cancel_extension(wire.field(req, "id"))
+    }
+    assert (try finish(mut c, 2, .Null)) is .Ok(.Ignored)
+    assert !c.take_late_reply() && c.awaiting_prompt() && end_prompt(mut c, 1)?
+    assert finish(mut c, 3, .Null)? is .Ignored && !c.take_late_reply()
+    let _ = start_prompt(mut c)?
+    let err = r#"{"jsonrpc":"2.0","id":4,"error":{"code":-1,"message":"cancelled"}}"#
+    assert c.receive_line(err)? is .Ignored && !c.take_late_reply()
+    assert c.awaiting_prompt() && end_prompt(mut c, 5)?
+}
+
+test "cancelled extension ids occupy bounded slots until answered or closed" {
+    let c = Client.new()
+    for _ in 0..MAX_PENDING_REQUESTS {
+        let req = c.extension_request("query", .Null)?
+        assert c.cancel_extension(wire.field(req, "id"))
+    }
+    assert (try c.extension_request("blocked", .Null)) is .Err(.InvalidMessage(_))
+    assert c.cancelled.len() == MAX_PENDING_REQUESTS && c.extension_bytes == 0
+    assert finish(mut c, 1, .Null)? is .Ignored
+    let _ = c.extension_request("unblocked", .Null)?
+    assert !c.closed()? && c.cancelled.is_empty() && c.extensions.is_empty()
+    assert (try c.extension_request("after-close", .Null)) is .Err(.Closed)
+}
+
+test "the unread command backlog charges escaped bytes until replay" {
+    let notice = wire.parse(r#"{"sessionUpdate":"available_commands_update","text":"😀\n\""}"#)?
+    let bytes = "session-1".len() + notice.encode().len()
+    for limit in [bytes, bytes - 1] {
+        let c = Client.new()
+        c.unheard = streams.Backlog.with_limits<SessionUpdate>(2, limit)
+        let _ = c.session_close("session-1")?
+        let _ = c.sent()?
+        assert c.receive(update_message(notice.clone()))? is .Ignored && !c.has_buffered_input()
+        let result = try finish(mut c, 1, .Null)
+        if limit == bytes {
+            assert result.is_ok() && c.unheard.used() == bytes
+            assert c.pump_buffered() is .Some(row) && row.payload == notice
+        } else {
+            assert result is .Err(.InvalidMessage(message)) && message.contains("buffer limit")
+        }
+        assert !c.has_buffered_input() && c.unheard.used() == 0
+    }
+}

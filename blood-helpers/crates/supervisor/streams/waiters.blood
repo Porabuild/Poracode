@@ -12,6 +12,7 @@ pub struct OobResponseWaiters {
     priv delivered: Map<str, Delivery> = Map.new<str, Delivery>(),
     priv max_items: u64 = 16384,
     priv max_bytes: u64 = MAX_JSON_LINE_BYTES,
+    priv closed: bool = false,
     priv used: u64 = 0
 }
 
@@ -25,7 +26,7 @@ pub fn id_key(id: std.json.Value) -> Option<str> {
 // Only send the request after successful registration. Duplicate, reserved
 // and over-capacity ids never acquire a second delivery slot.
 pub fn OobResponseWaiters.register(mut w: OobResponseWaiters, id: str) -> bool {
-    if id.starts_with("poracode-interrupt-") || w.delivered.contains(id) { return false }
+    if w.closed || id.starts_with("poracode-interrupt-") || w.delivered.contains(id) { return false }
     if w.pending.len() + w.delivered.len() >= w.max_items || id.len() > w.max_bytes - w.used { return false }
     if !w.pending.insert(id.clone()) { return false }
     w.used += id.len()
@@ -33,6 +34,17 @@ pub fn OobResponseWaiters.register(mut w: OobResponseWaiters, id: str) -> bool {
 }
 
 pub fn OobResponseWaiters.contains(w: OobResponseWaiters, id: str) -> bool { w.pending.contains(id) }
+
+pub fn OobResponseWaiters.is_closed(w: OobResponseWaiters) -> bool { w.closed }
+
+// EOF ends pending reads. Replies already delivered belong to their
+// recipients and stay charged until take() or cancel() releases them.
+pub fn OobResponseWaiters.close(mut w: OobResponseWaiters) {
+    if w.closed { return }
+    w.closed = true
+    for id in w.pending.items_view() { w.used -= id.len() }
+    w.pending.clear()
+}
 
 priv fn release(mut w: OobResponseWaiters, id: str) -> Option<Delivery> {
     let entry = w.delivered.remove(id)?
@@ -51,6 +63,11 @@ pub fn OobResponseWaiters.cancel(mut w: OobResponseWaiters, id: str) -> bool {
 pub fn OobResponseWaiters.deliver(mut w: OobResponseWaiters, id: std.json.Value,
     move result: Result<std.json.Value, str>) -> bool {
     let .Some(key) = id_key(id) else { return false }
+    w.deliver_key(move key, move result)
+}
+
+pub fn OobResponseWaiters.deliver_key(mut w: OobResponseWaiters, move key: str,
+    move result: Result<std.json.Value, str>) -> bool {
     if key.starts_with("poracode-interrupt-") { return true }
     if w.pending.remove(key) {
         let bytes = match result { .Ok(value) => json_size(value), .Err(message) => message.len() }

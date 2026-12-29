@@ -26,7 +26,7 @@ pub fn DirectoryPin.subdirectories(pin: DirectoryPin) -> Vec<str> needs { Native
     let listing = Listing { handle: checked(Native.list(pin.fd))? }
     defer Listing.close(move listing)
     let names: Vec<str> = []
-    while next_entry(listing.handle, true)? is .Some(entry) {
+    while next_entry(listing.handle, .Exact)? is .Some(entry) {
         if entry.kind == .Directory { names.push(entry.name) }
     }
     names
