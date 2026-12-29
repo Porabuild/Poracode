@@ -30,6 +30,7 @@ pub struct ServerContext {
     pub devices: std.sync.Shared<std.sync.Mutex<hostd_device_workspace.WorkspaceState>>
     pub forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
     pub env_media: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.EnvMediaGrants>>
+    pub cross_host_relay: std.sync.Shared<std.sync.Mutex<CrossHostReadRelay>>
 }
 
 pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
@@ -63,6 +64,7 @@ pub fn ServerContext.share(ctx: ServerContext) -> ServerContext {
         devices: ctx.devices.share(),
         forwards: ctx.forwards.share(),
         env_media: ctx.env_media.share(),
+        cross_host_relay: ctx.cross_host_relay.share(),
     }
 }
 
@@ -82,6 +84,7 @@ pub fn ServerContext.release(move ctx: ServerContext) {
     std.sync.Shared.release_mutex(move ctx.devices)
     std.sync.Shared.release_mutex(move ctx.forwards)
     std.sync.Shared.release_mutex(move ctx.env_media)
+    std.sync.Shared.release_mutex(move ctx.cross_host_relay)
 }
 
 priv fn push_str_array(mut out: std.bytes.Bytes, items: Vec<str>) {

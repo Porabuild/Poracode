@@ -1,0 +1,27 @@
+namespace hostd_bin
+
+pub fn capture_relay_input(opts: hostd_core.ServeOptions) -> hostd_relay_client.RelayResolveInput
+    needs { std.sys.Env } {
+    hostd_relay_client.RelayResolveInput {
+        framed_ipc: opts.framed_ipc,
+        relay_url: opts.relay_url.clone(),
+        relay_addr: opts.relay_addr.clone(),
+        relay_server_id: opts.relay_server_id.clone(),
+        relay_secret: opts.relay_secret.clone(),
+        relay_origin_secret: opts.relay_origin_secret.clone(),
+        env_relay_url: std.sys.Env.var("PORACODE_REMOTE_RELAY_URL"),
+        env_relay_addr: std.sys.Env.var("PORACODE_HOSTD_RELAY_ADDR"),
+        env_relay_server_id: std.sys.Env.var("PORACODE_HOSTD_RELAY_SERVER_ID"),
+        env_relay_secret: std.sys.Env.var("PORACODE_HOSTD_RELAY_SECRET"),
+        env_relay_origin_secret: std.sys.Env.var("PORACODE_HOSTD_RELAY_ORIGIN_SECRET"),
+        env_remote_relay_secret: std.sys.Env.var("PORACODE_REMOTE_RELAY_SECRET"),
+    }
+}
+
+pub fn parse_bridge_timeout_ms() -> u64 needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var("PORACODE_REMOTE_HTTP_BRIDGE_TIMEOUT_MS") else {
+        return hostd_remote_http_bridge.REQUEST_TIMEOUT_MS
+    }
+    let parsed = (try std.num.parse_u64(raw.trim())).ok() ?? 0
+    if parsed > 0 { parsed } else { hostd_remote_http_bridge.REQUEST_TIMEOUT_MS }
+}

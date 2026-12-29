@@ -1,0 +1,125 @@
+namespace hostd_remote_http_bridge
+
+test "bridge protocol validation rejects bad frames and enforces bounds" {
+    assert parse_inbound_line(std.bytes.of_str("not-json")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":2,\"kind\":\"abort-all\",\"generation\":1}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3.0,\"kind\":\"abort-all\",\"generation\":1}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"stats-query\",\"generation\":0,\"queryId\":1}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"stats-query\",\"generation\":1,\"queryId\":5}")).is_some()
+    let rid = "11111111-1111-4111-8111-111111111111"
+    // Reject unknown field on open.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"http://127.0.0.1:80/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0,\"extra\":true}")).is_none()
+    // Reject hasBody=false with non-zero bodyBytes.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"http://127.0.0.1:80/\",\"method\":\"POST\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":5}")).is_none()
+    // Reject bad certFingerprint.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"https://127.0.0.1/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0,\"certFingerprint\":\"ABC\"}")).is_none()
+    // Reject unsupported method PUT.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":1,\"requestId\":\"$rid\",\"url\":\"http://127.0.0.1/\",\"method\":\"PUT\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}")).is_none()
+    // Reject zero or >4MiB credit.
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$rid\",\"bytes\":0}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$rid\",\"bytes\":4194305}")).is_none()
+    assert parse_inbound_line(std.bytes.of_str("{\"v\":3,\"kind\":\"credit\",\"requestId\":\"$rid\",\"bytes\":4096}")).is_some()
+    assert fmt_ready() == "{\"kind\":\"ready\",\"v\":3}"
+}
+
+test "bridge redirects strip cross-origin headers and enforce pin scheme" {
+    let .Ok(a) = parse_http_url("http://127.0.0.1:8080/a/b?x=1") else { assert false }
+    let .Ok(b) = resolve_redirect_url(a, "http://127.0.0.1:9090/c") else { assert false }
+    assert !same_origin(a, b)
+    let .Ok(c) = resolve_redirect_url(a, "../d") else { assert false }
+    assert same_origin(a, c) && c.path == "/a/../d"
+    assert validate_http_url(a, true) is .Err(_)
+    let cleaned = strip_cross_origin_headers([("Authorization", "Bearer s"), ("Cookie", "a=1"), ("X-Keep", "ok")])
+    assert cleaned.len() == 1
+    let (k, v) = cleaned[0]
+    assert k == "X-Keep" && v == "ok"
+}
+
+test "bridge engine enforces retention budget, duplicates, upload grants, and stats" {
+    provide { hostd_transport.NetNative, std.tasks.PoolTasks } {
+    let cfg = BridgeConfig { upload_retention_budget_bytes: 100 }
+    let eng = BridgeEngine.new(cfg)
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let work_ch: std.sync.Channel<WorkItem> = std.sync.Channel.new(16)
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move work_ch)
+
+    let r1 = "11111111-1111-4111-8111-111111111111"
+    let o1 = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r1\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"POST\",\"headers\":{},\"hasBody\":true,\"bodyBytes\":60}"), 1000, signals, work_ch)
+    assert o1.len() == 1 && o1[0].contains("\"upload-grant\"") && o1[0].contains("\"bytes\":60")
+
+    let dup = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r1\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"GET\",\"headers\":{},\"hasBody\":false,\"bodyBytes\":0}"), 1001, signals, work_ch)
+    assert dup.len() == 1 && dup[0].contains("\"code\":\"protocol\"")
+
+    let r2 = "22222222-2222-4222-8222-222222222222"
+    let ov = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"open\",\"generation\":1,\"senderId\":2,\"requestId\":\"$r2\",\"url\":\"http://127.0.0.1:9/\",\"method\":\"POST\",\"headers\":{},\"hasBody\":true,\"bodyBytes\":50}"), 1002, signals, work_ch)
+    assert ov.len() == 2 && ov[0].contains("\"overloaded\"") && ov[1].contains("\"settled\"")
+
+    let c1 = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"upload-chunk\",\"requestId\":\"$r1\",\"dataBase64\":\"aGVsbG8=\"}"), 1003, signals, work_ch)
+    assert c1.len() == 1 && c1[0].contains("\"bytes\":5")
+    assert eng.stats.uploaded_bytes == 5 && eng.stats.retained_upload_bytes == 5 && eng.stats.reserved_upload_bytes == 55
+
+    let cx = eng.handle_line(std.bytes.of_str("{\"v\":3,\"kind\":\"cancel\",\"generation\":1,\"requestId\":\"$r1\"}"), 1004, signals, work_ch)
+    assert cx.len() == 1 && cx[0].contains("\"cancelled\"")
+    assert eng.stats.upload_accounted_bytes == 0 && eng.stats.active_requests == 0 && eng.stats.cancelled_requests == 1
+    }
+}
+
+test "bridge executes loopback GET and deflate decompression with credit gating" {
+    provide { hostd_transport.NetNative, hostdb.Zlib, std.tasks.PoolTasks } {
+    let lfd = hostd_transport.NetNative.tcp_listen(std.bytes.of_str("127.0.0.1"), 0)
+    assert lfd >= 0
+    let port = hostd_transport.NetNative.tcp_port(lfd).to_u16()
+    let signals: std.sync.Shared<std.sync.Mutex<Vec<SignalEntry>>> = std.sync.Shared.new_mutex([])
+    let out_ch: std.sync.Channel<EngineMsg> = std.sync.Channel.new(64)
+    defer std.sync.Shared.release_mutex(move signals)
+    defer std.sync.Channel.release(move out_ch)
+
+    let rid = "33333333-3333-4333-8333-333333333333"
+    signals.with_mutex { mut list => {
+        list.push(SignalEntry { request_id: rid.clone(), generation: 1, credit: 4096 })
+    } }
+
+    scope {
+        let srv = fork {
+            let cfd = hostd_transport.NetNative.tcp_accept(lfd, 3000)
+            hostd_transport.NetNative.tcp_close(lfd)
+            if cfd >= 0 {
+                let c = hostd_transport.Conn { fd: cfd }
+                let left = std.bytes.Bytes.new()
+                if hostd_transport.read_http_request(c, mut left) is .Some(_) {
+                    // Valid zlib-wrapped deflate payload for "hi".
+                    let body: Vec<u8> = [120, 156, 203, 200, 4, 0, 1, 59, 0, 210]
+                    let _ = hostd_transport.write_response(c, hostd_transport.HttpResponse {
+                        status: 200, content_type: "text/plain", body,
+                        extra_headers: [("content-encoding", "deflate")], keep_alive: false,
+                    })
+                }
+                c.close()
+            }
+        }
+        let item = WorkItem {
+            descriptor: OpenDescriptor {
+                generation: 1, sender_id: 1, request_id: rid.clone(),
+                url: "http://127.0.0.1:$port/def", method: "GET", headers: [], has_body: false, body_bytes: 0,
+            },
+            body: .None, max_response_body_bytes: 1024,
+        }
+        let res = execute_http_request(item, signals, out_ch)
+        std.tasks.Task.join_ok(move srv)
+        assert res is .Ok(())
+        let received = signals.with_mutex { mut list => { if list.is_empty() { 0u64 } else { list[0].received_bytes } } }
+        assert received == 2
+        let m1 = out_ch.recv()?
+        let m2 = out_ch.recv()?
+        match m1 {
+            .OutLine(s) => assert s.contains("\"head\"") && !s.contains("content-encoding") && !s.contains("content-length"),
+            _ => assert false
+        }
+        match m2 {
+            .OutLine(s) => assert s.contains("\"dataBase64\":\"aGk=\""),
+            _ => assert false
+        }
+    }
+    }
+}

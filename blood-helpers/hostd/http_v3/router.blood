@@ -255,6 +255,9 @@ priv fn route_request(ctx: ServerContext, req: hostd_transport.HttpRequest, is_l
         }
     }
     if req.path == "/api/threads" && req.method == "GET" { return handle_thread_list(ctx, req, now_ms) }
+    if req.path == "/api/threads/cross-host-read-relay" && req.method == "POST" {
+        return handle_cross_host_relay_register(ctx, req, now_ms)
+    }
     if req.path == "/api/thread-transfers/command" && req.method == "POST" { return handle_transfer_cmd(ctx, req, now_ms) }
     if req.path.starts_with("/api/thread-transfers/") && req.path.ends_with("/package") && req.method == "POST" {
         let tid = req.path[22..req.path.len() - 8].clone()

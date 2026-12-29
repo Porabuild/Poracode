@@ -15,6 +15,8 @@ Package {
         Dep { name: "hostd_media", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_device_workspace", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_environment_proxy", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "hostd_relay_client", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
+        Dep { name: "hostd_remote_http_bridge", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_http_v3", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
         Dep { name: "hostd_desktop_ipc", caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler, .Net, .Process], allow_ffi: true }
     ]

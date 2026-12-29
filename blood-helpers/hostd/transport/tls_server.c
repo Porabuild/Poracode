@@ -9,6 +9,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <sys/socket.h>
@@ -17,11 +18,13 @@
 #endif
 
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 typedef struct {
     SSL_CTX *ctx;
@@ -239,4 +242,97 @@ int32_t pc_hd_tls_probe(
     close(fd);
 #endif
     return ok ? 64 : -1;
+}
+
+int64_t pc_hd_tls_client_connect(
+    int64_t fd,
+    const uint8_t *host, size_t host_len,
+    int32_t verify_ca,
+    const uint8_t *expected_fp, size_t expected_fp_len
+) {
+    if (fd < 0 || !host || host_len == 0 || host_len >= 256) return 0;
+    if (expected_fp_len != 0 && expected_fp_len != 64) return 0;
+    if (expected_fp_len == 64 && !expected_fp) return 0;
+
+    char hbuf[256];
+    memcpy(hbuf, host, host_len);
+    hbuf[host_len] = '\0';
+    char *target = hbuf;
+    if (target[0] == '[' && host_len > 2 && target[host_len - 1] == ']') {
+        target[host_len - 1] = '\0';
+        target++;
+    }
+    struct in_addr v4;
+    struct in6_addr v6;
+    int is_ip = (inet_pton(AF_INET, target, &v4) == 1) || (inet_pton(AF_INET6, target, &v6) == 1);
+
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) return 0;
+    if (SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) != 1) {
+        SSL_CTX_free(ctx);
+        return 0;
+    }
+
+    int pinning = (expected_fp_len == 64);
+    if (pinning || verify_ca == 0) {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+    } else {
+        SSL_CTX_set_default_verify_paths(ctx);
+#ifdef __APPLE__
+        if (SSL_CTX_load_verify_locations(ctx, "/etc/ssl/cert.pem", NULL) != 1) {
+            ERR_clear_error();
+        }
+#endif
+        const char *extra = getenv("NODE_EXTRA_CA_CERTS");
+        if (extra && extra[0] != '\0') {
+            if (SSL_CTX_load_verify_locations(ctx, extra, NULL) != 1) {
+                ERR_clear_error();
+            }
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    }
+
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    if (!ssl) return 0;
+
+    if (!is_ip) {
+        SSL_set_tlsext_host_name(ssl, target);
+    }
+    if (!pinning && verify_ca != 0) {
+        if (is_ip) {
+            X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
+            if (!param || X509_VERIFY_PARAM_set1_ip_asc(param, target) != 1) {
+                SSL_free(ssl);
+                return 0;
+            }
+        } else if (SSL_set1_host(ssl, target) != 1) {
+            SSL_free(ssl);
+            return 0;
+        }
+    }
+
+    SSL_set_fd(ssl, (int)fd);
+    if (SSL_connect(ssl) != 1) {
+        SSL_free(ssl);
+        return 0;
+    }
+
+    if (pinning) {
+        X509 *peer = SSL_get1_peer_certificate(ssl);
+        if (!peer) {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+            return -2;
+        }
+        char hex[65];
+        int ok = cert_sha256_hex(peer, hex);
+        X509_free(peer);
+        if (!ok || CRYPTO_memcmp(hex, expected_fp, 64) != 0) {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+            return -2;
+        }
+    }
+    return (int64_t)(intptr_t)ssl;
 }

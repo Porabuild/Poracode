@@ -925,9 +925,9 @@
     {
       "id": "hello_capability:remote-http-bridge-v1",
       "name": "remote-http-bridge-v1",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "bridge_ready_frame+diff_phase1.py+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "hello_capability:local-image-thumb-v1",
@@ -1564,49 +1564,49 @@
       "id": "cli:--relay-addr",
       "flag": "--relay-addr",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "relay_url_exclusive,relay_loopback_only_metrics,relay_reject_masked_server+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "cli:--relay-origin-secret",
       "flag": "--relay-origin-secret",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "relay_origin_secret_coupling,relay_forward_origin_hmac+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "cli:--relay-secret",
       "flag": "--relay-secret",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "relay_url_exclusive,relay_reject_masked_server+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "cli:--relay-server-id",
       "flag": "--relay-server-id",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "relay_url_exclusive,relay_forward_origin_hmac+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "cli:--relay-url",
       "flag": "--relay-url",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "relay_url_require_tls,relay_url_exclusive+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "cli:--remote-http-bridge-v1",
       "flag": "--remote-http-bridge-v1",
       "source": "native/hostd/src/main.rs",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "bridge_ready_frame,bridge_cross_origin_strip,bridge_deflate_header_strip,bridge_upload_budget_limit,bridge_cert_pin_mismatch+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "cli:--root",
@@ -2009,9 +2009,9 @@
       "routeId": "cross-host-read-relay-register",
       "method": "POST",
       "path": "/api/threads/cross-host-read-relay",
-      "status": "pending",
-      "mappedTest": null,
-      "mutationVerified": false
+      "status": "differential_verified",
+      "mappedTest": "cross_host_body_limit,cross_host_refusal_gate+diff_phase2c2.py",
+      "mutationVerified": true
     },
     {
       "id": "http_v3_route:device-action",

@@ -16,14 +16,23 @@ int64_t pc_gz_open(uint8_t writes) {
     if (!g) return 0;
     g->writes = writes;
     g->head.os = 255;
-    int rc = writes ? deflateInit2(&g->z, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY) : inflateInit2(&g->z, 31);
-    if (rc == Z_OK && writes) rc = deflateSetHeader(&g->z, &g->head);
+    int rc;
+    if (writes == 1) {
+        rc = deflateInit2(&g->z, 6, Z_DEFLATED, 31, 8, Z_DEFAULT_STRATEGY);
+        if (rc == Z_OK) rc = deflateSetHeader(&g->z, &g->head);
+    } else if (writes == 2) {
+        rc = inflateInit2(&g->z, 15);
+    } else if (writes == 3) {
+        rc = inflateInit2(&g->z, -15);
+    } else {
+        rc = inflateInit2(&g->z, 31);
+    }
     if (rc != Z_OK) { free(g); return 0; }
     return (int64_t)(intptr_t)g;
 }
 void pc_gz_close(Gzip *g) {
     if (!g) return;
-    if (g->writes) deflateEnd(&g->z); else inflateEnd(&g->z);
+    if (g->writes == 1) deflateEnd(&g->z); else inflateEnd(&g->z);
     free(g);
 }
 // Start the next member of a file with several.
@@ -39,7 +48,7 @@ int64_t pc_gz_run(Gzip *g, const uint8_t *in, size_t size, uint8_t *out, size_t 
     g->z.next_out = out;
     g->z.avail_out = give;
     int last = finish && take == size;
-    int rc = g->writes ? deflate(&g->z, last ? Z_FINISH : Z_NO_FLUSH) : inflate(&g->z, Z_NO_FLUSH);
+    int rc = (g->writes == 1) ? deflate(&g->z, last ? Z_FINISH : Z_NO_FLUSH) : inflate(&g->z, Z_NO_FLUSH);
     *used = take - g->z.avail_in;
     *ended = rc == Z_STREAM_END;
     if (rc == Z_OK || rc == Z_STREAM_END || rc == Z_BUF_ERROR) return give - g->z.avail_out;

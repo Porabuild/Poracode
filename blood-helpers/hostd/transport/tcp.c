@@ -5,6 +5,7 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <io.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET pc_sock_t;
@@ -157,6 +158,104 @@ int64_t pc_hd_tcp_connect(const uint8_t *host, size_t host_len, uint16_t port) {
     return fd == PC_INVALID_SOCK ? -1 : (int64_t)fd;
 }
 
+static void set_nonblocking(pc_sock_t s, int nb) {
+#ifdef _WIN32
+    u_long mode = nb ? 1 : 0;
+    ioctlsocket(s, FIONBIO, &mode);
+#else
+    int flags = fcntl(s, F_GETFL, 0);
+    if (flags >= 0) {
+        if (nb) fcntl(s, F_SETFL, flags | O_NONBLOCK);
+        else fcntl(s, F_SETFL, flags & ~O_NONBLOCK);
+    }
+#endif
+}
+
+int32_t pc_hd_tcp_set_timeout(int64_t fd, int32_t ms);
+
+int64_t pc_hd_tcp_connect_timeout(const uint8_t *host, size_t host_len, uint16_t port, int32_t timeout_ms) {
+    wsa_once();
+    char hbuf[256];
+    if (!host || host_len == 0 || host_len >= sizeof(hbuf) || port == 0) return -1;
+    memcpy(hbuf, host, host_len);
+    hbuf[host_len] = '\0';
+    char *target = hbuf;
+    if (target[0] == '[' && host_len > 2 && target[host_len - 1] == ']') {
+        target[host_len - 1] = '\0';
+        target++;
+    }
+    char pbuf[16];
+    int pn = 0;
+    unsigned v = port;
+    char tmp[16];
+    while (v > 0) { tmp[pn++] = (char)('0' + (v % 10)); v /= 10; }
+    for (int i = 0; i < pn; ++i) pbuf[i] = tmp[pn - 1 - i];
+    pbuf[pn] = '\0';
+
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(target, pbuf, &hints, &res) != 0 || !res) return -1;
+    if (timeout_ms <= 0) timeout_ms = 10000;
+
+    pc_sock_t fd = PC_INVALID_SOCK;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd == PC_INVALID_SOCK) continue;
+        set_cloexec(fd);
+        set_nonblocking(fd, 1);
+        int rc = connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen);
+        int connected = 0;
+        if (rc == 0) {
+            connected = 1;
+        } else {
+#ifdef _WIN32
+            int werr = WSAGetLastError();
+            if (werr == WSAEWOULDBLOCK || werr == WSAEINPROGRESS) {
+                fd_set wfds, efds;
+                FD_ZERO(&wfds); FD_ZERO(&efds);
+                FD_SET(fd, &wfds); FD_SET(fd, &efds);
+                struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+                if (select(0, NULL, &wfds, &efds, &tv) > 0) {
+                    int so_err = 0;
+                    int slen = sizeof(so_err);
+                    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&so_err, &slen) == 0 && so_err == 0) {
+                        connected = 1;
+                    }
+                }
+            }
+#else
+            if (errno == EINPROGRESS) {
+                struct pollfd pfd;
+                pfd.fd = fd;
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, timeout_ms);
+                if (pr > 0) {
+                    int so_err = 0;
+                    socklen_t slen = sizeof(so_err);
+                    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                        connected = 1;
+                    }
+                }
+            }
+#endif
+        }
+        if (connected) {
+            set_nonblocking(fd, 0);
+            int yes = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof(yes));
+            pc_hd_tcp_set_timeout((int64_t)fd, timeout_ms);
+            break;
+        }
+        close_sock(fd);
+        fd = PC_INVALID_SOCK;
+    }
+    freeaddrinfo(res);
+    return fd == PC_INVALID_SOCK ? -1 : (int64_t)fd;
+}
+
 void pc_hd_tcp_close(int64_t fd) {
     if (fd >= 0) close_sock((pc_sock_t)fd);
 }
@@ -244,7 +343,9 @@ int32_t pc_hd_tcp_peer_is_loopback(int64_t fd) {
 
 int64_t pc_hd_fd_read(int64_t fd, uint8_t *out, size_t cap) {
 #ifdef _WIN32
-    (void)fd; (void)out; (void)cap; return -1;
+    int n = _read((int)fd, out, cap > 0x7fffffff ? 0x7fffffff : (unsigned int)cap);
+    if (n >= 0) return (int64_t)n;
+    return -1;
 #else
     for (;;) {
         ssize_t n = read((int)fd, out, cap);
@@ -258,7 +359,9 @@ int64_t pc_hd_fd_read(int64_t fd, uint8_t *out, size_t cap) {
 
 int64_t pc_hd_fd_write(int64_t fd, const uint8_t *data, size_t len) {
 #ifdef _WIN32
-    (void)fd; (void)data; (void)len; return -1;
+    int n = _write((int)fd, data, len > 0x7fffffff ? 0x7fffffff : (unsigned int)len);
+    if (n >= 0) return (int64_t)n;
+    return -1;
 #else
     for (;;) {
         ssize_t n = write((int)fd, data, len);

@@ -5,6 +5,7 @@ pub shareable extern service NetNative {
     fn tcp_port(fd: i64) -> i32 = "pc_hd_tcp_port"
     fn tcp_accept(listen_fd: i64, timeout_ms: i32) -> i64 = "pc_hd_tcp_accept"
     fn tcp_connect(host: [u8], port: u16) -> i64 = "pc_hd_tcp_connect"
+    fn tcp_connect_timeout(host: [u8], port: u16, timeout_ms: i32) -> i64 = "pc_hd_tcp_connect_timeout"
     fn tcp_close(fd: i64) = "pc_hd_tcp_close"
     fn tcp_shutdown(fd: i64) = "pc_hd_tcp_shutdown"
     fn tcp_set_timeout(fd: i64, ms: i32) -> i32 = "pc_hd_tcp_set_timeout"
@@ -20,6 +21,7 @@ pub shareable extern service NetNative {
     fn tls_ctx_free(ctx: i64) = "pc_hd_tls_ctx_free"
     fn tls_ctx_fingerprint(ctx: i64, mut out: [u8]) -> i32 = "pc_hd_tls_ctx_fingerprint"
     fn tls_accept(ctx: i64, fd: i64) -> i64 = "pc_hd_tls_accept"
+    fn tls_client_connect(fd: i64, host: [u8], verify_ca: i32, expected_fp: [u8]) -> i64 = "pc_hd_tls_client_connect"
     fn tls_read(ssl: i64, mut out: [u8]) -> i64 = "pc_hd_tls_read"
     fn tls_write(ssl: i64, data: [u8]) -> i64 = "pc_hd_tls_write"
     fn tls_free(ssl: i64) = "pc_hd_tls_free"
@@ -60,6 +62,33 @@ pub fn Conn.is_loopback(c: Conn) -> bool needs { NetNative } {
 pub fn Conn.close(c: Conn) needs { NetNative } {
     if c.ssl != 0 { NetNative.tls_free(c.ssl) }
     NetNative.tcp_close(c.fd)
+}
+
+pub struct ClientConnectOpts {
+    pub host: str
+    pub port: u16
+    pub tls: bool
+    pub verify_ca: bool = true
+    pub expected_fp: Option<str> = .None
+    pub timeout_ms: i32 = 30000
+}
+
+pub fn connect_client(opts: ClientConnectOpts) -> Result<Conn, str> needs { NetNative } {
+    let fd = NetNative.tcp_connect_timeout(std.bytes.of_str(opts.host), opts.port, opts.timeout_ms)
+    if fd < 0 { return .Err("connect_failed") }
+    if !opts.tls { return .Ok(Conn { fd }) }
+    let fp_bytes = if opts.expected_fp is .Some(fp) { std.bytes.of_str(fp) } else { [] }
+    let verify_flag: i32 = if opts.verify_ca { 1 } else { 0 }
+    let ssl = NetNative.tls_client_connect(fd, std.bytes.of_str(opts.host), verify_flag, fp_bytes)
+    if ssl == -2 {
+        NetNative.tcp_close(fd)
+        return .Err("certificate_fingerprint_mismatch")
+    }
+    if ssl <= 0 {
+        NetNative.tcp_close(fd)
+        return .Err("tls_handshake_failed")
+    }
+    .Ok(Conn { fd, ssl })
 }
 
 pub fn tls_ctx_fingerprint(ctx: i64) -> Option<str> needs { NetNative } {

@@ -18,6 +18,8 @@ pub enum GzipProblem { Header, Data, Checksum }
 pub struct Flow { pub used: u64, pub made: u64, pub ended: bool }
 
 pub fn Gzip.reader() -> Gzip needs { Zlib } fails { Fault } { opened(0)? }
+pub fn Gzip.deflate_reader() -> Gzip needs { Zlib } fails { Fault } { opened(2)? }
+pub fn Gzip.raw_deflate_reader() -> Gzip needs { Zlib } fails { Fault } { opened(3)? }
 pub fn Gzip.writer() -> Gzip needs { Zlib } fails { Fault } { opened(1)? }
 priv fn opened(writes: u8) -> Gzip needs { Zlib } fails { Fault } {
     let handle = Zlib.open(writes)

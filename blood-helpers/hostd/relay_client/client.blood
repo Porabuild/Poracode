@@ -1,0 +1,417 @@
+namespace hostd_relay_client
+
+pub struct RelayLink {
+    pub conn: hostd_transport.Conn
+    pub registration: RelayRegistration
+    pub reader: ClientFrameReader
+}
+
+pub fn connect_and_register(cfg: RelayClientConfig) -> Result<RelayLink, str>
+    needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let ep = parse_relay_endpoint(cfg.relay_addr)?
+    let conn = hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: ep.host,
+        port: ep.port,
+        tls: ep.tls,
+        verify_ca: true,
+        timeout_ms: HANDSHAKE_TIMEOUT_MS,
+    })?
+    let initial = match perform_ws_handshake(conn, ep.authority, ep.path) {
+        .Ok(rest) => rest,
+        .Err(msg) => { conn.close(); return .Err(msg) }
+    }
+    let reg_json = register_frame_json(cfg)
+    if !write_text_frame(conn, reg_json) {
+        conn.close()
+        return .Err("failed sending register frame")
+    }
+    let reader = ClientFrameReader.with_initial(initial)
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 1000)
+    let deadline = hostd_core.now_unix_ms() + REGISTRATION_TIMEOUT_MS
+    loop {
+        if hostd_core.now_unix_ms() >= deadline {
+            conn.close()
+            return .Err("timed out waiting for registered")
+        }
+        match reader.read_frame(conn) {
+            .Timeout => continue,
+            .Closed => {
+                conn.close()
+                return .Err("relay closed before registration")
+            },
+            .ProtocolError(code) => {
+                let _ = write_close_frame(conn, code, "protocol error")
+                conn.close()
+                return .Err("relay violated RFC 6455 during registration")
+            },
+            .Frame(frame) => {
+                if frame.opcode == OP_CLOSE {
+                    let (code_opt, reason) = parse_close_payload(frame.payload)
+                    conn.close()
+                    let cstr = if code_opt is .Some(c) { "$c" } else { "none" }
+                    return .Err("rejected:$cstr:$reason")
+                } else if frame.opcode == OP_PING {
+                    let _ = write_pong_frame(conn, frame.payload)
+                } else if frame.opcode == OP_TEXT {
+                    let text = std.text.from_utf8_lossy(frame.payload)
+                    let doc = hostdb.parse_json(text) catch {
+                        hostdb.Unreadable { .. } => continue
+                    }
+                    if (doc.owned_at("t") ?? "") == "ping" {
+                        let _ = write_text_frame(conn, text_pong_json(doc))
+                        continue
+                    }
+                    match parse_registered(doc, cfg.server_id) {
+                        .Ok(reg) => {
+                            if verified_forward_origin(cfg, reg) is .Err(msg) {
+                                conn.close()
+                                return .Err(msg)
+                            }
+                            return .Ok(RelayLink { conn, registration: reg, reader })
+                        },
+                        .Err(msg) => {
+                            conn.close()
+                            return .Err(msg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn relay_err_resp(status: u64, code: str) -> RelayResponse {
+    RelayResponse {
+        status,
+        headers: [("content-type", "application/json")],
+        body: std.bytes.of_str("{\"ok\":false,\"error\":${hostd_core.json_escape(code)}}"),
+    }
+}
+
+priv fn is_hop_by_hop(lower: str) -> bool {
+    match lower {
+        "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization" |
+        "te" | "trailer" | "transfer-encoding" | "upgrade" => true,
+        _ => false
+    }
+}
+
+priv fn reject_relay_request(
+    req: RelayRequest,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
+) -> Option<RelayResponse> {
+    if !wire.header_token(req.method) || !valid_request_path(req.path) {
+        return .Some(relay_err_resp(400, "invalid_relay_request"))
+    }
+    if req.forward is .Some(fwd) {
+        let expected = forwards.with_mutex { mut f => f.forward_origin(true, fwd.forward_id) }
+        if expected != .Some(fwd.origin.clone()) {
+            return .Some(relay_err_resp(403, "invalid_forward_origin"))
+        }
+        for (name, val) in req.headers {
+            if std.text.eq_ignore_ascii_case(name, "origin") && val != fwd.origin {
+                return .Some(relay_err_resp(403, "invalid_forward_origin"))
+            }
+        }
+    } else if is_loopback_only_relay_path(req.path) {
+        return .Some(RelayResponse {
+            status: 403,
+            headers: [("content-type", "application/json")],
+            body: std.bytes.of_str("{\"error\":{\"code\":\"loopback_only\",\"message\":\"This endpoint is only available on loopback.\"}}"),
+        })
+    }
+    .None
+}
+
+priv fn parse_hex_size(raw: str) -> Option<u64> {
+    if raw.is_empty() || raw.len() > 16 { return .None }
+    let acc: u64 = 0
+    for i in 0..raw.len() {
+        let nib = std.enc.hex_nibble(raw.byte(i))?
+        acc = (acc << 4) | nib.to_u64()
+    }
+    .Some(acc)
+}
+
+priv fn decode_chunked(raw: [u8], max_bytes: u64) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    loop {
+        let end = std.bytes.find(raw, pos, raw.len(), "\r\n")
+        if end >= raw.len() { return .None }
+        let line = std.text.from_utf8_slice(raw[pos..end]) catch { std.Malformed { .. } => return .None }
+        let semi = line.find(";") ?? line.len()
+        let size = parse_hex_size(line[0..semi].trim())?
+        pos = end + 2
+        if size == 0 { return .Some(std.bytes.Bytes.into_vec(move out)) }
+        if out.len() + size > max_bytes || pos + size + 2 > raw.len() { return .None }
+        out.push_bytes(raw[pos..pos + size])
+        pos = pos + size + 2
+    }
+}
+
+pub fn forward_to_local_http(
+    target: RelayLocalTarget,
+    req: RelayRequest,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>
+) -> RelayResponse needs { hostd_transport.NetNative } {
+    if reject_relay_request(req, forwards) is .Some(rej) { return rej }
+    let conn = match hostd_transport.connect_client(hostd_transport.ClientConnectOpts {
+        host: "127.0.0.1",
+        port: target.port,
+        tls: target.tls_fingerprint.is_some(),
+        verify_ca: false,
+        expected_fp: target.tls_fingerprint.clone(),
+        timeout_ms: 10000,
+    }) {
+        .Ok(c) => c,
+        .Err(_) => return relay_err_resp(502, "relay_forward_failed")
+    }
+    defer conn.close()
+    let _ = hostd_transport.NetNative.tcp_set_timeout(conn.fd, 60000)
+
+    let out = std.bytes.Bytes.with_capacity(512 + req.body.len())
+    out.push_str("${req.method} ${req.path} HTTP/1.1\r\nHost: 127.0.0.1:${target.port}\r\n")
+    for (name, val) in req.headers {
+        let lower = std.text.ascii_lower_str(name)
+        if lower == "host" || lower == "content-length" || lower == "accept-encoding" ||
+           lower == "expect" || lower == "x-forwarded-for" ||
+           lower.starts_with("x-poracode-forward-") || lower == "x-poracode-relay-request" ||
+           is_hop_by_hop(lower) {
+            continue
+        }
+        out.push_str("$name: $val\r\n")
+    }
+    out.push_str("X-Poracode-Relay-Request: ${target.hop}\r\n")
+    if req.forward is .Some(fwd) {
+        out.push_str("X-Poracode-Forward-Id: ${fwd.forward_id}\r\n")
+        out.push_str("X-Poracode-Forward-Origin: ${fwd.origin}\r\n")
+    }
+    if !req.body.is_empty() {
+        out.push_str("Content-Length: ${req.body.len()}\r\n")
+    }
+    out.push_str("Connection: close\r\n\r\n")
+    if !req.body.is_empty() { out.push_bytes(req.body) }
+    if !conn.write_all(out) { return relay_err_resp(502, "relay_forward_failed") }
+
+    let raw = std.bytes.Bytes.new()
+    let scratch = Vec.filled<u8>(65536, 0)
+    let head_end: u64 = 0
+    loop {
+        if hostd_transport.find_header_end(raw) is .Some(pos) { head_end = pos; break }
+        if raw.len() > 131072 { return relay_err_resp(502, "relay_forward_failed") }
+        let n = conn.read(mut scratch.items.slice_mut(0, 65536))
+        if n <= 0 { return relay_err_resp(502, "relay_forward_failed") }
+        raw.push_bytes(scratch.view_of()[0..n.to_u64()])
+    }
+    let head_text = std.text.from_utf8_lossy(raw.view_range(0, head_end))
+    let lines = head_text.split("\r\n")
+    if lines.is_empty() { return relay_err_resp(502, "relay_forward_failed") }
+    let status_parts = lines[0].split(" ")
+    let status: u64 = if status_parts.len() >= 2 {
+        (try std.num.parse_u64(status_parts[1])).ok() ?? 502
+    } else { 502 }
+    let headers: Vec<(str, str)> = []
+    let set_cookies: Vec<str> = []
+    let chunked = false
+    let content_len: Option<u64> = .None
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let .Some(ci) = (try line.find(":")).ok() else { continue }
+        let lower = std.text.ascii_lower_str(line[0..ci].trim())
+        let val = line[ci + 1..line.len()].trim()
+        if lower == "set-cookie" {
+            set_cookies.push(val)
+        } else if lower == "transfer-encoding" {
+            if std.text.ascii_lower_str(val).contains("chunked") { chunked = true }
+        } else if lower == "content-length" {
+            content_len = (try std.num.parse_u64(val)).ok()
+        } else if !is_hop_by_hop(lower) {
+            headers.push((lower, val))
+        }
+    }
+    let body = std.bytes.Bytes.new()
+    if raw.len() > head_end + 4 {
+        body.push_bytes(raw.view_range(head_end + 4, raw.len()))
+    }
+    let no_body = req.method == "HEAD" || status == 204 || status == 304 || status < 200
+    if !no_body {
+        let wire_cap = RELAY_FORWARD_MAX_RESPONSE_BYTES + (if chunked { 1048576 } else { 0 })
+        while body.len() <= wire_cap {
+            if !chunked {
+                if content_len is .Some(cl) && body.len() >= cl { break }
+            }
+            let n = conn.read(mut scratch.items.slice_mut(0, 65536))
+            if n == 0 { break }
+            if n < 0 { return relay_err_resp(502, "relay_forward_failed") }
+            body.push_bytes(scratch.view_of()[0..n.to_u64()])
+        }
+        if body.len() > wire_cap { return relay_err_resp(502, "relay_forward_failed") }
+    }
+    let final_body: Vec<u8> = if no_body {
+        []
+    } else if chunked {
+        let .Some(dec) = decode_chunked(body, RELAY_FORWARD_MAX_RESPONSE_BYTES) else {
+            return relay_err_resp(502, "relay_forward_failed")
+        }
+        dec
+    } else {
+        let take = if content_len is .Some(cl) { std.num.min(body.len(), cl) } else { body.len() }
+        if take > RELAY_FORWARD_MAX_RESPONSE_BYTES { return relay_err_resp(502, "relay_forward_failed") }
+        let out_vec = Vec.with_capacity<u8>(take)
+        for b in body.view_range(0, take) { out_vec.push(b) }
+        out_vec
+    }
+    RelayResponse { status, headers, set_cookies, body: final_body }
+}
+
+priv fn dispatch_relay_data(
+    link: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    opcode: u8,
+    payload: [u8]
+) -> bool needs { hostd_transport.NetNative, oscrypto.Native } {
+    if opcode != OP_TEXT { return true }
+    let text = std.text.from_utf8_slice(payload) catch {
+        std.Malformed { .. } => {
+            let _ = write_close_frame(link.conn, CLOSE_INVALID_PAYLOAD, "invalid utf-8")
+            return false
+        }
+    }
+    let doc = hostdb.parse_json(text) catch { hostdb.Unreadable { .. } => return true }
+    let kind = doc.owned_at("t") ?? ""
+    if kind == "ping" {
+        let _ = write_text_frame(link.conn, text_pong_json(doc))
+    } else if kind == "req" {
+        if parse_relay_request(doc) is .Some(req) {
+            let rid = req.id.clone()
+            let resp = forward_to_local_http(target, req, forwards)
+            if link.registration.http_streaming && resp.status >= 200 && resp.status <= 599 {
+                let _ = write_text_frame(link.conn, res_open_json(rid, resp))
+                let off: u64 = 0
+                while off < resp.body.len() {
+                    let end = std.num.min(off + 16384, resp.body.len())
+                    let _ = write_text_frame(link.conn, res_chunk_json(rid, resp.body[off..end]))
+                    off = end
+                }
+                let _ = write_text_frame(link.conn, res_end_json(rid, .None))
+            } else if resp.status >= 100 && resp.status <= 599 && resp.body.len() <= RELAY_FORWARD_MAX_RESPONSE_BYTES {
+                let _ = write_text_frame(link.conn, response_frame_json(rid, resp))
+            } else {
+                let _ = write_text_frame(link.conn, request_error_json(rid, "invalid or oversized response"))
+            }
+        }
+    }
+    true
+}
+
+pub fn pump_until_disconnect(
+    mut link: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    let _ = hostd_transport.NetNative.tcp_set_timeout(link.conn.fd, 500)
+    let next_ping = hostd_core.now_unix_ms() + CONTROL_HEARTBEAT_MS
+    let awaiting_pong = false
+    let frag_opcode: Option<u8> = .None
+    let frag_buf = std.bytes.Bytes.new()
+    loop {
+        if (shutdown.with_mutex { mut s => s }) {
+            let _ = write_close_frame(link.conn, CLOSE_NORMAL, "client closed")
+            break
+        }
+        let now = hostd_core.now_unix_ms()
+        if now >= next_ping {
+            if awaiting_pong || !write_masked_frame(link.conn, OP_PING, []) { break }
+            awaiting_pong = true
+            next_ping = now + CONTROL_HEARTBEAT_MS
+        }
+        match link.reader.read_frame(link.conn) {
+            .Timeout => continue,
+            .Closed => break,
+            .ProtocolError(code) => {
+                let _ = write_close_frame(link.conn, code, "protocol error")
+                break
+            },
+            .Frame(frame) => {
+                if frame.opcode == OP_CLOSE {
+                    let _ = write_masked_frame(link.conn, OP_CLOSE, frame.payload)
+                    break
+                } else if frame.opcode == OP_PING {
+                    let _ = write_pong_frame(link.conn, frame.payload)
+                } else if frame.opcode == OP_PONG {
+                    awaiting_pong = false
+                } else if frame.opcode == OP_TEXT || frame.opcode == OP_BINARY {
+                    if frag_opcode.is_some() {
+                        let _ = write_close_frame(link.conn, CLOSE_PROTOCOL_ERROR, "protocol error")
+                        break
+                    }
+                    if frame.fin {
+                        if !dispatch_relay_data(link, target, forwards, frame.opcode, frame.payload) { break }
+                    } else {
+                        frag_opcode = .Some(frame.opcode)
+                        frag_buf = std.bytes.Bytes.new()
+                        frag_buf.push_bytes(frame.payload)
+                    }
+                } else if frame.opcode == OP_CONT {
+                    let .Some(op) = frag_opcode else {
+                        let _ = write_close_frame(link.conn, CLOSE_PROTOCOL_ERROR, "protocol error")
+                        break
+                    }
+                    if frag_buf.len() + frame.payload.len() > MAX_MESSAGE_BYTES {
+                        let _ = write_close_frame(link.conn, CLOSE_MESSAGE_TOO_BIG, "message too big")
+                        break
+                    }
+                    frag_buf.push_bytes(frame.payload)
+                    if frame.fin {
+                        let whole = std.bytes.Bytes.into_vec(move frag_buf)
+                        frag_buf = std.bytes.Bytes.new()
+                        frag_opcode = .None
+                        if !dispatch_relay_data(link, target, forwards, op, whole) { break }
+                    }
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    link.conn.close()
+    forwards.with_mutex { mut f => { f.origin = .None } }
+}
+
+pub fn run_relay_loop(
+    cfg: RelayClientConfig,
+    mut initial: RelayLink,
+    target: RelayLocalTarget,
+    forwards: std.sync.Shared<std.sync.Mutex<hostd_environment_proxy.ForwardRegistryState>>,
+    shutdown: std.sync.Shared<std.sync.Mutex<bool>>
+) needs { hostd_transport.NetNative, oscrypto.Native, std.sys.Clock } {
+    pump_until_disconnect(mut initial, target, forwards, shutdown)
+    let delay_ms: u64 = 1000
+    while !(shutdown.with_mutex { mut s => s }) {
+        let waited: u64 = 0
+        while waited < delay_ms && !(shutdown.with_mutex { mut s => s }) {
+            let _ = hostd_transport.NetNative.tcp_poll2(-1, -1, 200)
+            waited += 200
+        }
+        if (shutdown.with_mutex { mut s => s }) { break }
+        match connect_and_register(cfg) {
+            .Ok(next_link) => {
+                if verified_forward_origin(cfg, next_link.registration) is .Ok(orig) {
+                    forwards.with_mutex { mut f => { f.origin = orig } }
+                    delay_ms = 1000
+                    let next_m = next_link
+                    pump_until_disconnect(mut next_m, target, forwards, shutdown)
+                } else {
+                    next_link.conn.close()
+                    delay_ms = std.num.min(delay_ms * 2, 30000u64)
+                }
+            },
+            .Err(_) => {
+                delay_ms = std.num.min(delay_ms * 2, 30000u64)
+            }
+        }
+    }
+}

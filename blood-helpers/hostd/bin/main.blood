@@ -74,7 +74,8 @@ priv fn build_ready_line(
     pairing_token: Option<str>,
     pairing_expires_at: Option<str>,
     hook_enabled: bool,
-    tls_ctx: i64
+    tls_ctx: i64,
+    relay_ready_json: Option<str>
 ) -> str needs { hostd_transport.NetNative } {
     let scheme = if tls_ctx != 0 { "https" } else { "http" }
     let ready = std.bytes.Bytes.with_capacity(768)
@@ -93,6 +94,9 @@ priv fn build_ready_line(
         if hostd_transport.tls_ctx_fingerprint(tls_ctx) is .Some(fp) {
             ready.push_str(",\"tlsFingerprint\":${hostd_core.json_escape(fp)}")
         }
+    }
+    if relay_ready_json is .Some(rj) {
+        ready.push_str(",\"relay\":$rj")
     }
     ready.push_str(",\"helpers\":{}}")
     std.bytes.Bytes.into_str_lossy(move ready)
@@ -122,6 +126,14 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         hostd_db.DbError { message } => { lease.release(); hostd_core.log_stderr(message); return 1 }
     }
     let identity = hostd_core.load_or_create_identity(root, "Poracode hostd")
+    let relay_cfg = match hostd_relay_client.resolve_relay_config(capture_relay_input(opts), root, identity.desktop_id) {
+        .Ok(c) => c,
+        .Err(msg) => {
+            db.clean_shutdown(); lease.release()
+            hostd_core.log_stderr(msg)
+            return 1
+        }
+    }
     let auth_data = hostd_transport.AuthStoreData.new(root)
     let pairing_token: Option<str> = if opts.mint_pairing_token {
         .Some(auth_data.mint_pairing(hostd_transport.operator_scopes(), .Some("startup"), now_ms, opts.session_ttl_ms))
@@ -208,9 +220,51 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         devices: std.sync.Shared.new_mutex(hostd_device_workspace.WorkspaceState.with_env(hostd_device_workspace.DeviceToolEnv.capture())),
         forwards: std.sync.Shared.new_mutex(hostd_environment_proxy.ForwardRegistryState.new(bound_port.to_u16())),
         env_media: std.sync.Shared.new_mutex(hostd_environment_proxy.EnvMediaGrants.new()),
+        cross_host_relay: std.sync.Shared.new_mutex(hostd_http_v3.CrossHostReadRelay.new()),
     }
 
-    let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx))
+    let relay_link_opt: Option<hostd_relay_client.RelayLink> = .None
+    let relay_ready_opt: Option<str> = .None
+    if relay_cfg is .Some(rcfg) {
+        match hostd_relay_client.connect_and_register(rcfg) {
+            .Ok(link) => {
+                match hostd_relay_client.verified_forward_origin(rcfg, link.registration) {
+                    .Ok(orig) => {
+                        ctx.forwards.with_mutex { mut f => { f.origin = orig } }
+                        relay_ready_opt = .Some(hostd_relay_client.relay_ready_json(link.registration))
+                        relay_link_opt = .Some(link)
+                    },
+                    .Err(msg) => {
+                        link.conn.close()
+                        hostd_transport.NetNative.tcp_close(listen_fd)
+                        if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+                        if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+                        ctx.db.with_mutex { mut d => d.clean_shutdown() }
+                        std.sync.Shared.release_mutex(move shutdown)
+                        hostd_http_v3.ServerContext.release(move ctx)
+                        lease.release()
+                        hostd_core.log_stderr("relay host link refused: $msg")
+                        return 1
+                    }
+                }
+            },
+            .Err(msg) => {
+                hostd_transport.NetNative.tcp_close(listen_fd)
+                if ipc_fd >= 0 { hostd_transport.NetNative.tcp_close(ipc_fd) }
+                if tls_ctx != 0 { hostd_transport.NetNative.tls_ctx_free(tls_ctx) }
+                ctx.db.with_mutex { mut d => d.clean_shutdown() }
+                std.sync.Shared.release_mutex(move shutdown)
+                hostd_http_v3.ServerContext.release(move ctx)
+                lease.release()
+                hostd_core.log_stderr("relay host link refused: $msg")
+                return 1
+            }
+        }
+    }
+    let local_tls_fp: Option<str> = if tls_ctx != 0 { hostd_transport.tls_ctx_fingerprint(tls_ctx) } else { .None }
+    let relay_hop = hostd_transport.random_token("rh_")
+
+    let _ = println_safe(build_ready_line(opts.host, bound_port, owner_gen, host_root_id, fencing_epoch, schema_ver, ipc_port, ipc_token, pairing_token, pairing_expires_at, hook_enabled, tls_ctx, relay_ready_opt))
 
     let http_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
     let ipc_ch: std.sync.Channel<hostd_transport.Conn> = std.sync.Channel.new(MAX_CONN_QUEUE)
@@ -251,6 +305,25 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         let h6 = fork { http_worker(http_ch, move ctx.share(), tls_ctx) }
         let i1 = fork { ipc_worker(ipc_ch, ipc_token, move ctx.share()) }
         let i2 = fork { ipc_worker(ipc_ch, ipc_token, move ctx.share()) }
+        let relay_task = fork {
+            let r_stop = shutdown.share()
+            let r_fwd = ctx.forwards.share()
+            defer std.sync.Shared.release_mutex(move r_stop)
+            defer std.sync.Shared.release_mutex(move r_fwd)
+            if relay_cfg is .Some(rcfg) && relay_link_opt is .Some(link) {
+                let target = hostd_relay_client.RelayLocalTarget {
+                    port: bound_port.to_u16(),
+                    tls_fingerprint: local_tls_fp.clone(),
+                    hop: relay_hop.clone(),
+                }
+                let mlink = hostd_relay_client.RelayLink {
+                    conn: link.conn,
+                    registration: link.registration.clone(),
+                    reader: link.reader.clone(),
+                }
+                hostd_relay_client.run_relay_loop(rcfg, mut mlink, target, r_fwd, r_stop)
+            }
+        }
         let ipc_accept = fork {
             let ipc_stop = shutdown.share()
             let accept_ctx = ctx.share()
@@ -293,6 +366,7 @@ priv fn run_serve(opts: hostd_core.ServeOptions) -> u8
         std.tasks.Task.join_ok(move h6)
         std.tasks.Task.join_ok(move i1)
         std.tasks.Task.join_ok(move i2)
+        std.tasks.Task.join_ok(move relay_task)
     }
     std.sync.Shared.release_mutex(move shutdown)
     std.sync.Channel.release(move http_ch)
@@ -350,7 +424,14 @@ pub fn main() -> u8 {
             },
             .Serve(opts) => run_serve(opts),
             .SshProbe { .. } => { hostd_core.log_stderr("--ssh-probe pending Phase 2C managed_ssh"); 1 },
-            .Submode { flag, .. } => { hostd_core.log_stderr("submode $flag not yet implemented"); 1 }
+            .Submode { flag, .. } => {
+                if flag == "--remote-http-bridge-v1" {
+                    hostd_remote_http_bridge.serve_stdio(parse_bridge_timeout_ms())
+                } else {
+                    hostd_core.log_stderr("submode $flag not yet implemented")
+                    1
+                }
+            }
         }
     }
 }

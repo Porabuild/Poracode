@@ -1,0 +1,191 @@
+namespace hostd_relay_client
+
+pub fn strict_base64_decode(text: str) -> Option<Vec<u8>> {
+    if text.is_empty() { return .Some([]) }
+    if (text.len() & 3) != 0 { return .None }
+    let decoded = (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok()?
+    if std.enc.base64_str(decoded, .Standard) != text { return .None }
+    .Some(decoded)
+}
+
+pub fn register_frame_json(cfg: RelayClientConfig) -> str {
+    let doc = hostdb.J.object()
+    doc.set_text("t", "register")
+    doc.set("protocolVersion", .Int(RELAY_PROTOCOL_VERSION.to_i64()))
+    doc.set_text("serverId", cfg.server_id)
+    doc.set_text("secret", cfg.secret)
+    if cfg.origin_secret is .Some(os) {
+        doc.set_text("originSecret", os)
+    }
+    doc.serde()
+}
+
+priv fn valid_public_url(value: str) -> bool {
+    let rest = if value.starts_with("http://") {
+        value[7..value.len()].clone()
+    } else if value.starts_with("https://") {
+        value[8..value.len()].clone()
+    } else {
+        return false
+    }
+    !rest.is_empty() && !rest.starts_with("/")
+}
+
+pub fn parse_registered(doc: hostdb.J, expected_server_id: str) -> Result<RelayRegistration, str> {
+    if !doc.is_object() { return .Err("registered must be an object") }
+    if (doc.owned_at("t") ?? "") != "registered" {
+        return .Err("expected registered")
+    }
+    let .Some(sid) = doc.owned_at("serverId") else { return .Err("registered.serverId missing") }
+    if sid.is_empty() { return .Err("registered.serverId missing") }
+    if sid != expected_server_id { return .Err("relay registered a different host") }
+    let .Some(public_url) = doc.owned_at("publicUrl") else {
+        return .Err("registered.publicUrl is not an http(s) URL")
+    }
+    if !valid_public_url(public_url) {
+        return .Err("registered.publicUrl is not an http(s) URL")
+    }
+    let fwd_origin: Option<hostd_environment_proxy.RelayForwardOrigin> = .None
+    if doc.get("forwardOrigin") is .Some(raw_fo) {
+        if !raw_fo.is_object() { return .Err("forwardOrigin must be an object") }
+        let .Some(base_url) = raw_fo.owned_at("baseUrl") else { return .Err("forwardOrigin.baseUrl missing") }
+        let .Some(owner_id) = raw_fo.owned_at("ownerId") else { return .Err("forwardOrigin.ownerId missing") }
+        if base_url.is_empty() { return .Err("forwardOrigin.baseUrl missing") }
+        if owner_id.is_empty() { return .Err("forwardOrigin.ownerId missing") }
+        fwd_origin = .Some(hostd_environment_proxy.RelayForwardOrigin { base_url, owner_id })
+    }
+    let http_streaming = doc.bool_at("httpStreaming") ?? false
+    .Ok(RelayRegistration { server_id: sid, public_url, forward_origin: fwd_origin, http_streaming })
+}
+
+pub fn verified_forward_origin(
+    cfg: RelayClientConfig,
+    reg: RelayRegistration
+) -> Result<Option<hostd_environment_proxy.RelayForwardOrigin>, str> needs { oscrypto.Native } {
+    let .Some(origin) = reg.forward_origin else { return .Ok(.None) }
+    let .Some(secret) = cfg.origin_secret else { return .Err("invalid forward owner") }
+    let .Ok(owner) = hostd_environment_proxy.derive_forward_owner(secret, cfg.server_id) else {
+        return .Err("invalid forward owner")
+    }
+    if owner != origin.owner_id { return .Err("invalid forward owner") }
+    .Ok(.Some(origin.clone()))
+}
+
+pub fn parse_relay_request(doc: hostdb.J) -> Option<RelayRequest> {
+    if !doc.is_object() { return .None }
+    if (doc.owned_at("t") ?? "") != "req" { return .None }
+    let id = doc.owned_at("id")?
+    if id.is_empty() { return .None }
+    let method = doc.owned_at("method")?
+    if method.is_empty() { return .None }
+    let path = doc.owned_at("path")?
+    if !path.starts_with("/") { return .None }
+    let hdr_obj = doc.get("headers")?
+    if !hdr_obj.is_object() { return .None }
+    let headers: Vec<(str, str)> = []
+    for k in hdr_obj.keys() {
+        let v = hdr_obj.owned_at(k)?
+        headers.push((k.clone(), v))
+    }
+    let client_id: Option<str> = .None
+    if doc.get("clientId") is .Some(raw_cid) {
+        let cid = raw_cid.as_str()?
+        client_id = .Some(cid.to_owned())
+    }
+    let forward: Option<RelayForwardContext> = .None
+    if doc.get("forward") is .Some(raw_fwd) {
+        if !raw_fwd.is_object() { return .None }
+        let fid = raw_fwd.owned_at("forwardId")?
+        let orig = raw_fwd.owned_at("origin")?
+        if fid.is_empty() || orig.is_empty() { return .None }
+        forward = .Some(RelayForwardContext { forward_id: fid, origin: orig })
+    }
+    let body: Vec<u8> = []
+    if doc.get("body") is .Some(raw_body) {
+        let b64 = raw_body.as_str()?
+        body = strict_base64_decode(b64)?
+    }
+    .Some(RelayRequest { id, method, path, headers, client_id, forward, body })
+}
+
+pub fn response_frame_json(id: str, resp: RelayResponse) -> str {
+    let hdrs = hostdb.J.object()
+    for (k, v) in resp.headers {
+        hdrs.set_text(k, v)
+    }
+    let doc = hostdb.J.object()
+    doc.set_text("t", "res")
+    doc.set_text("id", id)
+    doc.set("status", .Int(resp.status.to_i64()))
+    doc.set("headers", move hdrs)
+    if !resp.set_cookies.is_empty() {
+        let sc = hostdb.J.array()
+        for c in resp.set_cookies { sc.push(.Str(c.clone())) }
+        doc.set("setCookies", move sc)
+    }
+    doc.set_text("body", std.enc.base64_str(resp.body, .Standard))
+    doc.serde()
+}
+
+pub fn res_open_json(id: str, resp: RelayResponse) -> str {
+    let hdrs = hostdb.J.object()
+    for (k, v) in resp.headers { hdrs.set_text(k, v) }
+    let doc = hostdb.J.object()
+    doc.set_text("t", "res-open")
+    doc.set_text("id", id)
+    doc.set("status", .Int(resp.status.to_i64()))
+    doc.set("headers", move hdrs)
+    if !resp.set_cookies.is_empty() {
+        let sc = hostdb.J.array()
+        for c in resp.set_cookies { sc.push(.Str(c.clone())) }
+        doc.set("setCookies", move sc)
+    }
+    doc.serde()
+}
+
+pub fn res_chunk_json(id: str, chunk: [u8]) -> str {
+    let doc = hostdb.J.object()
+    doc.set_text("t", "res-chunk")
+    doc.set_text("id", id)
+    doc.set_text("body", std.enc.base64_str(chunk, .Standard))
+    doc.serde()
+}
+
+pub fn res_end_json(id: str, err_opt: Option<str>) -> str {
+    let doc = hostdb.J.object()
+    doc.set_text("t", "res-end")
+    doc.set_text("id", id)
+    if err_opt is .Some(msg) { doc.set_text("error", msg) }
+    doc.serde()
+}
+
+pub fn request_error_json(id: str, message: str) -> str {
+    let doc = hostdb.J.object()
+    doc.set_text("t", "req-error")
+    doc.set_text("id", id)
+    doc.set_text("message", message)
+    doc.serde()
+}
+
+pub fn text_pong_json(ping_doc: hostdb.J) -> str {
+    let doc = hostdb.J.object()
+    doc.set_text("t", "pong")
+    if ping_doc.get("id") is .Some(idv) {
+        doc.set("id", idv.to_owned())
+    }
+    doc.serde()
+}
+
+pub fn relay_ready_json(reg: RelayRegistration) -> str {
+    let doc = hostdb.J.object()
+    doc.set_text("publicUrl", reg.public_url)
+    if reg.forward_origin is .Some(fo) {
+        let f = hostdb.J.object()
+        f.set_text("baseUrl", fo.base_url)
+        f.set_text("ownerId", fo.owner_id)
+        doc.set("forwardOrigin", move f)
+    } else {
+        doc.set("forwardOrigin", .Null)
+    }
+    doc.serde()
+}
