@@ -2,25 +2,6 @@ import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DESKTOP_CLI_RESOURCE_DIRECTORIES } from "../../packages/poracode-cli/lib/desktopBundle.mjs";
 
-/** Re-enter the durable AppImage, then use its freshly mounted verified bootstrap. */
-export function appImageCliLauncher(imagePath: string): string {
-  const word = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
-  return [
-    "#!/bin/sh",
-    "# poracode-appimage-cli-v1",
-    "inherited_appdir=${APPDIR-}",
-    'if [ -n "$inherited_appdir" ]; then',
-    '  if [ -d "$inherited_appdir" ]; then inherited_appdir=$(CDPATH= cd -P "$inherited_appdir" && pwd) || exit 1; fi',
-    ...Object.entries(DESKTOP_CLI_RESOURCE_DIRECTORIES).map(
-      ([key, directory]) =>
-        `  if [ "\${${key}-}" = "$inherited_appdir/resources/${directory}" ]; then unset ${key}; fi`,
-    ),
-    "fi",
-    `exec env NODE_OPTIONS= NODE_PATH= ELECTRON_RUN_AS_NODE=1 APPDIR= ${[imagePath, ...desktopAppImageLaunchArguments()].map(word).join(" ")} "$@"`,
-    "",
-  ].join("\n");
-}
-
 /** Let the fresh bootstrap supply its own defaults, preserving explicit overrides. */
 export function desktopAppImageOwnerEnvironment(
   env: NodeJS.ProcessEnv,
