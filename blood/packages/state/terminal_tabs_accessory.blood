@@ -1,0 +1,223 @@
+/// Compact terminal accessory key model: modifier toggles, terminal key chord
+/// encoding, queue-delivery reporting, textarea targeting and keyboard focus
+/// toggling. Pure data only; DOM events and clipboard/IME stay in the UI.
+namespace state
+
+@derive(Copy, Eq)
+pub enum TerminalTabsModifier { Shift, Ctrl, Cmd }
+
+@derive(Copy, Eq)
+pub struct TerminalTabsModifierState {
+    pub shift: bool = false
+    pub ctrl: bool = false
+    pub cmd: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum TerminalTabsDelivery { Delivered, MissingQueue }
+
+@derive(Copy, Eq)
+pub enum TerminalTabsAccessoryControlKind { Modifier, Key, Keyboard }
+
+pub struct TerminalTabsAccessoryControl {
+    pub id: str = ""
+    pub label: str = ""
+    pub aria_label: str = ""
+    pub kind: TerminalTabsAccessoryControlKind = .Key
+    pub code: str = ""
+    pub modifier: TerminalTabsModifier = .Shift
+    pub pressed: bool = false
+    pub prevent_pointer_focus: bool = true
+}
+
+pub struct TerminalTabsAccessoryKey {
+    pub id: str = ""
+    pub label: str = ""
+    pub code: str = ""
+}
+
+pub struct TerminalTabsAccessoryModel {
+    pub terminal_id: str = ""
+    pub modifiers: TerminalTabsModifierState = TerminalTabsModifierState {}
+    pub keyboard_open: bool = false
+}
+
+pub struct TerminalTabsAccessorySend {
+    pub data: str = ""
+    pub toast: Option<str> = .None
+}
+
+pub struct TerminalTabsFocusCandidate {
+    pub pane_terminal_id: Option<str> = .None
+    pub helper_textarea: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum TerminalTabsKeyboardAction { None, FocusTarget, BlurTarget, BlurActiveSurface }
+
+@derive(Copy)
+pub struct TerminalTabsKeyboardFocus {
+    pub keyboard_open: bool = false
+    pub target_exists: bool = false
+    pub target_focused: bool = false
+    pub active_surface_focused: bool = false
+}
+
+pub fn terminal_tabs_accessory_keys() -> Vec<TerminalTabsAccessoryKey> {
+    let keys: Vec<TerminalTabsAccessoryKey> = []
+    keys.push(TerminalTabsAccessoryKey { id: "escape", label: "Esc", code: "Escape" })
+    keys.push(TerminalTabsAccessoryKey { id: "tab", label: "Tab", code: "Tab" })
+    keys.push(TerminalTabsAccessoryKey { id: "enter", label: "↵", code: "Enter" })
+    keys.push(TerminalTabsAccessoryKey { id: "backspace", label: "⌫", code: "Backspace" })
+    keys.push(TerminalTabsAccessoryKey { id: "arrow-up", label: "↑", code: "ArrowUp" })
+    keys.push(TerminalTabsAccessoryKey { id: "arrow-down", label: "↓", code: "ArrowDown" })
+    keys.push(TerminalTabsAccessoryKey { id: "arrow-left", label: "←", code: "ArrowLeft" })
+    keys.push(TerminalTabsAccessoryKey { id: "arrow-right", label: "→", code: "ArrowRight" })
+    keys.push(TerminalTabsAccessoryKey { id: "key-t", label: "T", code: "t" })
+    keys.push(TerminalTabsAccessoryKey { id: "key-c", label: "C", code: "c" })
+    move keys
+}
+
+pub fn terminal_tabs_accessory_toggle_modifier(mut model: TerminalTabsAccessoryModel, modifier: TerminalTabsModifier) {
+    match modifier {
+        .Shift => model.modifiers.shift = !model.modifiers.shift
+        .Ctrl => model.modifiers.ctrl = !model.modifiers.ctrl
+        .Cmd => model.modifiers.cmd = !model.modifiers.cmd
+    }
+}
+
+pub fn terminal_tabs_accessory_has_modifier(mods: TerminalTabsModifierState) -> bool {
+    mods.shift || mods.ctrl || mods.cmd
+}
+
+fn tt_accessory_base_key(key: str) -> Option<str> {
+    match key {
+        "Enter" => .Some("\r")
+        "Backspace" => .Some("\x7f")
+        "Tab" => .Some("\t")
+        "Escape" => .Some("\x1b")
+        "ArrowUp" => .Some("\x1b[A")
+        "ArrowDown" => .Some("\x1b[B")
+        "ArrowRight" => .Some("\x1b[C")
+        "ArrowLeft" => .Some("\x1b[D")
+        _ => .None
+    }
+}
+
+fn tt_accessory_modifier_value(mods: TerminalTabsModifierState) -> u64 {
+    1 + (if mods.shift { 1u64 } else { 0 }) + (if mods.ctrl { 4u64 } else { 0 }) + (if mods.cmd { 8u64 } else { 0 })
+}
+
+fn tt_accessory_control_code(key: str) -> Option<str> {
+    if key.len() != 1 { return .None }
+    let b = key.byte(0)
+    let upper = if b >= 97 && b <= 122 { b - 32 } else if b >= 65 && b <= 90 { b } else { return .None }
+    let code = upper - 64
+    .Some(std.text.from_scalar(code.to_u32()))
+}
+
+/// Encode one accessory key with the current modifier chord using the same
+/// xterm CSI-u/control rules as the compact accessory.
+pub fn terminal_tabs_accessory_encode_key(key: str, mods: TerminalTabsModifierState) -> str {
+    if !terminal_tabs_accessory_has_modifier(mods) {
+        if tt_accessory_base_key(key) is .Some(base) { return move base }
+        return key.clone()
+    }
+    if mods.ctrl && !mods.shift && !mods.cmd {
+        if key == "Tab" { return "\x1b[9;5u" }
+        if tt_accessory_control_code(key) is .Some(code) { return code }
+    }
+    if key == "Tab" && mods.shift && !mods.ctrl && !mods.cmd { return "\x1b[Z" }
+    let value = tt_accessory_modifier_value(mods)
+    let arrow: Option<str> = match key {
+        "ArrowUp" => .Some("A")
+        "ArrowDown" => .Some("B")
+        "ArrowRight" => .Some("C")
+        "ArrowLeft" => .Some("D")
+        _ => .None
+    }
+    if arrow is .Some(suffix) { return "\x1b[1;$value$suffix" }
+    let code_point: Option<u64> = match key {
+        "Enter" => .Some(13)
+        "Backspace" => .Some(127)
+        "Escape" => .Some(27)
+        "Tab" => .Some(9)
+        _ => if key.is_empty() { .None } else { .Some(std.text.decode_char(key, 0).c.to_u64()) }
+    }
+    let .Some(cp) = code_point else { return "" }
+    "\x1b[$cp;${value}u"
+}
+
+/// Send one accessory key through the terminal input queue. Missing queues
+/// report the localized failure once; any pressed modifier resets after send.
+pub fn terminal_tabs_accessory_send(mut model: TerminalTabsAccessoryModel, key_code: str, delivery: TerminalTabsDelivery, input_failed_message: str) -> TerminalTabsAccessorySend {
+    let data = terminal_tabs_accessory_encode_key(key_code, model.modifiers)
+    let toast: Option<str> = if !data.is_empty() && delivery == .MissingQueue {
+        .Some(input_failed_message.clone())
+    } else { .None }
+    if terminal_tabs_accessory_has_modifier(model.modifiers) {
+        model.modifiers = TerminalTabsModifierState {}
+    }
+    TerminalTabsAccessorySend { data: move data, toast }
+}
+
+pub fn terminal_tabs_accessory_keyboard_label(keyboard_open: bool, labels: TerminalTabsLabels) -> str {
+    if keyboard_open { labels.hide_keyboard.clone() } else { labels.show_keyboard.clone() }
+}
+
+/// Render-ready control list for the compact accessory; never includes a
+/// software-keyboard launcher ("Terminal input") control.
+pub fn terminal_tabs_accessory_controls(model: TerminalTabsAccessoryModel, labels: TerminalTabsLabels) -> Vec<TerminalTabsAccessoryControl> {
+    let controls: Vec<TerminalTabsAccessoryControl> = []
+    controls.push(TerminalTabsAccessoryControl {
+        id: "shift", label: "⇧", aria_label: "⇧", kind: .Modifier, modifier: .Shift, pressed: model.modifiers.shift
+    })
+    controls.push(TerminalTabsAccessoryControl {
+        id: "ctrl", label: "^", aria_label: "^", kind: .Modifier, modifier: .Ctrl, pressed: model.modifiers.ctrl
+    })
+    controls.push(TerminalTabsAccessoryControl {
+        id: "cmd", label: "⌘", aria_label: "⌘", kind: .Modifier, modifier: .Cmd, pressed: model.modifiers.cmd
+    })
+    for item in terminal_tabs_accessory_keys() {
+        controls.push(TerminalTabsAccessoryControl {
+            id: item.id.clone(), label: item.label.clone(), aria_label: item.label.clone(),
+            kind: .Key, code: item.code.clone()
+        })
+    }
+    let kbd_label = terminal_tabs_accessory_keyboard_label(model.keyboard_open, labels)
+    controls.push(TerminalTabsAccessoryControl {
+        id: "keyboard", label: kbd_label.clone(), aria_label: kbd_label,
+        kind: .Keyboard, pressed: model.keyboard_open
+    })
+    move controls
+}
+
+/// Resolve the helper textarea inside the compact surface: the pane matching
+/// the accessory's terminal id wins; otherwise the first helper textarea in
+/// the surface is used as the fallback.
+pub fn terminal_tabs_accessory_textarea_index(terminal_id: str, candidates: Vec<TerminalTabsFocusCandidate>) -> Option<u64> {
+    for i in 0..candidates.len() {
+        let candidate = candidates[i]
+        if candidate.helper_textarea && candidate.pane_terminal_id is .Some(id) && id == terminal_id {
+            return .Some(i)
+        }
+    }
+    for i in 0..candidates.len() {
+        if candidates[i].helper_textarea { return .Some(i) }
+    }
+    .None
+}
+
+/// Decide the keyboard-button focus action. Hidden/open keyboards blur the
+/// target and any focused surface element; closed keyboards focus the target
+/// unless it is already focused (then blur).
+pub fn terminal_tabs_accessory_keyboard_action(focus: TerminalTabsKeyboardFocus) -> TerminalTabsKeyboardAction {
+    if focus.keyboard_open {
+        if focus.target_exists && focus.target_focused { return .BlurTarget }
+        if focus.active_surface_focused { return .BlurActiveSurface }
+        return .None
+    }
+    if !focus.target_exists { return .None }
+    if focus.target_focused { return .BlurTarget }
+    .FocusTarget
+}

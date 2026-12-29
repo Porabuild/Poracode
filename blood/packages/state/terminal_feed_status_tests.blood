@@ -1,0 +1,93 @@
+namespace state
+
+test "terminal-feed-status: hides connecting states while the grace window is open" {
+    let status = TerminalFeedStatus.new()
+    for row in 0..3 {
+        status.clear()
+        if row == 0 { status.update("not-found") }
+        if row == 1 { status.update("unavailable", FeedCondition { retryable: true }) }
+        if row == 2 { status.update("", FeedCondition { loading: true }) }
+        assert !status.visible()
+        status.tick(TERMINAL_FEED_STATUS_GRACE_MS - 1)
+        assert !status.visible()
+        assert status.connecting()
+    }
+}
+
+test "terminal-feed-status: shows a connecting status that outlasts the grace window" {
+    let status = TerminalFeedStatus.new()
+    status.update("not-found")
+    assert !status.visible()
+    status.tick(TERMINAL_FEED_STATUS_GRACE_MS)
+    assert status.visible()
+    assert status.message() == "Terminal output is unavailable. Reconnect to try again."
+    assert !status.pending()
+}
+
+test "terminal-feed-status: never shows a status that clears within the grace window" {
+    let status = TerminalFeedStatus.new()
+    status.update("not-found")
+    status.tick(TERMINAL_FEED_STATUS_GRACE_MS / 2)
+    status.clear()
+    status.tick(TERMINAL_FEED_STATUS_GRACE_MS)
+    assert !status.visible()
+    status.update("unavailable", FeedCondition { retryable: true })
+    assert !status.visible()
+    status.tick(TERMINAL_FEED_STATUS_GRACE_MS / 2)
+    assert !status.visible()
+}
+
+test "terminal-feed-status: shows real failures immediately with their exact msgid" {
+    let denied = TerminalFeedStatus.new()
+    denied.update("forbidden")
+    assert denied.visible() && denied.message() == "Terminal access denied."
+    let unavailable = TerminalFeedStatus.new()
+    unavailable.update("unavailable")
+    assert unavailable.visible() && unavailable.message() == "Terminal output is unavailable. Reconnect to try again."
+    let failed = TerminalFeedStatus.new()
+    failed.update("not-found", FeedCondition { input_failed: true })
+    assert failed.visible()
+    assert failed.message() ==
+        "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    assert !failed.pending()
+    let loading = TerminalFeedStatus.new()
+    loading.update("", FeedCondition { loading: true })
+    loading.tick(TERMINAL_FEED_STATUS_GRACE_MS)
+    assert loading.visible() && loading.message() == "Loading terminal…" && loading.pending()
+    let retrying = TerminalFeedStatus.new()
+    retrying.update("unavailable", FeedCondition { retryable: true })
+    retrying.tick(TERMINAL_FEED_STATUS_GRACE_MS)
+    assert retrying.visible() && retrying.message() == "Reconnecting to terminal…" && retrying.pending()
+    assert !failed.connecting() && loading.connecting() && retrying.connecting()
+}
+
+test "terminal-feed-status: input failure takes precedence over connecting conditions" {
+    let status = TerminalFeedStatus.new()
+    status.update("unavailable", FeedCondition { retryable: true, loading: true, input_failed: true })
+    assert status.visible() && !status.connecting() && !status.pending()
+    assert status.message() ==
+        "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    status.tick(TERMINAL_FEED_STATUS_GRACE_MS)
+    status.update("", FeedCondition { loading: true })
+    assert status.visible() && status.connecting() && status.pending()
+    status.tick(TERMINAL_FEED_STATUS_GRACE_MS)
+    assert status.message() == "Loading terminal…"
+    status.clear()
+    assert !status.has_status() && !status.visible() && status.elapsed_ms == 0 && !status.grace_elapsed
+}
+
+test "terminal-feed-status: lifts the card above a visible scroll-to-bottom button" {
+    let status = TerminalFeedStatus.new()
+    status.update("forbidden")
+    assert status.card_bottom() == 2
+    status.clear_scroll_button = true
+    assert status.card_bottom() == 14
+}
+
+test "terminal-feed-status: shows a real failure at once after a hidden connecting status" {
+    let status = TerminalFeedStatus.new()
+    status.update("not-found")
+    assert !status.visible()
+    status.update("forbidden")
+    assert status.visible() && status.message() == "Terminal access denied."
+}

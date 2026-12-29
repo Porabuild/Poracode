@@ -1,0 +1,61 @@
+namespace protocol
+
+priv fn terminal_feed_test_env(caps: str) -> str {
+    let base = r#"{"protocolVersion":17,"hostMode":"desktop","desktopId":"desktop-fixture","label":"Fixture","appVersion":"1.0","auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"scopes":["terminal:read"]},"endpoints":{"httpBaseUrl":"https://host.test","wsBaseUrl":"wss://host.test"}"#
+    if caps.is_empty() { "$base}" } else { "$base,\"capabilities\":$caps}" }
+}
+
+priv fn terminal_feed_test_caps(caps: str) -> TerminalFeedCapabilities fails { std.json.Bad, Rejection } {
+    let parsed = environment(terminal_feed_test_env(caps))?
+    terminal_feed_capabilities(parsed)
+}
+
+priv fn terminal_feed_test_caps_json(caps: str) -> TerminalFeedCapabilities fails { std.json.Bad, Rejection } {
+    terminal_feed_capabilities_from_json(terminal_feed_test_env(caps))?
+}
+
+test "terminal-feed-capabilities: opt in at the newest advertised version this build supports" {
+    let both = terminal_feed_test_caps("{\"terminalCursorSync\":{\"versions\":[1,2]}}")?
+    assert both.cursor_sync == 2 && !both.terminal_input
+    let only_two = terminal_feed_test_caps("{\"terminalCursorSync\":{\"versions\":[2]}}")?
+    assert only_two.cursor_sync == 2
+    let only_one = terminal_feed_test_caps("{\"terminalCursorSync\":{\"versions\":[1]}}")?
+    assert only_one.cursor_sync == 1
+    let absent = terminal_feed_test_caps("")?
+    assert absent.cursor_sync == 0 && !absent.terminal_input
+    let unsupported = terminal_feed_test_caps("{\"terminalCursorSync\":{\"versions\":[3,4]}}")?
+    assert unsupported.cursor_sync == 0
+    assert !terminal_feed_has_capabilities(absent) && !terminal_feed_has_capabilities(unsupported)
+    assert terminal_feed_has_capabilities(both)
+}
+
+test "terminal-feed-capabilities: negotiate terminal input only when advertised by the host" {
+    let both = terminal_feed_test_caps(
+        "{\"terminalCursorSync\":{\"versions\":[1,2]},\"terminalInput\":{\"versions\":[1]}}")?
+    assert both.cursor_sync == 2 && both.terminal_input
+    let future_input = terminal_feed_test_caps(
+        "{\"terminalInput\":{\"versions\":[2]}}")?
+    assert future_input.cursor_sync == 0 && !future_input.terminal_input
+    let no_caps = terminal_feed_test_caps("")?
+    assert no_caps.cursor_sync == 0 && !no_caps.terminal_input
+    assert TERMINAL_FEED_CONNECT_TIMEOUT_MS == 15000
+}
+
+test "terminal-feed-capabilities: retains bounded catalog changes and cross-host relay from the fresh descriptor" {
+    let all = terminal_feed_test_caps_json(
+        "{\"terminalCursorSync\":{\"versions\":[1,2]},\"boundedCatalogChanges\":{\"versions\":[1]},\"crossHostReadRelay\":{\"versions\":[1]}}")?
+    assert all.cursor_sync == 2
+    assert all.bounded_catalog_changes && all.cross_host_read_relay
+    let wrong = terminal_feed_test_caps_json(
+        "{\"boundedCatalogChanges\":{\"versions\":[2]},\"crossHostReadRelay\":{\"versions\":[0]}}")?
+    assert !wrong.bounded_catalog_changes && !wrong.cross_host_read_relay
+    let absent = terminal_feed_test_caps_json("")?
+    assert !absent.bounded_catalog_changes && !absent.cross_host_read_relay
+    // A caller holding only the negotiated descriptor sees the same capabilities.
+    let parsed = environment(terminal_feed_test_env(
+        "{\"boundedCatalogChanges\":{\"versions\":[1]},\"crossHostReadRelay\":{\"versions\":[1]}}"))?
+    let env_only = terminal_feed_capabilities(parsed)
+    assert env_only.bounded_catalog_changes && env_only.cross_host_read_relay
+    let malformed:Option<TerminalFeedCapabilities> = try terminal_feed_test_caps_json("{\"boundedCatalogChanges\":{\"versions\":\"bad\"}}")
+    assert malformed.is_none()
+}

@@ -1,0 +1,104 @@
+namespace state
+
+/// One-shot terminal surface warm-up stages. The renderer drives real font,
+/// WebGL and DOM work at each transition; this machine enforces one-shot
+/// execution, font-before-surface order, graceful WebGL fallback, and teardown.
+@derive(Copy, Eq)
+pub enum TerminalFeedPrewarmStage {
+    Idle,
+    LoadingFont,
+    OpeningSurface,
+    Warming,
+    WaitingFrames,
+    Finished,
+}
+
+pub const TERMINAL_FEED_PREWARM_FONT_SIZE: u64 = 12
+
+/// Use the same family and CSS escapes as the measured application grid.
+pub fn terminal_feed_prewarm_default_family() -> str {
+    protocol.TERMINAL_FONT_FALLBACK.clone()
+}
+
+pub fn terminal_feed_prewarm_font_stack(family: str) -> str {
+    protocol.resolve_terminal_font_family(family)
+}
+
+pub fn terminal_feed_prewarm_font_queries(family: str) -> Vec<str> {
+    protocol.terminal_font_load_requests(family,TERMINAL_FEED_PREWARM_FONT_SIZE)
+}
+
+pub struct TerminalFeedPrewarm {
+    pub stage: TerminalFeedPrewarmStage = .Idle
+    pub font_family: str = ""
+    pub surface_font: str = ""
+    pub surface_count: u64 = 0
+    pub host_attached: bool = false
+    pub webgl_attached: bool = false
+    pub webgl_failed: bool = false,
+    pub written: bool = false,
+    pub frame_waits: u64 = 0,
+    pub webgl_disposed: bool = false,
+    pub surface_disposed: bool = false,
+    pub finished: bool = false
+}
+
+pub fn TerminalFeedPrewarm.new() -> TerminalFeedPrewarm { TerminalFeedPrewarm {} }
+
+/// Start once for the persisted family. Repeated calls return false and never
+/// create another surface.
+pub fn TerminalFeedPrewarm.start(mut p: TerminalFeedPrewarm, family: str) -> bool {
+    if p.stage != .Idle || p.surface_count > 0 || p.finished { return false }
+    p.stage = .LoadingFont
+    p.font_family = family.clone()
+    p.surface_font = ""
+    true
+}
+
+pub fn TerminalFeedPrewarm.font_loaded(mut p: TerminalFeedPrewarm) -> bool {
+    if p.stage != .LoadingFont { return false }
+    p.stage = .OpeningSurface
+    true
+}
+
+/// Open the hidden offscreen host once, only after fonts are ready.
+pub fn TerminalFeedPrewarm.open_surface(mut p: TerminalFeedPrewarm) -> bool {
+    if p.stage != .OpeningSurface || p.surface_count > 0 { return false }
+    p.surface_count = 1
+    p.surface_font = terminal_feed_prewarm_font_stack(p.font_family)
+    p.host_attached = true
+    p.stage = .Warming
+    true
+}
+
+/// Attach WebGL when available; an unavailable addon must not fail warm-up.
+pub fn TerminalFeedPrewarm.attach_webgl(mut p: TerminalFeedPrewarm, available: bool) -> bool {
+    if p.stage != .Warming || p.webgl_attached || p.webgl_failed { return false }
+    if available { p.webgl_attached = true } else { p.webgl_failed = true }
+    true
+}
+
+pub fn TerminalFeedPrewarm.write_glyphs(mut p: TerminalFeedPrewarm) -> bool {
+    if p.stage != .Warming || p.written || p.surface_count != 1 { return false }
+    p.written = true
+    p.stage = .WaitingFrames
+    true
+}
+
+pub fn TerminalFeedPrewarm.wait_frame(mut p: TerminalFeedPrewarm) -> bool {
+    if p.stage != .WaitingFrames || p.frame_waits >= 2 { return false }
+    p.frame_waits += 1
+    true
+}
+
+/// Tear down addon, terminal and host after the warm-up frames. Best-effort
+/// unavailability still resolves: WebGL disposal only applies when attached.
+pub fn TerminalFeedPrewarm.dispose(mut p: TerminalFeedPrewarm) -> bool {
+    if p.stage != .WaitingFrames || p.frame_waits < 2 { return false }
+    if p.webgl_attached { p.webgl_disposed = true }
+    p.surface_disposed = true
+    p.host_attached = false
+    p.stage = .Finished
+    p.finished = true
+    true
+}

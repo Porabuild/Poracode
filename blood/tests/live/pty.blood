@@ -35,8 +35,8 @@ priv fn wait_baseline(mut s: state.Connection, mut ws: transport_native.Socket) 
         let data = delivered(mut s, mut ws)?
         let row = std.json.Cursor.new(data)
         if row.field("type")?.as_str()? == "terminal-watch-baseline-chunk" { chunks += 1 }
-        if s.terminals[0].ready { return chunks }
-        if !s.terminals[0].error.is_empty() { fail Check { step: "terminal baseline refused" } }
+        if s.terminals[0].tape.ready { return chunks }
+        if !s.terminals[0].tape.error.is_empty() { fail Check { step: "terminal baseline refused" } }
     }
     fail Check { step: "terminal baseline missing" }
 }
@@ -58,8 +58,8 @@ priv fn pty(input: std.json.Cursor)
     let id = s.active_terminal.clone()
     if id.is_empty() || s.terminals.len() != 1 { fail Check { step: "no pane" } }
     if wait_baseline(mut s, mut ws)? < 1 { fail Check { step: "v2 was not negotiated" } }
-    if !s.terminals[0].running || s.terminals[0].generation.is_empty() { fail Check { step: "no running PTY" } }
-    let generation = s.terminals[0].generation.clone()
+    if !s.terminals[0].tape.running || s.terminals[0].tape.generation.is_empty() { fail Check { step: "no running PTY" } }
+    let generation = s.terminals[0].tape.generation.clone()
     s.terminal_resize(id, 100, 26)?
     flush(mut s, mut ws)?
     let command = if input.bool_or("windows", false)? {
@@ -67,6 +67,12 @@ priv fn pty(input: std.json.Cursor)
     } else {
         "stty size; printf 'BEGIN-%s\\n' TRACK; cat stream.txt; printf 'END-%s\\n' TRACK\r"
     }
+    // The host supports both input paths. Exercise the fallback of an
+    // older client on the same live PTY transport, without bypassing the
+    // route validator, grant, output stream, or acknowledgement barriers.
+    let use_http=input.bool_or("httpInput",false)?
+    if !s.supports_input {fail Check {step:"missing live terminal-input"}}
+    if use_http {s.supports_input=false}
     let rounds = input.u64_or("rounds", 1)?
     if rounds == 0 || rounds > 512 { fail Check { step: "round count" } }
     let bytes = 0u64
@@ -74,7 +80,19 @@ priv fn pty(input: std.json.Cursor)
     let start = std.sys.Clock.now()
     for _round in 0..rounds {
         s.terminal_input(id, command)?
+        if use_http {
+            let .Some(req)=s.take() else {fail Check {step:"missing fallback write"}}
+            if req.operation!="terminal-write" || req.method!="POST" || req.serial!=s.terminals[0].tape.input.writing ||
+                req.path!="/api/threads/${protocol.encode_param(id)}/terminal/write" ||
+                std.json.Cursor.new(req.body).field("data")?.as_str()? != command {
+                fail Check {step:"fallback command"}
+            }
+            exchange(mut s,req)?
+        }
         flush(mut s, mut ws)?
+        if s.terminals[0].tape.input.writing!=0 || s.terminals[0].tape.input.failed {
+            fail Check {step:"unsettled write"}
+        }
         let wire = ""
         for _i in 0..8192 {
             let frame = delivered(mut s, mut ws)?
@@ -99,18 +117,18 @@ priv fn pty(input: std.json.Cursor)
         }
     }
     let duration = std.sys.Clock.now() - start
-    let text = s.terminals[0].plain()
+    let text = s.terminals[0].tape.plain()
     if !text.contains("BEGIN-TRACK") || !text.contains("END-TRACK") { fail Check { step: "rendered tape" } }
-    let old = s.terminals[0].cursor
+    let old = s.terminals[0].tape.cursor
     s.watch_terminal(id, false)?
     flush(mut s, mut ws)?
     let resumed = wait_baseline(mut s, mut ws)?
-    if resumed != 1 || !s.terminals[0].partial_resume || s.terminals[0].cursor < old { fail Check { step: "watch resume" } }
+    if resumed != 1 || !s.terminals[0].tape.partial_resume || s.terminals[0].tape.cursor < old { fail Check { step: "watch resume" } }
     s.watch_terminal(id, true)?
     flush(mut s, mut ws)?
     let chunks = wait_baseline(mut s, mut ws)?
-    if chunks < 2 || s.terminals[0].partial_resume || s.terminals[0].cursor < old { fail Check { step: "baseline chunks" } }
-    if !s.terminals[0].plain().contains("END-TRACK") { fail Check { step: "baseline tail" } }
+    if chunks < 2 || s.terminals[0].tape.partial_resume || s.terminals[0].tape.cursor < old { fail Check { step: "baseline chunks" } }
+    if !s.terminals[0].tape.plain().contains("END-TRACK") { fail Check { step: "baseline tail" } }
     s.terminal_close(id)?
     flush(mut s, mut ws)?
     if !s.terminals.is_empty() { fail Check { step: "terminal close" } }

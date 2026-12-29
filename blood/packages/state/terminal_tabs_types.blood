@@ -1,0 +1,424 @@
+/// Shared value types, labels, shell-gesture effects, start registry and
+/// retained action output for the terminal tabs subsystem. Everything here is
+/// pure client state: no process, PTY, host call or filesystem access lives in
+/// this module.
+namespace state
+
+@derive(Copy, Eq)
+pub enum TerminalTabsSource { Project, Global }
+
+@derive(Copy, Eq)
+pub enum TerminalTabsCycle { Next, Previous }
+
+@derive(Copy, Eq)
+pub enum TerminalTabsPosition { Bottom, Right }
+
+@derive(Copy, Eq)
+pub enum TerminalTabsLayoutKind { Bottom, Right, Mobile }
+
+@derive(Copy, Eq)
+pub struct TerminalTabsSize {
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+}
+
+/// Client-side tab record. Global (`~`) tabs leave the project/worktree
+/// fields empty; dev tabs bind one immutable project/worktree scope.
+pub struct TerminalTabsTab {
+    pub id: str = ""
+    pub title: str = ""
+    pub created_at: str = ""
+    pub project_id: Option<str> = .None
+    pub worktree_path: Option<str> = .None
+    pub run_action_id: Option<str> = .None
+    pub split_id: Option<str> = .None
+    pub split_title: Option<str> = .None
+    pub main_exited: bool = false
+}
+
+/// One project-declared run action (the saved command lives in the host
+/// project document; this is the client projection needed for tab lifecycle).
+pub struct TerminalTabsAction {
+    pub id: str = ""
+    pub name: str = ""
+    pub command: str = ""
+}
+
+/// Project facts required by terminal tab actions. `location_json` is the raw
+/// ProjectLocation JSON owned by the host; paired hosts carry their
+/// `remote_server_id`/`remote_id` so output and shell effects keep host scope.
+pub struct TerminalTabsProject {
+    pub id: str = ""
+    pub name: str = ""
+    pub location_json: str = ""
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub actions: Vec<TerminalTabsAction> = []
+    pub view: str = ""
+}
+
+/// Localized terminal tab labels resolved from the host catalog by exact
+/// msgid; defaults are the English base msgids so tests and pre-catalog stores
+/// keep the same accessible names.
+pub struct TerminalTabsLabels {
+    pub terminal: str = "Terminal"
+    pub terminal_tabs: str = "Terminal tabs"
+    pub new_terminal: str = "New terminal"
+    pub new_label: str = "New"
+    pub close_tab: str = "Close tab"
+    pub close: str = "Close"
+    pub open_terminal: str = "Open terminal"
+    pub open_a_terminal: str = "Open a terminal"
+    pub close_split: str = "Close Split"
+    pub split_terminal: str = "Split Terminal"
+    pub collapse_terminal: str = "Collapse terminal"
+    pub close_terminal: str = "Close terminal"
+    pub resize_sidebar: str = "Resize sidebar"
+    pub resize_split: str = "Resize split"
+    pub show_keyboard: str = "Show keyboard"
+    pub hide_keyboard: str = "Hide keyboard"
+    pub terminal_input: str = "Terminal input"
+    pub input_failed: str = "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    pub idle_pattern: str = "{0}, Idle"
+    pub running_pattern: str = "{0}, Running"
+    pub unable_start: str = "Unable to start {label}."
+}
+
+pub fn terminal_tabs_labels_default() -> TerminalTabsLabels { TerminalTabsLabels {} }
+
+/// Resolve every terminal-tab label through the host catalog by exact msgid.
+pub fn terminal_tabs_labels_from_catalog(catalog: Catalog) -> TerminalTabsLabels {
+    TerminalTabsLabels {
+        terminal: catalog.text("Terminal").to_owned()
+        terminal_tabs: catalog.text("Terminal tabs").to_owned()
+        new_terminal: catalog.text("New terminal").to_owned()
+        new_label: catalog.text("New").to_owned()
+        close_tab: catalog.text("Close tab").to_owned()
+        close: catalog.text("Close").to_owned()
+        open_terminal: catalog.text("Open terminal").to_owned()
+        open_a_terminal: catalog.text("Open a terminal").to_owned()
+        close_split: catalog.text("Close Split").to_owned()
+        split_terminal: catalog.text("Split Terminal").to_owned()
+        collapse_terminal: catalog.text("Collapse terminal").to_owned()
+        close_terminal: catalog.text("Close terminal").to_owned()
+        resize_sidebar: catalog.text("Resize sidebar").to_owned()
+        resize_split: catalog.text("Resize split").to_owned()
+        show_keyboard: catalog.text("Show keyboard").to_owned()
+        hide_keyboard: catalog.text("Hide keyboard").to_owned()
+        terminal_input: catalog.text("Terminal input").to_owned()
+        input_failed: catalog.text("Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again.").to_owned()
+        idle_pattern: catalog.text("{0}, Idle").to_owned()
+        running_pattern: catalog.text("{0}, Running").to_owned()
+        unable_start: catalog.text("Unable to start {label}.").to_owned()
+    }
+}
+
+/// Format the accessible action-tab status from the localized template.
+pub fn terminal_tabs_action_status_label(title: str, running: bool, labels: TerminalTabsLabels) -> str {
+    let pattern = if running { labels.running_pattern.clone() } else { labels.idle_pattern.clone() }
+    pattern.replace("{0}", title)
+}
+
+/// Start registry kind: deferred panel shells and eager Run-action shells
+/// have independent mark/token maps but share one shell identity space.
+@derive(Copy, Eq)
+pub enum TerminalTabsStartMode { Deferred, Eager }
+
+/// Typed shell-only gesture emitted by the tab controller. The host-connected
+/// adapter executes these effects; it may route start/watch/resize/input/close
+/// through `Connection`/`Tape` and the UI bridge without this module touching
+/// any process or transport.
+pub struct TerminalTabsStartShell {
+    pub shell_id: str = ""
+    pub request: u64 = 0
+    pub token: u64 = 0
+    pub project_location: str = ""
+    pub worktree_path: Option<str> = .None
+    pub initial_size: Option<TerminalTabsSize> = .None
+    pub start_in_home: bool = false
+    pub label: str = ""
+    pub mode: TerminalTabsStartMode = .Deferred
+}
+
+pub struct TerminalTabsWriteShell {
+    pub shell_id: str = ""
+    pub data: str = ""
+    pub request: u64 = 0
+}
+
+pub enum TerminalTabsEffect {
+    FetchHomeLocation { request: u64 }
+    StartShell(TerminalTabsStartShell)
+    CloseShell(str)
+    WriteShell(TerminalTabsWriteShell)
+    ToastDanger(str)
+}
+
+/// `getHomeScopeLocation` reply, including failure text for retry/toast.
+pub struct TerminalTabsHomeOutcome {
+    pub success: bool = false
+    pub location: str = ""
+    pub error: str = ""
+}
+
+/// `startShell`/`startDeferredPanelShell` reply.
+pub struct TerminalTabsStartOutcome {
+    pub success: bool = false
+    pub error: str = ""
+}
+
+pub struct TerminalTabsLaunchToken {
+    pub shell_id: str = ""
+    pub token: u64 = 0
+}
+
+/// Renderer-session launch marks. A mark survives remounts after a confirmed
+/// start, clears on exit/forget/failed current start, and tokens fence late
+/// results so an older failed start cannot clear a newer attempt.
+pub struct TerminalTabsLaunchRegistry {
+    pub launched: Vec<str> = []
+    pub eager: Vec<str> = []
+    priv tokens: Vec<TerminalTabsLaunchToken> = []
+    priv eager_tokens: Vec<TerminalTabsLaunchToken> = []
+    priv next_token: u64 = 0
+}
+
+pub fn terminal_tabs_launches_new() -> TerminalTabsLaunchRegistry { TerminalTabsLaunchRegistry {} }
+
+fn tt_token_clear(mut list: Vec<TerminalTabsLaunchToken>, shell_id: str) {
+    for i in 0..list.len() {
+        if list[i].shell_id == shell_id {
+            let _ = list.try_remove(i)
+            return
+        }
+    }
+}
+
+fn tt_token_index(list: Vec<TerminalTabsLaunchToken>, shell_id: str, token: u64) -> Option<u64> {
+    for i in 0..list.len() {
+        if list[i].shell_id == shell_id && list[i].token == token { return .Some(i) }
+    }
+    .None
+}
+
+fn tt_str_remove(mut list: Vec<str>, value: str) {
+    for i in 0..list.len() {
+        if list[i] == value {
+            let _ = list.try_remove(i)
+            return
+        }
+    }
+}
+
+/// Record a deferred panel launch attempt and return its authority token. The
+/// mark is visible synchronously, so a resize arriving while start is pending
+/// dedupes instead of spawning a second PTY.
+pub fn terminal_tabs_launches_begin(mut r: TerminalTabsLaunchRegistry, shell_id: str) -> u64 {
+    r.next_token += 1
+    let token = r.next_token
+    if !r.launched.contains(shell_id) { r.launched.push(shell_id.clone()) }
+    tt_token_clear(mut r.tokens, shell_id)
+    r.tokens.push(TerminalTabsLaunchToken { shell_id: shell_id.clone(), token })
+    token
+}
+
+/// Record a failed deferred start: only the latest attempt may clear the mark.
+pub fn terminal_tabs_launches_fail(mut r: TerminalTabsLaunchRegistry, shell_id: str, token: u64) {
+    let .Some(index) = tt_token_index(r.tokens, shell_id, token) else { return }
+    let _ = r.tokens.try_remove(index)
+    tt_str_remove(mut r.launched, shell_id)
+}
+
+/// Confirm a deferred start. A start whose mark was cleared while in flight is
+/// stale, so it cannot resurrect a dead shell's mark.
+pub fn terminal_tabs_launches_finish(mut r: TerminalTabsLaunchRegistry, shell_id: str, token: u64) {
+    let .Some(index) = tt_token_index(r.tokens, shell_id, token) else { return }
+    let _ = r.tokens.try_remove(index)
+}
+
+/// The shell's PTY exited: forget the deferred mark without touching eager
+/// marks, matching the renderer's exit registry.
+pub fn terminal_tabs_launches_note_exited(mut r: TerminalTabsLaunchRegistry, shell_id: str) {
+    tt_token_clear(mut r.tokens, shell_id)
+    tt_str_remove(mut r.launched, shell_id)
+}
+
+/// Tab teardown forgets the deferred launch mark and token.
+pub fn terminal_tabs_launches_forget(mut r: TerminalTabsLaunchRegistry, shell_id: str) {
+    tt_token_clear(mut r.tokens, shell_id)
+    tt_str_remove(mut r.launched, shell_id)
+}
+
+pub fn terminal_tabs_launches_was_launched(r: TerminalTabsLaunchRegistry, shell_id: str) -> bool {
+    r.launched.contains(shell_id)
+}
+
+pub fn terminal_tabs_launches_begin_eager(mut r: TerminalTabsLaunchRegistry, shell_id: str) -> u64 {
+    r.next_token += 1
+    let token = r.next_token
+    if !r.eager.contains(shell_id) { r.eager.push(shell_id.clone()) }
+    tt_token_clear(mut r.eager_tokens, shell_id)
+    r.eager_tokens.push(TerminalTabsLaunchToken { shell_id: shell_id.clone(), token })
+    token
+}
+
+pub fn terminal_tabs_launches_finish_eager(mut r: TerminalTabsLaunchRegistry, shell_id: str, token: u64) {
+    let .Some(index) = tt_token_index(r.eager_tokens, shell_id, token) else { return }
+    let _ = r.eager_tokens.try_remove(index)
+}
+
+/// Clear the eager mark only for the latest attempt. Returns whether this
+/// attempt owned the eager mark (the toast/cleanup fence).
+pub fn terminal_tabs_launches_fail_eager(mut r: TerminalTabsLaunchRegistry, shell_id: str, token: u64) -> bool {
+    let .Some(index) = tt_token_index(r.eager_tokens, shell_id, token) else { return false }
+    let _ = r.eager_tokens.try_remove(index)
+    tt_str_remove(mut r.eager, shell_id)
+    true
+}
+
+pub fn terminal_tabs_launches_was_eager(r: TerminalTabsLaunchRegistry, shell_id: str) -> bool {
+    r.eager.contains(shell_id)
+}
+
+/// `clearEagerShellStart`: forget both the eager and deferred marks for a
+/// shell (tab close, completed action, explicit cleanup).
+pub fn terminal_tabs_launches_clear_eager(mut r: TerminalTabsLaunchRegistry, shell_id: str) {
+    tt_token_clear(mut r.eager_tokens, shell_id)
+    tt_str_remove(mut r.eager, shell_id)
+    terminal_tabs_launches_forget(mut r, shell_id)
+}
+
+/// Bounded append-only retained output for action tabs. Chunk order and the
+/// per-shell cap match the renderer transcript buffer; `units` counts UTF-16
+/// code units so `read_tail` limits match JavaScript string slicing.
+pub struct TerminalTabsOutput {
+    pub chunks: Vec<str> = []
+    pub units: u64 = 0
+    pub max_units: u64 = 500000
+}
+
+pub fn terminal_tabs_output_new() -> TerminalTabsOutput { TerminalTabsOutput {} }
+
+fn tt_drop_prefix_units(value: str, drop_units: u64) -> str {
+    if drop_units == 0 { return value.clone() }
+    let units = 0u64
+    let pos = 0u64
+    for cp in value.chars() {
+        if units >= drop_units { break }
+        units += if cp > 65535 { 2u64 } else { 1u64 }
+        pos += if cp <= 127 { 1u64 } else if cp <= 2047 { 2u64 } else if cp <= 65535 { 3u64 } else { 4u64 }
+        if units >= drop_units { break }
+    }
+    if pos >= value.len() { return "" }
+    value[pos..value.len()].clone()
+}
+
+pub fn terminal_tabs_output_append(mut o: TerminalTabsOutput, data: str) {
+    if data.is_empty() { return }
+    let units = protocol.utf16_len(data)
+    o.chunks.push(data.clone())
+    o.units += units
+    while o.units > o.max_units && !o.chunks.is_empty() {
+        let overflow = o.units - o.max_units
+        let first = o.chunks[0]
+        let first_units = protocol.utf16_len(first)
+        if first_units <= overflow {
+            let _ = o.chunks.try_remove(0)
+            o.units -= first_units
+        } else {
+            let trimmed = tt_drop_prefix_units(first, overflow)
+            let trimmed_units = protocol.utf16_len(trimmed)
+            o.chunks[0] = trimmed
+            o.units -= first_units - trimmed_units
+        }
+    }
+}
+
+pub fn terminal_tabs_output_clear(mut o: TerminalTabsOutput) {
+    o.chunks.clear()
+    o.units = 0
+}
+
+pub fn terminal_tabs_output_read_tail(o: TerminalTabsOutput, limit_units: u64) -> str {
+    if limit_units == 0 || o.units == 0 { return "" }
+    if limit_units >= o.units {
+        let out = ""
+        for chunk in o.chunks { out.push(chunk) }
+        return move out
+    }
+    let remaining = limit_units
+    let selected: Vec<str> = []
+    for i in 0..o.chunks.len() {
+        let index = o.chunks.len() - 1 - i
+        let chunk = o.chunks[index]
+        let units = protocol.utf16_len(chunk)
+        if units <= remaining {
+            selected.push(chunk.clone())
+            remaining -= units
+            if remaining == 0 { break }
+        } else {
+            selected.push(tt_drop_prefix_units(chunk, units - remaining))
+            remaining = 0
+            break
+        }
+    }
+    let out = ""
+    for i in 0..selected.len() {
+        out.push(selected[selected.len() - 1 - i].clone())
+    }
+    move out
+}
+
+fn tt_json_str(raw: str, key: str) -> str {
+    if raw.is_empty() { return "" }
+    let row = std.json.Cursor.new(raw)
+    let value = row.opt_str(key) catch { std.json.Bad { .. } => return "" }
+    value ?? ""
+}
+
+priv fn tt_parse_project_actions(raw: str) -> Vec<TerminalTabsAction> fails { std.json.Bad } {
+    let out: Vec<TerminalTabsAction> = []
+    let row = std.json.Cursor.new(raw)
+    let .Some(scripts) = row.opt_field("scripts")? else { return move out }
+    let .Some(list) = scripts.opt_field("actions")? else { return move out }
+    while list.next_elem()? is .Some(item) {
+        let id = item.str_or("id", "")?
+        if id.is_empty() { continue }
+        out.push(TerminalTabsAction {
+            id: move id, name: item.str_or("name", "")?, command: item.str_or("command", "")?
+        })
+    }
+    move out
+}
+
+priv fn tt_project_actions(raw: str) -> Vec<TerminalTabsAction> {
+    let parsed: Option<Vec<TerminalTabsAction>> = try { .Some(tt_parse_project_actions(raw)?) } catch {
+        std.json.Bad { .. } => .None
+    }
+    parsed ?? []
+}
+
+/// Project the shared workspace project row into the terminal-tab input,
+/// parsing saved actions and paired-host identity from the raw document.
+pub fn terminal_tabs_project_from_state(p: Project) -> TerminalTabsProject {
+    TerminalTabsProject {
+        id: p.id.clone(), name: p.name.clone(), location_json: p.location.clone(),
+        remote_server_id: tt_json_str(p.raw, "remoteServerId"),
+        remote_id: tt_json_str(p.raw, "remoteId"),
+        actions: tt_project_actions(p.raw), view: p.raw.clone()
+    }
+}
+
+pub fn terminal_tabs_find_project(projects: Vec<TerminalTabsProject>, project_id: str) -> Option<TerminalTabsProject> {
+    for project in projects {
+        if project.id == project_id { return .Some(project.clone()) }
+    }
+    .None
+}
+
+pub fn terminal_tabs_find_project_action(project: TerminalTabsProject, action_id: str) -> Option<TerminalTabsAction> {
+    for action in project.actions {
+        if action.id == action_id { return .Some(action.clone()) }
+    }
+    .None
+}

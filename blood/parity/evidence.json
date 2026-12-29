@@ -27186,5 +27186,25 @@
       "packages/ui_app/context_window_tests.blood#composer context ring carries no printed figure and exposes the live breakdown on one press",
       "packages/ui_app/context_window_tests.blood#composer context is bound to the active peer and never replaces the compact account ring"
     ]
+  },
+  "terminal-feed-host-transport": {
+    "complete": true,
+    "features": ["http:terminal-start", "http:terminal-write"],
+    "implementation": [
+      "packages/protocol/terminal.blood",
+      "packages/state/terminal_session.blood",
+      "packages/state/terminal_session_feed.blood",
+      "packages/state/connection.blood",
+      "packages/state/terminal_input.blood",
+      "packages/state/terminal_feed_live.blood",
+      "packages/state/terminal_feed_watch.blood"
+    ],
+    "checks": [
+      "tests/pty.test.mjs#host-owned execd PTY delivers exact bytes",
+      "tests/pty.test.mjs#terminal-write fallback serializes HTTP input",
+      "tests/live/pty.blood#terminal_close",
+      "packages/state/terminal_input_tests.blood#terminal input host change and disconnect discard queued writes while an initial watch failure stays harmless",
+      "packages/state/terminal_feed_lifecycle_tests.blood#terminal-feed-lifecycle: reset, exit, generation boundaries and error results preserve input safety"
+    ]
   }
 }

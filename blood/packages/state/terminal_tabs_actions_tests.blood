@@ -1,0 +1,1168 @@
+namespace state
+
+priv fn tta_project() -> TerminalTabsProject {
+    TerminalTabsProject {
+        id: "p1", name: "Poracode",
+        location_json: r#"{"kind":"windows","path":"C:\\repo"}"#,
+        actions: [TerminalTabsAction { id: "dev", name: "Dev", command: "pnpm dev" }]
+    }
+}
+
+priv fn tta_panel() -> PaneFocusPanelState {
+    let p = PaneFocusPanelState.new()
+    p.right_panel_tab = .Files
+    p.right_panel_split = .None
+    p.files_panel_context = .None
+    p.browser_panel_open = false
+    p.notes_panel_open = false
+    p.mobile_utility_page = .None
+    p.compact_layout = false
+    move p
+}
+
+priv fn tta_env(position: PaneFocusTerminalPosition) -> PaneFocusActionEnv {
+    PaneFocusActionEnv {
+        git_review_mode: .Panel,
+        terminal_position: position,
+        focus: PaneFocusFocus {
+            key: "page:p1", is_draft: false, thread_id: .None,
+            project_id: .Some("p1"), followable: false
+        },
+        side_chat_thread_id: .None,
+        scope: PaneFocusActionScope {
+            project_id: "p1", project_name: "Poracode", worktree_path: .None,
+            root_label: "Poracode", thread_id: .None
+        }
+    }
+}
+
+priv fn tta_settings() -> TerminalTabsActionSettings {
+    TerminalTabsActionSettings { auto_show_terminal_panel: false, settings_hydrated: true }
+}
+
+priv fn tta_starts(effects: Vec<TerminalTabsEffect>) -> Vec<TerminalTabsStartShell> {
+    let out: Vec<TerminalTabsStartShell> = []
+    for effect in effects {
+        if effect is .StartShell(start) { out.push(start.clone()) }
+    }
+    move out
+}
+
+priv fn tta_closes(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .CloseShell(id) { out.push(id.clone()) }
+    }
+    move out
+}
+
+priv fn tta_writes(effects: Vec<TerminalTabsEffect>) -> Vec<TerminalTabsWriteShell> {
+    let out: Vec<TerminalTabsWriteShell> = []
+    for effect in effects {
+        if effect is .WriteShell(write) { out.push(write.clone()) }
+    }
+    move out
+}
+
+priv fn tta_toasts(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .ToastDanger(text) { out.push(text.clone()) }
+    }
+    move out
+}
+
+priv fn tta_files_context() -> PaneFocusFilesPanelContext {
+    PaneFocusFilesPanelContext { project_id: "p1", project_name: "Project", root_label: "Project" }
+}
+
+priv fn tta_open_project_tab(mut dev: TerminalTabsDevState, project_id: str) -> TerminalTabsTab {
+    let tab = terminal_tabs_dev_add_tab(mut dev, project_id, "Shell", .None, .None)
+    terminal_tabs_dev_open_panel(mut dev, project_id)
+    terminal_tabs_dev_set_active_tab(mut dev, tab.id)
+    tab
+}
+
+priv fn tta_token(command: str) -> Option<str> {
+    let needle = "poracode-shell-complete="
+    let at = command.find_from(needle, 0) ?? command.len()
+    if at >= command.len() { return .None }
+    let start = at + needle.len()
+    let colon = command.find_from(":", start) ?? command.len()
+    if colon <= start || colon >= command.len() { return .None }
+    .Some(command[start..colon].clone())
+}
+
+priv fn tta_run_one(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, project: TerminalTabsProject, worktree: Option<str>, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let env = tta_env(.Bottom)
+    let projects: Vec<TerminalTabsProject> = [project.clone()]
+    terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, projects, "p1", "dev", worktree, tta_settings(), mut effects)
+}
+
+test "terminalActions: global terminal panel opens bottom and right without a project and toggles independently" {
+    for position in [PaneFocusTerminalPosition.Bottom, PaneFocusTerminalPosition.Right] {
+        let mut_dev = terminal_tabs_dev_new()
+        let mut_global = terminal_tabs_global_new()
+        let mut_panel = tta_panel()
+        let env = tta_env(position)
+        let opened = terminal_tabs_toggle_global_terminal(mut mut_dev, mut mut_global, mut mut_panel, env)
+        assert opened.opened && !opened.hidden
+        let shell_opt = mut_global.active_tab_id.clone()
+        let .Some(shell_id) = shell_opt else { assert false; return }
+        assert shell_id.starts_with("shell:")
+        assert mut_dev.is_open && mut_dev.source == .Global && mut_dev.tabs.is_empty()
+        assert mut_panel.right_panel_tab == (if position == PaneFocusTerminalPosition.Right { PaneFocusTab.Terminal } else { PaneFocusTab.Files })
+        let closed = terminal_tabs_toggle_global_terminal(mut mut_dev, mut mut_global, mut mut_panel, env)
+        assert closed.hidden && !mut_dev.is_open
+        let reopened = terminal_tabs_toggle_global_terminal(mut mut_dev, mut mut_global, mut mut_panel, env)
+        assert reopened.opened
+        assert mut_global.active_tab_id == .Some(shell_id)
+    }
+}
+
+test "terminalActions: switches between project and global terminals preserving saved scope and tabs" {
+    let dev = terminal_tabs_dev_new()
+    let global = terminal_tabs_global_new()
+    let panel = tta_panel()
+    let env = tta_env(.Bottom)
+    let projects: Vec<TerminalTabsProject> = [tta_project()]
+    let opened = terminal_tabs_open_terminal(mut dev, mut panel, env, projects, "p1")
+    assert opened.opened && opened.created_tab_id.is_some()
+    let project_tab = dev.active_tab_id.clone()
+    assert project_tab.is_some()
+    let _ = terminal_tabs_toggle_global_terminal(mut dev, mut global, mut panel, env)
+    let shell_id = global.active_tab_id.clone()
+    assert dev.source == .Global && shell_id.is_some()
+    let reopened = terminal_tabs_open_terminal(mut dev, mut panel, env, projects, "p1")
+    assert reopened.opened
+    assert dev.is_open && dev.source == .Project && dev.active_project_id == .Some("p1")
+    assert dev.active_tab_id == project_tab && dev.tabs.len() == 1
+    let _ = terminal_tabs_toggle_global_terminal(mut dev, mut global, mut panel, env)
+    assert dev.source == .Global && global.active_tab_id == shell_id
+}
+
+test "terminalActions: global hide closes other right-panel surfaces, removes global split and promotes sibling" {
+    let dev = terminal_tabs_dev_new()
+    let global = terminal_tabs_global_new()
+    let panel = tta_panel()
+    let env = tta_env(.Right)
+    let _ = pane_focus_set_files_panel_context(mut panel, .Some(tta_files_context()))
+    let _ = terminal_tabs_toggle_global_terminal(mut dev, mut global, mut panel, env)
+    let _ = terminal_tabs_toggle_global_terminal(mut dev, mut global, mut panel, env)
+    assert !dev.is_open && panel.files_panel_context.is_none()
+
+    let dev2 = terminal_tabs_dev_new()
+    let global2 = terminal_tabs_global_new()
+    let panel2 = tta_panel()
+    let _ = terminal_tabs_toggle_global_terminal(mut dev2, mut global2, mut panel2, env)
+    panel2.right_panel_tab = .Files
+    panel2.right_panel_split = .Some(PaneFocusRightPanelSplit { tab: .Terminal, placement: .Bottom })
+    let hidden_split = terminal_tabs_toggle_global_terminal(mut dev2, mut global2, mut panel2, env)
+    assert hidden_split.hidden && !dev2.is_open
+    assert panel2.right_panel_tab == .Files && panel2.right_panel_split.is_none()
+
+    let dev3 = terminal_tabs_dev_new()
+    let global3 = terminal_tabs_global_new()
+    let panel3 = tta_panel()
+    let _ = terminal_tabs_toggle_global_terminal(mut dev3, mut global3, mut panel3, env)
+    panel3.right_panel_tab = .Terminal
+    panel3.right_panel_split = .Some(PaneFocusRightPanelSplit { tab: .Notes, placement: .Bottom })
+    let hidden_promoted = terminal_tabs_toggle_global_terminal(mut dev3, mut global3, mut panel3, env)
+    assert hidden_promoted.hidden && hidden_promoted.promoted_split_tab
+    assert !dev3.is_open && panel3.right_panel_tab == .Notes && panel3.right_panel_split.is_none()
+}
+
+test "terminalActions: closing global tabs keeps panel for siblings and projects while promoting splits" {
+    // Bottom: close one tab, keep panel open and close only its shell.
+    let dev = terminal_tabs_dev_new()
+    let global = terminal_tabs_global_new()
+    let panel = tta_panel()
+    let env = tta_env(.Bottom)
+    let launches = terminal_tabs_launches_new()
+    let _ = terminal_tabs_toggle_global_terminal(mut dev, mut global, mut panel, env)
+    let first = global.tabs[0].clone()
+    let second = terminal_tabs_global_add_tab(mut global)
+    let effects: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_close_global_terminal_tab(mut dev, mut global, mut launches, mut panel, env, first.id, mut effects)
+    assert global.tabs.len() == 1 && global.active_tab_id == .Some(second.id.clone())
+    assert dev.is_open && dev.source == .Global
+    assert tta_closes(effects) == [first.id.clone()]
+
+    // Right: last background global tab closes while a project terminal is shown.
+    let dev2 = terminal_tabs_dev_new()
+    let global2 = terminal_tabs_global_new()
+    let panel2 = tta_panel()
+    let env2 = tta_env(.Right)
+    let launches2 = terminal_tabs_launches_new()
+    let projects: Vec<TerminalTabsProject> = [tta_project()]
+    let _ = terminal_tabs_toggle_global_terminal(mut dev2, mut global2, mut panel2, env2)
+    let global_tab = global2.tabs[0].clone()
+    let _ = terminal_tabs_open_terminal(mut dev2, mut panel2, env2, projects, "p1")
+    let project_tabs = dev2.tabs.clone()
+    let effects2: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_close_global_terminal_tab(mut dev2, mut global2, mut launches2, mut panel2, env2, global_tab.id, mut effects2)
+    assert global2.tabs.is_empty()
+    assert dev2.is_open && dev2.source == .Project && dev2.tabs.len() == project_tabs.len()
+    assert dev2.tabs[0].id == project_tabs[0].id
+    assert tta_closes(effects2) == [global_tab.id.clone()]
+
+    // Right: last global tab closed while shown promotes the split sibling.
+    let dev3 = terminal_tabs_dev_new()
+    let global3 = terminal_tabs_global_new()
+    let panel3 = tta_panel()
+    let launches3 = terminal_tabs_launches_new()
+    let _ = terminal_tabs_toggle_global_terminal(mut dev3, mut global3, mut panel3, env2)
+    let last = global3.tabs[0].clone()
+    panel3.right_panel_split = .Some(PaneFocusRightPanelSplit { tab: .Notes, placement: .Bottom })
+    let effects3: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_close_global_terminal_tab(mut dev3, mut global3, mut launches3, mut panel3, env2, last.id, mut effects3)
+    assert dev3.is_open == false
+    assert panel3.right_panel_tab == .Notes && panel3.right_panel_split.is_none()
+
+    // Unowned close is ignored.
+    let dev4 = terminal_tabs_dev_new()
+    let global4 = terminal_tabs_global_new()
+    let panel4 = tta_panel()
+    let launches4 = terminal_tabs_launches_new()
+    let _ = terminal_tabs_toggle_global_terminal(mut dev4, mut global4, mut panel4, env)
+    let effects4: Vec<TerminalTabsEffect> = []
+    assert !terminal_tabs_close_global_terminal_tab(mut dev4, mut global4, mut launches4, mut panel4, env, "shell:unrelated", mut effects4)
+    assert global4.tabs.len() == 1 && dev4.is_open && tta_closes(effects4).is_empty()
+}
+
+test "terminalActions: run action restarts in existing tracked tab and scopes worktrees separately" {
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = tta_panel()
+    let effects: Vec<TerminalTabsEffect> = []
+    let project = tta_project()
+    let first = tta_run_one(mut dev, mut actions, mut launches, mut panel, project, .None, mut effects)
+    assert first.started && first.created_tab
+    let first_tab = dev.tabs[0].clone()
+    assert first_tab.id == first.tab_id && first_tab.run_action_id == .Some("dev")
+    let second = tta_run_one(mut dev, mut actions, mut launches, mut panel, project, .None, mut effects)
+    assert second.started && !second.created_tab && second.tab_id == first_tab.id
+    assert dev.tabs.len() == 1 && dev.tabs[0].id == first_tab.id && dev.tabs[0].run_action_id == .Some("dev")
+    let starts = tta_starts(effects)
+    assert starts.len() == 2
+    assert starts[1].shell_id == first_tab.id && starts[0].token != starts[1].token
+    assert dev.running_tabs.contains(first_tab.id)
+    assert starts[0].project_location == project.location_json
+    assert starts[0].mode == .Eager && starts[0].label == "Dev" && !starts[0].start_in_home
+
+    let devw = terminal_tabs_dev_new()
+    let actionsw = terminal_tabs_actions_new()
+    let launchesw = terminal_tabs_launches_new()
+    let panelw = tta_panel()
+    let effectsw: Vec<TerminalTabsEffect> = []
+    let _ = tta_run_one(mut devw, mut actionsw, mut launchesw, mut panelw, project, .Some("C:\\repo\\wt-a"), mut effectsw)
+    let _ = tta_run_one(mut devw, mut actionsw, mut launchesw, mut panelw, project, .Some("C:\\repo\\wt-b"), mut effectsw)
+    assert devw.tabs.len() == 2 && devw.tabs[0].id != devw.tabs[1].id
+    assert devw.tabs[0].worktree_path == .Some("C:\\repo\\wt-a")
+    assert devw.tabs[1].worktree_path == .Some("C:\\repo\\wt-b")
+    let startsw = tta_starts(effectsw)
+    assert startsw.len() == 2
+    assert startsw[0].worktree_path == .Some("C:\\repo\\wt-a")
+    assert startsw[1].worktree_path == .Some("C:\\repo\\wt-b")
+    let loc = std.json.Cursor.new(startsw[0].project_location)
+    assert loc.field("kind")?.as_str()? == "windows" && loc.field("path")?.as_str()? == "C:\\repo\\wt-a"
+}
+
+test "terminalActions: startup failure clears running marker and older failed restart cannot clear newer run" {
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = tta_panel()
+    let effects: Vec<TerminalTabsEffect> = []
+    let project = tta_project()
+    let labels = terminal_tabs_labels_default()
+    let run = tta_run_one(mut dev, mut actions, mut launches, mut panel, project, .None, mut effects)
+    let failed = terminal_tabs_action_start_result(mut dev, mut actions, mut launches, run.start_request, TerminalTabsStartOutcome { success: false, error: "spawn failed" }, labels, mut effects)
+    assert failed.settled && !failed.success && failed.current
+    assert !dev.running_tabs.contains(run.tab_id)
+    assert terminal_tabs_dev_find_tab(dev, run.tab_id).is_some()
+    assert !terminal_tabs_launches_was_eager(launches, run.tab_id)
+    assert tta_toasts(effects).contains("spawn failed")
+    assert tta_closes(effects).is_empty()
+
+    let dev2 = terminal_tabs_dev_new()
+    let actions2 = terminal_tabs_actions_new()
+    let launches2 = terminal_tabs_launches_new()
+    let panel2 = tta_panel()
+    let effects2: Vec<TerminalTabsEffect> = []
+    let first = tta_run_one(mut dev2, mut actions2, mut launches2, mut panel2, project, .None, mut effects2)
+    let second = tta_run_one(mut dev2, mut actions2, mut launches2, mut panel2, project, .None, mut effects2)
+    assert first.start_request != second.start_request
+    let stale = terminal_tabs_action_start_result(mut dev2, mut actions2, mut launches2, first.start_request, TerminalTabsStartOutcome { success: false, error: "old start failed" }, labels, mut effects2)
+    assert !stale.settled
+    assert dev2.running_tabs.contains(first.tab_id)
+    assert tta_toasts(effects2).is_empty()
+    let current = terminal_tabs_action_start_result(mut dev2, mut actions2, mut launches2, second.start_request, TerminalTabsStartOutcome { success: true, error: "" }, labels, mut effects2)
+    assert current.settled && current.success
+    assert dev2.running_tabs.contains(first.tab_id)
+}
+
+priv fn ttae_project_wsl() -> TerminalTabsProject {
+    TerminalTabsProject {
+        id: "p1", name: "Wsl",
+        location_json: r#"{"kind":"wsl","distro":"Ubuntu","linuxPath":"/repo","uncPath":"\\\\wsl.localhost\\Ubuntu\\repo","remoteServerId":"box"}"#,
+        remote_server_id: "box",
+        actions: [TerminalTabsAction { id: "dev", name: "Dev", command: "echo hi" }]
+    }
+}
+
+priv fn ttae_panel() -> PaneFocusPanelState {
+    let p = PaneFocusPanelState.new()
+    p.right_panel_tab = .Files
+    p.right_panel_split = .None
+    p.files_panel_context = .None
+    p.mobile_utility_page = .None
+    p.compact_layout = false
+    move p
+}
+
+priv fn ttae_env() -> PaneFocusActionEnv {
+    PaneFocusActionEnv {
+        git_review_mode: .Panel,
+        terminal_position: .Bottom,
+        focus: PaneFocusFocus {
+            key: "page:p1", is_draft: false, thread_id: .None,
+            project_id: .Some("p1"), followable: false
+        },
+        side_chat_thread_id: .None,
+        scope: PaneFocusActionScope {
+            project_id: "p1", project_name: "Wsl", worktree_path: .None,
+            root_label: "Wsl", thread_id: .None
+        }
+    }
+}
+
+priv fn ttae_writes(effects: Vec<TerminalTabsEffect>) -> Vec<TerminalTabsWriteShell> {
+    let out: Vec<TerminalTabsWriteShell> = []
+    for effect in effects {
+        if effect is .WriteShell(write) { out.push(write.clone()) }
+    }
+    move out
+}
+
+priv fn ttae_closes(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .CloseShell(id) { out.push(id.clone()) }
+    }
+    move out
+}
+
+priv fn ttae_toasts(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .ToastDanger(text) { out.push(text.clone()) }
+    }
+    move out
+}
+
+priv fn ttae_token(command: str) -> Option<str> {
+    let needle = "poracode-shell-complete="
+    let at = command.find_from(needle, 0) ?? command.len()
+    if at >= command.len() { return .None }
+    let start = at + needle.len()
+    let colon = command.find_from(":", start) ?? command.len()
+    if colon <= start || colon >= command.len() { return .None }
+    .Some(command[start..colon].clone())
+}
+
+priv fn ttae_unwrap_bash(script: str) -> str {
+    let prefix = "command bash -c "
+    let suffix = " && exit"
+    if !script.starts_with(prefix) || !script.ends_with(suffix) { return script.clone() }
+    let inner = script[prefix.len()..script.len() - suffix.len()].clone()
+    if inner.starts_with("'") && inner.ends_with("'") {
+        return inner[1..inner.len() - 1].clone().replace("'\\''", "'")
+    }
+    inner
+}
+
+test "terminalActions: exit tails, completion scripts and prompt gate boundaries" {
+    assert terminal_tabs_append_exit_on_success("npm ci", "posix") == "npm ci && exit"
+    assert terminal_tabs_append_exit_on_success("npm ci", "wsl") == "npm ci && exit"
+    assert terminal_tabs_append_exit_on_success("npm ci", "windows") == "npm ci; if ($?) { exit }"
+    assert terminal_tabs_build_script_with_exit_on_success("npm install\nnpm run setup", "posix") == "npm install && npm run setup && exit"
+    assert terminal_tabs_build_script_with_exit_on_success("npm install\nnpm run setup", "windows") == "npm install; if ($?) { npm run setup; if ($?) { exit } }"
+    assert terminal_tabs_build_script_with_exit_on_success("# nope\n\n", "windows") == ""
+    assert terminal_tabs_normalize_script("# bootstrap\n\nnpm ci\n") == "npm ci"
+
+    let cmd = terminal_tabs_build_completion_script("# bootstrap\n\necho it's ready\nnpm ci\n", "posix", "pc_t_1")
+    assert cmd.starts_with("command bash -c '") && cmd.ends_with(" && exit")
+    let inner = ttae_unwrap_bash(cmd)
+    assert inner.starts_with(r#"trap '__poracode_setup_exit=$?; printf "\033]777;poracode-shell-complete=pc_t_1:%s\007" "$__poracode_setup_exit"' EXIT; "#)
+    assert inner.ends_with("; echo it's ready && npm ci")
+
+    let win_script = "# bootstrap\n$$ErrorActionPreference = 'Stop'\ndirenv allow\nbun install"
+    let win = terminal_tabs_build_completion_script(win_script, "windows", "pc_t_2")
+    assert win.starts_with(r#"$poracodeSetupSucceeded = $false; $global:LASTEXITCODE = 0; try { $ErrorActionPreference = 'Stop'; if ($?) { direnv allow; if ($?) { bun install; if ($?) { $poracodeSetupSucceeded = $true } } } } catch { $_ | Out-String | Write-Host -NoNewline } finally {"#)
+    assert win.contains(r#"Write-Host "$([char]27)]777;poracode-shell-complete=pc_t_2:$poracodeSetupExitCode$([char]7)" -NoNewline }"#)
+    assert win.ends_with(r#"; if ($poracodeSetupSucceeded) { exit }"#)
+
+    let gate = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut gate, "PS> ") == .Pending
+    assert gate.delay_ms == 250
+    assert terminal_tabs_prompt_push(mut gate, "more") == .Pending && gate.delay_ms == 250
+    assert terminal_tabs_prompt_push(mut gate, "\x1b]133;B\x07") == .Ready
+    let gate633 = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut gate633, "\x1b]633;B;prop\x07") == .Ready
+    let gate_carry = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut gate_carry, "\x1b]133;") == .Pending
+    assert terminal_tabs_prompt_push(mut gate_carry, "B\x07") == .Ready
+    let gate_query = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut gate_query, "\x1b[0c") == .Pending && gate_query.delay_ms == 12000
+    assert terminal_tabs_prompt_push(mut gate_query, "\x1b[6n") == .Pending && gate_query.delay_ms == 12000
+    assert terminal_tabs_prompt_push(mut gate_query, "x") == .Pending && gate_query.delay_ms == 250
+    let gate_done = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut gate_done, "PS> ") == .Pending
+    assert terminal_tabs_prompt_push(mut gate_done, "\x1b]633;D;0\x07") == .Pending && gate_done.delay_ms == 250
+    terminal_tabs_prompt_reset(mut gate_done)
+    assert gate_done.carry.is_empty() && gate_done.buffer.is_empty() && gate_done.delay_ms == 250
+    let gate_empty = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut gate_empty, "") == .Pending && gate_empty.delay_ms == 12000
+}
+
+test "terminalActions: completion parser handles chunks, ST, foreign tokens and echoed commands" {
+    let token = "pc_local_1"
+    let marker = "\x1b]777;poracode-shell-complete=${token}:"
+    let p = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut p, "${marker}0\x07") == .Some(0)
+    assert terminal_tabs_completion_push(mut p, "${marker}-1\x07") == .Some(-1)
+    assert terminal_tabs_completion_push(mut p, "${marker}127\x1b\\") == .Some(127)
+
+    let split = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut split, "${marker}1").is_none()
+    assert terminal_tabs_completion_push(mut split, "27\x07") == .Some(127)
+    let split_st = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut split_st, "${marker}5\x1b").is_none()
+    assert terminal_tabs_completion_push(mut split_st, "\\") == .Some(5)
+
+    let foreign = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut foreign, "\x1b]777;poracode-shell-complete=pc_other:0\x07").is_none()
+    assert terminal_tabs_completion_push(mut foreign, "${marker}0\x07") == .Some(0)
+    let echoed = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut echoed, "trap 'printf \"\\033]777;poracode-shell-complete=${token}:%s\\007\"'").is_none()
+    assert terminal_tabs_completion_push(mut echoed, "${marker}2\x07") == .Some(2)
+    let replace = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut replace, "${marker}1").is_none()
+    assert terminal_tabs_completion_replace(mut replace, "${marker}0\x07") == .Some(0)
+    let too_many = terminal_tabs_completion_new(token)
+    assert terminal_tabs_completion_push(mut too_many, "${marker}12345678901\x07").is_none()
+    assert terminal_tabs_completion_push(mut too_many, "${marker}3\x07") == .Some(3)
+}
+
+test "terminalActions: retained output buffer trims by UTF-16 units and clears on rerun" {
+    let out = terminal_tabs_output_new()
+    terminal_tabs_output_append(mut out, "ab")
+    terminal_tabs_output_append(mut out, "cd")
+    terminal_tabs_output_append(mut out, "ef")
+    assert out.units == 6
+    assert terminal_tabs_output_read_tail(out, 0) == ""
+    assert terminal_tabs_output_read_tail(out, 4) == "cdef"
+    assert terminal_tabs_output_read_tail(out, 6) == "abcdef"
+    assert terminal_tabs_output_read_tail(out, 10) == "abcdef"
+    let uni = terminal_tabs_output_new()
+    terminal_tabs_output_append(mut uni, "a😀")
+    assert uni.units == 3 && terminal_tabs_output_read_tail(uni, 2) == "😀"
+    let capped = TerminalTabsOutput { max_units: 4 }
+    terminal_tabs_output_append(mut capped, "abc")
+    terminal_tabs_output_append(mut capped, "def")
+    assert capped.units == 4 && terminal_tabs_output_read_tail(capped, 10) == "cdef"
+    assert terminal_tabs_output_read_tail(capped, 2) == "ef"
+    terminal_tabs_output_clear(mut capped)
+    assert capped.units == 0 && capped.chunks.is_empty() && terminal_tabs_output_read_tail(capped, 10) == ""
+}
+
+test "terminalActions: action run writes on prompt, keeps output on failure marker and closes shell once" {
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = ttae_panel()
+    let env = ttae_env()
+    let effects: Vec<TerminalTabsEffect> = []
+    let projects: Vec<TerminalTabsProject> = [ttae_project_wsl()]
+    let settings = TerminalTabsActionSettings { auto_show_terminal_panel: false, settings_hydrated: true }
+    let run = terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, projects, "p1", "dev", .None, settings, mut effects)
+    assert run.started
+    let tab_id = run.tab_id.clone()
+    assert terminal_tabs_dev_is_running(dev, tab_id)
+
+    let posix = TerminalTabsProject {
+        id: "p1", name: "Poracode",
+        location_json: r#"{"kind":"posix","path":"/repo"}"#,
+        actions: [TerminalTabsAction { id: "dev", name: "Dev", command: "pnpm dev" }]
+    }
+    let dev2 = terminal_tabs_dev_new()
+    let actions2 = terminal_tabs_actions_new()
+    let launches2 = terminal_tabs_launches_new()
+    let panel2 = ttae_panel()
+    let effects2: Vec<TerminalTabsEffect> = []
+    let run2 = terminal_tabs_run_project_action(mut dev2, mut actions2, mut launches2, mut panel2, env, [posix], "p1", "dev", .None, settings, mut effects2)
+    let tab2 = run2.tab_id.clone()
+    assert terminal_tabs_action_shell_output(mut dev2, mut actions2, mut launches2, tab2, "PS> ", 0, mut effects2) == false
+    assert terminal_tabs_action_next_deadline(actions2) == .Some(250)
+    assert terminal_tabs_action_tick(mut dev2, mut actions2, mut launches2, 249, mut effects2) == 0
+    assert terminal_tabs_action_tick(mut dev2, mut actions2, mut launches2, 250, mut effects2) == 1
+    let writes = ttae_writes(effects2)
+    assert writes.len() == 1 && writes[0].shell_id == tab2
+    let command = writes[0].data.clone()
+    assert command.starts_with("command bash -c ") && command.ends_with(" && exit\r")
+    let token_opt = ttae_token(command)
+    let .Some(token) = token_opt else { assert false; return }
+    assert !token.is_empty()
+    // Echoed command text never triggers completion by itself.
+    let _ = terminal_tabs_action_shell_output(mut dev2, mut actions2, mut launches2, tab2, command, 250, mut effects2)
+    assert terminal_tabs_dev_is_running(dev2, tab2) && ttae_closes(effects2).is_empty()
+    let _ = terminal_tabs_action_shell_output(mut dev2, mut actions2, mut launches2, tab2, "command failed\r\n", 250, mut effects2)
+    assert terminal_tabs_actions_output_tail(actions2, tab2, 100000).contains("command failed")
+    let marker = "\x1b]777;poracode-shell-complete=${token}:1\x07"
+    assert terminal_tabs_action_shell_output(mut dev2, mut actions2, mut launches2, tab2, marker, 250, mut effects2)
+    assert !terminal_tabs_dev_is_running(dev2, tab2)
+    assert dev2.tabs.len() == 1 && dev2.tabs[0].id == tab2
+    assert terminal_tabs_actions_output_tail(actions2, tab2, 100000).contains("command failed")
+    assert ttae_closes(effects2) == [tab2.clone()]
+    assert terminal_tabs_action_shell_output(mut dev2, mut actions2, mut launches2, tab2, marker, 260, mut effects2) == false
+    assert ttae_closes(effects2).len() == 1
+}
+
+test "terminalActions: rerun clears output and stop action removes tab, output and closes shell" {
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = ttae_panel()
+    let env = ttae_env()
+    let effects: Vec<TerminalTabsEffect> = []
+    let settings = TerminalTabsActionSettings { auto_show_terminal_panel: false, settings_hydrated: true }
+    let project = ttae_project_wsl()
+    let first = terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, [project.clone()], "p1", "dev", .None, settings, mut effects)
+    terminal_tabs_actions_append_output(mut actions, first.tab_id, "old run")
+    assert terminal_tabs_actions_output_tail(actions, first.tab_id, 100) == "old run"
+    let second = terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, [project.clone()], "p1", "dev", .None, settings, mut effects)
+    assert second.tab_id == first.tab_id && !second.created_tab
+    assert terminal_tabs_actions_output_tail(actions, first.tab_id, 100) == ""
+
+    terminal_tabs_actions_append_output(mut actions, first.tab_id, "running")
+    assert terminal_tabs_action_stop_project_action(mut dev, mut actions, mut launches, "p1", "dev", .None, mut effects)
+    assert !dev.running_tabs.contains(first.tab_id)
+    assert dev.tabs.is_empty()
+    assert terminal_tabs_actions_output_tail(actions, first.tab_id, 100) == ""
+    assert ttae_closes(effects) == [first.tab_id.clone()]
+    assert !terminal_tabs_action_stop_project_action(mut dev, mut actions, mut launches, "p1", "dev", .None, mut effects)
+    assert ttae_closes(effects).len() == 1
+}
+
+test "terminalActions: worktree WSL location isolation and action auto-show hydration" {
+    let wsl_project = ttae_project_wsl()
+    let worktree = "/repo/.poracode/worktrees/feature"
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = ttae_panel()
+    let env = ttae_env()
+    let effects: Vec<TerminalTabsEffect> = []
+    let settings = TerminalTabsActionSettings { auto_show_terminal_panel: false, settings_hydrated: true }
+    let _ = terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, [wsl_project.clone()], "p1", "dev", .Some(worktree.clone()), settings, mut effects)
+    let starts: Vec<TerminalTabsStartShell> = []
+    for effect in effects { if effect is .StartShell(start) { starts.push(start.clone()) } }
+    assert starts.len() == 1 && starts[0].worktree_path == .Some(worktree.clone())
+    let loc = std.json.Cursor.new(starts[0].project_location)
+    assert loc.field("kind")?.as_str()? == "wsl" && loc.field("distro")?.as_str()? == "Ubuntu"
+    assert loc.field("linuxPath")?.as_str()? == worktree
+    assert loc.field("uncPath")?.as_str()? == "\\\\wsl.localhost\\Ubuntu\\repo\\.poracode\\worktrees\\feature"
+    assert loc.field("remoteServerId")?.as_str()? == "box"
+
+    // Deferred panel resize also keeps the WSL worktree scope.
+    let dev_resize = terminal_tabs_dev_new()
+    let wt_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("p1"), title: "feature",
+        created_at: "2026-05-12T00:00:00.000Z", worktree_path: .Some(worktree.clone())
+    }
+    dev_resize.tabs = [wt_tab]
+    let launches_resize = terminal_tabs_launches_new()
+    let resize_effects: Vec<TerminalTabsEffect> = []
+    let size = TerminalTabsSize { cols: 90, rows: 25 }
+    assert terminal_tabs_dev_panel_resize(mut dev_resize, mut launches_resize, [wsl_project.clone()], "shell:a", size, mut resize_effects)
+    let resize_starts: Vec<TerminalTabsStartShell> = []
+    for effect in resize_effects { if effect is .StartShell(start) { resize_starts.push(start.clone()) } }
+    assert resize_starts.len() == 1 && resize_starts[0].worktree_path == .Some(worktree.clone())
+    let rloc = std.json.Cursor.new(resize_starts[0].project_location)
+    assert rloc.field("kind")?.as_str()? == "wsl" && rloc.field("linuxPath")?.as_str()? == worktree
+    assert resize_starts[0].initial_size == .Some(size)
+
+    // Hydration defers auto-show; disabled auto-show drops pending shows.
+    let dev3 = terminal_tabs_dev_new()
+    let actions3 = terminal_tabs_actions_new()
+    let launches3 = terminal_tabs_launches_new()
+    let panel3 = ttae_panel()
+    let env3 = ttae_env()
+    let effects3: Vec<TerminalTabsEffect> = []
+    let deferred = TerminalTabsActionSettings { auto_show_terminal_panel: true, settings_hydrated: false }
+    let _ = terminal_tabs_run_project_action(mut dev3, mut actions3, mut launches3, mut panel3, env3, [wsl_project.clone()], "p1", "dev", .None, deferred, mut effects3)
+    assert !dev3.is_open && actions3.pending_shows.len() == 1
+    assert !terminal_tabs_action_complete_hydration(mut dev3, mut actions3, mut panel3, env3, false)
+    assert !dev3.is_open && actions3.pending_shows.is_empty()
+    let _ = terminal_tabs_run_project_action(mut dev3, mut actions3, mut launches3, mut panel3, env3, [wsl_project.clone()], "p1", "dev", .None, deferred, mut effects3)
+    assert terminal_tabs_action_complete_hydration(mut dev3, mut actions3, mut panel3, env3, true)
+    assert dev3.is_open && dev3.active_project_id == .Some("p1")
+    let panel_compact = ttae_panel()
+    panel_compact.compact_layout = true
+    let dev4 = terminal_tabs_dev_new()
+    let actions4 = terminal_tabs_actions_new()
+    let launches4 = terminal_tabs_launches_new()
+    let effects4: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_run_project_action(mut dev4, mut actions4, mut launches4, mut panel_compact, env3, [wsl_project.clone()], "p1", "dev", .None, deferred, mut effects4)
+    assert terminal_tabs_action_complete_hydration(mut dev4, mut actions4, mut panel_compact, env3, true)
+    assert panel_compact.mobile_utility_page == .Some(.Terminal)
+    let immediate_panel = ttae_panel()
+    let dev5 = terminal_tabs_dev_new()
+    let actions5 = terminal_tabs_actions_new()
+    let launches5 = terminal_tabs_launches_new()
+    let effects5: Vec<TerminalTabsEffect> = []
+    let immediate = TerminalTabsActionSettings { auto_show_terminal_panel: true, settings_hydrated: true }
+    let _ = terminal_tabs_run_project_action(mut dev5, mut actions5, mut launches5, mut immediate_panel, env3, [wsl_project], "p1", "dev", .None, immediate, mut effects5)
+    assert dev5.is_open && dev5.active_project_id == .Some("p1") && actions5.pending_shows.is_empty()
+}
+
+test "terminalActions: openNewTerminalTab shows scope panel on first tab and adds another when scope has tabs" {
+    let dev = terminal_tabs_dev_new()
+    let panel = tta_panel()
+    let env = tta_env(.Right)
+    let projects: Vec<TerminalTabsProject> = [tta_project()]
+    let first = terminal_tabs_open_new_terminal_tab(mut dev, mut panel, env, projects, "p1", .Some("C:\\repo\\wt-a"))
+    assert first.opened && first.created_tab_id.is_some()
+    assert dev.tabs.len() == 1
+    let tab1 = dev.tabs[0].clone()
+    assert tab1.project_id == .Some("p1") && tab1.worktree_path == .Some("C:\\repo\\wt-a")
+    assert tab1.title == "wt-a"
+    assert dev.active_tab_id == .Some(tab1.id.clone())
+    assert panel.right_panel_tab == .Terminal
+    let second = terminal_tabs_open_new_terminal_tab(mut dev, mut panel, env, projects, "p1", .None)
+    assert second.created_tab_id.is_some() && dev.tabs.len() == 2
+    let tab2 = dev.tabs[1].clone()
+    assert tab2.project_id == .Some("p1") && tab2.title == "Poracode" && tab2.worktree_path.is_none()
+    assert tab2.id != tab1.id && dev.active_tab_id == .Some(tab2.id.clone())
+}
+
+test "terminalActions: project open toggle closes panel and show selects existing or targeted tab" {
+    let projects: Vec<TerminalTabsProject> = [tta_project()]
+    let panel = tta_panel()
+    let panel_env = tta_env(.Bottom)
+    let dev = terminal_tabs_dev_new()
+    let opened = terminal_tabs_open_terminal(mut dev, mut panel, panel_env, projects, "p1")
+    assert opened.opened && opened.created_tab_id.is_some()
+    let tab1 = dev.active_tab_id.clone()
+    assert tab1.is_some() && panel.right_panel_tab == .Files
+    let toggled = terminal_tabs_open_terminal(mut dev, mut panel, panel_env, projects, "p1")
+    assert toggled.hidden && !dev.is_open && dev.tabs.len() == 1
+    let reopened = terminal_tabs_open_terminal(mut dev, mut panel, panel_env, projects, "p1")
+    assert reopened.opened && reopened.created_tab_id.is_none() && dev.tabs.len() == 1
+    assert dev.active_tab_id == tab1
+
+    // Right mode toggling closes the right panel and clears its project scope.
+    let dev_r = terminal_tabs_dev_new()
+    let panel_r = tta_panel()
+    let env_r = tta_env(.Right)
+    let _ = pane_focus_set_files_panel_context(mut panel_r, .Some(tta_files_context()))
+    let _ = terminal_tabs_open_terminal(mut dev_r, mut panel_r, env_r, projects, "p1")
+    assert panel_r.right_panel_tab == .Terminal
+    let closed_r = terminal_tabs_open_terminal(mut dev_r, mut panel_r, env_r, projects, "p1")
+    assert closed_r.hidden && closed_r.close_all_panels
+    assert !dev_r.is_open && dev_r.active_project_id.is_none() && panel_r.files_panel_context.is_none()
+
+    // Show selects a targeted tab in scope without creating another.
+    let dev_s = terminal_tabs_dev_new()
+    let panel_s = tta_panel()
+    let first = terminal_tabs_open_new_terminal_tab(mut dev_s, mut panel_s, env_r, projects, "p1", .None)
+    let second = terminal_tabs_open_new_terminal_tab(mut dev_s, mut panel_s, env_r, projects, "p1", .None)
+    let first_id = first.created_tab_id
+    assert first_id.is_some() && second.created_tab_id.is_some() && dev_s.tabs.len() == 2
+    let shown = terminal_tabs_show_terminal_panel(mut dev_s, mut panel_s, env_r, [tta_project()], "p1", .None, first_id)
+    assert shown.opened && shown.created_tab_id.is_none() && dev_s.tabs.len() == 2
+    assert dev_s.active_tab_id == first_id
+
+    // Unknown project is a no-op.
+    let dev_missing = terminal_tabs_dev_new()
+    let panel_missing = tta_panel()
+    let missing = terminal_tabs_open_terminal(mut dev_missing, mut panel_missing, env_r, [], "p1")
+    assert !missing.opened && dev_missing.tabs.is_empty()
+}
+
+test "terminalActions: compact project terminal opens dedicated mobile page and toggles it closed" {
+    let dev = terminal_tabs_dev_new()
+    let panel = tta_panel()
+    panel.compact_layout = true
+    let env = tta_env(.Bottom)
+    let projects: Vec<TerminalTabsProject> = [tta_project()]
+    let opened = terminal_tabs_open_terminal(mut dev, mut panel, env, projects, "p1")
+    assert opened.opened && dev.is_open && dev.active_project_id == .Some("p1")
+    assert dev.tabs.len() == 1 && panel.mobile_utility_page == .Some(.Terminal)
+    let closed = terminal_tabs_open_terminal(mut dev, mut panel, env, projects, "p1")
+    assert closed.hidden && !dev.is_open && panel.mobile_utility_page.is_none()
+    assert dev.tabs.len() == 1
+}
+
+test "terminalTabActions: exited shell removes tab, keeps panel for siblings or last scope rules" {
+    // Case 1: remove exited tab and keep panel for remaining sibling.
+    let dev = terminal_tabs_dev_new()
+    let global = terminal_tabs_global_new()
+    let launches = terminal_tabs_launches_new()
+    let actions = terminal_tabs_actions_new()
+    let panel = tta_panel()
+    let env = tta_env(.Bottom)
+    let first = tta_open_project_tab(mut dev, "p1")
+    let second = tta_open_project_tab(mut dev, "p1")
+    let effects: Vec<TerminalTabsEffect> = []
+    let closed = terminal_tabs_close_exited_shell(mut dev, mut global, mut launches, mut actions, mut panel, env, second.id, mut effects)
+    assert closed.removed && !closed.global
+    assert dev.tabs.len() == 1 && dev.tabs[0].id == first.id && dev.active_tab_id == .Some(first.id.clone())
+    assert dev.is_open
+
+    // Case 2: last tab in shown scope hides panel without closing all panels.
+    let dev2 = terminal_tabs_dev_new()
+    let global2 = terminal_tabs_global_new()
+    let launches2 = terminal_tabs_launches_new()
+    let actions2 = terminal_tabs_actions_new()
+    let panel2 = tta_panel()
+    let _ = pane_focus_set_files_panel_context(mut panel2, .Some(tta_files_context()))
+    let only = tta_open_project_tab(mut dev2, "p1")
+    let effects2: Vec<TerminalTabsEffect> = []
+    let closed2 = terminal_tabs_close_exited_shell(mut dev2, mut global2, mut launches2, mut actions2, mut panel2, env, only.id, mut effects2)
+    assert closed2.hidden && dev2.tabs.is_empty() && !dev2.is_open
+    assert panel2.files_panel_context.is_some()
+
+    // Case 3: global terminal stays open when the last saved project shell exits.
+    let dev3 = terminal_tabs_dev_new()
+    let global3 = terminal_tabs_global_new()
+    let launches3 = terminal_tabs_launches_new()
+    let actions3 = terminal_tabs_actions_new()
+    let panel3 = tta_panel()
+    let saved = tta_open_project_tab(mut dev3, "p1")
+    terminal_tabs_dev_open_global_panel(mut dev3)
+    let effects3: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev3, mut global3, mut launches3, mut actions3, mut panel3, env, saved.id, mut effects3)
+    assert dev3.is_open && dev3.source == .Global && dev3.tabs.is_empty()
+
+    // Case 4: stale project visibility hints are ignored while global is active.
+    let dev4 = terminal_tabs_dev_new()
+    let launches4 = terminal_tabs_launches_new()
+    let panel4 = tta_panel()
+    let tab4 = tta_open_project_tab(mut dev4, "p1")
+    terminal_tabs_dev_open_global_panel(mut dev4)
+    let removed4 = terminal_tabs_remove_terminal_tab(mut dev4, mut launches4, mut panel4, env, tab4, TerminalTabsRemoveOptions { panel_shows_tab: .Some(true) })
+    assert !removed4.hidden && dev4.is_open
+
+    // Case 5: same action layer on background global tab closes only global.
+    let dev5 = terminal_tabs_dev_new()
+    let global5 = terminal_tabs_global_new()
+    let launches5 = terminal_tabs_launches_new()
+    let actions5 = terminal_tabs_actions_new()
+    let panel5 = tta_panel()
+    let project_tab = tta_open_project_tab(mut dev5, "p1")
+    let _ = terminal_tabs_global_add_tab(mut global5)
+    let global_tab = global5.tabs[0].clone()
+    let effects5: Vec<TerminalTabsEffect> = []
+    let closed_global = terminal_tabs_close_exited_shell(mut dev5, mut global5, mut launches5, mut actions5, mut panel5, env, global_tab.id, mut effects5)
+    assert closed_global.global && global5.tabs.is_empty() && global5.active_tab_id.is_none()
+    assert dev5.is_open && dev5.source == .Project && dev5.active_tab_id == .Some(project_tab.id.clone())
+    assert dev5.tabs.len() == 1 && dev5.tabs[0].id == project_tab.id
+    assert tta_closes(effects5) == [global_tab.id.clone()]
+
+    // Case 6: global panel closes only after its last shell exits, once.
+    let dev6 = terminal_tabs_dev_new()
+    let global6 = terminal_tabs_global_new()
+    let launches6 = terminal_tabs_launches_new()
+    let actions6 = terminal_tabs_actions_new()
+    let panel6 = tta_panel()
+    let first_global = terminal_tabs_global_add_tab(mut global6)
+    let second_global = terminal_tabs_global_add_tab(mut global6)
+    terminal_tabs_dev_open_global_panel(mut dev6)
+    let effects6: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev6, mut global6, mut launches6, mut actions6, mut panel6, env, first_global.id, mut effects6)
+    assert global6.tabs.len() == 1 && global6.tabs[0].id == second_global.id && dev6.is_open
+    let _ = terminal_tabs_close_exited_shell(mut dev6, mut global6, mut launches6, mut actions6, mut panel6, env, second_global.id, mut effects6)
+    assert global6.tabs.is_empty() && !dev6.is_open
+    let _ = terminal_tabs_close_exited_shell(mut dev6, mut global6, mut launches6, mut actions6, mut panel6, env, second_global.id, mut effects6)
+    assert tta_closes(effects6) == [first_global.id.clone(), second_global.id.clone()]
+}
+
+test "terminalTabActions: right panel preserves sibling surfaces and context scopes" {
+    let env_r = tta_env(.Right)
+    // Case 7: last tab exits in right mode closes right panel and project scope.
+    let dev7 = terminal_tabs_dev_new()
+    let global7 = terminal_tabs_global_new()
+    let launches7 = terminal_tabs_launches_new()
+    let actions7 = terminal_tabs_actions_new()
+    let panel7 = tta_panel()
+    panel7.right_panel_tab = .Terminal
+    let _ = pane_focus_set_files_panel_context(mut panel7, .Some(tta_files_context()))
+    let tab7 = tta_open_project_tab(mut dev7, "p1")
+    let effects7: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev7, mut global7, mut launches7, mut actions7, mut panel7, env_r, tab7.id, mut effects7)
+    assert !dev7.is_open && dev7.active_project_id.is_none() && panel7.files_panel_context.is_none()
+
+    // Case 8: Files tab stays active and keeps its context.
+    let dev8 = terminal_tabs_dev_new()
+    let global8 = terminal_tabs_global_new()
+    let launches8 = terminal_tabs_launches_new()
+    let actions8 = terminal_tabs_actions_new()
+    let panel8 = tta_panel()
+    panel8.right_panel_tab = .Files
+    let _ = pane_focus_set_files_panel_context(mut panel8, .Some(tta_files_context()))
+    let tab8 = tta_open_project_tab(mut dev8, "p1")
+    let effects8: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev8, mut global8, mut launches8, mut actions8, mut panel8, env_r, tab8.id, mut effects8)
+    assert !dev8.is_open && dev8.active_project_id == .Some("p1")
+    assert panel8.right_panel_tab == .Files && panel8.files_panel_context.is_some()
+
+    // Case 9: Browser tab stays active.
+    let dev9 = terminal_tabs_dev_new()
+    let global9 = terminal_tabs_global_new()
+    let launches9 = terminal_tabs_launches_new()
+    let actions9 = terminal_tabs_actions_new()
+    let panel9 = tta_panel()
+    panel9.right_panel_tab = .Browser
+    panel9.browser_panel_open = true
+    let tab9 = tta_open_project_tab(mut dev9, "p1")
+    let effects9: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev9, mut global9, mut launches9, mut actions9, mut panel9, env_r, tab9.id, mut effects9)
+    assert panel9.right_panel_tab == .Browser && panel9.browser_panel_open
+
+    // Case 10: unrelated split stays intact.
+    let dev10 = terminal_tabs_dev_new()
+    let global10 = terminal_tabs_global_new()
+    let launches10 = terminal_tabs_launches_new()
+    let actions10 = terminal_tabs_actions_new()
+    let panel10 = tta_panel()
+    panel10.right_panel_tab = .Files
+    let unrelated_split = PaneFocusRightPanelSplit { tab: .Notes, placement: .Bottom }
+    panel10.right_panel_split = .Some(unrelated_split)
+    let _ = pane_focus_set_files_panel_context(mut panel10, .Some(tta_files_context()))
+    panel10.notes_panel_open = true
+    let tab10 = tta_open_project_tab(mut dev10, "p1")
+    let effects10: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev10, mut global10, mut launches10, mut actions10, mut panel10, env_r, tab10.id, mut effects10)
+    assert panel10.right_panel_tab == .Files && panel10.right_panel_split == .Some(unrelated_split)
+    assert panel10.files_panel_context.is_some() && panel10.notes_panel_open
+
+    // Case 11: terminal in split closes only split section.
+    let dev11 = terminal_tabs_dev_new()
+    let global11 = terminal_tabs_global_new()
+    let launches11 = terminal_tabs_launches_new()
+    let actions11 = terminal_tabs_actions_new()
+    let panel11 = tta_panel()
+    panel11.right_panel_tab = .Files
+    panel11.right_panel_split = .Some(PaneFocusRightPanelSplit { tab: .Terminal, placement: .Bottom })
+    let _ = pane_focus_set_files_panel_context(mut panel11, .Some(tta_files_context()))
+    let tab11 = tta_open_project_tab(mut dev11, "p1")
+    let effects11: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev11, mut global11, mut launches11, mut actions11, mut panel11, env_r, tab11.id, mut effects11)
+    assert panel11.right_panel_tab == .Files && panel11.right_panel_split.is_none() && panel11.files_panel_context.is_some()
+    assert !dev11.is_open && dev11.active_project_id == .Some("p1")
+
+    // Case 12: active terminal hands panel to its split sibling.
+    let dev12 = terminal_tabs_dev_new()
+    let global12 = terminal_tabs_global_new()
+    let launches12 = terminal_tabs_launches_new()
+    let actions12 = terminal_tabs_actions_new()
+    let panel12 = tta_panel()
+    panel12.right_panel_tab = .Terminal
+    panel12.right_panel_split = .Some(PaneFocusRightPanelSplit { tab: .Files, placement: .Bottom })
+    let _ = pane_focus_set_files_panel_context(mut panel12, .Some(tta_files_context()))
+    let tab12 = tta_open_project_tab(mut dev12, "p1")
+    let effects12: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_close_exited_shell(mut dev12, mut global12, mut launches12, mut actions12, mut panel12, env_r, tab12.id, mut effects12)
+    assert panel12.right_panel_tab == .Files && panel12.right_panel_split.is_none() && panel12.files_panel_context.is_some()
+
+    // Case 13: exited tab outside shown scope leaves panel alone.
+    let dev13 = terminal_tabs_dev_new()
+    let global13 = terminal_tabs_global_new()
+    let launches13 = terminal_tabs_launches_new()
+    let actions13 = terminal_tabs_actions_new()
+    let panel13 = tta_panel()
+    let env_b = tta_env(.Bottom)
+    let shown = tta_open_project_tab(mut dev13, "p1")
+    let _ = pane_focus_set_files_panel_context(mut panel13, .Some(tta_files_context()))
+    let background = terminal_tabs_dev_add_tab(mut dev13, "p2", "Other", .None, .None)
+    let effects13: Vec<TerminalTabsEffect> = []
+    let closed13 = terminal_tabs_close_exited_shell(mut dev13, mut global13, mut launches13, mut actions13, mut panel13, env_b, background.id, mut effects13)
+    assert closed13.removed && !closed13.hidden
+    assert dev13.tabs.len() == 1 && dev13.tabs[0].id == shown.id
+    assert dev13.is_open && dev13.active_project_id == .Some("p1")
+    assert panel13.files_panel_context.is_some()
+
+    // Case 18: unknown shell id is ignored.
+    let tab18 = terminal_tabs_dev_new()
+    let global18 = terminal_tabs_global_new()
+    let launches18 = terminal_tabs_launches_new()
+    let actions18 = terminal_tabs_actions_new()
+    let panel18 = tta_panel()
+    let existing = tta_open_project_tab(mut tab18, "p1")
+    let effects18: Vec<TerminalTabsEffect> = []
+    let ignored = terminal_tabs_close_exited_shell(mut tab18, mut global18, mut launches18, mut actions18, mut panel18, env_b, "shell:cleanup", mut effects18)
+    assert !ignored.removed && !ignored.global && !ignored.hidden
+    assert tab18.tabs.len() == 1 && tab18.tabs[0].id == existing.id && tab18.is_open
+    assert tta_closes(effects18).is_empty()
+}
+
+test "terminalTabActions: split shell exits collapse, main exit fills tab and action tab keeps output" {
+    // Case 14: split exits while main lives; only split pane closes.
+    let dev = terminal_tabs_dev_new()
+    let global = terminal_tabs_global_new()
+    let launches = terminal_tabs_launches_new()
+    let actions = terminal_tabs_actions_new()
+    let panel = tta_panel()
+    let env = tta_env(.Bottom)
+    let tab = tta_open_project_tab(mut dev, "p1")
+    let split_id = terminal_tabs_dev_split_tab(mut dev, tab.id)
+    let effects: Vec<TerminalTabsEffect> = []
+    let closed = terminal_tabs_close_exited_shell(mut dev, mut global, mut launches, mut actions, mut panel, env, split_id, mut effects)
+    let after = terminal_tabs_dev_find_tab(dev, tab.id)
+    assert closed.closed_split && after.is_some()
+    let .Some(after_tab) = after else { assert false; return }
+    assert after_tab.split_id.is_none() && dev.is_open
+    assert tta_closes(effects).is_empty()
+
+    // Case 15: main exits first; split fills the tab.
+    let dev2 = terminal_tabs_dev_new()
+    let global2 = terminal_tabs_global_new()
+    let launches2 = terminal_tabs_launches_new()
+    let actions2 = terminal_tabs_actions_new()
+    let panel2 = tta_panel()
+    let tab2 = tta_open_project_tab(mut dev2, "p1")
+    let split2 = terminal_tabs_dev_split_tab(mut dev2, tab2.id)
+    let effects2: Vec<TerminalTabsEffect> = []
+    let main_exit = terminal_tabs_close_exited_shell(mut dev2, mut global2, mut launches2, mut actions2, mut panel2, env, tab2.id, mut effects2)
+    assert main_exit.main_exited && dev2.is_open
+    let after2 = terminal_tabs_dev_find_tab(dev2, tab2.id)
+    let .Some(tab2_after) = after2 else { assert false; return }
+    assert tab2_after.split_id == .Some(split2.clone()) && tab2_after.main_exited
+
+    // Case 16: both shells exited removes the tab.
+    let effects3: Vec<TerminalTabsEffect> = []
+    let split_exit = terminal_tabs_close_exited_shell(mut dev2, mut global2, mut launches2, mut actions2, mut panel2, env, split2, mut effects3)
+    assert split_exit.removed && dev2.tabs.is_empty() && !dev2.is_open
+
+    // Case 17: action tab stays open with output when its shell exits.
+    let dev4 = terminal_tabs_dev_new()
+    let global4 = terminal_tabs_global_new()
+    let launches4 = terminal_tabs_launches_new()
+    let actions4 = terminal_tabs_actions_new()
+    let panel4 = tta_panel()
+    let action_tab = terminal_tabs_dev_add_tab(mut dev4, "p1", "Dev", .None, .Some("dev"))
+    terminal_tabs_dev_open_panel(mut dev4, "p1")
+    terminal_tabs_dev_set_active_tab(mut dev4, action_tab.id)
+    let _ = terminal_tabs_dev_mark_shell_running(mut dev4, action_tab.id)
+    terminal_tabs_actions_append_output(mut actions4, action_tab.id, "kept output")
+    let effects4: Vec<TerminalTabsEffect> = []
+    let closed_action = terminal_tabs_close_exited_shell(mut dev4, mut global4, mut launches4, mut actions4, mut panel4, env, action_tab.id, mut effects4)
+    assert closed_action.action_kept && terminal_tabs_dev_find_tab(dev4, action_tab.id).is_some()
+    assert dev4.running_tabs.is_empty() && dev4.is_open
+    assert terminal_tabs_actions_output_tail(actions4, action_tab.id, 100) == "kept output"
+    assert tta_closes(effects4).is_empty()
+}
+
+test "terminalTabActions: removeTerminalTab reports hiding and honors caller position" {
+    let dev = terminal_tabs_dev_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = tta_panel()
+    let env = tta_env(.Bottom)
+    let first = tta_open_project_tab(mut dev, "p1")
+    let second = tta_open_project_tab(mut dev, "p1")
+    let removed_first = terminal_tabs_remove_terminal_tab(mut dev, mut launches, mut panel, env, first, TerminalTabsRemoveOptions {})
+    assert removed_first.removed && !removed_first.hidden
+    let removed_second = terminal_tabs_remove_terminal_tab(mut dev, mut launches, mut panel, env, second, TerminalTabsRemoveOptions {})
+    assert removed_second.hidden && !dev.is_open
+
+    let dev2 = terminal_tabs_dev_new()
+    let launches2 = terminal_tabs_launches_new()
+    let panel2 = tta_panel()
+    panel2.right_panel_tab = .Terminal
+    let _ = pane_focus_set_files_panel_context(mut panel2, .Some(tta_files_context()))
+    let only = tta_open_project_tab(mut dev2, "p1")
+    let removed_right = terminal_tabs_remove_terminal_tab(mut dev2, mut launches2, mut panel2, env, only, TerminalTabsRemoveOptions { panel_shows_tab: .None, position: .Some(.Right) })
+    assert removed_right.hidden && removed_right.close_all_panels && removed_right.closed_project
+    assert !dev2.is_open && dev2.active_project_id.is_none() && panel2.files_panel_context.is_none()
+}
+
+test "terminalTabActions: panel select, add, split context and close-split drive layout events" {
+    let dev = terminal_tabs_dev_new()
+    let launches = terminal_tabs_launches_new()
+    let actions = terminal_tabs_actions_new()
+    let panel = tta_panel()
+    let env = tta_env(.Bottom)
+    let projects: Vec<TerminalTabsProject> = [tta_project()]
+    let _ = terminal_tabs_open_terminal(mut dev, mut panel, env, projects, "p1")
+    let first = dev.tabs[0].clone()
+    let _ = terminal_tabs_dev_panel_select(mut dev, projects, "__add__")
+    assert dev.tabs.len() == 2 && dev.active_tab_id == .Some(dev.tabs[1].id.clone())
+    let second = dev.tabs[1].clone()
+    let _ = terminal_tabs_dev_panel_select(mut dev, projects, first.id)
+    assert dev.active_tab_id == .Some(first.id.clone())
+    let items = terminal_tabs_dev_panel_context_items(.Bottom, second, terminal_tabs_labels_default())
+    assert items.len() == 1 && items[0].key == "split-terminal"
+    let effects: Vec<TerminalTabsEffect> = []
+    let split_action = terminal_tabs_dev_panel_context_action(mut dev, mut launches, mut actions, mut panel, env, projects, second, "split-terminal", .Bottom, .None, mut effects)
+    assert split_action == .Split
+    let split_tab = terminal_tabs_dev_find_tab(dev, second.id)
+    let .Some(split_tab_now) = split_tab else { assert false; return }
+    let .Some(split_id) = split_tab_now.split_id.clone() else { assert false; return }
+    let items2 = terminal_tabs_dev_panel_context_items(.Bottom, split_tab_now, terminal_tabs_labels_default())
+    assert items2.len() == 1 && items2[0].key == "close-split"
+    // Selecting a split row selects its parent tab.
+    terminal_tabs_dev_set_active_tab(mut dev, first.id)
+    let mapped = terminal_tabs_layout_select_key(dev.tabs, split_id)
+    assert mapped == second.id
+    let close_action = terminal_tabs_dev_panel_context_action(mut dev, mut launches, mut actions, mut panel, env, projects, split_tab_now, "close-split", .Bottom, .None, mut effects)
+    assert close_action == .CloseSplit && tta_closes(effects) == [split_id]
+}
+
+test "terminalActions: global panel select adds and activates owned tabs only" {
+    let global = terminal_tabs_global_new()
+    assert terminal_tabs_global_panel_select(mut global, "__add__")
+    let first = global.tabs[0].clone()
+    assert global.active_tab_id == .Some(first.id.clone())
+    assert terminal_tabs_global_panel_select(mut global, "__add__")
+    let second = global.tabs[1].clone()
+    assert global.tabs.len() == 2 && global.active_tab_id == .Some(second.id.clone())
+    assert terminal_tabs_global_panel_select(mut global, first.id)
+    assert global.active_tab_id == .Some(first.id.clone())
+    assert !terminal_tabs_global_panel_select(mut global, "shell:unrelated")
+    assert global.active_tab_id == .Some(first.id.clone())
+}
+
+test "terminalActions: action reset re-arms prompt writes while shell exit and write failure close once" {
+    let posix = TerminalTabsProject {
+        id: "p1", name: "Poracode",
+        location_json: r#"{"kind":"posix","path":"/repo"}"#,
+        actions: [TerminalTabsAction { id: "dev", name: "Dev", command: "pnpm dev" }]
+    }
+    let settings = TerminalTabsActionSettings { auto_show_terminal_panel: false, settings_hydrated: true }
+    let env = ttae_env()
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = ttae_panel()
+    let effects: Vec<TerminalTabsEffect> = []
+    let run = terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, [posix.clone()], "p1", "dev", .None, settings, mut effects)
+    let tab = run.tab_id
+    let effects2: Vec<TerminalTabsEffect> = []
+    let _ = terminal_tabs_action_shell_output(mut dev, mut actions, mut launches, tab, "PS> ", 0, mut effects2)
+    assert terminal_tabs_action_tick(mut dev, mut actions, mut launches, 250, mut effects2) == 1
+    assert ttae_writes(effects2).len() == 1
+    let _ = terminal_tabs_action_shell_output(mut dev, mut actions, mut launches, tab, "first output\r\n", 300, mut effects2)
+    assert terminal_tabs_actions_output_tail(actions, tab, 100) == "first output\r\n"
+    assert terminal_tabs_action_shell_reset(mut actions, tab)
+    assert terminal_tabs_actions_output_tail(actions, tab, 100) == ""
+    assert terminal_tabs_action_shell_output(mut dev, mut actions, mut launches, tab, "PS> ", 1000, mut effects2) == false
+    assert terminal_tabs_action_next_deadline(actions) == .Some(1250)
+    assert terminal_tabs_action_tick(mut dev, mut actions, mut launches, 1250, mut effects2) == 1
+    let writes = ttae_writes(effects2)
+    assert writes.len() == 2 && writes[1].shell_id == tab
+    assert terminal_tabs_action_shell_exit(mut dev, mut actions, mut launches, tab, .Some(0), mut effects2)
+    assert !terminal_tabs_dev_is_running(dev, tab) && terminal_tabs_dev_find_tab(dev, tab).is_some()
+    let closed_ids = ttae_closes(effects2)
+    assert closed_ids.len() == 1 && closed_ids[0] == tab
+    assert !terminal_tabs_action_shell_exit(mut dev, mut actions, mut launches, tab, .Some(0), mut effects2)
+    assert ttae_closes(effects2).len() == 1
+
+    let dev2 = terminal_tabs_dev_new()
+    let actions2 = terminal_tabs_actions_new()
+    let launches2 = terminal_tabs_launches_new()
+    let panel2 = ttae_panel()
+    let effects3: Vec<TerminalTabsEffect> = []
+    let run2 = terminal_tabs_run_project_action(mut dev2, mut actions2, mut launches2, mut panel2, env, [posix], "p1", "dev", .None, settings, mut effects3)
+    let tab2 = run2.tab_id
+    let _ = terminal_tabs_action_shell_output(mut dev2, mut actions2, mut launches2, tab2, "PS> ", 0, mut effects3)
+    assert terminal_tabs_action_tick(mut dev2, mut actions2, mut launches2, 250, mut effects3) == 1
+    assert terminal_tabs_action_write_failed(mut dev2, mut actions2, mut launches2, tab2, "write failed", mut effects3)
+    assert !terminal_tabs_dev_is_running(dev2, tab2) && terminal_tabs_dev_find_tab(dev2, tab2).is_some()
+    let closed_ids2 = ttae_closes(effects3)
+    assert closed_ids2.len() == 1 && closed_ids2[0] == tab2
+    assert !terminal_tabs_action_write_failed(mut dev2, mut actions2, mut launches2, tab2, "write failed", mut effects3)
+}
+
+test "terminalActions: prompt gate uses the latest terminal query, strips a lone ESC and slices by UTF-16 units" {
+    let latest = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut latest, "\x1b[6nPS> \x1b[0cPS> \x1b[6n") == .Pending
+    assert latest.delay_ms == 12000
+    let lone = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut lone, "\x1b") == .Pending && lone.delay_ms == 12000
+    let text_lone = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut text_lone, "PS> \x1b") == .Pending && text_lone.delay_ms == 250
+    let pad = "😀".repeat(1017)
+    let capped = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut capped, "PS> \x1b[6n\x1b]0;${pad}\x07") == .Pending
+    assert capped.delay_ms == 12000
+    assert protocol.utf16_len(capped.buffer) == 2047 && capped.buffer.contains("\x1b[6n")
+    let trimmed = TerminalTabsPromptGate {}
+    assert terminal_tabs_prompt_push(mut trimmed, "${pad}${pad}\x1b[6n") == .Pending
+    assert trimmed.delay_ms == 12000
+    assert protocol.utf16_len(trimmed.buffer) <= 2048
+}
+
+test "terminalActions: snapshot baseline completes token and re-arms prompt write after spawn reset" {
+    let posix = TerminalTabsProject {
+        id: "p1", name: "Poracode",
+        location_json: r#"{"kind":"posix","path":"/repo"}"#,
+        actions: [TerminalTabsAction { id: "dev", name: "Dev", command: "pnpm dev" }]
+    }
+    let settings = TerminalTabsActionSettings { auto_show_terminal_panel: false, settings_hydrated: true }
+    let env = ttae_env()
+    let dev = terminal_tabs_dev_new()
+    let actions = terminal_tabs_actions_new()
+    let launches = terminal_tabs_launches_new()
+    let panel = ttae_panel()
+    let start_effects: Vec<TerminalTabsEffect> = []
+    let run = terminal_tabs_run_project_action(mut dev, mut actions, mut launches, mut panel, env, [posix.clone()], "p1", "dev", .None, settings, mut start_effects)
+    let tab = run.tab_id
+    // A snapshot without an observed spawn reset never arms or writes.
+    let quiet_effects: Vec<TerminalTabsEffect> = []
+    assert !terminal_tabs_action_shell_snapshot(mut dev, mut actions, mut launches, tab, "PS> ", true, 1000, mut quiet_effects)
+    assert terminal_tabs_action_next_deadline(actions).is_none() && ttae_writes(quiet_effects).is_empty()
+    // The current completion token is recovered from an authoritative snapshot
+    // and closes the shell once.
+    let script_opt = actions.runs[0].script.clone()
+    let .Some(script_before) = script_opt else { assert false; return }
+    let token = ttae_token(script_before.write_data)
+    let .Some(token_value) = token else { assert false; return }
+    assert terminal_tabs_action_shell_reset(mut actions, tab)
+    let completion_effects: Vec<TerminalTabsEffect> = []
+    let marker_data = "\x1b]777;poracode-shell-complete=${token_value}:0\x07"
+    assert terminal_tabs_action_shell_snapshot(mut dev, mut actions, mut launches, tab, marker_data, true, 1000, mut completion_effects)
+    assert ttae_closes(completion_effects) == [tab.clone()] && !dev.running_tabs.contains(tab)
+    let later_effects: Vec<TerminalTabsEffect> = []
+    assert !terminal_tabs_action_shell_snapshot(mut dev, mut actions, mut launches, tab, marker_data, true, 1200, mut later_effects)
+
+    // After the observed spawn reset, a prompt wholly covered by the baseline
+    // arms and writes the command; prompt-end OSC is ready immediately.
+    let dev2 = terminal_tabs_dev_new()
+    let actions2 = terminal_tabs_actions_new()
+    let launches2 = terminal_tabs_launches_new()
+    let panel2 = ttae_panel()
+    let start2: Vec<TerminalTabsEffect> = []
+    let run2 = terminal_tabs_run_project_action(mut dev2, mut actions2, mut launches2, mut panel2, env, [posix.clone()], "p1", "dev", .None, settings, mut start2)
+    let tab2 = run2.tab_id
+    assert terminal_tabs_action_shell_reset(mut actions2, tab2)
+    let snap_effects: Vec<TerminalTabsEffect> = []
+    assert !terminal_tabs_action_shell_snapshot(mut dev2, mut actions2, mut launches2, tab2, "PS> ", true, 1000, mut snap_effects)
+    assert ttae_writes(snap_effects).is_empty() && terminal_tabs_action_next_deadline(actions2) == .Some(1250)
+    assert terminal_tabs_action_tick(mut dev2, mut actions2, mut launches2, 1250, mut snap_effects) == 1
+    assert ttae_writes(snap_effects).len() == 1
+
+    let dev3 = terminal_tabs_dev_new()
+    let actions3 = terminal_tabs_actions_new()
+    let launches3 = terminal_tabs_launches_new()
+    let panel3 = ttae_panel()
+    let start3: Vec<TerminalTabsEffect> = []
+    let run3 = terminal_tabs_run_project_action(mut dev3, mut actions3, mut launches3, mut panel3, env, [posix], "p1", "dev", .None, settings, mut start3)
+    let tab3 = run3.tab_id
+    assert terminal_tabs_action_shell_reset(mut actions3, tab3)
+    let ready_effects: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_action_shell_snapshot(mut dev3, mut actions3, mut launches3, tab3, "\x1b]133;B\x07", true, 1000, mut ready_effects)
+    assert ttae_writes(ready_effects).len() == 1 && terminal_tabs_action_next_deadline(actions3).is_none()
+}

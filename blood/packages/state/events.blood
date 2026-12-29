@@ -172,10 +172,13 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
         "thread-scrollback-resync" | "thread-stream-generation" => {
             let id = protocol.required(event, "threadId")?
             if kind == "thread-stream-generation" {
-                let _ = protocol.required(event, "generation")?
-                let _ = event.field("fromCursor")?.as_u64()?
-            }
-            if (s.terminals.any { pane => pane.id == id }) { s.watch_terminal(id, true)? }
+                let generation=protocol.required(event, "generation")?
+                let from=event.field("fromCursor")?.as_u64()?
+                if (s.terminals.find_index {pane=>pane.id==id}) is .Some(i) {
+                    let effects=s.terminals[i].generation_boundary(from,generation)
+                    s.present_terminal(i,effects)?
+                }
+            } else if (s.terminals.any { pane => pane.id == id }) { s.watch_terminal(id, true)? }
         }
         "thread-exited" | "thread-reset" => {
             s.demand.dirty = true
@@ -197,11 +200,11 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             for i in 0..s.terminals.len() {
                 if s.terminals[i].id != id { continue }
                 if kind == "thread-reset" {
-                    s.terminals[i] = Tape.open(id, "")
                     s.watch_terminal(id, true)?
                 } else {
-                    s.terminals[i].running = false
-                    s.terminals[i].input.stop(false)
+                    let code=protocol.exit_code(event)?
+                    let _=s.terminals[i].mark_exited(code)
+                    s.terminals[i].due_ms=0
                 }
                 break
             }

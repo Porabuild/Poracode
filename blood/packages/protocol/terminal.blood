@@ -1,5 +1,10 @@
 namespace protocol
 
+/// Initial and resumed requests share the same receiver credit. Increasing
+/// the window without increasing parser capacity can stall live input.
+pub const TERMINAL_CHUNK_BYTES: u64 = 4096
+pub const TERMINAL_WINDOW_BYTES: u64 = 8192
+
 pub struct Watch {
     pub id: str
     pub version: u64 = 0
@@ -119,7 +124,8 @@ priv fn baseline(mut f: TerminalFrame, row: std.json.Cursor) fails { std.json.Ba
         f.rows = size.field("rows")?.as_u64()?
         if !valid_size(f.cols, f.rows) { fail .Invalid }
     }
-    f.replies = std.num.clamp(row.u64_or("repliesFromCursor", f.end)?, f.start, f.end)
+    let floor=if f.version==2 {0u64} else {f.start}
+    f.replies = std.num.clamp(row.u64_or("repliesFromCursor", f.end)?, floor, f.end)
     f.history = field_json(row, "columnChanges")?
     f.boundaries = field_json(row, "generationBoundaries")?
 }

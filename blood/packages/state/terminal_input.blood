@@ -66,9 +66,9 @@ pub fn InputQueue.reset(mut q: InputQueue) {
 pub fn Connection.input_result(mut s: Connection, serial: u64, ok: bool) -> bool {
     if serial == 0 { return false }
     for i in 0..s.terminals.len() {
-        if s.terminals[i].input.writing != serial { continue }
-        s.terminals[i].input.finish(serial, ok)
-        if ok && (try s.pump_input(i)).is_err() { s.terminals[i].input.stop(true) }
+        if s.terminals[i].tape.input.writing != serial { continue }
+        s.terminals[i].tape.input.finish(serial, ok)
+        if ok && (try s.pump_input(i)).is_err() { s.terminals[i].tape.input.stop(true) }
         return true
     }
     false
@@ -77,11 +77,11 @@ pub fn Connection.input_result(mut s: Connection, serial: u64, ok: bool) -> bool
 pub fn Connection.pump_input(mut s: Connection, index: u64) fails { protocol.Rejection } {
     let next = s.next_id + 1
     let current = s.phase == .Live && s.socket != 0
-    let .Some(data) = s.terminals[index].input.begin(next, current) else { return }
+    let .Some(data) = s.terminals[index].tape.input.begin(next, current) else { return }
     let id = s.terminals[index].id.clone()
     let result = try s.write_input(id, data)
     if result.is_err() {
-        s.terminals[index].input.finish(next, false)
+        s.terminals[index].tape.input.finish(next, false)
         fail .Transport
     }
 }
@@ -104,7 +104,7 @@ pub fn Connection.terminal_input(mut s: Connection, id: str, data: str) fails { 
     if !s.permits("terminal-write") || s.phase != .Live { fail .Scopes }
     for i in 0..s.terminals.len() {
         if s.terminals[i].id != id { continue }
-        if !s.terminals[i].input.put(data, true) || s.terminals[i].input.failed { fail .Limit }
+        if !s.terminals[i].tape.input.put(data, true) || s.terminals[i].tape.input.failed { fail .Limit }
         s.pump_input(i)?
         return
     }

@@ -1,0 +1,14 @@
+namespace vt
+
+test "private cursor status distinguishes ordinary CPR and ignores unsupported reports" {
+    let grid=Terminal.new(24,80)
+    grid.feed_str("\x1b[3;9H\x1b[?6")
+    grid.feed_str("n\x1b[6n\x1b[?15n\x1b[?6\x18n")
+    let replies:Vec<str>=[]
+    let events:Vec<Event>=[]
+    grid.drain_events(mut events)
+    for entry in events {
+        if entry is .Reply(bytes) {replies.push(bytes.to_str()??"")}
+    }
+    assert replies==["\x1b[?3;9R","\x1b[3;9R"]
+}

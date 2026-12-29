@@ -21,8 +21,8 @@ test "terminal font selection keeps device and code faces separate and updates t
     assert bar.h==26.0
     assert (h.scene.slab.v.decl.font.any {f=>f.face==TERMINAL_FACE && f.size_pt==20.0})
     h.model.fit_terminal(h.scene)
-    assert h.model.connection.terminals[0].size_cols==(box.w/12.0).to_u64()
-    assert h.model.connection.terminals[0].size_rows==(box.h/26.0).to_u64()
+    assert h.model.connection.terminals[0].tape.size_cols==(box.w/12.0).to_u64()
+    assert h.model.connection.terminals[0].tape.size_rows==(box.h/26.0).to_u64()
     h.redraw()
     let before=std.perf.heap_allocs()
     redraw_terminal(mut h)

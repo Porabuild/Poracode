@@ -1,0 +1,116 @@
+namespace state
+
+/// Connecting-type feed states stay hidden for this long; a real failure is
+/// shown immediately.
+pub const TERMINAL_FEED_STATUS_GRACE_MS: u64 = 2000
+
+/// One terminal feed status card. The surface mounts this only while the feed
+/// has a status; clearing it resets the grace window for the next status.
+pub struct TerminalFeedStatus {
+    pub error: str = ""
+    pub retryable: bool = false
+    pub loading: bool = false
+    pub input_failed: bool = false
+    pub clear_scroll_button: bool = false
+    pub grace_ms: u64 = TERMINAL_FEED_STATUS_GRACE_MS
+    pub elapsed_ms: u64 = 0
+    pub grace_elapsed: bool = false
+    priv has_status: bool = false
+}
+
+pub fn TerminalFeedStatus.new() -> TerminalFeedStatus { TerminalFeedStatus {} }
+
+priv fn terminal_feed_status_has(error: str, loading: bool, input_failed: bool) -> bool {
+    !error.is_empty() || loading || input_failed
+}
+
+/// Healthy connecting states: initial load, retrying watch, and the host's
+/// `not-found` before a shell registers. Input failure and non-retryable
+/// access/output errors are real failures.
+pub fn TerminalFeedStatus.connecting(s: TerminalFeedStatus) -> bool {
+    if s.input_failed { return false }
+    if s.error.is_empty() { return s.loading }
+    s.loading || s.retryable || s.error == "not-found"
+}
+
+pub fn TerminalFeedStatus.has_status(s: TerminalFeedStatus) -> bool {
+    terminal_feed_status_has(s.error, s.loading, s.input_failed)
+}
+
+/// Simultaneous effects may overlap. Input failure always takes precedence.
+@derive(Copy)
+pub struct FeedCondition {
+    pub retryable: bool = false
+    pub loading: bool = false
+    pub input_failed: bool = false
+}
+
+pub fn TerminalFeedStatus.update(
+    mut s: TerminalFeedStatus,
+    error: str,
+    condition: FeedCondition = FeedCondition {},
+) {
+    let loading = condition.loading
+    let retryable = condition.retryable
+    let input_failed = condition.input_failed
+    let next = terminal_feed_status_has(error, loading, input_failed)
+    if !next {
+        s.error = ""
+        s.retryable = false
+        s.loading = false
+        s.input_failed = false
+        s.elapsed_ms = 0
+        s.grace_elapsed = false
+        s.has_status = false
+        return
+    }
+    if !s.has_status {
+        s.elapsed_ms = 0
+        s.grace_elapsed = s.grace_ms == 0
+    }
+    s.error = error.clone()
+    s.retryable = retryable
+    s.loading = loading
+    s.input_failed = input_failed
+    s.has_status = true
+}
+
+/// Clear the status (the surface unmounts the card and restarts its grace).
+pub fn TerminalFeedStatus.clear(mut s: TerminalFeedStatus) {
+    s.update("")
+}
+
+/// Advance the mounted status timer.
+pub fn TerminalFeedStatus.tick(mut s: TerminalFeedStatus, elapsed_ms: u64) {
+    if !s.has_status || s.grace_elapsed { return }
+    s.elapsed_ms = s.elapsed_ms.saturating_add(elapsed_ms)
+    if s.elapsed_ms >= s.grace_ms { s.grace_elapsed = true }
+}
+
+pub fn TerminalFeedStatus.visible(s: TerminalFeedStatus) -> bool {
+    if !s.has_status { return false }
+    if s.connecting() && !s.grace_elapsed { return false }
+    true
+}
+
+/// Catalog msgid for the card body.
+pub fn TerminalFeedStatus.message(s: TerminalFeedStatus) -> str {
+    if s.input_failed {
+        return "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    }
+    if s.loading { return "Loading terminal…" }
+    if s.retryable { return "Reconnecting to terminal…" }
+    if s.error == "forbidden" { return "Terminal access denied." }
+    "Terminal output is unavailable. Reconnect to try again."
+}
+
+/// Spinner while loading/reconnecting; warning icon otherwise.
+pub fn TerminalFeedStatus.pending(s: TerminalFeedStatus) -> bool {
+    !s.input_failed && (s.loading || s.retryable)
+}
+
+/// Bottom padding for the bottom-right card: lifted above the centered
+/// scroll-to-bottom button when that button is visible.
+pub fn TerminalFeedStatus.card_bottom(s: TerminalFeedStatus) -> u64 {
+    if s.clear_scroll_button { 14 } else { 2 }
+}

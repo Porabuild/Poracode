@@ -1,0 +1,691 @@
+namespace state
+
+priv struct TfReplayRun {
+    pub replies: Vec<str> = []
+    pub live_events: Vec<vt.Event> = []
+    pub dropped: Vec<str> = []
+    pub completed: u64 = 0
+    pub cleanup_runs: u64 = 0
+    pub cleanup_cols: u64 = 0
+    pub steps: u64 = 0
+}
+
+priv fn terminal_feed_test_take(mut run: TfReplayRun, move step: TerminalFeedReplayStep) {
+    run.steps += 1
+    for i in 0..step.events.len() {
+        let ev = step.events[i].clone()
+        match ev {
+            .Reply(bytes) => run.replies.push(bytes.to_str() ?? ""),
+            other => run.live_events.push(other),
+        }
+    }
+    for item in step.dropped { run.dropped.push(item.clone()) }
+    if step.completed { run.completed += 1 }
+    if step.cleanup {
+        run.cleanup_runs += 1
+        run.cleanup_cols = step.cleanup_cols
+    }
+}
+
+priv fn terminal_feed_test_drain(
+    mut gate: TerminalFeedReplay,
+    mut grid: vt.Terminal,
+) -> TfReplayRun {
+    let run = TfReplayRun {}
+    while gate.step(mut grid) is .Some(step) {
+        terminal_feed_test_take(mut run, move step)
+    }
+    move run
+}
+
+priv fn terminal_feed_test_live(mut grid: vt.Terminal, data: str) -> TfReplayRun {
+    let run = TfReplayRun {}
+    let events = terminal_feed_replay_live(mut grid, data)
+    for i in 0..events.len() {
+        let ev = events[i].clone()
+        match ev {
+            .Reply(bytes) => run.replies.push(bytes.to_str() ?? ""),
+            other => run.live_events.push(other),
+        }
+    }
+    run.steps = 1
+    move run
+}
+
+priv fn terminal_feed_test_lines(grid: vt.Terminal) -> Vec<str> {
+    let lines: Vec<str> = []
+    let text = grid.format_plain(10000).trim_end()
+    if text.is_empty() { return lines }
+    for row in text.split("\n") {
+        let trimmed = row.trim_end()
+        if !trimmed.is_empty() { lines.push(trimmed.clone()) }
+    }
+    move lines
+}
+
+priv fn terminal_feed_test_contains(list: [str], needle: str) -> bool {
+    for item in list { if item.contains(needle) { return true } }
+    false
+}
+
+priv fn terminal_feed_test_item_matches(item: str, family: str) -> bool {
+    if family == "DA1" && item.starts_with("\x1b[?") && item.ends_with("c") { return true }
+    if family == "DA1-param" && item.starts_with("\x1b[?") && item.ends_with("c") { return true }
+    if family == "DA2" && item.starts_with("\x1b[>") && item.ends_with("c") { return true }
+    if family == "XTVERSION" && item.starts_with("\x1bP>|") && item.ends_with("\x1b\\") { return true }
+    if family == "DSR-5" && item == "\x1b[0n" { return true }
+    if family == "CPR-6" && item.starts_with("\x1b[") && !item.starts_with("\x1b[?") &&
+        item.ends_with("R") && item.contains(";") { return true }
+    if family == "DECXCPR" && item.starts_with("\x1b[?") && item.ends_with("R") && item.contains(";") { return true }
+    if family == "DECRQM-ANSI" && item.starts_with("\x1b[") && !item.starts_with("\x1b[?") && item.ends_with("$$y") { return true }
+    if family == "DECRQM-DEC" && item.starts_with("\x1b[?") && item.ends_with("$$y") { return true }
+    if family == "KittyKeyboardQuery" && item.starts_with("\x1b[?") && item.ends_with("u") { return true }
+    if family == "DECRQSS" && item.starts_with("\x1bP1$$r") && item.ends_with("\x1b\\") { return true }
+    if family == "OSC4" && item.starts_with("\x1b]4;1;rgb:") { return true }
+    if family == "KittyGraphics" && item.starts_with("\x1b_Gi=42") { return true }
+    if family == "ProgramStatus" && item.starts_with("\x1b]7501;") { return true }
+    false
+}
+
+priv fn terminal_feed_test_has_reply(list: [str], family: str) -> bool {
+    for item in list { if terminal_feed_test_item_matches(item, family) { return true } }
+    false
+}
+
+priv fn terminal_feed_test_program_status_count(events: Vec<vt.Event>) -> u64 {
+    let count = 0u64
+    for ev in events {
+        match ev {
+            .OscExt(.ProgramStatus { .. }) => count += 1,
+            _ => {},
+        }
+    }
+    count
+}
+
+priv fn terminal_feed_test_clipboard_count(events: Vec<vt.Event>) -> u64 {
+    let count = 0u64
+    for ev in events {
+        match ev {
+            .OscExt(.Clipboard { .. }) => count += 1,
+            .OscExt(.KittyClipboard { .. }) => count += 1,
+            _ => {},
+        }
+    }
+    count
+}
+
+test "terminal-feed-replay-queries: passes every marker family through and marks a reply scope during replay only" {
+    let bytes = [
+        "\x1b[c", "\x1b[>c", "\x1b[=c", "\x1b[>q", "\x1b[5n", "\x1b[?6n",
+        "\x1b[?1;1S", "\x1b[$$p", "\x1b[?$$p", "\x1b[?u", "\x1b[?1004h",
+        "\x1b[?1004l", "\x1b[22;0t", "\x1bP$$qm\x1b\\", "\x1b]4;0;#ff0000\x07",
+        "\x1b]11;?\x07", "\x1b_Ga=q,i=1\x1b\\",
+    ]
+    for family in bytes {
+        let gate = TerminalFeedReplay.new()
+        let grid = vt.Terminal.new(24, 80)
+        let _ = gate.begin("frame$family", TerminalFeedReplayOptions {})
+        assert !gate.suppressing()
+        let .Some(step) = gate.step(mut grid) else { assert false; return }
+        assert step.suppressing && gate.suppressing()
+        assert !gate.replaying_at_recorded_columns()
+        let rest = terminal_feed_test_drain(mut gate, mut grid)
+        assert rest.replies.is_empty()
+        assert !gate.suppressing() && gate.idle()
+        let lines = terminal_feed_test_lines(grid)
+        assert terminal_feed_test_contains(lines, "frame")
+        let live_grid = vt.Terminal.new(24, 80)
+        let _ = terminal_feed_test_live(mut live_grid, "frame$family")
+        assert terminal_feed_test_contains(terminal_feed_test_lines(live_grid), "frame")
+    }
+    // State-setting marker families pass through the replay parser too.
+    let osc_gate = TerminalFeedReplay.new()
+    let osc_grid = vt.Terminal.new(24, 80)
+    let _ = osc_gate.begin("\x1b]4;0;#123456\x07frame", TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut osc_gate, mut osc_grid)
+    let osc_rgb = osc_grid.palette_color(.Palette(0))
+    assert osc_rgb.r == 0x12 && osc_rgb.g == 0x34 && osc_rgb.b == 0x56
+    assert terminal_feed_test_contains(terminal_feed_test_lines(osc_grid), "frame")
+    let alt_gate = TerminalFeedReplay.new()
+    let alt_grid = vt.Terminal.new(24, 80)
+    let _ = alt_gate.begin("\x1b[?1049hframe", TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut alt_gate, mut alt_grid)
+    assert alt_grid.is_alt_screen() && terminal_feed_test_contains(terminal_feed_test_lines(alt_grid), "frame")
+    let title_gate = TerminalFeedReplay.new()
+    let title_grid = vt.Terminal.new(24, 80)
+    let _ = title_gate.begin("\x1b]0;FIRST\x07frame", TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut title_gate, mut title_grid)
+    assert title_grid.title() == "FIRST" && terminal_feed_test_contains(terminal_feed_test_lines(title_grid), "frame")
+}
+
+test "terminal-feed-replay-queries: passes mixed set+query OSC payloads through instead of swallowing them" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("frame\x1b]4;0;#ff0000;1;?\x1b\\", TerminalFeedReplayOptions {})
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.replies.is_empty()
+    assert run.dropped.len() == 1 && run.dropped[0].starts_with("\x1b]4;1;rgb:")
+    let rgb = grid.palette_color(.Palette(0))
+    assert rgb.r == 255 && rgb.g == 0 && rgb.b == 0
+    assert terminal_feed_test_contains(terminal_feed_test_lines(grid), "frame")
+    let live_grid = vt.Terminal.new(24, 80)
+    let live = terminal_feed_test_live(mut live_grid, "\x1b]4;0;#ff0000;1;?\x1b\\")
+    assert terminal_feed_test_has_reply(live.replies, "OSC4")
+    let live_rgb = live_grid.palette_color(.Palette(0))
+    assert live_rgb.r == 255 && live_rgb.g == 0 && live_rgb.b == 0
+}
+
+test "terminal-feed-replay-queries: keeps applying state-setting sequences during replay" {
+    let sgr_gate = TerminalFeedReplay.new()
+    let sgr_grid = vt.Terminal.new(24, 80)
+    let _ = sgr_gate.begin("\x1b[10;20H\x1b[1mbold", TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut sgr_gate, mut sgr_grid)
+    assert sgr_grid.cursor().row == 9 && sgr_grid.cursor().col == 23
+    assert sgr_grid.style_at(9, 19).has_attr(vt.ATTR_BOLD)
+    assert sgr_grid.format_plain(100).contains("bold")
+    let alt_gate = TerminalFeedReplay.new()
+    let alt_grid = vt.Terminal.new(24, 80)
+    let _ = alt_gate.begin("\x1b[?1049h", TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut alt_gate, mut alt_grid)
+    assert alt_grid.is_alt_screen()
+    let title_gate = TerminalFeedReplay.new()
+    let title_grid = vt.Terminal.new(24, 80)
+    let _ = title_gate.begin("\x1b]0;SECOND\x07", TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut title_gate, mut title_grid)
+    assert title_grid.title() == "SECOND"
+}
+
+test "terminal-feed-replay-queries: clears the reply scope after the parse completes" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert !gate.suppressing()
+    let _ = gate.begin("\x1b[c", TerminalFeedReplayOptions {})
+    assert !gate.suppressing()
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert gate.suppressing()
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert !gate.suppressing()
+    assert terminal_feed_test_has_reply(run.dropped, "DA1") && run.replies.is_empty()
+    assert !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+    let live = terminal_feed_test_live(mut grid, "\x1b[c")
+    assert terminal_feed_test_has_reply(live.replies, "DA1")
+}
+
+test "terminal-feed-replay-queries: swallows OSC 52 clipboard reads and writes entirely during replay" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin(
+        "\x1b]52;c;?\x07\x1b]52;c;aGVsbG8=\x07",
+        TerminalFeedReplayOptions {},
+    )
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.replies.is_empty() && run.live_events.is_empty()
+    assert run.dropped.len() == 2 && run.dropped[0] == "clipboard" && run.dropped[1] == "clipboard"
+    let live_grid = vt.Terminal.new(24, 80)
+    let live = terminal_feed_test_live(mut live_grid, "\x1b]52;c;?\x07")
+    assert terminal_feed_test_clipboard_count(live.live_events) == 1
+    let write_grid = vt.Terminal.new(24, 80)
+    let write = terminal_feed_test_live(mut write_grid, "\x1b]52;c;aGVsbG8=\x07")
+    assert terminal_feed_test_clipboard_count(write.live_events) == 1
+}
+
+test "terminal-feed-replay: shows only live program status and answers live feature detection before DA1" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let query = "\x1b]7501;?\x1b\\"
+    let working = "\x1b]7501;state=working:id=build:app=compiler:progress=42\x07"
+    let _ = gate.begin("$working$query\x1b[c", TerminalFeedReplayOptions {})
+    let historical = terminal_feed_test_drain(mut gate, mut grid)
+    assert terminal_feed_test_program_status_count(historical.live_events) == 0
+    assert historical.replies.is_empty()
+    assert historical.dropped.len() == 3
+    let live = terminal_feed_test_live(mut grid, "$working$query\x1b[c")
+    assert terminal_feed_test_program_status_count(live.live_events) == 1
+    assert terminal_feed_test_has_reply(live.replies, "ProgramStatus")
+    assert terminal_feed_test_has_reply(live.replies, "DA1")
+    let _ = gate.begin("\x1b]7501;state=clear\x07$query", TerminalFeedReplayOptions {})
+    let cleared = terminal_feed_test_drain(mut gate, mut grid)
+    assert terminal_feed_test_program_status_count(cleared.live_events) == 0
+    assert cleared.replies.is_empty()
+    assert terminal_feed_replay_user_input(gate, query) == query
+    let live_query = terminal_feed_test_live(mut grid, query)
+    assert terminal_feed_test_has_reply(live_query.replies, "ProgramStatus")
+}
+
+test "terminal-feed-replay: suppresses real image-addon Kitty query replies during history replay" {
+    let live_grid = vt.Terminal.new(24, 80)
+    let query = "\x1b_Ga=q,i=42\x1b\\"
+    let live = terminal_feed_test_live(mut live_grid, query)
+    assert terminal_feed_test_has_reply(live.replies, "KittyGraphics")
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin(query, TerminalFeedReplayOptions {})
+    let replay = terminal_feed_test_drain(mut gate, mut grid)
+    assert replay.replies.is_empty()
+    assert terminal_feed_test_has_reply(replay.dropped, "KittyGraphics")
+}
+
+test "terminal-feed-replay: keeps async Kitty replies suppressed while allowing typing during decoding" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("\x1b_Ga=T,i=42;AAAA\x1b\\", TerminalFeedReplayOptions {})
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert gate.suppressing()
+    assert terminal_feed_replay_should_drop_reply(gate, "\x1b_Gi=42;OK\x1b\\")
+    assert terminal_feed_replay_should_drop_reply(gate, "\x1b_Gi=42,p=1;OK\x1b\\")
+    assert terminal_feed_replay_should_drop_reply(gate, "\x1b_Gi=42;EAWESOME:busy\x1b\\")
+    assert !terminal_feed_replay_should_drop_reply(gate, "typed while decoding")
+    assert !terminal_feed_replay_should_drop_reply(gate, "\x1b_Ga=q,i=42\x1b\\")
+    assert terminal_feed_replay_user_input(gate, "x") == "x"
+    let _ = terminal_feed_test_drain(mut gate, mut grid)
+    assert !terminal_feed_replay_should_drop_reply(gate, "\x1b_Gi=42;OK\x1b\\")
+}
+
+test "terminal-feed-replay: lets a live query queued before the replay reply and drops the replayed one" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let before = terminal_feed_test_live(mut grid, "\x1b[6n")
+    assert before.replies.len() == 1 && terminal_feed_test_has_reply(before.replies, "CPR-6")
+    let _ = gate.begin("historical\x1b[6n", TerminalFeedReplayOptions {})
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1 && run.replies.is_empty()
+    assert terminal_feed_test_has_reply(run.dropped, "CPR-6")
+    assert terminal_feed_test_lines(grid)[0] == "historical"
+}
+
+test "terminal-feed-replay: answers every reply family live but never lets the replayed reply reach the PTY" {
+    let names = [
+        "DA1", "DA1-param", "DA2", "XTVERSION", "DSR-5", "CPR-6", "DECXCPR",
+        "DECRQM-ANSI", "DECRQM-DEC", "KittyKeyboardQuery", "DECRQSS",
+    ]
+    let bytes = [
+        "\x1b[c", "\x1b[0c", "\x1b[>c", "\x1b[>q", "\x1b[5n", "\x1b[6n", "\x1b[?6n",
+        "\x1b[$$p", "\x1b[?$$p", "\x1b[?u", "\x1bP$$qm\x1b\\",
+    ]
+    for i in 0..names.len() {
+        let live_grid = vt.Terminal.new(24, 80)
+        let live = terminal_feed_test_live(mut live_grid, bytes[i])
+        assert terminal_feed_test_has_reply(live.replies, names[i])
+        let gate = TerminalFeedReplay.new()
+        let grid = vt.Terminal.new(24, 80)
+        let _ = gate.begin("frame${bytes[i]}", TerminalFeedReplayOptions {})
+        let run = terminal_feed_test_drain(mut gate, mut grid)
+        assert run.replies.is_empty()
+        assert terminal_feed_test_has_reply(run.dropped, names[i])
+        assert terminal_feed_test_contains(terminal_feed_test_lines(grid), "frame")
+        assert !terminal_feed_replay_should_drop_reply(gate, "\x1b[0n")
+    }
+}
+
+test "terminal-feed-replay: keeps live queries allowed in the same turn the replay completes" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("historical", TerminalFeedReplayOptions {})
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1 && run.dropped.is_empty()
+    let live = terminal_feed_test_live(mut grid, "live tail\x1b[6n")
+    assert live.replies.len() == 1 && terminal_feed_test_has_reply(live.replies, "CPR-6")
+    let lines = terminal_feed_test_lines(grid)
+    assert terminal_feed_test_contains(lines, "live tail")
+}
+
+test "terminal-feed-replay: wipes stale live text queued before the replay via the before-reset" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let before = terminal_feed_test_live(mut grid, "stale live text\x1b[6n")
+    assert terminal_feed_test_has_reply(before.replies, "CPR-6")
+    let _ = gate.begin("replayed", TerminalFeedReplayOptions { before_reset: true })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.replies.is_empty() && run.completed == 1
+    let lines = terminal_feed_test_lines(grid)
+    assert lines.len() == 1 && lines[0] == "replayed"
+}
+
+test "terminal-feed-replay: never completes a superseded session and wipes its queued replay" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("AAAA\x1b[5n", TerminalFeedReplayOptions {})
+    let .Some(barrier) = gate.step(mut grid) else { assert false; return }
+    assert barrier.suppressing
+    let _ = gate.begin("BBBB", TerminalFeedReplayOptions { before_reset: true })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1
+    assert terminal_feed_test_lines(grid)[0] == "BBBB"
+    assert terminal_feed_test_has_reply(run.dropped, "DSR-5") && run.replies.is_empty()
+}
+
+test "terminal-feed-replay: runs cancel cleanup after a queued replay parses and releases suppression" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("stale replay\x1b[5n", TerminalFeedReplayOptions {})
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert gate.suppressing()
+    assert gate.cancel(.Reset)
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 0 && run.cleanup_runs == 1 && run.cleanup_cols == 80
+    assert terminal_feed_test_has_reply(run.dropped, "DSR-5")
+    assert terminal_feed_test_lines(grid).is_empty()
+    assert !gate.suppressing()
+    let live = terminal_feed_test_live(mut grid, "\x1b[5n")
+    assert live.replies == ["\x1b[0n"]
+}
+
+test "terminal-feed-replay: ignores a cancel when no session is in flight" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    assert !gate.cancel(.Reset)
+    let _ = gate.begin("text", TerminalFeedReplayOptions {})
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1 && run.cleanup_runs == 0
+    assert terminal_feed_test_lines(grid)[0] == "text"
+}
+
+test "terminal-feed-replay: forwards user keystrokes typed during a pending replay" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("historical\x1b[5n", TerminalFeedReplayOptions {})
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert terminal_feed_replay_user_input(gate, "x") == "x"
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.replies.is_empty() && run.dropped == ["\x1b[0n"]
+}
+
+test "terminal-feed-replay: completes an empty replay inside the barrier" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("", TerminalFeedReplayOptions {})
+    let .Some(step) = gate.step(mut grid) else { assert false; return }
+    assert step.completed && gate.idle() && !gate.suppressing()
+}
+
+priv fn terminal_feed_test_bash_pre() -> str {
+    "\r\nThe default interactive shell is now zsh.\r\nTo update your account to use zsh, please run `chsh -s /bin/zsh`.\r\nFor more details, please visit https://support.apple.com/kb/HT208050.\r\n\x1b[?1034hnative-fixture:fixture-repo audit-user$ printf ' \r%s%s\\n' native-e2e-pty- first\r\nnative-e2e-pty-first\r\nnative-fixture:fixture-repo audit-user$ "
+}
+
+priv fn terminal_feed_test_bash_post() -> str {
+    "\r\x1b[Knative-fixture:fixture-repo audit-user$ printf '%s%s\\n' native-e2e-pty- second\r\nnative-e2e-pty-second\r\nnative-fixture:fixture-repo audit-user$ "
+}
+
+priv fn terminal_feed_test_wrapped(grid: vt.Terminal) -> u64 {
+    let wrapped = 0u64
+    for i in 0..grid.rows() { if grid.row_wrapped(i) { wrapped += 1 } }
+    wrapped
+}
+
+test "terminal-feed-replay: replays recorded-width spans so wrapped echo stays ordered then restores viewport" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: terminal_feed_test_bash_pre(), columns: 48 },
+        TerminalFeedReplaySegment { data: terminal_feed_test_bash_post(), columns: 100 },
+    ], TerminalFeedReplayOptions {})
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1 && run.dropped.is_empty()
+    let expected = [
+        "native-fixture:fixture-repo audit-user$ printf '%s%s\\n' native-e2e-pty- first",
+        "native-e2e-pty-first",
+        "native-fixture:fixture-repo audit-user$ printf '%s%s\\n' native-e2e-pty- second",
+        "native-e2e-pty-second",
+        "native-fixture:fixture-repo audit-user$",
+    ]
+    let lines = terminal_feed_test_lines(grid)
+    assert lines.len() >= 5
+    for i in 0..5 {
+        assert lines[lines.len() - 5 + i] == expected[i]
+    }
+    assert grid.cols() == 100 && grid.rows() == 24
+    assert !gate.replaying_at_recorded_columns() && !gate.suppressing()
+    let flat_gate = TerminalFeedReplay.new()
+    let flat = vt.Terminal.new(24, 100)
+    let _ = flat_gate.begin_segments([
+        TerminalFeedReplaySegment { data: "${terminal_feed_test_bash_pre()}${terminal_feed_test_bash_post()}" },
+    ], TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut flat_gate, mut flat)
+    let flat_lines = terminal_feed_test_lines(flat)
+    let matches = flat_lines.len() >= 5 && flat_lines[flat_lines.len() - 5] == expected[0]
+    assert !matches
+    let joined = std.text.join(flat_lines, "\n")
+    assert joined.contains("firstudit-user")
+}
+
+test "terminal-feed-replay: suppresses historical replies across width spans while live queries still answer" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "row one\x1b[6n", columns: 48 },
+        TerminalFeedReplaySegment { data: "\r\nrow two\x1b[6n", columns: 100 },
+    ], TerminalFeedReplayOptions {})
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.replies.is_empty() && run.dropped.len() == 2
+    for item in run.dropped { assert terminal_feed_test_item_matches(item, "CPR-6") }
+    let live = terminal_feed_test_live(mut grid, "\x1b[6n")
+    assert live.replies.len() == 1 && terminal_feed_test_has_reply(live.replies, "CPR-6")
+    assert grid.cols() == 100 && !gate.replaying_at_recorded_columns()
+}
+
+test "terminal-feed-replay: reports replayingAtRecordedColumns and span width while a replay is in flight" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "narrow\x1b[Z", columns: 48 },
+        TerminalFeedReplaySegment { data: "wide", columns: 100 },
+    ], TerminalFeedReplayOptions {})
+    let .Some(barrier) = gate.step(mut grid) else { assert false; return }
+    assert grid.cols() == 48 && gate.replaying_at_recorded_columns()
+    assert !barrier.completed && barrier.suppressing
+    let .Some(span) = gate.step(mut grid) else { assert false; return }
+    assert !span.completed && gate.replaying_at_recorded_columns() && grid.cols() == 48
+    let rest = terminal_feed_test_drain(mut gate, mut grid)
+    assert rest.completed == 1
+    assert grid.cols() == 100 && !gate.replaying_at_recorded_columns()
+    assert terminal_feed_test_contains(terminal_feed_test_lines(grid), "wide")
+}
+
+test "terminal-feed-replay: never parses pending spans of a superseded geometry replay and restores dimensions" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "OLD\x1b[Z", columns: 48 },
+        TerminalFeedReplaySegment { data: "STALE-SUFFIX\x1b[6n", columns: 100 },
+    ], TerminalFeedReplayOptions {})
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert grid.cols() == 48 && gate.replaying_at_recorded_columns()
+    let _ = gate.begin("replacement", TerminalFeedReplayOptions { before_reset: true })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1 && run.dropped.is_empty()
+    assert grid.cols() == 100 && !gate.replaying_at_recorded_columns()
+    let joined = std.text.join(terminal_feed_test_lines(grid), "\n")
+    assert joined.contains("replacement") && !joined.contains("STALE-SUFFIX")
+}
+
+test "terminal-feed-replay: restores recorded-width geometry before a cancelled replay's cleanup runs" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "OLD\x1b[Z", columns: 48 },
+        TerminalFeedReplaySegment { data: "NEVER", columns: 100 },
+    ], TerminalFeedReplayOptions {})
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert grid.cols() == 48
+    assert gate.cancel(.Notify)
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 0 && run.cleanup_runs == 1 && run.cleanup_cols == 100
+    assert grid.cols() == 100 && !gate.replaying_at_recorded_columns()
+    let joined = std.text.join(terminal_feed_test_lines(grid), "\n")
+    assert joined.contains("OLD") && !joined.contains("NEVER")
+}
+
+test "terminal-feed-replay: parses a span without columns at the initial viewport width after a known span" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let wide = "x".repeat(60)
+    wide.push("\r\n")
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "narrow\r\n", columns: 48 },
+        TerminalFeedReplaySegment { data: wide },
+    ], TerminalFeedReplayOptions {})
+    let _ = terminal_feed_test_drain(mut gate, mut grid)
+    let lines = terminal_feed_test_lines(grid)
+    assert lines.contains("narrow") && lines.contains("x".repeat(60))
+    assert terminal_feed_test_wrapped(grid) == 0
+    assert grid.cols() == 100
+}
+
+test "terminal-feed-replay: answers a DA1 in the live suffix and drops one in the historical prefix" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let historical = "hist\x1b[0c"
+    let _ = gate.begin("${historical}live\x1b[0c", TerminalFeedReplayOptions {
+        replies_from: .Some(protocol.utf16_len(historical))
+    })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert terminal_feed_test_has_reply(run.dropped, "DA1")
+    assert run.dropped.len() == 1 && run.replies.len() == 1 && terminal_feed_test_has_reply(run.replies, "DA1")
+    assert terminal_feed_test_lines(grid)[0] == "histlive"
+    assert !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+}
+
+test "terminal-feed-replay: answers a DA1 at repliesFromOffset 0" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("\x1b[0c", TerminalFeedReplayOptions { replies_from: .Some(0) })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.replies.len() == 1 && terminal_feed_test_has_reply(run.replies, "DA1")
+    assert run.dropped.is_empty()
+}
+
+test "terminal-feed-replay: answers only the suffix query when a segment straddles repliesFromOffset and restores width" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 100)
+    let historical = "first\x1b[0csecond"
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "${historical}\x1b[0c", columns: 48 },
+        TerminalFeedReplaySegment { data: "third", columns: 100 },
+    ], TerminalFeedReplayOptions { replies_from: .Some(protocol.utf16_len(historical)) })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.dropped.len() == 1 && run.replies.len() == 1
+    assert terminal_feed_test_has_reply(run.dropped, "DA1") && terminal_feed_test_has_reply(run.replies, "DA1")
+    assert std.text.join(terminal_feed_test_lines(grid), "\n").contains("firstsecondthird")
+    assert grid.cols() == 100 && grid.rows() == 24
+    assert !gate.replaying_at_recorded_columns() && !gate.suppressing()
+}
+
+test "terminal-feed-replay: never answers a live suffix when cancelled before the barrier" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("hist\x1b[0c", TerminalFeedReplayOptions {
+        replies_from: .Some(4), before_reset: false
+    })
+    assert gate.cancel(.None)
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 0 && run.replies.is_empty() && run.dropped.is_empty()
+}
+
+test "terminal-feed-replay: never answers a live suffix when cancelled while the historical prefix parses" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let historical = "stale\x1b[Z\x1b[0c"
+    let _ = gate.begin("${historical}LIVE\x1b[0c", TerminalFeedReplayOptions {
+        replies_from: .Some(protocol.utf16_len(historical))
+    })
+    let run = TfReplayRun {}
+    let .Some(step1) = gate.step(mut grid) else { assert false; return }
+    terminal_feed_test_take(mut run, move step1)
+    let .Some(step2) = gate.step(mut grid) else { assert false; return }
+    terminal_feed_test_take(mut run, move step2)
+    assert gate.cancel(.Reset)
+    while gate.step(mut grid) is .Some(step) {
+        terminal_feed_test_take(mut run, move step)
+    }
+    assert run.completed == 0 && run.replies.is_empty()
+    assert run.dropped.len() == 2 && run.cleanup_runs == 1
+    assert !gate.suppressing() && !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+    let live = terminal_feed_test_live(mut grid, "\x1b[0c")
+    assert live.replies.len() == 1
+}
+
+test "terminal-feed-replay: never answers a live suffix of a superseded session" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let historical = "AAAA\x1b[Z\x1b[0c"
+    let _ = gate.begin("${historical}OLDLIVE\x1b[0c", TerminalFeedReplayOptions {
+        replies_from: .Some(protocol.utf16_len(historical))
+    })
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    let _ = gate.begin("BBBB", TerminalFeedReplayOptions { before_reset: true })
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 1 && run.replies.is_empty()
+    assert run.dropped.len() == 2
+    assert terminal_feed_test_lines(grid)[0].contains("BBBB")
+    assert !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+}
+
+test "terminal-feed-replay: never answers an all-live replay cancelled after the barrier" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("\x1b[Z\x1b[0c", TerminalFeedReplayOptions { replies_from: .Some(0) })
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert !gate.suppressing()
+    assert gate.cancel(.None)
+    assert gate.suppressing()
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 0 && run.replies.is_empty() && run.dropped.len() == 1
+    assert !gate.suppressing() && !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+}
+
+test "terminal-feed-replay: never answers an all-live segment replay cancelled after the barrier" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin_segments([
+        TerminalFeedReplaySegment { data: "\x1b[Z\x1b[0c" },
+    ], TerminalFeedReplayOptions { replies_from: .Some(0) })
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert !gate.suppressing()
+    assert gate.cancel(.None)
+    assert gate.suppressing()
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 0 && run.replies.is_empty() && run.dropped.len() == 1
+    assert !gate.suppressing() && !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+}
+
+test "terminal-feed-replay: never answers a live suffix cancelled after the historical prefix released suppression" {
+    let gate = TerminalFeedReplay.new()
+    let grid = vt.Terminal.new(24, 80)
+    let _ = gate.begin("hist\x1b[Z\x1b[0c", TerminalFeedReplayOptions { replies_from: .Some(4) })
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    let .Some(ignored_step) = gate.step(mut grid) else { assert false; return }
+    assert !gate.suppressing()
+    assert gate.cancel(.None)
+    assert gate.suppressing()
+    let run = terminal_feed_test_drain(mut gate, mut grid)
+    assert run.completed == 0 && run.replies.is_empty() && run.dropped.len() == 1
+    assert !gate.suppressing() && !terminal_feed_replay_should_drop_reply(gate, "\x1b[?1;2c")
+}
+
+test "a replayed window operation restores the title without leaking a private cursor report" {
+    let gate=TerminalFeedReplay.new()
+    let grid=vt.Terminal.new(24,80)
+    let _=gate.begin("\x1b]0;FIRST\x07\x1b[22;0t\x1b]0;SECOND\x07\x1b[23;0t\x1b[?6n",TerminalFeedReplayOptions {})
+    let run=terminal_feed_test_drain(mut gate,mut grid)
+    let titles:Vec<str>=[]
+    for event in run.live_events {
+        if event is .Title(title) {titles.push(title.clone())}
+    }
+    assert titles==["FIRST","SECOND","FIRST"]
+    assert grid.title()=="FIRST" && grid.icon_title()=="FIRST"
+    assert run.replies.is_empty() && run.dropped==["\x1b[?1;1R"]
+}
+
+test "private cursor requests and title restores cross network boundaries without matching text payloads" {
+    let t=Tape.open("s","")
+    for chunk in ["\x1b]0;WINDOW\x07\x1b[22;","2t\x1b]0;CHANGED\x07\x1b[23;2","t\x1b[3;9H\x1b[?6","n"] {
+        let input=protocol.TerminalFrame {id:"s",data:chunk.clone(),end:protocol.utf16_len(chunk)}
+        assert t.apply(move input)==.Append
+    }
+    assert t.grid.title()=="WINDOW" && t.grid.icon_title()=="CHANGED"
+    assert t.replies=="\x1b[?3;9R"
+    let literal="\x1b]2;not a query [?6n [22;0t\x07\x1b[?6\x18n"
+    assert t.apply(protocol.TerminalFrame {id:"s",data:literal.clone(),end:protocol.utf16_len(literal)})==.Append
+    assert t.replies=="\x1b[?3;9R"
+}

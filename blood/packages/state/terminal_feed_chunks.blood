@@ -1,0 +1,156 @@
+namespace state
+
+priv fn terminal_columns_json(changes:[TerminalFeedColumnChange]) -> str {
+    let out="["
+    for change in changes {
+        if out.len()>1 {out.push(",")}
+        out.push("{\"fromCursor\":${change.from_cursor},\"columns\":")
+        if change.columns is .Some(cols) {out.push("$cols")} else {out.push("null")}
+        out.push("}")
+    }
+    out.push("]")
+    move out
+}
+
+fn terminal_feed_handle_chunk(
+    mut f: TerminalFeed,
+    move frame: protocol.TerminalFrame,
+) -> Vec<TerminalFeedEffect> {
+    let effects: Vec<TerminalFeedEffect> = []
+    if !f.awaiting_baseline { return effects }
+    f.baseline_progress += 1
+    let data = frame.data.clone()
+    let generation = frame.generation.clone()
+    let start = frame.start
+    let end = frame.end
+    let index = frame.index
+    let count = frame.count
+    let resume = frame.resume
+    let replies = frame.replies
+    let running = frame.running
+    let cols = frame.cols
+    let rows = frame.rows
+    let width = frame.width
+    let boundaries = terminal_feed_parse_boundaries(frame.boundaries)
+    if !f.assembly_active {
+        if index != 0 || count == 0 || index >= count { return terminal_feed_resync(mut f) }
+        f.assembly_active = true
+        f.assembly_generation = generation.clone()
+        f.assembly_from = start
+        f.assembly_to = end
+        f.assembly_expected = 1
+        f.assembly_count = count
+        f.assembly_resume = resume
+        f.assembly_data = data.clone()
+        f.assembly_units = protocol.utf16_len(data)
+        f.assembly_replies = replies
+        f.assembly_cols = cols
+        f.assembly_rows = rows
+        f.assembly_columns.clear()
+        if !data.is_empty() { terminal_feed_columns_record(mut f.assembly_columns, start, end, width) }
+        f.assembly_boundaries.clear()
+        terminal_feed_boundaries_append(mut f.assembly_boundaries, boundaries.clone())
+    } else {
+        if index < f.assembly_expected { return effects }
+        if index != f.assembly_expected || count != f.assembly_count || generation != f.assembly_generation ||
+            start != f.assembly_to || resume != f.assembly_resume {
+            terminal_feed_clear_assembly(mut f)
+            return terminal_feed_resync(mut f)
+        }
+        f.assembly_expected += 1
+        f.assembly_to = end
+        f.assembly_data.push(data.clone())
+        f.assembly_units += protocol.utf16_len(data)
+        f.assembly_replies = replies
+        f.assembly_cols = cols
+        f.assembly_rows = rows
+        if !data.is_empty() { terminal_feed_columns_record(mut f.assembly_columns, start, end, width) }
+        terminal_feed_boundaries_append(mut f.assembly_boundaries, boundaries.clone())
+    }
+    terminal_feed_ack(mut f, frame.clone(), mut effects)
+    if index + 1 < count {
+        if f.assembly_units > f.limits.cache_units {
+            terminal_feed_clear_assembly(mut f)
+            let resync = terminal_feed_resync(mut f)
+            for effect in resync { effects.push(effect.clone()) }
+            return effects
+        }
+        return effects
+    }
+    let gen = f.assembly_generation.clone()
+    let from = f.assembly_from
+    let to = f.assembly_to
+    let resume_served = f.assembly_resume
+    let data = std.mem.replace(mut f.assembly_data,"")
+    let replies_final = f.assembly_replies
+    let asm_cols = f.assembly_cols
+    let asm_rows = f.assembly_rows
+    let asm_columns = f.assembly_columns.clone()
+    let asm_boundaries = f.assembly_boundaries.clone()
+    terminal_feed_clear_assembly(mut f)
+    if resume_served {
+        if !f.cache_valid || f.cache_generation.is_empty() || f.cache_generation != gen ||
+            f.cache_cursor != from {
+            let resync = terminal_feed_resync(mut f)
+            for effect in resync { effects.push(effect.clone()) }
+            return effects
+        }
+    }
+    // Keep an incomplete v2 baseline out of both the emulator and the
+    // displayed row cache. Publishing partial bytes corrupts a later resume.
+    let stamp=terminal_feed_columns_snapshot(asm_columns,from,to)
+    let history=if terminal_feed_columns_known(stamp) {terminal_columns_json(stamp)} else {""}
+    let installed=f.tape.apply(protocol.TerminalFrame {
+        id:f.id.clone(), watch:f.watch_id.clone(), version:2, baseline:true, resume:resume_served
+        start:from, end:to, data:data.clone(), generation:gen.clone(), cols:asm_cols,rows:asm_rows,
+        replies:std.num.clamp(replies_final,from,to), running, history
+    })
+    if installed!=.Replace && installed!=.Append {
+        let again=terminal_feed_resync(mut f)
+        effects.append_cloned(again)
+        return effects
+    }
+    let previous_valid = f.cache_valid
+    let previous_gen = f.cache_generation.clone()
+    let previous_cursor = f.cache_cursor
+    if resume_served {
+        let before = f.cache_data.clone()
+        let combined = "$before$data"
+        let (kept, trimmed) = terminal_feed_trim_front(combined, f.limits.cache_units)
+        f.cache_data = kept
+        f.cache_units = protocol.utf16_len(f.cache_data)
+        f.cache_from += trimmed
+        f.cache_cursor = to
+        f.cache_generation = gen.clone()
+        f.cache_running = running
+        f.cache_valid = true
+        f.cache_cols = asm_cols
+        f.cache_rows = asm_rows
+        for i in 0..asm_columns.len() {
+            let span = asm_columns[i]
+            terminal_feed_columns_record(mut f.cache_columns, span.from_cursor, span.to_cursor, span.columns)
+        }
+        terminal_feed_boundaries_append(mut f.cache_boundaries, asm_boundaries.clone())
+    } else {
+        terminal_feed_set_cache(mut f, data, from, to, gen.clone(), running)
+        f.cache_cols = asm_cols
+        f.cache_rows = asm_rows
+        f.cache_columns.clear()
+        for i in 0..asm_columns.len() {
+            let span = asm_columns[i]
+            terminal_feed_columns_record(mut f.cache_columns, span.from_cursor, span.to_cursor, span.columns)
+        }
+        f.cache_boundaries.clear()
+        terminal_feed_boundaries_append(mut f.cache_boundaries, asm_boundaries.clone())
+    }
+    f.awaiting_baseline = false
+    f.retry_attempt = 0
+    f.retrying = false
+    let progressed = !gen.is_empty() &&
+        (!previous_valid || previous_gen != gen || to > previous_cursor)
+    if progressed { f.resyncs = 0 }
+    let replies_from: Option<u64> = if replies_final < to { .Some(replies_final) } else { .None }
+    effects.push(.Snapshot(terminal_feed_make_snapshot(f, true, replies_from)))
+    terminal_feed_flush_pending(mut f, mut effects)
+    effects
+}

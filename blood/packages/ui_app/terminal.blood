@@ -165,7 +165,7 @@ pub fn Model.fit_terminal(mut s: Model, scene: ui.Scene<Msg>) {
     let cols = std.f32.clamp(bounds.w / cell.advance, 20.0, 400.0).to_u64()
     let rows = std.f32.clamp(bounds.h / cell.height, 5.0, 200.0).to_u64()
     let changed = for pane in s.connection.terminals {
-        if pane.id == s.connection.active_terminal { break pane.ready && (pane.size_cols != cols || pane.size_rows != rows) }
+        if pane.id == s.connection.active_terminal { break pane.tape.ready && (pane.tape.size_cols != cols || pane.tape.size_rows != rows) }
     } else { false }
     if changed {
         let id = s.connection.active_terminal.clone()

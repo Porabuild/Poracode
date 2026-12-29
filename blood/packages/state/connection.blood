@@ -29,7 +29,7 @@ pub struct Connection {
     pub tools: protocol.ToolCatalog = protocol.ToolCatalog {}
     priv advice: Option<PresentationRead> = .None
     pub mirror: Mirror = Mirror {}
-    pub terminals: Vec<Tape> = []
+    pub terminals: Vec<TerminalFeed> = []
     pub active_terminal: str = ""
     priv frames: Vec<protocol.Request> = []
     priv frame_bytes: u64 = 0
@@ -312,7 +312,13 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
     if !leaf.is_empty() && s.pin.is_empty() { s.pin = leaf.clone() }
     s.last_status = code
     if op == "terminal-write" {
+        // A routed write has a JSON receipt. A pane write uses its input
+        // queue. Neither may be submitted again after an ambiguous failure.
         s.active = .None
+        if s.complete_json(serial,code,data) {
+            s.jobs.retain {job=>!job.discarded || !job.completed}
+            return
+        }
         let accepted = code == 200 && (std.json.Cursor.new(data).bool_or("ok", false) ?? false)
         let _ = s.input_result(serial, accepted)
         return
@@ -403,7 +409,7 @@ fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,
             s.host_id = host.id.clone()
             s.label = host.label.clone()
             s.scopes = protocol.known_scopes(host.scopes)
-            s.supports_input = host.terminal_input
+            s.supports_input = protocol.terminal_feed_capabilities(host).terminal_input
             s.bounded = host.bounded
             if s.contract is .Some(graph) && !host.tool_presentation.is_empty() {
                 let read: Option<protocol.ToolCatalog> = try graph.tool_catalog(host.tool_presentation)
@@ -535,10 +541,11 @@ fn Connection.finish_response(mut s:Connection,op:str,path:str,move started:str,
 pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rejection } {
     if s.grant.access.is_empty() { fail .Grant }
     for pane in mut s.terminals {
-        pane.input.stop(false)
-        if pane.input.writing != 0 {
-            let serial = pane.input.writing
-            pane.input.finish(serial, false)
+        let _=pane.close_connection()
+        pane.tape.input.stop(false)
+        if pane.tape.input.writing != 0 {
+            let serial = pane.tape.input.writing
+            pane.tape.input.finish(serial, false)
         }
     }
     s.frames.clear()

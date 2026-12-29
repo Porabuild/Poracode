@@ -1,0 +1,794 @@
+/// Run-action terminal lifecycle: project action tabs, prompt-gated command
+/// writes, OSC completion parsing, retained output and stop/restart races.
+/// The controller emits shell-only effects (`StartShell`, `WriteShell`,
+/// `CloseShell`, `ToastDanger`) and never executes a command itself.
+namespace state
+
+pub const TERMINAL_TABS_PROMPT_QUIET_MS: u64 = 250
+pub const TERMINAL_TABS_PROMPT_QUERY_MS: u64 = 12000
+pub const TERMINAL_TABS_ACTION_OUTPUT_TAIL_LIMIT: u64 = 100000
+
+pub struct TerminalTabsOutputEntry {
+    pub shell_id: str = ""
+    pub log: TerminalTabsOutput = TerminalTabsOutput {}
+}
+
+/// Prompt-readiness gate: OSC 133/633 prompt-end is immediately ready; a
+/// login shell's unanswered device/cursor query holds for the long fallback;
+/// ordinary prompt text is ready after the quiet period.
+pub struct TerminalTabsPromptGate {
+    pub carry: str = ""
+    pub buffer: str = ""
+    pub delay_ms: u64 = TERMINAL_TABS_PROMPT_QUIET_MS
+}
+
+@derive(Copy, Eq)
+pub enum TerminalTabsPromptPush { Ready, Pending }
+
+/// OSC 777 completion marker scanner with bounded split-frame carry.
+pub struct TerminalTabsCompletionParser {
+    pub marker: str = ""
+    pub carry: str = ""
+    pub carry_limit: u64 = 0
+}
+
+pub struct TerminalTabsScriptSession {
+    pub script_id: u64 = 0
+    pub completion_token: str = ""
+    pub prompt: TerminalTabsPromptGate = TerminalTabsPromptGate {}
+    pub completion: TerminalTabsCompletionParser = TerminalTabsCompletionParser {}
+    pub armed: bool = true
+    pub scheduled: bool = false
+    pub due_ms: u64 = 0
+    pub disposed: bool = false
+    pub completed: bool = false
+    pub observed_spawn_reset: bool = false
+    pub write_data: str = ""
+}
+
+pub struct TerminalTabsActionRun {
+    pub shell_id: str = ""
+    pub run_token: u64 = 0
+    pub label: str = ""
+    pub command: str = ""
+    pub location_kind: str = ""
+    pub remote_server_id: str = ""
+    pub start_request: u64 = 0
+    pub eager_token: u64 = 0
+    pub start_pending: bool = true
+    pub script: Option<TerminalTabsScriptSession> = .None
+}
+
+pub struct TerminalTabsPendingShow {
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+}
+
+pub struct TerminalTabsActionState {
+    pub runs: Vec<TerminalTabsActionRun> = []
+    pub outputs: Vec<TerminalTabsOutputEntry> = []
+    pub pending_shows: Vec<TerminalTabsPendingShow> = []
+    pub next_run_token: u64 = 0
+    pub next_script_id: u64 = 0
+    pub next_request: u64 = 0
+    pub completion_seed: str = "local"
+}
+
+@derive(Copy)
+pub struct TerminalTabsActionSettings {
+    pub auto_show_terminal_panel: bool = false
+    pub settings_hydrated: bool = true
+}
+
+pub struct TerminalTabsRunStartResult {
+    pub started: bool = false
+    pub created_tab: bool = false
+    pub tab_id: str = ""
+    pub run_token: u64 = 0
+    pub start_request: u64 = 0
+}
+
+pub struct TerminalTabsActionStartResult {
+    pub settled: bool = false
+    pub success: bool = false
+    pub current: bool = false
+    pub shell_id: str = ""
+    pub tab_id: str = ""
+}
+
+pub fn terminal_tabs_actions_new() -> TerminalTabsActionState { TerminalTabsActionState {} }
+
+/// Combined client-owned terminal tab controller for callers that want one
+/// state value; store-level functions remain usable on each field alone.
+pub struct TerminalTabsController {
+    pub dev: TerminalTabsDevState = TerminalTabsDevState {}
+    pub global: TerminalTabsGlobalState = TerminalTabsGlobalState {}
+    pub launches: TerminalTabsLaunchRegistry = TerminalTabsLaunchRegistry {}
+    pub actions: TerminalTabsActionState = TerminalTabsActionState {}
+}
+
+pub fn terminal_tabs_controller_new() -> TerminalTabsController { TerminalTabsController {} }
+
+fn tt_run_index(runs: Vec<TerminalTabsActionRun>, shell_id: str) -> Option<u64> {
+    for i in 0..runs.len() {
+        if runs[i].shell_id == shell_id { return .Some(i) }
+    }
+    .None
+}
+
+fn tt_run_request_index(runs: Vec<TerminalTabsActionRun>, request: u64) -> Option<u64> {
+    for i in 0..runs.len() {
+        if runs[i].start_request == request && runs[i].start_pending { return .Some(i) }
+    }
+    .None
+}
+
+fn tt_output_index(outputs: Vec<TerminalTabsOutputEntry>, shell_id: str) -> Option<u64> {
+    for i in 0..outputs.len() {
+        if outputs[i].shell_id == shell_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Append raw PTY bytes to a shell's retained action output.
+pub fn terminal_tabs_actions_append_output(mut actions: TerminalTabsActionState, shell_id: str, data: str) {
+    if data.is_empty() { return }
+    if tt_output_index(actions.outputs, shell_id) is .Some(index) {
+        terminal_tabs_output_append(mut actions.outputs[index].log, data)
+        return
+    }
+    let log = TerminalTabsOutput {}
+    terminal_tabs_output_append(mut log, data)
+    actions.outputs.push(TerminalTabsOutputEntry { shell_id: shell_id.clone(), log: move log })
+}
+
+/// Clear one shell's retained output (rerun/stop/reset).
+pub fn terminal_tabs_actions_clear_output(mut actions: TerminalTabsActionState, shell_id: str) {
+    if tt_output_index(actions.outputs, shell_id) is .Some(index) {
+        let _ = actions.outputs.try_remove(index)
+    }
+}
+
+/// Read the newest `limit_units` UTF-16 units of retained output.
+pub fn terminal_tabs_actions_output_tail(actions: TerminalTabsActionState, shell_id: str, limit_units: u64) -> str {
+    let .Some(index) = tt_output_index(actions.outputs, shell_id) else { return "" }
+    terminal_tabs_output_read_tail(actions.outputs[index].log, limit_units)
+}
+
+/// Dispose the routed action session for a shell without removing the tab or
+/// its retained output (clearEagerShellStart / tab close / exit).
+pub fn terminal_tabs_actions_dispose_shell(mut actions: TerminalTabsActionState, shell_id: str) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let _ = actions.runs.try_remove(index)
+    true
+}
+
+fn tt_script_lines(script: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i <= script.len() {
+        let at_end = i == script.len()
+        let is_break = !at_end && script.byte(i) == 10
+        if at_end || is_break {
+            let mut_end = i
+            if mut_end > start && script.byte(mut_end - 1) == 13 { mut_end -= 1 }
+            let raw = script[start..mut_end].clone()
+            let line = protocol.trim_js(raw)
+            if !line.is_empty() && !line.starts_with("#") { lines.push(line) }
+            if at_end { break }
+            i = i + 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    move lines
+}
+
+/// Trim, drop blank and comment-only lines, preserving order.
+pub fn terminal_tabs_normalize_script_lines(script: str) -> Vec<str> {
+    tt_script_lines(script)
+}
+
+/// Normalize a shell script into a single `&&` chain.
+pub fn terminal_tabs_normalize_script(script: str) -> str {
+    std.text.join(tt_script_lines(script), " && ")
+}
+
+/// Append the shell-correct exit-on-success tail (`&& exit` for POSIX/WSL,
+/// PowerShell conditional for native Windows).
+pub fn terminal_tabs_append_exit_on_success(command: str, location_kind: str) -> str {
+    if location_kind == "windows" { return "$command; if ($?) { exit }" }
+    "$command && exit"
+}
+
+/// Build a normalized script with the exit-on-success tail; blank scripts
+/// return an empty command.
+pub fn terminal_tabs_build_script_with_exit_on_success(script: str, location_kind: str) -> str {
+    let lines = tt_script_lines(script)
+    if lines.is_empty() { return "" }
+    if location_kind == "windows" {
+        let tail = "exit"
+        for n in 0..lines.len() {
+            let index = lines.len() - 1 - n
+            tail = "${lines[index]}; if ($?) { $tail }"
+        }
+        return move tail
+    }
+    let joined = std.text.join(lines, " && ")
+    terminal_tabs_append_exit_on_success(joined, location_kind)
+}
+
+fn tt_quote_posix_shell_arg(value: str) -> str {
+    let out = "'"
+    out.push(value.replace("'", "'\\''"))
+    out.push("'")
+    move out
+}
+
+/// Build the command with an OSC 777 completion marker carrying the exit code.
+/// Windows chains are guarded in try/catch/finally so terminating errors still
+/// emit the marker; POSIX/WSL chains hand bookkeeping to bash and exit only on
+/// success while leaving failures open for inspection.
+pub fn terminal_tabs_build_completion_script(script: str, location_kind: str, token: str) -> str {
+    let lines = tt_script_lines(script)
+    if lines.is_empty() { return "" }
+    if location_kind == "windows" {
+        let guarded = r#"$poracodeSetupSucceeded = $true"#
+        for n in 0..lines.len() {
+            let index = lines.len() - 1 - n
+            guarded = "${lines[index]}; if ($?) { $guarded }"
+        }
+        let out = r#"$poracodeSetupSucceeded = $false; $global:LASTEXITCODE = 0; try { "#
+        out.push(guarded)
+        out.push(r#" } catch { $_ | Out-String | Write-Host -NoNewline } finally { $poracodeSetupExitCode = if ($poracodeSetupSucceeded) { 0 } elseif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }; Write-Host "$([char]27)]777;poracode-shell-complete=__TOKEN__:$poracodeSetupExitCode$([char]7)" -NoNewline }; if ($poracodeSetupSucceeded) { exit }"#)
+        return out.replace("__TOKEN__", token)
+    }
+    let body = "command bash -c "
+    let inner = r#"trap '__poracode_setup_exit=$?; printf "\033]777;poracode-shell-complete=__TOKEN__:%s\007" "$__poracode_setup_exit"' EXIT; "#
+    let bash_command = inner.replace("__TOKEN__", token)
+    bash_command.push("; ")
+    bash_command.push(std.text.join(lines, " && "))
+    body.push(tt_quote_posix_shell_arg(bash_command))
+    body.push(" && exit")
+    move body
+}
+
+// ---- prompt readiness gate ----
+
+const TERMINAL_TABS_MAX_OSC_CARRY: u64 = 65536
+
+fn tt_find_from_fallback(text: str, needle: str, from: u64) -> u64 {
+    if from >= text.len() { return text.len() }
+    text.find_from(needle, from) ?? text.len()
+}
+
+/// Find prompt-end OSC 133/633 markers and preserve a trailing incomplete OSC
+/// across PTY chunks. Returns `(carry_out, prompt_end_seen)`.
+fn tt_osc_prompt_end(carry_in: str, chunk: str) -> (str, bool) {
+    let carry = if carry_in.len() > TERMINAL_TABS_MAX_OSC_CARRY { "" } else { carry_in.clone() }
+    let combined = carry.clone()
+    combined.push(chunk)
+    let ready = false
+    let i = 0u64
+    while i < combined.len() {
+        let esc = tt_find_from_fallback(combined, "\x1b]", i)
+        if esc + 2 > combined.len() { break }
+        let term_end = 0u64
+        let stop = esc + 2
+        while stop < combined.len() {
+            let b = combined.byte(stop)
+            if b == 7 { term_end = stop + 1; break }
+            if b == 27 {
+                if stop + 1 < combined.len() && combined.byte(stop + 1) == 92 { term_end = stop + 2 }
+                break
+            }
+            stop += 1
+        }
+        if term_end == 0 {
+            i = esc + 2
+            continue
+        }
+        let content = combined[esc + 2..stop]
+        if content.starts_with("133;") || content.starts_with("633;") {
+            let body = content[4..content.len()]
+            let semi = body.find(";") ?? body.len()
+            if body[0..semi] == "B" { ready = true }
+        }
+        i = term_end
+    }
+    let carry_out = ""
+    if !combined.is_empty() {
+        let last = std.text.rfind(combined, "\x1b]") ?? combined.len()
+        if last < combined.len() {
+            let tail = combined[last..combined.len()]
+            let no_bel = !tail.contains("\x07")
+            let after = tail[2..tail.len()]
+            let head = if after.starts_with("133;") || after.starts_with("633;") ||
+                after.starts_with("0;") || after.starts_with("1;") || after.starts_with("2;") ||
+                after.starts_with("9;") || after.starts_with("99;") || after.starts_with("777;") ||
+                after.starts_with("7501;") { true } else { false }
+            if head && no_bel && !tail.contains("\x1b\\") {
+                // A trailing lone ESC that begins ST is still incomplete.
+                carry_out = tail.clone()
+                if carry_out.len() > TERMINAL_TABS_MAX_OSC_CARRY { carry_out = "" }
+            }
+        }
+    }
+    (move carry_out, ready)
+}
+
+fn tt_strip_trailing_incomplete_escape(buffer: str) -> str {
+    if buffer.is_empty() { return "" }
+    let last = std.text.rfind(buffer, "\x1b") ?? buffer.len()
+    if last >= buffer.len() { return buffer.clone() }
+    let tail = buffer[last..buffer.len()]
+    if tail.len() == 1 { return buffer[0..last].clone() }
+    if tail.len() >= 2 {
+        let second = tail.byte(1)
+        if second == 91 {
+            let mut_at = 2u64
+            while mut_at < tail.len() && tail.byte(mut_at) >= 48 && tail.byte(mut_at) <= 63 { mut_at += 1 }
+            while mut_at < tail.len() && tail.byte(mut_at) >= 32 && tail.byte(mut_at) <= 47 { mut_at += 1 }
+            if mut_at == tail.len() { return buffer[0..last].clone() }
+            return buffer.clone()
+        }
+        if second == 93 {
+            let after = tail[2..tail.len()]
+            if after.contains("\x07") { return buffer.clone() }
+            let esc_at = after.find("\x1b") ?? after.len()
+            if esc_at < after.len() && esc_at + 1 >= after.len() { return buffer[0..last].clone() }
+            if esc_at >= after.len() { return buffer[0..last].clone() }
+            return buffer.clone()
+        }
+    }
+    buffer.clone()
+}
+
+fn tt_prompt_query_unanswered(buffer: str) -> bool {
+    let first = std.text.rfind(buffer, "\x1b[0c") ?? buffer.len()
+    let cursor = std.text.rfind(buffer, "\x1b[6n") ?? buffer.len()
+    let query_at = if first == buffer.len() { cursor } else if cursor == buffer.len() { first } else { std.num.max(first, cursor) }
+    if query_at >= buffer.len() { return false }
+    let after = query_at + 4u64
+    if after > buffer.len() { return false }
+    let tail = project_path_strip_ansi(buffer[after..buffer.len()].clone())
+    protocol.trim_js(tail).is_empty()
+}
+
+/// Keep the last `limit` UTF-16 units without splitting a Unicode scalar.
+/// The JS reference slices code units and may retain a lone low surrogate at
+/// the clip boundary; Blood strings cannot hold it, so a straddling scalar is
+/// dropped whole (adapter gap at surrogate boundaries).
+priv fn tt_prompt_tail_units(text: str, limit: u64) -> str {
+    let total = protocol.utf16_len(text)
+    if total <= limit { return text.clone() }
+    let excess = total - limit
+    let units = 0u64
+    let pos = 0u64
+    for cp in text.chars() {
+        if units >= excess { break }
+        units += if cp > 65535 { 2u64 } else { 1u64 }
+        pos += if cp <= 127 { 1u64 } else if cp <= 2047 { 2u64 } else if cp <= 65535 { 3u64 } else { 4u64 }
+        if units >= excess { break }
+    }
+    if pos >= text.len() { return "" }
+    text[pos..text.len()].clone()
+}
+
+/// Feed one PTY chunk into the prompt gate. Returns Ready for prompt-end or
+/// Pending after updating the quiet/query fallback delay.
+pub fn terminal_tabs_prompt_push(mut gate: TerminalTabsPromptGate, chunk: str) -> TerminalTabsPromptPush {
+    let buffer = gate.buffer.clone()
+    buffer.push(chunk)
+    gate.buffer = tt_prompt_tail_units(buffer, 2048)
+    let (next_carry, ready) = tt_osc_prompt_end(gate.carry, chunk)
+    gate.carry = move next_carry
+    if ready { return .Ready }
+    let prompt_buffer = tt_strip_trailing_incomplete_escape(gate.buffer)
+    let stripped = project_path_strip_ansi(prompt_buffer)
+    let empty = protocol.trim_js(stripped).is_empty()
+    gate.delay_ms = if tt_prompt_query_unanswered(prompt_buffer) || empty {
+        TERMINAL_TABS_PROMPT_QUERY_MS
+    } else {
+        TERMINAL_TABS_PROMPT_QUIET_MS
+    }
+    .Pending
+}
+
+pub fn terminal_tabs_prompt_reset(mut gate: TerminalTabsPromptGate) {
+    gate.carry = ""
+    gate.buffer = ""
+    gate.delay_ms = TERMINAL_TABS_PROMPT_QUIET_MS
+}
+
+// ---- completion marker parser ----
+
+fn tt_tail_bytes(text: str, limit: u64) -> str {
+    if limit == 0 || text.is_empty() { return "" }
+    if text.len() <= limit { return text.clone() }
+    let start = text.len() - limit
+    while start < text.len() && (text.byte(start) & 0xC0) == 0x80 { start += 1 }
+    if start >= text.len() { return "" }
+    text[start..text.len()].clone()
+}
+
+pub fn terminal_tabs_completion_new(token: str) -> TerminalTabsCompletionParser {
+    let marker = "\x1b]777;poracode-shell-complete=${token}:"
+    let carry_limit = marker.len() + 1 + 10 + 1
+    TerminalTabsCompletionParser { marker: move marker, carry: "", carry_limit }
+}
+
+pub fn terminal_tabs_completion_reset(mut p: TerminalTabsCompletionParser) {
+    p.carry = ""
+}
+
+fn tt_completion_scan(text: str, marker: str) -> Option<i64> {
+    let mut_from = 0u64
+    while mut_from < text.len() {
+        let at = text.find_from(marker, mut_from) ?? text.len()
+        if at >= text.len() { return .None }
+        let digits_start = at + marker.len()
+        let mut_j = digits_start
+        let negative = false
+        if mut_j < text.len() && text.byte(mut_j) == 45 {
+            negative = true
+            mut_j += 1
+        }
+        let count = 0u64
+        while mut_j < text.len() && count < 10 && text.byte(mut_j) >= 48 && text.byte(mut_j) <= 57 {
+            mut_j += 1
+            count += 1
+        }
+        if count == 0 { mut_from = at + 1; continue }
+        if mut_j >= text.len() { return .None }
+        let b = text.byte(mut_j)
+        let terminated = if b == 7 { true } else if b == 27 && mut_j + 1 < text.len() && text.byte(mut_j + 1) == 92 { true } else { false }
+        if !terminated { mut_from = at + 1; continue }
+        let digits = text[digits_start + (if negative { 1u64 } else { 0u64 })..mut_j]
+        let magnitude = std.text.parse_i64(digits) ?? 0
+        let code = if negative { -magnitude } else { magnitude }
+        return .Some(code)
+    }
+    .None
+}
+
+/// Scan a live output chunk for the completion marker; keeps a bounded carry
+/// so split markers and split exit codes complete once.
+pub fn terminal_tabs_completion_push(mut p: TerminalTabsCompletionParser, data: str) -> Option<i64> {
+    let text = p.carry.clone()
+    text.push(data)
+    let found = tt_completion_scan(text, p.marker)
+    if found is .Some(_) {
+        p.carry = ""
+        return found
+    }
+    p.carry = tt_tail_bytes(text, p.carry_limit)
+    .None
+}
+
+/// Replace the scanner buffer with a snapshot/baseline chunk before scanning
+/// (never replays history as output).
+pub fn terminal_tabs_completion_replace(mut p: TerminalTabsCompletionParser, data: str) -> Option<i64> {
+    p.carry = ""
+    terminal_tabs_completion_push(mut p, data)
+}
+
+// ---- run-action controller ----
+
+fn tt_action_panel_scope(d: TerminalTabsDevState) -> PaneFocusTerminalScope {
+    PaneFocusTerminalScope {
+        is_open: d.is_open,
+        source: if d.source == .Global { .Global } else { .Project },
+        explicitly_opened: d.explicitly_opened,
+        active_project_id: d.active_project_id.clone(),
+        active_worktree_path: d.active_worktree_path.clone()
+    }
+}
+
+fn tt_action_show_panel(mut dev: TerminalTabsDevState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, project_id: str, worktree_path: Option<str>) {
+    if worktree_path is .Some(path) && !path.is_empty() {
+        terminal_tabs_dev_open_worktree_panel(mut dev, project_id, path)
+    } else {
+        terminal_tabs_dev_open_panel(mut dev, project_id)
+    }
+    let _ = pane_focus_reveal_right_panel_tab(mut panel, env.focus, .Terminal, tt_action_panel_scope(dev), env.side_chat_thread_id, env.terminal_position)
+    if panel.compact_layout {
+        let _ = pane_focus_open_mobile_utility_page(mut panel, .Terminal)
+    }
+}
+
+/// Start or restart a project action in its tracked tab. Reuses the action's
+/// tab within the project/worktree scope, replaces any older run token and
+/// shell session, clears retained output and emits the eager start request.
+pub fn terminal_tabs_run_project_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, projects: Vec<TerminalTabsProject>, project_id: str, action_id: str, worktree_path: Option<str>, settings: TerminalTabsActionSettings, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsRunStartResult {
+    let .Some(project) = terminal_tabs_find_project(projects, project_id) else { return TerminalTabsRunStartResult {} }
+    let .Some(action) = terminal_tabs_find_project_action(project, action_id) else { return TerminalTabsRunStartResult {} }
+    let wt = tt_norm_worktree(worktree_path)
+    let location = if wt is .Some(path) {
+        protocol.side_chat_build_worktree_location(project.location_json, path)
+    } else { project.location_json.clone() }
+    let kind = tt_json_str(project.location_json, "kind")
+    let result = TerminalTabsRunStartResult {}
+    let existing: Option<u64> = .None
+    for i in 0..dev.tabs.len() {
+        let tab = dev.tabs[i]
+        if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wt) && tab.run_action_id is .Some(run_id) && run_id == action_id {
+            existing = .Some(i)
+            break
+        }
+    }
+    let tab = if existing is .Some(index) {
+        dev.tabs[index].clone()
+    } else {
+        let created = terminal_tabs_dev_add_tab(mut dev, project_id, action.name, wt, .Some(action_id.clone()))
+        result.created_tab = true
+        created
+    }
+    terminal_tabs_dev_set_active_tab(mut dev, tab.id)
+    let _ = terminal_tabs_dev_mark_shell_running(mut dev, tab.id)
+    terminal_tabs_actions_clear_output(mut actions, tab.id)
+    // Replace any prior action run for this shell (old callbacks become stale).
+    if tt_run_index(actions.runs, tab.id) is .Some(index) {
+        let _ = actions.runs.try_remove(index)
+    }
+    actions.next_run_token += 1
+    let run_token = actions.next_run_token
+    actions.next_request += 1
+    let start_request = actions.next_request
+    let eager_token = terminal_tabs_launches_begin_eager(mut launches, tab.id)
+    let script_lines = tt_script_lines(action.command)
+    let script_opt: Option<TerminalTabsScriptSession> = if script_lines.is_empty() {
+        .None
+    } else {
+        actions.next_script_id += 1
+        let script_id = actions.next_script_id
+        let token = "pc_${actions.completion_seed}_$run_token"
+        let command = terminal_tabs_build_completion_script(action.command, kind, token)
+        command.push("\r")
+        .Some(TerminalTabsScriptSession {
+            script_id, completion_token: token, write_data: command,
+            prompt: TerminalTabsPromptGate {},
+            completion: terminal_tabs_completion_new(token)
+        })
+    }
+    actions.runs.push(TerminalTabsActionRun {
+        shell_id: tab.id.clone(), run_token, label: action.name.clone(), command: action.command.clone(),
+        location_kind: move kind, remote_server_id: project.remote_server_id.clone(),
+        start_request, eager_token, script: script_opt
+    })
+    let effect_worktree: Option<str> = if wt is .Some(path) { .Some(path.clone()) } else { .None }
+    effects.push(TerminalTabsEffect.StartShell(TerminalTabsStartShell {
+        shell_id: tab.id.clone(), request: start_request, token: eager_token,
+        project_location: location, worktree_path: effect_worktree, start_in_home: false,
+        label: action.name.clone(), mode: .Eager
+    }))
+    if settings.settings_hydrated {
+        if settings.auto_show_terminal_panel {
+            tt_action_show_panel(mut dev, mut panel, env, project_id, wt)
+        }
+    } else {
+        actions.pending_shows.push(TerminalTabsPendingShow { project_id: project_id.clone(), worktree_path: wt })
+    }
+    result.started = true
+    result.tab_id = tab.id.clone()
+    result.run_token = run_token
+    result.start_request = start_request
+    result
+}
+
+/// Apply the deferred auto-show decision once shared settings hydrate. When
+/// the user keeps the panel hidden, pending shows are simply dropped.
+pub fn terminal_tabs_action_complete_hydration(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut panel: PaneFocusPanelState, env: PaneFocusActionEnv, auto_show_terminal_panel: bool) -> bool {
+    let pending = std.mem.replace(mut actions.pending_shows, [])
+    if pending.is_empty() { return false }
+    if !auto_show_terminal_panel { return false }
+    for item in pending {
+        tt_action_show_panel(mut dev, mut panel, env, item.project_id, item.worktree_path)
+    }
+    true
+}
+
+/// Settle the start-shell attempt of a run action. Failure of the current
+/// eager attempt clears marks, reports the error and clears the running
+/// marker through the action-token fence; a stale older attempt is ignored.
+pub fn terminal_tabs_action_start_result(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, request: u64, outcome: TerminalTabsStartOutcome, labels: TerminalTabsLabels, mut effects: Vec<TerminalTabsEffect>) -> TerminalTabsActionStartResult {
+    let result = TerminalTabsActionStartResult {}
+    let .Some(index) = tt_run_request_index(actions.runs, request) else { return TerminalTabsActionStartResult {} }
+    let run = actions.runs[index].clone()
+    actions.runs[index].start_pending = false
+    result.settled = true
+    result.current = true
+    result.success = outcome.success
+    result.shell_id = run.shell_id.clone()
+    result.tab_id = run.shell_id.clone()
+    if outcome.success {
+        terminal_tabs_launches_finish_eager(mut launches, run.shell_id, run.eager_token)
+        return result
+    }
+    let eager_current = terminal_tabs_launches_fail_eager(mut launches, run.shell_id, run.eager_token)
+    if eager_current {
+        let message = if outcome.error.is_empty() {
+            labels.unable_start.replace("{label}", run.label)
+        } else { outcome.error.clone() }
+        effects.push(TerminalTabsEffect.ToastDanger(message))
+    }
+    // The action run callback clears the running marker when start failed for
+    // the current run token; the tab and its (cleared) output remain.
+    let _ = actions.runs.try_remove(index)
+    let _ = terminal_tabs_dev_mark_shell_exited(mut dev, run.shell_id)
+    result.success = false
+    result
+}
+
+fn tt_action_finish_run(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let _ = actions.runs.try_remove(index)
+    let _ = terminal_tabs_dev_mark_shell_exited(mut dev, shell_id)
+    terminal_tabs_launches_clear_eager(mut launches, shell_id)
+    effects.push(TerminalTabsEffect.CloseShell(shell_id.clone()))
+    true
+}
+
+/// Feed live output to an action script. Output before the first prompt is
+/// held by the prompt gate; after the command is written, bytes are appended
+/// to retained output and scanned for the completion marker, which completes
+/// the run and closes the shell exactly once.
+pub fn terminal_tabs_action_shell_output(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, data: str, now_ms: u64, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let run = actions.runs[index].clone()
+    let .Some(script) = run.script.clone() else { return false }
+    if script.disposed || script.completed { return false }
+    if script.armed {
+        let pushed = terminal_tabs_prompt_push(mut script.prompt, data)
+        if pushed == .Ready {
+            script.armed = false
+            script.scheduled = false
+            script.due_ms = 0
+            let write_data = script.write_data.clone()
+            actions.runs[index].script = .Some(script)
+            effects.push(TerminalTabsEffect.WriteShell(TerminalTabsWriteShell {
+                shell_id: shell_id.clone(), data: write_data, request: run.run_token
+            }))
+            return true
+        }
+        script.scheduled = true
+        script.due_ms = now_ms + script.prompt.delay_ms
+        actions.runs[index].script = .Some(script)
+        return false
+    }
+    terminal_tabs_actions_append_output(mut actions, shell_id, data)
+    let exit_code = terminal_tabs_completion_push(mut script.completion, data)
+    if exit_code is .Some(_) {
+        script.completed = true
+        actions.runs[index].script = .Some(script)
+        let _ = tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+        return true
+    }
+    actions.runs[index].script = .Some(script)
+    false
+}
+
+/// Recover completion and prompt readiness from an authoritative feed snapshot.
+/// The current token is scanned with replace semantics (never appending snapshot
+/// history to retained output); a prompt wholly covered by a baseline after an
+/// observed spawn reset re-arms the script, and a ready prompt writes the
+/// command immediately or schedules the quiet/query fallback deadline.
+pub fn terminal_tabs_action_shell_snapshot(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, data: str, running: bool, now_ms: u64, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let run = actions.runs[index].clone()
+    let .Some(script) = run.script.clone() else { return false }
+    if script.disposed || script.completed { return false }
+    let exit_code = terminal_tabs_completion_replace(mut script.completion, data)
+    if exit_code is .Some(_) {
+        script.completed = true
+        actions.runs[index].script = .Some(script)
+        let _ = tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+        return true
+    }
+    if script.armed && script.observed_spawn_reset && running && !data.is_empty() {
+        terminal_tabs_prompt_reset(mut script.prompt)
+        let pushed = terminal_tabs_prompt_push(mut script.prompt, data)
+        if pushed == .Ready {
+            script.armed = false
+            script.scheduled = false
+            script.due_ms = 0
+            let write_data = script.write_data.clone()
+            actions.runs[index].script = .Some(script)
+            effects.push(TerminalTabsEffect.WriteShell(TerminalTabsWriteShell {
+                shell_id: shell_id.clone(), data: write_data, request: run.run_token
+            }))
+            return true
+        }
+        script.scheduled = true
+        script.due_ms = now_ms + script.prompt.delay_ms
+        actions.runs[index].script = .Some(script)
+        return false
+    }
+    actions.runs[index].script = .Some(script)
+    false
+}
+
+/// Fire any scheduled prompt-gate write whose quiet/fallback deadline elapsed.
+pub fn terminal_tabs_action_tick(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, now_ms: u64, mut effects: Vec<TerminalTabsEffect>) -> u64 {
+    let fired = 0u64
+    for i in 0..actions.runs.len() {
+        let run = actions.runs[i].clone()
+        let .Some(script) = run.script.clone() else { continue }
+        if script.disposed || script.completed || !script.armed || !script.scheduled || script.due_ms > now_ms { continue }
+        script.armed = false
+        script.scheduled = false
+        script.due_ms = 0
+        let write_data = script.write_data.clone()
+        actions.runs[i].script = .Some(script)
+        effects.push(TerminalTabsEffect.WriteShell(TerminalTabsWriteShell {
+            shell_id: run.shell_id.clone(), data: write_data, request: run.run_token
+        }))
+        fired += 1
+    }
+    fired
+}
+
+/// Next pending prompt-gate write deadline for the parent's timer.
+pub fn terminal_tabs_action_next_deadline(actions: TerminalTabsActionState) -> Option<u64> {
+    let next: Option<u64> = .None
+    for run in actions.runs {
+        if run.script is .Some(script) && script.armed && script.scheduled && !script.disposed {
+            if next is .None || script.due_ms < (next ?? script.due_ms) { next = .Some(script.due_ms) }
+        }
+    }
+    next
+}
+
+/// A PTY respawn/thread-reset re-arms the script and re-sends it on the next
+/// prompt; retained output and the completion scanner reset.
+pub fn terminal_tabs_action_shell_reset(mut actions: TerminalTabsActionState, shell_id: str) -> bool {
+    let .Some(index) = tt_run_index(actions.runs, shell_id) else { return false }
+    let .Some(script) = actions.runs[index].script.clone() else { return false }
+    terminal_tabs_completion_reset(mut script.completion)
+    terminal_tabs_prompt_reset(mut script.prompt)
+    script.armed = true
+    script.scheduled = false
+    script.due_ms = 0
+    script.observed_spawn_reset = true
+    script.completed = false
+    actions.runs[index].script = .Some(script)
+    terminal_tabs_actions_clear_output(mut actions, shell_id)
+    true
+}
+
+/// Shell exit completes the run (marker or exit both call the same completion
+/// callback) and closes the shell once; a run without a completion callback
+/// simply marks exited.
+pub fn terminal_tabs_action_shell_exit(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, exit_code: Option<i64>, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let _ = exit_code
+    tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+}
+
+/// A failed terminal write completes the run (the shell may receive nothing
+/// more) and closes it; bytes already written stay ambiguous.
+pub fn terminal_tabs_action_write_failed(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, shell_id: str, error: str, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let _ = error
+    tt_action_finish_run(mut dev, mut actions, mut launches, shell_id, mut effects)
+}
+
+/// Stop a project action: remove its tracked tab, clear retained output and
+/// cancel the run token before closing the shell.
+pub fn terminal_tabs_action_stop_project_action(mut dev: TerminalTabsDevState, mut actions: TerminalTabsActionState, mut launches: TerminalTabsLaunchRegistry, project_id: str, action_id: str, worktree_path: Option<str>, mut effects: Vec<TerminalTabsEffect>) -> bool {
+    let wt = tt_norm_worktree(worktree_path)
+    let target: Option<str> = .None
+    for tab in dev.tabs {
+        if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wt) && tab.run_action_id is .Some(run_id) && run_id == action_id {
+            target = .Some(tab.id.clone())
+            break
+        }
+    }
+    let .Some(tab_id) = target else { return false }
+    let _ = terminal_tabs_actions_dispose_shell(mut actions, tab_id)
+    let _ = terminal_tabs_dev_remove_tab(mut dev, mut launches, tab_id)
+    terminal_tabs_actions_clear_output(mut actions, tab_id)
+    terminal_tabs_launches_clear_eager(mut launches, tab_id)
+    effects.push(TerminalTabsEffect.CloseShell(tab_id))
+    true
+}

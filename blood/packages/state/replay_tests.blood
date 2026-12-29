@@ -163,7 +163,10 @@ test "lifecycle resets only the target, preserves exit transcripts and refreshes
                 tape.generation = base.field("generation")?.as_str()?
                 tape.cursor = base.field("outputLength")?.as_u64()?
                 tape.ready = true
-                s.terminals.push(move tape)
+                let feed=TerminalFeed.open(key)
+                let _=feed.attach_visual()
+                feed.tape=move tape
+                s.terminals.push(move feed)
             }
             assert s.apply(event, entry.field("message")?.field("seq")?.as_u64()?)?
             let content = if s.timeline.items.is_empty() { "" } else { s.timeline.items[0].text.clone() }
@@ -178,17 +181,17 @@ test "lifecycle resets only the target, preserves exit transcripts and refreshes
             if !s.terminals.is_empty() {
                 let target = after.field("terminalBaseline")?
                 if id == key && kind == "thread-reset" {
-                    assert !s.terminals[0].ready && s.terminals[0].cursor == 0
+                    assert !s.terminals[0].tape.ready && s.terminals[0].tape.cursor == 0
                     let .Some(watch) = s.take() else { assert false; return }
                     assert protocol.watch_request(watch.body)?.id == key
                     let frame = protocol.TerminalFrame {
-                        id: key.clone(), watch: s.terminals[0].watch.clone(), baseline: true
+                        id: key.clone(), watch: s.terminals[0].tape.watch.clone(), baseline: true
                         generation: target.field("generation")?.as_str()?, cols: 120, rows: 30
                     }
-                    assert s.terminals[0].apply(move frame) == .Replace
+                    assert s.terminals[0].tape.apply(move frame) == .Replace
                 }
-                assert s.terminals[0].generation == target.field("generation")?.as_str()?
-                assert s.terminals[0].cursor == target.field("outputLength")?.as_u64()?
+                assert s.terminals[0].tape.generation == target.field("generation")?.as_str()?
+                assert s.terminals[0].tape.cursor == target.field("outputLength")?.as_u64()?
             }
         }
     }

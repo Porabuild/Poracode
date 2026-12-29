@@ -1,0 +1,504 @@
+namespace state
+
+priv struct TfEffects {
+    pub watches: Vec<protocol.Watch> = []
+    pub snapshots: Vec<TerminalFeedSnapshot> = []
+    pub outputs: Vec<str> = []
+    pub acks: Vec<str> = []
+    pub errors: Vec<str> = []
+    pub unwatches: u64 = 0
+    pub disconnects: u64 = 0
+    pub resets: u64 = 0
+    pub exits: Vec<Option<i64>> = []
+    pub boundaries: Vec<str> = []
+}
+
+priv fn terminal_feed_test_collect(effects: Vec<TerminalFeedEffect>) -> TfEffects {
+    let out = TfEffects {}
+    for i in 0..effects.len() {
+        let effect = effects[i].clone()
+        match effect {
+            .Watch(watch) => out.watches.push(watch),
+            .Unwatch => out.unwatches += 1,
+            .Ack(body) => out.acks.push(body),
+            .Snapshot(snapshot) => out.snapshots.push(snapshot),
+            .Output(data) => out.outputs.push(data),
+            .Error { code, retryable } => out.errors.push("$code|$retryable"),
+            .Disconnected => out.disconnects += 1,
+            .Reset => out.resets += 1,
+            .Exited { code } => out.exits.push(code),
+            .GenerationBoundary { from_cursor, generation } => out.boundaries.push("$from_cursor|$generation"),
+        }
+    }
+    move out
+}
+
+priv fn terminal_feed_test_caps(version: u64) -> protocol.TerminalFeedCapabilities {
+    protocol.TerminalFeedCapabilities { cursor_sync: version, terminal_input: version == 2 }
+}
+
+priv fn terminal_feed_test_baseline(
+    id: str,
+    watch: str,
+    generation: str,
+    start: u64,
+    end: u64,
+    data: str,
+    replies: u64,
+) -> protocol.TerminalFrame {
+    protocol.TerminalFrame {
+        id: id.clone(), watch: watch.clone(), version: 1, generation: generation.clone()
+        start, end, data: data.clone()
+        baseline: true, running: true, replies
+    }
+}
+
+priv fn terminal_feed_test_output(
+    id: str,
+    watch: str,
+    generation: str,
+    start: u64,
+    end: u64,
+    data: str,
+) -> protocol.TerminalFrame {
+    protocol.TerminalFrame { id: id.clone(), watch: watch.clone(), version: 1, generation: generation.clone(), start, end, data: data.clone() }
+}
+
+priv fn terminal_feed_test_chunk(
+    id: str,
+    watch: str,
+    generation: str,
+    start: u64,
+    end: u64,
+    data: str,
+    index: u64,
+    count: u64,
+    resume: bool,
+    running: bool,
+    cols: u64,
+    rows: u64,
+    replies: u64,
+) -> protocol.TerminalFrame {
+    protocol.TerminalFrame {
+        id: id.clone(), watch: watch.clone(), version: 2, generation: generation.clone()
+        start, end, data: data.clone()
+        baseline: true, index, count, resume, running, cols, rows, replies
+    }
+}
+
+test "terminal-feed-lifecycle: start and first paired connection never show spurious notifications" {
+    let base_limits = TerminalFeedLimits {}
+    assert base_limits.pending_frames == 4096
+    assert protocol.TERMINAL_CHUNK_BYTES == 4096 && protocol.TERMINAL_WINDOW_BYTES == 8192
+    let feed = TerminalFeed.open("terminal-feed-1")
+    let before = terminal_feed_test_collect(feed.attach_visual())
+    assert before.watches.is_empty() && before.errors.is_empty() && before.disconnects == 0
+    let first = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(2)))
+    assert first.watches.len() == 1 && first.watches[0].version == 2
+    assert first.watches[0].watch.starts_with("terminal-feed-1-watch-")
+    assert first.errors.is_empty() && first.disconnects == 0 && first.snapshots.is_empty()
+    assert first.outputs.is_empty() && first.acks.is_empty() && first.unwatches == 0
+    let same = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(2)))
+    assert same.watches.is_empty() && same.errors.is_empty() && same.disconnects == 0
+    let closed = terminal_feed_test_collect(feed.close_connection())
+    assert closed.disconnects == 1 && closed.errors.is_empty() && closed.watches.is_empty()
+    let again = terminal_feed_test_collect(feed.close_connection())
+    assert again.disconnects == 0
+}
+
+test "terminal-feed-lifecycle: buffers live frames before baseline and flushes only uncovered suffixes" {
+    let feed = TerminalFeed.open("terminal-feed-2")
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let queued = terminal_feed_test_output("terminal-feed-2", watch.watch, "gen-1", 3, 6, "def")
+    let duplicate = terminal_feed_test_output("terminal-feed-2", watch.watch, "gen-1", 0, 3, "abc")
+    assert terminal_feed_test_collect(feed.handle_frame(move queued)).outputs.is_empty()
+    assert terminal_feed_test_collect(feed.handle_frame(move duplicate)).outputs.is_empty()
+    let baseline = terminal_feed_test_baseline("terminal-feed-2", watch.watch, "gen-1", 0, 3, "abc", 1)
+    let run = terminal_feed_test_collect(feed.handle_frame(move baseline))
+    assert run.snapshots.len() == 1 && run.snapshots[0].authority
+    assert run.snapshots[0].data == "abc" && run.snapshots[0].to_cursor == 3
+    assert run.snapshots[0].replies_from == .Some(1)
+    assert run.outputs == ["def"] && TerminalFeed.plain(feed) == "abcdef"
+    let late = terminal_feed_test_collect(feed.attach_visual())
+    assert late.watches.is_empty() && late.snapshots.len() == 1
+    assert !late.snapshots[0].authority && late.snapshots[0].replies_from.is_none()
+    assert late.snapshots[0].data == "abcdef" && late.snapshots[0].from_cursor == 0 && late.snapshots[0].to_cursor == 6
+    let script = terminal_feed_test_collect(feed.attach_script())
+    assert script.snapshots.is_empty() && script.watches.is_empty()
+}
+
+test "terminal-feed-lifecycle: reconciles UTF-16 ranges and never splits a surrogate boundary" {
+    let feed = TerminalFeed.open("terminal-feed-3")
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let baseline = terminal_feed_test_baseline("terminal-feed-3", watch.watch, "gen-1", 0, 1, "A", 1)
+    let _ = terminal_feed_test_collect(feed.handle_frame(move baseline))
+    let partial = terminal_feed_test_output("terminal-feed-3", watch.watch, "gen-1", 0, 3, "😀B")
+    let resynced = terminal_feed_test_collect(feed.handle_frame(move partial))
+    assert resynced.outputs.is_empty() && resynced.watches.len() == 1
+    assert resynced.watches[0].watch != watch.watch && feed.resyncs == 1
+    assert feed.cache_cursor == 1 && feed.cache_data == "A"
+    let watch2 = resynced.watches[0]
+    let baseline2 = terminal_feed_test_baseline("terminal-feed-3", watch2.watch, "gen-2", 0, 1, "A", 1)
+    let _ = terminal_feed_test_collect(feed.handle_frame(move baseline2))
+    let overlap = terminal_feed_test_output("terminal-feed-3", watch2.watch, "gen-2", 0, 3, "A😀")
+    let accepted = terminal_feed_test_collect(feed.handle_frame(move overlap))
+    assert accepted.outputs == ["😀"] && feed.cache_cursor == 3 && feed.cache_data == "A😀"
+    assert TerminalFeed.plain(feed) == "A😀"
+    let duplicate = terminal_feed_test_output("terminal-feed-3", watch2.watch, "gen-2", 1, 3, "😀")
+    assert terminal_feed_test_collect(feed.handle_frame(move duplicate)).outputs.is_empty()
+    let gap = terminal_feed_test_output("terminal-feed-3", watch2.watch, "gen-2", 5, 6, "z")
+    let gap_run = terminal_feed_test_collect(feed.handle_frame(move gap))
+    assert gap_run.outputs.is_empty() && gap_run.watches.len() == 1 && feed.resyncs == 1
+}
+
+test "terminal-feed-lifecycle: bounds pending live output and resynchronizes instead of guessing" {
+    let limits = TerminalFeedLimits { pending_units: 4, pending_frames: 4, cache_units: 10, max_resyncs: 3 }
+    let feed = TerminalFeed.open_with("terminal-feed-4", limits)
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let big = terminal_feed_test_output("terminal-feed-4", watch.watch, "gen-1", 0, 5, "abcde")
+    let overflow = terminal_feed_test_collect(feed.handle_frame(move big))
+    assert overflow.outputs.is_empty() && overflow.watches.len() == 1
+    assert overflow.watches[0].watch != watch.watch && feed.resyncs == 1
+    assert feed.pending_units == 0 && feed.pending_frames.is_empty()
+    let stale = terminal_feed_test_output("terminal-feed-4", watch.watch, "gen-1", 0, 1, "a")
+    assert terminal_feed_test_collect(feed.handle_frame(move stale)).outputs.is_empty()
+}
+
+test "terminal-feed-lifecycle: stops with one honest error after the resync budget is exhausted" {
+    let limits = TerminalFeedLimits { cache_units: 100, pending_units: 100, pending_frames: 16, max_resyncs: 2 }
+    let feed = TerminalFeed.open_with("terminal-feed-5", limits)
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let _ = feed.handle_frame(terminal_feed_test_baseline("terminal-feed-5", watch.watch, "gen-1", 0, 3, "abc", 3))
+    let gap1 = terminal_feed_test_output("terminal-feed-5", watch.watch, "gen-1", 4, 5, "d")
+    let first = terminal_feed_test_collect(feed.handle_frame(move gap1))
+    assert first.watches.len() == 1 && feed.resyncs == 1
+    let watch2 = first.watches[0]
+    let _ = feed.handle_frame(terminal_feed_test_baseline("terminal-feed-5", watch2.watch, "gen-1", 0, 3, "abc", 3))
+    assert feed.resyncs == 1
+    let gap2 = terminal_feed_test_output("terminal-feed-5", watch2.watch, "gen-1", 4, 5, "d")
+    let second = terminal_feed_test_collect(feed.handle_frame(move gap2))
+    assert second.watches.len() == 1 && feed.resyncs == 2
+    let watch3 = second.watches[0]
+    let _ = feed.handle_frame(terminal_feed_test_baseline("terminal-feed-5", watch3.watch, "gen-1", 0, 3, "abc", 3))
+    let gap3 = terminal_feed_test_output("terminal-feed-5", watch3.watch, "gen-1", 4, 5, "d")
+    let stopped = terminal_feed_test_collect(feed.handle_frame(move gap3))
+    assert stopped.watches.is_empty() && stopped.unwatches == 1 && stopped.errors == ["unavailable|false"]
+    assert feed.stopped && feed.cache_valid && feed.cache_data == "abc"
+    let late = terminal_feed_test_collect(feed.attach_visual())
+    assert late.snapshots.len() == 1 && !late.snapshots[0].authority && late.snapshots[0].data == "abc"
+    let ignored = terminal_feed_test_output("terminal-feed-5", watch3.watch, "gen-1", 5, 6, "e")
+    assert terminal_feed_test_collect(feed.handle_frame(move ignored)).outputs.is_empty()
+}
+
+test "terminal-feed-lifecycle: acknowledges v2 chunks idempotently and resumes across reconnect barriers" {
+    let feed = TerminalFeed.open("terminal-feed-6")
+    let _ = feed.attach_visual()
+    let first = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(2)))
+    let watch = first.watches[0]
+    assert watch.version == 2 && watch.chunk == 4096 && watch.window == 8192
+    assert watch.generation.is_empty() && watch.cursor == 0
+    let c0 = terminal_feed_test_chunk("terminal-feed-6", watch.watch, "gen-1", 0, 3, "abc", 0, 3, false, true, 0, 0, 3)
+    c0.width = 48
+    let a0 = terminal_feed_test_collect(feed.handle_frame(move c0))
+    assert a0.acks.len() == 1 && a0.snapshots.is_empty() && a0.outputs.is_empty()
+    assert protocol.ack_cursor(a0.acks[0], "terminal-feed-6", watch.watch)? == 3
+    assert feed.baseline_progress == 1
+    let c1 = terminal_feed_test_chunk("terminal-feed-6", watch.watch, "gen-1", 3, 6, "def", 1, 3, false, true, 0, 0, 6)
+    c1.width = 100
+    let a1 = terminal_feed_test_collect(feed.handle_frame(move c1))
+    assert a1.acks.len() == 1 && protocol.ack_cursor(a1.acks[0], "terminal-feed-6", watch.watch)? == 6
+    assert feed.baseline_progress == 2
+    let dup = terminal_feed_test_chunk("terminal-feed-6", watch.watch, "gen-1", 3, 6, "def", 1, 3, false, true, 0, 0, 6)
+    let d = terminal_feed_test_collect(feed.handle_frame(move dup))
+    assert d.acks.is_empty() && d.snapshots.is_empty() && d.outputs.is_empty()
+    assert feed.baseline_progress == 3
+    let c2 = terminal_feed_test_chunk("terminal-feed-6", watch.watch, "gen-1", 6, 8, "gh", 2, 3, false, true, 80, 24, 8)
+    c2.width = 80
+    let a2 = terminal_feed_test_collect(feed.handle_frame(move c2))
+    assert a2.acks.len() == 1 && a2.snapshots.len() == 1 && a2.snapshots[0].authority
+    assert protocol.ack_cursor(a2.acks[0], "terminal-feed-6", watch.watch)? == 8
+    assert a2.snapshots[0].data == "abcdefgh" && a2.snapshots[0].from_cursor == 0
+    assert a2.snapshots[0].to_cursor == 8 && a2.snapshots[0].replies_from.is_none()
+    assert a2.snapshots[0].cols == 80 && a2.snapshots[0].rows == 24
+    assert a2.snapshots[0].column_changes.len() == 3
+    assert a2.snapshots[0].column_changes[0] == TerminalFeedColumnChange { from_cursor: 0, columns: .Some(48) }
+    assert a2.snapshots[0].column_changes[1] == TerminalFeedColumnChange { from_cursor: 3, columns: .Some(100) }
+    assert a2.snapshots[0].column_changes[2] == TerminalFeedColumnChange { from_cursor: 6, columns: .Some(80) }
+    assert feed.baseline_progress == 4
+    assert feed.cache_valid && feed.cache_data == "abcdefgh" && feed.cache_cursor == 8
+    let dup2 = terminal_feed_test_chunk("terminal-feed-6", watch.watch, "gen-1", 6, 8, "gh", 2, 3, false, true, 80, 24, 8)
+    assert terminal_feed_test_collect(feed.handle_frame(move dup2)).acks.is_empty()
+    let closed = terminal_feed_test_collect(feed.close_connection())
+    assert closed.disconnects == 1 && feed.cache_valid
+    let late = terminal_feed_test_collect(feed.attach_visual())
+    assert late.snapshots.len() == 1 && !late.snapshots[0].authority && late.snapshots[0].replies_from.is_none()
+    assert late.snapshots[0].data == "abcdefgh"
+    assert late.snapshots[0].cols == 80 && late.snapshots[0].column_changes.len() == 3
+    let reconnect = terminal_feed_test_collect(feed.open_connection(2, terminal_feed_test_caps(2)))
+    assert reconnect.watches.len() == 1 && reconnect.errors.is_empty()
+    let second = reconnect.watches[0]
+    assert second.watch != watch.watch && second.generation == "gen-1" && second.cursor == 8
+    let stale = terminal_feed_test_chunk("terminal-feed-6", watch.watch, "gen-1", 8, 9, "x", 0, 1, false, true, 0, 0, 9)
+    assert terminal_feed_test_collect(feed.handle_frame(move stale)).snapshots.is_empty()
+    let up_to_date = terminal_feed_test_chunk("terminal-feed-6", second.watch, "gen-1", 8, 8, "", 0, 1, true, true, 0, 0, 8)
+    let resumed = terminal_feed_test_collect(feed.handle_frame(move up_to_date))
+    assert resumed.acks.len() == 1 && protocol.ack_cursor(resumed.acks[0], "terminal-feed-6", second.watch)? == 8
+    assert resumed.snapshots.len() == 1 && resumed.snapshots[0].data == "abcdefgh"
+    assert resumed.snapshots[0].from_cursor == 0 && resumed.snapshots[0].to_cursor == 8
+    let live = terminal_feed_test_output("terminal-feed-6", second.watch, "gen-1", 8, 9, "i")
+    live.version = 2
+    live.width = 120
+    let out = terminal_feed_test_collect(feed.handle_frame(move live))
+    assert out.outputs == ["i"] && feed.cache_data == "abcdefghi" && feed.cache_cursor == 9
+    let late_live = terminal_feed_test_collect(feed.attach_visual())
+    assert late_live.snapshots[0].column_changes.len() == 4
+    assert late_live.snapshots[0].column_changes[3] == TerminalFeedColumnChange { from_cursor: 8, columns: .Some(120) }
+}
+
+test "terminal-feed-lifecycle: reports failures, retries with fresh watches, and resets terminal state" {
+    let feed = TerminalFeed.open("terminal-feed-7")
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let baseline = terminal_feed_test_baseline("terminal-feed-7", watch.watch, "gen-1", 0, 3, "abc", 3)
+    let _ = feed.handle_frame(move baseline)
+    let error = terminal_feed_test_output("terminal-feed-7", watch.watch, "gen-1", 0, 0, "")
+    error.error = "forbidden"
+    // A result for an already settled attempt has no authority.
+    let late = terminal_feed_test_collect(feed.handle_frame(move error))
+    assert late.unwatches==0 && late.errors.is_empty() && !feed.stopped
+    let current=terminal_feed_test_collect(feed.open_connection(2,terminal_feed_test_caps(1)))
+    let denied=terminal_feed_test_output("terminal-feed-7",current.watches[0].watch,"gen-1",0,0,"")
+    denied.error="forbidden"
+    let forbidden = terminal_feed_test_collect(feed.handle_frame(move denied))
+    assert forbidden.unwatches == 1 && forbidden.errors == ["forbidden|false"] && feed.stopped
+    let reset = terminal_feed_test_collect(feed.reset_terminal())
+    assert reset.watches.len() == 1 && !feed.stopped && !feed.cache_valid
+    let watch2 = reset.watches[0]
+    assert watch2.watch != watch.watch && feed.retry_attempt == 0 && feed.resyncs == 0
+    let retryable = terminal_feed_test_output("terminal-feed-7", watch2.watch, "gen-1", 0, 0, "")
+    retryable.error = "unavailable"
+    retryable.retryable = true
+    let retrying = terminal_feed_test_collect(feed.handle_frame(move retryable))
+    assert retrying.errors == ["unavailable|true"] && retrying.watches.is_empty() && retrying.unwatches == 0
+    assert feed.retrying && feed.retry_attempt == 1
+    let next = terminal_feed_test_collect(feed.retry_due())
+    assert next.watches.len() == 1 && feed.retry_attempt == 1 && next.watches[0].watch != watch2.watch
+    let limits = TerminalFeedLimits { max_attempts: 2 }
+    let limited = TerminalFeed.open_with("terminal-feed-8", limits)
+    let _ = limited.attach_visual()
+    let _ = limited.open_connection(1, terminal_feed_test_caps(1))
+    let t1 = terminal_feed_test_collect(limited.baseline_expired())
+    assert t1.errors == ["unavailable|true"] && t1.watches.is_empty() && limited.retry_attempt == 1
+    assert limited.retrying && limited.watch_id.is_empty()
+    assert terminal_feed_test_collect(limited.retry_due()).watches.len()==1
+    let t2 = terminal_feed_test_collect(limited.baseline_expired())
+    assert t2.errors == ["unavailable|true"] && t2.watches.is_empty() && limited.retry_attempt == 2
+    assert limited.retrying && limited.watch_id.is_empty()
+    assert terminal_feed_test_collect(limited.retry_due()).watches.len()==1
+    let t3 = terminal_feed_test_collect(limited.baseline_expired())
+    assert t3.errors.len() == 2 && t3.unwatches == 1 && t3.watches.is_empty()
+    assert t3.errors[1] == "unavailable|false" && limited.stopped
+}
+
+test "terminal-feed-lifecycle: invalidates cache on reset while disconnected and resumes only durable generations" {
+    let feed = TerminalFeed.open("terminal-feed-9")
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(2))).watches[0]
+    let chunk = terminal_feed_test_chunk("terminal-feed-9", watch.watch, "gen-1", 0, 3, "abc", 0, 1, false, true, 0, 0, 3)
+    let _ = feed.handle_frame(move chunk)
+    assert feed.cache_valid
+    let _ = terminal_feed_test_collect(feed.close_connection())
+    assert feed.cache_valid
+    let reset = terminal_feed_test_collect(feed.reset_terminal())
+    assert reset.watches.is_empty() && !feed.cache_valid && feed.cache_data.is_empty()
+    let reconnect = terminal_feed_test_collect(feed.open_connection(2, terminal_feed_test_caps(2)))
+    assert reconnect.watches.len() == 1
+    assert reconnect.watches[0].generation.is_empty() && reconnect.watches[0].cursor == 0
+    let replace_only = TerminalFeed.open("terminal-feed-10")
+    let _ = replace_only.attach_visual()
+    let w = terminal_feed_test_collect(replace_only.open_connection(1, terminal_feed_test_caps(2))).watches[0]
+    let chunk2 = terminal_feed_test_chunk("terminal-feed-10", w.watch, "", 0, 3, "abc", 0, 1, false, false, 0, 0, 3)
+    let _ = replace_only.handle_frame(move chunk2)
+    let _ = terminal_feed_test_collect(replace_only.close_connection())
+    let again = terminal_feed_test_collect(replace_only.open_connection(2, terminal_feed_test_caps(2)))
+    assert again.watches.len() == 1 && again.watches[0].generation.is_empty() && again.watches[0].cursor == 0
+}
+
+test "terminal-feed-lifecycle: keeps cached UTF-16 accounting and scalar-boundary trimming" (seed: u64) {
+    let limit = 32u64
+    let limits = TerminalFeedLimits { cache_units: limit }
+    let feed = TerminalFeed.open_with("terminal-feed-11", limits)
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let alphabet = ["a", "😀", "漢", "e", "z", "👋🏿"]
+    let full = ""
+    let cursor = 0u64
+    let value = seed
+    for i in 0..40 {
+        let pick = (value + i * 7u64) % 6u64
+        let piece = alphabet[pick]
+        let units = protocol.utf16_len(piece)
+        let frame = if i == 0 {
+            terminal_feed_test_baseline("terminal-feed-11", watch.watch, "gen-1", 0, units, piece, units)
+        } else {
+            terminal_feed_test_output("terminal-feed-11", watch.watch, "gen-1", cursor, cursor + units, piece)
+        }
+        let _ = feed.handle_frame(move frame)
+        full.push(piece)
+        cursor += units
+        assert feed.cache_valid && feed.cache_cursor == cursor
+        assert feed.cache_from + feed.cache_units == cursor
+        assert feed.cache_units == protocol.utf16_len(feed.cache_data)
+        assert feed.cache_units <= limit
+        assert full.ends_with(feed.cache_data)
+    }
+    assert !feed.cache_data.is_empty()
+    let late = terminal_feed_test_collect(feed.attach_visual())
+    assert late.snapshots.len() == 1 && !late.snapshots[0].authority && late.snapshots[0].replies_from.is_none()
+    assert late.snapshots[0].data == feed.cache_data
+    assert late.snapshots[0].from_cursor == feed.cache_from && late.snapshots[0].to_cursor == feed.cache_cursor
+}
+
+test "terminal-feed-lifecycle: snapshots carry terminal size, width spans and generation boundaries" {
+    let feed = TerminalFeed.open("terminal-feed-geom")
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    let base = terminal_feed_test_baseline("terminal-feed-geom", watch.watch, "gen-1", 0, 6, "abcdef", 6)
+    base.cols = 100
+    base.rows = 24
+    base.history = r#"[{"fromCursor":0,"columns":48},{"fromCursor":3,"columns":100}]"#
+    base.boundaries = r#"[{"fromCursor":0,"generation":"gen-1"}]"#
+    let first = terminal_feed_test_collect(feed.handle_frame(move base))
+    assert first.snapshots.len() == 1 && first.snapshots[0].authority
+    assert first.snapshots[0].cols == 100 && first.snapshots[0].rows == 24
+    assert first.snapshots[0].column_changes.len() == 2
+    assert first.snapshots[0].column_changes[0] == TerminalFeedColumnChange { from_cursor: 0, columns: .Some(48) }
+    assert first.snapshots[0].column_changes[1] == TerminalFeedColumnChange { from_cursor: 3, columns: .Some(100) }
+    assert first.snapshots[0].generation_boundaries.len() == 1
+    assert first.snapshots[0].generation_boundaries[0] == TerminalFeedGenerationBoundary { from_cursor: 0, generation: "gen-1" }
+    let live = terminal_feed_test_output("terminal-feed-geom", watch.watch, "gen-1", 6, 8, "gh")
+    live.width = 80
+    let out = terminal_feed_test_collect(feed.handle_frame(move live))
+    assert out.outputs == ["gh"]
+    let late = terminal_feed_test_collect(feed.attach_visual())
+    assert late.snapshots[0].cols == 100 && late.snapshots[0].rows == 24
+    assert late.snapshots[0].column_changes.len() == 3
+    assert late.snapshots[0].column_changes[2] == TerminalFeedColumnChange { from_cursor: 6, columns: .Some(80) }
+    assert late.snapshots[0].generation_boundaries.len() == 1
+    let unknown = terminal_feed_test_output("terminal-feed-geom", watch.watch, "gen-1", 8, 9, "i")
+    unknown.width = 0
+    let _ = terminal_feed_test_collect(feed.handle_frame(move unknown))
+    let gap = terminal_feed_test_collect(feed.attach_visual())
+    assert gap.snapshots[0].column_changes.len() == 4
+    assert gap.snapshots[0].column_changes[3] == TerminalFeedColumnChange { from_cursor: 8, columns: .None }
+}
+
+test "terminal-feed-lifecycle: explicit v2 downgrade rearms v1 once on the same connection" {
+    let feed = TerminalFeed.open("terminal-feed-down")
+    let _ = feed.attach_visual()
+    let watches=terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(2))).watches
+    assert watches.len()==1 && watches[0].version==2
+    let watch=watches[0].clone()
+    let refused = protocol.TerminalFrame {
+        id: "terminal-feed-down", watch: watch.watch, version: 1,
+        error: "unavailable", retryable: false, reason: "unsupported-version"
+    }
+    let down = terminal_feed_test_collect(feed.handle_frame(move refused))
+    assert down.watches.len() == 1 && down.watches[0].version == 1
+    assert down.errors.is_empty() && down.unwatches == 0 && down.snapshots.is_empty()
+    assert feed.downgraded_to_v1 && !feed.cache_valid
+    assert terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(2))).watches.is_empty()
+    let v1_watch = down.watches[0]
+    let stale_chunk = terminal_feed_test_chunk("terminal-feed-down", v1_watch.watch, "gen-1", 0, 3, "abc", 0, 1, false, true, 80, 24, 3)
+    let ignored_chunk = terminal_feed_test_collect(feed.handle_frame(move stale_chunk))
+    assert ignored_chunk.acks.is_empty() && ignored_chunk.snapshots.is_empty()
+    let baseline = terminal_feed_test_baseline("terminal-feed-down", v1_watch.watch, "gen-1", 0, 3, "abc", 3)
+    let installed = terminal_feed_test_collect(feed.handle_frame(move baseline))
+    assert installed.snapshots.len() == 1 && installed.snapshots[0].authority && installed.snapshots[0].data == "abc"
+    let reconnect = terminal_feed_test_collect(feed.open_connection(2, terminal_feed_test_caps(2)))
+    assert reconnect.watches.len() == 1 && reconnect.watches[0].version == 2
+    assert !feed.downgraded_to_v1
+}
+
+test "terminal-feed-lifecycle: reset, exit, generation boundaries and error results preserve input safety" {
+    let feed = TerminalFeed.open("terminal-feed-events")
+    let _ = feed.attach_visual()
+    let watch = terminal_feed_test_collect(feed.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    assert feed.tape.input.put("typed", true)
+    let closed = terminal_feed_test_collect(feed.close_connection())
+    assert closed.disconnects == 1 && feed.tape.input.failed && feed.tape.input.reports == 1
+    let reset = terminal_feed_test_collect(feed.reset_terminal())
+    assert reset.resets == 1 && reset.watches.is_empty() && !feed.cache_valid
+    assert !feed.tape.input.failed && !feed.tape.input.disposed
+    let reconnect = terminal_feed_test_collect(feed.open_connection(2, terminal_feed_test_caps(1)))
+    let watch2 = reconnect.watches[0]
+    let baseline = terminal_feed_test_baseline("terminal-feed-events", watch2.watch, "gen-1", 0, 3, "abc", 3)
+    let _ = terminal_feed_test_collect(feed.handle_frame(move baseline))
+    let boundary = terminal_feed_test_collect(feed.generation_boundary(8, "gen-2"))
+    assert boundary.boundaries == ["8|gen-2"] && boundary.watches.len() == 1
+    assert boundary.watches[0].watch != watch2.watch && !feed.cache_valid && feed.cache_data.is_empty()
+    let _ = terminal_feed_test_collect(feed.close_connection())
+    let exited = terminal_feed_test_collect(feed.mark_exited(.Some(7)))
+    assert exited.exits.len() == 1 && exited.exits[0] == .Some(7)
+    assert feed.tape.input.disposed && !feed.cache_running
+    let _ = watch
+    let feed2 = TerminalFeed.open("terminal-feed-error")
+    let _ = feed2.attach_visual()
+    let watch3 = terminal_feed_test_collect(feed2.open_connection(1, terminal_feed_test_caps(1))).watches[0]
+    assert feed2.tape.input.put("typed", true)
+    let retry = terminal_feed_test_output("terminal-feed-error", watch3.watch, "gen-1", 0, 0, "")
+    retry.error = "unavailable"
+    retry.retryable = true
+    let retrying = terminal_feed_test_collect(feed2.handle_frame(move retry))
+    assert retrying.errors == ["unavailable|true"] && feed2.tape.input.failed && feed2.tape.input.reports == 1
+}
+
+test "pre-baseline frames never reach the live emulator when an assembly is abandoned" {
+    let feed=TerminalFeed.open("preview")
+    let _=feed.attach_visual()
+    let open=terminal_feed_test_collect(feed.open_connection(1,terminal_feed_test_caps(2)))
+    let id=open.watches[0].watch.clone()
+    let initial=terminal_feed_test_chunk("preview",id,"g",0,3,"one",0,1,false,true,0,0,3)
+    let _=feed.handle_frame(move initial)
+    assert feed.tape.ready && feed.plain()=="one"
+    let next=terminal_feed_test_collect(feed.open_connection(2,terminal_feed_test_caps(2)))
+    let watch=next.watches[0].watch.clone()
+    let partial=terminal_feed_test_chunk("preview",watch,"g",3,6,"TWO",0,3,true,true,0,0,6)
+    let step=terminal_feed_test_collect(feed.handle_frame(move partial))
+    assert step.acks.len()==1 && step.snapshots.is_empty()
+    assert feed.plain()=="one" && feed.cache_data=="one" && feed.tape.cursor==3
+    let gap=terminal_feed_test_chunk("preview",watch,"g",6,7,"!",2,3,true,true,0,0,7)
+    let resync=terminal_feed_test_collect(feed.handle_frame(move gap))
+    assert resync.watches.len()==1 && resync.watches[0].cursor==3 && resync.watches[0].generation=="g"
+    let fresh=terminal_feed_test_chunk("preview",resync.watches[0].watch,"g",3,4,"?",0,1,true,true,0,0,4)
+    let result=terminal_feed_test_collect(feed.handle_frame(move fresh))
+    assert result.snapshots.len()==1 && result.snapshots[0].data=="one?"
+    assert feed.plain()=="one?" && feed.tape.ready && feed.tape.cursor==4
+}
+
+test "empty v2 completion releases the server credit once even at cursor zero" {
+    let feed=TerminalFeed.open("empty")
+    let _=feed.attach_visual()
+    let open=terminal_feed_test_collect(feed.open_connection(1,terminal_feed_test_caps(2)))
+    let watch=open.watches[0].watch.clone()
+    let first=terminal_feed_test_chunk("empty",watch,"g",0,0,"",0,1,false,true,0,0,0)
+    let result=terminal_feed_test_collect(feed.handle_frame(first.clone()))
+    assert result.acks.len()==1 && protocol.ack_cursor(result.acks[0],"empty",watch)?==0
+    assert result.snapshots.len()==1 && result.snapshots[0].data.is_empty() && feed.tape.ready
+    assert feed.handle_frame(move first).is_empty()
+}
+
+test "cache trims a complete surrogate pair when the byte prefix already includes ASCII" {
+    let limits=TerminalFeedLimits {cache_units:2}
+    let feed=TerminalFeed.open_with("trim",limits)
+    let _=feed.attach_visual()
+    let init=terminal_feed_test_collect(feed.open_connection(1,terminal_feed_test_caps(1)))
+    let b=terminal_feed_test_baseline("trim",init.watches[0].watch,"g",0,4,"a😀b",4)
+    let state=terminal_feed_test_collect(feed.handle_frame(move b))
+    assert state.snapshots.len()==1 && state.snapshots[0].data=="b"
+    assert feed.cache_units==1 && feed.cache_from==3 && feed.cache_cursor==4
+}

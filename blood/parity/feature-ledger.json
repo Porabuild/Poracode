@@ -1785,15 +1785,15 @@
       "id": "http:terminal-start",
       "method": "POST",
       "path": "/api/terminal/start",
-      "status": "partial",
-      "proofs": ["terminal-ui"]
+      "status": "verified",
+      "proofs": ["terminal-feed-host-transport", "terminal-ui"]
     },
     {
       "id": "http:terminal-write",
       "method": "POST",
       "path": "/api/threads/{threadId}/terminal/write",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-feed-host-transport"]
     },
     {
       "id": "http:thread-agent-vision",

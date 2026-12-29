@@ -3,6 +3,11 @@
 /// references on this machine.
 namespace state
 
+/// Bound the pre-baseline live buffer by UTF-16 units and frame count
+/// independently, including streams made up of very small writes.
+pub const TERMINAL_PENDING_FRAMES: u64 = 4096
+pub const TERMINAL_PENDING_UNITS: u64 = 200000
+
 @derive(Copy, Eq, Show)
 pub enum Action { Buffer, Replace, Append, Suffix, Ignore, Resync, Stopped }
 
@@ -22,8 +27,10 @@ pub struct Tape {
     pub grid: vt.Terminal
     pub replies: str = ""
     pub error: str = ""
+    pub error_retryable: bool = false
     pub size_cols: u64 = 120
     pub size_rows: u64 = 30
+    priv controls:TerminalControls=TerminalControls {}
     pub can_join: bool = false
     pub partial_resume: bool = false
 }
@@ -40,6 +47,7 @@ pub fn Tape.decide(t: Tape, f: protocol.TerminalFrame) -> Action {
     if t.id != f.id || t.watch != f.watch { return .Ignore }
     if !f.error.is_empty() { return .Stopped }
     if f.baseline {
+        if f.version == 2 && f.index < t.next_chunk { return .Ignore }
         if f.index != t.next_chunk || (t.next_chunk != 0 &&
             (f.count != t.chunk_count || f.generation != t.generation || f.start != t.cursor ||
              f.resume != t.partial_resume)) { return .Resync }
@@ -86,6 +94,7 @@ priv fn feed(mut t: Tape, bytes: str, live: bool) {
         if c < 32 || c == 127 || !(t.grid.parser.state is .Ground) {
             if pos > begin { t.grid.feed_str(bytes[begin..pos]) }
             let end = if c < 128 { pos + 1 } else { pos + std.text.decode_char(bytes, pos).len }
+            t.controls.before(mut t.grid,c)
             t.grid.feed_str(bytes[pos..end])
             t.can_join = false
             pos = end
@@ -134,6 +143,14 @@ priv fn replay_width(mut t: Tape, rows: u64, width: u64) {
 /// Apply changes on their recorded cursor boundary. Walk each byte at most
 /// once when replaying a large window with many resizes.
 pub fn Tape.replay(mut t: Tape, data: str, history: str, start: u64) fails { std.json.Bad, protocol.Rejection } {
+    t.replay_from(data,history,start,start+protocol.utf16_len(data))?
+}
+
+// Preserve the historical/live reply boundary even when replay also
+// changes column widths. In particular a historical DA query can never
+// receive the reply to a later live query on the same baseline.
+priv fn Tape.replay_from(mut t:Tape,data:str,history:str,start:u64,live_from:u64) fails {std.json.Bad,protocol.Rejection} {
+    let .Some(reply_byte)=protocol.byte_offset(data,live_from-start) else {fail .Invalid}
     let changes = std.json.Cursor.new(history)
     let offset = 0u64
     let at = start
@@ -145,7 +162,7 @@ pub fn Tape.replay(mut t: Tape, data: str, history: str, start: u64) fails { std
         let columns = change.field("columns")?
         if next < at { fail .Invalid }
         let .Some(delta) = protocol.byte_offset(data[offset..data.len()], next - at) else { fail .Invalid }
-        feed(mut t, data[offset..offset + delta], false)
+        replay_piece(mut t,data,offset,offset+delta,reply_byte)
         if !(columns.kind()? is .Null) {
             let width = columns.as_u64()?
             let rows = t.grid.rows()
@@ -155,7 +172,13 @@ pub fn Tape.replay(mut t: Tape, data: str, history: str, start: u64) fails { std
         offset += delta
         at = next
     }
-    feed(mut t, data[offset..data.len()], false)
+    replay_piece(mut t,data,offset,data.len(),reply_byte)
+}
+
+priv fn replay_piece(mut t:Tape,data:str,first:u64,end:u64,reply_byte:u64) {
+    let at=std.num.clamp(reply_byte,first,end)
+    if first<at {feed(mut t,data[first..at],false)}
+    if at<end {feed(mut t,data[at..end],true)}
 }
 
 priv fn project_rows(mut t: Tape) {
@@ -171,6 +194,7 @@ pub fn Tape.scroll(mut t: Tape, delta: i64) {
 priv fn content(mut t: Tape, f: protocol.TerminalFrame, action: Action) -> bool {
     if action == .Replace {
         t.grid = vt.Terminal.new(t.size_rows, t.size_cols)
+        t.controls=TerminalControls {}
         t.display = vt.Snapshot.empty()
         t.replies = ""
         t.can_join = false
@@ -182,16 +206,18 @@ priv fn content(mut t: Tape, f: protocol.TerminalFrame, action: Action) -> bool 
     let skip = if action == .Suffix { t.cursor - f.start } else { 0u64 }
     let .Some(offset) = protocol.byte_offset(f.data, skip) else { return false }
     if !f.history.is_empty() {
-        let result: Option<()> = try t.replay(f.data, f.history, f.start)
+        let result: Option<()> = try t.replay_from(f.data, f.history, f.start, std.num.clamp(f.replies,f.start,f.end))
         if result.is_none() { return false }
     } else if f.baseline {
-        let .Some(boundary) = protocol.byte_offset(f.data, f.replies - f.start) else { return false }
+        let .Some(boundary) = protocol.byte_offset(f.data, std.num.clamp(f.replies,f.start,f.end) - f.start) else { return false }
         feed(mut t, f.data[0..boundary], false)
         feed(mut t, f.data[boundary..f.data.len()], true)
     } else {
         feed(mut t, f.data[offset..f.data.len()], true)
     }
     t.generation = f.generation.clone()
+    t.error = ""
+    t.error_retryable = false
     t.cursor = if f.version == 0 { t.cursor + f.end } else { f.end }
     if f.baseline {
         t.next_chunk = f.index + 1
@@ -210,12 +236,14 @@ pub fn Tape.apply(mut t: Tape, move f: protocol.TerminalFrame) -> Action {
         .Ignore | .Resync => return action
         .Stopped => {
             t.error = f.error.clone()
+            t.error_retryable = f.retryable
             t.running = false
             return action
         }
         .Buffer => {
             let units = f.end - f.start
-            if t.pending.len() >= 1024 || units > 200000 - t.pending_units {
+            if units == 0 { return .Ignore }
+            if t.pending.len() >= TERMINAL_PENDING_FRAMES || units > TERMINAL_PENDING_UNITS - t.pending_units {
                 t.pending.clear()
                 t.pending_units = 0
                 return .Resync

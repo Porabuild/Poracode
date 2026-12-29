@@ -390,18 +390,18 @@ test "resets the paired terminal feed on a scrollback resync" {
     let .Some(first_frame) = s.take() else { assert false; return }
     assert first_frame.operation == "send" && first_frame.body.contains("\"id\":\"t1\"")
     assert s.terminals.len() == 1
-    s.terminals[0].watch = "old-watch"
-    s.terminals[0].generation = "old-generation"
-    s.terminals[0].cursor = 7
-    s.terminals[0].ready = true
-    s.terminals[0].next_chunk = 2
-    s.terminals[0].chunk_count = 3
+    s.terminals[0].tape.watch = "old-watch"
+    s.terminals[0].tape.generation = "old-generation"
+    s.terminals[0].tape.cursor = 7
+    s.terminals[0].tape.ready = true
+    s.terminals[0].tape.next_chunk = 2
+    s.terminals[0].tape.chunk_count = 3
     let epoch = s.epoch
     let event = "{\"type\":\"event\",\"seq\":43,\"event\":{\"type\":\"thread-scrollback-resync\",\"threadId\":\"t1\"}}"
     assert s.accept(ws, 101, event, "")
     assert s.epoch == epoch && s.cursor == 43
-    assert s.terminals[0].watch != "old-watch" && !s.terminals[0].ready
-    assert s.terminals[0].next_chunk == 0 && s.terminals[0].chunk_count == 0 && s.terminals[0].error.is_empty()
+    assert s.terminals[0].tape.watch != "old-watch" && !s.terminals[0].tape.ready
+    assert s.terminals[0].tape.next_chunk == 0 && s.terminals[0].tape.chunk_count == 0 && s.terminals[0].tape.error.is_empty()
     assert s.frames.len() == 1
     let .Some(watch_frame) = s.take() else { assert false; return }
     assert watch_frame.operation == "send" && watch_frame.body.contains("\"type\":\"terminal-watch\"") && watch_frame.body.contains("\"id\":\"t1\"")
@@ -814,4 +814,119 @@ test "an epoch change gates the old catalog even when the stream reopens before 
     let raw=provide {std.sys.Host} {se_snapshot(8,"e2")?}
     assert c.accept(read,200,raw,"")
     assert !c.awaiting_baseline() && c.timeline.loading && se_queued(c,"thread-history")
+}
+
+test "socket sends the fixture credit window and ignores redelivered chunks without resetting the watch" {
+    let s = provide { std.sys.Host } { se_paired(42, "")? }
+    let .Some(ws) = se_socket_request(mut s) else { assert false; return }
+    let env = provide { std.sys.Host } { se_read_case("environment-terminal-cursor-sync")? }
+    s.descriptor = .Some(protocol.environment(env.replace("[1]", "[2,1]"))?)
+    let source = provide { std.sys.Host } { se_read_case("ws-terminal-cursor-sync-v2")? }
+    let root = std.json.Cursor.new(source)
+    let id = root.field("watchV2")?.field("id")?.as_str()?
+    s.watch_terminal(id, true)?
+    let .Some(start) = s.take() else { assert false; return }
+    let first = protocol.watch_request(start.body)?
+    assert first.version == 2 && first.id == id && first.chunk == 4096 && first.window == 8192
+    assert first.generation.is_empty() && !first.watch.is_empty()
+    let parts = root.field("chunks")?
+    let count = 0u64
+    while parts.next_elem()? is .Some(row) {
+        let wire = std.text.from_utf8_slice(row.raw()?)?.replace("watch-fixture-002",first.watch)
+        assert s.accept(ws,101,wire,"")
+        let .Some(ack) = s.take() else { assert false; return }
+        assert protocol.ack_cursor(ack.body,id,first.watch)? == row.field("cursorSync")?.field("toCursor")?.as_u64()?
+        assert s.accept(ws,101,wire,"")
+        assert s.frames.is_empty() && s.terminals[0].tape.watch==first.watch
+        count+=1
+    }
+    assert count==3 && s.terminals[0].tape.ready && s.terminals[0].tape.plain()=="abcdefgh"
+    assert s.terminals[0].tape.cursor==108 && s.terminals[0].tape.generation=="instance-fixture-aaa"
+    s.watch_terminal(id,false)?
+    let .Some(restart) = s.take() else { assert false; return }
+    let second = protocol.watch_request(restart.body)?
+    assert second.watch != first.watch && second.chunk==4096 && second.window==8192
+    assert second.generation=="instance-fixture-aaa" && second.cursor==108
+    let current = protocol.field_json(root,"resumeUpToDateChunk")?.replace("watch-fixture-003",second.watch)
+    assert s.accept(ws,101,current,"")
+    assert s.terminals[0].tape.ready && s.terminals[0].tape.cursor==108 && s.terminals[0].tape.plain()=="abcdefgh"
+    let .Some(done)=s.take() else {assert false;return}
+    assert protocol.ack_cursor(done.body,id,second.watch)?==108
+    let before=s.next_id
+    s.socket=0
+    assert (try s.watch_terminal(id,false)).is_err()
+    assert s.terminals[0].tape.ready && s.terminals[0].tape.watch==second.watch && s.next_id==before
+    assert (try s.watch_terminal("another",true)).is_err() && s.terminals.len()==1
+}
+
+test "a stalled v2 baseline retries once on its deadline and stale replies cannot disarm the replacement" {
+    let c=provide {std.sys.Host} {se_paired(42,"")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    let env=provide {std.sys.Host} {se_read_case("environment-terminal-cursor-sync")?}
+    c.descriptor=.Some(protocol.environment(env.replace("[1]","[2,1]"))?)
+    c.phase=.Live
+    c.advance(500)
+    c.watch_terminal("t",true)?
+    let .Some(first)=c.take() else {assert false;return}
+    let w=protocol.watch_request(first.body)?
+    assert w.version==2 && c.terminal_deadline()==10500
+    c.advance(10499)
+    c.tick_terminals()?
+    assert c.frames.is_empty()
+    c.advance(10500)
+    c.tick_terminals()?
+    let due=c.terminal_deadline()
+    assert due>=11000 && due<11500 && c.frames.is_empty() && c.terminals[0].retrying
+    c.advance(due)
+    c.tick_terminals()?
+    let .Some(second)=c.take() else {assert false;return}
+    let fresh=protocol.watch_request(second.body)?
+    assert fresh.version==2 && fresh.watch!=w.watch && c.terminal_deadline()==due+10000
+    let response="{\"type\":\"terminal-watch-result\",\"id\":\"t\",\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(w.watch)},\"result\":{\"status\":\"error\",\"code\":\"unavailable\",\"retryable\":false,\"reason\":\"unsupported-version\"}}}"
+    assert c.accept(ws,101,response,"")
+    assert !c.terminals[0].downgraded_to_v1 && c.frames.is_empty()
+    assert c.accept(ws,101,response.replace(w.watch,fresh.watch),"")
+    assert c.terminals[0].downgraded_to_v1 && c.terminals[0].tape.error.is_empty()
+    let .Some(third)=c.take() else {assert false;return}
+    let v1=protocol.watch_request(third.body)?
+    assert v1.version==1 && v1.chunk==0 && v1.window==0 && v1.generation.is_empty()
+    assert !third.body.contains("maxChunkBytes") && !third.body.contains("resume")
+    let live="{\"type\":\"terminal-watch-result\",\"id\":\"t\",\"cursorSync\":{\"version\":1,\"watchId\":${std.json.encode(v1.watch)},\"result\":{\"status\":\"ready\",\"generation\":\"g\",\"fromCursor\":0,\"toCursor\":3,\"data\":\"abc\",\"processState\":\"running\",\"terminalSize\":null}}}"
+    assert c.accept(ws,101,live,"") && c.terminals[0].plain()=="abc"
+    assert c.terminal_deadline()==0
+    c.advance(due+100000)
+    c.tick_terminals()?
+    assert c.frames.is_empty() && c.terminals[0].tape.ready
+}
+
+test "v2 duplicate chunks refresh the idle deadline without crediting or replaying twice" {
+    let c=provide {std.sys.Host} {se_paired(42,"")?}
+    let .Some(ws)=se_socket_request(mut c) else {assert false;return}
+    let env=provide {std.sys.Host} {se_read_case("environment-terminal-cursor-sync")?}
+    c.descriptor=.Some(protocol.environment(env.replace("[1]","[2,1]"))?)
+    c.phase=.Live
+    c.advance(100)
+    let fixture=provide {std.sys.Host} {se_read_case("ws-terminal-cursor-sync-v2")?}
+    let root=std.json.Cursor.new(fixture)
+    let id=root.field("watchV2")?.field("id")?.as_str()?
+    c.watch_terminal(id,true)?
+    let .Some(first)=c.take() else {assert false;return}
+    let watch=protocol.watch_request(first.body)?
+    let chunk=std.text.from_utf8_slice(root.field("chunks")?.index(0)?.raw()?)?.replace("watch-fixture-002",watch.watch)
+    c.advance(9000)
+    assert c.accept(ws,101,chunk,"")
+    let .Some(ack)=c.take() else {assert false;return}
+    assert protocol.ack_cursor(ack.body,id,watch.watch)?==103
+    assert c.terminal_deadline()==19000 && c.terminals[0].tape.cursor==0
+    c.advance(16000)
+    assert c.accept(ws,101,chunk,"")
+    assert c.frames.is_empty() && c.terminal_deadline()==26000 && !c.terminals[0].tape.ready
+    c.advance(19000)
+    c.tick_terminals()?
+    assert c.frames.is_empty()
+    c.reconnect(false)?
+    assert c.terminal_deadline()==0 && c.terminals[0].due_ms==0
+    c.advance(26000)
+    c.tick_terminals()?
+    assert c.frames.is_empty()
 }

@@ -1,0 +1,555 @@
+/// Project/worktree dev terminal tab store: scope, selection, focus requests,
+/// splits, activity/streaming/running markers and launch-mark teardown. Pure
+/// data transitions; no timer, shell or storage access.
+namespace state
+
+pub struct TerminalTabsTrackedShell {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub title: str = ""
+    pub worktree_path: str = ""
+}
+
+pub struct TerminalTabsStreaming {
+    pub shell_id: str = ""
+    pub deadline_ms: u64 = 0
+}
+
+pub struct TerminalTabsDevState {
+    pub is_open: bool = false
+    pub source: TerminalTabsSource = .Project
+    pub explicitly_opened: bool = false
+    pub active_project_id: Option<str> = .None
+    pub active_worktree_path: Option<str> = .None
+    pub tabs: Vec<TerminalTabsTab> = []
+    pub active_tab_id: Option<str> = .None
+    pub focus_request_id: u64 = 0
+    pub tab_activity: Vec<str> = []
+    pub streaming_tabs: Vec<TerminalTabsStreaming> = []
+    pub running_tabs: Vec<str> = []
+    pub id_prefix: str = "dev"
+    pub next_serial: u64 = 0
+}
+
+pub const TERMINAL_TABS_STREAMING_IDLE_MS: u64 = 700
+
+fn tt_norm_worktree(path: Option<str>) -> Option<str> {
+    if path is .Some(value) {
+        if value.is_empty() { return .None }
+        return .Some(value.clone())
+    }
+    .None
+}
+
+fn tt_nonempty(path: Option<str>) -> Option<str> {
+    if path is .Some(value) {
+        if value.is_empty() { return .None }
+        return .Some(value.clone())
+    }
+    .None
+}
+
+fn tt_worktree_key(path: Option<str>) -> str {
+    if path is .Some(value) { return value.clone() }
+    ""
+}
+
+fn tt_remove_id(mut list: Vec<str>, id: str) {
+    for i in 0..list.len() {
+        if list[i] == id {
+            let _ = list.try_remove(i)
+            return
+        }
+    }
+}
+
+fn tt_remove_streaming(mut list: Vec<TerminalTabsStreaming>, id: str) {
+    for i in 0..list.len() {
+        if list[i].shell_id == id {
+            let _ = list.try_remove(i)
+            return
+        }
+    }
+}
+
+/// Normalize a shell-reported title the way dev and global tabs do: take the
+/// final `/` or `\` segment, strip a trailing extension when present, and drop
+/// the generic `wsl` process title so the initial meaningful label survives.
+pub fn terminal_tabs_normalize_shell_title(raw_title: str) -> Option<str> {
+    let segment = protocol.file_tabs_basename(raw_title)
+    let last_dot: Option<u64> = .None
+    for i in 0..segment.len() {
+        if segment.byte(i) == 46 { last_dot = .Some(i) }
+    }
+    let title = segment.clone()
+    if last_dot is .Some(index) && index + 1 < segment.len() {
+        let stripped = segment[0..index].clone()
+        if !stripped.is_empty() { title = stripped }
+    }
+    if title == "wsl" { return .None }
+    .Some(title)
+}
+
+/// Whether a tab belongs to the project/worktree scope. A missing/empty
+/// worktree selector means the project root, not every checkout.
+pub fn terminal_tabs_tab_in_scope(tab: TerminalTabsTab, project_id: Option<str>, worktree_path: Option<str>) -> bool {
+    let .Some(project) = project_id else { return false }
+    if project.is_empty() { return false }
+    let tab_project = tab.project_id
+    if tab_project is .None || tab_project != .Some(project.clone()) { return false }
+    tt_worktree_key(tab.worktree_path) == tt_worktree_key(worktree_path)
+}
+
+/// Whether any tab belongs to the given scope.
+pub fn terminal_tabs_dev_scope_has_tab(d: TerminalTabsDevState, project_id: str, worktree_path: Option<str>) -> bool {
+    for tab in d.tabs {
+        if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), worktree_path) { return true }
+    }
+    false
+}
+
+pub fn terminal_tabs_dev_find_tab(d: TerminalTabsDevState, tab_id: str) -> Option<TerminalTabsTab> {
+    for tab in d.tabs {
+        if tab.id == tab_id { return .Some(tab.clone()) }
+    }
+    .None
+}
+
+pub fn terminal_tabs_dev_new() -> TerminalTabsDevState { TerminalTabsDevState {} }
+
+/// Reset the store and forget the launch marks of every tab and split. The id
+/// counter and prefix survive so a recreated tab never reuses a closed id.
+pub fn terminal_tabs_dev_reset(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry) {
+    for tab in d.tabs.clone() {
+        terminal_tabs_launches_forget(mut launches, tab.id)
+        if tab.split_id is .Some(split) { terminal_tabs_launches_forget(mut launches, split) }
+    }
+    let prefix = d.id_prefix.clone()
+    let serial = d.next_serial
+    d.is_open = false
+    d.source = .Project
+    d.explicitly_opened = false
+    d.active_project_id = .None
+    d.active_worktree_path = .None
+    d.tabs.clear()
+    d.active_tab_id = .None
+    d.focus_request_id = 0
+    d.tab_activity.clear()
+    d.streaming_tabs.clear()
+    d.running_tabs.clear()
+    d.id_prefix = move prefix
+    d.next_serial = serial
+}
+
+pub fn terminal_tabs_dev_open_global_panel(mut d: TerminalTabsDevState) {
+    d.is_open = true
+    d.source = .Global
+    d.explicitly_opened = true
+    d.focus_request_id += 1
+}
+
+pub fn terminal_tabs_dev_open_panel(mut d: TerminalTabsDevState, project_id: str) {
+    d.is_open = true
+    d.source = .Project
+    d.explicitly_opened = true
+    d.active_project_id = .Some(project_id.clone())
+    d.active_worktree_path = .None
+    d.focus_request_id += 1
+}
+
+pub fn terminal_tabs_dev_open_worktree_panel(mut d: TerminalTabsDevState, project_id: str, worktree_path: str) {
+    d.is_open = true
+    d.source = .Project
+    d.explicitly_opened = true
+    d.active_project_id = .Some(project_id.clone())
+    d.active_worktree_path = .Some(worktree_path.clone())
+    d.focus_request_id += 1
+}
+
+pub fn terminal_tabs_dev_close_panel(mut d: TerminalTabsDevState) {
+    d.is_open = false
+    d.explicitly_opened = false
+    if d.source == .Project {
+        d.active_project_id = .None
+        d.active_worktree_path = .None
+    }
+}
+
+pub fn terminal_tabs_dev_hide_panel(mut d: TerminalTabsDevState) {
+    d.is_open = false
+    d.explicitly_opened = false
+}
+
+pub fn terminal_tabs_dev_set_active_project(mut d: TerminalTabsDevState, project_id: str) {
+    let next_active: Option<str> = .None
+    for tab in d.tabs {
+        if tab.project_id is .Some(pid) && pid == project_id && next_active.is_none() {
+            next_active = .Some(tab.id.clone())
+        }
+    }
+    d.active_project_id = .Some(project_id.clone())
+    d.active_tab_id = next_active
+}
+
+/// Follow-lock/thread re-scope. Keeps an explicit same-scope open's active tab
+/// but clears the explicit marker; switching scope picks the first scoped tab.
+pub fn terminal_tabs_dev_set_panel_scope(mut d: TerminalTabsDevState, project_id: str, worktree_path: Option<str>) {
+    if d.source == .Global { return }
+    let wanted_worktree = tt_norm_worktree(worktree_path)
+    let same_scope = d.active_project_id is .Some(active) && active == project_id &&
+        tt_worktree_key(d.active_worktree_path) == tt_worktree_key(wanted_worktree)
+    if same_scope && !d.explicitly_opened { return }
+    let scoped: Option<str> = .None
+    for tab in d.tabs {
+        if terminal_tabs_tab_in_scope(tab, .Some(project_id.clone()), wanted_worktree) && scoped.is_none() {
+            scoped = .Some(tab.id.clone())
+        }
+    }
+    d.explicitly_opened = false
+    d.active_project_id = .Some(project_id.clone())
+    d.active_worktree_path = wanted_worktree
+    if !same_scope { d.active_tab_id = scoped }
+}
+
+pub fn terminal_tabs_dev_add_tab(mut d: TerminalTabsDevState, project_id: str, project_name: str, worktree_path: Option<str>, run_action_id: Option<str>) -> TerminalTabsTab {
+    d.next_serial += 1
+    let serial = d.next_serial
+    let id = "shell:${d.id_prefix}-$serial"
+    let tab = TerminalTabsTab {
+        id: move id, title: project_name.clone(), created_at: "",
+        project_id: .Some(project_id.clone()), worktree_path: tt_norm_worktree(worktree_path),
+        run_action_id: tt_nonempty(run_action_id)
+    }
+    d.tabs.push(tab.clone())
+    tab
+}
+
+/// Track a shell the host already started, reusing an existing tab with the
+/// same shell id so setup shells and remounts never duplicate rows.
+pub fn terminal_tabs_dev_ensure_tracked_shell_tab(mut d: TerminalTabsDevState, spec: TerminalTabsTrackedShell) -> TerminalTabsTab {
+    for tab in d.tabs {
+        if tab.id == spec.id { return tab.clone() }
+    }
+    let tab = TerminalTabsTab {
+        id: spec.id.clone(), title: spec.title.clone(), created_at: "", project_id: .Some(spec.project_id.clone()),
+        worktree_path: .Some(spec.worktree_path.clone())
+    }
+    d.tabs.push(tab.clone())
+    tab
+}
+
+fn tt_dev_prune_mark_state(mut d: TerminalTabsDevState, ids: Vec<str>) {
+    for id in ids {
+        tt_remove_id(mut d.tab_activity, id)
+        tt_remove_streaming(mut d.streaming_tabs, id)
+        tt_remove_id(mut d.running_tabs, id)
+    }
+}
+
+/// Remove one tab plus its split/activity/running markers and launch marks.
+pub fn terminal_tabs_dev_remove_tab(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, tab_id: str) -> bool {
+    let removed: Option<TerminalTabsTab> = .None
+    for i in 0..d.tabs.len() {
+        if d.tabs[i].id == tab_id {
+            removed = d.tabs.try_remove(i)
+            break
+        }
+    }
+    let .Some(tab) = removed else {
+        if d.active_tab_id is .Some(active) && active == tab_id {
+            d.active_tab_id = if d.tabs.is_empty() { .None } else { .Some(d.tabs[d.tabs.len() - 1].id.clone()) }
+        }
+        return false
+    }
+    terminal_tabs_launches_forget(mut launches, tab_id)
+    let split_ids: Vec<str> = []
+    if tab.split_id is .Some(split) {
+        terminal_tabs_launches_forget(mut launches, split)
+        split_ids.push(split.clone())
+    }
+    if d.active_tab_id is .Some(active) && active == tab_id {
+        let fallback: Option<str> = .None
+        for candidate in d.tabs {
+            if candidate.project_id == tab.project_id { fallback = .Some(candidate.id.clone()) }
+        }
+        d.active_tab_id = fallback
+    }
+    tt_remove_id(mut d.tab_activity, tab_id)
+    tt_remove_streaming(mut d.streaming_tabs, tab_id)
+    tt_remove_id(mut d.running_tabs, tab_id)
+    for split in split_ids {
+        tt_remove_id(mut d.tab_activity, split)
+        tt_remove_streaming(mut d.streaming_tabs, split)
+        tt_remove_id(mut d.running_tabs, split)
+    }
+    true
+}
+
+/// Select a tab, bump the focus request and clear its unseen-activity mark.
+pub fn terminal_tabs_dev_set_active_tab(mut d: TerminalTabsDevState, tab_id: str) {
+    d.focus_request_id += 1
+    tt_remove_id(mut d.tab_activity, tab_id)
+    d.active_tab_id = .Some(tab_id.clone())
+}
+
+/// Cycle within the visible strip (active project + active worktree scope),
+/// wrapping at the ends. Hidden global selection or a single visible tab is a
+/// no-op and does not bump focus.
+pub fn terminal_tabs_dev_cycle_tab(mut d: TerminalTabsDevState, direction: TerminalTabsCycle) -> bool {
+    if d.source == .Global { return false }
+    let indices: Vec<u64> = []
+    for i in 0..d.tabs.len() {
+        if terminal_tabs_tab_in_scope(d.tabs[i], d.active_project_id, d.active_worktree_path) {
+            indices.push(i)
+        }
+    }
+    if indices.len() < 2 { return false }
+    let mut_current = indices.len()
+    if d.active_tab_id is .Some(active) {
+        for n in 0..indices.len() {
+            if d.tabs[indices[n]].id == active { mut_current = n; break }
+        }
+    }
+    let base = if mut_current == indices.len() { indices.len() - 1 } else { mut_current }
+    let target = if direction == .Next {
+        if base + 1 >= indices.len() { 0 } else { base + 1 }
+    } else {
+        if base == 0 { indices.len() - 1 } else { base - 1 }
+    }
+    let next_id = d.tabs[indices[target]].id.clone()
+    if d.active_tab_id is .Some(active) {
+        if active == next_id { return false }
+    }
+    terminal_tabs_dev_set_active_tab(mut d, next_id)
+    true
+}
+
+fn tt_dev_take_tabs(mut d: TerminalTabsDevState, removed_tabs: Vec<TerminalTabsTab>) {
+    let kept: Vec<TerminalTabsTab> = []
+    let removed_ids: Vec<str> = []
+    let split_ids: Vec<str> = []
+    for tab in removed_tabs {
+        removed_ids.push(tab.id.clone())
+        if tab.split_id is .Some(split) { split_ids.push(split.clone()) }
+    }
+    for tab in d.tabs {
+        if removed_ids.contains(tab.id) { continue }
+        kept.push(tab.clone())
+    }
+    if d.active_tab_id is .Some(active) && removed_ids.contains(active) {
+        d.active_tab_id = if kept.is_empty() { .None } else { .Some(kept[kept.len() - 1].id.clone()) }
+    }
+    d.tabs = move kept
+    for id in removed_ids.clone() {
+        tt_remove_id(mut d.tab_activity, id)
+        tt_remove_streaming(mut d.streaming_tabs, id)
+        tt_remove_id(mut d.running_tabs, id)
+    }
+    for split in split_ids.clone() {
+        tt_remove_id(mut d.tab_activity, split)
+        tt_remove_streaming(mut d.streaming_tabs, split)
+        tt_remove_id(mut d.running_tabs, split)
+    }
+}
+
+/// Remove every tab of a project (all checkouts) and return the removed shell
+/// ids (tabs then splits) for the caller's close effect.
+pub fn terminal_tabs_dev_remove_tabs_for_project(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, project_id: str) -> Vec<str> {
+    let removed_tabs: Vec<TerminalTabsTab> = []
+    for tab in d.tabs {
+        if tab.project_id is .Some(pid) && pid == project_id { removed_tabs.push(tab.clone()) }
+    }
+    let result: Vec<str> = []
+    if removed_tabs.is_empty() { return move result }
+    for tab in removed_tabs.clone() {
+        terminal_tabs_launches_forget(mut launches, tab.id)
+        result.push(tab.id.clone())
+    }
+    for tab in removed_tabs.clone() {
+        if tab.split_id is .Some(split) {
+            terminal_tabs_launches_forget(mut launches, split)
+            result.push(split.clone())
+        }
+    }
+    tt_dev_take_tabs(mut d, removed_tabs)
+    move result
+}
+
+/// Remove the tabs bound to one worktree checkout and return the removed shell
+/// ids. Project-root tabs and other worktrees stay untouched.
+pub fn terminal_tabs_dev_remove_tabs_for_worktree(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, worktree_path: str) -> Vec<str> {
+    let removed_tabs: Vec<TerminalTabsTab> = []
+    for tab in d.tabs {
+        if tab.worktree_path is .Some(w) && w == worktree_path { removed_tabs.push(tab.clone()) }
+    }
+    let result: Vec<str> = []
+    if removed_tabs.is_empty() { return move result }
+    for tab in removed_tabs.clone() {
+        terminal_tabs_launches_forget(mut launches, tab.id)
+        result.push(tab.id.clone())
+    }
+    for tab in removed_tabs.clone() {
+        if tab.split_id is .Some(split) {
+            terminal_tabs_launches_forget(mut launches, split)
+            result.push(split.clone())
+        }
+    }
+    tt_dev_take_tabs(mut d, removed_tabs)
+    move result
+}
+
+/// Attach a fresh split shell id to a tab and return it.
+pub fn terminal_tabs_dev_split_tab(mut d: TerminalTabsDevState, tab_id: str) -> str {
+    d.next_serial += 1
+    let serial = d.next_serial
+    let split_id = "shell:${d.id_prefix}-$serial"
+    for tab in mut d.tabs {
+        if tab.id == tab_id { tab.split_id = .Some(split_id.clone()) }
+    }
+    split_id
+}
+
+/// Detach a tab's split shell, forget its launch mark and return its id.
+pub fn terminal_tabs_dev_close_split(mut d: TerminalTabsDevState, mut launches: TerminalTabsLaunchRegistry, tab_id: str) -> Option<str> {
+    let found: Option<str> = .None
+    for tab in d.tabs {
+        if tab.id == tab_id {
+            if tab.split_id is .Some(split) { found = .Some(split.clone()) }
+            break
+        }
+    }
+    let .Some(split_id) = found else { return .None }
+    terminal_tabs_launches_forget(mut launches, split_id)
+    for tab in mut d.tabs {
+        if tab.id == tab_id { tab.split_id = .None }
+    }
+    tt_remove_id(mut d.tab_activity, split_id)
+    tt_remove_streaming(mut d.streaming_tabs, split_id)
+    tt_remove_id(mut d.running_tabs, split_id)
+    .Some(split_id)
+}
+
+pub fn terminal_tabs_dev_mark_main_shell_exited(mut d: TerminalTabsDevState, tab_id: str) {
+    for tab in mut d.tabs {
+        if tab.id == tab_id { tab.main_exited = true }
+    }
+}
+
+/// Flag a background tab as having unseen output unless it is already active
+/// or flagged.
+pub fn terminal_tabs_dev_mark_tab_active(mut d: TerminalTabsDevState, tab_id: str) -> bool {
+    if d.active_tab_id is .Some(active) && active == tab_id { return false }
+    if d.tab_activity.contains(tab_id) { return false }
+    d.tab_activity.push(tab_id.clone())
+    true
+}
+
+pub fn terminal_tabs_dev_clear_tab_activity(mut d: TerminalTabsDevState, tab_id: str) {
+    tt_remove_id(mut d.tab_activity, tab_id)
+}
+
+/// Mark shell output streaming until `now_ms + 700`. Repeated output extends
+/// the idle window; the caller owns the wall-clock timer and calls
+/// `expire_streaming` when `next_streaming_deadline` elapses.
+pub fn terminal_tabs_dev_note_shell_output(mut d: TerminalTabsDevState, shell_id: str, now_ms: u64) {
+    let deadline = now_ms + TERMINAL_TABS_STREAMING_IDLE_MS
+    for entry in mut d.streaming_tabs {
+        if entry.shell_id == shell_id {
+            entry.deadline_ms = deadline
+            return
+        }
+    }
+    d.streaming_tabs.push(TerminalTabsStreaming { shell_id: shell_id.clone(), deadline_ms: deadline })
+}
+
+/// Remove every streaming shell whose idle deadline has elapsed.
+pub fn terminal_tabs_dev_expire_streaming(mut d: TerminalTabsDevState, now_ms: u64) -> Vec<str> {
+    let expired: Vec<str> = []
+    let keep: Vec<TerminalTabsStreaming> = []
+    for entry in d.streaming_tabs {
+        if entry.deadline_ms <= now_ms { expired.push(entry.shell_id.clone()) }
+        else { keep.push(entry.clone()) }
+    }
+    d.streaming_tabs = move keep
+    expired
+}
+
+pub fn terminal_tabs_dev_next_streaming_deadline(d: TerminalTabsDevState) -> Option<u64> {
+    if d.streaming_tabs.is_empty() { return .None }
+    let next = d.streaming_tabs[0].deadline_ms
+    for entry in d.streaming_tabs {
+        if entry.deadline_ms < next { next = entry.deadline_ms }
+    }
+    .Some(next)
+}
+
+pub fn terminal_tabs_dev_is_streaming(d: TerminalTabsDevState, shell_id: str) -> bool {
+    for entry in d.streaming_tabs {
+        if entry.shell_id == shell_id { return true }
+    }
+    false
+}
+
+pub fn terminal_tabs_dev_mark_shell_running(mut d: TerminalTabsDevState, shell_id: str) -> bool {
+    if d.running_tabs.contains(shell_id) { return false }
+    d.running_tabs.push(shell_id.clone())
+    true
+}
+
+pub fn terminal_tabs_dev_mark_shell_exited(mut d: TerminalTabsDevState, shell_id: str) -> bool {
+    for i in 0..d.running_tabs.len() {
+        if d.running_tabs[i] == shell_id {
+            let _ = d.running_tabs.try_remove(i)
+            return true
+        }
+    }
+    false
+}
+
+pub fn terminal_tabs_dev_is_running(d: TerminalTabsDevState, shell_id: str) -> bool {
+    d.running_tabs.contains(shell_id)
+}
+
+/// Apply a normalized shell title to a tab or its split shell. The generic
+/// `wsl` title is ignored so the meaningful initial label survives.
+pub fn terminal_tabs_dev_update_tab_title(mut d: TerminalTabsDevState, tab_id: str, raw_title: str) -> bool {
+    let .Some(title) = terminal_tabs_normalize_shell_title(raw_title) else { return false }
+    let changed = false
+    for tab in mut d.tabs {
+        if tab.id == tab_id {
+            if tab.title != title {
+                tab.title = title.clone()
+                changed = true
+            }
+            continue
+        }
+        if tab.split_id is .Some(split) && split == tab_id {
+            if tab.split_title is .None || tab.split_title != .Some(title.clone()) {
+                tab.split_title = .Some(title.clone())
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+/// Flattened visible tab rows for the bottom layout: each primary tab plus a
+/// split row unless the main shell has exited (then the main row is renamed
+/// after the split that now fills the tab).
+pub struct TerminalTabsRowEntry {
+    pub id: str = ""
+    pub tab_index: u64 = 0
+    pub is_split: bool = false
+}
+
+pub fn terminal_tabs_dev_row_entries(project_tabs: Vec<TerminalTabsTab>) -> Vec<TerminalTabsRowEntry> {
+    let rows: Vec<TerminalTabsRowEntry> = []
+    for i in 0..project_tabs.len() {
+        let tab = project_tabs[i]
+        rows.push(TerminalTabsRowEntry { id: tab.id.clone(), tab_index: i, is_split: false })
+        if tab.split_id is .Some(split) && !tab.main_exited {
+            rows.push(TerminalTabsRowEntry { id: split.clone(), tab_index: i, is_split: true })
+        }
+    }
+    move rows
+}

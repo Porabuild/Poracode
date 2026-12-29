@@ -1,0 +1,166 @@
+namespace state
+
+/// Bounds for one terminal feed session: retained active cache, pending live
+/// buffer before baseline, and bounded recovery budgets.
+@derive(Copy, Eq)
+pub struct TerminalFeedLimits {
+    pub cache_units: u64 = 200000
+    pub pending_units: u64 = TERMINAL_PENDING_UNITS
+    pub pending_frames: u64 = TERMINAL_PENDING_FRAMES
+    pub max_resyncs: u64 = 3
+    pub max_attempts: u64 = 5
+}
+
+@derive(Copy, Eq)
+pub struct TerminalFeedColumnChange {
+    pub from_cursor: u64 = 0
+    pub columns: Option<u64> = .None
+}
+
+@derive(Eq)
+pub struct TerminalFeedGenerationBoundary {
+    pub from_cursor: u64 = 0
+    pub generation: str = ""
+}
+
+@derive(Copy)
+struct TerminalFeedColumnSpan {
+    pub from_cursor: u64 = 0
+    pub to_cursor: u64 = 0
+    pub columns: u64 = 0
+}
+
+/// One snapshot effect delivered to a visual listener. Only the authoritative
+/// install carries `replies_from`; late cached snapshots are explicitly
+/// non-authoritative and never answer historical queries again.
+pub struct TerminalFeedSnapshot {
+    pub authority: bool = false
+    pub generation: str = ""
+    pub from_cursor: u64 = 0
+    pub to_cursor: u64 = 0
+    pub data: str = ""
+    pub running: bool = true
+    pub replies_from: Option<u64> = .None
+    /// Recorded terminal size (0/0 means unknown/null, mirroring the wire).
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    pub column_changes: Vec<TerminalFeedColumnChange> = []
+    pub generation_boundaries: Vec<TerminalFeedGenerationBoundary> = []
+}
+
+/// Effects produced by the portable terminal feed machine. The client sends
+/// Watch/Ack/Unwatch, renders Snapshot, shows Output, surfaces Error and
+/// forwards supervisor reset/exit/generation-boundary listener events.
+pub enum TerminalFeedEffect {
+    Watch(protocol.Watch)
+    Unwatch
+    Ack(str)
+    Snapshot(TerminalFeedSnapshot)
+    Output(str)
+    Error { code: str, retryable: bool }
+    Disconnected
+    Reset
+    Exited { code: Option<i64> }
+    GenerationBoundary { from_cursor: u64, generation: str }
+}
+
+/// Per-terminal feed lifecycle on top of `Tape` and `protocol.TerminalFrame`:
+/// cursor-authoritative reconcile, bounded pending/cache buffers, chunked v2
+/// baseline assembly with idempotent cumulative acknowledgements, resume on
+/// reconnect, late-listener cache snapshots, and bounded resync/retry recovery.
+pub struct TerminalFeed {
+    pub id: str = ""
+    pub tape: Tape
+    pub watch_id: str = ""
+    pub connected: bool = false
+    pub connection_epoch: u64 = 0
+    pub version: u64 = 0
+    pub terminal_input: bool = false
+    pub visual_listeners: u64 = 0
+    pub script_listeners: u64 = 0
+    pub awaiting_baseline: bool = false
+    pub retry_attempt: u64 = 0
+    pub resyncs: u64 = 0
+    pub stopped: bool = false
+    pub retrying: bool = false
+    pub error: str = ""
+    pub error_retryable: bool = false
+    pub error_delivered: bool = false
+    pub cache_valid: bool = false
+    pub cache_data: str = ""
+    pub cache_units: u64 = 0
+    pub cache_from: u64 = 0
+    pub cache_cursor: u64 = 0
+    pub cache_generation: str = ""
+    pub cache_running: bool = true
+    pub cache_cols: u64 = 0
+    pub cache_rows: u64 = 0
+    pub ack_watch: str = ""
+    pub acked_through: u64 = 0
+    /// A v2 watch rejected with `unsupported-version` this connection and was
+    /// re-armed as v1; cleared on a fresh connection descriptor.
+    pub downgraded_to_v1: bool = false
+    /// Increments on every v2 baseline chunk accepted for the current watch,
+    /// including duplicates; callers reset their idle baseline deadline when
+    /// this advances.
+    pub baseline_progress: u64 = 0
+    // Absolute monotonic deadlines are owned by the connection adapter.
+    pub due_ms: u64 = 0
+    priv limits: TerminalFeedLimits = TerminalFeedLimits {}
+    priv watch_serial: u64 = 0
+    priv watch_active: bool = false
+    priv pending_frames: Vec<protocol.TerminalFrame> = []
+    priv pending_units: u64 = 0
+    priv assembly_active: bool = false
+    priv assembly_generation: str = ""
+    priv assembly_from: u64 = 0
+    priv assembly_to: u64 = 0
+    priv assembly_expected: u64 = 0
+    priv assembly_count: u64 = 0
+    priv assembly_resume: bool = false
+    priv assembly_data: str = ""
+    priv assembly_units: u64 = 0
+    priv assembly_replies: u64 = 0
+    priv assembly_cols: u64 = 0
+    priv assembly_rows: u64 = 0
+    priv assembly_columns: Vec<TerminalFeedColumnSpan> = []
+    priv assembly_boundaries: Vec<TerminalFeedGenerationBoundary> = []
+    priv cache_columns: Vec<TerminalFeedColumnSpan> = []
+    priv cache_boundaries: Vec<TerminalFeedGenerationBoundary> = []
+}
+
+pub fn TerminalFeed.open(id: str) -> TerminalFeed {
+    TerminalFeed { id: id.clone(), tape: Tape.open(id, "") }
+}
+
+pub fn TerminalFeed.open_with(id: str, limits: TerminalFeedLimits) -> TerminalFeed {
+    TerminalFeed { id: id.clone(), tape: Tape.open(id, ""), limits }
+}
+
+pub fn TerminalFeed.watched(f: TerminalFeed) -> bool {
+    f.visual_listeners + f.script_listeners > 0
+}
+
+pub fn TerminalFeed.plain(f: TerminalFeed) -> str { f.tape.plain() }
+
+fn terminal_feed_clear_pending(mut f: TerminalFeed) {
+    f.pending_frames.clear()
+    f.pending_units = 0
+}
+
+fn terminal_feed_clear_assembly(mut f: TerminalFeed) {
+    f.assembly_active = false
+    f.assembly_generation = ""
+    f.assembly_from = 0
+    f.assembly_to = 0
+    f.assembly_expected = 0
+    f.assembly_count = 0
+    f.assembly_resume = false
+    f.assembly_data = ""
+    f.assembly_units = 0
+    f.assembly_replies = 0
+    f.assembly_cols = 0
+    f.assembly_rows = 0
+    f.assembly_columns.clear()
+    f.assembly_boundaries.clear()
+}

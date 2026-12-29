@@ -1,0 +1,662 @@
+namespace state
+
+priv fn ttt_tab(id: str, project_id: str, worktree: Option<str>) -> TerminalTabsTab {
+    TerminalTabsTab {
+        id: id.clone(), project_id: .Some(project_id.clone()), title: id.clone(),
+        created_at: "2026-01-01T00:00:00.000Z", worktree_path: worktree.clone()
+    }
+}
+
+priv fn ttt_size(cols: u64, rows: u64) -> TerminalTabsSize {
+    TerminalTabsSize { cols, rows }
+}
+
+priv fn ttt_home_json() -> str {
+    r#"{"kind":"windows","path":"C:\\Users\\test"}"#
+}
+
+priv fn ttt_home_ok(location: str) -> TerminalTabsHomeOutcome {
+    TerminalTabsHomeOutcome { success: true, location: location.clone() }
+}
+
+priv fn ttt_start_ok(success: bool) -> TerminalTabsStartOutcome {
+    TerminalTabsStartOutcome { success }
+}
+
+priv fn ttt_start_fail(error: str) -> TerminalTabsStartOutcome {
+    TerminalTabsStartOutcome { success: false, error: error.clone() }
+}
+
+priv fn ttt_starts(effects: Vec<TerminalTabsEffect>) -> Vec<TerminalTabsStartShell> {
+    let out: Vec<TerminalTabsStartShell> = []
+    for effect in effects {
+        if effect is .StartShell(start) { out.push(start.clone()) }
+    }
+    move out
+}
+
+priv fn ttt_closes(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .CloseShell(id) { out.push(id.clone()) }
+    }
+    move out
+}
+
+priv fn ttt_fetches(effects: Vec<TerminalTabsEffect>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for effect in effects {
+        if effect is .FetchHomeLocation { request } { out.push(request) }
+    }
+    move out
+}
+
+priv fn ttt_toasts(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .ToastDanger(text) { out.push(text.clone()) }
+    }
+    move out
+}
+
+test "terminal tabs launch registry: tokens fence stale failures, exits and eager cleanup" {
+    let r = terminal_tabs_launches_new()
+    let first = terminal_tabs_launches_begin(mut r, "shell:1")
+    assert terminal_tabs_launches_was_launched(r, "shell:1")
+    let second = terminal_tabs_launches_begin(mut r, "shell:1")
+    assert second != first
+    terminal_tabs_launches_fail(mut r, "shell:1", first)
+    assert terminal_tabs_launches_was_launched(r, "shell:1")
+    terminal_tabs_launches_finish(mut r, "shell:1", second)
+    assert terminal_tabs_launches_was_launched(r, "shell:1")
+    terminal_tabs_launches_finish(mut r, "shell:1", first)
+    assert terminal_tabs_launches_was_launched(r, "shell:1")
+    terminal_tabs_launches_note_exited(mut r, "shell:1")
+    assert !terminal_tabs_launches_was_launched(r, "shell:1")
+    let e1 = terminal_tabs_launches_begin_eager(mut r, "shell:2")
+    let e2 = terminal_tabs_launches_begin_eager(mut r, "shell:2")
+    assert terminal_tabs_launches_was_eager(r, "shell:2")
+    assert !terminal_tabs_launches_fail_eager(mut r, "shell:2", e1)
+    assert terminal_tabs_launches_was_eager(r, "shell:2")
+    assert terminal_tabs_launches_fail_eager(mut r, "shell:2", e2)
+    assert !terminal_tabs_launches_was_eager(r, "shell:2")
+    let e3 = terminal_tabs_launches_begin_eager(mut r, "shell:3")
+    terminal_tabs_launches_finish_eager(mut r, "shell:3", e3)
+    assert terminal_tabs_launches_was_eager(r, "shell:3")
+    let d3 = terminal_tabs_launches_begin(mut r, "shell:3")
+    assert terminal_tabs_launches_was_launched(r, "shell:3")
+    terminal_tabs_launches_clear_eager(mut r, "shell:3")
+    assert !terminal_tabs_launches_was_eager(r, "shell:3") && !terminal_tabs_launches_was_launched(r, "shell:3")
+    let _ = d3
+}
+
+test "terminal tabs dev: cycles visible scope strip, wraps and bumps focus" {
+    let d = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p1", .None), ttt_tab("c", "p1", .None)],
+        active_tab_id: .Some("b")
+    }
+    assert terminal_tabs_dev_cycle_tab(mut d, .Next)
+    assert d.active_tab_id == .Some("c")
+    assert d.focus_request_id == 1
+    assert terminal_tabs_dev_cycle_tab(mut d, .Previous)
+    assert d.active_tab_id == .Some("b")
+
+    let wrap = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p1", .None)],
+        active_tab_id: .Some("b")
+    }
+    assert terminal_tabs_dev_cycle_tab(mut wrap, .Next)
+    assert wrap.active_tab_id == .Some("a")
+
+    let scoped = TerminalTabsDevState {
+        active_project_id: .Some("p1"), active_worktree_path: .Some("/wt/x"),
+        tabs: [
+            ttt_tab("a", "p1", .Some("/wt/x")), ttt_tab("b", "p1", .Some("/wt/x")),
+            ttt_tab("other-project", "p2", .Some("/wt/x")),
+            ttt_tab("other-worktree", "p1", .Some("/wt/y")),
+            ttt_tab("project-root", "p1", .None)
+        ],
+        active_tab_id: .Some("a")
+    }
+    assert terminal_tabs_dev_cycle_tab(mut scoped, .Next)
+    assert scoped.active_tab_id == .Some("b")
+    assert terminal_tabs_dev_cycle_tab(mut scoped, .Next)
+    assert scoped.active_tab_id == .Some("a")
+
+    let root = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("root-1", "p1", .None), ttt_tab("root-2", "p1", .None), ttt_tab("wt", "p1", .Some("/wt/x"))],
+        active_tab_id: .Some("root-1")
+    }
+    assert terminal_tabs_dev_cycle_tab(mut root, .Next)
+    assert root.active_tab_id == .Some("root-2")
+
+    let single = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p2", .None)],
+        active_tab_id: .Some("a")
+    }
+    assert !terminal_tabs_dev_cycle_tab(mut single, .Next)
+    assert single.active_tab_id == .Some("a") && single.focus_request_id == 0
+
+    let bump = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p1", .None)],
+        active_tab_id: .Some("a"), focus_request_id: 5
+    }
+    assert terminal_tabs_dev_cycle_tab(mut bump, .Next)
+    assert bump.active_tab_id == .Some("b") && bump.focus_request_id == 6
+}
+
+test "terminal tabs dev: explicit open marker, re-scope and global source independence" {
+    let d = terminal_tabs_dev_new()
+    terminal_tabs_dev_open_panel(mut d, "p1")
+    assert d.is_open && d.explicitly_opened && d.source == .Project
+    assert d.active_project_id == .Some("p1") && d.active_worktree_path.is_none()
+    terminal_tabs_dev_close_panel(mut d)
+    assert !d.is_open && !d.explicitly_opened && d.active_project_id.is_none() && d.active_worktree_path.is_none()
+    terminal_tabs_dev_open_worktree_panel(mut d, "p1", "/wt/x")
+    assert d.explicitly_opened && d.active_worktree_path == .Some("/wt/x")
+    terminal_tabs_dev_set_panel_scope(mut d, "p2", .None)
+    assert !d.explicitly_opened && d.active_project_id == .Some("p2") && d.active_worktree_path.is_none()
+
+    let same = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p1", .None)],
+        active_tab_id: .Some("b")
+    }
+    terminal_tabs_dev_open_panel(mut same, "p1")
+    assert same.explicitly_opened
+    terminal_tabs_dev_set_panel_scope(mut same, "p1", .None)
+    assert !same.explicitly_opened && same.active_project_id == .Some("p1") && same.active_tab_id == .Some("b")
+
+    let project_tab = ttt_tab("project-shell", "p1", .Some("/wt/x"))
+    let g = TerminalTabsDevState {
+        active_project_id: .Some("p1"), active_worktree_path: .Some("/wt/x"),
+        tabs: [project_tab.clone()], active_tab_id: .Some(project_tab.id.clone())
+    }
+    terminal_tabs_dev_open_global_panel(mut g)
+    assert g.is_open && g.source == .Global && g.explicitly_opened && g.focus_request_id == 1
+    terminal_tabs_dev_set_panel_scope(mut g, "p2", .Some("/wt/other"))
+    assert g.source == .Global && g.active_project_id == .Some("p1") && g.active_worktree_path == .Some("/wt/x")
+    assert g.active_tab_id == .Some("project-shell") && g.tabs.len() == 1 && g.tabs[0].id == "project-shell"
+    terminal_tabs_dev_close_panel(mut g)
+    assert !g.is_open && g.active_project_id == .Some("p1") && g.active_worktree_path == .Some("/wt/x")
+    assert g.tabs.len() == 1 && g.tabs[0].id == "project-shell"
+
+    let switch = terminal_tabs_dev_new()
+    terminal_tabs_dev_open_global_panel(mut switch)
+    terminal_tabs_dev_open_panel(mut switch, "p1")
+    assert switch.source == .Project && switch.active_project_id == .Some("p1") && switch.active_worktree_path.is_none()
+    terminal_tabs_dev_open_global_panel(mut switch)
+    terminal_tabs_dev_open_worktree_panel(mut switch, "p2", "/wt/x")
+    assert switch.source == .Project && switch.active_project_id == .Some("p2") && switch.active_worktree_path == .Some("/wt/x")
+
+    let hidden = TerminalTabsDevState {
+        active_project_id: .Some("p1"), tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p1", .None)],
+        active_tab_id: .Some("a")
+    }
+    terminal_tabs_dev_open_global_panel(mut hidden)
+    assert !terminal_tabs_dev_cycle_tab(mut hidden, .Next)
+    assert hidden.active_tab_id == .Some("a") && hidden.focus_request_id == 1
+}
+
+test "terminal tabs dev: action tabs tag running markers and clear on removal or exit" {
+    let d = terminal_tabs_dev_new()
+    let tab = terminal_tabs_dev_add_tab(mut d, "p1", "Dev", .Some("/wt/x"), .Some("dev"))
+    assert tab.run_action_id == .Some("dev") && tab.worktree_path == .Some("/wt/x")
+    assert terminal_tabs_dev_mark_shell_running(mut d, tab.id)
+    assert terminal_tabs_dev_is_running(d, tab.id)
+    assert !terminal_tabs_dev_mark_shell_running(mut d, tab.id)
+    let l = terminal_tabs_launches_new()
+    assert terminal_tabs_dev_remove_tab(mut d, mut l, tab.id)
+    assert d.tabs.is_empty() && d.running_tabs.is_empty()
+
+    let exited = terminal_tabs_dev_new()
+    let action = terminal_tabs_dev_add_tab(mut exited, "p1", "Dev", .None, .Some("dev"))
+    assert terminal_tabs_dev_mark_shell_running(mut exited, action.id)
+    assert terminal_tabs_dev_mark_shell_exited(mut exited, action.id)
+    assert exited.running_tabs.is_empty()
+    assert !terminal_tabs_dev_mark_shell_exited(mut exited, action.id)
+}
+
+test "terminal tabs dev: tab, project, worktree, split and reset forget launch marks" {
+    // removeTab forgets the tab and its split mark.
+    let d1 = terminal_tabs_dev_new()
+    let l1 = terminal_tabs_launches_new()
+    let added = terminal_tabs_dev_add_tab(mut d1, "p1", "Dev", .None, .None)
+    let split = terminal_tabs_dev_split_tab(mut d1, added.id)
+    assert terminal_tabs_launches_begin(mut l1, added.id) > 0
+    assert terminal_tabs_launches_begin(mut l1, split) > 0
+    assert terminal_tabs_dev_remove_tab(mut d1, mut l1, added.id)
+    assert d1.tabs.is_empty()
+    assert !terminal_tabs_launches_was_launched(l1, added.id) && !terminal_tabs_launches_was_launched(l1, split)
+
+    // removeTabsForProject forgets every removed tab and split, preserving others.
+    let d2 = terminal_tabs_dev_new()
+    let l2 = terminal_tabs_launches_new()
+    let first = terminal_tabs_dev_add_tab(mut d2, "p1", "Dev", .None, .None)
+    let second = terminal_tabs_dev_add_tab(mut d2, "p1", "Dev", .None, .None)
+    let second_split = terminal_tabs_dev_split_tab(mut d2, second.id)
+    let other = terminal_tabs_dev_add_tab(mut d2, "p2", "Other", .None, .None)
+    let _ = terminal_tabs_launches_begin(mut l2, first.id)
+    let _ = terminal_tabs_launches_begin(mut l2, second.id)
+    let _ = terminal_tabs_launches_begin(mut l2, second_split)
+    let _ = terminal_tabs_launches_begin(mut l2, other.id)
+    let removed = terminal_tabs_dev_remove_tabs_for_project(mut d2, mut l2, "p1")
+    assert removed == [first.id.clone(), second.id.clone(), second_split.clone()]
+    assert !terminal_tabs_launches_was_launched(l2, first.id)
+    assert !terminal_tabs_launches_was_launched(l2, second.id)
+    assert !terminal_tabs_launches_was_launched(l2, second_split)
+    assert terminal_tabs_launches_was_launched(l2, other.id)
+    assert d2.tabs.len() == 1 && d2.tabs[0].id == other.id
+
+    // removeTabsForWorktree forgets only that worktree's tabs and splits.
+    let d3 = terminal_tabs_dev_new()
+    let l3 = terminal_tabs_launches_new()
+    let worktree_path = "/repo/.poracode/worktrees/feature"
+    let worktree_tab = terminal_tabs_dev_add_tab(mut d3, "p1", "feature", .Some(worktree_path.clone()), .None)
+    let worktree_split = terminal_tabs_dev_split_tab(mut d3, worktree_tab.id)
+    let project_tab = terminal_tabs_dev_add_tab(mut d3, "p1", "Dev", .None, .None)
+    let _ = terminal_tabs_launches_begin(mut l3, worktree_tab.id)
+    let _ = terminal_tabs_launches_begin(mut l3, worktree_split)
+    let _ = terminal_tabs_launches_begin(mut l3, project_tab.id)
+    let removed_wt = terminal_tabs_dev_remove_tabs_for_worktree(mut d3, mut l3, worktree_path)
+    assert removed_wt == [worktree_tab.id.clone(), worktree_split.clone()]
+    assert !terminal_tabs_launches_was_launched(l3, worktree_tab.id)
+    assert !terminal_tabs_launches_was_launched(l3, worktree_split)
+    assert terminal_tabs_launches_was_launched(l3, project_tab.id)
+    assert d3.tabs.len() == 1 && d3.tabs[0].id == project_tab.id
+
+    // closeSplit forgets the split mark only.
+    let d4 = terminal_tabs_dev_new()
+    let l4 = terminal_tabs_launches_new()
+    let tab4 = terminal_tabs_dev_add_tab(mut d4, "p1", "Dev", .None, .None)
+    let split4 = terminal_tabs_dev_split_tab(mut d4, tab4.id)
+    let _ = terminal_tabs_launches_begin(mut l4, tab4.id)
+    let _ = terminal_tabs_launches_begin(mut l4, split4)
+    assert terminal_tabs_dev_close_split(mut d4, mut l4, tab4.id) == .Some(split4.clone())
+    assert terminal_tabs_dev_close_split(mut d4, mut l4, tab4.id).is_none()
+    assert !terminal_tabs_launches_was_launched(l4, split4)
+    assert terminal_tabs_launches_was_launched(l4, tab4.id)
+
+    // resetDevTerminalStore forgets every tab and split mark.
+    let d5 = terminal_tabs_dev_new()
+    let l5 = terminal_tabs_launches_new()
+    let r1 = terminal_tabs_dev_add_tab(mut d5, "p1", "Dev", .None, .None)
+    let r2 = terminal_tabs_dev_add_tab(mut d5, "p1", "Dev", .None, .None)
+    let r2_split = terminal_tabs_dev_split_tab(mut d5, r2.id)
+    let _ = terminal_tabs_launches_begin(mut l5, r1.id)
+    let _ = terminal_tabs_launches_begin(mut l5, r2.id)
+    let _ = terminal_tabs_launches_begin(mut l5, r2_split)
+    terminal_tabs_dev_open_panel(mut d5, "p1")
+    let serial_before = d5.next_serial
+    terminal_tabs_dev_reset(mut d5, mut l5)
+    assert d5.tabs.is_empty() && !d5.is_open && d5.active_project_id.is_none()
+    assert d5.focus_request_id == 0 && d5.next_serial == serial_before
+    assert !terminal_tabs_launches_was_launched(l5, r1.id)
+    assert !terminal_tabs_launches_was_launched(l5, r2.id)
+    assert !terminal_tabs_launches_was_launched(l5, r2_split)
+}
+
+test "terminal tabs dev: title normalization, scope matching, streaming and live markers" {
+    assert terminal_tabs_normalize_shell_title("C:\\Windows\\System32\\pwsh.exe") == .Some("pwsh")
+    assert terminal_tabs_normalize_shell_title("wsl.exe").is_none()
+    assert terminal_tabs_normalize_shell_title("wsl").is_none()
+    assert terminal_tabs_normalize_shell_title("/usr/bin/zsh") == .Some("zsh")
+    assert terminal_tabs_normalize_shell_title("Other") == .Some("Other")
+    assert terminal_tabs_normalize_shell_title(".bashrc") == .Some(".bashrc")
+    assert terminal_tabs_normalize_shell_title("a.b.c") == .Some("a.b")
+    assert terminal_tabs_normalize_shell_title("foo.") == .Some("foo.")
+    assert terminal_tabs_normalize_shell_title("/repo/wt") == .Some("wt")
+
+    let root = ttt_tab("root", "p1", .None)
+    let out = ttt_tab("out", "p1", .Some("/wt/x"))
+    let other_project = ttt_tab("p2", "p2", .Some("/wt/x"))
+    assert terminal_tabs_tab_in_scope(root, .Some("p1"), .None)
+    assert !terminal_tabs_tab_in_scope(out, .Some("p1"), .None)
+    assert terminal_tabs_tab_in_scope(out, .Some("p1"), .Some("/wt/x"))
+    assert !terminal_tabs_tab_in_scope(out, .Some("p1"), .Some("/wt/y"))
+    assert !terminal_tabs_tab_in_scope(other_project, .Some("p1"), .Some("/wt/x"))
+    assert !terminal_tabs_tab_in_scope(root, .None, .None)
+
+    let d = terminal_tabs_dev_new()
+    d.id_prefix = "t"
+    let main = terminal_tabs_dev_add_tab(mut d, "p1", "Project", .None, .None)
+    let split = terminal_tabs_dev_split_tab(mut d, main.id)
+    assert terminal_tabs_dev_update_tab_title(mut d, main.id, "/bin/bash.exe")
+    assert d.tabs[0].title == "bash"
+    assert terminal_tabs_dev_update_tab_title(mut d, split, "/bin/fish.exe")
+    assert d.tabs[0].split_title == .Some("fish")
+    assert !terminal_tabs_dev_update_tab_title(mut d, main.id, "wsl.exe")
+    assert d.tabs[0].title == "bash"
+
+    let tracked_spec = TerminalTabsTrackedShell {
+        id: "shell:tracked", project_id: "p1", title: "Setup", worktree_path: "/wt/y"
+    }
+    let tracked = terminal_tabs_dev_ensure_tracked_shell_tab(mut d, tracked_spec)
+    assert tracked.id == "shell:tracked" && tracked.worktree_path == .Some("/wt/y")
+    let same_spec = TerminalTabsTrackedShell {
+        id: "shell:tracked", project_id: "p1", title: "Changed", worktree_path: "/wt/z"
+    }
+    let existing = terminal_tabs_dev_ensure_tracked_shell_tab(mut d, same_spec)
+    assert existing.title == "Setup" && d.tabs.len() == 2
+
+    // Activity and selection.
+    assert terminal_tabs_dev_mark_tab_active(mut d, main.id)
+    assert d.tab_activity.contains(main.id)
+    assert !terminal_tabs_dev_mark_tab_active(mut d, main.id)
+    terminal_tabs_dev_set_active_tab(mut d, main.id)
+    assert d.tab_activity.is_empty() && d.active_tab_id == .Some(main.id.clone())
+
+    // Streaming idle window extends and expires at its deadline.
+    terminal_tabs_dev_note_shell_output(mut d, "shell:tracked", 1000)
+    assert terminal_tabs_dev_is_streaming(d, "shell:tracked")
+    assert terminal_tabs_dev_next_streaming_deadline(d) == .Some(1700)
+    terminal_tabs_dev_note_shell_output(mut d, "shell:tracked", 1200)
+    assert terminal_tabs_dev_next_streaming_deadline(d) == .Some(1900)
+    let expired_early = terminal_tabs_dev_expire_streaming(mut d, 1899)
+    assert expired_early.is_empty() && terminal_tabs_dev_is_streaming(d, "shell:tracked")
+    let expired = terminal_tabs_dev_expire_streaming(mut d, 1900)
+    assert expired == ["shell:tracked"] && !terminal_tabs_dev_is_streaming(d, "shell:tracked")
+    terminal_tabs_dev_note_shell_output(mut d, main.id, 2000)
+    terminal_tabs_dev_set_active_tab(mut d, split)
+    assert terminal_tabs_dev_is_streaming(d, main.id)
+    assert terminal_tabs_dev_expire_streaming(mut d, 2700) == [main.id.clone()]
+
+    // Removing the active tab selects the last remaining tab of its project.
+    let multi = TerminalTabsDevState {
+        active_project_id: .Some("p1"),
+        tabs: [ttt_tab("a", "p1", .None), ttt_tab("b", "p1", .None), ttt_tab("c", "p1", .None), ttt_tab("o", "p2", .None)],
+        active_tab_id: .Some("b")
+    }
+    let ml = terminal_tabs_launches_new()
+    assert terminal_tabs_dev_remove_tab(mut multi, mut ml, "b")
+    assert multi.active_tab_id == .Some("c")
+
+    // setActiveProject selects the first tab of the project.
+    terminal_tabs_dev_set_active_project(mut multi, "p1")
+    assert multi.active_tab_id == .Some("a")
+    terminal_tabs_dev_set_active_project(mut multi, "missing")
+    assert multi.active_tab_id.is_none()
+}
+
+test "terminal tabs global: lazy first tab, preserved selection and cycle boundaries" {
+    let g = terminal_tabs_global_new()
+    let effects: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_global_open(mut g)
+    assert g.tabs.len() == 1
+    let first = g.tabs[0].clone()
+    assert first.id.starts_with("shell:") && first.title == "~"
+    assert first.project_id.is_none() && first.worktree_path.is_none()
+    assert g.active_tab_id == .Some(first.id.clone())
+    let second = terminal_tabs_global_add_tab(mut g)
+    assert second.id != first.id && g.active_tab_id == .Some(second.id.clone())
+    assert terminal_tabs_global_set_active_tab(mut g, first.id)
+    assert !terminal_tabs_global_open(mut g)
+    assert g.tabs.len() == 2 && g.tabs[0].id == first.id && g.tabs[1].id == second.id
+    assert g.active_tab_id == .Some(first.id.clone())
+    assert ttt_fetches(effects).is_empty() && ttt_starts(effects).is_empty()
+
+    let cycle = terminal_tabs_global_new()
+    let cl = terminal_tabs_launches_new()
+    let ce: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_global_ensure_started(mut cycle, mut cl, "shell:unrelated", ttt_size(100, 35), mut ce).is_none()
+    assert !terminal_tabs_global_set_active_tab(mut cycle, "shell:unrelated")
+    assert !terminal_tabs_global_cycle_tab(mut cycle, .Next)
+    assert cycle.active_tab_id.is_none()
+    let first_cycle = terminal_tabs_global_add_tab(mut cycle)
+    assert !terminal_tabs_global_cycle_tab(mut cycle, .Next)
+    assert cycle.active_tab_id == .Some(first_cycle.id.clone())
+    let second_cycle = terminal_tabs_global_add_tab(mut cycle)
+    assert terminal_tabs_global_cycle_tab(mut cycle, .Next)
+    assert cycle.active_tab_id == .Some(first_cycle.id.clone())
+    assert terminal_tabs_global_cycle_tab(mut cycle, .Previous)
+    assert cycle.active_tab_id == .Some(second_cycle.id.clone())
+    assert !terminal_tabs_global_set_active_tab(mut cycle, "shell:unrelated")
+    assert cycle.active_tab_id == .Some(second_cycle.id.clone())
+    assert ttt_fetches(ce).is_empty()
+
+    let titles = terminal_tabs_global_new()
+    let t1 = terminal_tabs_global_add_tab(mut titles)
+    let t2 = terminal_tabs_global_add_tab(mut titles)
+    assert terminal_tabs_global_update_tab_title(mut titles, t1.id, "C:\\Windows\\System32\\pwsh.exe")
+    assert !terminal_tabs_global_update_tab_title(mut titles, t2.id, "wsl.exe")
+    assert !terminal_tabs_global_update_tab_title(mut titles, "shell:unrelated", "Other")
+    assert titles.tabs[0].title == "pwsh" && titles.tabs[1].title == "~"
+    assert !terminal_tabs_global_update_tab_title(mut titles, t1.id, "pwsh.exe")
+}
+
+test "terminal tabs global: shared home lookup starts independent tabs and retries failures" {
+    let g = terminal_tabs_global_new()
+    let l = terminal_tabs_launches_new()
+    let effects: Vec<TerminalTabsEffect> = []
+    let first = terminal_tabs_global_add_tab(mut g)
+    let second = terminal_tabs_global_add_tab(mut g)
+    let size = ttt_size(100, 35)
+    let second_size = ttt_size(80, 24)
+    let req1_opt = terminal_tabs_global_ensure_started(mut g, mut l, first.id, size, mut effects)
+    let req2_opt = terminal_tabs_global_ensure_started(mut g, mut l, second.id, second_size, mut effects)
+    let .Some(req1) = req1_opt else { assert false; return }
+    let .Some(req2) = req2_opt else { assert false; return }
+    assert req1 != req2
+    assert ttt_fetches(effects).len() == 1
+    let home_req = ttt_fetches(effects)[0]
+    assert ttt_starts(effects).is_empty()
+    assert terminal_tabs_global_ensure_started(mut g, mut l, first.id, second_size, mut effects) == .Some(req1)
+    assert ttt_fetches(effects).len() == 1 && ttt_starts(effects).is_empty()
+
+    let home = ttt_home_json()
+    assert terminal_tabs_global_home_result(mut g, mut l, home_req, ttt_home_ok(home), mut effects)
+    let starts = ttt_starts(effects)
+    assert starts.len() == 2
+    assert starts[0].shell_id == first.id && starts[1].shell_id == second.id
+    assert starts[0].request == req1 && starts[1].request == req2
+    assert starts[0].project_location == home && starts[1].project_location == home
+    assert starts[0].start_in_home && starts[1].start_in_home
+    assert starts[0].initial_size == .Some(size) && starts[1].initial_size == .Some(second_size)
+    assert terminal_tabs_global_ensure_started(mut g, mut l, first.id, size, mut effects) == .Some(req1)
+    assert ttt_starts(effects).len() == 2
+    // Late duplicate home replies are ignored.
+    assert !terminal_tabs_global_home_result(mut g, mut l, home_req, ttt_home_ok(home), mut effects)
+    assert ttt_starts(effects).len() == 2
+
+    let settled1 = terminal_tabs_global_start_result(mut g, mut l, req1, ttt_start_ok(true), mut effects)
+    let settled2 = terminal_tabs_global_start_result(mut g, mut l, req2, ttt_start_ok(true), mut effects)
+    assert settled1.settled && settled1.success && !settled1.removed
+    assert settled2.settled && settled2.success
+    assert terminal_tabs_launches_was_launched(l, first.id) && terminal_tabs_launches_was_launched(l, second.id)
+    assert ttt_closes(effects).is_empty()
+    assert terminal_tabs_global_ensure_started(mut g, mut l, first.id, size, mut effects).is_none()
+    assert ttt_starts(effects).len() == 2
+    // Repeated open keeps tabs/selection and does not fetch or start.
+    assert !terminal_tabs_global_open(mut g)
+    assert g.tabs.len() == 2 && ttt_fetches(effects).len() == 1 && ttt_starts(effects).len() == 2
+
+    // Independent tabs start without waiting for another tab's PTY.
+    let independent = terminal_tabs_global_new()
+    let il = terminal_tabs_launches_new()
+    let ie: Vec<TerminalTabsEffect> = []
+    independent.location = .Some(home.clone())
+    let i1 = terminal_tabs_global_add_tab(mut independent)
+    let i2 = terminal_tabs_global_add_tab(mut independent)
+    let ir1_opt = terminal_tabs_global_ensure_started(mut independent, mut il, i1.id, size, mut ie)
+    let ir2_opt = terminal_tabs_global_ensure_started(mut independent, mut il, i2.id, size, mut ie)
+    let .Some(ir1) = ir1_opt else { assert false; return }
+    let .Some(ir2) = ir2_opt else { assert false; return }
+    assert ir1 != ir2
+    assert ttt_starts(ie).len() == 2 && ttt_fetches(ie).is_empty()
+    let isettled = terminal_tabs_global_start_result(mut independent, mut il, ir1, ttt_start_ok(true), mut ie)
+    assert isettled.settled && isettled.success
+
+    // Home lookup failure rejects every waiter, starts nothing and retries.
+    let retry = terminal_tabs_global_new()
+    let rl = terminal_tabs_launches_new()
+    let re: Vec<TerminalTabsEffect> = []
+    let r1 = terminal_tabs_global_add_tab(mut retry)
+    let r2 = terminal_tabs_global_add_tab(mut retry)
+    let rr1_opt = terminal_tabs_global_ensure_started(mut retry, mut rl, r1.id, size, mut re)
+    let rr2_opt = terminal_tabs_global_ensure_started(mut retry, mut rl, r2.id, size, mut re)
+    let .Some(rr1) = rr1_opt else { assert false; return }
+    let .Some(rr2) = rr2_opt else { assert false; return }
+    assert rr1 != rr2
+    let failed_home = TerminalTabsHomeOutcome { success: false, error: "home unavailable" }
+    assert terminal_tabs_global_home_result(mut retry, mut rl, ttt_fetches(re)[0], failed_home, mut re)
+    assert ttt_starts(re).is_empty() && ttt_closes(re).is_empty()
+    assert ttt_toasts(re).len() == 2 && ttt_toasts(re)[0] == "home unavailable"
+    assert !terminal_tabs_global_home_pending(retry)
+    let again_opt = terminal_tabs_global_ensure_started(mut retry, mut rl, r1.id, size, mut re)
+    let .Some(again) = again_opt else { assert false; return }
+    assert again > rr2
+    assert ttt_fetches(re).len() == 2
+    assert ttt_fetches(re)[0] != ttt_fetches(re)[1]
+    assert terminal_tabs_global_home_result(mut retry, mut rl, ttt_fetches(re)[1], ttt_home_ok(home), mut re)
+    assert ttt_starts(re).len() == 1 && ttt_starts(re)[0].shell_id == r1.id
+    // Failed spawn clears the mark and retries.
+    let spawn_fail = terminal_tabs_global_start_result(mut retry, mut rl, again, ttt_start_fail("spawn failed"), mut re)
+    assert spawn_fail.settled && !spawn_fail.success
+    assert !terminal_tabs_launches_was_launched(rl, r1.id)
+    let retry_spawn_opt = terminal_tabs_global_ensure_started(mut retry, mut rl, r1.id, size, mut re)
+    let .Some(retry_spawn) = retry_spawn_opt else { assert false; return }
+    assert retry_spawn > again
+    assert ttt_starts(re).len() == 2
+    assert terminal_tabs_global_start_result(mut retry, mut rl, retry_spawn, ttt_start_ok(true), mut re).success
+    assert terminal_tabs_launches_was_launched(rl, r1.id)
+}
+
+test "terminal tabs global: removal during home and spawn races settles close once" {
+    let home = ttt_home_json()
+    let size = ttt_size(100, 35)
+    // Removed before shared home resolves: skip spawn, close after resolution.
+    let g1 = terminal_tabs_global_new()
+    let l1 = terminal_tabs_launches_new()
+    let e1: Vec<TerminalTabsEffect> = []
+    let a1 = terminal_tabs_global_add_tab(mut g1)
+    let b1 = terminal_tabs_global_add_tab(mut g1)
+    let r1 = terminal_tabs_global_ensure_started(mut g1, mut l1, a1.id, size, mut e1)
+    let _r2 = terminal_tabs_global_ensure_started(mut g1, mut l1, b1.id, size, mut e1)
+    assert r1 == .Some(1)
+    let home_req = ttt_fetches(e1)[0]
+    assert terminal_tabs_global_remove_tab(mut g1, mut l1, a1.id, mut e1)
+    assert g1.tabs.len() == 1 && g1.tabs[0].id == b1.id
+    assert ttt_closes(e1).is_empty() && ttt_starts(e1).is_empty()
+    assert terminal_tabs_global_home_result(mut g1, mut l1, home_req, ttt_home_ok(home), mut e1)
+    let closes = ttt_closes(e1)
+    assert closes == [a1.id.clone()]
+    let starts = ttt_starts(e1)
+    assert starts.len() == 1 && starts[0].shell_id == b1.id
+    assert !terminal_tabs_launches_was_launched(l1, a1.id)
+
+    // Removed while spawn is pending: wait for the spawn before closing.
+    let g2 = terminal_tabs_global_new()
+    let l2 = terminal_tabs_launches_new()
+    let e2: Vec<TerminalTabsEffect> = []
+    g2.location = .Some(home.clone())
+    let tab2 = terminal_tabs_global_add_tab(mut g2)
+    let req2 = terminal_tabs_global_ensure_started(mut g2, mut l2, tab2.id, size, mut e2)
+    assert req2 == .Some(1) && ttt_starts(e2).len() == 1
+    assert terminal_tabs_global_remove_tab(mut g2, mut l2, tab2.id, mut e2)
+    assert ttt_closes(e2).is_empty()
+    assert !terminal_tabs_launches_was_launched(l2, tab2.id)
+    let settled2 = terminal_tabs_global_start_result(mut g2, mut l2, 1, ttt_start_ok(true), mut e2)
+    assert settled2.settled && settled2.success && settled2.removed
+    assert ttt_closes(e2) == [tab2.id.clone()]
+    assert !terminal_tabs_launches_was_launched(l2, tab2.id)
+    assert terminal_tabs_global_ensure_started(mut g2, mut l2, tab2.id, size, mut e2).is_none()
+    assert ttt_starts(e2).len() == 1
+
+    // Removed spawn rejects: cleanup still runs once after rejection.
+    let g3 = terminal_tabs_global_new()
+    let l3 = terminal_tabs_launches_new()
+    let e3: Vec<TerminalTabsEffect> = []
+    g3.location = .Some(home.clone())
+    let tab3 = terminal_tabs_global_add_tab(mut g3)
+    let req3 = terminal_tabs_global_ensure_started(mut g3, mut l3, tab3.id, size, mut e3)
+    assert req3 == .Some(1) && ttt_starts(e3).len() == 1
+    assert terminal_tabs_global_remove_tab(mut g3, mut l3, tab3.id, mut e3)
+    assert ttt_closes(e3).is_empty()
+    let settled3 = terminal_tabs_global_start_result(mut g3, mut l3, 1, ttt_start_fail("spawn failed"), mut e3)
+    assert settled3.settled && !settled3.success && settled3.removed
+    assert ttt_closes(e3) == [tab3.id.clone()]
+    assert ttt_toasts(e3) == ["spawn failed"]
+    assert !terminal_tabs_launches_was_launched(l3, tab3.id)
+    // Removed before home resolves and the lookup fails: notify and close once.
+    let g4 = terminal_tabs_global_new()
+    let l4 = terminal_tabs_launches_new()
+    let e4: Vec<TerminalTabsEffect> = []
+    let tab4 = terminal_tabs_global_add_tab(mut g4)
+    let _ = terminal_tabs_global_ensure_started(mut g4, mut l4, tab4.id, size, mut e4)
+    let home_req4 = ttt_fetches(e4)[0]
+    assert terminal_tabs_global_remove_tab(mut g4, mut l4, tab4.id, mut e4)
+    let failed_home_removed = TerminalTabsHomeOutcome { success: false, error: "home unavailable" }
+    assert terminal_tabs_global_home_result(mut g4, mut l4, home_req4, failed_home_removed, mut e4)
+    assert ttt_closes(e4) == [tab4.id.clone()] && ttt_toasts(e4) == ["home unavailable"]
+    // Stale/unknown start results and unrelated removals are ignored.
+    let settled_late = terminal_tabs_global_start_result(mut g3, mut l3, 99, ttt_start_ok(true), mut e3)
+    assert !settled_late.settled && ttt_closes(e3).len() == 1
+    assert !terminal_tabs_global_remove_tab(mut g3, mut l3, "shell:unrelated", mut e3)
+    assert ttt_closes(e3).len() == 1
+}
+
+test "terminal tabs global: start failure focuses only while input remained unchanged" {
+    let dev = terminal_tabs_dev_new()
+    terminal_tabs_dev_open_global_panel(mut dev)
+    let g = terminal_tabs_global_new()
+    let tab = terminal_tabs_global_add_tab(mut g)
+    let check = TerminalTabsGlobalFocusCheck {
+        visible: true, terminal_id: tab.id.clone(),
+        focus_before: TERMINAL_TABS_FOCUS_BODY, focus_now: TERMINAL_TABS_FOCUS_BODY
+    }
+    assert terminal_tabs_global_should_focus_after_start(dev, g, check)
+    assert terminal_tabs_global_focus_after_start(mut dev, g, check)
+    assert dev.focus_request_id == 2
+    let moved = TerminalTabsGlobalFocusCheck {
+        visible: true, terminal_id: tab.id.clone(),
+        focus_before: TERMINAL_TABS_FOCUS_BODY, focus_now: "input:Message"
+    }
+    assert !terminal_tabs_global_should_focus_after_start(dev, g, moved)
+    assert !terminal_tabs_global_focus_after_start(mut dev, g, moved)
+    assert dev.focus_request_id == 2
+    let hidden = TerminalTabsGlobalFocusCheck {
+        visible: false, terminal_id: tab.id.clone(),
+        focus_before: TERMINAL_TABS_FOCUS_BODY, focus_now: TERMINAL_TABS_FOCUS_BODY
+    }
+    assert !terminal_tabs_global_should_focus_after_start(dev, g, hidden)
+    let other_tab = TerminalTabsGlobalFocusCheck {
+        visible: true, terminal_id: "shell:other",
+        focus_before: TERMINAL_TABS_FOCUS_BODY, focus_now: TERMINAL_TABS_FOCUS_BODY
+    }
+    assert !terminal_tabs_global_should_focus_after_start(dev, g, other_tab)
+    terminal_tabs_dev_open_panel(mut dev, "p1")
+    assert !terminal_tabs_global_should_focus_after_start(dev, g, check)
+}
+
+test "terminal tabs global: owned removal clears launch marks, selects a surviving tab and reopens fresh" {
+    let g = terminal_tabs_global_new()
+    let l = terminal_tabs_launches_new()
+    let home = ttt_home_json()
+    g.location = .Some(home.clone())
+    let size = ttt_size(100, 35)
+    let e: Vec<TerminalTabsEffect> = []
+    let first = terminal_tabs_global_add_tab(mut g)
+    let second = terminal_tabs_global_add_tab(mut g)
+    let first_req = terminal_tabs_global_ensure_started(mut g, mut l, first.id, size, mut e)
+    let .Some(first_req) = first_req else { assert false; return }
+    assert terminal_tabs_global_start_result(mut g, mut l, first_req, ttt_start_ok(true), mut e).success
+    assert terminal_tabs_launches_was_launched(l, first.id)
+    assert !terminal_tabs_global_remove_tab(mut g, mut l, "shell:unrelated", mut e)
+    assert ttt_closes(e).is_empty()
+    assert terminal_tabs_global_remove_tab(mut g, mut l, first.id, mut e)
+    assert !terminal_tabs_launches_was_launched(l, first.id)
+    assert g.active_tab_id == .Some(second.id.clone())
+    assert ttt_closes(e) == [first.id.clone()]
+    assert terminal_tabs_global_remove_tab(mut g, mut l, second.id, mut e)
+    assert g.tabs.is_empty() && g.active_tab_id.is_none()
+    assert ttt_closes(e).len() == 2 && ttt_closes(e)[1] == second.id
+    assert !terminal_tabs_global_remove_tab(mut g, mut l, second.id, mut e)
+    assert ttt_closes(e).len() == 2
+    assert terminal_tabs_global_open(mut g)
+    assert g.tabs.len() == 1 && g.tabs[0].id != second.id
+}

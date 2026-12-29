@@ -1,0 +1,811 @@
+namespace state
+
+priv fn ttv_project() -> TerminalTabsProject {
+    TerminalTabsProject {
+        id: "project-1", name: "Poracode",
+        location_json: r#"{"kind":"posix","path":"/repo"}"#,
+        actions: [TerminalTabsAction { id: "dev", name: "Dev", command: "echo dev" }]
+    }
+}
+
+priv fn ttv_paired_project() -> TerminalTabsProject {
+    TerminalTabsProject {
+        id: "remote:desktop-1:project:p1", name: "app",
+        location_json: r#"{"kind":"posix","path":"/repo"}"#,
+        remote_server_id: "desktop-1", remote_id: "p1"
+    }
+}
+
+priv fn ttv_managed_project() -> TerminalTabsProject {
+    TerminalTabsProject { id: "project-1", name: "app", location_json: r#"{"kind":"posix","path":"/repo"}"# }
+}
+
+priv fn ttv_panel() -> PaneFocusPanelState {
+    let p = PaneFocusPanelState.new()
+    p.right_panel_tab = .Files
+    p.right_panel_split = .None
+    p.files_panel_context = .None
+    p.browser_panel_open = false
+    p.notes_panel_open = false
+    p.mobile_utility_page = .None
+    p.compact_layout = false
+    move p
+}
+
+priv fn ttv_env() -> PaneFocusActionEnv {
+    PaneFocusActionEnv {
+        git_review_mode: .Panel,
+        terminal_position: .Right,
+        focus: PaneFocusFocus {
+            key: "page:p1", is_draft: false, thread_id: .None,
+            project_id: .Some("project-1"), followable: false
+        },
+        side_chat_thread_id: .None,
+        scope: PaneFocusActionScope {
+            project_id: "project-1", project_name: "Poracode", worktree_path: .None,
+            root_label: "Poracode", thread_id: .None
+        }
+    }
+}
+
+priv fn ttv_tab_a() -> TerminalTabsTab {
+    TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-11T00:00:00.000Z"
+    }
+}
+
+priv fn ttv_tab_b() -> TerminalTabsTab {
+    TerminalTabsTab {
+        id: "shell:b", project_id: .Some("project-1"), title: "server",
+        created_at: "2026-05-11T00:00:01.000Z"
+    }
+}
+
+priv fn ttv_files_context() -> PaneFocusFilesPanelContext {
+    PaneFocusFilesPanelContext { project_id: "project-1", project_name: "app", root_label: "app" }
+}
+
+priv fn ttv_git_context() -> PaneFocusGitReviewContext {
+    PaneFocusGitReviewContext { project_id: "project-1" }
+}
+
+priv fn ttv_closes(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .CloseShell(id) { out.push(id.clone()) }
+    }
+    move out
+}
+
+priv fn ttv_starts(effects: Vec<TerminalTabsEffect>) -> Vec<TerminalTabsStartShell> {
+    let out: Vec<TerminalTabsStartShell> = []
+    for effect in effects {
+        if effect is .StartShell(start) { out.push(start.clone()) }
+    }
+    move out
+}
+
+priv fn ttv_toasts(effects: Vec<TerminalTabsEffect>) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in effects {
+        if effect is .ToastDanger(text) { out.push(text.clone()) }
+    }
+    move out
+}
+
+priv fn ttv_layout_bottom(tabs: Vec<TerminalTabsTab>, selected: str, scope: Option<str>, running: Vec<str>, active: Option<TerminalTabsTab>, labels: TerminalTabsLabels) -> TerminalTabsPanelModel {
+    terminal_tabs_build_layout(
+        .Bottom, tabs, selected, scope,
+        TerminalTabsLayoutOptions { visible: true, hide_header: false },
+        running, active, labels
+    )
+}
+
+// ---- suite 1117 GlobalTerminalPanel ----
+
+test "GlobalTerminalPanel: bottom layout tab actions and hide after last tab" {
+    let labels = terminal_tabs_labels_default()
+    let dev = TerminalTabsDevState {}
+    let global = TerminalTabsGlobalState {}
+    terminal_tabs_dev_open_global_panel(mut dev)
+    let _ = terminal_tabs_global_open(mut global)
+    let model = terminal_tabs_global_panel_model(global, dev, .Bottom, true, labels)
+    assert model.layout == .Bottom && model.scope_label == .Some("Terminal")
+    assert model.scope_visible && model.visible && !model.hide_header
+    assert model.tablist_label == "Terminal tabs" && model.tablist_orientation == .Vertical
+    assert model.rows.len() == 1 && model.rows[0].title == "~" && model.rows[0].selected
+    let first_id = model.rows[0].id.clone()
+    assert terminal_tabs_global_panel_select(mut global, "__add__")
+    assert global.tabs.len() == 2 && global.active_tab_id.is_some()
+    let active_after_add = global.active_tab_id.clone()
+    assert active_after_add.is_some() && active_after_add != .Some(first_id.clone())
+    assert terminal_tabs_global_panel_select(mut global, first_id)
+    assert global.active_tab_id == .Some(first_id.clone())
+
+    let launches = terminal_tabs_launches_new()
+    let panel = ttv_panel()
+    let env = ttv_env()
+    let effects: Vec<TerminalTabsEffect> = []
+    let first = global.tabs[0].clone()
+    let second = global.tabs[1].clone()
+    assert terminal_tabs_close_global_terminal_tab(mut dev, mut global, mut launches, mut panel, env, second.id, mut effects)
+    assert global.tabs.len() == 1 && global.tabs[0].id == first.id && dev.is_open
+    assert terminal_tabs_close_global_terminal_tab(mut dev, mut global, mut launches, mut panel, env, first.id, mut effects)
+    assert global.tabs.is_empty() && !dev.is_open
+    assert ttv_closes(effects).len() == 2
+}
+
+test "GlobalTerminalPanel: right layout hides duplicate header and hidden global preserves project panel" {
+    let labels = terminal_tabs_labels_default()
+    let dev = TerminalTabsDevState {}
+    let global = TerminalTabsGlobalState {}
+    terminal_tabs_dev_open_global_panel(mut dev)
+    let _ = terminal_tabs_global_open(mut global)
+    let model = terminal_tabs_global_panel_model(global, dev, .Right, false, labels)
+    assert model.layout == .Right && model.hide_header && !model.visible
+    assert !model.scope_visible && model.close_terminal_label.is_none()
+
+    let dev2 = TerminalTabsDevState {}
+    let global2 = TerminalTabsGlobalState {}
+    terminal_tabs_dev_open_global_panel(mut dev2)
+    let _ = terminal_tabs_global_open(mut global2)
+    let terminal_id = global2.tabs[0].id.clone()
+    terminal_tabs_dev_open_panel(mut dev2, "project")
+    let launches = terminal_tabs_launches_new()
+    let panel = ttv_panel()
+    let effects: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_close_global_terminal_tab(mut dev2, mut global2, mut launches, mut panel, ttv_env(), terminal_id, mut effects)
+    assert global2.tabs.is_empty()
+    assert dev2.is_open && dev2.source == .Project && dev2.active_project_id == .Some("project")
+}
+
+test "GlobalTerminalPanel: focus returns after startup only while another input did not take it" {
+    for move_focus in [false, true] {
+        let dev = TerminalTabsDevState {}
+        terminal_tabs_dev_open_global_panel(mut dev)
+        let request_id = dev.focus_request_id
+        let g = terminal_tabs_global_new()
+        let tab = terminal_tabs_global_add_tab(mut g)
+        let check = TerminalTabsGlobalFocusCheck {
+            visible: true, terminal_id: tab.id.clone(),
+            focus_before: TERMINAL_TABS_FOCUS_BODY,
+            focus_now: if move_focus { "input:Message" } else { TERMINAL_TABS_FOCUS_BODY.clone() }
+        }
+        let moved = terminal_tabs_global_focus_after_start(mut dev, g, check)
+        assert moved == !move_focus
+        assert dev.focus_request_id == request_id + (if move_focus { 0u64 } else { 1u64 })
+    }
+}
+
+// ---- suite 1158 DevTerminalPanel ----
+
+test "DevTerminalPanel: hidden retained right-panel terminal pauses only the renderer" {
+    let tab = ttv_tab_a()
+    let dev = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"),
+        tabs: [tab.clone()], active_tab_id: .Some(tab.id.clone())
+    }
+    let projects: Vec<TerminalTabsProject> = [ttv_project()]
+    let labels = terminal_tabs_labels_default()
+    let visible_model = terminal_tabs_dev_panel_model(dev, projects, .Right, .None, TerminalTabsLayoutOptions { visible: true, hide_header: true }, labels)
+    assert visible_model.visible && dev.tabs.len() == 1
+    let hidden_model = terminal_tabs_dev_panel_model(dev, projects, .Right, .None, TerminalTabsLayoutOptions { visible: false, hide_header: true }, labels)
+    assert !hidden_model.visible && dev.tabs.len() == 1 && dev.tabs[0].id == tab.id
+    let actions = terminal_tabs_actions_new()
+    let opts_hidden = TerminalTabsSurfaceOptions { visible: false, mobile: false, forward_exits: false, allow_split: true }
+    let plan_hidden = terminal_tabs_surface_plan(dev.tabs, tab.id, .Some(tab.clone()), projects, actions, 50.0, opts_hidden)
+    assert plan_hidden.entries.len() == 1 && !plan_hidden.entries[0].visible
+    let opts_visible = TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true }
+    let plan_visible = terminal_tabs_surface_plan(dev.tabs, tab.id, .Some(tab.clone()), projects, actions, 50.0, opts_visible)
+    assert plan_visible.entries[0].visible && dev.tabs.len() == 1
+}
+
+test "DevTerminalPanel: right-panel last tab close closes panel while bottom close keeps contexts" {
+    let tab = ttv_tab_a()
+    // Right mode.
+    let dev = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"),
+        tabs: [tab.clone()], active_tab_id: .Some(tab.id.clone())
+    }
+    let panel = ttv_panel()
+    panel.right_panel_tab = .Terminal
+    panel.git_review_context = .Some(ttv_git_context())
+    panel.git_review_as_panel = true
+    panel.files_panel_context = .Some(ttv_files_context())
+    let launches = terminal_tabs_launches_new()
+    let actions = terminal_tabs_actions_new()
+    let effects: Vec<TerminalTabsEffect> = []
+    let env_right = ttv_env()
+    let closed = terminal_tabs_dev_panel_close_tab(mut dev, mut launches, mut actions, mut panel, env_right, tab, .Right, .None, mut effects)
+    assert closed.hidden && closed.close_all_panels && closed.closed_project
+    assert !dev.is_open && dev.active_project_id.is_none()
+    assert panel.git_review_context.is_none() && panel.files_panel_context.is_none()
+    assert ttv_closes(effects) == [tab.id.clone()]
+
+    // Bottom mode keeps contexts; layout/tab id checks.
+    let dev_b = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"),
+        tabs: [ttv_tab_a()], active_tab_id: .Some("shell:a")
+    }
+    let panel_b = ttv_panel()
+    panel_b.right_panel_tab = .Terminal
+    panel_b.git_review_context = .Some(ttv_git_context())
+    panel_b.files_panel_context = .Some(ttv_files_context())
+    let launches_b = terminal_tabs_launches_new()
+    let actions_b = terminal_tabs_actions_new()
+    let effects_b: Vec<TerminalTabsEffect> = []
+    let mut_env = ttv_env()
+    mut_env.terminal_position = .Bottom
+    let closed_b = terminal_tabs_dev_panel_close_tab(mut dev_b, mut launches_b, mut actions_b, mut panel_b, mut_env, ttv_tab_a(), .Bottom, .None, mut effects_b)
+    assert closed_b.hidden && !closed_b.close_all_panels
+    assert !dev_b.is_open
+    assert panel_b.git_review_context.is_some() && panel_b.files_panel_context.is_some()
+    assert ttv_closes(effects_b) == ["shell:a"]
+}
+
+test "DevTerminalPanel: remount spawn skips exited main and idle action tabs, dedupes and retries" {
+    let projects: Vec<TerminalTabsProject> = [ttv_project()]
+    let labels = terminal_tabs_labels_default()
+    // Split with exited main: only the split shell spawns.
+    let split_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-12T00:00:00.000Z", split_id: .Some("shell:split"), main_exited: true
+    }
+    let dev = TerminalTabsDevState { tabs: [split_tab.clone()], active_tab_id: .Some(split_tab.id.clone()) }
+    let launches = terminal_tabs_launches_new()
+    let effects: Vec<TerminalTabsEffect> = []
+    let size = TerminalTabsSize { cols: 80, rows: 24 }
+    assert !terminal_tabs_dev_panel_resize(mut dev, mut launches, projects, split_tab.id, size, mut effects)
+    assert terminal_tabs_dev_panel_resize(mut dev, mut launches, projects, "shell:split", size, mut effects)
+    let starts = ttv_starts(effects)
+    assert starts.len() == 1 && starts[0].shell_id == "shell:split"
+    assert starts[0].project_location == r#"{"kind":"posix","path":"/repo"}"#
+    assert starts[0].initial_size == .Some(size) && !starts[0].start_in_home
+
+    // Successful start survives remount and concurrent resizes dedupe.
+    let dev2 = TerminalTabsDevState { tabs: [ttv_tab_a()], active_tab_id: .Some("shell:a") }
+    let launches2 = terminal_tabs_launches_new()
+    let effects2: Vec<TerminalTabsEffect> = []
+    let size2 = TerminalTabsSize { cols: 100, rows: 30 }
+    assert terminal_tabs_dev_panel_resize(mut dev2, mut launches2, projects, "shell:a", size2, mut effects2)
+    assert !terminal_tabs_dev_panel_resize(mut dev2, mut launches2, projects, "shell:a", size2, mut effects2)
+    let starts2 = ttv_starts(effects2)
+    assert starts2.len() == 1
+    let token = starts2[0].token
+    assert terminal_tabs_panel_start_result(mut launches2, "shell:a", token, TerminalTabsStartOutcome { success: true, error: "" }, labels, mut effects2)
+    assert terminal_tabs_launches_was_launched(launches2, "shell:a")
+    assert !terminal_tabs_dev_panel_resize(mut dev2, mut launches2, projects, "shell:a", size2, mut effects2)
+    assert ttv_starts(effects2).len() == 1
+
+    // Failed remote start reports the error and allows retry.
+    let dev3 = TerminalTabsDevState { tabs: [ttv_tab_a()], active_tab_id: .Some("shell:a") }
+    let launches3 = terminal_tabs_launches_new()
+    let effects3: Vec<TerminalTabsEffect> = []
+    assert terminal_tabs_dev_panel_resize(mut dev3, mut launches3, projects, "shell:a", size2, mut effects3)
+    let token3 = ttv_starts(effects3)[0].token
+    assert !terminal_tabs_panel_start_result(mut launches3, "shell:a", token3, TerminalTabsStartOutcome { success: false, error: "remote server offline" }, labels, mut effects3)
+    assert ttv_toasts(effects3) == ["remote server offline"]
+    assert !terminal_tabs_launches_was_launched(launches3, "shell:a")
+    assert terminal_tabs_dev_panel_resize(mut dev3, mut launches3, projects, "shell:a", size2, mut effects3)
+    assert ttv_starts(effects3).len() == 2
+
+    // Idle action tab never spawns an interactive shell on remount.
+    let action_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-12T00:00:00.000Z", run_action_id: .Some("dev")
+    }
+    let dev4 = TerminalTabsDevState { tabs: [action_tab], active_tab_id: .Some("shell:a") }
+    let launches4 = terminal_tabs_launches_new()
+    let effects4: Vec<TerminalTabsEffect> = []
+    assert !terminal_tabs_dev_panel_resize(mut dev4, mut launches4, projects, "shell:a", size2, mut effects4)
+    assert ttv_starts(effects4).is_empty()
+}
+
+test "DevTerminalPanel: split close of exited main closes whole tab and scope label shows worktree" {
+    let projects: Vec<TerminalTabsProject> = [ttv_project()]
+    let split_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-12T00:00:00.000Z", split_id: .Some("shell:split"), main_exited: true
+    }
+    let dev = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"),
+        tabs: [split_tab.clone()], active_tab_id: .Some(split_tab.id.clone())
+    }
+    let panel = ttv_panel()
+    let launches = terminal_tabs_launches_new()
+    let actions = terminal_tabs_actions_new()
+    let effects: Vec<TerminalTabsEffect> = []
+    let mut_env = ttv_env()
+    mut_env.terminal_position = .Bottom
+    let closed = terminal_tabs_dev_panel_close_split(mut dev, mut launches, mut actions, mut panel, mut_env, split_tab, .Bottom, .None, mut effects)
+    assert closed.hidden && dev.tabs.is_empty() && !dev.is_open
+    let closes = ttv_closes(effects)
+    assert closes.len() == 2 && closes[0] == "shell:split" && closes[1] == "shell:a"
+
+    let worktree = "/repo/.poracode/worktrees/feature"
+    let wt_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-12T00:00:00.000Z", worktree_path: .Some(worktree.clone())
+    }
+    let dev_wt = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"), active_worktree_path: .Some(worktree.clone()),
+        tabs: [wt_tab], active_tab_id: .Some("shell:a")
+    }
+    let model = terminal_tabs_dev_panel_model(dev_wt, projects, .Bottom, .None, TerminalTabsLayoutOptions { visible: true, hide_header: true }, terminal_tabs_labels_default())
+    assert model.scope_label == .Some("Poracode / feature") && model.scope_visible
+}
+
+test "DevTerminalPanel: layout overrides force right and compact without mutating saved settings" {
+    let projects: Vec<TerminalTabsProject> = [ttv_project()]
+    let panel = ttv_panel()
+    panel.right_panel_tab = .Terminal
+    panel.files_panel_context = .Some(ttv_files_context())
+    panel.git_review_context = .Some(ttv_git_context())
+    let tab = ttv_tab_a()
+    let dev = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"),
+        tabs: [tab.clone()], active_tab_id: .Some(tab.id.clone())
+    }
+    let saved_right_override = terminal_tabs_dev_panel_model(dev, projects, .Bottom, .Some(.Right), TerminalTabsLayoutOptions { visible: true, hide_header: true }, terminal_tabs_labels_default())
+    assert saved_right_override.layout == .Right
+
+    let launches = terminal_tabs_launches_new()
+    let actions = terminal_tabs_actions_new()
+    let effects: Vec<TerminalTabsEffect> = []
+    let closed_right = terminal_tabs_dev_panel_close_tab(mut dev, mut launches, mut actions, mut panel, ttv_env(), tab, .Bottom, .Some(.Right), mut effects)
+    assert closed_right.hidden && closed_right.close_all_panels && closed_right.closed_project
+    assert !dev.is_open && panel.files_panel_context.is_none() && panel.git_review_context.is_none()
+
+    // Compact override maps close to bottom position and keeps unrelated desktop contexts.
+    let dev_m = TerminalTabsDevState {
+        is_open: true, active_project_id: .Some("project-1"),
+        tabs: [ttv_tab_a()], active_tab_id: .Some("shell:a")
+    }
+    let panel_m = ttv_panel()
+    panel_m.right_panel_tab = .Terminal
+    panel_m.files_panel_context = .Some(ttv_files_context())
+    panel_m.git_review_context = .Some(ttv_git_context())
+    let model_m = terminal_tabs_dev_panel_model(dev_m, projects, .Right, .Some(.Mobile), TerminalTabsLayoutOptions { visible: true, hide_header: false }, terminal_tabs_labels_default())
+    assert model_m.layout == .Mobile && model_m.accessory_terminal_id == .Some("shell:a")
+    assert model_m.add.label == "Open terminal" && model_m.row_close_sibling
+    let launches_m = terminal_tabs_launches_new()
+    let actions_m = terminal_tabs_actions_new()
+    let effects_m: Vec<TerminalTabsEffect> = []
+    let closed_mobile = terminal_tabs_dev_panel_close_tab(mut dev_m, mut launches_m, mut actions_m, mut panel_m, ttv_env(), ttv_tab_a(), .Right, .Some(.Mobile), mut effects_m)
+    assert closed_mobile.hidden && !closed_mobile.close_all_panels
+    assert !dev_m.is_open && panel_m.files_panel_context.is_some() && panel_m.git_review_context.is_some()
+}
+
+// ---- suite 1159 BottomTerminalLayout ----
+
+test "BottomTerminalLayout: scope header, independent tabs, controls and localizable action status" {
+    let labels = terminal_tabs_labels_default()
+    let tab = ttv_tab_a()
+    let model = ttv_layout_bottom([tab.clone()], tab.id, .Some("Poracode / feature"), [], .Some(tab.clone()), labels)
+    assert model.scope_label == .Some("Poracode / feature") && model.scope_visible
+    assert model.show_collapse && model.collapse_label == "Collapse terminal"
+    assert model.close_terminal_label.is_none() && model.sidebar_separator_label == .Some("Resize sidebar")
+    assert model.add.key == "__add__" && model.add.label == "New" && model.add.aria_label == "New terminal" && model.add.role_is_tab
+    assert model.rows[0].close_label == "Close tab" && model.rows[0].close_kind == .Tab
+
+    let global_tab = TerminalTabsTab { id: "shell:global", title: "Home", created_at: "2026-10-17T00:00:00.000Z" }
+    let bottom_global = terminal_tabs_build_layout(.Bottom, [global_tab.clone()], global_tab.id, .Some("Global terminal"), TerminalTabsLayoutOptions { visible: true, hide_header: false }, [], .Some(global_tab.clone()), labels)
+    assert bottom_global.scope_label == .Some("Global terminal") && bottom_global.scope_visible
+    assert bottom_global.rows.len() == 1 && bottom_global.rows[0].title == "Home"
+    assert terminal_tabs_layout_select_key([global_tab.clone()], "__add__") == "__add__"
+    let right_global = terminal_tabs_build_layout(.Right, [global_tab.clone()], global_tab.id, .Some("Global terminal"), TerminalTabsLayoutOptions { visible: true, hide_header: false }, [], .Some(global_tab.clone()), labels)
+    assert right_global.layout == .Right && right_global.scope_visible && !right_global.show_collapse
+    assert right_global.close_terminal_label == .Some("Close terminal")
+    assert right_global.rows[0].close_label == "Close tab" && right_global.add.aria_label == "New terminal"
+
+    // Collapse hides the panel through the shared close transition.
+    let dev = TerminalTabsDevState { is_open: true }
+    terminal_tabs_dev_close_panel(mut dev)
+    assert !dev.is_open && !model.rows.is_empty()
+
+    // Action tab idle/running announcements and localization.
+    let action_tab = TerminalTabsTab {
+        id: "shell:action", project_id: .Some("project-1"), run_action_id: .Some("dev"),
+        title: "Dev", created_at: "2026-08-08T00:00:00.000Z"
+    }
+    let idle = ttv_layout_bottom([action_tab.clone()], action_tab.id, .None, [], .Some(action_tab.clone()), labels)
+    assert idle.rows[0].aria_label == .Some("Dev, Idle") && idle.rows[0].icon == .ActionIdle && !idle.rows[0].running_action
+    let running = ttv_layout_bottom([action_tab.clone()], action_tab.id, .None, ["shell:action"], .Some(action_tab.clone()), labels)
+    assert running.rows[0].aria_label == .Some("Dev, Running") && running.rows[0].icon == .ActionRunning && running.rows[0].running_action
+    let labels_de = labels
+    labels_de.idle_pattern = "{0}, Leerlauf"
+    assert terminal_tabs_action_status_label("Dev", false, labels_de) == "Dev, Leerlauf"
+    let localized = ttv_layout_bottom([action_tab.clone()], action_tab.id.clone(), .None, [], .Some(action_tab), labels_de)
+    assert localized.rows[0].aria_label == .Some("Dev, Leerlauf")
+}
+
+test "BottomTerminalLayout: split row rename, context items and persisted sidebar resize" {
+    let labels = terminal_tabs_labels_default()
+    let main_tab = TerminalTabsTab {
+        id: "shell:main", project_id: .Some("project-1"), title: "main",
+        created_at: "2026-08-08T00:00:00.000Z", split_id: .Some("shell:split"),
+        split_title: .Some("split"), main_exited: true
+    }
+    let model = ttv_layout_bottom([main_tab.clone()], main_tab.id, .None, [], .Some(main_tab.clone()), labels)
+    assert model.rows.len() == 1 && model.rows[0].title == "split" && model.rows[0].id == "shell:main"
+    assert model.add.label == "New"
+    let both = TerminalTabsTab {
+        id: "shell:main", project_id: .Some("project-1"), title: "main",
+        created_at: "2026-08-08T00:00:00.000Z", split_id: .Some("shell:split"), split_title: .Some("split")
+    }
+    let with_split = ttv_layout_bottom([both.clone()], both.id, .None, [], .Some(both.clone()), labels)
+    assert with_split.rows.len() == 2 && with_split.rows[0].title == "main" && with_split.rows[1].title == "split"
+    assert with_split.rows[1].is_split && with_split.rows[1].close_kind == .Split && with_split.rows[1].parent_selected
+    let items = terminal_tabs_dev_panel_context_items(.Bottom, both, labels)
+    assert items.len() == 1 && items[0].key == "close-split" && items[0].label == "Close Split"
+    let single_items = terminal_tabs_dev_panel_context_items(.Bottom, main_tab, labels)
+    assert single_items.is_empty()
+    // Action tab with an exited main keeps its own title in the aria label.
+    let exited_action = TerminalTabsTab {
+        id: "shell:act", project_id: .Some("project-1"), run_action_id: .Some("dev"),
+        title: "Dev", created_at: "2026-08-08T00:00:00.000Z", split_id: .Some("shell:split"),
+        split_title: .Some("Shell"), main_exited: true
+    }
+    let exited_model = ttv_layout_bottom([exited_action], "shell:act", .None, [], .None, labels)
+    assert exited_model.rows.len() == 1 && exited_model.rows[0].title == "Shell"
+    assert exited_model.rows[0].aria_label == .Some("Dev, Idle")
+
+    // Sidebar width keyboard and drag persistence model.
+    assert terminal_tabs_sidebar_read(.None) == 140
+    assert terminal_tabs_sidebar_key_width(140, "ArrowRight") == .Some(164)
+    assert terminal_tabs_sidebar_encode(164) == "164"
+    assert terminal_tabs_sidebar_key_width(164, "ArrowLeft") == .Some(140)
+    assert terminal_tabs_sidebar_key_width(140, "Home") == .Some(100)
+    assert terminal_tabs_sidebar_key_width(140, "End") == .Some(360)
+    assert terminal_tabs_sidebar_key_width(140, "Enter").is_none()
+    let drag = terminal_tabs_sidebar_drag_begin(140, 100.0)
+    assert terminal_tabs_sidebar_drag_move(mut drag, 170.0) == 210
+    assert terminal_tabs_sidebar_drag_end(drag) == 210
+    assert terminal_tabs_sidebar_encode(210) == "210"
+    assert TERMINAL_TABS_SIDEBAR_STORAGE_KEY == "poracode-bottom-terminal-sidebar-width"
+    assert TERMINAL_TABS_SPLIT_STORAGE_KEY == "poracode-split-percent"
+    assert terminal_tabs_sidebar_read(.Some("164")) == 164
+    assert terminal_tabs_sidebar_read(.Some("50")) == 100
+    assert terminal_tabs_sidebar_read(.Some("500")) == 360
+    assert terminal_tabs_sidebar_read(.Some("abc")) == 140
+    assert terminal_tabs_sidebar_read(.Some("")) == 100
+}
+
+// ---- suite 1160 MobileTerminalAccessory ----
+
+test "MobileTerminalAccessory: control list, chord encoding, missing-queue toast and modifier reset" {
+    let labels = terminal_tabs_labels_default()
+    let model = TerminalTabsAccessoryModel { terminal_id: "term-1" }
+    let controls = terminal_tabs_accessory_controls(model, labels)
+    let saw_input = for c in controls {
+        if c.aria_label == "Terminal input" || c.label == "Terminal input" { break true }
+    } else { false }
+    assert !saw_input
+    let has_tab = for c in controls { if c.aria_label == "Tab" && c.kind == .Key { break true } } else { false }
+    assert has_tab
+    let all_prevent = for c in controls { if !c.prevent_pointer_focus { break false } } else { true }
+    assert all_prevent
+    assert labels.input_failed == "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
+    let missing = terminal_tabs_accessory_send(mut model, "Tab", .MissingQueue, labels.input_failed)
+    assert missing.data == "\t"
+    assert missing.toast == .Some(labels.input_failed.clone())
+
+    let delivered = TerminalTabsAccessoryModel {}
+    terminal_tabs_accessory_toggle_modifier(mut delivered, .Ctrl)
+    let ctrl_t = terminal_tabs_accessory_send(mut delivered, "t", .Delivered, labels.input_failed)
+    assert ctrl_t.data == "\x14" && ctrl_t.toast.is_none()
+    assert !terminal_tabs_accessory_has_modifier(delivered.modifiers)
+    terminal_tabs_accessory_toggle_modifier(mut delivered, .Ctrl)
+    let ctrl_tab = terminal_tabs_accessory_send(mut delivered, "Tab", .Delivered, labels.input_failed)
+    assert ctrl_tab.data == "\x1b[9;5u"
+
+    let shift = TerminalTabsModifierState { shift: true }
+    assert terminal_tabs_accessory_encode_key("Tab", shift) == "\x1b[Z"
+    let ctrl = TerminalTabsModifierState { ctrl: true }
+    assert terminal_tabs_accessory_encode_key("ArrowUp", ctrl) == "\x1b[1;5A"
+    assert terminal_tabs_accessory_encode_key("Enter", ctrl) == "\x1b[13;5u"
+    assert terminal_tabs_accessory_encode_key("Enter", TerminalTabsModifierState {}) == "\r"
+    assert terminal_tabs_accessory_encode_key("Backspace", TerminalTabsModifierState {}) == "\x7f"
+    assert terminal_tabs_accessory_encode_key("Escape", TerminalTabsModifierState {}) == "\x1b"
+    assert terminal_tabs_accessory_encode_key("ArrowLeft", TerminalTabsModifierState {}) == "\x1b[D"
+    assert terminal_tabs_accessory_encode_key("c", TerminalTabsModifierState {}) == "c"
+    let shift_ctrl = TerminalTabsModifierState { ctrl: true, shift: true }
+    assert terminal_tabs_accessory_encode_key("t", shift_ctrl) == "\x1b[116;6u"
+    let cmd = TerminalTabsModifierState { cmd: true }
+    assert terminal_tabs_accessory_encode_key("t", cmd) == "\x1b[116;9u"
+    assert terminal_tabs_accessory_keyboard_label(false, labels) == "Show keyboard"
+    assert terminal_tabs_accessory_keyboard_label(true, labels) == "Hide keyboard"
+}
+
+test "MobileTerminalAccessory: focus toggle targets the matching pane and never the sibling terminal" {
+    let candidates: Vec<TerminalTabsFocusCandidate> = [
+        TerminalTabsFocusCandidate { pane_terminal_id: .None, helper_textarea: true }
+    ]
+    assert terminal_tabs_accessory_textarea_index("term-1", candidates) == .Some(0)
+    assert terminal_tabs_accessory_textarea_index("term-1", [TerminalTabsFocusCandidate { helper_textarea: false }]).is_none()
+    let multi: Vec<TerminalTabsFocusCandidate> = [
+        TerminalTabsFocusCandidate { pane_terminal_id: .Some("term-1"), helper_textarea: true },
+        TerminalTabsFocusCandidate { pane_terminal_id: .Some("term-2"), helper_textarea: true }
+    ]
+    assert terminal_tabs_accessory_textarea_index("term-2", multi) == .Some(1)
+    assert terminal_tabs_accessory_textarea_index("term-1", multi) == .Some(0)
+    assert terminal_tabs_accessory_textarea_index("term-3", multi) == .Some(0)
+    let mixed: Vec<TerminalTabsFocusCandidate> = [
+        TerminalTabsFocusCandidate { pane_terminal_id: .Some("term-2"), helper_textarea: false },
+        TerminalTabsFocusCandidate { pane_terminal_id: .Some("term-1"), helper_textarea: true }
+    ]
+    assert terminal_tabs_accessory_textarea_index("term-2", mixed) == .Some(1)
+
+    let initial = TerminalTabsKeyboardFocus { target_exists: true }
+    assert terminal_tabs_accessory_keyboard_action(initial) == .FocusTarget
+    let focused = TerminalTabsKeyboardFocus { target_exists: true, target_focused: true }
+    assert terminal_tabs_accessory_keyboard_action(focused) == .BlurTarget
+    let hidden = TerminalTabsKeyboardFocus { keyboard_open: true, target_exists: true, target_focused: true }
+    assert terminal_tabs_accessory_keyboard_action(hidden) == .BlurTarget
+    let hidden_surface = TerminalTabsKeyboardFocus { keyboard_open: true, target_exists: true, active_surface_focused: true }
+    assert terminal_tabs_accessory_keyboard_action(hidden_surface) == .BlurActiveSurface
+    let missing = TerminalTabsKeyboardFocus { target_exists: false }
+    assert terminal_tabs_accessory_keyboard_action(missing) == .None
+}
+
+// ---- suite 1161 MobileTerminalLayout ----
+
+test "MobileTerminalLayout: survivor accessory routing, pinned tabs and roving keys" {
+    let labels = terminal_tabs_labels_default()
+    let main = TerminalTabsTab {
+        id: "shell:main", project_id: .Some("project-1"), title: "main",
+        created_at: "2026-08-08T00:00:00.000Z", split_id: .Some("shell:split"),
+        split_title: .Some("split")
+    }
+    assert terminal_tabs_active_terminal_id(.Some(main.clone())) == .Some("shell:main")
+    let exited = TerminalTabsTab {
+        id: "shell:main", project_id: .Some("project-1"), title: "main",
+        created_at: "2026-08-08T00:00:00.000Z", split_id: .Some("shell:split"),
+        split_title: .Some("split"), main_exited: true
+    }
+    assert terminal_tabs_active_terminal_id(.Some(exited.clone())) == .Some("shell:split")
+    let no_survivor = TerminalTabsTab {
+        id: "shell:main", project_id: .Some("project-1"), title: "main",
+        created_at: "2026-08-08T00:00:00.000Z", main_exited: true
+    }
+    assert terminal_tabs_active_terminal_id(.Some(no_survivor.clone())).is_none()
+    let model_none = terminal_tabs_build_layout(.Mobile, [no_survivor.clone()], no_survivor.id, .None, TerminalTabsLayoutOptions { visible: true, hide_header: false }, [], .Some(no_survivor.clone()), labels)
+    assert model_none.accessory_terminal_id.is_none()
+    let model_exited = terminal_tabs_build_layout(.Mobile, [exited.clone(), ttv_tab_b()], exited.id.clone(), .None, TerminalTabsLayoutOptions { visible: true, hide_header: false }, [], .Some(exited), labels)
+    assert model_exited.accessory_terminal_id == .Some("shell:split")
+
+    let second = TerminalTabsTab {
+        id: "shell:two", project_id: .Some("project-1"), title: "two",
+        created_at: "2026-08-08T00:01:00.000Z"
+    }
+    let model = terminal_tabs_build_layout(.Mobile, [main.clone(), second.clone()], main.id, .None, TerminalTabsLayoutOptions { visible: true, hide_header: false }, [], .Some(main.clone()), labels)
+    assert model.rows.len() == 2 && model.rows[0].selected && !model.rows[1].selected
+    assert model.rows[0].aria_label.is_none() && model.add.key == "__add__"
+    assert model.add.label == "Open terminal" && model.add.aria_label == "Open terminal" && !model.add.role_is_tab
+    assert model.row_close_sibling && model.rows[1].close_kind == .Tab && model.rows[1].close_label == "Close"
+    assert model.rows[1].tab_id == "shell:two"
+    assert terminal_tabs_layout_select_key([main.clone(), second.clone()], "shell:two") == "shell:two"
+    assert terminal_tabs_layout_select_key([main.clone(), second.clone()], "__add__") == "__add__"
+
+    let ids: Vec<str> = ["shell:main", "shell:two", "shell:three"]
+    let nav1 = terminal_tabs_tab_key_nav("ArrowRight", .Horizontal, ids, "shell:main")
+    assert nav1 == .Some(TerminalTabsKeyNav { next_id: "shell:two", next_index: 1 })
+    let nav2 = terminal_tabs_tab_key_nav("End", .Horizontal, ids, "shell:two")
+    assert nav2 == .Some(TerminalTabsKeyNav { next_id: "shell:three", next_index: 2 })
+    let nav3 = terminal_tabs_tab_key_nav("ArrowLeft", .Horizontal, ids, "shell:three")
+    assert nav3 == .Some(TerminalTabsKeyNav { next_id: "shell:two", next_index: 1 })
+    let nav4 = terminal_tabs_tab_key_nav("Home", .Horizontal, ids, "shell:two")
+    assert nav4 == .Some(TerminalTabsKeyNav { next_id: "shell:main", next_index: 0 })
+}
+
+// ---- suite 1162 TerminalSurfaces ----
+
+priv fn ttv_surface_action_tab(tab: TerminalTabsTab) -> TerminalTabsActionState {
+    let actions = terminal_tabs_actions_new()
+    if tab.run_action_id is .Some(_) {
+        terminal_tabs_actions_append_output(mut actions, tab.id, "finished output\r\n")
+    }
+    move actions
+}
+
+test "TerminalSurfaces: split survivor stays mounted, hidden main is marked and focus/refit settles" {
+    let projects: Vec<TerminalTabsProject> = [ttv_project()]
+    let actions = terminal_tabs_actions_new()
+    let split = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-11T00:00:00.000Z", split_id: .Some("shell:a-split")
+    }
+    let opts = TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true }
+    let plan = terminal_tabs_surface_plan([split.clone()], split.id, .Some(split.clone()), projects, actions, 50.0, opts)
+    assert plan.split_layout && plan.split_id == .Some("shell:a-split")
+    assert !plan.split_main_hidden && !plan.split_divider_hidden
+    assert plan.entries.len() == 2
+    assert plan.entries[0].terminal_id == "shell:a" && plan.entries[0].visible
+    assert plan.entries[1].terminal_id == "shell:a-split" && plan.entries[1].is_split && plan.entries[1].visible
+    let split_exited = split.clone()
+    split_exited.main_exited = true
+    let plan2 = terminal_tabs_surface_plan([split_exited.clone()], split_exited.id, .Some(split_exited.clone()), projects, actions, 50.0, opts)
+    assert plan2.split_layout && plan2.split_main_hidden && plan2.split_divider_hidden
+    assert plan2.entries.len() == 2 && plan2.entries[0].terminal_id == "shell:a" && !plan2.entries[0].visible
+    assert plan2.entries[1].terminal_id == "shell:a-split" && plan2.entries[1].visible
+
+    let focus = terminal_tabs_focus_new()
+    let input = TerminalTabsFocusInput { visible: true, selected_tab_id: split.id.clone(), active_tab: .Some(split.clone()), focus_request_id: 1, allow_split: true }
+    assert terminal_tabs_focus_begin(mut focus, input)
+    let first = terminal_tabs_focus_tick(mut focus)
+    assert first.is_none()
+    let .Some(frame) = terminal_tabs_focus_tick(mut focus) else { assert false; return }
+    assert frame.refit == ["shell:a", "shell:a-split"]
+    assert frame.focus == .Some("shell:a")
+    let input2 = TerminalTabsFocusInput { visible: true, selected_tab_id: split_exited.id.clone(), active_tab: .Some(split_exited), focus_request_id: 1, allow_split: true }
+    assert terminal_tabs_focus_begin(mut focus, input2)
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    let .Some(frame2) = terminal_tabs_focus_tick(mut focus) else { assert false; return }
+    assert frame2.refit == ["shell:a-split"] && frame2.focus == .Some("shell:a-split")
+}
+
+test "TerminalSurfaces: selected tab changes refit and focus, same request reports and hidden/add skip" {
+    let projects: Vec<TerminalTabsProject> = [ttv_project()]
+    let actions = terminal_tabs_actions_new()
+    let a = ttv_tab_a()
+    let b = ttv_tab_b()
+    let opts = TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true }
+    let plan = terminal_tabs_surface_plan([a.clone(), b.clone()], a.id, .Some(a.clone()), projects, actions, 50.0, opts)
+    assert plan.entries[0].visible && !plan.entries[1].visible
+    let focus = terminal_tabs_focus_new()
+    let refit_calls: Vec<str> = []
+    let focus_calls: Vec<str> = []
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: a.id.clone(), active_tab: .Some(a.clone()), focus_request_id: 1, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    let .Some(f1) = terminal_tabs_focus_tick(mut focus) else { assert false; return }
+    for i in 0..f1.refit.len() { refit_calls.push(f1.refit[i].clone()) }
+    if f1.focus is .Some(id) { focus_calls.push(id.clone()) }
+    assert refit_calls == ["shell:a"] && focus_calls == ["shell:a"]
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: b.id.clone(), active_tab: .Some(b.clone()), focus_request_id: 1, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    let .Some(f2) = terminal_tabs_focus_tick(mut focus) else { assert false; return }
+    for i in 0..f2.refit.len() { refit_calls.push(f2.refit[i].clone()) }
+    if f2.focus is .Some(id) { focus_calls.push(id.clone()) }
+    assert refit_calls == ["shell:a", "shell:b"]
+    assert focus_calls == ["shell:a", "shell:b"]
+    // Same tab with a new focus request focuses again.
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: b.id.clone(), active_tab: .Some(b.clone()), focus_request_id: 2, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    let .Some(f3) = terminal_tabs_focus_tick(mut focus) else { assert false; return }
+    if f3.focus is .Some(id) { focus_calls.push(id.clone()) }
+    assert focus_calls == ["shell:a", "shell:b", "shell:b"]
+    // Placeholder, missing active and hidden panels never schedule.
+    assert !terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: "__add__", active_tab: .Some(a.clone()), focus_request_id: 3, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    assert !terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: false, selected_tab_id: a.id.clone(), active_tab: .Some(a.clone()), focus_request_id: 4, allow_split: true })
+    assert focus.pending.is_none()
+    assert !terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: a.id.clone(), active_tab: .None, focus_request_id: 5, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+}
+
+test "TerminalSurfaces: exit forwarding, host owners, scopes, scrollback and touch flags" {
+    let actions = terminal_tabs_actions_new()
+    let a = ttv_tab_a()
+    let split = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), title: "app",
+        created_at: "2026-05-11T00:00:00.000Z", split_id: .Some("shell:a-split")
+    }
+    let opts_exit = TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: true, allow_split: true }
+    let plan_exit = terminal_tabs_surface_plan([split.clone()], split.id, .Some(split.clone()), [ttv_project()], actions, 50.0, opts_exit)
+    assert plan_exit.entries.len() == 2
+    assert plan_exit.entries[0].terminal_id == "shell:a" && plan_exit.entries[0].props.forwards_exit
+    assert plan_exit.entries[1].terminal_id == "shell:a-split" && plan_exit.entries[1].props.forwards_exit
+
+    let paired = ttv_paired_project()
+    let paired_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("remote:desktop-1:project:p1"), title: "app",
+        created_at: "2026-05-11T00:00:00.000Z"
+    }
+    let paired_plan = terminal_tabs_surface_plan([paired_tab.clone()], paired_tab.id, .Some(paired_tab.clone()), [paired], terminal_tabs_actions_new(), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true })
+    let paired_props = paired_plan.entries[0].props.clone()
+    assert paired_props.output_owner == .Some("desktop-1")
+    assert paired_props.output_source.is_none() && paired_props.initial_scrollback.is_none() && paired_props.prefer_dom_renderer.is_none()
+
+    let managed_plan = terminal_tabs_surface_plan([a.clone()], a.id, .Some(a.clone()), [ttv_managed_project()], terminal_tabs_actions_new(), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true })
+    assert managed_plan.entries[0].props.output_owner.is_none() && managed_plan.entries[0].props.output_source.is_none()
+
+    let action_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), run_action_id: .Some("dev"), title: "app",
+        created_at: "2026-05-11T00:00:00.000Z"
+    }
+    let action_plan = terminal_tabs_surface_plan([action_tab.clone()], action_tab.id, .Some(action_tab.clone()), [ttv_managed_project()], ttv_surface_action_tab(action_tab), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true })
+    assert action_plan.entries[0].props.initial_scrollback == .Some("finished output\r\n")
+    let action_split = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), run_action_id: .Some("dev"),
+        split_id: .Some("shell:a-split"), title: "app", created_at: "2026-05-11T00:00:00.000Z"
+    }
+    let action_split_plan = terminal_tabs_surface_plan([action_split.clone()], action_split.id, .Some(action_split.clone()), [ttv_managed_project()], ttv_surface_action_tab(action_tab), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true })
+    assert action_split_plan.entries[0].props.initial_scrollback == .Some("finished output\r\n")
+    assert action_split_plan.entries[1].props.initial_scrollback.is_none()
+
+    let mobile_plan = terminal_tabs_surface_plan([a.clone()], a.id, .Some(a.clone()), [], terminal_tabs_actions_new(), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: true, forward_exits: false, allow_split: false })
+    let mobile_props = mobile_plan.entries[0].props.clone()
+    assert mobile_props.prefer_dom_renderer == .Some(true) && mobile_props.resize_terminal_on_fit == .Some(true)
+    assert mobile_props.suppress_touch_keyboard == .Some(true) && mobile_props.theme_background_var == .Some("--background") && mobile_props.touch_scroll_enabled == .Some(true)
+
+    let worktree_path = "/repo/.poracode/worktrees/feature"
+    let worktree_tab = TerminalTabsTab {
+        id: "shell:a", project_id: .Some("project-1"), worktree_path: .Some(worktree_path.clone()),
+        split_id: .Some("shell:a-split"), title: "app", created_at: "2026-05-11T00:00:00.000Z"
+    }
+    let scope_plan = terminal_tabs_surface_plan([worktree_tab.clone()], worktree_tab.id.clone(), .Some(worktree_tab), [ttv_managed_project(), ttv_project()], terminal_tabs_actions_new(), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true })
+    assert scope_plan.entries.len() == 2
+    let scope0 = scope_plan.entries[0].props.project_file_scope.clone()
+    let scope1 = scope_plan.entries[1].props.project_file_scope.clone()
+    assert scope0 == .Some(TerminalTabsProjectScope { project_id: "project-1", worktree_path: .Some(worktree_path.clone()) })
+    assert scope1 == .Some(TerminalTabsProjectScope { project_id: "project-1", worktree_path: .Some(worktree_path.clone()) })
+
+    let global_tab = TerminalTabsTab { id: "shell:global", title: "~", created_at: "2026-05-11T00:00:00.000Z" }
+    let global_plan = terminal_tabs_surface_plan([global_tab.clone()], global_tab.id.clone(), .Some(global_tab), [], terminal_tabs_actions_new(), 50.0, TerminalTabsSurfaceOptions { visible: true, mobile: false, forward_exits: false, allow_split: true })
+    assert global_plan.entries[0].props.project_file_scope.is_none() && global_plan.entries[0].props.output_owner.is_none()
+}
+
+test "TerminalSurfaces: split percent config, stale focus cancellation and cleanup" {
+    assert terminal_tabs_split_read(.None) == 50.0
+    assert terminal_tabs_split_read(.Some("15")) == 15.0
+    assert terminal_tabs_split_read(.Some("85")) == 85.0
+    assert terminal_tabs_split_read(.Some("14.9")) == 50.0
+    assert terminal_tabs_split_read(.Some("85.1")) == 50.0
+    assert terminal_tabs_split_read(.Some("abc")) == 50.0
+    assert terminal_tabs_split_read(.Some("")) == 50.0
+    assert terminal_tabs_split_read(.Some("42.5")) == 42.5
+    assert terminal_tabs_split_encode(50.0) == "50"
+    assert terminal_tabs_split_encode(47.5) == "47.5"
+    assert terminal_tabs_split_aria_now(47.5) == 48
+    assert terminal_tabs_split_key(50.0, "ArrowLeft") == .Some(48.0)
+    assert terminal_tabs_split_key(50.0, "ArrowRight") == .Some(52.0)
+    assert terminal_tabs_split_key(15.0, "ArrowLeft") == .Some(15.0)
+    assert terminal_tabs_split_key(85.0, "ArrowRight") == .Some(85.0)
+    assert terminal_tabs_split_key(50.0, "Home") == .Some(15.0)
+    assert terminal_tabs_split_key(50.0, "End") == .Some(85.0)
+    assert terminal_tabs_split_key(50.0, "Enter").is_none()
+    let drag = terminal_tabs_split_drag_begin(1000.0, 50.0, 100.0)
+    assert terminal_tabs_split_drag_move(mut drag, 150.0) == 55.0
+    assert terminal_tabs_split_drag_move(mut drag, 2000.0) == 55.0
+    assert terminal_tabs_split_drag_move(mut drag, -500.0) == 55.0
+    assert terminal_tabs_split_drag_end(drag) == 55.0
+
+    let a = ttv_tab_a()
+    let focus = terminal_tabs_focus_new()
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: a.id.clone(), active_tab: .Some(a.clone()), focus_request_id: 1, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    // A new request cancels the in-flight frame chain.
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: a.id.clone(), active_tab: .Some(a.clone()), focus_request_id: 2, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    let .Some(frame) = terminal_tabs_focus_tick(mut focus) else { assert false; return }
+    assert frame.focus == .Some(a.id.clone()) && focus.settled_count == 1
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    // A stale request id is rejected by the backstop and never focuses.
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: a.id.clone(), active_tab: .Some(a.clone()), focus_request_id: 3, allow_split: true })
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    focus.latest_request_id = 99
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+    // Cleanup drops a pending chain.
+    assert terminal_tabs_focus_begin(mut focus, TerminalTabsFocusInput { visible: true, selected_tab_id: a.id.clone(), active_tab: .Some(a), focus_request_id: 4, allow_split: true })
+    terminal_tabs_focus_cancel(mut focus)
+    assert terminal_tabs_focus_tick(mut focus).is_none()
+}
+
+// ---- suite 1163 terminalTabKeyNav ----
+
+test "terminalTabKeyNav: vertical arrows wrap and horizontal ignores the other axis" {
+    let ids: Vec<str> = ["a", "b", "c"]
+    assert terminal_tabs_tab_key_nav("ArrowDown", .Vertical, ids, "a") == .Some(TerminalTabsKeyNav { next_id: "b", next_index: 1 })
+    assert terminal_tabs_tab_key_nav("ArrowUp", .Vertical, ids, "a") == .Some(TerminalTabsKeyNav { next_id: "c", next_index: 2 })
+    assert terminal_tabs_tab_key_nav("ArrowRight", .Vertical, ids, "a").is_none()
+    assert terminal_tabs_tab_key_nav("ArrowDown", .Horizontal, ids, "a").is_none()
+    assert terminal_tabs_tab_key_nav("ArrowRight", .Horizontal, ids, "a") == .Some(TerminalTabsKeyNav { next_id: "b", next_index: 1 })
+    assert terminal_tabs_tab_key_nav("End", .Horizontal, ids, "a") == .Some(TerminalTabsKeyNav { next_id: "c", next_index: 2 })
+    assert terminal_tabs_tab_key_nav("Home", .Horizontal, ids, "c") == .Some(TerminalTabsKeyNav { next_id: "a", next_index: 0 })
+    assert terminal_tabs_tab_key_nav("ArrowLeft", .Horizontal, ids, "a") == .Some(TerminalTabsKeyNav { next_id: "c", next_index: 2 })
+    assert terminal_tabs_tab_key_nav("ArrowUp", .Horizontal, ids, "a").is_none()
+    assert terminal_tabs_tab_key_nav("Enter", .Horizontal, ids, "a").is_none()
+    assert terminal_tabs_tab_key_nav("ArrowRight", .Horizontal, ["a"], "a").is_none()
+    assert terminal_tabs_tab_key_nav("ArrowRight", .Horizontal, ids, "missing").is_none()
+}

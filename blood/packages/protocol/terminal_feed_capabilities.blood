@@ -1,0 +1,41 @@
+namespace protocol
+
+/// Connection-local terminal feed capabilities negotiated from one fresh host
+/// descriptor. Never persisted: an old host keeps its version and a v2 host
+/// upgrades on the next connect.
+@derive(Copy, Eq)
+pub struct TerminalFeedCapabilities {
+    /// Newest supported cursor-sync version: 0 (legacy), 1, or 2.
+    pub cursor_sync: u64 = 0
+    /// Low-latency live PTY input over the event WebSocket.
+    pub terminal_input: bool = false
+    /// Bounded catalog changes v1 from the same fresh descriptor.
+    pub bounded_catalog_changes: bool = false
+    /// Cross-host read relay v1 from the same fresh descriptor.
+    pub cross_host_read_relay: bool = false
+}
+
+/// The socket connect deadline bounds every handshake read. A reconnect ladder
+/// attempt must not hold the next attempt for a full request deadline.
+pub const TERMINAL_FEED_CONNECT_TIMEOUT_MS: u64 = 15000
+
+/// Project the terminal fields from a validated environment descriptor.
+pub fn terminal_feed_capabilities(env: Environment) -> TerminalFeedCapabilities {
+    let cursor = if env.terminal_sync<=2 {env.terminal_sync} else {0u64}
+    TerminalFeedCapabilities {
+        cursor_sync:cursor,terminal_input:env.terminal_input
+        bounded_catalog_changes:env.bounded_catalog_changes
+        cross_host_read_relay:env.cross_host_read_relay
+    }
+}
+
+/// Parse all flags once at the environment boundary.
+pub fn terminal_feed_capabilities_from_json(text: str) -> TerminalFeedCapabilities fails { std.json.Bad, Rejection } {
+    terminal_feed_capabilities(environment(text)?)
+}
+
+/// True when a host descriptor advertised any terminal feed capability this
+/// build can use (cursor sync or negotiated WebSocket input).
+pub fn terminal_feed_has_capabilities(caps: TerminalFeedCapabilities) -> bool {
+    caps.cursor_sync > 0 || caps.terminal_input
+}

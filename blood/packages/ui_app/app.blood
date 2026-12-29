@@ -407,7 +407,7 @@ impl ui.App<Msg> for Model {
             .TerminalInput(data) => s.invalid = !s.type_terminal(data)
             .ScrollTerminal(delta) => {
                 for pane in mut s.connection.terminals {
-                    if pane.id == s.connection.active_terminal { pane.scroll(delta); break }
+                    if pane.id == s.connection.active_terminal { pane.tape.scroll(delta); break }
                 }
             }
             .Edit { generation, change } => {

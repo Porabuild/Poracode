@@ -148,7 +148,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     if !draft { chat_header(s, mut v, content) }
                     let visible = if s.terminal_open {
                         for pane in s.connection.terminals {
-                            if pane.id == s.connection.active_terminal { terminal(s, mut v, pane); break true }
+                            if pane.id == s.connection.active_terminal { terminal(s, mut v, pane.tape); break true }
                         } else { false }
                     } else { false }
                     if !visible {

@@ -107,3 +107,43 @@ test "terminal split points preserve output, overlap reconciliation and complete
     assert t.apply(move output) == .Ignore
     assert t.plain() == body
 }
+
+test "pre-baseline live buffer admits 4096 nonempty frames and resyncs at either actual bound" {
+    let tape=Tape.open("t","w")
+    let row=protocol.TerminalFrame { id:"t",watch:"w",version:1,generation:"g" }
+    for _ in 0..4100 { assert tape.apply(row.clone())==.Ignore }
+    assert tape.pending.is_empty() && tape.pending_units==0
+    row.data="x"
+    for i in 0..4096u64 {
+        row.start=i
+        row.end=i+1
+        assert tape.apply(row.clone())==.Buffer
+    }
+    assert tape.pending.len()==4096 && tape.pending_units==4096
+    row.start=4096
+    row.end=4097
+    assert tape.apply(row.clone())==.Resync
+    assert tape.pending.is_empty() && tape.pending_units==0
+    row.start=0
+    row.end=200000
+    row.data=std.text.repeat("x",200000)
+    assert tape.apply(row.clone())==.Buffer
+    assert tape.pending.len()==1 && tape.pending_units==200000
+    row.data="a"
+    row.start=200000
+    row.end=200001
+    assert tape.apply(move row)==.Resync
+    assert tape.pending.is_empty() && tape.pending_units==0
+}
+
+test "with historical column spans only the live suffix answers terminal queries" {
+    let tape=Tape.open("s","w")
+    let data="\x1b[5n\x1b[5n"
+    let frame=protocol.TerminalFrame {
+        id:"s", watch:"w", version:2, generation:"a", baseline:true, running:true,
+        data,start:30,end:38,replies:34,
+        history:r#"[{"fromCursor":30,"columns":80},{"fromCursor":34,"columns":90}]"#
+    }
+    assert tape.apply(move frame)==.Replace
+    assert tape.replies=="\x1b[0n" && tape.cursor==38 && tape.grid.cols()==90
+}

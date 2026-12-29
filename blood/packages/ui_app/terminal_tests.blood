@@ -17,7 +17,9 @@ priv fn terminal_fixture() -> Model {
     let _ = pane.apply(move frame)
     model.terminal_open = true
     model.connection.active_terminal = pane.id.clone()
-    model.connection.terminals.push(move pane)
+    let feed = state.TerminalFeed.open(pane.id)
+    feed.tape = move pane
+    model.connection.terminals.push(move feed)
     move model
 }
 
@@ -32,8 +34,8 @@ test "terminal viewport draws styled VT rows and the cursor without steady-state
     h.redraw()
     assert h.find("surface/workspace/body/terminal/grid").is_some()
     assert h.find("surface/workspace/body/terminal/grid/caret/bar").is_some()
-    assert h.model.connection.terminals[0].display.rows.len() == 30
-    assert h.model.connection.terminals[0].display.rows[0].runs.len() >= 2
+    assert h.model.connection.terminals[0].tape.display.rows.len() == 30
+    assert h.model.connection.terminals[0].tape.display.rows[0].runs.len() >= 2
     let before = std.perf.heap_allocs()
     redraw_terminal(mut h)
     assert std.perf.heap_allocs() == before
@@ -45,7 +47,7 @@ test "terminal viewport draws styled VT rows and the cursor without steady-state
 
 test "terminal keys use the VT application's mode, including cursor and control sequences" {
     let model = terminal_fixture()
-    let pane = model.connection.terminals[0]
+    let pane = model.connection.terminals[0].tape
     let key = ui.InputEvent { kind: .Key { key: .Up, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 1 }
     let .Send(.TerminalInput(up)) = input(pane, key.clone()) else { assert false; return }
     assert up == "\x1b[A"
