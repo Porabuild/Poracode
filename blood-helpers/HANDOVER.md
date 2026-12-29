@@ -101,6 +101,7 @@ The real terminal UI of a published Nightly was downloaded by the CLI, checked, 
 **What was not tested.**
 
 - On Windows, the comparison leaves out the cases that need a shell script as a helper: signals and exit codes of a child, the choice of the backend, the terminal UI and `up` with questions. `check_parity.py` lists the flags and commands without a comparison.
+- On Windows, no test starts the service with the real Task Scheduler. The CI machines run as administrator, for whom it is refused. [service-qualification.mjs](../scripts/service-qualification.mjs) runs the whole life of the service with the real launchd and systemd of CI.
 - No Mac with macOS 13 or 14 started the program. Its version stamp is 13.0, and it needs no function that is newer.
 - `update` never downloaded from GitHub. A fixture host answers in place of its download client. The terminal UI, which uses the same client, did.
 
@@ -131,7 +132,7 @@ The real terminal UI of a published Nightly was downloaded by the CLI, checked, 
 | Clean release build, s           |      8.77 |      2.08 |   -76% |
 | Repeated check, ms               |     148.1 |      48.0 |   -68% |
 
-The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 2,134,608 bytes, 13% more than Rust, and still starts as fast: 7.5 ms against 8.0 ms with `--version` on a busy machine, where the server CLI in Node takes 150 ms and 94 MiB. The universal macOS program is `458809544f5a94e9ad501fefbef5a4b1dd0992180f242fece6db9457a880993f`.
+The raw samples are in [benchmarks.json](parity/benchmarks.json). They were taken before the [commands for the running host](#commands-for-the-running-host), which the Rust CLI does not have. With them the stripped Blood program has 2,134,608 bytes, 13% more than Rust, and still starts as fast: 7.5 ms against 8.0 ms with `--version` on a busy machine, where the server CLI in Node takes 150 ms and 94 MiB. The universal macOS program is `302600672ad7480dbb8b0cb3123c5772e93d98eab476cdf3b7b6111685bd7978`.
 
 ## Verified ledger and paired comparisons
 
@@ -200,7 +201,7 @@ The hashes below identify the qualified release executables before application s
 | Windows x64     | chrome-native-host | `a892669b32e8ce0940430715853703c36436bbd735d08f51dcfc7f5a2706e762` |
 | macOS x64       | chrome-native-host | `362d4703efd90ba0bad0828cab89c6e826496fb60371ec15d7c8d1b92fa60ccf` |
 | macOS universal | chrome-native-host | `199b63c77711edf3e468e7071ef7609caeaca5693056d3661f1268f5c2522539` |
-| macOS arm64     | poracode-cli       | `6bc91f88eb0da3780191d3319f2b04a961a508e53cbc9201ac1c699d9fb7754e` |
+| macOS arm64     | poracode-cli       | `494be77cd0fad636499d2d87a7143548672a182a20595e279031be0d77944102` |
 | Linux arm64     | wslfs              | `b629262ff60679ac46490150814152b06c1e1b85b1b33799ff173c63f4ff89b8` |
 | Linux arm64     | wslexec            | `a5fbd356fdf71d5947992a1692351bb835c6dd4cc474da45bf9eab42d9557469` |
 | Windows x64     | service-launcher   | `ad7478dceaf468b4f32d37a715da9e51e0c0ec95930d85db91684d930a8778e7` |

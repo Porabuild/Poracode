@@ -101,6 +101,17 @@ int64_t pc_cli_emulated(void) {
     return IsWow64Process2(GetCurrentProcess(), &own, &machine) && machine == IMAGE_FILE_MACHINE_ARM64;
 }
 
+// Whether this terminal has the rights of an administrator.
+int64_t pc_cli_elevated(void) {
+    HANDLE token;
+    TOKEN_ELEVATION found = {0};
+    DWORD size = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 0;
+    BOOL known = GetTokenInformation(token, TokenElevation, &found, sizeof found, &size);
+    CloseHandle(token);
+    return known && found.TokenIsElevated;
+}
+
 int64_t pc_cli_supported(void) {
 #ifdef _M_X64
     return 1;

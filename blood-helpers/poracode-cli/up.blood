@@ -68,15 +68,21 @@ pub layer OwnBackground: Background needs { Sys } {
     fn prefix() -> str fails { Failure } { service_prefix()? }
     fn prepare(root: str) -> Service fails { Failure } { service_prepare(root)? }
     fn qualify(s: Service, pid: u32) fails { Failure } { service_qualify_running(s, pid)? }
-    fn restart(s: Service, pid: u32, lock: PrefixLock) fails { Failure } { service_restart(s, pid, lock)? }
-    fn start(s: Service, lock: PrefixLock) fails { Failure } {
-        service_start_existing(s, lock)?
-        let release = need(release_root(), "Missing service release.")?
-        wait_for_started_host(s.root, release_hostd(release)?)?
-        service_qualify_running(s, need(inspect(s.root).pid, "Missing host PID.")?)?
-    }
+    fn restart(s: Service, pid: u32, lock: PrefixLock) fails { Failure } { unelevated()?; service_restart(s, pid, lock)?; answers(s)? }
+    fn start(s: Service, lock: PrefixLock) fails { Failure } { unelevated()?; service_start_existing(s, lock)?; answers(s)? }
     fn stop(s: Service, pid: u32) fails { Failure } { request_shutdown(s.root, pid)?; wait_for_retirement(pid, 30000)?; service_wait_stopped(s)? }
-    fn install(s: Service, lock: PrefixLock) fails { Failure } { service_install_and_start(s, lock)? }
+    fn install(s: Service, lock: PrefixLock) fails { Failure } { unelevated()?; service_install_and_start(s, lock)?; answers(s)? }
+}
+
+// The manager only starts the program. The service runs when its host answers.
+priv fn answers(s: Service) needs { Sys } fails { Failure } {
+    let hostd = release_hostd(need(release_root(), "Missing service release.")?)?
+    if (try wait_for_started_host(s.root, hostd)).is_err() { fail Failure { text: "The service was started, but its server does not answer. Run poracode logs and poracode doctor." } }
+    service_qualify_running(s, need(inspect(s.root).pid, "Missing host PID.")?)?
+}
+
+priv fn unelevated() needs { Os } fails { Failure } {
+    if Os.elevated() == 1 { fail Failure { text: "This terminal runs as administrator. The background service belongs to your normal account, so open a normal terminal and retry." } }
 }
 
 priv struct Plan { options: UpOptions, needs_tls: bool, managed: bool, interactive: bool, addresses: Addresses, root: str }
