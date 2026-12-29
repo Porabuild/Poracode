@@ -2,7 +2,7 @@ namespace hostdb.custody
 
 // The id of the operation that retires a launch: a UUID from its digest.
 pub fn retirement_id(launch: str) -> str needs { oscrypto.Native } {
-    let .Some(sum) = oscrypto.sha256("execution-custody:v1:retire:$launch") else { return "" }
+    let sum = hostdb.sha256("execution-custody:v1:retire:$launch")
     sum[6] = (sum[6] & 15) | 128
     sum[8] = (sum[8] & 63) | 128
     let hex = std.enc.hex_str(sum)

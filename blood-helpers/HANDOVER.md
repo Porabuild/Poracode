@@ -419,7 +419,7 @@ The program in `cli/` only reads arguments. A Blood host can call the modules in
 
 ### Verification
 
-`python3 scripts/verify_hostdb_writer.py [part ...]` starts both programs with the same input and compares replies, exit codes, stored rows and files. On macOS arm64 it made **153,184 comparisons in 1,631 cases** without a difference. CI runs it on all four targets (`scripts/build-blood-helpers.py --verify-hostdb`).
+`python3 scripts/verify_hostdb_writer.py [part ...]` starts both programs with the same input and compares replies, exit codes, stored rows and files. On macOS arm64 it made **153,201 comparisons in 1,633 cases** without a difference. CI runs it on all four targets (`scripts/build-blood-helpers.py --verify-hostdb`).
 
 Windows runs less, because programs start slowly there. It upgrades from fewer versions and runs the custody cases in one server mode. It skips what the system lacks: arguments that are not text, a file size limit, links, pipes as files, folders without write permission, and closed standard streams.
 
@@ -459,7 +459,7 @@ A JSON object compares up to 16 names one by one and has an ordered index above 
 ### Known limits
 
 - **A new migration needs both writers.** A schema change in `native/hostdb-writer` fails the Blood job until `blood-helpers/hostdb-writer/migrations` has it too.
-- **A new or renamed Rust test needs a ledger row.** The comparison fails until `parity/ledger.json` names the cases that cover it. A changed operation is only noticed when a case sends a request that shows the difference, so add that case too.
+- **A new or renamed Rust test needs a ledger row.** The comparison fails until `parity/ledger.json` names the cases that cover it, and a full run fails when one of these cases did not run. A changed operation is only noticed when a case sends a request that shows the difference, so add that case too.
 - **New prices need a regeneration.** After a change of `usage_pricing.json`, run `python3 blood-helpers/scripts/hostdb_pricing.py`. The comparison fails until then. The other generators are checked the same way.
 - An upgrade is refused with `malformed JSON` when the stored settings of a thread are damaged. Both writers do this. A trigger of the stored schema causes it, so the fix needs a new schema version.
 - Other maps use `Map` with names from the database, such as thread and item ids. Chosen ids that collide can still make a request slow, but not wrong.

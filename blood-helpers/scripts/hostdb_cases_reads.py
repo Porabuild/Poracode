@@ -229,6 +229,17 @@ def threads():
         ("read_threads", {}), ("read_threads", None), ("read_tray_snapshot", {}), ("read_thread_context", {"id": names[0]}), ("read_notification_info", {"id": names[0]})]
 
 
+def damaged_link():
+    """The link of a thread whose id is no text any more. The other threads are still listed."""
+    def fill(insert, db):
+        many_threads(insert, db)
+        with damage(db):
+            for i, id in enumerate(("x'ff41'", "x'ff'", "CAST(x'00' AS TEXT)")):
+                pull_request(insert, f"broken{i}", i + 1)
+                db.execute(f"UPDATE thread_pull_requests SET thread_id={id if 'CAST' in id or i else f'CAST({id} AS TEXT)'} WHERE thread_id='broken{i}'")
+    return store(fill), [("read_threads", {})] + [("read_threads_page", {"query": {"limit": n}}) for n in (1, 5, 50)]
+
+
 def many_threads(insert, db, count=25):
     """Threads of several projects with equal and different order keys, and with items."""
     for i in range(4):
@@ -942,5 +953,5 @@ CASES = {
     **{f"schedules-bad-{column}": schedules(**{column: raw}) for column, raw in (("config", "{"), ("recurrence", ""), ("automation", "[1,"), ("repositories", "nope"), ("last_status", b"\xff"))},
     "schedule-runs": schedule_runs, "inbox": inbox, "timers": timers, "timer-list": timer_list, "catalog-negotiation": catalog_negotiation, "catalog-cursors": catalog_cursors, "overlays": overlays, "fitting-caps": fitting_caps, "shortened-pages": shortened_pages, "empty-catalog": empty_catalog,
     "legacy-refusal": legacy_refusal, "forks": forks, "fork-copies": fork_copies, "run-items": run_items, **{f"profile-{seed}": profile(seed) for seed in range(4)}, "profile-costs": profile_costs, "priced": priced, "upper-case": upper_case, "streaks": streaks, "extreme-tokens": extreme_tokens,
-    "failing-events": failing_events, "calendar-limits": calendar_limits, **{f"random-{seed}": random_requests(seed) for seed in range(6)},
+    "failing-events": failing_events, "damaged-link": damaged_link, "calendar-limits": calendar_limits, **{f"random-{seed}": random_requests(seed) for seed in range(6)},
 }

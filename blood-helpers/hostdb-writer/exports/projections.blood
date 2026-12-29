@@ -43,7 +43,8 @@ pub fn project_payload(conn: hostdb.Db, thread: str, item: str, kind: str, move 
     payload
 }
 // The same for a payload in ordinary texts. `delta` is what its images add to
-// the length of the stored JSON.
+// the length of the stored JSON. Rust wraps a sum that no payload can have.
+@overflow(wrap)
 pub fn project_for_read(conn: hostdb.Db, thread: str, item: str, kind: str, mut payload: hostdb.J, raw: str, delta: i64) needs { hostdb.Sqlite } fails { hostdb.Fault } {
     if kind != CREATED_ITEM { return }
     let size = std.num.max(hostdb.js_len(raw).to_i64() + delta, 0)

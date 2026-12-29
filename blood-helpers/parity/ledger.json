@@ -3414,6 +3414,7 @@
         "log shared with other connections": ["migrate-sidecars"],
         "pages, lists and statistics of odd stores": [
           "reads.broken-prompt",
+          "reads.damaged-link",
           "reads.extreme-tokens",
           "reads.failing-events",
           "reads.profile-1",
@@ -4654,6 +4655,7 @@
         ],
         "src/js_json.rs::preserves_object_insertion_order_and_arrays": [
           "blood:an object of any size follows a plain list of its members",
+          "blood:an object with an index shrinks, grows and copies like a small one",
           "blood:objects keep insertion order, and a removal moves the last member"
         ],
         "src/js_json.rs::strings_and_control_escapes_match_json_stringify": [

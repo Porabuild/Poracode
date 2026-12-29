@@ -54,6 +54,41 @@ test "an object of any size follows a plain list of its members" {
     }
 }
 
+test "an object with an index shrinks, grows and copies like a small one" {
+    for most in [16u64, 17, 18, 40] {
+        let v = J.object()
+        for i in 0..most { v.set("k$i", .Int(i.to_i64())) }
+        let copy = v.clone()
+        for i in 0..most {
+            v.edit("k$i") { mut x => x = .string("new $i") }
+            assert v.text_at("k$i") == "new $i"
+            let taken = v.lift("k$i")
+            assert taken.is_str() && v.has("k$i")
+            v.set("k$i", .Bool(true))
+        }
+        // From many places, down to nothing and up again.
+        let left = v.keys()
+        let step: u64 = 0
+        while left.len() > 0 {
+            let at = (step * 7 + 3) % left.len()
+            step += 1
+            let name = left[at].clone()
+            if left.len() % 2 == 0 {
+                v.drop(name)
+                left.retain { n => n != name }
+            } else {
+                assert v.remove(name) is .Some(_)
+                left.swap(at, left.len() - 1)
+                left.truncate(left.len() - 1)
+            }
+            assert v.keys() == left && !v.has(name)
+            for n in left { assert v.is_true(n) }
+        }
+        for i in 0..most { v.set("k$i", .Int(i.to_i64())) }
+        assert v.same(copy) && v.script() == copy.script()
+    }
+}
+
 test "text is escaped as JSON.stringify escapes it" {
     let text = "quote:\" slash:\\ newline:\n tab:\t backspace:\u{8} form:\u{c} cr:\r ctrl:\u{1} unicode:é →"
     let want = "\"quote:\\\" slash:\\\\ newline:\\n tab:\\t backspace:\\b form:\\f cr:\\r ctrl:\\u0001 unicode:é →\""

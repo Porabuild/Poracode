@@ -81,8 +81,7 @@ priv fn search_conversations(conn: hostdb.Db, params: hostdb.J) -> hostdb.J need
     if query.present("limit") is .Some(n) { limit = n.as_int() ?? 0 }
     if limit < 1 || limit > PAGE_HITS { fail hostdb.failed("params.query.limit must be an integer between 1 and 50") }
     let asked = asked_for(text, project, archived ?? "true")
-    let .Some(sum) = oscrypto.sha256(asked) else { fail hostdb.failed("The system hash is unavailable.") }
-    let fingerprint = std.enc.base64_str(sum, .UrlNoPad)
+    let fingerprint = std.enc.base64_str(hostdb.sha256(asked), .UrlNoPad)
     let after = hostdb.MAX_SAFE
     if query.present("cursor") is .Some(cursor) {
         let .Some(id) = search_after(cursor.as_str() ?? "", fingerprint) else { return cursor_failure() }

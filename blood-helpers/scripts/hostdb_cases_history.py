@@ -354,11 +354,19 @@ def image_sizes_past_every_total():
         with Store(path) as s:
             s.thread()
             stub = {**s.blob(seed.png(30, 20), mime="image/png"), "bytes": 2**53 - 1}
-            s.item("i", "tool_call", {"name": "x", "images": [stub] * 1100})
-            for i in range(1100):
-                s.ref("i", ["images", i], stub["hash"])
-    whole = ("read_thread_runtime_item", dict(T, itemId="i", options={"preserveExternalizedImageStubs": True}))
-    return source, [bounded("t1"), ("read_history_detail", dict(T, itemId="i", caps=CAPS)), whole, ("read_thread_runtime_items", T)]
+            # The first sum passes the limit itself. The second one does when the length of the payload is added.
+            for thread, kind, count in (("t1", "tool_call", 1100), ("t2", "file_change", 1024)):
+                if thread != "t1":
+                    s.thread(thread)
+                s.item("i", kind, {"name": "x" * 3000, "images": [stub] * count}, thread=thread)
+                s.origin("i", thread=thread)
+                for i in range(count):
+                    s.ref("i", ["images", i], stub["hash"], thread)
+    out = []
+    for thread in ("t1", "t2"):
+        item = {"threadId": thread, "itemId": "i"}
+        out += [bounded(thread), ("read_history_detail", {**item, "caps": CAPS}), ("read_thread_runtime_item", {**item, "options": {"preserveExternalizedImageStubs": True}}), ("read_thread_runtime_items", {"threadId": thread})]
+    return source, out
 
 
 def references():

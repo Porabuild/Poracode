@@ -301,6 +301,15 @@ pub fn Db.register_search_text(db: Db) needs { Sqlite } fails { Fault } {
 //     db.commit()?
 pub fn Db.begin(db: Db) needs { Sqlite } fails { Fault } { db.batch("BEGIN IMMEDIATE")? }
 pub fn Db.begin_deferred(db: Db) needs { Sqlite } fails { Fault } { db.batch("BEGIN DEFERRED")? }
+// One snapshot for all lookups of a list, unless the caller has a transaction.
+// Otherwise each lookup locks the file again and may see a later state.
+//     let own = db.begin_snapshot()?
+//     defer if own { db.finish() }
+pub fn Db.begin_snapshot(db: Db) -> bool needs { Sqlite } fails { Fault } {
+    let own = db.is_autocommit()
+    if own { db.begin_deferred()? }
+    own
+}
 pub fn Db.commit(db: Db) needs { Sqlite } fails { Fault } { db.batch("COMMIT")? }
 pub fn Db.finish(db: Db) needs { Sqlite } { if !db.is_autocommit() { db.attempt("ROLLBACK") } }
 

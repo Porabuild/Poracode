@@ -355,10 +355,6 @@ def turn_records():
     return fixture(more), [*out, *[("read_completed_turns", {"threadId": f"r{i}"}) for i in range(5)], ("read_threads", {})]
 
 
-# --- The unit tests of the Rust writer, and what was broken once to see each case fail. "blood:" names a test of
-# writes/writes_tests.blood, and "serve:" a case that needs --serve.
-
-
 def run(rust, blood, folder):
     """Every case in both server modes, and the ones of a long session: {case: requests compared}."""
     return hostdb_run.run(__name__, COMPARE, rust, blood, folder) | hostdb_run.run(__name__, COMPARE, rust, blood, folder, ("--serve",), "SERVED")

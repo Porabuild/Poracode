@@ -21,7 +21,7 @@ priv fn Shell.body(s: Shell, threads: u64, projects: u64) -> str {
 priv fn stamped(body: str) -> str { "${body[0..body.len() - 1]},\"updatedAt\":\"1970-01-01T00:00:00.000Z\"}\n" }
 priv fn Shell.fits(s: Shell, threads: u64, projects: u64) -> bool { s.caps.fits(stamped(s.body(threads, projects))) }
 priv fn finished(body: str) -> hostdb.J needs { oscrypto.Native } {
-    let hash = oscrypto.sha1(hostdb.raw(body)) ?? []
+    let hash = hostdb.sha1(hostdb.raw(body))
     hostdb.record([("jsonPrefix", .Str(body[0..body.len() - 1].clone())), ("contentHash", .Str(std.enc.base64_str(hash, .UrlNoPad)))])
 }
 priv fn Shell.finish(s: Shell) -> hostdb.J needs { oscrypto.Native } {

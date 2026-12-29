@@ -23,7 +23,7 @@ MS = re.compile(r"(?<![\d.\w-])1[0-9]{12}(?![\d.\w])")
 PRAGMAS = ("user_version", "auto_vacuum", "integrity_check", "foreign_key_check")
 # Values that SQLite itself draws at random.
 RANDOM = {("thread_history_revisions", "incarnation")}
-# Rust writes the first list in the order of a HashSet, and the second is in the order of random ids.
+# Rust writes these lists in the order of a HashSet, which changes from run to run.
 UNORDERED = {"protectedThreadIds", "touchedIds"}
 
 

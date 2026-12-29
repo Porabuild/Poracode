@@ -195,21 +195,13 @@ priv fn percent_decoded(body: str) -> Option<str> {
     while at < body.len() {
         if body.byte(at) != 37 { out.push_byte(body.byte(at)); at += 1; continue }
         if at + 2 >= body.len() { return .None }
-        let high = hex_digit(body.byte(at + 1))
-        let low = hex_digit(body.byte(at + 2))
         // u8::from_str_radix takes a leading plus.
-        if body.byte(at + 1) == 43 { high = 0 }
-        if high < 0 || low < 0 { return .None }
-        out.push_byte((high * 16 + low).to_u8())
+        let high = if body.byte(at + 1) == 43 { 0u8 } else { std.enc.hex_nibble(body.byte(at + 1))? }
+        out.push_byte(high * 16 + std.enc.hex_nibble(body.byte(at + 2))?)
         at += 3
     }
     .Some(std.text.from_utf8_lossy(out))
 }
-priv fn hex_digit(c: u8) -> i64 {
-    if c >= 48 && c <= 57 { (c - 48).to_i64() } else if c >= 97 && c <= 102 { (c - 87).to_i64() }
-    else if c >= 65 && c <= 70 { (c - 55).to_i64() } else { -1 }
-}
-
 priv fn svg_size(value: str, class: Class) -> Option<Size> {
     let svg = value.clone()
     if class.kind == .Base64 { return .None }

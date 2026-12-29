@@ -23,7 +23,8 @@ priv fn is_part_name(name: str) -> bool {
     for c in hostdb.raw(name) { if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != 46 && c != 45 { return false } }
     true
 }
-priv fn is_digest(text: str) -> bool {
+// A package may have capitals, which the custody journal refuses.
+priv fn is_any_case_digest(text: str) -> bool {
     for c in hostdb.raw(text) { if !std.text.is_ascii_hexdigit(c) { return false } }
     text.len() == 64
 }
@@ -58,7 +59,7 @@ pub fn read_layout(fd: std.os.Fd, limits: Limits) -> Package needs { std.sys.Fs,
         for known in parts { if known.name == name { fail invalid("duplicate part") } }
         let .Some(len) = entry.unsigned_at("length") else { fail invalid("unreadable header") }
         let sha256 = entry.text_at("sha256")
-        if !is_digest(sha256) { fail invalid("unreadable header") }
+        if !is_any_case_digest(sha256) { fail invalid("unreadable header") }
         if len > size - at { fail invalid("layout does not match the file") }
         parts.push(Part { name, at, len, sha256 })
         at += len

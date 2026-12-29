@@ -160,10 +160,16 @@ pub fn new_uuid() -> str needs { oscrypto.Native } fails { Fault } {
     let .Some(id) = oscrypto.uuid() else { fail failed("The system random source is unavailable.") }
     id
 }
-pub fn sha256_hex(data: [u8]) -> str needs { oscrypto.Native } {
-    // Only a system without memory cannot hash. Stop then, as Rust does: a digest
-    // that is empty would be equal to the next one.
+// Only a system without memory cannot hash. Stop then, as Rust does: a digest
+// that is empty would be equal to the next one.
+pub fn sha256(data: [u8]) -> Vec<u8> needs { oscrypto.Native } {
     let sum = oscrypto.sha256(data) ?? []
     assert sum.len() == 32
-    std.enc.hex_str(sum)
+    sum
 }
+pub fn sha1(data: [u8]) -> Vec<u8> needs { oscrypto.Native } {
+    let sum = oscrypto.sha1(data) ?? []
+    assert sum.len() == 20
+    sum
+}
+pub fn sha256_hex(data: [u8]) -> str needs { oscrypto.Native } { std.enc.hex_str(sha256(data)) }

@@ -37,7 +37,7 @@ import nfkc_tables
 from hostdb_fixtures import database
 from hostdb_migrations import Upgrades, locks_first, versions
 from hostdb_run import ANY, Talk, launch
-from lab import NATIVE, ROOT, WINDOWS, Pair, require, sandbox
+from lab import NATIVE, ROOT, SYSTEM, WINDOWS, Pair, require, sandbox
 
 sys.path.append(str(ROOT / "parity"))
 from check_parity import LEDGER, inventory, read_json
@@ -226,8 +226,21 @@ def names(pair):
     require(len(found) > 200 and set(found) < set(served), f"{len(found)} and {len(served)} operations")
     pair.operations = set(served)
     # A receipt is only checked by hand, so a new or renamed Rust test has to be noticed here.
-    known, listed = set(inventory("hostdb-writer")[0]), set(read_json(LEDGER)["helpers"]["hostdb-writer"]["rustTests"])
+    known, listed = set(inventory("hostdb-writer")[0]), set(ledger()["rustTests"])
     require(known == listed, f"Name the cases of these Rust tests in {LEDGER.name}: {sorted(known - listed)}. These are gone: {sorted(listed - known)}")
+
+
+def ledger():
+    return read_json(LEDGER)["helpers"]["hostdb-writer"]
+
+
+def everything_covered(rows, cases):
+    """Each row of the ledger names cases, and all of them ran on this system."""
+    named = {(group, row): names for group in ("modes", "commands", "errors", "edges", "rustTests") for row, names in rows[group].items()}
+    empty = [row for row, names in named.items() if not names]
+    elsewhere = {case for case, systems in rows["platforms"].items() if SYSTEM not in systems}
+    gone = {row: missing for row, names in named.items() if (missing := set(names) - set(cases) - elsewhere)}
+    require(not empty and not gone, f"{LEDGER.name} has rows without a case: {empty}. These cases did not run: {gone}")
 
 
 def tables(pair):
@@ -341,6 +354,7 @@ def run(pair, parts=PARTS):
         raise ExceptionGroup("the storage writers differ", failures)
     if set(parts) == set(PARTS):
         everything_accepted(pair.operations)
+        everything_covered(ledger(), pair.cases)
 
 
 def everything_accepted(operations):

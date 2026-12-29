@@ -93,6 +93,13 @@ class Liveness(unittest.TestCase):
                 with self.subTest(operations=operations), self.assertRaises(AssertionError):
                     verify.everything_accepted(operations)
 
+    def test_a_ledger_row_without_a_case_that_ran(self):
+        rows = {"modes": {}, "commands": {}, "errors": {}, "edges": {"e": ["b", "far"]}, "rustTests": {"t": ["a"]}, "platforms": {"far": ["elsewhere"]}}
+        verify.everything_covered(rows, {"a": 1, "b": 1})
+        for tests, cases in (({"t": []}, "ab"), ({"t": ["gone"]}, "ab"), ({"t": ["a"]}, "a")):
+            with self.subTest(tests=tests, cases=cases), self.assertRaises(AssertionError):
+                verify.everything_covered({**rows, "rustTests": tests}, dict.fromkeys(cases, 1))
+
     def test_the_rule(self):
         for code, out, err, expect, replies in ((0, b"", b"", 0, 0), (1, b"", b"no", ANY, 0), (1, b"", b"no", 1, 0), (3, b"", b"no", ANY, 0), (0, b"a\nb\n", b"", ANY, 2), (101, b"", b"panic", 101, 0), (1, b"", None, 1, 0)):
             ended("x", code, out, err, expect, replies)

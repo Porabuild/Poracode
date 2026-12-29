@@ -69,7 +69,10 @@ priv fn page_threads(conn: hostdb.Db, rows: [ThreadRow]) -> Vec<hostdb.J> needs 
 }
 
 pub fn threads_page(conn: hostdb.Db, params: hostdb.J) -> hostdb.J needs { hostdb.Sqlite } fails { hostdb.Fault } {
-    let page = read_page(conn, page_query(params)?)?
+    let query = page_query(params)?
+    let own = conn.begin_snapshot()?
+    defer if own { conn.finish() }
+    let page = read_page(conn, query)?
     let threads = page_threads(conn, page.rows)?
     hostdb.record([("threads", .Arr(threads)), ("nextCursor", page.next.clone())])
 }
