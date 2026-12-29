@@ -17,6 +17,7 @@ pub shareable extern service Native {
     fn status(job: i64) -> i64 = "pc_sup_status"
     fn kill(job: i64) = "pc_sup_kill"
     fn close(job: i64) = "pc_sup_close"
+    fn file_exists(path: [u8]) -> i32 = "pc_sup_file_exists"
 }
 
 priv fn field(mut data: std.bytes.Bytes, text: str) fails { std.sys.IoError } {

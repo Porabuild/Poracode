@@ -228,3 +228,16 @@ int32_t pc_sup_wait(pc_provider *p, uint32_t interests, int32_t timeout_ms) {
     if (result == WAIT_FAILED) return (int32_t)last_error();
     return result == WAIT_TIMEOUT ? retry : 1;
 }
+
+int32_t pc_sup_file_exists(const uint8_t *path, size_t size) {
+    char *utf8 = malloc(size + 1);
+    if (!utf8) return 0;
+    memcpy(utf8, path, size);
+    utf8[size] = '\0';
+    wchar_t *wide = pc_wide(utf8);
+    free(utf8);
+    if (!wide) return 0;
+    DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ? 1 : 0;
+}
