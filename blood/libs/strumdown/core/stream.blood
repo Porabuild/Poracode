@@ -1,8 +1,13 @@
 namespace strumdown
 
+// Single leaves can borrow a contiguous delta from the caller until
+// the append commits. No temporary vectors are needed on these paths.
+priv struct Delta { node: Node, content: [u8], extra: [u8] }
+
 priv struct Patch {
     cursor: Cursor
-    suffix: Document
+    suffix: Document = Document {}
+    delta: Option<Delta> = .None
     fix: Option<Repair> = .None
 }
 
@@ -21,11 +26,23 @@ priv fn plan(old: Cursor, src: [u8], finish: bool) -> Option<Patch> {
     if valid < old.valid.to_u64() || !std.bytes.is_valid_utf8(src[old.valid.to_u64()..valid]) {
         return .None
     }
+    // A transport can flush nothing or end inside a scalar. At an
+    // exact checkpoint the ready counts already cover every node.
+    // Preserve that projection instead of manufacturing an empty tail.
+    if !finish && valid == old.valid.to_u64() && old.valid == old.snapshot {
+        let same = Cursor {
+            received: src.len().to_u32(), replace: old.ready_nodes, replace_text: old.ready_text, ..old
+        }
+        return .Some(Patch { cursor: same })
+    }
     let next = old
-    scan(mut next, src, valid)
+    let split = scan(mut next, src, valid)
     if finish { next.stable = valid.to_u32(); next.sealed = 1 }
     let at = next.stable.to_u64()
     let last = old.stable.to_u64()
+    if !finish && at == last && (split > last || (old.hold & DEFERRED) != 0) {
+        return deferred(old, next, src[0..valid], split)
+    }
     if !finish && next.hold == LIVE_FENCE && last == at {
         return live_fence(old, next, src[0..valid])
     }
@@ -38,12 +55,7 @@ priv fn plan(old: Cursor, src: [u8], finish: bool) -> Option<Patch> {
         valid - at < 2 * (old.snapshot.to_u64() - last) {
         next.replace = old.ready_nodes
         next.replace_text = old.ready_text
-        b.node_base = next.replace.to_u64()
-        b.pool_base = next.replace_text.to_u64()
-        b.lo = old.snapshot.to_u64()
-        b.hi = valid
-        let kind = if next.fence == 0 { TEXT } else { CODE_BLOCK }
-        add(mut b, Node { kind: TAIL, value: kind, flags: PENDING }, b"", b"")
+        return tail_patch(next, old.snapshot.to_u64(), valid)
     } else {
         // The FFI cursor consists solely of integers. Refuse an invalid
         // UTF-8 start even if a foreign caller supplied a damaged offset.
@@ -52,13 +64,16 @@ priv fn plan(old: Cursor, src: [u8], finish: bool) -> Option<Patch> {
         next.replace_text = old.stable_text
         b.node_base = next.replace.to_u64()
         b.pool_base = next.replace_text.to_u64()
-        next.scanned = old.scanned.saturating_add((valid - last).to_u32())
+        next.scanned = old.scanned.saturating_add((at - last).to_u32())
         if at > last {
             parse_range(mut b, src[last..at], .Gfm, last, at)
             next.stable_nodes = node_count(b).to_u32()
             next.stable_text = text_count(b).to_u32()
         }
-        if valid > at { preview(mut b, src[0..valid], at) }
+        if valid > at && (at == last || !start_prose(mut b, mut next, src[0..valid])) {
+            preview(mut b, src[0..valid], at, next.fence != 0)
+            next.scanned = next.scanned.saturating_add((valid - at).to_u32())
+        }
         next.snapshot = valid.to_u32()
         next.ready_nodes = node_count(b).to_u32()
         next.ready_text = text_count(b).to_u32()
@@ -97,8 +112,14 @@ pub fn Stream.push(mut s: Stream, chunk: [u8], finish: bool = false) -> bool {
     s.doc.nodes.truncate(splice_start(edit))
     if edit.fix is .Some(repair) { s.doc.nodes[edit.cursor.replace.to_u64()] = repair.root }
     s.doc.pool.truncate(edit.cursor.replace_text.to_u64())
-    s.doc.nodes.append_move(move edit.suffix.nodes)
-    s.doc.pool.append_move(move edit.suffix.pool)
+    if edit.delta is .Some(delta) {
+        s.doc.nodes.push(delta.node)
+        s.doc.pool.push_bytes(delta.content)
+        s.doc.pool.push_bytes(delta.extra)
+    } else {
+        s.doc.nodes.append_move(move edit.suffix.nodes)
+        s.doc.pool.append_move(move edit.suffix.pool)
+    }
     s.state = edit.cursor
     true
 }
@@ -110,4 +131,33 @@ pub fn Stream.clear(mut s: Stream) {
     s.doc.nodes.clear()
     s.doc.pool.clear()
     s.state = Cursor {}
+}
+
+/// Return the actual paragraph root. A single push may also commit a
+/// different, formatted paragraph before this one at cursor.replace.
+pub fn Stream.prose_start(s: Stream) -> Option<u64> {
+    let c = s.state
+    if c.hold == PROSE { return .Some(c.stable_nodes.to_u64()) }
+    let start = c.snapshot.to_u64()
+    if (c.hold & DEFERRED) != 0 && c.valid > c.snapshot && c.valid - c.snapshot <= LIVE_BYTES.to_u32() &&
+        c.line == c.snapshot && alpha(s.input[start]) && ordinary(s.source(), start) {
+        return .Some(c.ready_nodes.to_u64())
+    }
+    .None
+}
+
+/// For an extending table, rows before this index are already complete.
+/// A consumer can keep their layout even as the enclosing table grows.
+pub fn Cursor.open_row(c: Cursor) -> Option<u64> {
+    if c.hold == LIVE_TABLE { return .Some(c.ready_nodes.to_u64()) }
+    .None
+}
+
+/// The active, contiguous body of a top-level code or math fence.
+/// Until it closes, every revision is a prefix of the same source span.
+pub fn Cursor.open_fence(c: Cursor) -> Option<u64> {
+    if c.hold == LIVE_FENCE && c.ready_nodes == c.stable_nodes + 1 {
+        return .Some(c.stable_nodes.to_u64())
+    }
+    .None
 }

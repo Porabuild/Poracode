@@ -41,7 +41,7 @@ pub fn block<Msg>(mut v: ui.View<Msg>, key: str, layout: Layout, theme: Theme,
             else if kind == strumdown.MATH || kind == strumdown.DISPLAY_MATH { custom = math(mut v, run.slot) }
             if !custom && kind != strumdown.THEMATIC {
                 let text_style = v.style(ui.Style { color: .Some(ink), font: run.font })
-                v.text_box("text", run.content, .Fill, .Fill, text_style)
+                v.text_box("text", run.content[0..run.visible.to_u64()], .Fill, .Fill, text_style)
             }
             v.end(move item)
             if run.link > 0 {

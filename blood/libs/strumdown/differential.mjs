@@ -137,6 +137,59 @@ try {
     const final = m.snapshot(m.append(length, true));
     assert.deepEqual(final, m.snapshot(m.parse(length)));
   }
+  for (const text of [
+    "- [x] see [x]\n\nplain\n\n[x]: /target\n",
+    "[a\\](x)]\n\n[a\\](x)]: /target\n",
+    "~~~\n\t~~~\n[click](/guide)\n\n~~~\n",
+    "intro\n$$\nx\n$$\noutro",
+    "intro\r\n\\[\r\nx\r\n\\]\r\noutro",
+    "a\n\n~~~js\nx **bc",
+  ]) {
+    for (let i = 1; i < Buffer.byteLength(text); i++) chunks(text, i);
+  }
+
+  for (const lang of ["math", "js"]) {
+    m.reset();
+    const length = m.load("a\n\n~~~" + lang + "\nx **bc");
+    for (const n of [length - 1, length]) {
+      const current = m.read(m.append(n)).at(-1);
+      assert.equal(current.type, lang === "math" ? "math" : "code");
+      assert.equal(current.text, n === length ? "x **bc" : "x **b");
+    }
+  }
+
+  m.reset();
+  const length = m.load("Ordinary text: the quick brown fox. ".repeat(1000));
+  let sent = 0,
+    size = 0;
+  for (let n = 1; n <= length; n++) {
+    size = m.size(m.append(n)).length;
+    sent += size - m.cursor()[13];
+  }
+  assert.equal(sent, size, "a consumer received old prose again");
+  assert.equal(m.cursor()[14], 0, "ordinary prose invoked the block parser");
+  for (const input of [
+    "x".repeat(8192),
+    "**" + "x".repeat(8192),
+    "[pending]\n\n" + "q".repeat(520),
+    "~~~js\ncode",
+    "|a|b|\n|--|--|\n" + "|a|b|\n".repeat(95),
+  ]) {
+    m.reset();
+    const total = m.load(input + "🌍");
+    const complete = total - 4;
+    const before = m.snapshot(m.append(complete));
+    const allocations = m.api.strumdown_allocs();
+    for (let i = complete; i < total; i++) {
+      assert.deepEqual(m.snapshot(m.append(i)), before, "partial scalar changed a block");
+      assert.equal(m.cursor()[0], i);
+      assert.equal(m.cursor()[1], complete);
+      prefixes++;
+    }
+    assert.equal(m.api.strumdown_allocs(), allocations);
+    const final = m.snapshot(m.append(total, true));
+    assert.deepEqual(final, m.snapshot(m.parse(total)));
+  }
   assert.deepEqual(failures, []);
   console.log(
     common.length +

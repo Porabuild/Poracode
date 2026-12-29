@@ -1,9 +1,10 @@
 namespace strumdown
 
-// Protect a completed display before the block lexer sees internal blanks,
-// pipes, headings or list markers. Keep byte positions identical to source.
-// An unmatched bracket opener is ordinary Markdown all the way through EOF.
-priv fn delimiter_line(s: [u8]) -> u32 {
+// Match delimiters only on their own physical lines. A tab in the
+// indentation reaches at least column four and starts indented code.
+priv fn delimiter_line(raw: [u8]) -> u32 {
+    if indentation(raw) >= 4 { return 0 }
+    let s = trim(raw)
     if s.len() != 2 { return 0 }
     if s[0] == 36 && s[1] == 36 { return 1 }
     if s[0] == '\\' && s[1] == '[' { return 2 }
@@ -11,65 +12,115 @@ priv fn delimiter_line(s: [u8]) -> u32 {
     0
 }
 
-priv fn shield(data: [u8]) -> Vec<u8> {
+@derive(Copy)
+priv struct Display {
+    start: u64
+    end: u64
+    body: md.Span
+}
+
+priv struct Displays {
+    projected: Vec<u8> = []
+    spans: Vec<Display> = []
+}
+
+priv fn collect_opaque(batch: md.Batch, mut out: Vec<md.Span>) {
+    for i in 0..batch.events.len() {
+        if batch.events[i] is .Code { .. } | .Raw { .. } { out.push(batch.sources[i]) }
+    }
+}
+
+// Ask the Markdown reader which lines are already owned by raw HTML or
+// code. This pass only runs for documents with potential display openers.
+priv fn opaque_blocks(data: [u8]) -> Vec<md.Span> {
+    let spans: Vec<md.Span> = []
+    let stream = md.EventStream.new(.Gfm)
+    stream.feed(data) { batch, mut _sc => collect_opaque(batch, mut spans) }
+    stream.finish { batch, mut _sc => collect_opaque(batch, mut spans) }
+    spans
+}
+
+// Dollar signs and backslashes are sparse in normal prose. Search
+// for both with one pass and check the second byte only on a hit.
+priv fn possible_display(data: [u8]) -> bool {
     let n = data.len()
-    let masked: Vec<u8> = []
-    if std.bytes.find_byte2(data, 0, n, 36, '\\') == n ||
-        std.bytes.find_byte2(data, 0, n, 28, 30) < n { return masked }
     let i = 0u64
-    let from = 0u64
+    while i + 1 < n {
+        i = std.bytes.find_byte2(data, i, n, 36, '\\')
+        if i + 1 >= n { break }
+        if (data[i] == 36 && data[i + 1] == 36) ||
+            (data[i] == '\\' && data[i + 1] == '[') { return true }
+        i += 1
+    }
+    false
+}
+
+// A same-length thematic break interrupts neighboring paragraphs and
+// keeps original source offsets and document-wide references intact.
+// Only a Rule at a recorded position can stand for a display. No reserved
+// byte values are needed, even for input containing all ASCII controls.
+priv fn displays(data: [u8]) -> Displays {
+    let n = data.len()
+    let result = Displays {}
+    if !possible_display(data) { return result }
+    let protected: Vec<md.Span> = []
+    let checked = false
+    let at = 0u64
+    let i = 0u64
+    let open = 0u64
+    let first = 0u64
     let close = 0u32
-    let fence = 0u8
-    let run = 0u64
     while i < n {
-        let end = std.bytes.find_byte(data, i, n, '\n')
-        let line = trim(data[i..end])
+        let end = std.bytes.find_byte2(data, i, n, '\r', '\n')
+        let next = if end < n { end + 1 } else { n }
+        if next < n && data[end] == '\r' && data[next] == '\n' { next += 1 }
+        let line = data[i..end]
+        let indent = indentation(line)
         let delim = delimiter_line(line)
         if close != 0 && delim == close {
-            if masked.is_empty() { masked = data.to_vec() }
-            for j in from..i {
-                if masked[j] == '\n' { masked[j] = 30 }
-                else if masked[j] == '\r' { masked[j] = 28 }
-            }
+            let last = i
+            if last > first && data[last - 1] == '\n' { last -= 1 }
+            if last > first && data[last - 1] == '\r' { last -= 1 }
+            result.spans.push(Display { start: open, end, body: md.Span { start: first, end: last } })
             close = 0
-        } else if line.len() >= 3 && (line[0] == 96 || line[0] == 126) {
-            let ticks = 1u64
-            while ticks < line.len() && line[ticks] == line[0] { ticks += 1 }
-            if fence == 0 && ticks >= 3 {
-                fence = line[0]
-                run = ticks
-                close = 0
-            } else if fence == line[0] && ticks >= run && ticks == line.len() { fence = 0 }
-        } else if fence == 0 && (delim == 1 || delim == 2) && end < n &&
-            data[i] != '\t' && !std.bytes.starts_with(data[i..end], b"    ") {
-            from = end
-            close = if delim == 1 { 1 } else { 3 }
+        } else if close == 0 && (delim == 1 || delim == 2) && end < n {
+            if !checked {
+                protected = opaque_blocks(data)
+                checked = true
+            }
+            while at < protected.len() && protected[at].end <= i { at += 1 }
+            if at == protected.len() || protected[at].start > i + indent {
+                open = i
+                first = next
+                close = if delim == 1 { 1 } else { 3 }
+            }
         }
-        i = end + 1
+        i = next
     }
-    masked
+    if !result.spans.is_empty() {
+        result.projected = data.to_vec()
+        for span in result.spans {
+            for j in span.start..span.end {
+                result.projected[j] = if j < span.start + 3 { '*' } else { ' ' }
+            }
+        }
+    }
+    result
 }
 
 priv fn display(mut b: Builder, body: [u8]) {
-    if !b.shielded || std.bytes.find_byte2(body, 0, body.len(), 28, 30) == body.len() {
+    if std.bytes.find_byte(body, 0, body.len(), '\r') == body.len() {
         leaf(mut b, DISPLAY_MATH, body)
         return
     }
-    // Exclude the two delimiter line endings only. Preserve indentation
-    // and blank lines inside the formula and normalize CRLF to LF.
-    let restored: Vec<u8> = []
+    let normalized: Vec<u8> = []
     let i = 0u64
     while i < body.len() {
-        let c = body[i]
-        if c == 28 {
-            restored.push('\n')
-            if i + 1 < body.len() && body[i + 1] == 30 { i += 1 }
-        } else if c == 30 { restored.push('\n') }
-        else { restored.push(c) }
+        if body[i] == '\r' {
+            normalized.push('\n')
+            if i + 1 < body.len() && body[i + 1] == '\n' { i += 1 }
+        } else { normalized.push(body[i]) }
         i += 1
     }
-    let first = if !restored.is_empty() && restored[0] == '\n' { 1u64 } else { 0u64 }
-    let end = restored.len()
-    if end > first && restored[end - 1] == '\n' { end -= 1 }
-    leaf(mut b, DISPLAY_MATH, restored[first..end])
+    leaf(mut b, DISPLAY_MATH, normalized)
 }

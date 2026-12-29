@@ -42,7 +42,25 @@ try {
   assert.equal(m.append(n, true), need);
   assert.deepEqual(m.snapshot(need), expected);
   assert.equal(m.append(n), 0n);
-  compare(expected);
+  m.reset();
+  const end = m.load("~~~js\n" + "x".repeat(256));
+  let result = m.append(6);
+  const initial = api.strumdown_allocs();
+  for (let i = 7; i <= end; i++) {
+    const before = m.snapshot(result);
+    const cursor = m.cursor().slice();
+    const required = api.strumdown_append(input, i, 0, state, 1, nodes, 1, pool, i - 5);
+    assert.deepEqual(m.cursor(), cursor);
+    assert.deepEqual(m.snapshot(result), before);
+    result = m.append(i);
+    assert.equal(result, required);
+    assert.deepEqual(m.size(result), { count: 1, length: i - 4 });
+  }
+  assert.equal(api.strumdown_allocs(), initial);
+  const [code] = m.read(result);
+  assert.equal(code.text, "x".repeat(256));
+  assert.equal(code.aux, "js");
+  compare(Buffer.concat([expected, m.snapshot(result)]));
 } finally {
   m.close();
 }

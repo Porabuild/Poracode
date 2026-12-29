@@ -20,15 +20,31 @@ priv struct Mask {
 
 priv fn number(c: u8) -> bool { c >= '0' && c <= '9' }
 
-priv fn tick_end(data: [u8], start: u64) -> u64 {
-    let i = start
-    while i < data.len() && data[i] == 96 { i += 1 }
-    let n = i - start
+// Record the last run of each width. Even many unmatched openings of
+// different lengths cannot force repeated searches of the same suffix.
+priv fn last_ticks(data: [u8]) -> Vec<u32> {
+    let last: Vec<u32> = []
+    let i = 0u64
+    while i < data.len() {
+        let start = std.bytes.find_byte(data, i, data.len(), 96)
+        if start == data.len() { break }
+        i = start + 1
+        while i < data.len() && data[i] == 96 { i += 1 }
+        let width = i - start
+        last.reserve((width + 1).saturating_sub(last.len()))
+        while last.len() <= width { last.push(0) }
+        last[width] = start.to_u32()
+    }
+    last
+}
+
+priv fn tick_end(data: [u8], after: u64, width: u64) -> u64 {
+    let i = after
     while i < data.len() {
         let next = std.bytes.find_byte(data, i, data.len(), 96)
         i = next
         while i < data.len() && data[i] == 96 { i += 1 }
-        if i - next == n { break }
+        if i - next == width { break }
     }
     i
 }
@@ -54,10 +70,10 @@ priv fn url_end(data: [u8], start: u64) -> u64 {
 priv fn mask(data: [u8]) -> Mask {
     let n = data.len()
     let result = Mask {}
-    if std.bytes.find_byte3(data, 0, n, 36, '\\', '&') == n { return result }
     result.mark = marker(data)
     if result.mark == 0 { return result }
     let i = 0u64
+    let ticks = last_ticks(data)
     let copied = 0u64
     let tag_end = 0u64
     let start = 0u64
@@ -66,8 +82,17 @@ priv fn mask(data: [u8]) -> Mask {
     while i < n {
         let c = data[i]
         let next = if i + 1 < n { data[i + 1] } else { 0u8 }
+        if c == 96 {
+            let at = i
+            while i < n && data[i] == 96 { i += 1 }
+            let run = i - at
+            if run < ticks.len() && ticks[run].to_u64() > at {
+                width = 0
+                i = tick_end(data, i, run)
+            }
+            continue
+        }
         if width == 0 {
-            if c == 96 { i = tick_end(data, i); continue }
             if c == ']' && next == '(' { i = url_end(data, i); continue }
             if c == '&' {
                 let end = control_end(data, i)
@@ -147,7 +172,7 @@ priv fn display_body(data: [u8]) -> Option<[u8]> {
     let dollars = s[0] == 36 && s[1] == 36 && s[n-2] == 36 && s[n-1] == 36
     let brackets = s[0] == '\\' && s[1] == '[' && s[n-2] == '\\' && s[n-1] == ']'
     if !dollars && !brackets { return .None }
-    if dollars && s[2] != 28 && s[2] != 30 && s[2] != '\n' && s[2] != '\r' { return .None }
+    if dollars && s[2] != '\n' && s[2] != '\r' { return .None }
     let parts = mask(s)
     if parts.items.len() != 1 || parts.bytes.len() != 1 { return .None }
     .Some(s[2..n-2])

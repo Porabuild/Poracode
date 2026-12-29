@@ -42,7 +42,9 @@ let done = stream.push(b"**\n", true)
   is the info string. Inline and display math carry delimiter-free source,
   ready for a math-box callback. Both dollar and backslash forms are
   understood. A math code fence also becomes display math. Inline code
-  and ordinary fenced code are opaque to math extraction.
+  and ordinary fenced code are opaque to math extraction. In ambiguous
+  currency prose, a dollar inside a matched code span cannot close math
+  outside it, even where an inline math plugin would consume the span.
 - Links and images store their destination in text and title in aux.
   The label is the child subtree. Only `SAFE` links are actionable. The
   adapter never injects HTML, fetches images or opens a destination. Treat
@@ -61,13 +63,18 @@ always wins at EOF. Previously returned slices are borrowed only until the
 next mutation.
 
 Plain paragraphs extend in place while their appended bytes cannot
-change Markdown syntax. Unindented LF fences with a short header retain a
-single growing node. Long pipe tables retain completed rows and rebuild
+change Markdown syntax. Only added text enters the dirty byte range.
+Unindented LF fences with a short header retain a single growing node.
+An ordinary label such as `js` or `math` and its newly arrived body bytes
+can be copied directly from the source into the caller's final buffers.
+Long pipe tables retain completed rows and rebuild
 only the header metadata and open row (up to 512 bytes each).
 Other live suffixes up to 512 bytes are previewed immediately. For larger
 open blocks a geometric checkpoint limits re-tokenization, with a
 source-backed tail between checkpoints. Long unresolved blocks can briefly show new
-plain text until the next checkpoint. No previous full snapshot is retained.
+plain text until the next checkpoint. A [deferred reference](core/deferred.blood)
+keeps a provisional boundary at a blank line so the next heading, paragraph
+or formula can still be formatted before EOF. No previous full snapshot is retained.
 `cursor.scanned` counts bytes submitted to the block parser before synthetic
 closers. `cursor.stable` is the committed source prefix.
 
@@ -90,6 +97,17 @@ sizes of custom code and math boxes. Retain the layout until its width,
 content or theme changes. Cache each top-level block separately and discard
 only blocks affected by a stream patch. `Layout.height` is the measurement
 for an outer virtual list. The adapter has no list or math dependency.
+
+Use [LiveLayout](ui/live.blood) for a changing block. Construct it with
+`LiveLayout.new(start, width, theme)` and call `cache.update(stream, measure, size)`
+after each successful push. Pass `cache.layout()` to the renderer or detach
+the prepared layout with `LiveLayout.finish(move cache)`. Treat a false
+result as invalidation. Recreate it for a new stream, font metrics, width
+or theme. The cache keeps committed table rows and rewinds prose to its
+last word. Long words split at UTF-8 boundaries every 256 bytes. For a live
+fence it retains fallback text, adds the new bytes and asks the caller for
+the latest box height. The caller owns code highlighting and math layout.
+See [prefix and fallback tests](ui/live_tests.blood).
 
 `strumdown.ui.block(mut v, key, layout, theme, follow, highlight, math)`
 takes callbacks for a link index and code and math slots. Each slot contains
@@ -157,15 +175,16 @@ export BLOOD_DB="$out/store" BLOOD_CACHE_DIR="$out/cache" BLOOD_PKG_CACHE="$out/
 sh build.sh "$out"
 blood check
 blood lint
-blood test --guard core/engine_tests.blood core/stream_tests.blood ui
-blood test --fuzz 150 -k 'Markdown tape'
+blood test --guard core/engine_tests.blood core/stream_tests.blood core/continuity_tests.blood ui
+blood test --fuzz 256 -k 'Markdown tape'
 node abi.mjs "$out"
 node benchmarks/corpus.mjs "$out"
 node differential.mjs "$out"
 node benchmarks/run.mjs "$out"
 ```
 
-The optional corpus step downloads the [CommonMark 0.31.2 examples](https://spec.commonmark.org/0.31.2/spec.json)
+The corpus step is required once for the differential and benchmark unless
+the verified fixtures are already in the output directory. It downloads the [CommonMark 0.31.2 examples](https://spec.commonmark.org/0.31.2/spec.json)
 and public [UltraChat assistant turns](https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k)
 to the output directory and checks the content digests. The replay concatenates
 assistant replies from the test split and takes exactly 51,200 UTF-8 bytes.
@@ -175,25 +194,47 @@ It contains prose, links, lists and code, without private chat data.
 
 Apple M5 Pro, macOS arm64, Blood 0.0.25 release, Node 26.15.1. The comparison
 passed all 652 CommonMark examples against remark-parse, 21 GFM fixtures
-against remark-gfm and Marked block types, 40 math cases and 161,108
+against remark-gfm and Marked block types, 40 math cases and 161,626
 streaming prefix checks. For code-span whitespace and missing GFM cells,
 the oracle uses the rendered mdast-to-hast result. Replays use both exact
 Unicode scalar boundaries (1 and 4) and byte boundaries (1, 4 and 256).
 The test checks newly committed ranges and the entire final byte sequence.
 A local mutation mapping strong spans to emphasis failed at example 378.
+All times below are microseconds per parse or chunk.
 
-| Workload    | Native median / p95 |  Wasm median / p95 |               JS median / p95 | Blood allocations per call, native / Wasm |
-| ----------- | ------------------: | -----------------: | ----------------------------: | ----------------------------------------: |
-| Full 50 KiB |    49.25 / 61.00 µs | 182.92 / 404.29 µs |         Marked 989 / 1,666 µs |                                   52 / 52 |
-| Same input  |                   — |                  — | remark-gfm 15,806 / 22,996 µs |                                         — |
-| 1 byte      |    0.042 / 1.167 µs |   0.083 / 2.167 µs |            233.08 / 471.63 µs |                               4.45 / 4.45 |
-| 4 bytes     |    0.458 / 1.208 µs |   0.666 / 1.750 µs |            225.00 / 519.96 µs |                               7.17 / 7.17 |
-| 256 bytes   |    1.042 / 3.083 µs |   1.833 / 6.292 µs |            226.75 / 409.92 µs |                             13.70 / 13.70 |
+| Workload    | Native median / p95 | Wasm median / p95 |                    JS median / p95 | Blood allocations per call, native / Wasm |
+| ----------- | ------------------: | ----------------: | ---------------------------------: | ----------------------------------------: |
+| Full 50 KiB |     40.833 / 42.958 | 157.083 / 179.375 |         Marked 823.458 / 1,067.125 |                                   39 / 39 |
+| Same input  |                   — |                 — | remark-gfm 12,294.625 / 15,732.583 |                                         — |
+| Warmed Wasm |                   — |   52.541 / 67.750 |                                  — |                                    — / 39 |
+| 1 byte      |       0.042 / 1.042 |     0.083 / 1.791 |                  190.958 / 379.125 |                             3.977 / 3.977 |
+| 4 bytes     |       0.042 / 1.000 |     0.083 / 1.709 |                  205.042 / 362.917 |                               4.08 / 4.08 |
+| 256 bytes   |       0.792 / 2.583 |     1.292 / 4.834 |                  190.167 / 391.125 |                             10.81 / 10.81 |
 
-Full parses use 101 samples after eight warm-ups. Each streaming row measures
-one complete replay. Strumdown receives an append-only UTF-8 prefix in
-already allocated input memory. The JS streaming comparison uses Streamdown
+Full parses use 101 samples after eight warm-ups. The warmed Wasm row
+uses 101 additional samples after streaming and 256 further full parses.
+Each streaming row measures one complete replay. Strumdown receives an
+append-only UTF-8 prefix in already allocated input memory. The JS streaming comparison uses Streamdown
 2.8.3's block splitter, including prefix decoding. The outputs have different
 representations. Timing includes calls and excludes file I/O, allocation of
 the caller's initial buffers and painting. Values near the timer resolution
 are approximate. Parsing allocates. The guarded warmed UI replay does not.
+
+### Active block cost
+
+These guarded tests count work across complete byte-by-byte traces. The
+parser owns the input and decoded text in the first case. UI numbers
+include layout updates only. Host highlighting and text shaping are
+caller costs.
+
+| Trace                                                      |     Before | With incremental updates |
+| ---------------------------------------------------------- | ---------: | -----------------------: |
+| 4 KiB code fence, parser allocations                       |     12,309 |                       22 |
+| 4 KiB UTF-8 code fence, cumulative layout allocation bytes | 10,321,440 |                   12,394 |
+| 2,000 bytes after a pending reference, text measurements   |    800,298 |                    3,003 |
+| 5,999 visible prose bytes, total dirty bytes               | 18,000,200 |                    5,999 |
+
+The matching math fence used 23 parser allocations and 12,394 layout
+bytes. For either fence the UI retains the longest seen prefix and can
+hide a possible closing line without reallocating. The [core tests](core/continuity_tests.blood)
+and [layout tests](ui/live_tests.blood) enforce growth limits.

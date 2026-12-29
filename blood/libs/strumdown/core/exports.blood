@@ -17,8 +17,8 @@ pub fn stream_bytes() -> u32 { std.mem.size_of<Cursor>().to_u32() }
 priv fn required(count: u64, bytes: u64) -> u64 { ((count + 1) << 32) | bytes }
 
 priv fn copy_doc(d: Document, first: u64, offset: u64, mut nodes: [Node], mut pool: [u8]) {
-    for i in 0..d.nodes.len() { nodes[first + i] = d.nodes[i] }
-    for i in 0..d.pool.len() { pool[offset + i] = d.pool[i] }
+    let _ = std.slice.copy_from(mut nodes[first..first+d.nodes.len()], d.nodes)
+    let _ = std.slice.copy_bytes(mut pool[offset..offset+d.pool.len()], d.pool)
 }
 
 /// Mode 0 is chat GFM with math, 1 is GFM alone, 2 is CommonMark.
@@ -44,6 +44,17 @@ pub fn append(src: [u8], finish: u32, mut state: [Cursor], mut nodes: [Node], mu
     let .Some(edit) = plan(state[0], src, finish == 1) else { return 0 }
     let first = splice_start(edit)
     let offset = edit.cursor.replace_text.to_u64()
+    if edit.delta is .Some(delta) {
+        let middle = offset + delta.content.len()
+        let bytes = middle + delta.extra.len()
+        if first < nodes.len() && bytes <= pool.len() {
+            nodes[first] = delta.node
+            let _ = std.slice.copy_bytes(mut pool[offset..middle], delta.content)
+            let _ = std.slice.copy_bytes(mut pool[middle..bytes], delta.extra)
+            state[0] = edit.cursor
+        }
+        return required(first + 1, bytes)
+    }
     let count = first + edit.suffix.nodes.len()
     let bytes = offset + edit.suffix.pool.len()
     if nodes.len() >= count && pool.len() >= bytes {

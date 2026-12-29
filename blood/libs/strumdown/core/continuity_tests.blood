@@ -1,0 +1,157 @@
+namespace strumdown
+
+test "a tab past the fence indent never turns code into an actionable link" {
+    for pad in ["\t", " \t", "  \t", "   \t", "    "] {
+        let input = "~~~\n$pad~~~\n[click](/guide)\n\n~~~\n"
+        let stream = Stream.new()
+        let bytes: [u8] = input
+        for i in 0..bytes.len() {
+            assert stream.push(bytes[i..i+1])
+            for n in stream.document().nodes() { assert (n.flags & SAFE) == 0 }
+        }
+        assert stream.finish()
+        assert count(stream.document(), CODE_BLOCK) == 1
+        assert count(stream.document(), LINK) == 0
+        replay(input, 1)
+    }
+}
+
+test "later definitions resolve list text and escaped labels" {
+    for text in ["- [x] see [x]\n\nplain\n\n[x]: /target\n",
+        "- see [x]\n\nnext\n\n[x]: /ok\n",
+        "[a\\](x)]\n\n[a\\](x)]: /target\n",
+        "> [inner]\n\ntext\n\n[inner]: /late\n"] {
+        let .Some(batch) = parse(text) else { assert false; return }
+        assert count(batch, LINK) == 1
+        for step in [1u64, 3, 9] { replay(text, step) }
+    }
+}
+
+test "a fence opened after a commit cannot keep synthetic emphasis or link punctuation" {
+    for kind in ["js", "math"] {
+        let stream = Stream.new()
+        assert stream.push("a\n\n~~~$kind\nx **b")
+        let d = stream.document()
+        assert std.bytes.eq(d.text(d.nodes()[d.nodes().len()-1]), b"x **b")
+        assert stream.push(b"c")
+        let doc = stream.document()
+        assert std.bytes.eq(doc.text(doc.nodes()[doc.nodes().len()-1]), b"x **bc")
+        assert stream.push(b"\n~~~\n", true)
+    }
+    let stream = Stream.new()
+    assert stream.push(b"[pending]\n\n~~~js\nx **b")
+    let result = stream.document()
+    assert std.bytes.eq(result.text(result.nodes()[result.nodes().len()-1]), b"x **b")
+}
+
+test "control bytes in another block cannot change a display" {
+    let source = "$$$$\nx\n\n+y\n$$$$\n\nend\x1e"
+    replay(source, 1)
+    let .Some(doc) = parse(source) else { assert false; return }
+    assert count(doc, DISPLAY_MATH) == 1
+}
+
+test "display fences interrupt adjacent prose and preserve their payloads" {
+    for s in ["intro\n$$$$\nx\n$$$$\noutro", "intro\n\\[\nx\n\\]\noutro",
+        "intro\r\n$$$$  \r\nx\r\n$$$$\r\noutro"] {
+        let .Some(d) = parse(s) else { assert false; return }
+        assert count(d, DISPLAY_MATH) == 1 && count(d, PARAGRAPH) == 2
+        for n in d.nodes() {
+            if n.kind == DISPLAY_MATH { assert std.bytes.eq(d.text(n), b"x") }
+        }
+        replay(s, 1)
+    }
+}
+
+test "matched code spans cannot close currency and unmatched ticks cannot hide later math" {
+    let .Some(d) = parse("Cost $$5 and `a$$b`.") else { assert false; return }
+    assert count(d, CODE) == 1 && count(d, MATH) == 0
+    let .Some(open) = parse("before ` unmatched then $$x$$") else { assert false; return }
+    assert count(open, MATH) == 1
+}
+
+test "the published prose dirty range is linear in accepted text" {
+    let stream = Stream.new()
+    let content = std.text.repeat("Hello   world. ", 400)
+    let bytes: [u8] = content
+    let dirty = 0u64
+    for i in 0..bytes.len() {
+        assert stream.push(bytes[i..i+1])
+        dirty += stream.document().pool().len() - stream.cursor().replace_text.to_u64()
+    }
+    assert dirty == stream.document().pool().len()
+    assert stream.push(b"**more**", true)
+    assert count(stream.document(), STRONG) == 1
+}
+
+test "long open references keep following blocks formatted before EOF" {
+    let stream = Stream.new()
+    let prefix = "[read me]\n\n"
+    prefix.push(std.text.repeat("A long statement. ", 65))
+    prefix.push("\n\n### New\n\n**bold** and $$x$$")
+    let input: [u8] = prefix
+    for i in 0..input.len() { assert stream.push(input[i..i+1]) }
+    assert count(stream.document(), HEADING) == 1
+    assert count(stream.document(), STRONG) == 1 && count(stream.document(), MATH) == 1
+    assert stream.push(b"\n\n[read me]: /guide\n", true)
+    assert count(stream.document(), LINK) == 1
+    prefix.push("\n\n[read me]: /guide\n")
+    replay(prefix, 4)
+}
+
+test "nested pending code never receives synthetic punctuation" {
+    let stream = Stream.new()
+    assert stream.push("> ~~~js\n> code **text")
+    let doc = stream.document()
+    assert doc.nodes()[1].kind == CODE_BLOCK
+    assert std.bytes.eq(doc.text(doc.nodes()[1]), b"code **text")
+}
+
+test "display boundaries agree on indentation, CR, and mixed delimiters" {
+    for s in ["$$$$\nx\n    $$$$\n\n[click](/guide)\n\n$$$$\n",
+        "$$$$\nx\n\t$$$$\n\n[click](/guide)\n\n$$$$\n",
+        "intro\r$$$$\nx\n\n[click](/guide)\n\n$$$$\n",
+        "\\[\n$$$$\n\\]\n\n[click](/guide)\n\n$$$$\n"] {
+        let .Some(doc) = parse(s) else { assert false; return }
+        assert count(doc, DISPLAY_MATH) == 1
+        replay(s, 1)
+        replay(s, 6)
+    }
+}
+
+test "an open short-label fence has no per-chunk temporary buffers" {
+    for opener in ["~~~js\n", "~~~math\n"] {
+        let s = Stream.new()
+        assert s.push(opener)
+        let bytes = std.text.repeat("x", 4096)
+        let input: [u8] = bytes
+        let before = std.perf.heap_allocs()
+        for i in 0..input.len() { assert s.push(input[i..i+1]) }
+        let count = std.perf.heap_allocs() - before
+        assert s.document().nodes().len() == 1
+        assert std.bytes.eq(s.document().text(s.document().nodes()[0]), input)
+        assert count <= 32
+    }
+}
+
+test "empty pushes and partial scalars preserve the last complete projection" {
+    let long = std.text.repeat("x", 8192)
+    let grid = "|a|b|\n|--|--|\n"
+    grid.push(std.text.repeat("|a|b|\n", 95))
+    for input in [long, "**$long", grid, "~~~js\ncode"] {
+        let s = Stream.new()
+        assert s.push(input)
+        s.input.reserve(4)
+        let nodes = s.document().nodes().to_vec()
+        let text = s.document().pool().to_vec()
+        let before = std.perf.heap_allocs()
+        assert s.push(b"") && s.push([240]) && s.push([159]) && s.push([140])
+        assert std.perf.heap_allocs() == before
+        assert s.document().nodes().eq(nodes)
+        assert s.document().pool().eq(text)
+        assert s.cursor().valid.to_u64() == input.len() && s.cursor().received.to_u64() == input.len() + 3
+        assert s.push([141], true)
+        let .Some(batch) = parse("${input}🌍") else { assert false; return }
+        assert s.document().nodes().eq(batch.nodes()) && s.document().pool().eq(batch.pool())
+    }
+}

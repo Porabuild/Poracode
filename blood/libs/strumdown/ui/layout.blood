@@ -31,6 +31,7 @@ priv struct Context {
     size: f32
     face: u8
     strike: bool = false
+    image: bool = false
     quote: bool = false
     link: u64 = 0
     cols: u32 = 0
@@ -45,6 +46,7 @@ priv struct Run {
     link: u64
     strike: bool
     muted: bool
+    visible: u32
 }
 
 @derive(Copy)
@@ -95,9 +97,10 @@ priv fn run(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width
     let w = std.f32.max(0.0, std.f32.min(width, right - f.x))
     let h = std.f32.clamp(height, 1.0, 1_048_576.0)
     if w <= 0.0 { return }
+    let visible = text.len().to_u32()
     f.layout.runs.push(Run {
         slot: Slot { node: id, kind, width: w },
-        content: move text, x: f.x, height: h,
+        content: move text, visible, x: f.x, height: h,
         font: ui.Font.sized(ctx.size, ctx.face),
         link: ctx.link, strike: ctx.strike, muted: ctx.quote
     })
@@ -105,17 +108,22 @@ priv fn run(mut f: Flow, ctx: Context, id: u64, kind: u32, move text: str, width
     f.x += w
 }
 
-// Iterate UTF-8 once. Break overlong words only at scalar boundaries.
-// The caller supplies the same font measurement as its Blood text backend.
+// Even an unbroken word can only invalidate a bounded suffix. Both full
+// and incremental preparation split it at the same UTF-8 boundary.
+priv const WORD_BYTES: u64 = 256
+
 priv fn words(mut f: Flow, ctx: Context, i: u64, kind: u32, text: str, theme: Theme,
-    measure: (str, ui.Font) -> f32) {
+    measure: (str, ui.Font) -> f32) -> Checkpoint {
+    let tail = Checkpoint {}
     let font = ui.Font.sized(ctx.size, ctx.face)
     let pitch = std.f32.max(theme.line, ctx.size * 1.35)
     let pos = 0u64
     while pos < text.len() && !f.failed {
         let start = pos
         let space = text.byte(pos) == ' '
-        while pos < text.len() && (text.byte(pos) == ' ') == space { pos += 1 }
+        let limit = text.floor_char_boundary(std.num.min(text.len(), start + WORD_BYTES))
+        while pos < limit && (text.byte(pos) == ' ') == space { pos += 1 }
+        if pos == text.len() { tail = checkpoint(f, start) }
         let piece = text[start..pos].clone()
         let w = measure(piece, font)
         if space && (f.x == ctx.indent || f.x + w > f.layout.width) { continue }
@@ -132,6 +140,7 @@ priv fn words(mut f: Flow, ctx: Context, i: u64, kind: u32, text: str, theme: Th
             }
         }
     }
+    tail
 }
 
 priv fn badge(n: strumdown.Node) -> str {
@@ -150,7 +159,8 @@ priv fn enter(mut f: Flow, mut ctx: Context, n: strumdown.Node, i: u64, theme: T
     } else if k == strumdown.STRONG { ctx.face = theme.strong }
     else if k == strumdown.EMPHASIS { ctx.face = theme.emphasis }
     else if k == strumdown.STRIKE { ctx.strike = true }
-    else if k == strumdown.LINK && (n.flags & strumdown.SAFE) != 0 { ctx.link = i + 1 }
+    else if k == strumdown.IMAGE { ctx.image = true }
+    else if k == strumdown.LINK && !ctx.image && (n.flags & strumdown.SAFE) != 0 { ctx.link = i + 1 }
     else if k == strumdown.QUOTE {
         ctx.indent = std.f32.min(f.layout.width * 0.6, ctx.indent + 12.0)
         ctx.quote = true

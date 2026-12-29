@@ -5,14 +5,18 @@ priv fn block_kind(k: u32) -> bool {
         k == strumdown.ITEM || k == strumdown.QUOTE
 }
 
+priv fn valid_layout(width: f32, theme: Theme) -> bool {
+    width.is_finite() && width > 0.0 && theme.body.is_finite() && theme.body > 0.0 &&
+        theme.line.is_finite() && theme.line > 0.0
+}
+
 /// Prepare one subtree, normally at a top-level index. A host can cache
 /// these independently. The next sibling is doc.nodes()[start].end.
 /// Use Stream.source() for live input. A complete parse needs no source.
 pub fn prepare(doc: strumdown.Document, source: [u8], start: u64, width: f32, theme: Theme,
     measure: (str, ui.Font) -> f32, size: Slot -> ui.Size) -> Option<Layout> {
     let nodes = doc.nodes()
-    if start >= nodes.len() || !width.is_finite() || width <= 0.0 ||
-        !theme.body.is_finite() || theme.body <= 0.0 || !theme.line.is_finite() || theme.line <= 0.0 {
+    if start >= nodes.len() || !valid_layout(width, theme) {
         return .None
     }
     let end = nodes[start].end.to_u64()
@@ -44,7 +48,7 @@ pub fn prepare(doc: strumdown.Document, source: [u8], start: u64, width: f32, th
         }
         if k == strumdown.BREAK {
             if (n.flags & strumdown.HARD) != 0 { finish_line(mut f, ctx) }
-            else { words(mut f, ctx, i, k, " ", theme, measure) }
+            else { let _ = words(mut f, ctx, i, k, " ", theme, measure) }
             continue
         }
         if k == strumdown.THEMATIC {
@@ -69,7 +73,7 @@ pub fn prepare(doc: strumdown.Document, source: [u8], start: u64, width: f32, th
             if block { finish_line(mut f, ctx) }
         } else {
             let style = if k == strumdown.CODE { Context { face: theme.mono, ..ctx } } else { ctx }
-            words(mut f, style, i, kind, text, theme, measure)
+            let _ = words(mut f, style, i, kind, text, theme, measure)
         }
     }
     if f.failed { return .None }

@@ -61,7 +61,9 @@ priv fn inline_event(mut b: Builder, token: md.Inline, data: [u8], masking: Mask
 
 priv fn inlines(mut b: Builder, data: [u8], mut sc: md.Inlines, cell: bool) {
     if data.len() == 0 || b.failed { return }
-    let m = if b.math { mask(data) } else { Mask {} }
+    let m = if b.math && std.bytes.find_byte3(data, 0, data.len(), 36, '\\', '&') < data.len() {
+        mask(data)
+    } else { Mask {} }
     let input: [u8] = if m.bytes.is_empty() { data } else { m.bytes.view_of() }
     let first = b.doc.nodes.len()
     let offset = b.doc.pool.len()

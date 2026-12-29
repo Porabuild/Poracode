@@ -96,6 +96,13 @@ try {
       assert.ok(nativeNs < ms && stats.median_ns < ms, "full parse must beat Marked");
     }
   }
+  // The initial series includes V8 tiering. Keep it intact and report a
+  // second series for an already active client with a warmed module.
+  for (let i = 0; i < 256; i++) assert.ok(m.parse(n));
+  const steady = time(101, () => m.parse(n), m.api.strumdown_allocs);
+  assert.equal(steady.last, results[0].split(" ")[4]);
+  assert.ok(steady.median_ns < reference.get("marked").median_ns);
+  console.log(JSON.stringify({ name: "wasm-full-warm", ...steady }));
 } finally {
   m.close();
 }

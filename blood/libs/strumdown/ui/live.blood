@@ -1,0 +1,161 @@
+namespace strumdown.ui
+
+// Position of the final word or incomplete row in a prepared block. The
+// previous visual line may wrap differently as the new characters arrive.
+@derive(Copy)
+priv struct Checkpoint {
+    offset: u64 = 0
+    runs: u64 = 0
+    lines: u64 = 0
+    first: u64 = 0
+    total: f32 = 0.0
+    height: f32 = 0.0
+    x: f32 = 0.0
+}
+
+priv fn checkpoint(f: Flow, offset: u64) -> Checkpoint {
+    Checkpoint {
+        offset, runs: f.layout.runs.len(), lines: f.layout.lines.len(),
+        first: f.first, total: f.layout.height, height: f.height, x: f.x
+    }
+}
+
+priv fn rewind(mut f: Flow, saved: Checkpoint) {
+    f.layout.runs.truncate(saved.runs)
+    f.layout.lines.truncate(saved.lines)
+    f.layout.height = saved.total
+    f.first = saved.first
+    f.height = saved.height
+    f.x = saved.x
+    f.failed = false
+}
+
+/// One active block of one append-only stream. Recreate on stream reset
+/// or a change of width, theme or measurement system. Completed layouts
+/// can be detached with finish and rendered without the original source.
+pub struct LiveLayout {
+    priv flow: Flow
+    priv start: u64
+    priv theme: Theme
+    priv kind: u32 = 0
+    priv origin: u32 = 0
+    priv capacity: u64 = 0
+    priv saved: Checkpoint = Checkpoint {}
+}
+
+pub fn LiveLayout.new(start: u64, width: f32, theme: Theme) -> Option<LiveLayout> {
+    if !valid_layout(width, theme) { return .None }
+    let flow = Flow { layout: Layout { width } }
+    .Some(LiveLayout { start, flow: move flow, theme: theme.clone() })
+}
+
+pub fn LiveLayout.layout(l: LiveLayout) -> view Layout { l.flow.layout }
+pub fn LiveLayout.finish(move l: LiveLayout) -> Layout { move l.flow.layout }
+
+priv fn paragraph(mut l: LiveLayout, bytes: [u8], i: u64, ctx: Context,
+    measure: (str, ui.Font) -> f32) -> bool {
+    let from = l.saved.offset
+    if from > bytes.len() { return false }
+    let text = std.text.from_utf8_slice(bytes[from..bytes.len()]) catch { std.Malformed { .. } => return false }
+    l.saved = words(mut l.flow, ctx, i, strumdown.TEXT, text, l.theme, measure)
+    l.saved.offset += from
+    finish_line(mut l.flow, ctx)
+    !l.flow.failed
+}
+
+priv fn grid(mut l: LiveLayout, doc: strumdown.Document, src: [u8], context: Context,
+    open_row: u64, measure: (str, ui.Font) -> f32, size: Slot -> ui.Size) -> bool {
+    let ctx = Context { cols: doc.nodes()[l.start].value, ..context }
+    let i = std.num.max(l.saved.offset, l.start + 1)
+    if i > open_row { return false }
+    loop {
+        if i == open_row { l.saved = checkpoint(l.flow, i) }
+        if i >= ctx.stop { break }
+        table_row(mut l.flow, doc, src, i, ctx, l.theme, measure, size)
+        if l.flow.failed { return false }
+        i = doc.nodes()[i].end.to_u64()
+    }
+    true
+}
+
+// An apparent closing fence hides a few bytes until it is confirmed.
+// Keep the high-water prefix and change its visible length in either
+// direction. Repeating "~~~" candidates never recopies the entire body.
+priv fn extend_box(mut layout: Layout, mut capacity: u64, bytes: [u8], size: Slot -> ui.Size) -> bool {
+    let n = layout.runs[0].content.len()
+    let h = size(layout.runs[0].slot).h
+    if !h.is_finite() { return false }
+    if bytes.len() > n {
+        // A string append only guarantees enough room for this addition.
+        // Reserve geometrically so growth also stays linear under guards.
+        if bytes.len() > capacity {
+            capacity = std.num.min(strumdown.MAX_INPUT, std.num.max(64, 2 * bytes.len()))
+            std.text.reserve(mut layout.runs[0].content, capacity - n)
+        }
+        std.text.push_utf8(mut layout.runs[0].content, bytes[n..bytes.len()]) catch {
+            std.Malformed { .. } => return false
+        }
+    }
+    let height = std.f32.clamp(h, 1.0, 1_048_576.0)
+    layout.runs[0].visible = bytes.len().to_u32()
+    layout.runs[0].height = height
+    layout.lines[0].height = height
+    layout.height = height
+    true
+}
+
+/// Refresh after each successful push. A false result invalidates the
+/// cached layout. The next update starts cleanly at the block boundary.
+pub fn LiveLayout.update(mut l: LiveLayout, stream: strumdown.Stream,
+    measure: (str, ui.Font) -> f32, size: Slot -> ui.Size) -> bool {
+    let doc = stream.document()
+    let cursor = stream.cursor()
+    let src = stream.source()
+    if l.start >= doc.nodes().len() {
+        l.kind = 0
+        rewind(mut l.flow, Checkpoint {})
+        return false
+    }
+    let n = doc.nodes()[l.start]
+    let code_tail = n.kind == strumdown.TAIL && n.value == strumdown.CODE_BLOCK
+    let fence = cursor.open_fence() == .Some(l.start) &&
+        (n.kind == strumdown.CODE_BLOCK || n.kind == strumdown.DISPLAY_MATH)
+    let box = if code_tail { strumdown.CODE_BLOCK } else if fence { n.kind } else { 0u32 }
+    if box != 0 && l.kind == box && l.origin == n.from {
+        let bytes = if code_tail { src[n.from.to_u64()..n.to.to_u64()] } else { doc.text(n) }
+        if extend_box(mut l.flow.layout, mut l.capacity, bytes, size) { return true }
+        l.kind = 0
+        rewind(mut l.flow, Checkpoint {})
+        return false
+    }
+    let text = n.kind == strumdown.PARAGRAPH && n.end.to_u64() == l.start + 2 &&
+        doc.nodes()[l.start + 1].kind == strumdown.TEXT && stream.prose_start() == .Some(l.start)
+    let table = n.kind == strumdown.TABLE && cursor.open_row() is .Some(row) &&
+        row > l.start && row <= n.end.to_u64()
+    let tail = n.kind == strumdown.TAIL && n.value == strumdown.TEXT
+    if text || table || tail {
+        if l.kind != n.kind || l.origin != n.from { l.saved = Checkpoint {} }
+        rewind(mut l.flow, l.saved)
+        let ctx = Context { stop: n.end.to_u64(), size: l.theme.body, face: l.theme.regular }
+        let ok = if text {
+            paragraph(mut l, doc.text(doc.nodes()[l.start + 1]), l.start + 1, ctx, measure)
+        } else if tail {
+            paragraph(mut l, src[n.from.to_u64()..n.to.to_u64()], l.start, ctx, measure)
+        } else {
+            grid(mut l, doc, src, ctx, cursor.open_row() ?? 0, measure, size)
+        }
+        if ok { l.kind = n.kind; l.origin = n.from; return true }
+    }
+    l.kind = 0
+    let .Some(fresh) = prepare(doc, src, l.start, l.flow.layout.width, l.theme, measure, size) else {
+        rewind(mut l.flow, Checkpoint {})
+        return false
+    }
+    l.flow = Flow { layout: move fresh }
+    if box != 0 && l.flow.layout.runs.len() == 1 && l.flow.layout.lines.len() == 1 {
+        l.kind = box
+        l.capacity = l.flow.layout.runs[0].content.len()
+        l.origin = n.from
+    }
+    true
+}

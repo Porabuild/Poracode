@@ -76,3 +76,15 @@ test "long cells wrap inside their columns while preserving right alignment" {
     }
     assert amount
 }
+
+test "nested links in image descriptions stay inert and a real wrapping link stays active" {
+    for source in ["![[click](/guide)](data:text/html,hi)", "![[click](/guide)](/safe.png)"] {
+        let .Some(doc) = strumdown.parse(source) else { assert false; return }
+        let .Some(l) = prepare(doc, b"", 0, 340.0, Theme {}, measure, size) else { assert false; return }
+        assert l.runs.len() > 0
+        for r in l.runs { assert r.link == 0 }
+    }
+    let .Some(doc) = strumdown.parse("[![alt](/image)](/guide)") else { assert false; return }
+    let .Some(l) = prepare(doc, b"", 0, 340.0, Theme {}, measure, size) else { assert false; return }
+    assert l.runs.len() == 1 && l.runs[0].link == 2
+}

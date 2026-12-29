@@ -105,19 +105,39 @@ priv fn terminator(src: [u8]) -> Vec<u8> {
     tail
 }
 
-priv fn preview(mut b: Builder, src: [u8], at: u64) {
+priv fn preview(mut b: Builder, src: [u8], at: u64, fenced: bool) {
     b.preview = true
     // Streamdown trims an isolated trailing space on a live prefix.
     // Two spaces are the Markdown hard-break marker and stay intact.
     let end = src.len()
     if end > at && src[end - 1] == ' ' && (end - at == 1 || src[end - 2] != ' ') { end -= 1 }
     let pending = src[at..end]
+    // A code body is already a complete preview in Markdown. Never
+    // manufacture closing punctuation inside fences, even when a pending
+    // reference requires the scanner to retain an earlier block.
+    if fenced {
+        parse_range(mut b, pending, .Gfm, at, src.len())
+        return
+    }
     let suffix = terminator(pending)
     if suffix.is_empty() {
         parse_range(mut b, pending, .Gfm, at, src.len())
     } else {
+        let count = b.doc.nodes.len()
+        let bytes = b.doc.pool.len()
         let copy = pending.to_vec()
         copy.push_bytes(suffix)
         parse_range(mut b, copy, .Gfm, at, src.len())
+        // A container can hide a fence from the top-level scanner. If
+        // synthetic punctuation entered opaque content, replay the short
+        // live fragment verbatim. It is never kept in a completed block.
+        if !b.failed && b.doc.nodes.len() > count {
+            let kind = b.doc.nodes[b.doc.nodes.len()-1].kind
+            if kind == CODE_BLOCK || kind == DISPLAY_MATH || kind == HTML {
+                b.doc.nodes.truncate(count)
+                b.doc.pool.truncate(bytes)
+                parse_range(mut b, pending, .Gfm, at, src.len())
+            }
+        }
     }
 }

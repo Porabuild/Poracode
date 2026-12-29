@@ -27,12 +27,9 @@ priv fn live_fence(old: Cursor, state: Cursor, src: [u8]) -> Option<Patch> {
     if lf == stop || info > lf || state.run < 3 || state.fence == 0 ||
         lf >= state.line.to_u64() { return .None }
     let raw = trim(src[info..lf])
-    let decoded: Vec<u8> = if std.bytes.find_byte2(raw, 0, raw.len(), '&', '\\') < raw.len() {
-        fence_info(raw)
-    } else { [] }
+    let decoded = decoded_info(raw)
     let label: [u8] = if decoded.is_empty() { raw } else { decoded.view_of() }
-    let word = std.bytes.find_byte2(label, 0, label.len(), ' ', '\t')
-    let math = std.bytes.eq(label[0..word], b"math")
+    let math = math_label(label)
     let aux = if math { label[0..0] } else { label }
     let body = lf + 1
     let end = src.len()
@@ -48,18 +45,25 @@ priv fn live_fence(old: Cursor, state: Cursor, src: [u8]) -> Option<Patch> {
     }
     let offset = state.stable_text.to_u64()
     if offset + length + aux.len() > MAX_TEXT || state.stable_nodes.to_u64() >= MAX_NODES { return .None }
-    let doc = Document {}
-    doc.pool.push_bytes(src[body + kept..last])
-    doc.pool.push_bytes(aux)
-    doc.nodes.push(Node {
+    let node = Node {
         kind: if math { DISPLAY_MATH } else { CODE_BLOCK }, flags: PENDING,
         from: state.stable, to: to.to_u32(), text: state.stable_text, length: length.to_u32(),
         aux: (offset + length).to_u32(), size: aux.len().to_u32(), end: state.stable_nodes + 1
-    })
+    }
     let cursor = Cursor {
         replace: state.stable_nodes, replace_text: (offset + kept).to_u32(),
         ready_nodes: state.stable_nodes + 1, ready_text: (offset + length + aux.len()).to_u32(),
         snapshot: state.valid, ..state
     }
+    let content = src[body + kept..last]
+    if decoded.is_empty() || math {
+        let extra = if math { raw[0..0] } else { raw }
+        return .Some(Patch { cursor, delta: .Some(Delta { node, content, extra }) })
+    }
+    // Decoded, non-math labels are owned by this invocation.
+    let doc = Document {}
+    doc.nodes.push(node)
+    doc.pool.push_bytes(content)
+    doc.pool.push_bytes(aux)
     .Some(Patch { cursor, suffix: move doc })
 }

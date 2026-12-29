@@ -84,7 +84,6 @@ priv struct Builder {
     failed: bool = false
     math: bool = true
     preview: bool = false
-    shielded: bool = false
     base: u64 = 0
     limit: u64 = 0
     lo: u64 = 0

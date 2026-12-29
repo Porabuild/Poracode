@@ -62,3 +62,17 @@ priv fn fence_info(raw: [u8]) -> Vec<u8> {
     }
     bytes
 }
+
+// Escape-free labels borrow from the source. Decode once on the uncommon
+// path and keep the result alive through the enclosing parse call.
+priv fn decoded_info(raw: [u8]) -> Vec<u8> {
+    if std.bytes.find_byte2(raw, 0, raw.len(), '&', '\\') < raw.len() {
+        return fence_info(raw)
+    }
+    []
+}
+
+priv fn math_label(label: [u8]) -> bool {
+    let stop = std.bytes.find_byte2(label, 0, label.len(), ' ', '\t')
+    std.bytes.eq(label[0..stop], b"math")
+}
