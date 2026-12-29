@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 
 use super::usage_ledger::{account_sample, finalize_sample, parse_money, parse_tokens};
 use super::{
-    OpError, OpResult, error_json, failed, json_string, opt_str_value, req_str, req_value,
+    Cached, OpError, OpResult, error_json, failed, json_string, opt_str_value, req_str, req_value,
     sql_failed, str_field,
 };
 use crate::migrations::transforms::{
@@ -349,7 +349,7 @@ fn append_head(conn: &Connection, head_id: i64, delta: &str) -> OpResult<String>
     let mut offset: i64 = 0;
     if let Some(seq) = open_seq {
         let block: Option<(i64, Vec<u8>)> = conn
-            .query_row(
+            .query_row_cached(
                 "SELECT chars, data FROM thread_runtime_item_stream_head_blocks \
                  WHERE head_id = ? AND seq = ?",
                 params![head_id, seq],
@@ -1158,7 +1158,7 @@ struct ItemRow {
 }
 
 fn read_item_row(conn: &Connection, thread_id: &str, item_id: &str) -> OpResult<Option<ItemRow>> {
-    match conn.query_row(
+    match conn.query_row_cached(
         "SELECT type, state, payload FROM thread_runtime_items WHERE thread_id = ? AND item_id = ?",
         params![thread_id, item_id],
         |row| {
@@ -1182,7 +1182,7 @@ fn update_runtime_item(
     state: &str,
     payload: Option<&str>,
 ) -> OpResult<usize> {
-    conn.execute(
+    conn.execute_cached(
         "UPDATE thread_runtime_items SET state = ?, payload = ? WHERE thread_id = ? AND item_id = ?",
         params![state, payload, thread_id, item_id],
     )
@@ -1465,7 +1465,7 @@ fn peek_head_id(
     stream: &str,
 ) -> OpResult<Option<(i64, i64)>> {
     let row: Option<(i64, i64)> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT head_id, head_has_content FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ? AND stream_key = ?",
             params![
@@ -1482,7 +1482,7 @@ fn peek_head_id(
 
 fn item_stream_indexed(conn: &Connection, thread_id: &str, item_id: &str) -> OpResult<bool> {
     let indexed: i64 = conn
-        .query_row(
+        .query_row_cached(
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM thread_runtime_item_stream_heads \
              WHERE thread_id = ? AND item_id = ?) THEN 1 ELSE 0 END",
             params![thread_id, item_id],
@@ -2193,7 +2193,7 @@ fn append_runtime_item(
         Some(position) => position,
         None => {
             let position: i64 = conn
-                .query_row(
+                .query_row_cached(
                     "SELECT COALESCE(MAX(position), -1) + 1 FROM thread_runtime_items \
                      WHERE thread_id = ?",
                     [thread_id],
@@ -2206,7 +2206,7 @@ fn append_runtime_item(
     };
     let (installed_payload, refs) = externalize_payload(conn, payload, None)?;
     let changes = conn
-        .execute(
+        .execute_cached(
             "INSERT OR IGNORE INTO thread_runtime_items
                (thread_id, item_id, position, type, state, payload, streams, parent_item_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

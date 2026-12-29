@@ -1,5 +1,7 @@
 //! Durable multi-PR links per thread (`thread_pull_requests`, schema 85).
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
@@ -44,27 +46,49 @@ pub(crate) fn attach_for_thread(conn: &Connection, thread: &mut Value) -> OpResu
 
 /// Batch-attach `thread_pull_requests` rows onto a slice of serialized thread objects.
 pub(crate) fn attach_for_threads(conn: &Connection, threads: &mut [Value]) -> OpResult<()> {
+    if threads.is_empty() {
+        return Ok(());
+    }
+    // Most threads have no link, so ask once which ones do.
+    let mut linked = HashSet::new();
+    let mut stmt = conn
+        .prepare_cached("SELECT DISTINCT thread_id FROM thread_pull_requests WHERE dismissed = 0")
+        .map_err(sql_failed)?;
+    let mut rows = stmt.query([]).map_err(sql_failed)?;
+    while let Some(row) = rows.next().map_err(sql_failed)? {
+        if let Ok(id) = row.get_ref(0).map_err(sql_failed)?.as_str() {
+            linked.insert(id.to_owned());
+        }
+    }
     for thread in threads {
-        attach_for_thread(conn, thread)?;
+        if thread["id"].as_str().is_some_and(|id| linked.contains(id)) {
+            attach_for_thread(conn, thread)?;
+        }
     }
     Ok(())
 }
 
+/// The limit is part of the text. As a parameter it would make SQLite compile the
+/// cached statement again for every thread of a list.
+fn thread_links_sql() -> String {
+    format!(
+        "SELECT project_id, repository, pr_number, url, source, head_branch, base_branch, \
+         title, state, is_draft, is_in_merge_queue, merge_queue_json, additions, deletions, \
+         checks_status, review_decision, mergeable, merge_state_status, stack_json, \
+         linked_at, updated_at \
+         FROM thread_pull_requests \
+         WHERE thread_id = ? AND dismissed = 0 \
+         ORDER BY linked_at DESC, pr_number DESC \
+         LIMIT {MAX_THREAD_PULL_REQUESTS}"
+    )
+}
+
 pub(crate) fn read_for_thread(conn: &Connection, thread_id: &str) -> OpResult<Vec<Value>> {
     let mut stmt = conn
-        .prepare_cached(
-            "SELECT project_id, repository, pr_number, url, source, head_branch, base_branch, \
-             title, state, is_draft, is_in_merge_queue, merge_queue_json, additions, deletions, \
-             checks_status, review_decision, mergeable, merge_state_status, stack_json, \
-             linked_at, updated_at \
-             FROM thread_pull_requests \
-             WHERE thread_id = ? AND dismissed = 0 \
-             ORDER BY linked_at DESC, pr_number DESC \
-             LIMIT ?",
-        )
+        .prepare_cached(&thread_links_sql())
         .map_err(sql_failed)?;
     let rows = stmt
-        .query_map(params![thread_id, MAX_THREAD_PULL_REQUESTS as i64], |row| {
+        .query_map([thread_id], |row| {
             let mut obj = Map::new();
             obj.insert("projectId".into(), Value::String(row.get(0)?));
             obj.insert("repository".into(), Value::String(row.get(1)?));
@@ -592,6 +616,20 @@ mod tests {
             .as_array()
             .ok_or("pullRequests should be an array")?;
         assert_eq!(pull_requests.len(), 1);
+        let mut listed = vec![json!({"id": "t1"}), json!({"id": "none"}), json!({})];
+        attach_for_threads(&conn, &mut listed).map_err(|e| e.message)?;
+        assert_eq!(listed[0]["pullRequests"], loaded["pullRequests"]);
+        assert_eq!(listed[1..], [json!({"id": "none"}), json!({})]);
+        let statement = conn
+            .prepare_cached(&thread_links_sql())
+            .map_err(|e| e.to_string())?;
+        assert!(statement.get_status(rusqlite::StatementStatus::Run) > 1);
+        assert_eq!(
+            statement.get_status(rusqlite::StatementStatus::RePrepare),
+            0,
+            "a list must not compile its statement for every thread"
+        );
+        drop(statement);
         assert_eq!(
             loaded["pullRequests"][0]["repository"],
             "porabuild/poracode"

@@ -1136,7 +1136,7 @@ fn op_set_thread_group(conn: &Connection, params: &Value) -> OpResult<Value> {
 fn op_set_state(conn: &Connection, params: &Value) -> OpResult<Value> {
     let key = req_str(params, "key")?;
     let value = req_str(params, "value")?;
-    conn.execute(
+    conn.execute_cached(
         "INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],
     )
@@ -1512,6 +1512,35 @@ fn read_scrollback_row(conn: &Connection, thread_id: &str) -> OpResult<Option<Sc
         },
     )
     .optional().map_err(sql_failed)
+}
+
+/// Runs statements that repeat for every event or call without compiling them again.
+///
+/// Write a `LIMIT` and a flag into the SQL. SQLite plans with their values, so
+/// it compiles a cached statement again each time one of them is bound.
+pub(crate) trait Cached {
+    fn execute_cached(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize>;
+    fn query_row_cached<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T>;
+}
+
+impl Cached for Connection {
+    fn execute_cached(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+
+    fn query_row_cached<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.prepare_cached(sql)?.query_row(params, read)
+    }
 }
 
 fn thread_exists(conn: &Connection, thread_id: &str) -> OpResult<bool> {

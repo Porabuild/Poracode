@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::js_json::json_string;
-use crate::writer::{OpResult, failed, req_str, sql_failed};
+use crate::writer::{Cached, OpResult, failed, req_str, sql_failed};
 
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -979,8 +979,18 @@ pub(crate) fn edited_thread(conn: &Connection, id: &str) -> OpResult<Value> {
     Ok(thread)
 }
 
+/// One read transaction for all lookups of a list, unless the caller has one.
+/// Otherwise each lookup locks the file again, and may see a later state.
+fn read_snapshot(conn: &Connection) -> OpResult<Option<rusqlite::Transaction<'_>>> {
+    if !conn.is_autocommit() {
+        return Ok(None);
+    }
+    conn.unchecked_transaction().map(Some).map_err(sql_failed)
+}
+
 /// Full thread catalog, ordered exactly like `dbGetThreads`.
 pub fn op_read_threads(conn: &Connection, _params: &Value) -> OpResult<Value> {
+    let _snapshot = read_snapshot(conn)?;
     let sql = format!("SELECT {THREAD_COLUMNS} FROM threads ORDER BY sort_order ASC, rowid ASC");
     let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
     let rows = stmt.query_map([], read_thread_row).map_err(sql_failed)?;
@@ -1612,6 +1622,7 @@ fn read_thread_page_rows(
 /// `dbGetThreadsPage`: bounded, project-scoped, cursor-paginated threads.
 pub fn op_read_threads_page(conn: &Connection, params: &Value) -> OpResult<Value> {
     let query = thread_page_query(params)?;
+    let _snapshot = read_snapshot(conn)?;
     let (rows, next_cursor) = read_thread_page_rows(conn, &query)?;
     let mut threads = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1947,6 +1958,18 @@ pub fn reference_inline_images(thread_id: &str, item_id: &str, payload: &mut Val
     );
 }
 
+/// Whether an item of the thread has output after its stored head. Only streams of
+/// more than 256,000 characters do, and without one no item needs its own lookups.
+fn has_stream_tails(conn: &Connection, thread_id: &str) -> OpResult<bool> {
+    conn.query_row_cached(
+        "SELECT EXISTS(SELECT 1 FROM thread_runtime_item_stream_chunks WHERE thread_id = ?1) \
+         OR EXISTS(SELECT 1 FROM thread_runtime_item_stream_state WHERE thread_id = ?1)",
+        [thread_id],
+        |row| row.get(0),
+    )
+    .map_err(sql_failed)
+}
+
 /// Map rows to the persisted wire shape in one database snapshot.
 fn materialize_runtime_items(
     conn: &Connection,
@@ -1958,6 +1981,8 @@ fn materialize_runtime_items(
 ) -> OpResult<Value> {
     let mut budget = INLINE_IMAGE_RESPONSE_BUDGET;
     let mut items = Vec::with_capacity(rows.len());
+    // For one or two items their own lookups cost no more than this check.
+    let include_tails = include_tails && (rows.len() < 3 || has_stream_tails(conn, thread_id)?);
     for row in rows {
         let mut item = runtime_item_value(conn, thread_id, row, include_streams, include_tails)?;
         if let (Some(raw), Some(payload)) = (row.payload.as_deref(), item.get_mut("payload")) {
@@ -2322,6 +2347,50 @@ fn conversation_search_indexing(conn: &Connection) -> OpResult<bool> {
         .is_some())
 }
 
+/// The order is by the row of the search index and not by `doc.id`, which is the
+/// same number. The index delivers in this order, so the query ends at its limit.
+/// By `doc.id` it reads and sorts every match first.
+/// Each combination of filters is a statement of its own that stays cached. The
+/// unary plus keeps the search driving the query, whatever index a filter has.
+fn conversation_search_sql(with_project: bool, with_archived: bool, rows: i64) -> String {
+    let project_filter = if with_project {
+        "AND +thread.project_id = ?3"
+    } else {
+        ""
+    };
+    let archived_filter = if !with_archived {
+        "AND +thread.archived = 0"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT doc.id, doc.thread_id AS threadId, doc.item_id AS itemId, \
+           thread.project_id AS projectId, substr(thread.title, 1, 300) AS title, \
+           substr(project.name, 1, 200) AS projectName, thread.archived, item.type, \
+           snippet(conversation_search_fts, 0, '', '', '…', 42) AS excerpt \
+         FROM conversation_search_fts \
+         JOIN conversation_search_documents AS doc ON doc.id = conversation_search_fts.rowid \
+         JOIN thread_runtime_items AS item \
+           ON item.thread_id = doc.thread_id AND item.item_id = doc.item_id \
+         JOIN threads AS thread ON thread.id = doc.thread_id \
+         JOIN projects AS project ON project.id = thread.project_id \
+         WHERE conversation_search_fts MATCH ?1 AND conversation_search_fts.rowid < ?2 \
+           {project_filter} {archived_filter} \
+           AND thread.parent_thread_id IS NULL AND item.parent_item_id IS NULL \
+           AND item.state = 'completed' \
+           AND (item.type = 'user_message' OR (item.type = 'assistant_message' AND \
+             COALESCE((SELECT next.type FROM thread_runtime_items AS next \
+               WHERE next.thread_id = item.thread_id AND next.parent_item_id IS NULL \
+                 AND next.position > item.position \
+                 AND next.type NOT IN ({FINAL_REPLY_CONTROL_TYPES_SQL}) \
+               ORDER BY next.position LIMIT 1), \
+               CASE WHEN thread.active_turn_started_at IS NULL THEN 'user_message' ELSE '' END) \
+               = 'user_message')) \
+         ORDER BY conversation_search_fts.rowid DESC LIMIT {}",
+        rows
+    )
+}
+
 /// `readConversationSearchPage`: FTS5 page over committed conversational
 /// messages, newest document id first.
 pub fn op_read_conversation_search(conn: &Connection, params: &Value) -> OpResult<Value> {
@@ -2373,56 +2442,30 @@ pub fn op_read_conversation_search(conn: &Connection, params: &Value) -> OpResul
             "indexing": indexing,
         }));
     };
-    let sql = format!(
-        "SELECT doc.id, doc.thread_id AS threadId, doc.item_id AS itemId, \
-           thread.project_id AS projectId, substr(thread.title, 1, 300) AS title, \
-           substr(project.name, 1, 200) AS projectName, thread.archived, item.type, \
-           snippet(conversation_search_fts, 0, '', '', '…', 42) AS excerpt \
-         FROM conversation_search_fts \
-         JOIN conversation_search_documents AS doc ON doc.id = conversation_search_fts.rowid \
-         JOIN thread_runtime_items AS item \
-           ON item.thread_id = doc.thread_id AND item.item_id = doc.item_id \
-         JOIN threads AS thread ON thread.id = doc.thread_id \
-         JOIN projects AS project ON project.id = thread.project_id \
-         WHERE conversation_search_fts MATCH ? AND doc.id < ? \
-           AND (? IS NULL OR thread.project_id = ?) AND (? OR thread.archived = 0) \
-           AND thread.parent_thread_id IS NULL AND item.parent_item_id IS NULL \
-           AND item.state = 'completed' \
-           AND (item.type = 'user_message' OR (item.type = 'assistant_message' AND \
-             COALESCE((SELECT next.type FROM thread_runtime_items AS next \
-               WHERE next.thread_id = item.thread_id AND next.parent_item_id IS NULL \
-                 AND next.position > item.position \
-                 AND next.type NOT IN ({FINAL_REPLY_CONTROL_TYPES_SQL}) \
-               ORDER BY next.position LIMIT 1), \
-               CASE WHEN thread.active_turn_started_at IS NULL THEN 'user_message' ELSE '' END) \
-               = 'user_message')) \
-         ORDER BY doc.id DESC LIMIT ?"
+    let sql = conversation_search_sql(
+        project_id.is_some(),
+        include_archived.as_deref() != Some("false"),
+        limit + 1,
     );
-    let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
+    let mut stmt = conn.prepare_cached(&sql).map_err(sql_failed)?;
+    let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&expression, &after];
+    if let Some(project) = &project_id {
+        bound.push(project);
+    }
     let rows = stmt
-        .query_map(
-            params![
-                expression,
-                after,
-                project_id,
-                project_id,
-                i64::from(include_archived.as_deref() != Some("false")),
-                limit + 1
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                ))
-            },
-        )
+        .query_map(bound.as_slice(), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })
         .map_err(sql_failed)?;
     let mut page: Vec<Value> = Vec::new();
     let mut last_id: Option<i64> = None;
@@ -7963,6 +8006,25 @@ mod tests {
             .map_err(|e| e.to_string())?;
         }
 
+        // A list reads one snapshot and gives it back, also when a row is damaged. An
+        // open transaction of the caller stays open.
+        for (op, params) in [
+            ("read_threads", json!({})),
+            ("read_threads_page", json!({"query": {"limit": 9}})),
+        ] {
+            read_op(&conn, op, params.clone())?;
+            assert!(conn.is_autocommit(), "{op}");
+            conn.execute_batch("BEGIN; UPDATE threads SET session_ref = '{' WHERE id = 't3';")
+                .map_err(|e| e.to_string())?;
+            assert!(read_op(&conn, op, params.clone()).is_err());
+            assert!(!conn.is_autocommit(), "{op}");
+            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            assert!(read_op(&conn, op, params).is_err());
+            assert!(conn.is_autocommit(), "{op}");
+            conn.execute_batch("UPDATE threads SET session_ref = NULL WHERE id = 't3'")
+                .map_err(|e| e.to_string())?;
+        }
+
         let first = read_op(&conn, "read_threads_page", json!({"query": {"limit": 2}}))?;
         let ids: Vec<&str> = first["threads"]
             .as_array()
@@ -8214,6 +8276,51 @@ mod tests {
             items[1]["streams"]["assistant_text"],
             "[... poracode elided 4 characters of earlier output ...]\ntail"
         );
+
+        // A longer list asks once whether any item has a tail. It must show the same
+        // as each item alone, also when only one of the two tables has rows.
+        for (position, id) in [(2, "plain"), (3, "last")] {
+            insert_item(
+                &conn,
+                id,
+                position,
+                "assistant_message",
+                Some("{}"),
+                r#"{"assistant_text":"text"}"#,
+            )?;
+        }
+        let list_is_complete = || -> Result<(), String> {
+            let params = json!({"threadId": "t1"});
+            let list = read_op(&conn, "read_thread_runtime_items", params)?;
+            for (item, id) in list
+                .as_array()
+                .ok_or("items must be an array")?
+                .iter()
+                .zip(["s1", "legacy", "plain", "last"])
+            {
+                let params = json!({"threadId": "t1", "itemId": id});
+                assert_eq!(
+                    *item,
+                    read_op(&conn, "read_thread_runtime_item", params)?,
+                    "{id}"
+                );
+            }
+            Ok(())
+        };
+        list_is_complete()?;
+        for table in ["state", "chunks"] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TABLE saved AS SELECT * FROM thread_runtime_item_stream_{table}; \
+                 DELETE FROM thread_runtime_item_stream_{table};"
+            ))
+            .map_err(|e| e.to_string())?;
+            list_is_complete()?;
+            conn.execute_batch(&format!(
+                "INSERT INTO thread_runtime_item_stream_{table} SELECT * FROM saved; \
+                 DROP TABLE saved;"
+            ))
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -9298,6 +9405,29 @@ mod tests {
     #[test]
     fn conversation_search_pages_fts_results_and_validates_cursors() -> Result<(), String> {
         let conn = migrated_memory_db()?;
+        for with_project in [false, true] {
+            let sql = conversation_search_sql(with_project, false, 51);
+            let mut plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .map_err(|e| e.to_string())?;
+            let steps = plan
+                .query_map(
+                    rusqlite::params_from_iter(
+                        &["\"a\"*", "9", "p1"][..2 + usize::from(with_project)],
+                    ),
+                    |row| row.get::<_, String>(3),
+                )
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                .map_err(|e| e.to_string())?;
+            assert!(
+                steps[0].contains("conversation_search_fts")
+                    && !steps.iter().any(|step| step.contains("ORDER BY")),
+                "a common word must not sort every match: {steps:?}"
+            );
+            // The filters are columns of the thread, so it comes before the item.
+            let step = |name: &str| steps.iter().position(|step| step.contains(name));
+            assert!(step("SEARCH thread ") < step("SEARCH item "), "{steps:?}");
+        }
         seed_thread(&conn)?;
         conn.execute(
             "INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, archived, created_at, updated_at) \
