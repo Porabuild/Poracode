@@ -135,8 +135,10 @@ jobs:
           xcrun notarytool submit tmp/blood.zip --wait --output-format json \
             --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" > tmp/notary.json
           node -e "require('node:assert/strict').equal(require('./tmp/notary.json').status,'Accepted')"
+      # Every OS must reproduce the archived input hashes, even if its own
+      # freshly produced receipt was locally self-consistent.
       - name: Verify the recorded computer-use ledger and negative controls
-        if: runner.os == 'macOS' && !inputs.release
+        if: ${{ !inputs.release }}
         run: |
           python blood-helpers/parity/check_parity.py --recorded --platform darwin computer-use
           python blood-helpers/computer-use-helper/tests/test_evidence.py

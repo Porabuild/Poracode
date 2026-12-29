@@ -8,11 +8,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from parity import PROOF, check_benchmarks, check_inventory, check_receipt, read
+from parity import (
+    PROOF,
+    check_benchmarks,
+    check_inventory,
+    check_receipt,
+    read,
+    source_order,
+)
 from replay import replay
 from windows_session import controls
 
@@ -100,6 +107,13 @@ class ProtocolReplay(unittest.TestCase):
 
 
 class Evidence(unittest.TestCase):
+    def test_windows_and_posix_hash_the_same_source_sequence(self):
+        names = ["native/desktop/Cargo.toml", "native/desktop/build.rs", "native/desktop/src/main.rs"]
+        for kind in (PurePosixPath, PureWindowsPath):
+            with self.subTest(kind=kind):
+                inputs = [kind(name) for name in reversed(names)]
+                self.assertEqual([p.as_posix() for p in source_order(inputs)], names)
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="cu-proof-")
         self.addCleanup(scratch.cleanup)

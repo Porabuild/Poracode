@@ -55,6 +55,12 @@ def actions():
     return {action for arm in arms for action in re.findall(r'"([a-z_]+)"', arm)}
 
 
+def source_order(candidates):
+    # WindowsPath compares case-insensitively. Hash original path components
+    # in the same case-sensitive order everywhere, including Cargo.toml.
+    return sorted(candidates, key=lambda path: path.parts)
+
+
 def sources(arm):
     candidates = []
     if arm == "rust":
@@ -65,7 +71,7 @@ def sources(arm):
             candidates.extend(folder.rglob("*"))
         candidates.extend([HELPERS / "package.lock", HELPERS / "scripts/verify_computer_use.py"])
     h = hashlib.sha256()
-    for p in sorted(candidates):
+    for p in source_order(candidates):
         if not p.is_file() or set(p.relative_to(REPO).parts).intersection(
             {"vendor", "__pycache__", "evidence"}
         ):
