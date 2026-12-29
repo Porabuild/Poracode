@@ -69,7 +69,7 @@ struct job {
     int64_t result;
     uint32_t wait_ms;
     uint16_t port;
-    atomic_int finished, dropped;
+    atomic_int sent, finished, dropped;
 #ifdef _WIN32
     HANDLE thread;
 #else
@@ -106,6 +106,7 @@ static int64_t talk(endpoint item, uint16_t port, const uint8_t *request, size_t
         if (!busy()) return UNREACHABLE;
         if ((ready = settle(item, POLLOUT, deadline, job)) < 0) return ready;
     }
+    if (job) atomic_store(&job->sent, 1);
     size_t have = 0;
     while (have < message_size(out, have, most)) {
         int64_t count = recv(item, (void *)(out + have), (int)(most - have), 0);
@@ -170,7 +171,17 @@ int64_t pc_cli_job_start(uint16_t port, const uint8_t *request, size_t size, uin
         pthread_sigmask(SIG_SETMASK, &before, NULL);
 #endif
     }
-    if (ok) return (int64_t)(intptr_t)job;
+    if (ok) {
+        // The next request goes out after this one, and never instead of it.
+        while (!atomic_load(&job->sent) && !atomic_load(&job->finished)) {
+#ifdef _WIN32
+            Sleep(0);
+#else
+            nanosleep(&(struct timespec){.tv_nsec = 50000}, NULL);
+#endif
+        }
+        return (int64_t)(intptr_t)job;
+    }
     free(job->request); free(job->out); free(job);
     return 0;
 }

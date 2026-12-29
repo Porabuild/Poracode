@@ -47,10 +47,12 @@ priv fn settings_checks(root: str) -> Vec<Check> needs { Sys } {
     checks
 }
 
-priv fn helper_check(reports: Vec<Report>) -> Check {
+priv fn helper_check(reports: Vec<Report>) -> Check needs { Os } {
     let missing: Vec<str> = []
     let host = true
-    for report in reports { if !report.available { missing.push(report.name.clone()); if report.name == "poracode-hostd" { host = false } } }
+    // A desktop package leaves the relay server out on purpose.
+    let desktop = desktop_app().is_some()
+    for report in reports { if !report.available && !(desktop && report.name == "poracode-relay") { missing.push(report.name.clone()); if report.name == "poracode-hostd" { host = false } } }
     if missing.is_empty() { return check("programs", .Good, "All helper programs answer.") }
     check("programs", if host { .Attention } else { .Broken }, "Missing or damaged: ${std.text.join(missing, ", ")}. Reinstall this release.")
 }

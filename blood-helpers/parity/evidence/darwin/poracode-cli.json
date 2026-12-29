@@ -135,9 +135,9 @@
     "upstream.cli.version_honors_app_version_env_override": 1,
     "upstream.cli.version_json_reports_the_binary_identity": 1
   },
-  "source": "3b3938c3432f1b1f80d8739ffa9e61c397d60db518aa8652d2bb01c90504ca4e",
+  "source": "1cc70b451de58e8faaab61513538076641dd116183ecf23877ff15577b93aec0",
   "reference": "0f79dfc4e84ae0da3842b5534b51807bd66498c87ac564b3e99378d4c909a043",
   "rust": "8438b6eb806ea8a207579adc0a53767dce9d230c0e7fd0b560efe12735cd1447",
-  "blood": "494be77cd0fad636499d2d87a7143548672a182a20595e279031be0d77944102",
+  "blood": "f745e8a0755c13ca17b8e2a13e93a4916491fd00f34995c9c20d67428dd51971",
   "hostd": "6863e85b3d5488dfbac77a58aaef5b3974c53b296693371d6a69310ee5e31d2f"
 }
