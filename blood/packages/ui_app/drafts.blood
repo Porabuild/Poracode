@@ -333,6 +333,7 @@ pub fn Model.reconcile(mut s: Model) {
     s.sync_project_areas()
     s.update_automations()
     s.update_pullreq()
+    s.update_notices()
     s.update_server_page()
     s.update_memory_page()
     s.update_skill_page()

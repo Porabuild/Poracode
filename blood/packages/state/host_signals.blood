@@ -1,0 +1,160 @@
+namespace state
+
+/// Notifications and invalidations are transient. In particular these
+/// never hydrate a catalog or become a source of thread or Git state.
+pub struct HostSignals {
+    priv owner:Option<CatalogAuthority> = .None
+    priv socket:u64=0
+    priv notices:Vec<protocol.UserNotice>=[]
+    priv retained:u64=0
+    priv forge:Vec<protocol.ForgeNotice>=[]
+    priv overflow:bool=false
+}
+
+priv fn HostSignals.belongs(b:HostSignals,c:Connection) -> bool {
+    if b.socket==0 || b.socket!=c.socket {return false}
+    if b.owner is .Some(identity) {return identity.matches(c)}
+    false
+}
+
+priv fn Connection.claim_signals(mut c:Connection) {
+    if !c.signals.belongs(c) {
+        c.signals=HostSignals {owner:.Some(CatalogAuthority.capture(c)),socket:c.socket}
+    }
+}
+
+priv fn notice_bytes(entry:protocol.UserNotice) -> u64 {
+    entry.thread.len()+entry.project.len()+entry.title.len()+entry.status.len()+entry.category.len()
+}
+
+fn Connection.notice_event(mut c:Connection,event:std.json.Cursor,seq:u64) {
+    // The ready ceiling is inclusive. Replays restore data but must never
+    // ring again, even if a foreground window opened during the replay.
+    if seq<=c.replay_through || c.socket==0 || (c.scopes&protocol.scope_bit("session:read"))==0 {return}
+    let value:Option<protocol.UserNotice> =try protocol.user_notice(event)
+    let .Some(entry)=value else {return}
+    let n=notice_bytes(entry)
+    if n>1048576 {return}
+    c.claim_signals()
+    while c.signals.notices.len()>=128 || c.signals.retained+n>1048576 {
+        let .Some(old)=c.signals.notices.try_remove(0) else {break}
+        c.signals.retained-=notice_bytes(old)
+    }
+    c.signals.retained+=n
+    c.signals.notices.push(move entry)
+}
+
+fn Connection.forge_event(mut c:Connection,event:std.json.Cursor) {
+    if c.socket==0 || (c.scopes&protocol.scope_bit("session:read"))==0 {return}
+    let value:Option<protocol.ForgeNotice> =try protocol.forge_notice(event)
+    let .Some(entry)=value else {return}
+    c.claim_signals()
+    if c.signals.overflow {return}
+    if entry.branch.len()+entry.worktree.len()+entry.project.len()+entry.thread.len()>65536 {
+        c.signals.overflow=true
+        c.signals.forge.clear()
+        return
+    }
+    for previous in mut c.signals.forge {
+        if previous.project==entry.project && previous.worktree==entry.worktree {
+            previous=move entry
+            return
+        }
+    }
+    if c.signals.forge.len()>=128 {
+        c.signals.overflow=true
+        c.signals.forge.clear()
+        return
+    }
+    c.signals.forge.push(move entry)
+}
+
+pub struct ForgeInvalidations {
+    pub all:bool=false
+    pub entries:Vec<protocol.ForgeNotice>=[]
+}
+
+pub fn Connection.take_forge_activity(mut c:Connection)->ForgeInvalidations {
+    if !c.signals.belongs(c) || c.phase!=.Live {return ForgeInvalidations {}}
+    ForgeInvalidations {
+        all:std.mem.replace(mut c.signals.overflow,false)
+        entries:std.mem.replace(mut c.signals.forge,[])
+    }
+}
+
+pub fn Connection.take_notice(mut c:Connection) -> Option<protocol.UserNotice> {
+    if !c.signals.belongs(c) || c.phase!=.Live {return .None}
+    let .Some(entry)=c.signals.notices.try_remove(0) else {return .None}
+    c.signals.retained-=notice_bytes(entry)
+    .Some(move entry)
+}
+
+@derive(Copy,Eq)
+pub enum NoticeTarget { Ignore, Toast, Platform, Browser }
+
+/// This context describes the visible surface at receipt, not durable
+/// identity. It never grants permission to call another host.
+@derive(Copy)
+pub struct NoticeContext {
+    pub primary:bool=true
+    pub excluded:bool=false
+    pub terminal_parse:bool=false
+    pub focused:bool=true
+    pub active:bool=false
+    pub detached:bool=false
+    pub browser:bool=false
+    pub installed_push:bool=false
+    pub can_notify:bool=false
+}
+
+pub fn notice_target(settings:NotificationPrefsView,value:protocol.UserNotice,ctx:NoticeContext) -> NoticeTarget {
+    if !ctx.primary || ctx.excluded || !settings.enabled || (ctx.terminal_parse && !settings.notify_l2_cli) {return .Ignore}
+    let allowed=match value.category {
+        "done"=>settings.statuses.done
+        "needsAttention"=>settings.statuses.needs_attention
+        "error"=>settings.statuses.error
+        _=>false
+    }
+    if !allowed {return .Ignore}
+    if !ctx.focused {
+        if !ctx.can_notify {return .Ignore}
+        if ctx.browser {return if ctx.installed_push {.Ignore} else {.Browser}}
+        return .Platform
+    }
+    if settings.filter!="all" || (ctx.active && !ctx.detached) {return .Ignore}
+    .Toast
+}
+
+pub fn notice_status(v:protocol.UserNotice,detail:bool) -> str {
+    if v.category=="done" {
+        if v.status=="finished" {return if detail {"Finished · Waiting for your input"} else {"Finished"}}
+        return if detail {"Done · Waiting for your input"} else {"Done"}
+    }
+    if v.category=="needsAttention" {
+        if v.status=="needs_approval" {return if detail {"Needs Attention · Approval required"} else {"Needs approval"}}
+        return if detail {"Needs Attention · Reply required"} else {"Needs reply"}
+    }
+    if detail {"Error · Agent encountered an error"} else {"Error"}
+}
+
+pub struct NoticeCopy {
+    pub title:str
+    pub description:str
+}
+
+pub fn notice_copy(v:protocol.UserNotice,target:NoticeTarget,catalog:Catalog)->NoticeCopy {
+    if target==.Toast {
+        let title=protocol.trim_js(v.title)
+        let project=protocol.trim_js(v.project)
+        let label=catalog.text(notice_status(v,false)).to_owned()
+        let both=!title.is_empty() && !project.is_empty()
+        if title.is_empty() && project.is_empty() {return NoticeCopy {title:move label,description:""}}
+        let desc=if both {"$label · $project"} else {label.clone()}
+        return NoticeCopy {title:if title.is_empty() {move project} else {move title},description:move desc}
+    }
+    if target==.Platform || target==.Browser {
+        let label=catalog.text(notice_status(v,true))
+        return NoticeCopy {title:v.project.clone(),description:"${v.title}\n$label"}
+    }
+    NoticeCopy {title:"",description:""}
+}

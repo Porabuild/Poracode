@@ -167,6 +167,7 @@ pub struct PullRequests {
 
     priv next_project:u64=0
     priv list_pending: Vec<PrListPending> = []
+    priv forge_dirty:bool=false
     priv detail_pending: Vec<PrDetailPending> = []
     priv action: Option<PrActionPending> = .None
     priv results: std.OrderedMap<str, protocol.ListResult> = std.OrderedMap.new<str, protocol.ListResult>()

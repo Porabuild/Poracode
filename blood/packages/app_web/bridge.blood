@@ -112,7 +112,9 @@ pub fn tick_reads(handle:u64,now_ms:u64) {
     defer { std.hot.box_put<State>(handle,move s) }
     let revision=s.model.pullreq.revision
     let news=s.model.news.revision
+    let notices=s.model.notices.revision
     s.model.tick_reads(now_ms)
+    if notices!=s.model.notices.revision {invalidate_frame(mut s)}
     if news!=s.model.news.revision || revision!=s.model.pullreq.revision {invalidate_frame(mut s)}
 }
 

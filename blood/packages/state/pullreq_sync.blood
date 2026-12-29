@@ -3,6 +3,7 @@ namespace state
 /// Process every completed receipt for the current host epoch. Generated state
 /// publishes only when it still matches the active generation and selection.
 pub fn PullRequests.update(mut p: PullRequests, mut c: Connection) {
+    let invalidated=c.take_forge_activity()
     if !pr_current_owner(p,c) {
         if p.open && pr_matches_owner(p,c) && !p.host.is_empty() {
             if c.phase!=.Live {p.check_due=0;return}
@@ -24,6 +25,9 @@ pub fn PullRequests.update(mut p: PullRequests, mut c: Connection) {
     }
     if !p.open {return}
     if c.phase!=.Live {p.check_due=0;return}
+    if invalidated.all || (invalidated.entries.any {notice=>
+        p.projects.any {project=>project.id==notice.project}
+    }) {p.forge_dirty=true}
     let list_changed = false
     let i = 0u64
     while i < p.list_pending.len() {
@@ -70,6 +74,13 @@ pub fn PullRequests.update(mut p: PullRequests, mut c: Connection) {
     update_review_focus(mut p,mut c)
     p.update_checkout(mut c)
     p.update_checks(c)
+    // Keep at most one trailing reread. Never replace a pending write,
+    // a user's unsent review, or accept a head directly from the hint.
+    if p.forge_dirty && !p.loading && p.list_pending.is_empty() && p.action.is_none() &&
+        !p.loading_detail && p.detail_pending.is_empty() {
+        p.forge_dirty=false
+        let _=p.refresh_list(mut c)
+    }
 }
 
 // ---- UI state helpers (kept in state so views stay declarative) ----

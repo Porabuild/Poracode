@@ -162,6 +162,10 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             s.agent_seq = seq
             s.refresh_picker()?
         }
+        // Safe-parse these optional broadcasts independently. As in the
+        // renderer, a malformed hint is ignored without losing the cursor.
+        "remote-forge-activity"=>s.forge_event(event)
+        "remote-user-notification"=>s.notice_event(event,seq)
         "remote-git-summaries" => {
             s.workspace.summaries = protocol.summaries(event.field("summaries")?)?
             s.workspace.git_summaries = protocol.field_json(event, "summaries")?

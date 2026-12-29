@@ -61,6 +61,8 @@ pub fn Model.deadline(s:Model) -> u64 {
     let run=s.workflow.deadline()
     let terminal=s.connection.terminal_deadline()
     if terminal!=0 && (run==0 || terminal<run) {run=terminal}
+    let notification=s.notices.deadline()
+    if notification!=0 && (run==0 || notification<run) {run=notification}
     let clock=s.terminal_hub.next_wakeup()
     if clock!=0 && (run==0 || clock<run) {run=clock}
     let news=s.news.deadline()
@@ -96,6 +98,7 @@ pub fn Model.tick_reads(mut s:Model, now:u64) {
     s.connection.advance(now)
     if (try s.connection.tick_terminals()).is_err() {s.invalid=true}
     s.terminal_hub.advance(mut s.connection,now)
+    s.notices.tick(now)
     s.news.tick(now)
     s.reconcile_ports()
     s.update_usage_prefs()

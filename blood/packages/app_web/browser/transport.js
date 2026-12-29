@@ -1,5 +1,6 @@
 import { jsonFiles, applyTheme } from "./themes.js";
 import { selectedFiles } from "./files.js";
+import { liveNotifications } from "./live-notifications.js";
 import { performPortAction } from "./port-actions.js";
 import { dictation } from "./dictation.js";
 import { panelStorage } from "./panel-storage.js";
@@ -427,6 +428,17 @@ export function bridge(exports, handle, guard, reserve) {
     catalog(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_catalog(handle, ptr, n));
     },
+    noticePolicy(policy) {
+      guard(() => exports.poracode_notice_policy(handle, policy));
+    },
+    noticeEffect() {
+      if (!guard(() => exports.poracode_notice_effect(handle, 0, 0))) return null;
+      const text = readText(exports.poracode_notice_effect, 2 * 1024 * 1024);
+      return text ? JSON.parse(text) : null;
+    },
+    noticeAction(id, mode) {
+      return !!guard(() => exports.poracode_notice_action(handle, BigInt(id), mode));
+    },
     notificationTarget(id) {
       return transfer(encoder.encode(id), (ptr, n) =>
         exports.poracode_notification_thread(handle, ptr, n),
@@ -722,9 +734,12 @@ export async function transport(port, redraw, options) {
   let failures = 0;
   const active = new Set();
 
+  const notices = liveNotifications(port, redraw);
   function send(req, code, bytes = new Uint8Array()) {
     if (closed || req.epoch !== epoch) return;
+    if (req.method === "WS") notices.prepare();
     const accepted = port.receive(req, code, bytes);
+    notices.drain();
     if (!accepted && socket && !port.holdsStream(epoch, streamSerial)) stopSocket();
     redraw();
     return accepted;
@@ -1109,6 +1124,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      notices.close();
       navigation.close();
       push.close();
       voice.close();

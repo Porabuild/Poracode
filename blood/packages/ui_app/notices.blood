@@ -1,0 +1,46 @@
+namespace ui_app
+
+/// Observe host signals only on the owner that supplied them. Native and
+/// browser delivery get a one-use ticket, never a project path or token.
+pub fn Model.update_notices(mut s:Model) {
+    let primary=s.surface!=.ChatSidebar
+    let ctx=state.NoticeContext {primary,browser:s.surface==.Browser}
+    let active:view str=if s.page==.Conversation {s.connection.timeline.thread} else {""}
+    s.notices.consume(mut s.connection,s.prefs.local,s.catalog,ctx,active)
+}
+
+pub fn Model.open_notice(mut s:Model,id:u64) -> bool {
+    if s.quick_drawing || !s.notices.can_open(s.connection,id) || s.surface==.ChatSidebar {return false}
+    if s.explorer.session.active() {
+        s.editor_action(.Back {small:false})
+        if s.explorer.session.active() {return false}
+    }
+    let .Some(thread)=s.notices.take_target(s.connection,id) else {return false}
+    let .Some(index)=s.connection.workspace.threads.find_index {row=>row.id==thread} else {return false}
+    s.close_navigation()
+    let _=state.mobile_pages_close(mut s.mobile_pages)
+    s.conversation(index)
+    s.page==.Conversation && s.connection.timeline.thread==thread
+}
+
+fn notice_region(s:Model,mut v:ui.View<Msg>) {
+    if s.notices.foreground.is_empty() || s.connection.phase!=.Live {return}
+    let t=page_theme(s)
+    let w=std.f32.clamp(v.width()-32.0,1.0,380.0)
+    v.col("notices",ui.Box {h:.Fill,align:.End,justify:.End,pad:ui.Insets.all(16.0),
+        style:v.style(ui.Style {overlay:true,blocks_input:false})}) {mut v=>
+        v.col("messages",ui.Box {w:.Fixed(w),h:.Fill,justify:.End,gap:8.0}) {mut v=>
+            for notice in s.notices.foreground {
+                let id=notice.id
+                let color:hero.core.Color=match notice.category {
+                    "done"=>.Success
+                    "needsAttention"=>.Warning
+                    _=>.Danger
+                }
+                action_toast(mut v,hero.Toast {
+                    key:"alert-$id",title:notice.title.clone(),detail:notice.description.clone(),color
+                },t,notice.announcement,.OpenNotice(id),.DismissNotice(id))
+            }
+        }
+    }
+}

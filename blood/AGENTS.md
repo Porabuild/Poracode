@@ -11,6 +11,8 @@
 - Derive settings ownership with `node blood/scripts/settings-keys.mjs --write`. Never infer host write permission from the wider read schema or publish private device keys.
 - Match the composer's actual shell and its nested control surfaces. Require the exact disabled icon ink, independent pointer and keyboard states and the matching bundled faces in all native and web captures.
 - Retain a checkpoint when truncating a transcript. Rebaseline on a missing checkpoint and discard continuations issued for the old history.
+- Replay data without redisplaying notifications. Bind live notice clicks and repository invalidations to the active socket and host, and suppress duplicate browser push delivery.
+- Keep window workspace IDs out of project creation commands sent to paired machines.
 - Fence terminal watches by host, connection and generation. Only the authoritative live suffix may answer VT queries, and a failed write must never replay input.
 - Inventory actual test registrations, including parameterized callbacks and fixture aliases. Never promote a view or component while a suite in its renderer domain is incomplete.
 - Require the independent RGB, strict-ui, render-tolerant, token and interaction state reports for the six kit contexts. Verify geometry and reachability and never copy reference defects.

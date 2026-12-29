@@ -1,0 +1,89 @@
+namespace state
+
+test "notification body actions and dismissals expire precisely and cannot route through a replacement owner" {
+    let c=signal_connection()
+    c.advance(500)
+    let n=Notices {}
+    let catalog=Catalog.source()
+    signal_in(mut c,31,SIGNAL_TEST_NOTICE)?
+    n.consume(mut c,"{}",catalog,NoticeContext {},"")
+    assert n.foreground.len()==1 && n.deadline()==6500
+    assert n.foreground[0].title=="Thread" && n.foreground[0].description=="Finished · Repo"
+    let ticket=n.foreground[0].id
+    let .Some(sound)=n.take_effect(c) else {assert false;return}
+    assert sound.sound && sound.id==0 && n.take_effect(c).is_none()
+    n.tick(6499)
+    assert n.foreground.len()==1
+    assert n.take_target(c,ticket)==.Some("thread-1") && n.take_target(c,ticket).is_none()
+    assert n.foreground.is_empty() && n.deadline()==0
+    signal_in(mut c,32,SIGNAL_TEST_NOTICE)?
+    n.consume(mut c,r#"{"notificationSound":false}"#,catalog,NoticeContext {},"")
+    assert n.take_effect(c).is_none() && n.foreground.len()==1
+    let stale=n.foreground[0].id
+    n.dismiss(ticket)
+    assert n.foreground.len()==1 && stale!=ticket
+    n.tick(6500)
+    assert n.foreground.is_empty() && n.deadline()==0 && n.take_target(c,stale).is_none()
+    n.focused=false
+    n.available=true
+    signal_in(mut c,33,SIGNAL_TEST_NOTICE)?
+    n.consume(mut c,"{}",catalog,NoticeContext {browser:true},"thread-1")
+    let .Some(effect)=n.take_effect(c) else {assert false;return}
+    assert effect.id>stale && effect.title=="Repo" && effect.body=="Thread\nFinished · Waiting for your input"
+    assert n.foreground.is_empty() && n.current(c,effect.id)
+    c.host_id="another"
+    assert !n.current(c,effect.id) && n.take_target(c,effect.id).is_none()
+    n.consume(mut c,"{}",catalog,NoticeContext {},"")
+    c.host_id="host"
+    assert !n.current(c,effect.id)
+}
+
+test "background push and a terminal parser opt-out suppress delivery even after a live reconnect" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    c.scopes=protocol.ALL_SCOPES
+    c.socket=81
+    c.epoch=5
+    c.cursor=30
+    let raw=SIGNAL_TEST_NOTICE.replace("thread-1",c.workspace.threads[0].id)
+    c.workspace.threads[0].raw=r#"{"threadStatusSource":"terminal_parse"}"#
+    let n=Notices {focused:false,available:true}
+    let catalog=Catalog.source()
+    signal_in(mut c,31,raw)?
+    n.consume(mut c,r#"{"notifyL2Cli":false}"#,catalog,NoticeContext {browser:true},"")
+    assert n.take_effect(c).is_none()
+    signal_in(mut c,32,raw)?
+    n.push_active=true
+    n.consume(mut c,"{}",catalog,NoticeContext {browser:true},"")
+    assert n.take_effect(c).is_none()
+    n.push_active=false
+    signal_in(mut c,33,raw)?
+    n.consume(mut c,"{}",catalog,NoticeContext {browser:true},"")
+    assert n.take_effect(c).is_some()
+    c.reconnect(false)?
+    n.consume(mut c,"{}",catalog,NoticeContext {browser:true},"")
+    assert n.take_effect(c).is_none() && n.foreground.is_empty()
+}
+
+test "forge activity coalesces behind a pending read and ignores unrelated repositories without changing the owner" {
+    let c=provide {std.sys.Host} {pullreq_conn()?}
+    let p=open_default(mut c)
+    let .Some(first)=c.take() else {assert false;return}
+    let name=protocol.call_name(first.body)?
+    let epoch=c.epoch
+    let socket=c.socket
+    let relevant=SIGNAL_TEST_FORGE.replace("project-1","project-fixture-001")
+    for _i in 0..3u64 {
+        assert c.apply(std.json.Cursor.new(relevant),c.cursor)?
+        p.update(mut c)
+    }
+    assert c.queue.is_empty() && c.take().is_none()
+    assert accepted(mut c,first,200,list_reply([]))
+    p.update(mut c)
+    let .Some(again)=c.take() else {assert false;return}
+    assert again.epoch==epoch && protocol.call_name(again.body)?==name
+    assert accepted(mut c,again,200,list_reply([]))
+    p.update(mut c)
+    assert c.apply(std.json.Cursor.new(SIGNAL_TEST_FORGE),c.cursor)?
+    p.update(mut c)
+    assert c.take().is_none() && c.socket==socket && c.epoch==epoch && !p.loading
+}

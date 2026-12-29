@@ -1,0 +1,40 @@
+namespace app_web
+
+/// Current window policy comes from this browser. No host message can
+/// opt into notifications, select a hidden tab or enter notification code.
+@export("poracode_notice_policy")
+pub fn notice_policy(handle:u64,flags:u32) {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return}
+    defer {std.hot.box_put<State>(handle,move s)}
+    s.model.notices.focused=(flags & 1u32)!=0
+    s.model.notices.available=(flags & 2u32)!=0
+    s.model.notices.push_active=(flags & 4u32)!=0
+}
+
+@export("poracode_notice_effect")
+pub fn notice_effect(handle:u64,mut out:[u8])->u32 {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || !s.model.notices.has_effect(s.model.connection) {return 0}
+    if out.is_empty() {return 1}
+    let .Some(effect)=s.model.notices.take_effect(s.model.connection) else {return 0}
+    let data=std.json.encode(effect)
+    if data.len()>out.len() {s.model.notices.dismiss(effect.id);return 0}
+    for i in 0..data.len() {out[i]=data.byte(i)}
+    data.len().to_u32()
+}
+
+@export("poracode_notice_action")
+pub fn notice_action(handle:u64,id:u64,mode:u32)->bool {
+    let .Some(s)=std.hot.try_box_take<State>(handle) else {return false}
+    defer {std.hot.box_put<State>(handle,move s)}
+    if s.model.surface!=.Browser || !s.model.notices.current(s.model.connection,id) {return false}
+    if mode==0 {return true}
+    if mode==1 {
+        let changed=s.model.open_notice(id)
+        invalidate_frame(mut s)
+        return changed
+    }
+    s.model.notices.dismiss(id)
+    false
+}

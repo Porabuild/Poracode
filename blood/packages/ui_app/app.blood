@@ -4,6 +4,8 @@ namespace ui_app
 pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
+    DismissNotice {id:u64}
+    OpenNotice {id:u64}
     HoldButton {owner:ui.Id}
     LockedDialog
     QueryField {field:QueryField,edit:SearchChange}
@@ -148,6 +150,7 @@ pub struct Model {
     pub surface: Surface
     pub page: Page = .Start
     pub deferred_thread:Option<state.ThreadActivation> = .None
+    pub notices:state.Notices=state.Notices.new()
     pub notification_link:state.NotificationTarget=state.NotificationTarget.new()
     pub fork: state.Fork = state.Fork {}
     pub explorer: Explorer = Explorer {}
@@ -291,6 +294,7 @@ impl ui.App<Msg> for Model {
         if s.connection.phase == .Live || s.connection.revision > 0 {
             v.stack("surface", ui.Box { h: .Fill }) { mut v =>
                 workspace(s, mut v)
+                notice_region(s,mut v)
                 if s.surface==.Browser && s.push.visible {notification_prompt(s,mut v)}
             }
             return
@@ -383,6 +387,8 @@ impl ui.App<Msg> for Model {
         }
         match msg {
             .HoldButton {..} | .LockedDialog=>()
+            .DismissNotice(id)=>s.notices.dismiss(id)
+            .OpenNotice(id)=>if s.open_notice(id) {cmds.focus(s.prompt_id())}
             .QueryField {field,edit}=>{
                 edit.focus(mut cmds)
                 match field {

@@ -120,6 +120,7 @@ def web():
             name = f"{font}-Variable.woff2"
             shutil.copyfile(REPO / "src/renderer/fonts" / name, stage / name)
         shutil.copyfile(REPO / "build/icon.png", stage / "icon.png")
+        shutil.copyfile(REPO / "public/notification.mp3", stage / "notification.mp3")
         for asset in (ROOT / "packages/app_web/browser").iterdir():
             if asset.is_file():
                 shutil.copyfile(asset, stage / asset.name)

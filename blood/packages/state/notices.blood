@@ -1,0 +1,150 @@
+namespace state
+
+/// A delivery stays bound to its authenticated connection. The OS or a
+/// browser receives a one-time numeric handle instead of a thread id.
+pub struct NoticePresentation {
+    pub id:u64=0
+    pub thread:str=""
+    pub category:str=""
+    pub title:str=""
+    pub description:str=""
+    pub announcement:str=""
+    pub expires:u64=0
+}
+
+@derive(std.Json)
+pub struct NoticeEffect {
+    pub id:u64=0
+    pub title:str=""
+    pub body:str=""
+    pub sound:bool=false
+}
+
+pub struct Notices {
+    pub revision:u64=0
+    pub focused:bool=true
+    pub available:bool=false
+    pub push_active:bool=false
+    pub foreground:Vec<NoticePresentation>=[]
+    priv owner:Option<CatalogAuthority> = .None
+    priv next:u64=0
+    priv effects:Vec<NoticeEffect>=[]
+    priv actions:Vec<NoticePresentation>=[]
+    priv serial:u64=0
+}
+
+pub fn Notices.new()->Notices {Notices {}}
+
+priv fn Notices.owns(n:Notices,c:Connection)->bool {
+    if n.owner is .Some(bound) {return bound.matches(c) && n.serial==c.socket && c.socket!=0}
+    false
+}
+
+fn Notices.reset(mut n:Notices) {
+    if n.owner.is_none() {return}
+    n.owner=.None
+    n.serial=0
+    n.foreground.clear()
+    n.actions.clear()
+    n.effects.clear()
+    n.revision+=1
+}
+
+pub fn Notices.deadline(n:Notices)->u64 {
+    if n.foreground.is_empty() {0} else {n.foreground[0].expires}
+}
+
+pub fn Notices.tick(mut n:Notices,now:u64) {
+    if n.foreground.is_empty() || n.foreground[0].expires>now {return}
+    n.foreground.retain {card=>card.expires>now}
+    n.revision+=1
+}
+
+pub fn Notices.dismiss(mut n:Notices,id:u64) {
+    let count=n.foreground.len()
+    n.foreground.retain {card=>card.id!=id}
+    if count!=n.foreground.len() {n.revision+=1}
+    n.actions.retain {ticket=>ticket.id!=id}
+    n.effects.retain {task=>task.id!=id}
+}
+
+pub fn Notices.current(n:Notices,c:Connection,id:u64)->bool {
+    n.owns(c) && c.phase==.Live && (n.actions.any {item=>item.id==id})
+}
+
+pub fn Notices.can_open(n:Notices,c:Connection,id:u64) -> bool {
+    if !n.owns(c) || c.phase!=.Live {return false}
+    n.current(c,id) || (n.foreground.any {card=>card.id==id && c.clock()<card.expires})
+}
+
+pub fn Notices.take_target(mut n:Notices,c:Connection,id:u64) -> Option<str> {
+    if !n.owns(c) || c.phase!=.Live {return .None}
+    let thread=for card in n.foreground {
+        if card.id==id && c.clock()<card.expires {break card.thread.clone()}
+    } else {
+        for ticket in n.actions {
+            if ticket.id==id {break ticket.thread.clone()}
+        } else {""}
+    }
+    n.dismiss(id)
+    if thread.is_empty() {.None} else {.Some(move thread)}
+}
+
+pub fn Notices.has_effect(n:Notices,c:Connection)->bool {
+    !n.effects.is_empty() && c.phase==.Live && n.owns(c)
+}
+
+pub fn Notices.take_effect(mut n:Notices,c:Connection) -> Option<NoticeEffect> {
+    if !n.has_effect(c) {return .None}
+    n.effects.try_remove(0)
+}
+
+
+priv fn Notices.push(mut n:Notices,c:Connection,notice:protocol.UserNotice,target:NoticeTarget,catalog:Catalog,sound:bool) {
+    if target==.Ignore {return}
+    if !n.owns(c) {
+        n.reset()
+        n.owner=.Some(CatalogAuthority.capture(c))
+        n.serial=c.socket
+    }
+    n.next+=1
+    let id=n.next
+    let data=notice_copy(notice,target,catalog)
+    n.revision+=1
+    if n.effects.len()>=64 {let _=n.effects.try_remove(0)}
+    if target==.Toast {
+        if n.foreground.len()>=3 {let _=n.foreground.try_remove(0)}
+        let announcement=if data.description.is_empty() {data.title.clone()} else {"${data.title} · ${data.description}"}
+        n.foreground.push(NoticePresentation {
+            id,announcement,thread:notice.thread.clone(),category:notice.category.clone(),title:move data.title,
+            description:move data.description,expires:c.clock().saturating_add(6000u64)
+        })
+        if sound {n.effects.push(NoticeEffect {sound:true})}
+        return
+    }
+    if n.actions.len()>=64 {let _=n.actions.try_remove(0)}
+    n.actions.push(NoticePresentation {id,thread:notice.thread.clone()})
+    n.effects.push(NoticeEffect {id,title:move data.title,body:move data.description,sound})
+}
+
+/// Current app view and local device settings are the presentation policy.
+/// No thread title, body or project name goes into telemetry or storage.
+pub fn Notices.consume(mut n:Notices,mut c:Connection,local:str,catalog:Catalog,ctx:NoticeContext,active_thread:str) {
+    if n.owner.is_some() && (!n.owns(c) || (c.phase!=.Live && c.phase!=.Pairing)) {n.reset()}
+    n.tick(c.clock())
+    if c.phase!=.Live {return}
+    while c.take_notice() is .Some(entry) {
+        let local_policy=notification_prefs_view(local)
+        let parsed=for row in c.workspace.threads {
+            if row.id==entry.thread {
+                break (std.json.Cursor.new(row.raw).str_or("threadStatusSource","")??"")=="terminal_parse"
+            }
+        } else {false}
+        let audience=NoticeContext {
+            focused:n.focused,can_notify:n.available,installed_push:n.push_active,
+            terminal_parse:parsed,active:active_thread==entry.thread,..ctx
+        }
+        let target=notice_target(local_policy,entry,audience)
+        n.push(c,entry,target,catalog,local_policy.sound)
+    }
+}

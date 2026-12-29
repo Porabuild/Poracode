@@ -233,3 +233,22 @@ fn dialog_field(mut v:ui.View<Msg>,key:str,title:view str,t:hero.theme.Theme,bod
         body(mut v)
     }
 }
+
+// UPSTREAM(bloodheroui/action-toast): Give a toast body its own named, keyboard-accessible press target.
+/// Keep the announcement and dismiss control independent. The button
+/// covers the icon and the whole message, and excludes the dismiss lane.
+fn action_toast(mut v:ui.View<Msg>,notice:hero.Toast,t:hero.theme.Theme,
+    announcement:str,move open:Msg,move dismiss:Msg) {
+    v.stack(notice.key,ui.Box {w:.Fill}) {mut v=>
+        hero.toast(mut v,hero.Toast {key:"card",title:notice.title.clone(),detail:notice.detail.clone(),color:notice.color},t,move dismiss)
+        v.row("press",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets {right:50.0}}) {mut v=>
+            let clear=ui.Color.clear()
+            let style=v.style(ui.Style {
+                color:.Some(clear),bg:.Some(clear),hover_bg:.Some(clear),pressed_bg:.Some(clear),
+                pad:ui.Insets.zero(),radius:t.radius
+            })
+            v.button_box("body",announcement,.Fill,.Fill,style,move open)
+            v.describe_live_polite()
+        }
+    }
+}

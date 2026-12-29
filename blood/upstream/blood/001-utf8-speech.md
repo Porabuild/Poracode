@@ -24,6 +24,7 @@ Decode each validated byte slice as UTF-8 once. Retain the bounds check and use 
 
 <!-- sites -->
 
+- [`packages/ui_app/notices_tests.blood`](../../packages/ui_app/notices_tests.blood) — Check the published notification label including its middle dots.
 - [`packages/ui_app/pullreq_checks_tests.blood`](../../packages/ui_app/pullreq_checks_tests.blood) — review_text reads the committed semantic value for localized checks.
 - [`packages/ui_app/terminal_prefs_tests.blood`](../../packages/ui_app/terminal_prefs_tests.blood) — Unavailable font tests preserve the em dash in the selected value.
 - [`packages/ui_app/tool_rows_tests.blood`](../../packages/ui_app/tool_rows_tests.blood) — Tool summary checks the middle dot in the packed control tree.

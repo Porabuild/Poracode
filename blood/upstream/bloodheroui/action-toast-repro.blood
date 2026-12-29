@@ -1,0 +1,33 @@
+namespace hero
+
+priv struct ToastIntentProbe {
+    received:u64=0
+}
+
+impl ui.App<u64> for ToastIntentProbe {
+    fn draw(_s:ToastIntentProbe,mut v:ui.View<u64>) {
+        action_toast(mut v,Toast {key:"alert",title:"Thread",detail:"Finished · Repo"},
+            hero.theme.Theme.dark(),"Thread · Finished · Repo",1,2)
+    }
+    fn on(mut s:ToastIntentProbe,event:u64,mut _cmds:ui.Cmds<u64>) {s.received=event}
+}
+
+test "toast body activation and dismiss use distinct accessible buttons" {
+    let h=hero.scene.Harness.open<ToastIntentProbe,u64>(ToastIntentProbe {},380.0,164.0,true)
+    h.redraw()
+    let _=h.settle(360)
+    let .Some(node)=h.scene.a11y.node(hero.scene.id("alert/press/body")) else {assert false;return}
+    let at=node.label_at.to_u64()
+    let bytes=h.scene.a11y.curr.name_bytes()
+    assert std.text.from_utf8_slice(bytes[at..at+node.label_len.to_u64()])?=="Thread · Finished · Repo"
+    assert h.click("alert/press/body")
+    h.redraw()
+    assert h.model.received==1
+    assert h.click("alert/card/close/action")
+    h.redraw()
+    assert h.model.received==2
+    h.input(.Focus(hero.scene.id("alert/press/body")))
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.received==1
+}

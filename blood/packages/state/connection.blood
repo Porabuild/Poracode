@@ -80,6 +80,7 @@ pub struct Connection {
     // A snapshot, its final catalog page and a bounded acknowledgement can
     // all update projects at the same stream cursor.
     priv project_generation: u64 = 0
+    priv signals:HostSignals=HostSignals {}
     priv schedules_seq:u64=0
     priv schedule_notice:Option<str> = .None
     priv thread_seq: u64 = 0
@@ -553,6 +554,7 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
             pane.tape.input.finish(serial, false)
         }
     }
+    s.signals=HostSignals {}
     s.frames.clear()
     s.frame_bytes = 0
     s.mirror.suspend()
@@ -575,6 +577,7 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
 }
 
 priv fn Connection.reset_restart_state(mut s: Connection) {
+    s.signals=HostSignals {}
     let thread = s.timeline.thread.clone()
     let nonce = s.nonce.clone()
     s.timeline = Timeline.new(thread, nonce)
@@ -594,6 +597,7 @@ priv fn Connection.reset_restart_state(mut s: Connection) {
 }
 
 priv fn Connection.reset_history_pending(mut s: Connection) {
+    s.signals=HostSignals {}
     s.history_read = 0
     s.history_opened = 0
     s.history_prompt_changed = false

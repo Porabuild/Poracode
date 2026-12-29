@@ -385,12 +385,13 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         let port_revision=model.ports.revision
         let recording_seconds=model.voice.elapsed
         let pre_tick=model.pullreq.revision
+        let prior_notices=model.notices.revision
         let copy_due=model.profile.copied_until
         let news=model.news.revision
         let now=std.sys.Clock.now()/1000000
         model.tick_reads(now)
         let _=model.sync_news(scene.slab.v.vw,now)
-        if news!=model.news.revision {scene.invalidate()}
+        if prior_notices!=model.notices.revision || news!=model.news.revision {scene.invalidate()}
         if port_revision!=model.ports.revision || recording_seconds!=model.voice.elapsed || pre_tick!=model.pullreq.revision || copy_due!=model.profile.copied_until {scene.invalidate()}
         if quick_window_pump(mut quick,mut sh,mut model,changed,files,jobs) {scene.invalidate()}
         if speech_reconcile(mut model,mut quick,source,speech,recorder) {scene.invalidate()}
