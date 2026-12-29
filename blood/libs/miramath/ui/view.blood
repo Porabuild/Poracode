@@ -24,23 +24,6 @@ priv fn font_face(theme: Theme, face: u32) -> u8 {
     ui.FACE_REGULAR
 }
 
-/// Replay scalable line and cubic commands on any Blood canvas.
-pub fn paths(mut ctx: ui.canvas.Ctx, formula: miramath.Formula, theme: Theme) {
-    let em = theme.em
-    for cmd in formula.commands() {
-        if cmd.kind != miramath.LINE && cmd.kind != miramath.CUBIC { continue }
-        let a = ui.canvas.Pt { x: cmd.x * em, y: cmd.y * em }
-        let b = ui.canvas.Pt { x: cmd.w * em, y: cmd.h * em }
-        let pen = ui.canvas.StrokeStyle { width: cmd.em * em, ink: color(theme, cmd.rgba) }
-        if cmd.kind == miramath.LINE { ctx.line(a, b, pen) }
-        else {
-            let c = ui.canvas.Pt { x: cmd.u * em, y: cmd.v * em }
-            let d = ui.canvas.Pt { x: cmd.s * em, y: cmd.t * em }
-            ctx.cubic_bezier(a, c, d, b, pen)
-        }
-    }
-}
-
 /// Place one formula. The group owns the accessible source string and
 /// hit region. All primitive coordinates share the same top-left origin.
 pub fn equation<Msg>(mut v: ui.View<Msg>, key: str, formula: miramath.Formula,
@@ -72,8 +55,8 @@ pub fn equation<Msg>(mut v: ui.View<Msg>, key: str, formula: miramath.Formula,
         } else { ink_paths = true }
     }
     if ink_paths {
-        v.canvas_static("paths", size) { mut ctx => paths(mut ctx, formula, theme) }
+        draw_paths(mut v, formula, size, theme)
     }
     v.end(move stack)
-    v.describe(0, label)
+    v.describe_image(label)
 }

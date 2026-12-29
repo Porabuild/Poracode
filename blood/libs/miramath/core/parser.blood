@@ -23,6 +23,13 @@ priv fn sequence(mut p: Parser, mut t: [Node], initial: Style, stop: Stop) -> u6
     loop {
         if !s.literal { skip(mut p) }
         if stopping(p, stop) { break }
+        if peek(p) == '\\' && (control(p, "rm") || control(p, "bf") || control(p, "cal")) {
+            p.pos += 1
+            let name = word(mut p)?
+            s.font = match name { "bf" => BOLD, "cal" => CAL, _ => MAIN }
+            skip(mut p)
+            continue
+        }
         if control(p, "color") {
             p.pos += 6
             s.color = ink(braced_name(mut p)?)?
@@ -40,18 +47,22 @@ priv fn sequence(mut p: Parser, mut t: [Node], initial: Style, stop: Stop) -> u6
             }
             continue
         }
+        let start = p.pos
         let base = atom(mut p, mut t, s)?
-        let id = if s.literal { base } else { scripts(mut p, mut t, base, s)? }
+        let id = if s.literal { base } else {
+            let limits = uses_limits(t[base], s, p.src[start..p.pos])
+            scripts(mut p, mut t, base, s, limits)?
+        }
         link(mut list, mut t, id)
     }
-    let n = hbox(mut t, list.first, s)
+    let n = hbox(mut t, list.first, initial)
     alloc(mut p, mut t, n)?
 }
 
-priv fn scripts(mut p: Parser, mut t: [Node], base: u64, s: Style) -> u64 fails { Error } {
+priv fn scripts(mut p: Parser, mut t: [Node], base: u64, s: Style, use_limits: bool) -> u64 fails { Error } {
     let sup = 0u64
     let sub = 0u64
-    let limits = uses_limits(t[base], s)
+    let limits = use_limits
     loop {
         skip(mut p)
         if consume(mut p, '^') {
@@ -68,6 +79,11 @@ priv fn scripts(mut p: Parser, mut t: [Node], base: u64, s: Style) -> u64 fails 
                 let prime = alloc(mut p, mut t, glyph(style, symbol(0x2032, ORD, MAIN)))?
                 link(mut primes, mut t, prime)
                 if !consume(mut p, 39) { break }
+            }
+            skip(mut p)
+            if consume(mut p, '^') {
+                let exponent = atom(mut p, mut t, style)?
+                link(mut primes, mut t, exponent)
             }
             let box = hbox(mut t, primes.first, style)
             sup = alloc(mut p, mut t, box)?

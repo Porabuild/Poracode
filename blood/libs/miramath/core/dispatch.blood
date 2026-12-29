@@ -52,37 +52,25 @@ priv fn command(mut p: Parser, mut t: [Node], s: Style, name: str) -> u64 fails 
         let literal = name.starts_with("text") || name == "mbox" || name == "operatorname" || name == "emph"
         skip(mut p)
         let starred = name == "operatorname" && consume(mut p, '*')
+        if starred { skip(mut p) }
         let body = atom(mut p, mut t, Style { font, literal, ..s })?
         if literal {
             if t[body].kind == ROW { t[body].kind = TEXT }
             if name == "operatorname" {
-                t[body].atom = OP
-                if starred { t[body].code = 1 }
+                return named_box(mut p, mut t, body, starred)?
             }
         }
         return body
     }
-    if name == "pmod" {
-        let pad = if s.step == 0 { 1.0f32 } else { 8.0f32 / 18.0 }
-        let label = text_box(mut p, mut t, Style { literal: true, font: MAIN, ..s }, "(mod")?
-        let body = atom(mut p, mut t, s)?
-        let close = alloc(mut p, mut t, glyph(s, character(41)))?
-        t[label].x = pad * scale(s)
-        t[label].next = body
-        t[body].x = t[label].x + t[label].width + scale(s) / 3.0
-        t[body].next = close
-        t[close].x = t[body].x + t[body].width
-        let box = Node { first: label }
-        place(mut box, t[label])
-        place(mut box, t[body])
-        place(mut box, t[close])
-        return alloc(mut p, mut t, box)?
+    if name == "bmod" || name == "mod" || name == "pmod" || name == "pod" {
+        return modulo(mut p, mut t, s, name)?
     }
     if named_operator(name) {
         let body = text_box(mut p, mut t, Style { literal: true, font: MAIN, ..s }, name)?
-        t[body].atom = OP
-        if centered_limits(name) { t[body].code = 1 }
-        return body
+        return named_box(mut p, mut t, body, centered_limits(name))?
+    }
+    if name == "smallint" {
+        return operator_box(mut p, mut t, Style { step: std.num.max(s.step, 1), ..s }, symbol(8747, OP, MAIN))?
     }
     let sym = alias(name)
     if name == "iff" || name == "implies" || name == "impliedby" {
@@ -111,8 +99,11 @@ priv fn command(mut p: Parser, mut t: [Node], s: Style, name: str) -> u64 fails 
 
     // Unknown commands are inert and individually visible, as in nonthrowing
     // mode. Never expand definitions, open links or fetch external assets.
-    if name == "def" || name == "gdef" || name == "newcommand" || name == "renewcommand" ||
-        name == "providecommand" || name == "let" || name == "csname" { fail .Syntax }
+    match name {
+        "def" | "gdef" | "edef" | "xdef" | "newcommand" | "renewcommand" |
+        "providecommand" | "let" | "futurelet" | "csname" => fail .Syntax
+        _ => {}
+    }
     p.unsupported = true
     let literal = Style { literal: true, color: ERROR_COLOR, font: MAIN, ..s }
     text_box(mut p, mut t, literal, name, true)?

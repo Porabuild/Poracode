@@ -29,7 +29,19 @@ try {
   assert.equal(result.commands.filter((c) => c.kind === 2).length, 2);
   assert.equal(result.commands.filter((c) => c.kind === 3).length, 3);
   assert.ok(sentinel.subarray(size * bytes).every((c) => c === 0xa5));
-  compare(Buffer.from(sentinel.subarray(0, size * bytes)));
+  const original = Buffer.from(sentinel.subarray(0, size * bytes));
+  const grid = "\\begin{array}{::::::::::::::::c}" + "x\\\\".repeat(9) + "x\\end{array}";
+  const length = load(grid);
+  const minimum = api.miramath_capacity(length);
+  const count = api.miramath_layout(input, length, 0, tree, minimum, out, cap * 4);
+  assert.ok(count > 600 && count <= 4 * minimum);
+  const exact = Buffer.from(new Uint8Array(api.memory.buffer, out, count * bytes));
+  const warm = m.draw(grid);
+  assert.equal(warm.len, count);
+  assert.equal(warm.status, 0);
+  assert.ok(warm.commands.every((c) => c.kind !== 2 || (c.h > 0 && c.h <= 0.16)));
+  assert.deepEqual(Buffer.from(new Uint8Array(api.memory.buffer, out, count * bytes)), exact);
+  compare(Buffer.concat([original, exact]));
 } finally {
   m.close();
 }

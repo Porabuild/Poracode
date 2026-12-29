@@ -3,7 +3,6 @@ namespace miramath
 /// The parser accepts at most this many UTF-8 bytes per formula.
 pub const MAX_BYTES: u64 = 16_384
 priv const MAX_DEPTH: u32 = 48
-priv const MAX_COLUMNS: u64 = 64
 priv const MAX_ROWS: u64 = 256
 
 // Stable display-list opcodes. Coordinates are in em, y grows downward.
@@ -129,16 +128,24 @@ priv enum Error { Syntax, Limit }
 @derive(Copy)
 priv struct Parser {
     src: [u8]
+    budget: u64
     pos: u64 = 0
     used: u64 = 1
+    commands: u64 = 1
     depth: u32 = 0
     unsupported: bool = false
 }
 
 priv fn alloc(mut p: Parser, mut t: [Node], n: Node) -> u64 fails { Error } {
-    if p.used >= t.len() { fail .Limit }
+    if p.used >= p.budget { fail .Limit }
     let at = p.used
     p.used += 1
+    // Count primitives while creating them. Container nodes can be
+    // reclassified (e.g. row to text) but never turn into primitives.
+    if n.kind == GLYPH || n.kind == RULE { p.commands += 1 }
+    else if n.kind == STRETCH {
+        p.commands += path_count(n)
+    }
     t[at] = n
     at
 }

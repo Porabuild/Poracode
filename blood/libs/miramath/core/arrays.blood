@@ -7,15 +7,16 @@ priv fn array(mut p: Parser, mut t: [Node], s: Style) -> u64 fails { Error } {
     let cases = name == "cases" || name == "dcases"
     let aligned = name == "aligned" || name == "align" || name == "align*"
     let small = name == "smallmatrix"
-    let array_spec = if name == "array" { braced_name(mut p)? } else { "" }
+    let explicit = name == "array" || name == "darray"
+    let tracks = [Column {}; 64]
+    let spec = if explicit { preamble(mut p, tracks.len())? } else { Preamble {} }
     if !cases && !aligned && !small && name != "matrix" && name != "pmatrix" &&
         name != "bmatrix" && name != "Bmatrix" && name != "vmatrix" &&
-        name != "Vmatrix" && name != "gathered" && name != "array" { fail .Syntax }
+        name != "Vmatrix" && name != "gathered" && !explicit { fail .Syntax }
     let style = Style {
-        step: if small { 2 } else if aligned || name == "dcases" { 0 } else { 1 },
+        step: if small { 2 } else if aligned || name == "dcases" || name == "darray" || name == "gathered" { 0 } else { 1 },
         ..s
     }
-    let widths = [0.0f32; 64]
     let rows = Chain {}
     let count = 0u64
     let columns = 0u64
@@ -28,7 +29,7 @@ priv fn array(mut p: Parser, mut t: [Node], s: Style) -> u64 fails { Error } {
         let row = Node { ascent: 0.7 * strut, descent: 0.3 * strut }
         let col = 0u64
         loop {
-            if col >= MAX_COLUMNS { fail .Limit }
+            if col >= tracks.len() { fail .Limit }
             let cell = sequence(mut p, mut t, style, .Cell)?
             link(mut cells, mut t, cell)
             // The right side in an aligned pair is implicitly preceded
@@ -40,7 +41,7 @@ priv fn array(mut p: Parser, mut t: [Node], s: Style) -> u64 fails { Error } {
                 let j = first
                 while j != 0 { t[j].x += pad; j = t[j].next }
             }
-            widths[col] = std.f32.max(widths[col], t[cell].width)
+            tracks[col].width = std.f32.max(tracks[col].width, t[cell].width)
             row.ascent = std.f32.max(row.ascent, t[cell].ascent)
             row.descent = std.f32.max(row.descent, t[cell].descent)
             col += 1
@@ -63,35 +64,10 @@ priv fn array(mut p: Parser, mut t: [Node], s: Style) -> u64 fails { Error } {
     }
     p.pos += 4
     if braced_name(mut p)? != name { fail .Syntax }
-    let gap = if small { 0.389f32 } else { 1.0f32 }
-    let width = 0.0f32
-    for i in 0..columns {
-        if i > 0 { width += if aligned { if i % 2 == 0 { 2.0f32 } else { 0.0f32 } } else { gap } }
-        width += widths[i]
-    }
     if count > 0 { total -= leading }
     let up = total * 0.5 + 0.25 * scale(s)
-    let row_id = rows.first
-    while row_id != 0 {
-        t[row_id].y -= up
-        t[row_id].width = width
-        let cell = t[row_id].first
-        let x = 0.0f32
-        let col = 0u64
-        while cell != 0 {
-            let space = widths[col] - t[cell].width
-            let align: u8 = if col < array_spec.len() { array_spec.byte(col) }
-                else if aligned && col % 2 == 0 { 'r' }
-                else if aligned || cases { 'l' } else { 'c' }
-            t[cell].x = x + (if align == 'l' { 0.0f32 } else if align == 'r' { space } else { space * 0.5 })
-            x += widths[col]
-            if aligned { x += if col % 2 == 0 { 0.0f32 } else { 2.0f32 } }
-            else { x += gap }
-            col += 1
-            cell = t[cell].next
-        }
-        row_id = t[row_id].next
-    }
+    let grid = Grid { columns, aligned, cases, small, explicit, spec, total, up, color: s.color }
+    let width = position_cells(mut p, mut t, grid, mut tracks, mut rows)?
     let id = alloc(mut p, mut t, Node {
         kind: MATRIX, first: rows.first, width, ascent: up,
         descent: std.f32.max(0.0, total - up), code: columns.to_u32()

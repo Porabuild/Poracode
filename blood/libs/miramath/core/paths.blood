@@ -22,10 +22,14 @@ priv fn curve(mut out: [Command], at: u64, n: Node, x: f32, y: f32,
     }
 }
 
-priv fn path_count(code: u32) -> u64 {
-    match code {
+priv fn path_count(n: Node) -> u64 {
+    match n.code {
+        58 => {
+            let count = std.f32.ceil(n.descent / 0.3).to_u64()
+            if count > 0 && (count-1).to_f32() * 0.3 >= n.descent { count - 1 } else { count }
+        }
         0x221a | 0x2192 | 91 | 93 => 3
-        123 | 125 => 4
+        123 | 125 | 0x222f | 0x2230 => 4
         0x5e | 0x2016 | 0x27e8 | 0x27e9 | 0x2308 | 0x2309 | 0x230a | 0x230b => 2
         _ => 1
     }
@@ -40,7 +44,23 @@ priv fn path(mut out: [Command], at: u64, n: Node, x: f32, baseline: f32) {
     let mid = (top + bot) * 0.5
     let center = (l + r) * 0.5
     let code = n.code
-    if code == 0x221a {
+    if code == 58 {
+        for j in 0..path_count(n) {
+            let from = j.to_f32() * 0.3
+            out[at + j] = Command {
+                kind: RULE, rgba: n.rgba, x, y: baseline + from,
+                w: n.width, h: std.f32.clamp(n.descent - from, 0.0, 0.16)
+            }
+        }
+    } else if code == 0x222f || code == 0x2230 {
+        // Four quarter-ellipse cubics, sharing tangent endpoints.
+        let dx = 0.55228475f32 * (r - center)
+        let dy = 0.55228475f32 * (bot - mid)
+        curve(mut out, at, n, center, top, center+dx, top, r, mid-dy, r, mid)
+        curve(mut out, at+1, n, r, mid, r, mid+dy, center+dx, bot, center, bot)
+        curve(mut out, at+2, n, center, bot, center-dx, bot, l, mid+dy, l, mid)
+        curve(mut out, at+3, n, l, mid, l, mid-dy, center-dx, top, center, top)
+    } else if code == 0x221a {
         let start = bot - 0.38f32 * n.em
         let peak = bot - 0.45f32 * n.em
         segment(mut out, at, n, l, start, l + n.width * 0.16, peak)

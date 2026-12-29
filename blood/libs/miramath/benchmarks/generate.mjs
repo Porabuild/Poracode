@@ -67,8 +67,25 @@ function table(name, type, values, n) {
   }
   return lines.concat("]");
 }
+// Removing the face from every key pays for the 95-entry direct
+// index per face. Non-ASCII lookups search only the selected face.
+const offsets = faces.map((_, face) => ids.findIndex((id) => id >>> 16 === face));
+offsets.push(ids.length);
+const ascii = new Uint16Array(faces.length * 95);
+ids.forEach((key, index) => {
+  const cp = key & 65535;
+  if (cp >= 32 && cp <= 126) ascii[(key >>> 16) * 95 + cp - 32] = index + 1;
+});
+assert.ok(ids.length < 65535 && offsets.every((offset) => offset >= 0));
 save("metrics_data", [
-  ...table("METRIC_KEYS", "u32", ids, 12),
+  ...table("FACE_OFFSETS", "u16", offsets, 17),
+  ...table("ASCII_METRICS", "u16", Array.from(ascii), 16),
+  ...table(
+    "METRIC_KEYS",
+    "u16",
+    ids.map((key) => key & 65535),
+    16,
+  ),
   "",
   ...table("METRIC_VALUES", "i32", data.flat(), 15),
 ]);

@@ -1,26 +1,5 @@
 namespace miramath
 
-/// TeX rules 13 and 18. The tall operator's baseline shift belongs to its
-/// child, leaving the operator group centered on the axis.
-priv fn operator_box(mut p: Parser, mut t: [Node], s: Style, sym: Symbol) -> u64 fails { Error } {
-    let g = glyph(s, sym)
-    let shift = (g.ascent - g.descent) * 0.5 - 0.25 * g.em
-    let child = alloc(mut p, mut t, Node { y: shift, ..g })?
-    alloc(mut p, mut t, Node {
-        kind: OPERATOR, first: child, atom: OP, code: sym.code, em: g.em,
-        width: g.width, ascent: g.ascent - shift, descent: g.descent + shift,
-        italic: g.italic
-    })?
-}
-
-priv fn uses_limits(n: Node, s: Style) -> bool {
-    if n.atom != OP || s.step != 0 { return false }
-    if n.kind == OPERATOR {
-        return n.code < 0x222b || n.code > 0x2230
-    }
-    n.code == 1
-}
-
 priv fn stack_limits(mut t: [Node], base: u64, sup: u64, sub: u64, s: Style) -> Node {
     let b = t[base]
     let em = scale(s)

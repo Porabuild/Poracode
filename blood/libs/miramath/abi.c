@@ -9,6 +9,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void dashed_rules(void) {
+    const uint8_t src[] =
+        "\\begin{array}{::::::::::::::::c}"
+        "x\\\\x\\\\x\\\\x\\\\x\\\\x\\\\x\\\\x\\\\x\\\\x\\end{array}";
+    const size_t n = sizeof(src) - 1, cap = miramath_capacity(n);
+    miramath_Node *scratch = calloc(4 * cap, sizeof(*scratch));
+    assert(scratch);
+    const uint32_t count = miramath_layout(src, n, 0, scratch, cap, NULL, 0);
+    assert(count > 600 && count <= 4 * cap);
+    miramath_Command *out = calloc(2 * count, sizeof(*out));
+    assert(out);
+    assert(miramath_layout(src, n, 0, scratch, cap, out, count) == count);
+    assert(miramath_layout(src, n, 0, scratch, 4 * cap, out + count, count) == count);
+    assert(miramath_rt_last_trap_code() == 0);
+    assert(out[0].code == 0 && !memcmp(out, out + count, count * sizeof(*out)));
+    for (size_t i = 1; i < count; i++) {
+        if (out[i].kind == 2) assert(out[i].h > 0 && out[i].h <= 0.16f);
+    }
+    assert(fwrite(out, sizeof(*out), count, stdout) == count);
+    free(out);
+    free(scratch);
+}
+
 int main(void) {
     (void)miramath_rt_thread_enter();
     assert(miramath_abi_version() == 1);
@@ -50,6 +73,7 @@ int main(void) {
     assert(fwrite(out, sizeof(*out), size, stdout) == size);
     free(out);
     free(scratch);
+    dashed_rules();
     miramath_rt_thread_leave();
     return 0;
 }

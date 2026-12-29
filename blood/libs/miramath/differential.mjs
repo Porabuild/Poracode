@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import * as katex from "katex";
 import { engine } from "./benchmarks/model.mjs";
-import { formulas, malformed } from "./benchmarks/corpus.mjs";
+import { formulas, malformed, regressions } from "./benchmarks/corpus.mjs";
 import { oracle, bounds, shape, identifiers } from "./benchmarks/reference.mjs";
 
 const m = engine();
 try {
   assert.equal(katex.version, "0.19.1");
-  const refs = formulas.map(oracle);
+  const refs = formulas.concat(regressions).map(oracle);
   const layouts = refs.map((ref) => m.draw(ref.tex, ref.displayMode));
   const metrics = await bounds(refs, layouts);
   const errors = [];

@@ -2,11 +2,11 @@ namespace miramath
 
 priv fn font_command(name: str) -> u32 {
     match name {
-        "mathrm" | "textrm" | "rm" | "text" | "mbox" | "operatorname" => MAIN
+        "mathrm" | "textrm" | "text" | "mbox" | "operatorname" => MAIN
         "mathbb" | "Bbb" => AMS
-        "mathbf" | "textbf" | "bf" => BOLD
+        "mathbf" | "textbf" => BOLD
         "boldsymbol" | "bm" => BOLD_ITALIC
-        "mathcal" | "cal" => CAL
+        "mathcal" => CAL
         "mathscr" => SCRIPT
         "mathfrak" | "frak" => FRAKTUR
         "mathsf" | "textsf" => SANS
@@ -22,7 +22,7 @@ priv fn named_operator(name: str) -> bool {
         "sec" | "csc" | "sinh" | "cosh" | "tanh" | "coth" |
         "arcsin" | "arccos" | "arctan" | "lim" | "sup" | "inf" |
         "det" | "gcd" | "Pr" | "min" | "max" | "arg" | "dim" |
-        "ker" | "hom" | "deg" | "mod" | "bmod" | "limsup" | "liminf" => true
+        "ker" | "hom" | "deg" | "limsup" | "liminf" => true
         _ => false
     }
 }
@@ -59,8 +59,8 @@ priv fn accent_code(name: str) -> u32 {
         "dot" => 0x2d9
         "ddot" => 0xa8
         "tilde" | "widetilde" => 0x7e
-        "acute" => 0xb4
-        "grave" => 0x60
+        "acute" => 0x2ca
+        "grave" => 0x2cb
         "check" => 0x2c7
         "breve" => 0x2d8
         _ => 0

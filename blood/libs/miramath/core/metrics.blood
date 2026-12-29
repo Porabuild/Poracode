@@ -19,17 +19,25 @@ priv struct Metric {
 }
 
 priv fn lookup(face: u32, code: u32) -> Option<Metric> {
-    if code > 65535 { return .None }
-    let key = face * 65536 + code
-    let lo = 0u64
-    let hi = METRIC_KEYS.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if METRIC_KEYS[mid] < key { lo = mid + 1 }
-        else { hi = mid }
+    if code > 65535 || face >= AUTO { return .None }
+    let i = 0u64
+    if code >= 32 && code <= 126 {
+        let direct = ASCII_METRICS[(face * 95 + code - 32).to_u64()]
+        if direct == 0 { return .None }
+        i = (direct.to_u64() - 1) * 5
+    } else {
+        let lo = FACE_OFFSETS[face.to_u64()].to_u64()
+        let stop = FACE_OFFSETS[face.to_u64()+1].to_u64()
+        let hi = stop
+        let key = code.to_u16()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if METRIC_KEYS[mid] < key { lo = mid + 1 }
+            else { hi = mid }
+        }
+        if lo >= stop || METRIC_KEYS[lo] != key { return .None }
+        i = lo * 5
     }
-    if lo >= METRIC_KEYS.len() || METRIC_KEYS[lo] != key { return .None }
-    let i = lo * 5
     .Some(Metric {
         width: METRIC_VALUES[i].to_f32() / 100000.0,
         ascent: METRIC_VALUES[i + 1].to_f32() / 100000.0,
@@ -111,7 +119,10 @@ priv fn hbox(mut t: [Node], first: u64, s: Style) -> Node {
                 if prev == OP || prev == BIN || prev == REL || prev == OPEN || prev == PUNCT ||
                     after == REL || after == CLOSE || after == PUNCT { atom = ORD }
             }
-            cursor += gap(prev, atom, s)
+            // The font size at this atom determines its leading glue.
+            // A later style declaration cannot retroactively respace it.
+            let step: u32 = if t[id].em >= 1.0 { 1 } else if t[id].em >= 0.7 { 2 } else { 3 }
+            cursor += gap(prev, atom, Style { step, ..s })
             prev = atom
         }
         t[id].x = cursor

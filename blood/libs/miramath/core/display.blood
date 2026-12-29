@@ -1,15 +1,5 @@
 namespace miramath
 
-priv fn command_count(t: [Node], used: u64) -> u64 {
-    let count = 1u64
-    for i in 1..used {
-        let kind = t[i].kind
-        if kind == GLYPH || kind == RULE { count += 1 }
-        else if kind == STRETCH { count += path_count(t[i].code) }
-    }
-    count
-}
-
 // The recursion follows containment only. Siblings, including long flat
 // expressions and array cells, are always traversed iteratively.
 priv fn paint(t: [Node], first: u64, left: f32, baseline: f32, mut out: [Command], start: u64) -> u64 {
@@ -30,7 +20,7 @@ priv fn paint(t: [Node], first: u64, left: f32, baseline: f32, mut out: [Command
             at += 1
         } else if n.kind == STRETCH {
             path(mut out, at, n, x, y)
-            at += path_count(n.code)
+            at += path_count(n)
         } else if n.first != 0 {
             at = paint(t, n.first, x, y, mut out, at)
         }
@@ -50,18 +40,21 @@ priv struct Layout {
 priv fn parse(src: [u8], display: bool, mut t: [Node]) -> Option<Layout> {
     if src.len() > MAX_BYTES || t.len() < capacity(src.len().to_u32()).to_u64() ||
         !std.bytes.is_valid_utf8(src) { return .None }
-    let p = Parser { src }
+    // Caller-provided spare capacity must never change parse success.
+    let budget = capacity(src.len().to_u32()).to_u64()
+    let p = Parser { src, budget }
     t[0] = Node {}
     let s = Style { step: if display { 0 } else { 1 } }
     let root = sequence(mut p, mut t, s, .End) catch { Error.Syntax | Error.Limit => 0u64 }
     let status = if p.unsupported { 2u32 } else { 0u32 }
-    if root == 0 {
+    if root == 0 || p.commands > 4 * budget {
         p.used = 1
+        p.commands = 1
         status = 1
         let literal = Style { color: ERROR_COLOR, font: MAIN, literal: true }
         root = text_box(mut p, mut t, literal, src) catch { Error.Syntax | Error.Limit => return .None }
     }
-    .Some(Layout { root, used: p.used, status, length: command_count(t, p.used) })
+    .Some(Layout { root, used: p.used, status, length: p.commands })
 }
 
 priv fn render(t: [Node], result: Layout, mut out: [Command]) {
@@ -85,12 +78,23 @@ pub struct Formula {
 
 pub fn Formula.new() -> Formula { Formula {} }
 
+// Grow at high-water marks instead of reallocating two exact-sized
+// arrays for every keystroke. Reusing the arena never exposes stale nodes.
+priv fn growth(current: u64, required: u64, maximum: u64) -> u64 {
+    std.num.min(maximum, std.num.max(required, std.num.max(current * 2, 16)))
+}
+
 pub fn Formula.layout(mut f: Formula, source: str, display: bool = false) -> bool {
     if source.len() > MAX_BYTES { return false }
     let needed = capacity(source.len().to_u32()).to_u64()
-    if needed > f.nodes.len() { f.nodes = Vec.filled(needed, Node {}) }
+    let max_nodes = capacity(MAX_BYTES.to_u32()).to_u64()
+    if needed > f.nodes.len() {
+        f.nodes = Vec.filled(growth(f.nodes.len(), needed, max_nodes), Node {})
+    }
     let .Some(result) = parse(source, display, mut f.nodes) else { return false }
-    if result.length > f.output.len() { f.output = Vec.filled(result.length, Command {}) }
+    if result.length > f.output.len() {
+        f.output = Vec.filled(growth(f.output.len(), result.length, 4 * max_nodes + 1), Command {})
+    }
     render(f.nodes, result, mut f.output)
     f.length = result.length
     true

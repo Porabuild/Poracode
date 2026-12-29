@@ -24,15 +24,20 @@ if formula.layout(r"\sum_{k=1}^n \frac{x_k}{\sqrt{k}}", true) {
 
 Reuse one Formula per independently changing expression. The default is
 inline math. Passing true selects display math. The first call or a larger
-high-water mark can grow scratch and output vectors. `commands()` and
+high-water mark can grow scratch and output vectors. Both grow geometrically.
+Capacity affects reuse only. A given input has the same parser and command
+budgets regardless of the previous equation. `commands()` and
 `nodes()` borrow those vectors until the next layout. `layout` returns false
 on transport or size rejection and leaves the previous layout available.
 Syntactically invalid TeX produces a visible error layout. See
 [the core tests](core/layout_tests.blood).
 
 `miramath.ui.equation(mut v, key, formula, accessibleLabel, theme)` draws a
-prepared formula in a fixed-size stack. The text group owns accessibility.
-`paths` replays scalable paths on an existing canvas. Set `Theme.em` in
+prepared formula in a fixed-size stack with the supplied accessible label.
+It splits large path lists into layers that fit the canvas stroke budget.
+For custom canvases, start `path_batch(mut ctx, formula, theme, 0)` on an
+empty canvas and pass its returned command index to the next empty layer
+until it reaches `formula.commands().len()`. Use `paths` for one small batch. Set `Theme.em` in
 points, `color` for inherited ink, `baseline` for your host's text baseline
 and `first_face` to the first user face when supplying the KaTeX fonts.
 The default uses built-in fallback faces. For matching glyphs, register
@@ -50,15 +55,20 @@ a missing child. Each node has a first child and next sibling.
 
 - Fractions, binomials, optional root indices, paired scripts, prime marks,
   named operators, sums, products and integrals with explicit or automatic
-  limits. Display, text, script and scriptscript sizes affect the geometry.
+  limits. Includes modulo forms, starred operator names, contour integrals,
+  and scoped font declarations. Display, text, script and scriptscript sizes
+  affect the geometry.
 - Matrix, pmatrix, bmatrix, Bmatrix, vmatrix, Vmatrix, smallmatrix, array,
-  cases, aligned, align and gathered groups. Delimiters, accents, overlines,
-  underlines, font variants, text, spacing and literal color changes.
+  darray, cases, dcases, aligned, align and gathered groups. The array
+  preamble supports left, center and right columns and solid or dashed rules.
+  [Column placement](core/columns.blood) stores one node per separator.
+  Replay expands the individual dashes. Delimiters, accents, overlines,
+  underlines, font variants, text, spacing and literal color changes are supported.
 - The parser accepts 16,384 UTF-8 bytes, 48 nested argument levels, 64
   columns and 256 rows per array. A control word is at most 23 bytes.
   It never executes a definition or opens a link. Unsupported commands are
   shown in error ink. Malformed input and attempts at macro definition use
-  whole-source fallback. The command vocabulary is fixed. Array rules, row options, arbitrary
+  whole-source fallback. The command vocabulary is fixed. Row options, arbitrary
   CSS colors, HTML extensions and font discovery are outside this API.
 
 ## ABI v1
@@ -72,7 +82,9 @@ thread after a refusal. On Wasm run the module constructors once, use
 each block with its original byte size.
 
 1. Supply a validated byte count to `miramath_capacity`. Allocate that many
-   nodes using `miramath_node_bytes`. The workspace can be reused.
+   nodes using `miramath_node_bytes`. The workspace can be reused. Four times
+   this count bounds the entire output, including the header. Excessive
+   expansion, such as a very dense dashed array, uses whole-source fallback.
 2. Call `miramath_layout(source, length, display, scratch, slots, out, count)`
    with a zero-length output to query the command count. A short command
    buffer stays untouched. Scratch is overwritten. A zero result rejects
@@ -118,8 +130,8 @@ export BLOOD_DB="$out/store" BLOOD_CACHE_DIR="$out/cache" BLOOD_PKG_CACHE="$out/
 sh build.sh "$out"
 blood check
 blood lint
-blood test --guard core/layout_tests.blood ui
-blood test --fuzz 150 -k 'formula tape'
+blood test --guard core/layout_tests.blood core/semantics_tests.blood core/rules_tests.blood ui
+blood test --fuzz 256 -k 'formula tape'
 node benchmarks/generate.mjs --check
 node abi.mjs "$out"
 node differential.mjs "$out"
@@ -146,22 +158,30 @@ include the harness. Run on a quiet machine for stable results.
 ### Recorded results
 
 Apple M5 Pro, macOS arm64, Blood 0.0.25 release and Node 26.15.1. All 237
-distinct equations ran in both display and inline mode. The comparison
+timed equations ran in both display and inline mode. Twenty additional
+cases in both modes test operator, accent, style and array regressions
+without changing the timing corpus. The comparison
 also checks the rendered letters and digits, including Greek, separately
-from the structure. All 17 malformed cases reproduced error fallback.
+from the structure. All 18 malformed cases reproduced error fallback.
 
 | Per equation |    Median |       p95 | Blood allocations |
 | ------------ | --------: | --------: | ----------------: |
-| Native C ABI |  0.625 µs |  1.208 µs |                 0 |
-| Wasm ABI     |  1.125 µs |  2.375 µs |                 0 |
-| KaTeX 0.19.1 | 27.125 µs | 68.375 µs |               n/a |
+| Native C ABI |  0.542 µs |  1.042 µs |                 0 |
+| Wasm ABI     |  1.208 µs |  2.167 µs |                 0 |
+| KaTeX 0.19.1 | 24.041 µs | 47.708 µs |               n/a |
 
 | Absolute difference, em        |   Median |      p95 |  Maximum |
 | ------------------------------ | -------: | -------: | -------: |
-| Width                          | 0.001023 | 0.014261 | 0.079930 |
-| Ascent                         | 0.000046 | 0.000190 | 0.001223 |
+| Width                          | 0.000911 | 0.014261 | 0.079930 |
+| Ascent                         | 0.000049 | 0.000563 | 0.001223 |
 | Descent                        | 0.000005 | 0.000540 | 0.008400 |
 | Largest raster edge difference |        0 |    0.025 |     0.15 |
+
+The [growth test](core/semantics_tests.blood) lays out all prefixes of
+a 512-character formula. With native guards, the two geometrically growing
+buffers requested 366,904 bytes in 15 allocations over the entire trace.
+Exact-size growth previously requested 32,340,992 bytes in 1,024 allocations.
+These counters measure cumulative requests. Peak resident memory is a separate metric.
 
 A local mutation moved the fraction axis from 0.25 to 2.5 em. It failed
 the raster gate with a p95 edge error of 2.225 em. The two native link
