@@ -248,11 +248,11 @@ jobs:
           TARBALL=$(node --input-type=module -e '
             import { readFileSync } from "node:fs";
             import { join } from "node:path";
-            const meta = JSON.parse(readFileSync(join(process.env.ASSETS, "server-artifact-linux-x64.json"), "utf8"));
-            if (meta.version !== process.env.RELEASE_VERSION || !meta.targets.includes("linux-x64")) {
-              throw new Error("N-1 candidate must be the qualified release linux-x64 artifact");
+            const meta = JSON.parse(readFileSync(join(process.env.ASSETS, "standalone-linux-x64.json"), "utf8"));
+            if (meta.version !== process.env.RELEASE_VERSION || meta.target !== "linux-x64") {
+              throw new Error("N-1 candidate must be the qualified release linux-x64 archive");
             }
-            process.stdout.write(join(process.env.ASSETS, meta.tarball.name));
+            process.stdout.write(join(process.env.ASSETS, meta.archive.name));
           ')
           node scripts/server-n1-qualification.mjs \
             --candidate-tarball "$TARBALL" \

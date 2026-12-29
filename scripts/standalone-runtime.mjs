@@ -53,6 +53,12 @@ export function cliBinaryName(target) {
   return isWindowsTarget(target) ? "poracode-cli.exe" : "poracode-cli";
 }
 
+/** The host inside a release. A running host identifies itself by its digest. */
+export function standaloneHostRelativePath(target) {
+  const name = isWindowsTarget(target) ? "poracode-hostd.exe" : "poracode-hostd";
+  return `resources/hostd/${helperTargetId(target)}/${name}`;
+}
+
 /** Where the native CLI binary lives inside a format-2 standalone release. */
 export function standaloneCliRelativePath(target) {
   return isWindowsTarget(target) ? "bin/poracode.exe" : "bin/poracode";

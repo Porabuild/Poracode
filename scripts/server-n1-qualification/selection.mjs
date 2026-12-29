@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { standaloneArchiveName, standaloneMetadataName } from "../standalone-runtime.mjs";
 import { NoPublishedServerN1Error } from "./typed-failures.mjs";
 
 const PLAIN_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -34,25 +35,17 @@ export function parseTarget(target) {
   return { platform: target.slice(0, index), arch: target.slice(index + 1) };
 }
 
-export function serverArtifactAssetName(target) {
-  return `server-artifact-${target}.json`;
-}
-
-export function n1TarballAssetName(version, target) {
-  return `poracode-server-${version}-${target}.tar.gz`;
-}
-
 /**
  * Pick the N-1 release: the newest stable (non-draft, non-prerelease, plain
  * X.Y.Z tag) published release STRICTLY below the candidate version whose
- * asset list carries the target's `server-artifact-<target>.json`. The first
+ * asset list carries the target's `standalone-<target>.json`. The first
  * stable server release can bootstrap from the newest published nightly on
  * its own release train. Both choices undergo the same upgrade qualification.
  */
 export function selectN1Release({ releases, candidateVersion, target }) {
   const candidate = parsePlainSemver(candidateVersion);
   if (!candidate) throw new Error(`candidate version is not plain X.Y.Z: "${candidateVersion}"`);
-  const wantedMetadata = serverArtifactAssetName(target);
+  const wantedMetadata = standaloneMetadataName(target);
 
   const evidence = [];
   let stable = null;
@@ -80,9 +73,9 @@ export function selectN1Release({ releases, candidateVersion, target }) {
       const assetNames = (release.assets ?? []).map((asset) => asset?.name);
       if (
         !assetNames.includes(wantedMetadata) ||
-        !assetNames.includes(n1TarballAssetName(nightly, target))
+        !assetNames.includes(standaloneArchiveName(nightly, target))
       ) {
-        ignore(`bootstrap nightly is missing metadata or the tarball for ${target}`);
+        ignore(`bootstrap nightly is missing metadata or the archive for ${target}`);
         continue;
       }
       entry.version = nightly;
@@ -106,7 +99,7 @@ export function selectN1Release({ releases, candidateVersion, target }) {
       ignore(`no ${wantedMetadata} asset (assets: ${assetNames.join(", ") || "none"})`);
       continue;
     }
-    const tarballName = n1TarballAssetName(version.raw, target);
+    const tarballName = standaloneArchiveName(version.raw, target);
     if (!assetNames.includes(tarballName)) {
       ignore(`no ${tarballName} asset`);
       continue;

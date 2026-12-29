@@ -5,12 +5,23 @@
  * restarts, stops, starts and removes it. For disposable machines only.
  *
  * Usage: node scripts/service-qualification.mjs --prefix <installed prefix> --disposable
+ *        [--archive <file>]   needed for an administrator on Windows, who cannot have
+ *        the service: a new ordinary user installs the archive and gets it instead
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { releaseScratchRoot } from "./server-host-tools.mjs";
 
 const args = process.argv.slice(2);
@@ -48,16 +59,85 @@ async function freePort() {
   return port;
 }
 
+const administrator = () =>
+  windows && spawnSync("net", ["session"], { stdio: "ignore" }).status === 0;
+
+/**
+ * Repeats this script as a new ordinary user. The task of the service runs on
+ * the desktop of its user, so the user signs in over a loopback remote desktop.
+ */
+function asOrdinaryUser(archive) {
+  const shared = join(process.env.PUBLIC, `poracode-service-${process.pid}`);
+  const file = (name) => join(shared, name);
+  const scripts = dirname(fileURLToPath(import.meta.url));
+  mkdirSync(shared);
+  copyFileSync(archive, file(basename(archive)));
+  writeFileSync(
+    file("run.cmd"),
+    [
+      "@echo off",
+      "set PREFIX=%LOCALAPPDATA%\\poracode-service-check",
+      `set NODE="${process.execPath}"`,
+      "(",
+      `%NODE% "${join(scripts, "install-server-prefix.mjs")}" --tarball "${file(basename(archive))}" --prefix "%PREFIX%" && ^`,
+      `%NODE% "${join(scripts, "service-qualification.mjs")}" --prefix "%PREFIX%" --disposable --ordinary`,
+      `) > "${file("log.txt")}" 2>&1`,
+      `echo %errorlevel% > "${file("status.txt")}"`,
+      "",
+    ].join("\r\n"),
+  );
+  // The password lives in this process and in the credential store of the runner only.
+  const setup = String.raw`
+    $ErrorActionPreference = 'Stop'
+    $name = 'poracode-check'
+    $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'aA1!'
+    New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+    Add-LocalGroupMember -Group 'Users' -Member $name
+    Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $name
+    Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+    Start-Service TermService
+    New-Item 'HKCU:\Software\Microsoft\Terminal Server Client' -Force | Out-Null
+    Set-ItemProperty 'HKCU:\Software\Microsoft\Terminal Server Client' AuthenticationLevelOverride 0 -Type DWord
+    cmdkey /generic:TERMSRV/127.0.0.2 /user:$name /pass:$password | Out-Null
+    Start-Process mstsc -ArgumentList '/v:127.0.0.2'
+    for ($left = 90; $left -gt 0; $left--) {
+      if ((query user $name 2>$null) -match 'Active') { break }
+      Start-Sleep 1
+    }
+    query user
+    if ($left -eq 0) { throw 'The ordinary user did not sign in.' }
+    schtasks /create /f /tn $name /tr ('"' + $env:SHARED + '\run.cmd"') /sc once /st 00:00 /ru $name /it
+    schtasks /run /tn $name
+    for ($left = 600; $left -gt 0 -and -not (Test-Path "$env:SHARED\status.txt"); $left--) { Start-Sleep 1 }
+    logoff ((query user $name | Select-String 'Active') -split '\s+')[3]
+    cmdkey /delete:TERMSRV/127.0.0.2 | Out-Null
+    schtasks /delete /f /tn $name
+    Remove-LocalUser $name
+  `;
+  const run = spawnSync("pwsh", ["-NoProfile", "-Command", setup], {
+    env: { ...process.env, SHARED: shared },
+    encoding: "utf8",
+  });
+  process.stdout.write(`${run.stdout}${run.stderr}`);
+  const read = (name) => (existsSync(file(name)) ? readFileSync(file(name), "utf8") : "");
+  process.stdout.write(read("log.txt"));
+  assert.equal(read("status.txt").trim(), "0", "the service check of an ordinary user failed");
+  rmSync(shared, { recursive: true, force: true });
+}
+
 let failure;
 try {
+  assert(!(args.includes("--ordinary") && administrator()), "this process is an administrator");
   assert.match(poracode(["service", "start"], 1), /No background service is installed/u);
   const port = await freePort();
   const up = ["up", "--local-only", "--port", String(port), "--no-pair"];
-  if (windows && spawnSync("net", ["session"], { stdio: "ignore" }).status === 0) {
-    // Hosted Windows runners are administrators, for whom the service is refused.
+  if (administrator()) {
+    // The service belongs to an ordinary account, so it is refused here.
     assert.match(poracode(up, 1), /runs as administrator/u);
     assert.equal(owner().owner, "stopped");
-    process.stdout.write("Windows runs this as administrator: only the refusal was checked.\n");
+    const archive = args[args.indexOf("--archive") + 1];
+    assert(args.includes("--archive"), "--archive is required for an administrator on Windows");
+    asOrdinaryUser(resolve(archive));
     rmSync(scratch, { recursive: true, force: true });
     process.exit(0);
   }

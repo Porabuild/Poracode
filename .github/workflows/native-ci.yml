@@ -16,6 +16,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      desktop_version:
+        description: Also build, start and use the desktop packages as this version (empty for none)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -1010,6 +1015,19 @@ jobs:
       ref: ${{ github.sha }}
       artifact_name: poracode-server-artifact
       qualification_mode: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}
+  # The packages a release would publish, unsigned and only on request.
+  desktop_packages:
+    name: Desktop packages
+    needs: server_cli
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_version != '' }}
+    uses: ./.github/workflows/_build.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ inputs.desktop_version }}
+      channel: stable
   native_gate:
     name: Native required gate
     if: ${{ always() }}

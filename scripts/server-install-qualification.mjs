@@ -507,15 +507,7 @@ export { terminalTurnInput } from "./qualification-terminal.mjs";
  * re-run doctor plus one authenticated request against the upgraded install,
  * and SIGTERM the upgraded daemon asserting the lease is released.
  */
-async function runUpgradePhase({
-  prefix,
-  tarball,
-  profile,
-  port,
-  httpBase,
-  expectedComputerUse,
-  standalone,
-}) {
+async function runUpgradePhase({ prefix, tarball, profile, port, httpBase, expectedComputerUse }) {
   const entry = join(prefix, "current", "lib", "server.cjs");
   const currentBefore = readlinkSync(join(prefix, "current"));
 
@@ -543,7 +535,7 @@ async function runUpgradePhase({
   if (currentAfter === currentBefore) {
     throw new Error(`upgrade did not swap <prefix>/current: ${currentAfter}`);
   }
-  if (standalone) configureStandaloneChildren(prefix);
+  configureStandaloneChildren(prefix);
 
   const doctorReport = assertDoctorOk(entry, profile, "upgraded-install");
   const { capabilities } = await pairAndAuthenticate(entry, profile, httpBase, doctorReport);
@@ -698,8 +690,10 @@ export async function qualifyServerInstall(options) {
   // Throws with the observed record when the lease is not cleanly released.
   await waitForOwnerPhase(profile, "stopped", 20_000);
 
+  // The program upgrades the archives it is installed from. The plain tarball
+  // needs npm, so a new one is installed over it instead.
   let upgrade;
-  if (options.tarball) {
+  if (options.tarball && standalone) {
     upgrade = await runUpgradePhase({
       prefix,
       tarball: resolve(options.tarball),
@@ -707,7 +701,6 @@ export async function qualifyServerInstall(options) {
       port,
       httpBase,
       expectedComputerUse: options.expectedComputerUse ?? true,
-      standalone: Boolean(standalone),
     });
   }
 

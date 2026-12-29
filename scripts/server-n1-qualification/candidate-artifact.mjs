@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { standaloneHostRelativePath } from "../standalone-runtime.mjs";
 import { resolveTar, tarCommand } from "../server-host-tools.mjs";
 import {
   ARCHIVE_LISTING_MAX_BUFFER,
@@ -24,7 +25,8 @@ async function hashFile(path) {
 }
 
 /** Read the expected identity from the archive itself, before installing it. */
-export async function readCandidateArtifact(tarball, scratchRoot) {
+export async function readCandidateArtifact(tarball, scratchRoot, target) {
+  const host = standaloneHostRelativePath(target);
   const tar = (args, options = {}) =>
     execFileSync(...tarCommand(resolveTar(), args), {
       timeout: 120_000,
@@ -37,7 +39,7 @@ export async function readCandidateArtifact(tarball, scratchRoot) {
   if (verbose.some((line) => !["-", "d"].includes(line.trimStart()[0]))) {
     throw new Error("candidate archive contains a non-file entry");
   }
-  const members = ["package.json", "lib/server.cjs"].map((required) => {
+  const members = ["package.json", host].map((required) => {
     const matches = names.filter(
       (name) => posix.normalize(name.replaceAll("\\", "/")).toLowerCase() === required,
     );
@@ -50,7 +52,7 @@ export async function readCandidateArtifact(tarball, scratchRoot) {
   try {
     tar(["-xzf", tarball, "-C", directory, "--", ...members], { stdio: "pipe" });
     const packagePath = join(directory, "package.json");
-    const entryPath = join(directory, "lib", "server.cjs");
+    const entryPath = join(directory, ...host.split("/"));
     const packageInfo = lstatSync(packagePath);
     const entryInfo = lstatSync(entryPath);
     if (
@@ -59,7 +61,7 @@ export async function readCandidateArtifact(tarball, scratchRoot) {
       !entryInfo.isFile() ||
       entryInfo.size === 0
     ) {
-      throw new Error("candidate archive has an invalid package or server entry");
+      throw new Error("candidate archive has an invalid package or host");
     }
     const { name, version } = JSON.parse(readFileSync(packagePath, "utf8"));
     if (name !== "poracode-server" || typeof version !== "string" || !version) {

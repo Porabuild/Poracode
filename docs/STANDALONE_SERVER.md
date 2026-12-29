@@ -331,7 +331,7 @@ holds one immutable release directory per version plus a `current` symlink:
 │   ├── npm-shrinkwrap.json        frozen transitive dependency closure
 │   ├── lib/                       built CommonJS bundles for the release (immutable)
 │   │   ├── sidecarEntry.cjs       runs the agents that are JavaScript
-│   │   ├── server.cjs             Node server entry of the SSH runtime; not a command
+│   │   ├── server.cjs             starts the host for SSH and older releases; not a command
 │   │   ├── *.cjs / *.mjs          shared chunks and worker entries
 │   │   ├── node_modules/          the SDK files the Node sidecar loads at run time
 │   │   └── *.ssh-runtime-manifest.json   build declarations the assembly unions
@@ -1590,8 +1590,8 @@ through the same harness with `--standalone` and no Node on `PATH`:
 ```sh
 # 1. Install the frozen bytes with the artifact's own shipped installer per
 #    §3.3, then run the end-to-end loop from the checkout (doctor, boot, health,
-#    pair, one PTY thread turn, SIGTERM drain with lease release, then an
-#    upgrade of the same prefix and second drain). On Windows the drain is
+#    pair, one PTY thread turn, SIGTERM drain with lease release; with
+#    --standalone also an upgrade of the same prefix). On Windows the drain is
 #    the authenticated `stop` command and the turn runs in ConPTY.
 node scripts/server-install-qualification.mjs --tarball <tarball> \
   --prefix <prefix> --artifact <server-artifact.json>
@@ -1600,9 +1600,11 @@ node scripts/server-install-qualification.mjs --tarball <tarball> \
 #    empty external cwd, verified cache install, doctor through the bin).
 node scripts/poracode-cli-qualification.mjs --runtime-tarball <tarball>
 
-# 3. Required-mode real-artifact upgrade integration (fails instead of skipping).
-PORACODE_REQUIRE_SERVER_IT=1 bun run vitest run --configLoader runner \
-  src/server/serverUpgrade.integration.test.ts
+# 3. On the self-contained archive: every administration and task command
+#    against the real host with a scripted agent, then the background service
+#    of a disposable machine.
+node scripts/cli-host-qualification.mjs --prefix <prefix>
+node scripts/service-qualification.mjs --prefix <prefix> --disposable
 ```
 
 The harness verifies the installed prefix against the artifact's own

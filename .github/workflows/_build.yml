@@ -586,6 +586,25 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: xvfb-run -a node scripts/qualify-desktop-launch.mjs release/linux*-unpacked "$PORACODE_CHANNEL" "$RELEASE_VERSION"
 
+      # The launch above uses the unpacked folder. An installed AppImage is one file.
+      - name: Use the command of the AppImage
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          PORACODE_APPIMAGE_CLI: "1"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          PORACODE_BASE_DIR: ${{ runner.temp }}/appimage-profile
+        run: |
+          set -euo pipefail
+          images=(release/Poracode-*.AppImage)
+          chmod +x "${images[0]}"
+          test "$("${images[0]}" --version)" = "$RELEASE_VERSION"
+          "${images[0]}" doctor --json | node -e '
+            const { helpers } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const host = helpers.find((helper) => helper.name === "poracode-hostd");
+            if (!host?.available) throw new Error(JSON.stringify(helpers));'
+
       - name: Upload desktop launch diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
