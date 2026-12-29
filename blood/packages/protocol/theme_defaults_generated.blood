@@ -120,6 +120,36 @@ pub struct ThemePaint {
     pub inline_alert_info_border:u32
     pub floating_shadow_contact:u32
     pub floating_shadow_ambient:u32
+    pub composer_submit_bg:u32
+    pub composer_submit_fg:u32
+    pub composer_submit_hovered:u32
+    pub composer_submit_pressed:u32
+    pub composer_disabled_bg:u32
+    pub composer_disabled_fg:u32
+    pub composer_disabled_hovered:u32
+    pub composer_disabled_pressed:u32
+    pub composer_add_bg:u32
+    pub composer_add_fg:u32
+    pub composer_add_hovered:u32
+    pub composer_add_pressed:u32
+    pub composer_mode_bg:u32
+    pub composer_mode_fg:u32
+    pub composer_mode_hovered:u32
+    pub composer_mode_pressed:u32
+    pub composer_collapsed_add_bg:u32
+    pub composer_collapsed_add_fg:u32
+    pub composer_collapsed_add_hovered:u32
+    pub composer_collapsed_add_pressed:u32
+    pub composer_collapsed_voice_bg:u32
+    pub composer_collapsed_voice_fg:u32
+    pub composer_collapsed_voice_hovered:u32
+    pub composer_collapsed_voice_pressed:u32
+    pub composer_outer_fill:u32
+    pub composer_outer_edge:u32
+    pub composer_editor_fill:u32
+    pub composer_editor_edge:u32
+    pub composer_reply_fill:u32
+    pub composer_reply_edge:u32
     pub m_glass_pressed:u32
     pub thread_row_text:u32
     pub thread_row_active_text:u32
@@ -230,6 +260,14 @@ pub struct ThemeMetrics {
     pub avatar_gradient_alpha:f32
     pub disabled_opacity:f32
     pub composer_control_height:f32
+    pub composer_icon:f32
+    pub composer_disabled_alpha:f32
+    pub composer_mode_gap:f32
+    pub composer_mode_inset:f32
+    pub composer_mode_radius:f32
+    pub composer_outer_radius:f32
+    pub composer_outer_edge:f32
+    pub composer_toolbar_height:f32
     pub button_radius:f32
     pub tight_gap:f32
     pub toolbar_width:f32
@@ -319,6 +357,28 @@ pub struct ThemeMetrics {
     pub unit:f32
     pub radius:f32
     pub field_radius:f32
+    pub composer_draft_height:f32
+    pub composer_draft_line:f32
+    pub composer_draft_font:f32
+    pub composer_draft_weight:f32
+    pub composer_draft_inset:f32
+    pub composer_draft_top:f32
+    pub composer_draft_before:f32
+    pub composer_draft_after:f32
+    pub composer_draft_pad:f32
+    pub composer_draft_radius:f32
+    pub composer_draft_edge:f32
+    pub composer_reply_height:f32
+    pub composer_reply_line:f32
+    pub composer_reply_font:f32
+    pub composer_reply_weight:f32
+    pub composer_reply_inset:f32
+    pub composer_reply_top:f32
+    pub composer_reply_before:f32
+    pub composer_reply_after:f32
+    pub composer_reply_pad:f32
+    pub composer_reply_radius:f32
+    pub composer_reply_edge:f32
     pub button_sm_press:f32
     pub button_sm_height:f32
     pub button_sm_inset:f32
@@ -577,6 +637,36 @@ priv fn css_paint_0() -> ThemePaint {
         inline_alert_info_border:0x8892EF47u32
         floating_shadow_contact:0x00000000u32
         floating_shadow_ambient:0x00000000u32
+        composer_submit_bg:0x8892EFFFu32
+        composer_submit_fg:0x0A0A12FFu32
+        composer_submit_hovered:0x959FF1FFu32
+        composer_submit_pressed:0x8892EFFFu32
+        composer_disabled_bg:0xFAFAFA1Au32
+        composer_disabled_fg:0x9A9FA5FFu32
+        composer_disabled_hovered:0xFAFAFA1Au32
+        composer_disabled_pressed:0xFAFAFA1Au32
+        composer_add_bg:0x00000000u32
+        composer_add_fg:0xFAFAFAFFu32
+        composer_add_hovered:0xFAFAFA17u32
+        composer_add_pressed:0xFAFAFA21u32
+        composer_mode_bg:0x00000000u32
+        composer_mode_fg:0xFAFAFAFFu32
+        composer_mode_hovered:0xFAFAFA17u32
+        composer_mode_pressed:0xFAFAFA21u32
+        composer_collapsed_add_bg:0x00000000u32
+        composer_collapsed_add_fg:0xFAFAFAFFu32
+        composer_collapsed_add_hovered:0xFAFAFA17u32
+        composer_collapsed_add_pressed:0xFAFAFA21u32
+        composer_collapsed_voice_bg:0x00000000u32
+        composer_collapsed_voice_fg:0xFAFAFAFFu32
+        composer_collapsed_voice_hovered:0xFAFAFA17u32
+        composer_collapsed_voice_pressed:0xFAFAFA21u32
+        composer_outer_fill:0x1B1B20FFu32
+        composer_outer_edge:0xFAFAFA08u32
+        composer_editor_fill:0x1B1B20FFu32
+        composer_editor_edge:0xFAFAFA08u32
+        composer_reply_fill:0x1B1B20FFu32
+        composer_reply_edge:0xFAFAFA08u32
         m_glass_pressed:0xFAFAFA21u32
         thread_row_text:0x9A9FA5FFu32
         thread_row_active_text:0xFAFAFAFFu32
@@ -757,6 +847,36 @@ priv fn css_paint_1() -> ThemePaint {
         inline_alert_info_border:0x5F6CD947u32
         floating_shadow_contact:0x00000000u32
         floating_shadow_ambient:0x00000000u32
+        composer_submit_bg:0x5F6CD9FFu32
+        composer_submit_fg:0xFCFCFCFFu32
+        composer_submit_hovered:0x5661C0FFu32
+        composer_submit_pressed:0x5F6CD9FFu32
+        composer_disabled_bg:0x18181B1Au32
+        composer_disabled_fg:0x68686FFFu32
+        composer_disabled_hovered:0x18181B1Au32
+        composer_disabled_pressed:0x18181B1Au32
+        composer_add_bg:0x00000000u32
+        composer_add_fg:0x18181BFFu32
+        composer_add_hovered:0x00000014u32
+        composer_add_pressed:0x0000001Fu32
+        composer_mode_bg:0x00000000u32
+        composer_mode_fg:0x18181BFFu32
+        composer_mode_hovered:0x00000014u32
+        composer_mode_pressed:0x0000001Fu32
+        composer_collapsed_add_bg:0x00000000u32
+        composer_collapsed_add_fg:0x18181BFFu32
+        composer_collapsed_add_hovered:0x00000014u32
+        composer_collapsed_add_pressed:0x0000001Fu32
+        composer_collapsed_voice_bg:0x00000000u32
+        composer_collapsed_voice_fg:0x18181BFFu32
+        composer_collapsed_voice_hovered:0x00000014u32
+        composer_collapsed_voice_pressed:0x0000001Fu32
+        composer_outer_fill:0xE7E7E9FFu32
+        composer_outer_edge:0x18181B08u32
+        composer_editor_fill:0xE7E7E9FFu32
+        composer_editor_edge:0x18181B08u32
+        composer_reply_fill:0xE7E7E9FFu32
+        composer_reply_edge:0x18181B08u32
         m_glass_pressed:0x0000001Fu32
         thread_row_text:0x68686FFFu32
         thread_row_active_text:0x18181BFFu32
@@ -937,6 +1057,36 @@ priv fn css_paint_2() -> ThemePaint {
         inline_alert_info_border:0x8892EF47u32
         floating_shadow_contact:0x00000033u32
         floating_shadow_ambient:0x00000047u32
+        composer_submit_bg:0x8892EFFFu32
+        composer_submit_fg:0x0A0A12FFu32
+        composer_submit_hovered:0x959FF1FFu32
+        composer_submit_pressed:0x8892EFFFu32
+        composer_disabled_bg:0xFAFAFA1Au32
+        composer_disabled_fg:0x9A9FA5FFu32
+        composer_disabled_hovered:0xFAFAFA1Au32
+        composer_disabled_pressed:0xFAFAFA1Au32
+        composer_add_bg:0xFAFAFA14u32
+        composer_add_fg:0xFAFAFAFFu32
+        composer_add_hovered:0xFAFAFA14u32
+        composer_add_pressed:0xFAFAFA14u32
+        composer_mode_bg:0xFAFAFA0Fu32
+        composer_mode_fg:0xFAFAFAFFu32
+        composer_mode_hovered:0xFAFAFA0Fu32
+        composer_mode_pressed:0xFAFAFA0Fu32
+        composer_collapsed_add_bg:0xFAFAFA14u32
+        composer_collapsed_add_fg:0xFAFAFAFFu32
+        composer_collapsed_add_hovered:0xFAFAFA14u32
+        composer_collapsed_add_pressed:0xFAFAFA14u32
+        composer_collapsed_voice_bg:0x00000000u32
+        composer_collapsed_voice_fg:0xE4E5E7FFu32
+        composer_collapsed_voice_hovered:0x00000000u32
+        composer_collapsed_voice_pressed:0x00000000u32
+        composer_outer_fill:0x1B1B20FFu32
+        composer_outer_edge:0x00000000u32
+        composer_editor_fill:0xFAFAFA11u32
+        composer_editor_edge:0xFAFAFA08u32
+        composer_reply_fill:0x1B1B20FFu32
+        composer_reply_edge:0x00000000u32
         m_glass_pressed:0x313133DFu32
         thread_row_text:0x9A9FA5FFu32
         thread_row_active_text:0xFAFAFAFFu32
@@ -1117,6 +1267,36 @@ priv fn css_paint_3() -> ThemePaint {
         inline_alert_info_border:0x5F6CD947u32
         floating_shadow_contact:0x0F172A12u32
         floating_shadow_ambient:0x0F172A1Cu32
+        composer_submit_bg:0x5F6CD9FFu32
+        composer_submit_fg:0xFCFCFCFFu32
+        composer_submit_hovered:0x5661C0FFu32
+        composer_submit_pressed:0x5F6CD9FFu32
+        composer_disabled_bg:0x18181B1Au32
+        composer_disabled_fg:0x68686FFFu32
+        composer_disabled_hovered:0x18181B1Au32
+        composer_disabled_pressed:0x18181B1Au32
+        composer_add_bg:0x18181B14u32
+        composer_add_fg:0x18181BFFu32
+        composer_add_hovered:0x18181B14u32
+        composer_add_pressed:0x18181B14u32
+        composer_mode_bg:0x18181B0Fu32
+        composer_mode_fg:0x18181BFFu32
+        composer_mode_hovered:0x18181B0Fu32
+        composer_mode_pressed:0x18181B0Fu32
+        composer_collapsed_add_bg:0x18181B14u32
+        composer_collapsed_add_fg:0x18181BFFu32
+        composer_collapsed_add_hovered:0x18181B14u32
+        composer_collapsed_add_pressed:0x18181B14u32
+        composer_collapsed_voice_bg:0x00000000u32
+        composer_collapsed_voice_fg:0x28282CFFu32
+        composer_collapsed_voice_hovered:0x00000000u32
+        composer_collapsed_voice_pressed:0x00000000u32
+        composer_outer_fill:0xFAFAFBFFu32
+        composer_outer_edge:0x18181B14u32
+        composer_editor_fill:0x18181B13u32
+        composer_editor_edge:0x18181B08u32
+        composer_reply_fill:0xE7E7E9FFu32
+        composer_reply_edge:0x00000000u32
         m_glass_pressed:0xDDDDDFE3u32
         thread_row_text:0x2B2B2EFFu32
         thread_row_active_text:0x2B2B2EFFu32
@@ -1221,6 +1401,14 @@ priv fn css_metrics_0() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:6.0
+        composer_mode_radius:6.0
+        composer_outer_radius:8.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:28.0
@@ -1310,6 +1498,28 @@ priv fn css_metrics_0() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:4.0
+        composer_draft_after:13.6
+        composer_draft_pad:13.6
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:34.89063
+        composer_reply_line:18.9
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:1.6
+        composer_reply_after:9.6
+        composer_reply_pad:9.6
+        composer_reply_radius:8.0
+        composer_reply_edge:1.0
         button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
@@ -1480,6 +1690,14 @@ priv fn css_metrics_1() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:6.0
+        composer_mode_radius:6.0
+        composer_outer_radius:8.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:28.0
@@ -1569,6 +1787,28 @@ priv fn css_metrics_1() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:4.0
+        composer_draft_after:13.6
+        composer_draft_pad:13.6
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:34.89063
+        composer_reply_line:18.9
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:1.6
+        composer_reply_after:9.6
+        composer_reply_pad:9.6
+        composer_reply_radius:8.0
+        composer_reply_edge:1.0
         button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
@@ -1739,6 +1979,14 @@ priv fn css_metrics_2() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:6.0
+        composer_mode_radius:6.0
+        composer_outer_radius:8.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:28.0
@@ -1828,6 +2076,28 @@ priv fn css_metrics_2() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:4.0
+        composer_draft_after:13.6
+        composer_draft_pad:13.6
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:34.89063
+        composer_reply_line:18.9
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:1.6
+        composer_reply_after:9.6
+        composer_reply_pad:9.6
+        composer_reply_radius:8.0
+        composer_reply_edge:1.0
         button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
@@ -1998,6 +2268,14 @@ priv fn css_metrics_3() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:6.0
+        composer_mode_radius:6.0
+        composer_outer_radius:8.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:28.0
@@ -2087,6 +2365,28 @@ priv fn css_metrics_3() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:4.0
+        composer_draft_after:13.6
+        composer_draft_pad:13.6
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:34.89063
+        composer_reply_line:18.9
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:1.6
+        composer_reply_after:9.6
+        composer_reply_pad:9.6
+        composer_reply_radius:8.0
+        composer_reply_edge:1.0
         button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
@@ -2257,6 +2557,14 @@ priv fn css_metrics_4() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:6.0
+        composer_mode_radius:6.0
+        composer_outer_radius:8.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:28.0
@@ -2346,6 +2654,28 @@ priv fn css_metrics_4() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:4.0
+        composer_draft_after:13.6
+        composer_draft_pad:13.6
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:34.89063
+        composer_reply_line:18.9
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:1.6
+        composer_reply_after:9.6
+        composer_reply_pad:9.6
+        composer_reply_radius:8.0
+        composer_reply_edge:1.0
         button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
@@ -2516,6 +2846,14 @@ priv fn css_metrics_5() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:36.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:6.0
+        composer_mode_radius:6.0
+        composer_outer_radius:8.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:28.0
@@ -2605,6 +2943,28 @@ priv fn css_metrics_5() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:4.0
+        composer_draft_after:13.6
+        composer_draft_pad:13.6
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:34.89063
+        composer_reply_line:18.9
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:1.6
+        composer_reply_after:9.6
+        composer_reply_pad:9.6
+        composer_reply_radius:8.0
+        composer_reply_edge:1.0
         button_sm_press:0.98
         button_sm_height:32.0
         button_sm_inset:12.0
@@ -2775,6 +3135,14 @@ priv fn css_metrics_6() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:32.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:8.0
+        composer_mode_radius:8.0
+        composer_outer_radius:16.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:44.0
@@ -2864,6 +3232,28 @@ priv fn css_metrics_6() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:2.0
+        composer_draft_after:8.0
+        composer_draft_pad:8.0
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:37.0
+        composer_reply_line:21.0
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:2.0
+        composer_reply_after:8.0
+        composer_reply_pad:8.0
+        composer_reply_radius:16.0
+        composer_reply_edge:0.0
         button_sm_press:0.98
         button_sm_height:44.0
         button_sm_inset:12.0
@@ -3034,6 +3424,14 @@ priv fn css_metrics_7() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:32.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:8.0
+        composer_mode_radius:8.0
+        composer_outer_radius:16.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:44.0
@@ -3123,6 +3521,28 @@ priv fn css_metrics_7() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:2.0
+        composer_draft_after:8.0
+        composer_draft_pad:8.0
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:37.0
+        composer_reply_line:21.0
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:2.0
+        composer_reply_after:8.0
+        composer_reply_pad:8.0
+        composer_reply_radius:16.0
+        composer_reply_edge:0.0
         button_sm_press:0.98
         button_sm_height:44.0
         button_sm_inset:12.0
@@ -3293,6 +3713,14 @@ priv fn css_metrics_8() -> ThemeMetrics {
         avatar_gradient_alpha:0.16
         disabled_opacity:0.5
         composer_control_height:32.0
+        composer_icon:16.0
+        composer_disabled_alpha:1.0
+        composer_mode_gap:6.0
+        composer_mode_inset:8.0
+        composer_mode_radius:8.0
+        composer_outer_radius:16.0
+        composer_outer_edge:1.0
+        composer_toolbar_height:36.0
         button_radius:6.0
         tight_gap:4.0
         toolbar_width:44.0
@@ -3382,6 +3810,28 @@ priv fn css_metrics_8() -> ThemeMetrics {
         unit:4.0
         radius:2.0
         field_radius:4.0
+        composer_draft_height:41.79688
+        composer_draft_line:21.0
+        composer_draft_font:14.0
+        composer_draft_weight:400.0
+        composer_draft_inset:17.6
+        composer_draft_top:15.2
+        composer_draft_before:2.0
+        composer_draft_after:8.0
+        composer_draft_pad:8.0
+        composer_draft_radius:8.0
+        composer_draft_edge:1.0
+        composer_reply_height:37.0
+        composer_reply_line:21.0
+        composer_reply_font:14.0
+        composer_reply_weight:400.0
+        composer_reply_inset:12.0
+        composer_reply_top:12.0
+        composer_reply_before:2.0
+        composer_reply_after:8.0
+        composer_reply_pad:8.0
+        composer_reply_radius:16.0
+        composer_reply_edge:0.0
         button_sm_press:0.98
         button_sm_height:44.0
         button_sm_inset:12.0

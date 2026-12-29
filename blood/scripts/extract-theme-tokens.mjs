@@ -386,6 +386,38 @@ function extract({ display, theme, densities: steps, assets }) {
   const emptyShadow = { dy: 0, blur: 0, alpha: 0 };
   color["floating-shadow-contact"] = paint("transparent");
   color["floating-shadow-ambient"] = paint("transparent");
+  // Measure the shell, nested field and disabled action separately. On
+  // phones the outer bubble owns the material under the draft's field wash.
+  const composerStyles = {
+    "composer-submit": live.composer,
+    "composer-disabled": live.composerDisabled,
+    "composer-add": live.composerAdd,
+    "composer-mode": live.composerMode,
+    "composer-collapsed-add": live.compactAdd,
+    "composer-collapsed-voice": live.compactMic,
+  };
+  for (const [name, node] of Object.entries(composerStyles)) {
+    const css = getComputedStyle(node);
+    color[name + "-bg"] = paint(css.backgroundColor);
+    color[name + "-fg"] = paint(css.color);
+    for (const state of ["hovered", "pressed"]) {
+      const probe = node.cloneNode(true);
+      probe.style.transition = "none";
+      probe.setAttribute("data-" + state, "true");
+      node.parentNode.append(probe);
+      color[name + "-" + state] = paint(getComputedStyle(probe).backgroundColor);
+      probe.remove();
+    }
+  }
+  for (const [name, node] of Object.entries({
+    "composer-outer": compact ? live.composerBubble : live.composerDraft,
+    "composer-editor": live.composerDraft,
+    "composer-reply": live.composerReply,
+  })) {
+    const css = getComputedStyle(node);
+    color[name + "-fill"] = paint(css.backgroundColor);
+    color[name + "-edge"] = paint(css.borderTopColor);
+  }
   const relief = compact ? shadows(live.floating, "floating action", true) : [];
   if (compact && relief.length !== 2) throw Error("Review mobile floating shadow layers");
   const activeCircle = live.floating.cloneNode(true);
@@ -597,6 +629,21 @@ function extract({ display, theme, densities: steps, assets }) {
       avatar_gradient_alpha: Number(avatarGradient[1]),
       disabled_opacity: Number(getComputedStyle(live.disabled).opacity),
       composer_control_height: px(getComputedStyle(live.composer).height),
+      composer_icon: px(getComputedStyle(live.composer.querySelector("svg")).width),
+      composer_disabled_alpha: Number(getComputedStyle(live.composerDisabled).opacity),
+      composer_mode_gap: px(getComputedStyle(live.composerMode).columnGap),
+      composer_mode_inset: px(getComputedStyle(live.composerMode).paddingLeft),
+      composer_mode_radius: px(getComputedStyle(live.composerMode).borderTopLeftRadius),
+      composer_outer_radius: px(
+        getComputedStyle(compact ? live.composerBubble : live.composerDraft).borderTopLeftRadius,
+      ),
+      composer_outer_edge: px(
+        getComputedStyle(compact ? live.composerBubble : live.composerDraft).borderTopWidth,
+      ),
+      composer_toolbar_height: Math.max(
+        px(getComputedStyle(live.composer).height),
+        2.25 * px(rootStyle.fontSize),
+      ),
       button_radius: px(getComputedStyle(controls[0]).borderTopLeftRadius),
       tight_gap: px(getComputedStyle(live.tight).columnGap),
       toolbar_width: live.toolbar.getBoundingClientRect().width,
@@ -687,6 +734,27 @@ function extract({ display, theme, densities: steps, assets }) {
       radius: length("radius"),
       field_radius: length("field-radius"),
     };
+    for (const [role, node] of Object.entries({
+      draft: live.composerDraft,
+      reply: live.composerReply,
+    })) {
+      const toolbar = getComputedStyle(node.querySelector(".poracode-composer-toolbar"));
+      const input = node.querySelector(".poracode-mention-input");
+      const field = getComputedStyle(input);
+      const shell = getComputedStyle(node);
+      const prefix = "composer_" + role + "_";
+      metrics[prefix + "height"] = input.getBoundingClientRect().height;
+      metrics[prefix + "line"] = px(field.lineHeight);
+      metrics[prefix + "font"] = px(field.fontSize);
+      metrics[prefix + "weight"] = Number(field.fontWeight);
+      metrics[prefix + "inset"] = px(field.paddingLeft);
+      metrics[prefix + "top"] = px(field.paddingTop);
+      metrics[prefix + "before"] = px(toolbar.paddingTop);
+      metrics[prefix + "after"] = px(toolbar.paddingBottom);
+      metrics[prefix + "pad"] = px(toolbar.paddingLeft);
+      metrics[prefix + "radius"] = px(shell.borderTopLeftRadius);
+      metrics[prefix + "edge"] = px(shell.borderTopWidth);
+    }
     for (const [index, name] of ["sm", "md", "lg"].entries()) {
       const control = controls[index];
       const values = getComputedStyle(control);
@@ -800,7 +868,15 @@ export async function collectRendererTokens() {
         assert.ok(metrics.tooltip_inset > 0 && metrics.tooltip_limit > metrics.tooltip_inset * 2);
         assert.equal(metrics.switch_width, 40);
         assert.equal(metrics.switch_height, 20);
-        if (display === "MobilePwa") assert.equal(metrics.composer_control_height, 32);
+        assert.equal(metrics.composer_control_height, display === "MobilePwa" ? 32 : 36);
+        assert.equal(metrics.composer_draft_edge, metrics.card_border);
+        assert.equal(metrics.composer_draft_radius, metrics.card_radius);
+        assert.equal(metrics.composer_disabled_alpha, 1);
+        assert.equal(data.color["composer-disabled-fg"], data.color.muted);
+        assert.equal(
+          data.color["composer-editor-fill"],
+          display === "MobilePwa" ? data.color["field-background"] : data.color["composer-surface"],
+        );
         for (const size of ["sm", "md", "lg"]) {
           assert.equal(metrics["button_" + size + "_height"], metrics["input_" + size + "_height"]);
           if (display === "MobilePwa") {

@@ -10,7 +10,7 @@ import { ProviderUsageCircle } from "../../src/renderer/components/providers/Pro
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Button } from "../../src/renderer/components/common/Button";
-import { Plus } from "lucide-react";
+import { ArrowUp, Mic, Plus } from "lucide-react";
 import { Checkbox, SearchField } from "@heroui/react";
 import { i18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
@@ -28,6 +28,7 @@ export { applyAppearancePreferences } from "../../src/renderer/theme/applyAppear
 export function mountControls(element) {
   i18n.loadAndActivate({ locale: "en", messages: {} });
   const view = createRoot(element);
+  const compact = document.documentElement.hasAttribute("data-compact-layout");
   flushSync(() =>
     view.render(
       <>
@@ -141,11 +142,106 @@ export function mountControls(element) {
           <Plus />
           Folder
         </Button>
+        <div className={compact ? "m-compose-dock" : ""} data-expanded="" data-composer-sample="">
+          <div data-draft-bubble="" className={compact ? "m-compose-bubble" : ""}>
+            <div className={compact ? "m-draft" : ""}>
+              <Button className="poracode-presentation-toggle" size="sm" variant="ghost">
+                Chat
+              </Button>
+              <div data-poracode-composer="">
+                <div className="poracode-composer-shell content-surface poracode-composer-shell--draft overflow-hidden">
+                  <div data-composer-input-anchor="">
+                    <div className="poracode-mention-input" data-placeholder="Draft" />
+                  </div>
+                  <div
+                    className={
+                      "poracode-composer-toolbar relative flex items-end justify-between gap-3" +
+                      (compact ? " poracode-composer-toolbar--compact" : "")
+                    }
+                  >
+                    <div className="flex shrink-0 items-end gap-1">
+                      <Button
+                        isIconOnly
+                        variant="ghost"
+                        size="sm"
+                        aria-label="Attach"
+                        className="poracode-composer-menu poracode-composer-add-menu min-w-9 px-2"
+                      >
+                        <Plus className="size-4" />
+                      </Button>
+                    </div>
+                    <div className="poracode-composer-actions flex shrink-0 items-end gap-1">
+                      <Button
+                        className="poracode-composer-send"
+                        aria-label="Send"
+                        size="sm"
+                        isIconOnly
+                      >
+                        <ArrowUp className="size-4" />
+                      </Button>
+                      <Button
+                        className="poracode-composer-send"
+                        aria-label="Launch"
+                        size="sm"
+                        isIconOnly
+                        isDisabled
+                      >
+                        <ArrowUp className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div
+          className={compact ? "m-thread-compose-dock" : ""}
+          data-expanded=""
+          data-reply-sample=""
+        >
+          <div className={compact ? "m-compose-bubble" : ""}>
+            <div className="poracode-composer-shell content-surface overflow-hidden">
+              <div data-composer-input-anchor="">
+                <div
+                  className="poracode-mention-input poracode-mention-input--compact"
+                  data-placeholder="Reply"
+                />
+              </div>
+              <div className="poracode-composer-toolbar poracode-composer-toolbar--compact relative flex items-end justify-between gap-3" />
+            </div>
+          </div>
+        </div>
         <div className="m-thread-compose-dock">
-          <div className="poracode-composer-shell">
-            <Button className="poracode-composer-send" aria-label="Send" size="sm" isIconOnly>
-              <Plus />
-            </Button>
+          <div className="m-compose-bubble">
+            <div className="poracode-composer-shell content-surface">
+              <div className="poracode-composer-collapsed-add">
+                <Button
+                  isIconOnly
+                  variant="ghost"
+                  size="sm"
+                  className="poracode-composer-menu poracode-composer-add-menu min-w-9 px-2"
+                  aria-label="Attach from pill"
+                >
+                  <Plus className="size-4" />
+                </Button>
+              </div>
+              <div className="poracode-composer-toolbar">
+                <div className="poracode-composer-actions flex shrink-0 items-end gap-1">
+                  <div data-composer-voice="">
+                    <Button
+                      isIconOnly
+                      variant="ghost"
+                      className="poracode-composer-menu min-w-9 px-2"
+                      size="sm"
+                      aria-label="Voice"
+                    >
+                      <Mic className="size-4" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
         <ContentSurface variant="group" data-common="rows">
@@ -256,7 +352,15 @@ export function mountControls(element) {
     groupRow: get('[data-common="rows"] > div:first-child'),
     alerts: ["default", "compact"].map((name) => get('[data-callout="' + name + '"]')),
     empties: ["compact", "default", "spacious"].map((name) => get('[data-empty="' + name + '"]')),
-    composer: get(".poracode-composer-send"),
+    composer: get('[aria-label="Send"]'),
+    composerDisabled: get('[aria-label="Launch"]'),
+    composerAdd: get('[aria-label="Attach"]'),
+    composerMode: get(".poracode-presentation-toggle"),
+    composerBubble: get("[data-draft-bubble]"),
+    composerDraft: get("[data-composer-sample] .poracode-composer-shell"),
+    composerReply: get("[data-reply-sample] .poracode-composer-shell"),
+    compactAdd: get('[aria-label="Attach from pill"]'),
+    compactMic: get('[aria-label="Voice"]'),
     disabled: get(".button--primary[data-disabled]"),
     track: get(".switch__control"),
     thumb: get(".switch__thumb"),

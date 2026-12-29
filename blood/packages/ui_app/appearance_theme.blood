@@ -130,7 +130,7 @@ pub fn appearance_spacing(density:str) -> f32 {
 
 /// Authored themes share colorMath.ts's encoded RGB contrast derivations.
 /// CSS two-color mixtures use OKLab. Alpha washes are composited separately.
-priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bool) {
+priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bool,context:protocol.ThemeSurface) {
     let tokens=protocol.theme_tokens(source,dark)
     let fg=rgb_color(tokens.foreground)
     let base=rgb_color(tokens.surface)
@@ -140,6 +140,26 @@ priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bo
     p.surface=tokens.surface.rgba()
     p.content_surface_fill=tokens.panel.rgba()
     p.composer_surface=tokens.composer.rgba()
+    let phone=context==.MobilePwa
+    p.composer_outer_fill=if phone && !dark {tokens.surface.rgba()} else {p.composer_surface}
+    p.composer_editor_fill=if phone {hero.core.with_alpha(fg,hero.core.rgba32(p.composer_editor_fill).a).packed()} else {p.composer_surface}
+    p.composer_reply_fill=p.composer_surface
+    p.composer_reply_edge=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_reply_edge).a).packed()
+    p.composer_outer_edge=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_outer_edge).a).packed()
+    p.composer_editor_edge=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_editor_edge).a).packed()
+    p.composer_add_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_add_bg).a).packed()
+    p.composer_add_fg=p.foreground
+    p.composer_collapsed_add_bg=p.composer_add_bg
+    p.composer_collapsed_add_fg=p.foreground
+    p.composer_collapsed_voice_fg=hero.core.mix_oklab(fg,rgb_color(tokens.muted),0.22).packed()
+    p.composer_disabled_fg=tokens.muted.rgba()
+    p.composer_disabled_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_disabled_bg).a).packed()
+    p.composer_submit_bg=tokens.accent.rgba()
+    p.composer_submit_fg=tokens.accent_foreground.rgba()
+    p.composer_submit_hovered=hero.core.mix_oklab(rgb_color(tokens.accent),fg,0.12).packed()
+    p.composer_submit_pressed=p.composer_submit_bg
+    p.composer_mode_bg=hero.core.with_alpha(fg,hero.core.rgba32(p.composer_mode_bg).a).packed()
+    p.composer_mode_fg=p.foreground
     p.surface_secondary=hero.core.mix_oklab(base,fg,0.08).packed()
     p.surface_tertiary=hero.core.mix_oklab(base,fg,0.15).packed()
     let overlay=hero.core.mix_oklab(base,fg,if dark {0.02} else {0.07})
@@ -209,12 +229,13 @@ priv fn authored_paint(mut p:protocol.ThemePaint,source:protocol.Palette,dark:bo
 
 pub fn appearance_theme(s:Model) -> protocol.ThemeDefaults {
     let dark=appearance_dark(s)
-    let source=protocol.theme_defaults(theme_surface(s.surface,s.appearance_ui.phone),dark,s.appearance.density,s.appearance.contrast)
+    let context=theme_surface(s.surface,s.appearance_ui.phone)
+    let source=protocol.theme_defaults(context,dark,s.appearance.density,s.appearance.contrast)
     if s.appearance.preset!=protocol.DEFAULT_THEME_ID {
         let active=s.appearance.current_theme()
         if active.id!=protocol.DEFAULT_THEME_ID {
-            if dark {authored_paint(mut source.paint,active.dark,true)}
-            else {authored_paint(mut source.paint,active.light,false)}
+            if dark {authored_paint(mut source.paint,active.dark,true,context)}
+            else {authored_paint(mut source.paint,active.light,false,context)}
             source.paint.apply_hairlines(source.lines)
         }
     }
