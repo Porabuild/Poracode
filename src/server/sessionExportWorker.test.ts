@@ -4,19 +4,33 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { resolveHostDbWriterBinary } from "@/shared/host/db/rustWriter";
 import { callHostControl } from "@/shared/hostOwnership/hostControlClient";
 import { resolveHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
 import type SqliteDatabase from "@/shared/sqliteCompat";
 import { createMigratedTestDb, startTestHostd } from "../../tests/fixtures/hostdTestFixture";
 import {
-  sessionExportStderrSchema,
-  type SessionExportStderrMessage,
-} from "./sessionExportProtocol";
-import {
   sessionExportStartSchema,
   sessionExportReadSchema,
 } from "@/shared/contracts/sessionExport";
+
+// `poracode-hostdb-writer --export-session` streams the document to stdout and
+// reports progress as one JSON object per stderr line.
+const sessionExportStderrSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ready") }),
+  z.strictObject({
+    kind: z.literal("complete"),
+    bytes: z.int().nonnegative(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  z.strictObject({
+    kind: z.literal("error"),
+    code: z.enum(["not_found", "export_failed", "bad_request"]),
+    message: z.string().min(1),
+  }),
+]);
+type SessionExportStderrMessage = z.infer<typeof sessionExportStderrSchema>;
 
 let directory: string, profileNamespace: string, dataRoot: string, dbPath: string, binary: string;
 let db: SqliteDatabase | undefined;

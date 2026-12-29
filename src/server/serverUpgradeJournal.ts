@@ -1,34 +1,17 @@
-import { chmodSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { writeFileAtomic } from "@/shared/atomicFile";
 import type { ServerInstallLayout } from "./serverInstallLayout";
 
 /**
- * D4 crash-safe upgrade journal.
- *
- * Every destructive phase of an upgrade is written with the atomic-write
- * helper (temp file + rename) before it runs, so a process crash leaves an
- * explicit phase and never a torn write: a reader observes either the previous
- * complete journal or the new complete journal. The helper does not fsync, so
- * this is process-crash atomicity, not power-loss durability — a power loss
- * can lose the newest phase write and leave an older complete phase behind.
- * The next upgrade for the prefix reconciles a non-terminal journal instead of
- * guessing:
- *
- * - a terminal phase is history and is replaced by the next upgrade,
- * - a non-terminal phase means a previous run stopped between drain, backup,
- *   swap and qualification; the upgrader reports explicit recovery instead of
- *   starting a second upgrade on top of it.
+ * Reader of the crash-safe upgrade journal, which the `poracode` program and
+ * the upgraders of earlier releases write before each destructive phase. The
+ * server reads it for one decision: whether it is the staged candidate of an
+ * open upgrade, which holds admission until the upgrader has proved its build.
  *
  * Fail-closed reads: "absent" is the only state that may proceed. A journal
- * that exists but cannot be read (for example root:root 0600 written by a
- * `sudo` upgrade while the service runs as another user), that is not a
- * regular file (a directory or a symlink at the journal path — a dangling
- * symlink is never "absent"), that declares another format, or that carries a
- * phase unknown to this build (corrupt, or written by a newer app) holds
- * admission for every release under the prefix and makes the next upgrade
- * refuse with explicit recovery guidance. Such a journal is never treated as
- * absent and is never rewritten by this reader.
+ * that cannot be read, is not a regular file (a dangling symlink included),
+ * declares another format, or carries an unknown phase holds admission for
+ * every release under the prefix. This reader never rewrites it.
  */
 
 export const SERVER_UPGRADE_JOURNAL_VERSION = 1;
@@ -98,11 +81,6 @@ export interface ServerUpgradeJournal {
   readonly forwardOnlyMigration: boolean;
 }
 
-export type ServerUpgradeJournalInput = Omit<
-  ServerUpgradeJournal,
-  "formatVersion" | "updatedAt"
-> & { readonly updatedAt?: string };
-
 export type ServerUpgradeJournalRead =
   | { readonly state: "absent" }
   | { readonly state: "ok"; readonly journal: ServerUpgradeJournal }
@@ -118,35 +96,9 @@ export function isTerminalUpgradePhase(phase: ServerUpgradePhase): boolean {
 }
 
 /**
- * Exact operator remediation for a non-terminal journal, shared by the
- * upgrade refusal, the recovery entry points and the doctor check.
- */
-export function describeUpgradeJournalRemediation(input: {
-  readonly prefix: string;
-  readonly phase: ServerUpgradePhase;
-  readonly releaseDir: string;
-}): string {
-  const releaseHint = input.releaseDir.length > 0 ? ` (release ${input.releaseDir})` : "";
-  if (input.phase === "staging" || input.phase === "staged")
-    return (
-      `Nothing has been drained or swapped yet${releaseHint}. Retry safely with ` +
-      `\`poracode-server upgrade --resume --from <tarball> --prefix ${input.prefix}\`, or remove ` +
-      `the journal with \`poracode-server upgrade --abandon-journal --confirm --prefix ${input.prefix}\`.`
-    );
-  return (
-    `The interrupted upgrade is past the drain/swap boundary${releaseHint}. Resume it with ` +
-    `\`poracode-server upgrade --resume --confirm --prefix ${input.prefix}\` (add ` +
-    "`--from <tarball>` if the release is not staged), or, after verifying nothing must be kept " +
-    `and no release is serving from the staged candidate, remove the journal with ` +
-    `\`poracode-server upgrade --abandon-journal --confirm --prefix ${input.prefix}\`.`
-  );
-}
-
-/**
  * Distinguish absence from a present-but-unusable journal. Only "absent" may
  * be treated as "no upgrade in flight"; callers that make admission, refusal
- * or recovery decisions must use this state result, never the `null`
- * convenience below.
+ * or recovery decisions must use this state result.
  */
 export function readServerUpgradeJournalState(prefix: string): ServerUpgradeJournalRead {
   const path = serverUpgradeJournalPath(prefix);
@@ -219,17 +171,6 @@ export function readServerUpgradeJournalState(prefix: string): ServerUpgradeJour
   return { state: "ok", journal: value as unknown as ServerUpgradeJournal };
 }
 
-/**
- * Convenience read for display and tests. Returns the journal only for the
- * "ok" state and `null` for every other state — it cannot distinguish absence
- * from an unreadable/future journal, so it must never drive staging,
- * in-flight or recovery decisions.
- */
-export function readServerUpgradeJournal(prefix: string): ServerUpgradeJournal | null {
-  const read = readServerUpgradeJournalState(prefix);
-  return read.state === "ok" ? read.journal : null;
-}
-
 function isNotFound(error: unknown): boolean {
   return (
     error !== null &&
@@ -237,33 +178,6 @@ function isNotFound(error: unknown): boolean {
     "code" in error &&
     (error.code === "ENOENT" || error.code === "ENOTDIR")
   );
-}
-
-export function writeServerUpgradeJournal(
-  prefix: string,
-  input: ServerUpgradeJournalInput,
-): ServerUpgradeJournal {
-  const journal: ServerUpgradeJournal = {
-    formatVersion: SERVER_UPGRADE_JOURNAL_VERSION,
-    ...input,
-    updatedAt: input.updatedAt ?? new Date().toISOString(),
-  };
-  const path = serverUpgradeJournalPath(prefix);
-  writeFileAtomic(path, `${JSON.stringify(journal, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o644,
-  });
-  // The read-only staging metadata (prefix, release paths, expected version
-  // and entrypoint SHA, phase) contains no secrets, and the service user that
-  // starts the staged candidate must be able to read it even when the upgrade
-  // itself ran as root. Set the mode explicitly so a restrictive umask cannot
-  // make the journal unreadable for the service manager's candidate.
-  chmodSync(path, 0o644);
-  return journal;
-}
-
-export function removeServerUpgradeJournal(prefix: string): void {
-  rmSync(serverUpgradeJournalPath(prefix), { force: true });
 }
 
 /**

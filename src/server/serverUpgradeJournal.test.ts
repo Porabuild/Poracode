@@ -1,12 +1,10 @@
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -18,7 +16,6 @@ vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
   return {
     ...original,
-    chmodSync: vi.fn<typeof original.chmodSync>(original.chmodSync),
     readFileSync: vi.fn<typeof original.readFileSync>(original.readFileSync),
   };
 });
@@ -26,14 +23,31 @@ import { resolveServerInstallLayout } from "./serverInstallLayout";
 import {
   isTerminalUpgradePhase,
   isUpgradeStagingForLayout,
-  readServerUpgradeJournal,
   readServerUpgradeJournalState,
-  removeServerUpgradeJournal,
   resolveUpgradePrefixForLayout,
   resolveUpgradeStaging,
   serverUpgradeJournalPath,
-  writeServerUpgradeJournal,
+  type ServerUpgradeJournal,
 } from "./serverUpgradeJournal";
+
+/** What an upgrader writes; this package only reads it. */
+function writeServerUpgradeJournal(
+  prefix: string,
+  journal: Omit<ServerUpgradeJournal, "formatVersion" | "updatedAt"> & { updatedAt?: string },
+): void {
+  writeFileSync(
+    serverUpgradeJournalPath(prefix),
+    JSON.stringify({ formatVersion: 1, updatedAt: "2026-01-01T00:00:00.000Z", ...journal }),
+  );
+}
+function removeServerUpgradeJournal(prefix: string): void {
+  rmSync(serverUpgradeJournalPath(prefix), { force: true });
+}
+/** The journal, or null when it is absent or cannot be used. */
+function readServerUpgradeJournal(prefix: string): ServerUpgradeJournal | null {
+  const read = readServerUpgradeJournalState(prefix);
+  return read.state === "ok" ? read.journal : null;
+}
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -269,26 +283,6 @@ describe("server upgrade journal (D4)", () => {
     expect(isUpgradeStagingForLayout(layout)).toBe(true);
   });
 
-  it("writes the nonsecret staging journal readable by the service user (F1)", () => {
-    const { prefix, releaseDir } = prefixFixture();
-    writeServerUpgradeJournal(prefix, {
-      prefix,
-      releaseId: "release-fixture",
-      releaseDir,
-      previousTarget: null,
-      phase: "swapped",
-      detail: null,
-      backupPath: null,
-      expectedVersion: "1.0.0",
-      expectedEntrypointSha256: "a".repeat(64),
-      forwardOnlyMigration: true,
-    });
-    expect(chmodSync).toHaveBeenCalledWith(serverUpgradeJournalPath(prefix), 0o644);
-    expect(statSync(serverUpgradeJournalPath(prefix)).mode & 0o777).toBe(
-      process.platform === "win32" ? 0o666 : 0o644,
-    );
-  });
-
   it("treats a present but unreadable journal as staging, never as absent (F1/F3)", () => {
     const { prefix, releaseDir } = prefixFixture();
     writeServerUpgradeJournal(prefix, {
@@ -426,24 +420,5 @@ describe("server upgrade journal (D4)", () => {
       expect(readServerUpgradeJournalState(prefix).state).toBe("ok");
       expect(isUpgradeStagingForLayout(layout)).toBe(false);
     }
-  });
-
-  it("writes atomically so a reader never observes a partial journal", () => {
-    const { prefix, releaseDir } = prefixFixture();
-    writeServerUpgradeJournal(prefix, {
-      prefix,
-      releaseId: "release-fixture",
-      releaseDir,
-      previousTarget: null,
-      phase: "staging",
-      detail: null,
-      backupPath: null,
-      expectedVersion: null,
-      expectedEntrypointSha256: null,
-      forwardOnlyMigration: false,
-    });
-    const raw = readFileSync(serverUpgradeJournalPath(prefix), "utf8");
-    expect(raw.endsWith("\n")).toBe(true);
-    expect(() => JSON.parse(raw)).not.toThrow();
   });
 });
