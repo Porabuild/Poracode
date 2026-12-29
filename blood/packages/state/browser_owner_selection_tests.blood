@@ -1,0 +1,169 @@
+namespace state
+
+priv fn bost_caps(browser_panel: bool, os_notifications: bool, ssh: bool) -> protocol.BrowserOwnerCapabilities {
+    protocol.BrowserOwnerCapabilities {
+        ssh: ssh, browser_panel: browser_panel, os_notifications: os_notifications,
+    }
+}
+
+priv fn bost_server(key: str, endpoint: str, status: str, caps: protocol.BrowserOwnerCapabilities) -> BrowserOwnerServer {
+    BrowserOwnerServer {
+        connection_key: key.clone(), desktop_id: key.clone(), endpoint: endpoint.clone(),
+        authorized: true, access_token: "token-${key}", platform: "darwin", app_version: "1.0", status: status.clone(),
+        host_capabilities: caps,
+    }
+}
+
+priv fn bost_shell_browser() -> BrowserOwnerShell {
+    BrowserOwnerShell {
+        host: "browser", transport: "remote-http-websocket", window_present: true, bridged: true,
+        local_backend: false, native_shell: false, native_app_updates: false, native_web_contents: false,
+    }
+}
+
+priv fn bost_shell_local(native_web_contents: bool) -> BrowserOwnerShell {
+    BrowserOwnerShell {
+        host: "electron", transport: "electron-backend-host", window_present: true, bridged: true,
+        local_backend: true, native_shell: true, native_app_updates: true,
+        native_web_contents,
+    }
+}
+
+priv fn bost_pref(key: str, endpoint: str) -> str {
+    "[1,${std.json.encode(key)},${std.json.encode(key)},${std.json.encode(endpoint)}]"
+}
+
+test "browser owner selection restores stored v1 preference and rejects moved or unauthorized owners" {
+    let selection = browser_owner_selection_new()
+    let first = bost_server("first", "http://first.test/", "online", bost_caps(false, false, false))
+    let second = bost_server("second", "http://second.test/", "online", bost_caps(true, false, false))
+    let servers = [first.clone(), second.clone()]
+    let picked = browser_owner_select_client_server(selection, servers, true, bost_pref("second", "http://second.test/"))
+    let .Some(pick) = picked else { assert false; return }
+    assert pick.connection_key == "second"
+    let moved = browser_owner_select_client_server(selection, servers, true, bost_pref("second", "http://moved.test/"))
+    let .Some(moved_pick) = moved else { assert false; return }
+    assert moved_pick.connection_key == "first"
+    let future = browser_owner_select_client_server(selection, servers, true, r#"[2,"second","second","http://second.test/"]"#)
+    let .Some(future_pick) = future else { assert false; return }
+    assert future_pick.connection_key == "first"
+    let revoked = BrowserOwnerServer {
+        connection_key: "second", desktop_id: "second", endpoint: "http://second.test/",
+        access_token: "token-second", authorized: false, status: "online",
+        host_capabilities: bost_caps(true, false, false),
+    }
+    let filtered = [first.clone(), revoked]
+    let skip = browser_owner_select_client_server(selection, filtered, true, bost_pref("second", "http://second.test/"))
+    let .Some(skip_pick) = skip else { assert false; return }
+    assert skip_pick.connection_key == "first"
+    let chosen = browser_owner_choose(selection, "second")
+    assert chosen.confirmed_online && chosen.selected_id == "second"
+    let explicit = browser_owner_select_client_server(chosen, servers, true, bost_pref("first", "http://first.test/"))
+    let .Some(explicit_pick) = explicit else { assert false; return }
+    assert explicit_pick.connection_key == "second"
+}
+
+test "browser owner selection fails over from cold stored host and keeps confirmed owner" {
+    let selection = browser_owner_selection_new()
+    let cold = [
+        bost_server("first", "http://first.test/", "connecting", bost_caps(false, false, false)),
+        bost_server("second", "http://second.test/", "connecting", bost_caps(false, false, false)),
+    ]
+    let cold_pick = browser_owner_select_client_server(selection, cold, true, bost_pref("second", "http://second.test/"))
+    let .Some(cold_server) = cold_pick else { assert false; return }
+    assert cold_server.connection_key == "second"
+    let online = [
+        bost_server("first", "http://first.test/", "online", bost_caps(false, true, false)),
+        bost_server("second", "http://second.test/", "offline", bost_caps(false, false, false)),
+    ]
+    let failover = browser_owner_select_client_server(selection, online, true, bost_pref("second", "http://second.test/"))
+    let .Some(fail_server) = failover else { assert false; return }
+    assert fail_server.connection_key == "first"
+    let confirmed = BrowserOwnerSelection { selected_id: "second", confirmed_online: true }
+    let kept = browser_owner_select_client_server(confirmed, online, true, bost_pref("second", "http://second.test/"))
+    let .Some(kept_server) = kept else { assert false; return }
+    assert kept_server.connection_key == "second"
+    let offline_only = [
+        bost_server("first", "http://first.test/", "offline", bost_caps(false, false, false)),
+        bost_server("second", "http://second.test/", "offline", bost_caps(false, false, false)),
+    ]
+    let explicit = browser_owner_choose(browser_owner_selection_new(), "second")
+    let explicit_pick = browser_owner_select_client_server(explicit, offline_only, false, "")
+    let .Some(explicit_server) = explicit_pick else { assert false; return }
+    assert explicit_server.connection_key == "second"
+}
+
+test "browser owner online fallback prefers current then same origin then first authorized" {
+    let same = BrowserOwnerServer {
+        connection_key: "same", desktop_id: "same", endpoint: "http://same.test/", access_token: "token-same",
+        authorized: true, same_origin: true, status: "online",
+    }
+    let first = bost_server("first", "http://first.test/", "online", bost_caps(false, false, false))
+    let current = bost_server("current", "http://current.test/", "online", bost_caps(false, false, false))
+    let selection = BrowserOwnerSelection { selected_id: "current", confirmed_online: true }
+    let picked = browser_owner_select_server(selection, [same.clone(), first.clone(), current.clone()])
+    let .Some(current_pick) = picked else { assert false; return }
+    assert current_pick.connection_key == "current"
+    let other = BrowserOwnerSelection { selected_id: "missing", confirmed_online: true }
+    let same_pick = browser_owner_select_server(other, [first.clone(), same.clone()])
+    let .Some(same_server) = same_pick else { assert false; return }
+    assert same_server.connection_key == "same"
+    let none = BrowserOwnerSelection {}
+    let origin_pick = browser_owner_select_server(none, [first.clone(), same.clone()])
+    let .Some(origin_server) = origin_pick else { assert false; return }
+    assert origin_server.connection_key == "same"
+    let first_pick = browser_owner_select_server(none, [first.clone()])
+    let .Some(first_server) = first_pick else { assert false; return }
+    assert first_server.connection_key == "first"
+    let unauthorized = BrowserOwnerServer {
+        connection_key: "denied", desktop_id: "denied", endpoint: "http://denied.test/",
+        authorized: false, same_origin: true, status: "online",
+    }
+    let skip_pick = browser_owner_select_server(none, [unauthorized, first.clone()])
+    let .Some(skip_server) = skip_pick else { assert false; return }
+    assert skip_server.connection_key == "first"
+    assert browser_owner_select_server(none, [BrowserOwnerServer { connection_key: "offline", desktop_id: "offline" }]).is_none()
+}
+
+test "browser owner panel availability requires selected negotiated capability or local web contents" {
+    let browser_shell = bost_shell_browser()
+    let local_true = bost_shell_local(true)
+    let local_false = bost_shell_local(false)
+    let panel_caps = bost_caps(true, false, true)
+    let no_caps = bost_caps(false, true, true)
+    let selection = browser_owner_selection_new()
+    let servers = [
+        bost_server("first", "http://first.test/", "online", panel_caps),
+        bost_server("second", "http://second.test/", "online", no_caps),
+    ]
+    assert browser_owner_panel_available(selection,servers,browser_shell,no_caps)
+    let second=browser_owner_choose(selection,"second")
+    assert !browser_owner_panel_available(second,servers,browser_shell,no_caps)
+    let offline_second=[
+        bost_server("first","http://first.test/","online",panel_caps),
+        bost_server("second","http://second.test/","offline",no_caps),
+    ]
+    assert browser_owner_panel_available(selection,offline_second,browser_shell,no_caps)
+    assert browser_owner_panel_available(second,offline_second,browser_shell,no_caps)
+    let stale=[bost_server("first","http://first.test/","offline",panel_caps)]
+    assert !browser_owner_panel_available(selection,stale,browser_shell,no_caps)
+    let no_servers:Vec<BrowserOwnerServer> = []
+    assert !browser_owner_panel_available(selection,no_servers,browser_shell,no_caps)
+    assert browser_owner_panel_available(selection,no_servers,local_true,panel_caps)
+    assert !browser_owner_panel_available(selection,no_servers,local_false,panel_caps)
+    assert !browser_owner_panel_available(selection,no_servers,local_true,no_caps)
+    let attached=BrowserOwnerShell {
+        host:"electron",transport:"remote-http-websocket",local_backend:false,
+        native_shell:true,native_app_updates:true,native_web_contents:true
+    }
+    assert !browser_owner_panel_available(selection,no_servers,attached,panel_caps)
+    let unbridged=BrowserOwnerShell {host:"browser",bridged:false}
+    assert browser_owner_panel_available(selection,servers,unbridged,no_caps)
+    let no_window=BrowserOwnerShell {host:"browser",window_present:false}
+    assert !browser_owner_panel_available(selection,servers,no_window,no_caps)
+    let derived = browser_owner_derive_client_capabilities(panel_caps, local_true)
+    assert derived.local_backend && derived.native_shell && derived.native_app_updates
+    assert derived.native_browser_web_contents && derived.native_ssh && derived.manage_remote_environments
+    assert !derived.os_notifications
+    assert !browser_owner_derive_client_capabilities(panel_caps, local_false).native_browser_web_contents
+}

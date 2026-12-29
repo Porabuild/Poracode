@@ -1,0 +1,84 @@
+namespace state
+
+test "connected owner describes once after ready and never promotes a stale capability after reconnect" {
+    let c=provide {std.sys.Host} {bon_connection("http://first.test/","owner","device","test",1)?}
+    let n=browser_owner_negotiation_new()
+    c.phase=.Synchronizing
+    n.sync(mut c)
+    assert c.take().is_none() && !n.available(c)
+    c.phase=.Live
+    n.sync(mut c)
+    assert c.take().is_none() && !n.available(c)
+    c.socket=17
+    n.sync(mut c)
+    n.sync(mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="host-describe" && !n.available(c)
+    assert c.accept(read,200,BON_DESCRIBE_PANEL,"")
+    n.sync(mut c)
+    assert c.receipts_idle() && n.available(c)
+    let before=std.perf.heap_allocs()
+    for _i in 0..40 {n.sync(mut c)}
+    assert std.perf.heap_allocs()==before
+    assert c.take().is_none()
+    c.phase=.Recovering
+    assert !n.available(c)
+    n.sync(mut c)
+    assert !n.loaded && !n.pending && n.selected_key.is_empty()
+    c.epoch+=1
+    c.socket=19
+    c.phase=.Live
+    n.sync(mut c)
+    let .Some(reload)=c.take() else {assert false;return}
+    assert reload.operation=="host-describe"
+    assert c.accept(reload,200,BON_DESCRIBE_NONE,"")
+    n.sync(mut c)
+    assert n.loaded && !n.available(c) && c.receipts_idle() && c.take().is_none()
+}
+
+test "connected owner clears on scope narrowing and never loops after a failed describe" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","owner","device","test",5)?}
+    let n=browser_owner_negotiation_new()
+    c.socket=3
+    n.sync(mut c)
+    let .Some(read)=c.take() else {assert false;return}
+    assert c.accept(read,200,BON_DESCRIBE_PANEL,"")
+    n.sync(mut c)
+    assert n.available(c)
+    c.scopes=protocol.scope_bit("session:operate")
+    assert !n.available(c)
+    n.sync(mut c)
+    assert !n.loaded && c.receipts_idle()
+    c.scopes=protocol.ALL_SCOPES
+    n.sync(mut c)
+    let .Some(reload)=c.take() else {assert false;return}
+    assert c.accept(reload,200,r#"{"capabilities":{"browserPanel":"yes"}}"#,"")
+    n.sync(mut c)
+    assert n.failed && !n.pending && !n.loaded && !n.available(c)
+    let revision=n.revision
+    for _i in 0..40 {n.sync(mut c)}
+    assert n.revision==revision && c.receipts_idle() && c.take().is_none()
+}
+
+test "connected owner does not queue a second describe during bearer rotation" {
+    let c=provide {std.sys.Host} {bon_connection("http://first.test/","owner","device","test",2)?}
+    let n=browser_owner_negotiation_new()
+    c.socket=3
+    c.grant.refresh="refresh"
+    n.sync(mut c)
+    let .Some(original)=c.take() else {assert false;return}
+    assert c.accept(original,401,"{}","")
+    n.sync(mut c)
+    assert n.pending && !n.available(c)
+    let .Some(rotate)=c.take() else {assert false;return}
+    assert rotate.operation=="token-exchange"
+    let grant=provide {std.sys.Host} {read_case("pairing-token-response")?}
+    assert c.accept(rotate,200,grant,"")
+    n.sync(mut c)
+    let .Some(retry)=c.take() else {assert false;return}
+    assert retry.operation=="host-describe" && retry.serial!=original.serial && retry.bearer!="test"
+    assert c.accept(retry,200,BON_DESCRIBE_PANEL,"")
+    n.sync(mut c)
+    assert n.loaded && n.available(c)
+    assert c.receipts_idle() && c.take().is_none()
+}

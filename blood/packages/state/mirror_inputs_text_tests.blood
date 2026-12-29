@@ -1,0 +1,190 @@
+namespace state
+
+priv fn mit_push(move sent: Vec<protocol.MirrorInputsInput>, move effect: MirrorInputsEffect) -> Vec<protocol.MirrorInputsInput> {
+    match effect.input {
+        .Some(input) => sent.push(input),
+        .None => ()
+    }
+    move sent
+}
+
+test "forwards inserted and composed text once through the mobile keyboard proxy" {
+    let t = MirrorInputsText.new()
+    let sent: Vec<protocol.MirrorInputsInput> = []
+    let first = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertText", value: "hello", data: "hello"
+    })
+    assert first.clear_proxy && !first.prevent_default && !first.focus_proxy
+    let sent = mit_push(move sent, first)
+    mirror_inputs_text_composition_start(mut t)
+    assert t.is_composing()
+    let composing = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertCompositionText", value: "日", data: "日", is_composing: true
+    })
+    assert composing.input.is_none() && !composing.clear_proxy
+    let ended = mirror_inputs_text_composition_end(mut t, "日本", "日")
+    assert ended.clear_proxy && !t.is_composing()
+    let sent = mit_push(move sent, ended)
+    let echo = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertText", value: "日本", data: "日本"
+    })
+    assert echo.clear_proxy && echo.input.is_none()
+    mirror_inputs_text_flush(mut t)
+    assert sent.len() == 2
+    match sent[0].clone() {
+        .InsertText { text } => assert text == "hello",
+        _ => assert false
+    }
+    match sent[1].clone() {
+        .InsertText { text } => assert text == "日本",
+        _ => assert false
+    }
+}
+
+test "forwards hardware text, Backspace, and Enter without duplicate key events" {
+    let t = MirrorInputsText.new()
+    let sent: Vec<protocol.MirrorInputsInput> = []
+    let typed = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "a", target_is_proxy: true
+    })
+    assert typed.input.is_none() && !typed.prevent_default
+    let inserted = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertText", value: "a", data: "a"
+    })
+    assert inserted.clear_proxy
+    let sent = mit_push(move sent, inserted)
+    let back = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "Backspace", target_is_proxy: true
+    })
+    assert back.prevent_default
+    let sent = mit_push(move sent, back)
+    let deleted = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "deleteContentBackward"
+    })
+    assert deleted.clear_proxy && deleted.input.is_none()
+    let enter = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "Enter", target_is_proxy: true
+    })
+    assert enter.prevent_default
+    let sent = mit_push(move sent, enter)
+    let line = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertLineBreak"
+    })
+    assert line.clear_proxy && line.input.is_none()
+    mirror_inputs_text_flush(mut t)
+    assert sent.len() == 3
+    match sent[0].clone() {
+        .InsertText { text } => assert text == "a",
+        _ => assert false
+    }
+    match sent[1].clone() {
+        .Key { key } => assert key == "backspace",
+        _ => assert false
+    }
+    match sent[2].clone() {
+        .Key { key } => assert key == "enter",
+        _ => assert false
+    }
+}
+
+test "forwards mobile Backspace and Enter from virtual-keyboard input events" {
+    let t = MirrorInputsText.new()
+    let sent: Vec<protocol.MirrorInputsInput> = []
+    let back = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "deleteContentBackward"
+    })
+    assert back.clear_proxy && !back.prevent_default
+    let sent = mit_push(move sent, back)
+    let enter = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertParagraph"
+    })
+    assert enter.clear_proxy && !enter.prevent_default
+    let sent = mit_push(move sent, enter)
+    assert sent.len() == 2
+    match sent[0].clone() {
+        .Key { key } => assert key == "backspace",
+        _ => assert false
+    }
+    match sent[1].clone() {
+        .Key { key } => assert key == "enter",
+        _ => assert false
+    }
+}
+
+test "mirror text forwards surface keys, dedups beforeinput and expires suppression" {
+    let t = MirrorInputsText.new()
+    let surface = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "x", target_is_proxy: false
+    })
+    assert surface.prevent_default
+    let .Some(surface_input) = surface.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(surface_input) ==
+        "{\"kind\":\"insert-text\",\"text\":\"x\"}"
+    for event in [
+        MirrorInputsKeyEvent { key: "x", ctrl: true, target_is_proxy: false },
+        MirrorInputsKeyEvent { key: "x", meta: true, target_is_proxy: false },
+        MirrorInputsKeyEvent { key: "x", alt: true, target_is_proxy: false }
+    ] {
+        let ignored = mirror_inputs_text_key_down(mut t, event)
+        assert ignored.input.is_none() && !ignored.prevent_default
+    }
+    let emoji = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "😀", target_is_proxy: false
+    })
+    assert emoji.input.is_none() && !emoji.prevent_default
+    let enter = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "Enter", target_is_proxy: false
+    })
+    assert enter.prevent_default
+    let .Some(enter_input) = enter.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(enter_input) == "{\"kind\":\"key\",\"key\":\"enter\"}"
+    let before = mirror_inputs_text_before_input(mut t, "deleteContentBackward")
+    assert before.prevent_default
+    let .Some(before_input) = before.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(before_input) == "{\"kind\":\"key\",\"key\":\"backspace\"}"
+    let repeated = mirror_inputs_text_before_input(mut t, "deleteContentBackward")
+    assert repeated.prevent_default && repeated.input.is_none()
+    let duplicate = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "deleteContentBackward"
+    })
+    assert duplicate.clear_proxy && duplicate.input.is_none()
+    mirror_inputs_text_flush(mut t)
+    let fresh = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "deleteContentBackward"
+    })
+    assert fresh.clear_proxy && fresh.input.is_some()
+    let .Some(fresh_input) = fresh.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(fresh_input) == "{\"kind\":\"key\",\"key\":\"backspace\"}"
+    mirror_inputs_text_composition_start(mut t)
+    let composing = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertCompositionText", value: "かな", data: "かな", is_composing: true
+    })
+    assert composing.input.is_none() && !composing.clear_proxy
+    let committed = mirror_inputs_text_composition_end(mut t, "", "かな")
+    let .Some(committed_input) = committed.input.clone() else { assert false; return }
+    assert protocol.mirror_inputs_input_json(committed_input) ==
+        "{\"kind\":\"insert-text\",\"text\":\"かな\"}"
+    let echo = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertText", value: "かな", data: "かな"
+    })
+    assert echo.clear_proxy && echo.input.is_none()
+    mirror_inputs_text_flush(mut t)
+    let genuine = mirror_inputs_text_input(mut t, MirrorInputsTextEvent {
+        input_type: "insertText", value: "かな", data: "かな"
+    })
+    assert genuine.input.is_some()
+    let empty = mirror_inputs_text_composition_end(mut t, "", "")
+    assert empty.clear_proxy && empty.input.is_none()
+    let first_key = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "Backspace", target_is_proxy: true
+    })
+    let second_key = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "Enter", target_is_proxy: true
+    })
+    assert first_key.input.is_some() && second_key.input.is_some()
+    mirror_inputs_text_flush(mut t)
+    let next = mirror_inputs_text_key_down(mut t, MirrorInputsKeyEvent {
+        key: "Backspace", target_is_proxy: true
+    })
+    assert next.input.is_some()
+}

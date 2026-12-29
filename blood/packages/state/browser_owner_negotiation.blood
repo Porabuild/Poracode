@@ -1,0 +1,258 @@
+/// Connection-bound `/api/host/describe` negotiation for the selected remote
+/// browser owner. A describe read is issued only through the live selected
+/// Connection with its session:read scope, its stable Receipt token is
+/// consumed once on the exact issuing authority (endpoint, client nonce, host
+/// and epoch), and failures clear capabilities back to fail-closed unknown.
+namespace state
+
+pub struct BrowserOwnerNegotiation {
+    pub selected_key: str = ""
+    pub target_endpoint: str = ""
+    pub capabilities: protocol.BrowserOwnerCapabilities = protocol.BrowserOwnerCapabilities {}
+    pub loaded: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub pending: bool = false
+    pub revision: u64 = 0
+    priv token: u64 = 0
+    priv authority: CatalogAuthority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+}
+
+pub fn browser_owner_negotiation_new() -> BrowserOwnerNegotiation { BrowserOwnerNegotiation {} }
+
+/// Release an unfinished read only while its captured authority still names
+/// this live connection. A reused numeric token on a replacement connection
+/// or another host is never released.
+priv fn browser_owner_negotiation_cancel(mut n: BrowserOwnerNegotiation, mut c: Connection) {
+    let token = n.token
+    n.token = 0
+    n.pending = false
+    if token == 0 {return}
+    if n.authority.host!=c.host_id || n.authority.client!=c.nonce || n.authority.endpoint!=c.endpoint {return}
+    let epoch=n.authority.epoch
+    if epoch == c.epoch {
+        c.release_read(token)
+    } else {
+        c.retire_epoch(token, epoch)
+    }
+}
+
+priv fn browser_owner_negotiation_clear(mut n: BrowserOwnerNegotiation) {
+    n.capabilities = protocol.browser_owner_capabilities_unknown()
+    n.loaded = false
+    n.failed = false
+    n.error = ""
+    n.revision += 1
+}
+
+/// Bind negotiation to one selected owner/endpoint. Changing selection,
+/// endpoint or connection authority cancels only an owned receipt and clears
+/// stale capabilities before another owner can be described.
+pub fn BrowserOwnerNegotiation.configure(
+    mut n: BrowserOwnerNegotiation, mut c: Connection, selected_key: str, endpoint: str,
+) {
+    let valid = !selected_key.is_empty() && !endpoint.is_empty() && c.endpoint == endpoint &&
+        !c.host_id.is_empty() && !c.nonce.is_empty()
+    if !valid {
+        if !n.selected_key.is_empty() {n.detach(mut c)}
+        return
+    }
+    if n.selected_key==selected_key && n.target_endpoint==endpoint && n.authority.matches(c) {return}
+    browser_owner_negotiation_cancel(mut n,mut c)
+    n.selected_key=selected_key.clone()
+    n.target_endpoint=endpoint.clone()
+    n.authority=CatalogAuthority.capture(c)
+    n.token = 0
+    n.pending = false
+    browser_owner_negotiation_clear(mut n)
+}
+
+priv fn browser_owner_negotiation_issue(mut n: BrowserOwnerNegotiation, mut c: Connection) -> bool {
+    if n.selected_key.is_empty() || n.target_endpoint != c.endpoint ||
+        !n.authority.matches(c) { return false }
+    let refused = if c.phase != .Live {
+        "not-live"
+    } else if c.contract.is_none() {
+        "no-contract"
+    } else if !c.permits("host-describe") {
+        "permission-denied"
+    } else { "" }
+    if !refused.is_empty() {
+        n.capabilities = protocol.browser_owner_capabilities_unknown()
+        n.loaded = false
+        n.failed = true
+        n.error = refused
+        n.revision += 1
+        return false
+    }
+    let token_opt: Option<u64> = try c.request_json("host-describe", Command {})
+    let .Some(token) = token_opt else {
+        n.capabilities = protocol.browser_owner_capabilities_unknown()
+        n.loaded = false
+        n.failed = true
+        n.error = "request-refused"
+        n.revision += 1
+        return false
+    }
+    n.token = token
+    n.pending = true
+    n.capabilities = protocol.browser_owner_capabilities_unknown()
+    n.loaded = false
+    n.failed = false
+    n.error = ""
+    n.revision += 1
+    true
+}
+
+/// Start one describe read when none is loaded or in flight. A failed read may
+/// be retried explicitly; a loaded read requires `refresh` to clear first.
+pub fn BrowserOwnerNegotiation.request(
+    mut n: BrowserOwnerNegotiation, mut c: Connection, selected_key: str, endpoint: str,
+) -> bool {
+    n.configure(mut c, selected_key, endpoint)
+    if n.pending || n.loaded { return false }
+    browser_owner_negotiation_issue(mut n, mut c)
+}
+
+/// Force a fresh negotiation on the selected active connection. Any in-flight
+/// read is released under its own authority and stale capabilities clear
+/// immediately so availability cannot flash true while the read is pending.
+pub fn BrowserOwnerNegotiation.refresh(
+    mut n: BrowserOwnerNegotiation, mut c: Connection, selected_key: str, endpoint: str,
+) -> bool {
+    n.configure(mut c, selected_key, endpoint)
+    if n.selected_key.is_empty() || n.target_endpoint != c.endpoint ||
+        !n.authority.matches(c) { return false }
+    browser_owner_negotiation_cancel(mut n, mut c)
+    browser_owner_negotiation_clear(mut n)
+    browser_owner_negotiation_issue(mut n, mut c)
+}
+
+/// Poll the selected active connection's receipt once. A stale or
+/// non-selected reply is discarded without applying capabilities; a healthy
+/// reply is parsed strictly and replaces the whole capability set.
+pub fn BrowserOwnerNegotiation.poll(
+    mut n: BrowserOwnerNegotiation, mut c: Connection, selected_key: str, endpoint: str,
+) -> bool {
+    n.configure(mut c, selected_key, endpoint)
+    n.collect(mut c)
+}
+
+priv fn BrowserOwnerNegotiation.collect(mut n:BrowserOwnerNegotiation,mut c:Connection) -> bool {
+    if !n.pending || n.token==0 || !n.authority.matches(c) {return false}
+    let token = n.token
+    let reply_opt = c.receipt(token)
+    let .Some(reply) = reply_opt else { return false }
+    n.token = 0
+    n.pending = false
+    if reply.ok() {
+        if protocol.browser_owner_host_describe_capabilities(reply.data) is .Some(caps) {
+            n.capabilities = caps
+            n.loaded = true
+            n.failed = false
+            n.error = ""
+        } else {
+            n.capabilities = protocol.browser_owner_capabilities_unknown()
+            n.loaded = false
+            n.failed = true
+            n.error = "invalid-response"
+        }
+    } else {
+        n.capabilities = protocol.browser_owner_capabilities_unknown()
+        n.loaded = false
+        n.failed = true
+        n.error = if reply.error.is_empty() { "describe-failed" } else { reply.error.clone() }
+    }
+    n.revision += 1
+    true
+}
+
+/// Connection cleanup: release only a receipt owned by this exact connection
+/// and drop all negotiated capabilities and in-flight bookkeeping.
+pub fn BrowserOwnerNegotiation.detach(mut n: BrowserOwnerNegotiation, mut c: Connection) {
+    browser_owner_negotiation_cancel(mut n, mut c)
+    n.selected_key = ""
+    n.target_endpoint = ""
+    n.authority = CatalogAuthority {client:"",host:"",endpoint:"",epoch:0}
+    n.token = 0
+    n.pending = false
+    n.capabilities = protocol.browser_owner_capabilities_unknown()
+    n.loaded = false
+    n.failed = false
+    n.error = ""
+    n.revision += 1
+}
+
+/// Connection attach/online hook: resolve the active browser owner, bind the
+/// selected Connection and force one describe read for its current authority.
+pub fn browser_owner_negotiation_attach(
+    mut n: BrowserOwnerNegotiation,
+    mut c: Connection,
+    selection: BrowserOwnerSelection,
+    servers: [BrowserOwnerServer],
+    shell: BrowserOwnerShell,
+    pref_present: bool,
+    pref_raw: str,
+) -> bool {
+    if !shell.bridged || shell.transport != "remote-http-websocket" {
+        n.configure(mut c, "", "")
+        return false
+    }
+    let selected = browser_owner_select_client_server(selection, servers, pref_present, pref_raw)
+    let .Some(server) = selected else {
+        n.configure(mut c, "", "")
+        return false
+    }
+    n.refresh(mut c, server.connection_key, server.endpoint)
+}
+
+/// Connection event hook: consume a reply only when it belongs to the
+/// currently selected active owner; selection changes clear stale state.
+pub fn browser_owner_negotiation_event(
+    mut n: BrowserOwnerNegotiation,
+    mut c: Connection,
+    selection: BrowserOwnerSelection,
+    servers: [BrowserOwnerServer],
+    shell: BrowserOwnerShell,
+    pref_present: bool,
+    pref_raw: str,
+) -> bool {
+    if !shell.bridged || shell.transport != "remote-http-websocket" {
+        n.configure(mut c, "", "")
+        return false
+    }
+    let selected = browser_owner_select_client_server(selection, servers, pref_present, pref_raw)
+    let .Some(server) = selected else {
+        n.configure(mut c, "", "")
+        return false
+    }
+    n.configure(mut c, server.connection_key, server.endpoint)
+    if !n.pending { return false }
+    n.poll(mut c, server.connection_key, server.endpoint)
+}
+
+/// Reconcile the one authenticated owner of this transport. No cached
+/// descriptor can grant a capability or authorize a different socket.
+pub fn BrowserOwnerNegotiation.sync(mut n:BrowserOwnerNegotiation,mut c:Connection) {
+    // A rotating credential keeps its stable receipt token. The result
+    // becomes usable only once the transport is Live with a valid scope.
+    if c.phase==.Pairing && c.socket!=0 && n.authority.matches(c) {return}
+    if c.phase!=.Live || c.socket==0 || c.contract.is_none() || !c.permits("host-describe") ||
+        c.host_id.is_empty() || c.endpoint.is_empty() || c.nonce.is_empty() {
+        if !n.selected_key.is_empty() {n.detach(mut c)}
+        return
+    }
+    if !n.authority.matches(c) || n.selected_key!=c.host_id {
+        let key=c.host_id.clone()
+        let endpoint=c.endpoint.clone()
+        n.configure(mut c,key,endpoint)
+    }
+    if n.pending {let _=n.collect(mut c)}
+    else if !n.loaded && !n.failed {let _=browser_owner_negotiation_issue(mut n,mut c)}
+}
+
+@budget(max_heap_allocs:0)
+pub fn BrowserOwnerNegotiation.available(n:BrowserOwnerNegotiation,c:Connection) -> bool {
+    c.phase==.Live && c.socket!=0 && n.loaded && n.authority.matches(c) && n.capabilities.browser_panel &&
+        c.permits("host-describe") && c.permits("browser-state")
+}

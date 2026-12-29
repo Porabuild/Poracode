@@ -1,0 +1,118 @@
+namespace state
+
+priv fn mic_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    let s = Connection.new()
+    if !s.install_contract(source) { fail .Invalid }
+    s.phase = .Live
+    s.socket = 7
+    s.epoch = 3
+    s.host_id = "host-mirror"
+    s.endpoint = "https://mirror.example.test"
+    s.nonce = "client-mirror"
+    s.grant.access = "mirror-access"
+    s.scopes = protocol.scope_bit("session:read")
+    move s
+}
+
+priv fn mic_state_message(tab: str, title: str) -> str {
+    "{\"type\":\"browser-state\",\"state\":{\"tabs\":[{\"tabId\":\"$tab\",\"title\":\"$title\",\"url\":\"https://page.example.test/\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false}],\"activeTabId\":\"$tab\"}}"
+}
+
+priv fn mic_frame_message(tab: str) -> str {
+    "{\"type\":\"browser-frame\",\"tabId\":\"$tab\",\"data\":\"frame-data\",\"metadata\":{\"deviceWidth\":1000,\"deviceHeight\":500,\"pageScaleFactor\":1,\"offsetTop\":0,\"scrollOffsetX\":0,\"scrollOffsetY\":0}}"
+}
+
+priv fn mic_status_message(status: str, tab: str) -> str {
+    "{\"type\":\"browser-mirror-status\",\"status\":{\"status\":\"$status\",\"tabId\":\"$tab\"}}"
+}
+
+priv fn mic_state_body(tab: str, title: str) -> str {
+    "{\"state\":{\"tabs\":[{\"tabId\":\"$tab\",\"title\":\"$title\",\"url\":\"https://page.example.test/\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false}],\"activeTabId\":\"$tab\"}}"
+}
+
+priv fn mic_send_state(mut s: Connection, tab: str, title: str) fails { std.json.Bad, protocol.Rejection } {
+    let message = mic_state_message(tab, title)
+    let epoch = s.epoch
+    let socket = s.socket
+    s.message(epoch, socket, message)?
+}
+
+priv fn mic_send_frame(mut s: Connection, tab: str) fails { std.json.Bad, protocol.Rejection } {
+    let message = mic_frame_message(tab)
+    let epoch = s.epoch
+    let socket = s.socket
+    s.message(epoch, socket, message)?
+}
+
+priv fn mic_send_status(mut s: Connection, status: str, tab: str) fails { std.json.Bad, protocol.Rejection } {
+    let message = mic_status_message(status, tab)
+    let epoch = s.epoch
+    let socket = s.socket
+    s.message(epoch, socket, message)?
+}
+
+test "mirror input forwarding requires the authorized active tab and current frame" {
+    let s = provide { std.sys.Host } { mic_connection()? }
+    s.watch_browser(true)?
+    let _ = s.take()
+    mic_send_state(mut s, "tab-1", "New page")?
+    mic_send_frame(mut s, "tab-1")?
+    mic_send_status(mut s, "active", "tab-1")?
+    let tap = protocol.MirrorInputsInput.Tap { x: 12.0, y: 34.0 }
+    assert !mirror_inputs_send(mut s, "tab-1", tap)
+    assert s.take().is_none()
+    s.scopes = s.scopes | protocol.scope_bit("session:operate")
+    assert !mirror_inputs_send(mut s, "stale-tab", tap)
+    assert mirror_inputs_send(mut s, "tab-1", tap)
+    let .Some(input) = s.take() else { assert false; return }
+    assert input.method == "SEND"
+    assert s.browser_request("")
+    assert !mirror_inputs_send(mut s, "tab-1", tap)
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "browser-state" && read.method == "GET" && read.path == "/api/browser/state"
+    assert s.accept(read, 200, mic_state_body("tab-1", "New page"), "")
+    assert !s.mirror.pending && mirror_inputs_send(mut s, "tab-1", tap)
+    let _ = s.take()
+    mic_send_status(mut s, "unavailable", "tab-1")?
+    assert !mirror_inputs_send(mut s, "tab-1", tap)
+    assert s.take().is_none()
+}
+
+test "stale browser-state response cannot replace a newer mirror event" {
+    let s = provide { std.sys.Host } { mic_connection()? }
+    s.watch_browser(true)?
+    let .Some(watch) = s.take() else { assert false; return }
+    assert watch.body == "{\"type\":\"browser-watch\"}"
+    assert s.browser_request("")
+    assert s.mirror.pending && !s.browser_request("")
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "browser-state" && read.method == "GET" && read.path == "/api/browser/state"
+    let revision = s.mirror.revision
+    mic_send_state(mut s, "tab-new", "New page")?
+    assert s.mirror.page.active == .Some("tab-new") && s.mirror.revision == revision + 1
+    assert s.accept(read, 200, mic_state_body("tab-old", "Old page"), "")
+    assert !s.mirror.pending && !s.mirror.failed
+    assert s.mirror.page.tabs.len() == 1 && s.mirror.page.tabs[0].id == "tab-new" &&
+        s.mirror.page.active == .Some("tab-new")
+    assert s.browser_request("")
+    let .Some(read2) = s.take() else { assert false; return }
+    assert s.accept(read2, 200, mic_state_body("tab-current", "Current page"), "")
+    assert s.mirror.page.tabs.len() == 1 && s.mirror.page.tabs[0].id == "tab-current" &&
+        s.mirror.page.active == .Some("tab-current")
+    mic_send_frame(mut s, "tab-current")?
+    mic_send_status(mut s, "active", "tab-current")?
+    assert s.mirror.frame.is_some() && s.mirror.status == "active"
+    let content = s.mirror.content
+    let closed = "{\"type\":\"browser-state\",\"state\":{\"tabs\":[],\"activeTabId\":null}}"
+    let epoch = s.epoch
+    let socket = s.socket
+    s.message(epoch, socket, closed)?
+    assert s.mirror.page.tabs.is_empty() && s.mirror.page.active.is_none()
+    assert s.mirror.frame.is_none() && s.mirror.status.is_empty() && s.mirror.content == content + 1
+    assert s.browser_request("")
+    let .Some(read3) = s.take() else { assert false; return }
+    assert s.accept(read3, 500, "{\"error\":{\"code\":\"failed\",\"message\":\"Unavailable\"}}", "")
+    assert !s.mirror.pending && s.mirror.failed && s.mirror.page.tabs.is_empty()
+}

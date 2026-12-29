@@ -1,0 +1,22 @@
+/// Shared adapter effects and connection bridge for mirrored browser input.
+/// The state machines emit only declarative UI effects and typed inputs; only
+/// `mirror_inputs_send` touches the authorized connection.
+namespace state
+
+/// Declarative effects for the browser mirror surface and its hidden text
+/// proxy. A UI adapter performs focus, pointer capture, value clearing and
+/// key/mouse prevention; no DOM state lives here.
+pub struct MirrorInputsEffect {
+    pub input: Option<protocol.MirrorInputsInput> = .None
+    pub focus_surface: bool = false
+    pub focus_proxy: bool = false
+    pub capture_pointer: bool = false
+    pub prevent_default: bool = false
+    pub clear_proxy: bool = false
+}
+
+/// Forward one typed input through `Connection.browser_input`, which enforces
+/// the live socket, scope, active tab, active frame/status and canonical schema.
+pub fn mirror_inputs_send(mut c: Connection, tab: str, input: protocol.MirrorInputsInput) -> bool {
+    c.browser_input(tab, protocol.mirror_inputs_input_json(input))
+}

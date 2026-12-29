@@ -2851,9 +2851,21 @@
         "closes a tab immediately, rejects stale snapshots, and restores the latest host row on refusal",
         "optimistically toggles bookmarks while preserving unrelated host additions"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "3": ["browser-edits-browserActions-1-covered"],
+        "4": ["browser-edits-browserActions-2-covered"],
+        "5": ["browser-edits-browserActions-3-covered"],
+        "6": ["browser-edits-browserActions-3-covered"],
+        "9": ["browser-edits-browserActions-3-covered"],
+        "7": ["browser-edits-browserActions-4-covered"],
+        "8": ["browser-edits-browserActions-4-covered"],
+        "10": ["browser-edits-browserActions-5-covered"],
+        "11": ["browser-edits-browserActions-5-covered"],
+        "12": ["browser-edits-browserActions-6-covered"],
+        "13": ["browser-edits-browserActions-7-covered"]
+      },
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/browserAttachmentActions.test.ts",
@@ -23293,9 +23305,12 @@
         "survives a quota-exceeded status write in the socket-close sync path",
         "copies spliced catalogs into the store without persisting them"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["browser-owner-browserBridge-1-covered"],
+        "1": ["browser-owner-browserBridge-1-integration"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/browserBridgeCapabilities.test.ts",
@@ -23307,9 +23322,14 @@
         "fails over from a cold-stored offline host when another paired host is online",
         "never rewrites an owner preference written by a future version"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["browser-owner-browserBridgeCapabilities-2-integration"],
+        "2": ["browser-owner-browserBridgeCapabilities-3-covered"],
+        "3": ["browser-owner-browserBridgeCapabilities-4-covered"],
+        "4": ["browser-owner-browserBridgeCapabilities-5-covered"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/boundedCatalogAlgorithm.test.ts",
@@ -28640,9 +28660,15 @@
         "forwards hardware text, Backspace, and Enter without duplicate key events",
         "forwards mobile Backspace and Enter from virtual-keyboard input events"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
+        "2": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
+        "3": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
+        "4": ["mirror-inputs-RemoteBrowserMirror-1-integration"],
+        "5": ["mirror-inputs-RemoteBrowserMirror-1-integration"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useBrowserSync.test.tsx",
@@ -28653,9 +28679,13 @@
         "opens the non-maximized overlay drawer when open-panel requests drawer mode",
         "dismisses browser panel and overlay when host confirms closing the last optimistically closed tab"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["mirror-inputs-useBrowserSync-2-integration"],
+        "2": ["mirror-inputs-useBrowserSync-2-integration"],
+        "3": ["mirror-inputs-useBrowserSync-2-integration"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDeviceToolbar.test.tsx",

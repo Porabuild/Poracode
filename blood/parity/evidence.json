@@ -19891,6 +19891,282 @@
       }
     }
   },
+  "browser-owner-browserBridge-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_owner_bridge.blood",
+      "packages/state/browser_owner_selection.blood",
+      "packages/protocol/browser_owner_status.blood",
+      "packages/protocol/browser_owner_preference.blood"
+    ],
+    "checks": [
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync survives quota-exceeded status write on the socket-close path",
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync copies spliced statuses into memory and persists only sanitized data",
+      "packages/protocol/browser_owner_tests.blood#browser owner status document strips spliced slash catalogs and keeps metadata",
+      "packages/protocol/browser_owner_tests.blood#browser owner preference restores v1 and never rewrites future or malformed records"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/browserBridge.test.ts": {
+        "digest": "8c121d3349ff765203ffb0493a9b3e09fe3aa0a58397f11c085f78b7dc9079d5",
+        "cases": [2]
+      }
+    }
+  },
+  "browser-owner-browserBridge-1-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_owner_bridge.blood",
+      "packages/state/browser_owner_selection.blood",
+      "packages/protocol/browser_owner_status.blood",
+      "packages/protocol/browser_owner_preference.blood"
+    ],
+    "checks": [
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync survives quota-exceeded status write on the socket-close path",
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync copies spliced statuses into memory and persists only sanitized data",
+      "packages/protocol/browser_owner_tests.blood#browser owner status document strips spliced slash catalogs and keeps metadata",
+      "packages/protocol/browser_owner_tests.blood#browser owner preference restores v1 and never rewrites future or malformed records"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/browserBridge.test.ts": {
+        "digest": "8c121d3349ff765203ffb0493a9b3e09fe3aa0a58397f11c085f78b7dc9079d5",
+        "cases": [1]
+      }
+    }
+  },
+  "browser-owner-browserBridgeCapabilities-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_owner_bridge.blood",
+      "packages/state/browser_owner_selection.blood",
+      "packages/state/browser_owner_negotiation.blood",
+      "packages/protocol/browser_owner_capabilities.blood"
+    ],
+    "checks": [
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync negotiates only selected remote owner and clears stale capabilities",
+      "packages/state/browser_owner_negotiation_tests.blood#browser owner negotiation requests host describe with live scope and applies selected capabilities",
+      "packages/state/browser_owner_negotiation_tests.blood#browser owner negotiation clears stale capabilities on failure and retries on refresh",
+      "packages/state/browser_owner_negotiation_tests.blood#browser owner negotiation fences epoch changes and never releases replacement receipts"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/browserBridgeCapabilities.test.ts": {
+        "digest": "385c93614743f99905696d796ae2021cec4b1107df1825a95ad5544b147ab443",
+        "cases": [1]
+      }
+    }
+  },
+  "browser-owner-browserBridgeCapabilities-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_owner_selection.blood",
+      "packages/state/browser_owner_bridge.blood",
+      "packages/protocol/browser_owner_preference.blood"
+    ],
+    "checks": [
+      "packages/state/browser_owner_selection_tests.blood#browser owner selection restores stored v1 preference and rejects moved or unauthorized owners",
+      "packages/protocol/browser_owner_tests.blood#browser owner preference restores v1 and never rewrites future or malformed records",
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync restores stored v1 preference and fails over from cold offline host"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/browserBridgeCapabilities.test.ts": {
+        "digest": "385c93614743f99905696d796ae2021cec4b1107df1825a95ad5544b147ab443",
+        "cases": [2]
+      }
+    }
+  },
+  "browser-owner-browserBridgeCapabilities-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_owner_selection.blood",
+      "packages/state/browser_owner_bridge.blood",
+      "packages/state/browser_owner_negotiation.blood"
+    ],
+    "checks": [
+      "packages/state/browser_owner_selection_tests.blood#browser owner selection fails over from cold stored host and keeps confirmed owner",
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync restores stored v1 preference and fails over from cold offline host",
+      "packages/state/browser_owner_negotiation_tests.blood#browser owner negotiation hooks resolve only the selected active connection"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/browserBridgeCapabilities.test.ts": {
+        "digest": "385c93614743f99905696d796ae2021cec4b1107df1825a95ad5544b147ab443",
+        "cases": [3]
+      }
+    }
+  },
+  "browser-owner-browserBridgeCapabilities-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/browser_owner_bridge.blood",
+      "packages/state/browser_owner_selection.blood",
+      "packages/protocol/browser_owner_preference.blood"
+    ],
+    "checks": [
+      "packages/state/browser_owner_bridge_tests.blood#browser owner sync never rewrites an owner preference written by a future version",
+      "packages/protocol/browser_owner_tests.blood#browser owner preference restores v1 and never rewrites future or malformed records"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/browserBridgeCapabilities.test.ts": {
+        "digest": "385c93614743f99905696d796ae2021cec4b1107df1825a95ad5544b147ab443",
+        "cases": [4]
+      }
+    }
+  },
+  "browser-edits-browserActions-1-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: switches resident tabs immediately and keeps the latest selection across stale events and acknowledgments"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [3]
+      }
+    }
+  },
+  "browser-edits-browserActions-2-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: keeps pending-close tabs resident through updates and retires their native custody on absence"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [4]
+      }
+    }
+  },
+  "browser-edits-browserActions-3-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: composes activation refusal with a pending close and confirms only raw host selection",
+      "packages/state/browser_edits_tests.blood#browser edits: restores host selection after a refused close even when an earlier activation has retired",
+      "packages/state/browser_edits_tests.blood#browser edits: restores a surviving pending activation after its tab's close is refused"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [5, 6, 9]
+      }
+    }
+  },
+  "browser-edits-browserActions-4-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: retires old owner edits and queued activations before a replacement owner's snapshot",
+      "packages/state/browser_edits_tests.blood#browser edits: dispatches replacement owner commands while the old owner's jobs are still held"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [7, 8]
+      }
+    }
+  },
+  "browser-edits-browserActions-5-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: keeps newer host navigation after its target event precedes the command acknowledgment",
+      "packages/state/browser_edits_tests.blood#browser edits: restores the host selection on rejection"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [10, 11]
+      }
+    }
+  },
+  "browser-edits-browserActions-6-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: closes a tab immediately, rejects stale snapshots, and restores the latest host row on refusal"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [12]
+      }
+    }
+  },
+  "browser-edits-browserActions-7-covered": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/browser_edits.blood"],
+    "checks": [
+      "packages/state/browser_edits_tests.blood#browser edits: optimistically toggles bookmarks while preserving unrelated host additions"
+    ],
+    "suites": {
+      "src/renderer/actions/browserActions.test.ts": {
+        "digest": "416d524d15ce74b8b5166bf7d1b5214a355e8b8f0b140f45a0cefbe9d4658c35",
+        "cases": [13]
+      }
+    }
+  },
+  "mirror-inputs-RemoteBrowserMirror-1-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/mirror_inputs.blood",
+      "packages/state/mirror_inputs_types.blood",
+      "packages/state/mirror_inputs_gesture.blood",
+      "packages/state/mirror_inputs_text.blood"
+    ],
+    "checks": [
+      "packages/state/mirror_inputs_gesture_tests.blood#watches the remote browser and forwards mapped pointer input",
+      "packages/state/mirror_inputs_gesture_tests.blood#does not summon the mobile keyboard for a scroll gesture",
+      "packages/state/mirror_inputs_text_tests.blood#forwards inserted and composed text once through the mobile keyboard proxy",
+      "packages/state/mirror_inputs_text_tests.blood#forwards hardware text, Backspace, and Enter without duplicate key events",
+      "packages/state/mirror_inputs_text_tests.blood#forwards mobile Backspace and Enter from virtual-keyboard input events",
+      "packages/state/mirror_inputs_gesture_tests.blood#mirror gesture treats slop, duration, pointer identity and letterbox bounds as limits",
+      "packages/state/mirror_inputs_gesture_tests.blood#mirror gesture separates taps and scrolls across the slop boundary",
+      "packages/state/mirror_inputs_connection_tests.blood#mirror input forwarding requires the authorized active tab and current frame",
+      "packages/state/mirror_inputs_connection_tests.blood#stale browser-state response cannot replace a newer mirror event",
+      "packages/state/mirror_inputs_text_tests.blood#mirror text forwards surface keys, dedups beforeinput and expires suppression",
+      "packages/protocol/mirror_inputs_tests.blood#mirror inputs serialize every browser input variant and pass the canonical schema",
+      "packages/protocol/mirror_inputs_tests.blood#mirror inputs map DOM hardware keys to the safe allowlist only"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.test.tsx": {
+        "digest": "5b079b15639b598aaf535558056cb724dd18c158068dc5168198bc017b9578f6",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "mirror-inputs-useBrowserSync-2-integration": {
+    "complete": false,
+    "features": [],
+    "implementation": ["packages/state/mirror_inputs_sync.blood"],
+    "checks": [
+      "packages/state/mirror_inputs_sync_tests.blood#does not let a delayed startup read replace a newer browser event",
+      "packages/state/mirror_inputs_sync_tests.blood#opens the non-maximized overlay drawer when open-panel requests drawer mode",
+      "packages/state/mirror_inputs_sync_tests.blood#dismisses browser panel and overlay when host confirms closing the last optimistically closed tab",
+      "packages/state/mirror_inputs_sync_tests.blood#mirror sync startup fence applies once and cancels cleanly",
+      "packages/state/mirror_inputs_sync_tests.blood#mirror sync resolves panel, overlay and obstructing drawer open-panel presentation modes",
+      "packages/state/mirror_inputs_sync_tests.blood#mirror sync state event closes extracted overlay only on the main window"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useBrowserSync.test.tsx": {
+        "digest": "27503cba26d4703b766f562ba5d1c93fa271a1a558ce3f1aa6edb6b97c16ccec",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
   "bounded-reads-boundedHistory-1-covered": {
     "complete": true,
     "features": [],

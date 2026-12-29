@@ -1,0 +1,106 @@
+namespace state
+
+/// The panel retains the user's intent to reopen, never a remote frame.
+/// A new socket must negotiate its capabilities before it may subscribe.
+pub struct MirrorPanel {
+    pub owner:BrowserOwnerNegotiation=browser_owner_negotiation_new()
+    pub open:bool=false
+    pub visible:bool=true
+    pub generation:u64=0
+    priv selected:Option<CatalogAuthority> = .None
+}
+
+pub fn MirrorPanel.new() -> MirrorPanel {MirrorPanel {}}
+
+pub fn MirrorPanel.ready(p:MirrorPanel,c:Connection) -> bool {
+    p.visible && p.open && p.owner.available(c) && c.mirror.requested && !c.mirror.paused &&
+        c.socket!=0 && c.mirror.socket==c.socket
+}
+
+priv fn MirrorPanel.withdraw(mut p:MirrorPanel,mut c:Connection,forget:bool) {
+    if p.open {
+        // The frame is gone locally even when the host never receives
+        // an unwatch. Retire a congested stream to release its subscription.
+        if (try c.watch_browser(false)).is_err() && c.socket!=0 {
+            if (try c.reconnect(false)).is_err() {c.disconnect()}
+        }
+        p.open=false
+        p.generation+=1
+    }
+    if forget {p.selected=.None}
+}
+
+pub fn MirrorPanel.close(mut p:MirrorPanel,mut c:Connection) {
+    p.withdraw(mut c,true)
+}
+
+priv fn MirrorPanel.subscribe(mut p:MirrorPanel,mut c:Connection) -> bool {
+    if p.open || !p.visible || !p.owner.available(c) {return false}
+    if (try c.watch_browser(true)).is_err() {return false}
+    c.mirror.leased=true
+    p.open=true
+    p.generation+=1
+    // A watch immediately delivers live state. The startup read is a
+    // fallback, and browser_result rejects a callback behind a newer event.
+    let _=c.browser_request("")
+    true
+}
+
+pub fn MirrorPanel.toggle(mut p:MirrorPanel,mut c:Connection,generation:u64) -> bool {
+    if generation!=p.generation {return false}
+    if p.selected.is_some() {
+        p.close(mut c)
+        return true
+    }
+    if !p.subscribe(mut c) {return false}
+    p.selected=.Some(CatalogAuthority.capture(c))
+    true
+}
+
+/// Rebinding to another endpoint or another device discards the old
+/// intention. A denied capability never reopens on a later refresh.
+pub fn MirrorPanel.update(mut p:MirrorPanel,mut c:Connection) {
+    let before=p.owner.revision
+    p.owner.sync(mut c)
+    if p.owner.revision!=before {p.generation+=1}
+    let .Some(selected)=p.selected else {return}
+    if selected.endpoint!=c.endpoint || selected.client!=c.nonce || selected.host!=c.host_id {
+        // Never unwatch a replacement connection using an old intent.
+        p.open=false
+        p.selected=.None
+        p.generation+=1
+        return
+    }
+    if c.phase==.Pairing && c.socket!=0 {return}
+    if c.phase!=.Live || c.socket==0 {
+        p.withdraw(mut c,c.phase==.Refused || c.phase==.Disconnected)
+        return
+    }
+    if !p.owner.available(c) {
+        p.withdraw(mut c,!p.owner.pending)
+        return
+    }
+    if p.visible && !p.open {
+        if p.subscribe(mut c) {p.selected=.Some(CatalogAuthority.capture(c))}
+    }
+}
+
+pub fn MirrorPanel.visibility(mut p:MirrorPanel,mut c:Connection,visible:bool) -> bool {
+    if p.visible==visible {return false}
+    p.visible=visible
+    if !visible {
+        let changed=p.open
+        p.withdraw(mut c,false)
+        return changed
+    }
+    let before=p.generation
+    p.update(mut c)
+    p.generation!=before
+}
+
+/// Late gestures never reach a new presentation, even for an identically
+/// named tab. The transport performs a final scope, frame and schema check.
+pub fn MirrorPanel.send(mut p:MirrorPanel,mut c:Connection,generation:u64,tab:str,
+    input:protocol.MirrorInputsInput) -> bool {
+    p.generation==generation && p.ready(c) && mirror_inputs_send(mut c,tab,input)
+}

@@ -1,0 +1,81 @@
+/// Public browser owner preference stored under
+/// `poracode.browser.review-owner.v1`. Version 1 is the exact four-element
+/// array `[1, connectionKey, desktopId, endpoint]`; credentials never enter
+/// this slot. A future-version or malformed document stays untouched.
+namespace protocol
+
+pub const BROWSER_OWNER_PREFERENCE_KEY: str = "poracode.browser.review-owner.v1"
+pub const BROWSER_OWNER_PREFERENCE_VERSION: u64 = 1
+
+@derive(Eq)
+pub struct BrowserOwnerPreference {
+    pub connection_key: str = ""
+    pub desktop_id: str = ""
+    pub endpoint: str = ""
+}
+
+/// Bridge/offline-cache owner identity `[connectionKey, desktopId, endpoint]`.
+/// It never includes a credential and changes when the endpoint moves.
+pub fn browser_owner_identity_json(connection_key: str, desktop_id: str, endpoint: str) -> str {
+    "[${std.json.encode(connection_key)},${std.json.encode(desktop_id)},${std.json.encode(endpoint)}]"
+}
+
+/// Encode the v1 browser owner preference without any token or metadata.
+pub fn browser_owner_preference_json(pref: BrowserOwnerPreference) -> str {
+    "[1,${std.json.encode(pref.connection_key)},${std.json.encode(pref.desktop_id)},${std.json.encode(pref.endpoint)}]"
+}
+
+pub fn browser_owner_preference_matches(pref: BrowserOwnerPreference, connection_key: str, desktop_id: str, endpoint: str) -> bool {
+    pref.connection_key == connection_key && pref.desktop_id == desktop_id && pref.endpoint == endpoint
+}
+
+/// Parse only an exact stored version-1 owner preference. Missing records,
+/// future versions, malformed JSON and differently shaped arrays are ignored.
+pub fn browser_owner_preference_parse(present: bool, raw: str) -> Option<BrowserOwnerPreference> {
+    if !present { return .None }
+    try {
+        let root = std.json.Cursor.new(raw)
+        if !(root.kind()? is .Array) { return .None }
+        let list = root
+        let .Some(version) = list.next_elem()? else { return .None }
+        if !(version.kind()? is .Number) || version.as_f64()? != 1.0 { return .None }
+        let .Some(key) = list.next_elem()? else { return .None }
+        let .Some(desktop) = list.next_elem()? else { return .None }
+        let .Some(endpoint) = list.next_elem()? else { return .None }
+        if !(key.kind()? is .Str) || !(desktop.kind()? is .Str) || !(endpoint.kind()? is .Str) {
+            return .None
+        }
+        if list.next_elem()? is .Some(_) { return .None }
+        .Some(BrowserOwnerPreference {
+            connection_key: key.as_str()?,
+            desktop_id: desktop.as_str()?,
+            endpoint: endpoint.as_str()?,
+        })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Whether the bridge may replace this storage value. Absent storage, a JSON
+/// `null` or any version-1 array is writable; future versions and unreadable
+/// documents are preserved byte-for-byte.
+pub fn browser_owner_preference_writable(present: bool, raw: str) -> bool {
+    if !present { return true }
+    try {
+        let root = std.json.Cursor.new(raw)
+        match root.kind()? {
+            .Null => true
+            .Array => {
+                let list = root
+                let .Some(first) = list.next_elem()? else { return false }
+                if first.kind()? is .Number { first.as_f64()? == 1.0 } else { false }
+            }
+            _ => false
+        }
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Next storage value to write, or `None` when the existing document must be
+/// preserved (future version or malformed).
+pub fn browser_owner_preference_next(present: bool, raw: str, pref: BrowserOwnerPreference) -> Option<str> {
+    if !browser_owner_preference_writable(present, raw) { return .None }
+    .Some(browser_owner_preference_json(pref))
+}

@@ -13,11 +13,19 @@ pub struct Mirror {
     pub paused: bool = false
     pub pending: bool = false
     pub failed: bool = false
+    // A selected remote panel renegotiates its capability on every
+    // transport generation. Only its controller can reissue a watch.
+    priv leased:bool=false
     priv started: u64 = 0
     priv socket: u64 = 0
 }
 
 pub fn Mirror.suspend(mut m: Mirror) {
+    if m.leased {
+        m.leased=false
+        m.requested=false
+        m.paused=false
+    }
     m.page = protocol.BrowserState {}
     m.socket = 0
     m.frame = .None
@@ -44,12 +52,12 @@ priv fn publish_browser(mut m: Mirror, move data: protocol.BrowserState) {
 
 pub fn Connection.watch_browser(mut s: Connection, value: bool) fails { protocol.Rejection } {
     if !value {
-        if s.mirror.socket != 0 && s.mirror.socket == s.socket {
-            s.send_frame("{\"type\":\"browser-unwatch\"}")?
-        }
+        let notify=s.mirror.socket!=0 && s.mirror.socket==s.socket
+        // Discard the only retained image before a fallible queue write.
         s.mirror.suspend()
         s.mirror.requested = false
         s.mirror.paused = false
+        if notify {s.send_frame("{\"type\":\"browser-unwatch\"}")?}
         return
     }
     if s.phase != .Live || !s.permits("browser-state") || s.contract.is_none() { fail .Scopes }

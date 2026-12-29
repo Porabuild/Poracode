@@ -1,0 +1,60 @@
+/// Browser mirror input vocabulary and wire encoding. The canonical server
+/// schema still validates every message; these helpers only build the four
+/// safe client inputs the mirror surface can produce.
+namespace protocol
+
+/// One browser mirror input. Coordinates are viewport CSS pixels mapped
+/// through the frame metadata, never document pixels or display density.
+pub enum MirrorInputsInput {
+    Tap { x: f64, y: f64 }
+    Scroll { x: f64, y: f64, delta_x: f64, delta_y: f64 }
+    InsertText { text: str }
+    Key { key: str }
+}
+
+/// Non-printable keys the mirror may forward. Mirrors the schema allowlist.
+pub fn mirror_inputs_key_allowed(key: str) -> bool {
+    match key {
+        "enter" | "backspace" | "tab" | "escape" | "arrow-up" | "arrow-down" |
+        "arrow-left" | "arrow-right" => true
+        _ => false
+    }
+}
+
+/// Map a DOM keyboard `key` value to the safe wire key name. Printable or
+/// modifier keys stay local so text insertion remains the single source.
+pub fn mirror_inputs_key_from_dom(key: str) -> Option<str> {
+    match key {
+        "Enter" => .Some("enter")
+        "Backspace" => .Some("backspace")
+        "Tab" => .Some("tab")
+        "Escape" => .Some("escape")
+        "ArrowUp" => .Some("arrow-up")
+        "ArrowDown" => .Some("arrow-down")
+        "ArrowLeft" => .Some("arrow-left")
+        "ArrowRight" => .Some("arrow-right")
+        _ => .None
+    }
+}
+
+priv fn mirror_inputs_number(value: f64) -> str {
+    if value.is_finite() { return number_label(value) }
+    // JSON.stringify maps non-finite numbers to null; the schema then rejects
+    // the input instead of sending an invalid JSON token.
+    "null"
+}
+
+/// Encode one input as the exact `input` object of `browser-input`. Numbers
+/// use ECMAScript shortest formatting via `number_label`.
+pub fn mirror_inputs_input_json(input: MirrorInputsInput) -> str {
+    match input {
+        .Tap { x, y } =>
+            "{\"kind\":\"tap\",\"x\":${mirror_inputs_number(x)},\"y\":${mirror_inputs_number(y)}}"
+        .Scroll { x, y, delta_x, delta_y } =>
+            "{\"kind\":\"scroll\",\"x\":${mirror_inputs_number(x)},\"y\":${mirror_inputs_number(y)},\"deltaX\":${mirror_inputs_number(delta_x)},\"deltaY\":${mirror_inputs_number(delta_y)}}"
+        .InsertText { text } =>
+            "{\"kind\":\"insert-text\",\"text\":${std.json.encode(text)}}"
+        .Key { key } =>
+            "{\"kind\":\"key\",\"key\":${std.json.encode(key)}}"
+    }
+}

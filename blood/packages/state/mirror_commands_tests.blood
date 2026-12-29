@@ -1,0 +1,82 @@
+namespace state
+
+priv fn mb_response() -> str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let source=read_case("browser-mirror")?
+    protocol.field_json(std.json.Cursor.new(source).field("http")?,"stateResponse")?
+}
+
+priv fn mb_attach(mut c:Connection,mut p:MirrorPanel,mut q:MirrorCommands,snapshot:str) -> bool {
+    c.socket=723
+    if !mirror_lease_connect(mut p,mut c,BON_DESCRIBE_PANEL) {return false}
+    let ticket=p.generation
+    if !p.toggle(mut c,ticket) {return false}
+    let .Some(watch)=c.take() else {return false}
+    if watch.body!=r#"{"type":"browser-watch"}"# {return false}
+    let .Some(first)=c.take() else {return false}
+    if first.operation!="browser-state" || !c.accept(first,200,snapshot,"") {return false}
+    q.update(p,mut c)
+    q.presentation.initialized && q.presentation.tabs.len()==2
+}
+
+test "mirror panel uses bounded live commands and restores a refused close from the latest event" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    let p=MirrorPanel.new()
+    let q=MirrorCommands.new()
+    let input=provide {std.sys.Host} {mb_response()?}
+    assert mb_attach(mut c,mut p,mut q,input)
+    let id=p.generation
+    assert !q.issue(p,mut c,id,.Close("other"))
+    assert !q.issue(p,mut c,id,.Move {tab:"tab-main",target:"tab-main",before:true})
+    assert !q.issue(p,mut c,id,.Back("not-a-tab"))
+    assert c.take().is_none()
+    assert q.issue(p,mut c,id,.Close("tab-main"))
+    assert q.presentation.tabs.len()==1 && q.presentation.resident_tabs.len()==2
+    let .Some(request)=c.take() else {assert false;return}
+    assert request.path=="/api/browser/command" && request.method=="POST"
+    assert std.json.Cursor.new(request.body).field("kind")?.as_str()?=="close-tab"
+    let page=protocol.field_json(std.json.Cursor.new(input),"state")?
+    let update=page.replace("東京","Updated")
+    assert update!=page
+    c.message(c.epoch,c.socket,"{\"type\":\"browser-state\",\"state\":$update}")?
+    q.update(p,mut c)
+    assert q.presentation.tabs.len()==1 && q.presentation.resident_tabs.len()==2
+    assert c.accept(request,409,"{}","")
+    q.update(p,mut c)
+    assert q.failed && q.presentation.tabs.len()==2
+    assert q.presentation.tabs[0].title==c.mirror.page.tabs[0].title
+    assert q.presentation.tabs[0].title.ends_with("Updated")
+    p.close(mut c)
+    q.update(p,mut c)
+    assert !q.presentation.initialized && q.presentation.resident_tabs.is_empty()
+    assert !q.issue(p,mut c,id,.Create(""))
+}
+
+test "mirror panel queues activation through real v3 acknowledgements and rejects stale commands" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",2)?}
+    let p=MirrorPanel.new()
+    let q=MirrorCommands.new()
+    let input=provide {std.sys.Host} {mb_response()?}
+    assert mb_attach(mut c,mut p,mut q,input)
+    let id=p.generation
+    assert q.issue(p,mut c,id,.Select("tab-loading"))
+    assert q.presentation.active_tab==.Some("tab-loading")
+    let .Some(first)=c.take() else {assert false;return}
+    assert q.issue(p,mut c,id,.Select("tab-main"))
+    assert q.presentation.active_tab==.Some("tab-main") && c.take().is_none()
+    let changed=input.replace("\"activeTabId\": \"tab-main\"","\"activeTabId\": \"tab-loading\"")
+    assert changed!=input
+    assert c.accept(first,200,changed,"")
+    q.update(p,mut c)
+    let .Some(next)=c.take() else {assert false;return}
+    assert next.body.contains("tab-main") && next.body.contains("activate-tab")
+    assert q.presentation.active_tab==.Some("tab-main")
+    assert c.accept(next,200,input,"")
+    q.update(p,mut c)
+    assert q.presentation.active_tab==.Some("tab-main") && q.presentation.activation_intent.is_none()
+    c.scopes=protocol.scope_bit("session:read")
+    assert !q.issue(p,mut c,id,.Close("tab-main"))
+    c.scopes=protocol.ALL_SCOPES
+    c.epoch+=1
+    assert !q.issue(p,mut c,id,.Reload("tab-main"))
+    assert c.take().is_none()
+}

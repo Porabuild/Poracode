@@ -1,0 +1,227 @@
+/// Browser sync bridge state shared by main and extracted windows: startup
+/// read fencing, authoritative state adoption, last-tab dismissal and
+/// open-panel presentation resolution. Panel layout state is the existing
+/// `PaneFocusPanelState`; this module only emits the exact panel-store calls.
+namespace state
+
+@derive(Copy, Eq)
+pub enum MirrorInputsOpenPanelMode { Panel, Overlay, Drawer }
+
+/// Window role that receives the browser bridge subscription.
+@derive(Copy, Eq)
+pub enum MirrorInputsSyncWindow { Main, Auxiliary }
+
+/// One panel-store call emitted by browser sync, in call order. Callers apply
+/// the same action to their `PaneFocusPanelState` and/or renderer panel store.
+@derive(Copy, Eq)
+pub enum MirrorInputsSyncAction {
+    SetRightPanelBrowser
+    SetOverlayMaximized { value: bool }
+    SetOverlayOpen { value: bool }
+    OpenBrowserPanel
+    SetBrowserPanelOpen { value: bool }
+}
+
+/// Browser tab projection relevant to bridge sync. Mirrors the panel store
+/// fields the bridge reads (`tabs`, `residentTabs`, `activeTabId`,
+/// `initialized`) plus the main/extracted window marker. `resident_tabs`
+/// tracks native tab membership for last-tab dismissal.
+pub struct MirrorInputsBrowserPanel {
+    pub tabs: Vec<protocol.BrowserTab> = []
+    pub resident_tabs: Vec<protocol.BrowserTab> = []
+    pub active_tab_id: Option<str> = .None
+    pub initialized: bool = false
+    pub extracted: bool = false
+}
+
+pub fn MirrorInputsBrowserPanel.new() -> MirrorInputsBrowserPanel {
+    MirrorInputsBrowserPanel {}
+}
+
+/// Apply one authoritative browser state snapshot to the panel projection.
+/// Both the visible tab list and resident membership follow the snapshot.
+pub fn mirror_inputs_panel_set_state(
+    mut p: MirrorInputsBrowserPanel,
+    move state: protocol.BrowserState,
+    extracted: bool,
+) {
+    p.tabs = state.tabs.clone()
+    p.resident_tabs = state.tabs
+    p.active_tab_id = state.active
+    p.initialized = true
+    p.extracted = extracted
+}
+
+/// Subscription generation ticket. A ticket from a stopped or superseded
+/// effect can never apply a startup read or a bridge event.
+@derive(Copy, Eq)
+pub struct MirrorInputsSyncTicket {
+    pub session: u64 = 0
+}
+
+/// Bridge lifecycle and stale-reply fence for one browser sync surface.
+@derive(Copy)
+pub struct MirrorInputsSync {
+    priv session: u64 = 0
+    priv startup_finished: bool = false
+    pub active: bool = false
+    pub received_state: bool = false
+    pub starts: u64 = 0
+    pub stops: u64 = 0
+    pub applied_state_events: u64 = 0
+    pub dropped_events: u64 = 0
+    pub applied_startup_reads: u64 = 0
+    pub dropped_startup_reads: u64 = 0
+}
+
+pub fn MirrorInputsSync.new() -> MirrorInputsSync { MirrorInputsSync {} }
+
+/// Start a bridge effect subscription. Unavailable surfaces return no ticket
+/// while still invalidating any prior generation. The caller subscribes the
+/// bridge listener and requests the startup read only for `Some(ticket)`.
+pub fn MirrorInputsSync.start(
+    mut s: MirrorInputsSync,
+    available: bool,
+) -> Option<MirrorInputsSyncTicket> {
+    s.session += 1
+    s.active = available
+    s.received_state = false
+    s.startup_finished = false
+    if !available { return .None }
+    s.starts += 1
+    .Some(MirrorInputsSyncTicket { session: s.session })
+}
+
+/// Stop the bridge effect. Only the current ticket stops the active session;
+/// its pending startup read and any late event are fenced from then on.
+pub fn MirrorInputsSync.stop(mut s: MirrorInputsSync, ticket: MirrorInputsSyncTicket) {
+    if ticket.session != s.session || !s.active { return }
+    s.active = false
+    s.stops += 1
+}
+
+/// Accept the one-shot startup read. It applies only for the active session,
+/// before any state event and only once; otherwise the reply is dropped so a
+/// delayed read cannot replace a newer event or cross an unmount/remount.
+pub fn mirror_inputs_sync_accept_startup(
+    mut s: MirrorInputsSync,
+    mut panel: MirrorInputsBrowserPanel,
+    ticket: MirrorInputsSyncTicket,
+    move state: protocol.BrowserState,
+    extracted: bool,
+) -> bool {
+    if ticket.session != s.session || !s.active || s.received_state || s.startup_finished {
+        s.dropped_startup_reads += 1
+        return false
+    }
+    s.startup_finished = true
+    mirror_inputs_panel_set_state(mut panel, move state, extracted)
+    s.applied_startup_reads += 1
+    true
+}
+
+/// One authoritative browser state event from the bridge. `extracted`
+/// mirrors the snapshot's optional window-extraction marker.
+pub struct MirrorInputsSyncStateEvent {
+    pub state: protocol.BrowserState = protocol.BrowserState {}
+    pub extracted: bool = false
+    pub window: MirrorInputsSyncWindow = .Main
+}
+
+/// One `open-panel` bridge request with the presentation flags grouped so
+/// call sites cannot transpose the window and obstruction booleans.
+@derive(Copy, Eq)
+pub struct MirrorInputsSyncOpenPanelRequest {
+    pub mode: MirrorInputsOpenPanelMode = .Panel
+    pub window: MirrorInputsSyncWindow = .Main
+    pub command_palette_open: bool = false
+    pub file_editor_overlay: Option<PaneFocusOverlayMode> = .None
+}
+
+/// Outcome of one bridge state event, including the exact panel-store calls
+/// that the renderer hook would make in order.
+pub struct MirrorInputsSyncOutcome {
+    pub accepted: bool = false
+    pub had_tabs: bool = false
+    pub state_applied: bool = false
+    pub dismissed_last_tab: bool = false
+    pub closed_extracted_overlay: bool = false
+    pub actions: Vec<MirrorInputsSyncAction> = []
+}
+
+/// Apply one authoritative `state` bridge event. Marks the session as having
+/// received an event, adopts the snapshot, closes the overlay when an
+/// extracted main window reports state, and dismisses both overlay and panel
+/// when the last visible or resident tab closes. Presentation calls stay in
+/// exact reference order, including repeated overlay closes.
+pub fn mirror_inputs_sync_state_event(
+    mut s: MirrorInputsSync,
+    mut panel: MirrorInputsBrowserPanel,
+    mut focus: PaneFocusPanelState,
+    ticket: MirrorInputsSyncTicket,
+    move event: MirrorInputsSyncStateEvent,
+) -> MirrorInputsSyncOutcome {
+    let outcome = MirrorInputsSyncOutcome {}
+    if ticket.session != s.session || !s.active {
+        s.dropped_events += 1
+        return outcome
+    }
+    let is_main_window = event.window == .Main
+    let extracted = event.extracted
+    outcome.accepted = true
+    s.received_state = true
+    s.applied_state_events += 1
+    let had_tabs = !panel.tabs.is_empty() || !panel.resident_tabs.is_empty()
+    let empty_tabs = event.state.tabs.is_empty()
+    outcome.had_tabs = had_tabs
+    mirror_inputs_panel_set_state(mut panel, move event.state, extracted)
+    outcome.state_applied = true
+    if extracted && is_main_window {
+        outcome.closed_extracted_overlay = true
+        outcome.actions.push(.SetOverlayOpen { value: false })
+        pane_focus_set_browser_overlay_open(mut focus, false)
+    }
+    if had_tabs && empty_tabs {
+        outcome.dismissed_last_tab = true
+        outcome.actions.push(.SetOverlayOpen { value: false })
+        pane_focus_set_browser_overlay_open(mut focus, false)
+        outcome.actions.push(.SetBrowserPanelOpen { value: false })
+        pane_focus_set_browser_panel_open(mut focus, false)
+    }
+    outcome
+}
+
+/// Resolve an `open-panel` bridge event into panel-store calls. Only the main
+/// window on a non-extracted browser reacts. Explicit overlay mode maximizes;
+/// drawer mode and obstructing overlays open the non-maximized overlay drawer;
+/// otherwise panel mode closes the overlay and opens the browser panel.
+pub fn mirror_inputs_sync_open_panel(
+    panel: MirrorInputsBrowserPanel,
+    mut focus: PaneFocusPanelState,
+    request: MirrorInputsSyncOpenPanelRequest,
+) -> Vec<MirrorInputsSyncAction> {
+    let actions: Vec<MirrorInputsSyncAction> = []
+    if request.window != .Main || panel.extracted { return actions }
+    let wants_fullscreen = request.mode == .Overlay
+    let wants_drawer = request.mode == .Drawer
+    let obstructing = pane_focus_any_obstructing_overlay_open(
+        focus, request.command_palette_open, request.file_editor_overlay)
+    if wants_fullscreen || wants_drawer || obstructing {
+        if focus.browser_panel_open {
+            actions.push(.SetRightPanelBrowser)
+            pane_focus_set_right_panel_tab(mut focus, .Browser)
+        }
+        actions.push(.SetOverlayMaximized { value: wants_fullscreen })
+        pane_focus_set_browser_overlay_maximized(mut focus, wants_fullscreen)
+        actions.push(.SetOverlayOpen { value: true })
+        pane_focus_set_browser_overlay_open(mut focus, true)
+    } else {
+        if request.mode == .Panel {
+            actions.push(.SetOverlayOpen { value: false })
+            pane_focus_set_browser_overlay_open(mut focus, false)
+        }
+        actions.push(.OpenBrowserPanel)
+        pane_focus_open_browser_panel(mut focus)
+    }
+    actions
+}

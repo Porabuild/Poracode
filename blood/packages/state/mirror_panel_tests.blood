@@ -1,0 +1,90 @@
+namespace state
+
+priv fn mirror_lease_connect(mut p:MirrorPanel,mut c:Connection,caps:str) -> bool {
+    p.update(mut c)
+    let .Some(read)=c.take() else {return false}
+    if read.operation!="host-describe" || !p.owner.pending || p.ready(c) {return false}
+    if !c.accept(read,200,caps,"") {return false}
+    p.update(mut c)
+    true
+}
+
+test "mirror panel waits for the selected owner's capabilities and rechecks them before resuming" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    c.socket=81
+    let p=MirrorPanel.new()
+    assert !p.toggle(mut c,p.generation)
+    assert c.take().is_none()
+    assert mirror_lease_connect(mut p,mut c,BON_DESCRIBE_PANEL)
+    let owner=p.generation
+    assert p.toggle(mut c,owner) && p.ready(c)
+    assert !p.toggle(mut c,owner)
+    let .Some(watch)=c.take() else {assert false;return}
+    assert watch.body==r#"{"type":"browser-watch"}"#
+    let .Some(read)=c.take() else {assert false;return}
+    assert read.operation=="browser-state"
+    let source=provide {std.sys.Host} {read_case("browser-mirror")?}
+    let body=protocol.field_json(std.json.Cursor.new(source).field("http")?,"stateResponse")?
+    assert c.accept(read,200,body,"")
+    p.update(mut c)
+    assert c.mirror.page.tabs.len()==2 && c.take().is_none()
+    c.reconnect(false)?
+    p.update(mut c)
+    assert !p.ready(c) && !c.mirror.requested && c.mirror.page.tabs.is_empty()
+    let .Some(ticket)=c.take() else {assert false;return}
+    assert c.accept(ticket,200,r#"{"ticket":"fresh","expiresAt":"soon"}"#,"")
+    let .Some(socket)=c.take() else {assert false;return}
+    assert c.accept(socket,101,r#"{"type":"ready","seq":0}"#,"")
+    assert mirror_lease_connect(mut p,mut c,BON_DESCRIBE_NONE)
+    assert !p.open && !p.ready(c) && !c.mirror.requested && c.take().is_none()
+    assert !p.toggle(mut c,p.generation)
+}
+
+test "mirror panel hides on background, drops stale reads, and closes on revocation" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    c.socket=72
+    let p=MirrorPanel.new()
+    assert mirror_lease_connect(mut p,mut c,BON_DESCRIBE_PANEL)
+    assert p.toggle(mut c,p.generation)
+    let _=c.take()
+    let .Some(read)=c.take() else {assert false;return}
+    let open=p.generation
+    assert p.visibility(mut c,false) && !p.visibility(mut c,false)
+    assert !p.ready(c) && !c.mirror.requested && c.mirror.frame.is_none()
+    let .Some(unwatch)=c.take() else {assert false;return}
+    assert unwatch.body==r#"{"type":"browser-unwatch"}"#
+    let raw=provide {std.sys.Host} {read_case("browser-mirror")?}
+    assert c.accept(read,200,protocol.field_json(std.json.Cursor.new(raw).field("http")?,"stateResponse")?,"")
+    assert c.mirror.page.tabs.is_empty()
+    assert p.visibility(mut c,true) && !p.visibility(mut c,true)
+    assert p.ready(c) && !p.toggle(mut c,open)
+    let .Some(again)=c.take() else {assert false;return}
+    assert again.body==r#"{"type":"browser-watch"}"#
+    c.scopes=0
+    p.update(mut c)
+    assert !p.ready(c) && !p.open && !c.mirror.requested && p.selected.is_none()
+}
+
+test "mirror panel cannot resubscribe before a new capability check when reconnect outruns the UI" {
+    let c=provide {std.sys.Host} {bon_connection("http://owner.test/","host","device","test",9)?}
+    c.socket=83
+    let p=MirrorPanel.new()
+    assert mirror_lease_connect(mut p,mut c,BON_DESCRIBE_PANEL)
+    assert p.toggle(mut c,p.generation) && p.ready(c)
+    let .Some(watch)=c.take() else {assert false;return}
+    assert watch.body==r#"{"type":"browser-watch"}"#
+    let .Some(first)=c.take() else {assert false;return}
+    let raw=provide {std.sys.Host} {read_case("browser-mirror")?}
+    let state_response=protocol.field_json(std.json.Cursor.new(raw).field("http")?,"stateResponse")?
+    assert c.accept(first,200,state_response,"")
+    assert c.mirror.page.tabs.len()==2
+    c.reconnect(false)?
+    assert !c.mirror.requested && c.mirror.page.tabs.is_empty()
+    let .Some(ticket)=c.take() else {assert false;return}
+    assert c.accept(ticket,200,r#"{"ticket":"fresh","expiresAt":"soon"}"#,"")
+    let .Some(socket)=c.take() else {assert false;return}
+    assert c.accept(socket,101,r#"{"type":"ready","seq":0}"#,"")
+    assert c.take().is_none() && !p.ready(c)
+    assert mirror_lease_connect(mut p,mut c,BON_DESCRIBE_NONE)
+    assert c.take().is_none() && !p.ready(c) && !c.mirror.requested
+}

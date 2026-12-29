@@ -1,0 +1,146 @@
+/// Pointer, wheel and compact-touch gesture state for the remote browser
+/// mirror. Presses map through `protocol.page_point` (contain-fit letterboxing),
+/// a move past the tap slop switches the gesture to scrolling, and only a
+/// short unscrolled pointer up emits a tap and focuses the keyboard proxy.
+namespace state
+
+/// Movement in viewport CSS pixels that turns a press into a scroll.
+pub const MIRROR_INPUTS_TAP_SLOP_PX: f64 = 8.0
+/// Longest press duration, in milliseconds, that still counts as a tap.
+pub const MIRROR_INPUTS_TAP_MAX_MS: f64 = 600.0
+
+@derive(Copy, Eq)
+pub enum MirrorInputsPointerKind { Down, Move, Up, Cancel }
+
+/// One pointer event in client coordinates relative to the viewport and a
+/// monotonic timestamp in milliseconds.
+@derive(Copy)
+pub struct MirrorInputsPointerEvent {
+    pub kind: MirrorInputsPointerKind = .Down
+    pub pointer_id: u64 = 0
+    pub client_x: f64 = 0.0
+    pub client_y: f64 = 0.0
+    pub now_ms: f64 = 0.0
+}
+
+@derive(Copy)
+priv struct MirrorInputsPress {
+    pointer_id: u64 = 0
+    start_x: f64 = 0.0
+    start_y: f64 = 0.0
+    last_x: f64 = 0.0
+    last_y: f64 = 0.0
+    started_at: f64 = 0.0
+    scrolled: bool = false
+}
+
+/// Active pointer gesture. One surface owns one instance; an unrelated
+/// pointer id never moves or ends it.
+@derive(Copy)
+pub struct MirrorInputsGesture {
+    priv press: Option<MirrorInputsPress> = .None
+}
+
+pub fn MirrorInputsGesture.new() -> MirrorInputsGesture { MirrorInputsGesture {} }
+
+/// True while a press is captured and has not ended or been cancelled.
+pub fn MirrorInputsGesture.active(g: MirrorInputsGesture) -> bool { g.press.is_some() }
+
+priv fn mirror_inputs_map_point(
+    bounds: protocol.ImageBounds,
+    metadata: protocol.BrowserMetadata,
+    client_x: f64,
+    client_y: f64,
+) -> Option<protocol.ViewportPoint> {
+    if !client_x.is_finite() || !client_y.is_finite() { return .None }
+    protocol.page_point(bounds, metadata.width, metadata.height,
+        protocol.ViewportPoint { x: client_x, y: client_y })
+}
+
+/// Handle one pointer event. Down on a valid page point focuses the surface
+/// and captures the pointer; moves emit scroll deltas from the press origin
+/// once travel reaches the slop; up emits a tap only inside the slop and time
+/// limits, and a cancelled or scrolled gesture never focuses the text proxy.
+pub fn mirror_inputs_gesture_pointer(
+    mut g: MirrorInputsGesture,
+    bounds: protocol.ImageBounds,
+    metadata: protocol.BrowserMetadata,
+    event: MirrorInputsPointerEvent,
+) -> MirrorInputsEffect {
+    let effect = MirrorInputsEffect {}
+    match event.kind {
+        .Down => {
+            let .Some(point) = mirror_inputs_map_point(bounds, metadata, event.client_x, event.client_y) else {
+                return effect
+            }
+            g.press = .Some(MirrorInputsPress {
+                pointer_id: event.pointer_id
+                start_x: point.x
+                start_y: point.y
+                last_x: point.x
+                last_y: point.y
+                started_at: event.now_ms
+                scrolled: false
+            })
+            effect.focus_surface = true
+            effect.capture_pointer = true
+            return effect
+        }
+        .Move => {
+            let .Some(press) = g.press else { return effect }
+            if press.pointer_id != event.pointer_id { return effect }
+            let .Some(point) = mirror_inputs_map_point(bounds, metadata, event.client_x, event.client_y) else {
+                return effect
+            }
+            if !press.scrolled {
+                let dx = point.x - press.start_x
+                let dy = point.y - press.start_y
+                let travel = std.f64.sqrt(dx * dx + dy * dy)
+                if travel < MIRROR_INPUTS_TAP_SLOP_PX { return effect }
+                press.scrolled = true
+            }
+            let delta_x = press.last_x - point.x
+            let delta_y = press.last_y - point.y
+            press.last_x = point.x
+            press.last_y = point.y
+            g.press = .Some(press)
+            if delta_x == 0.0 && delta_y == 0.0 { return effect }
+            effect.input = .Some(.Scroll {
+                x: press.start_x, y: press.start_y, delta_x, delta_y
+            })
+            return effect
+        }
+        .Up | .Cancel => {
+            let .Some(press) = g.press else { return effect }
+            if press.pointer_id != event.pointer_id { return effect }
+            g.press = .None
+            if event.kind != .Up || press.scrolled { return effect }
+            if event.now_ms - press.started_at > MIRROR_INPUTS_TAP_MAX_MS { return effect }
+            let .Some(point) = mirror_inputs_map_point(bounds, metadata, event.client_x, event.client_y) else {
+                return effect
+            }
+            effect.input = .Some(.Tap { x: point.x, y: point.y })
+            effect.focus_proxy = true
+            return effect
+        }
+    }
+}
+
+/// Handle a wheel event over the frame. A valid page point prevents default
+/// and scrolls by the wheel delta; invalid or letterboxed points are ignored.
+pub fn mirror_inputs_gesture_wheel(
+    bounds: protocol.ImageBounds,
+    metadata: protocol.BrowserMetadata,
+    client_x: f64,
+    client_y: f64,
+    delta_x: f64,
+    delta_y: f64,
+) -> MirrorInputsEffect {
+    let effect = MirrorInputsEffect {}
+    let .Some(point) = mirror_inputs_map_point(bounds, metadata, client_x, client_y) else {
+        return effect
+    }
+    effect.prevent_default = true
+    effect.input = .Some(.Scroll { x: point.x, y: point.y, delta_x, delta_y })
+    effect
+}

@@ -1,0 +1,155 @@
+namespace state
+
+/// Panel events identify an issuing presentation and a resident tab.
+/// A close or selection projects immediately and is confirmed by the
+/// selected host. Content input still needs the actual active frame.
+pub enum MirrorAction {
+    Select {tab:str}
+    Close {tab:str}
+    Create {url:str}
+    Navigate {tab:str,url:str}
+    Back {tab:str}
+    Forward {tab:str}
+    Reload {tab:str}
+    Move {tab:str,target:str,before:bool}
+}
+
+priv enum MirrorDispatch {
+    Select {ticket:BrowserActivationTicket}
+    Edit {ticket:BrowserEditTicket}
+    Direct {tab:str,target:str,wire:str}
+}
+
+pub struct MirrorCommands {
+    pub presentation:BrowserEdits=BrowserEdits.new()
+    pub failed:bool=false
+    priv revision:u64=0
+    priv generation:u64=0
+    priv pending:Option<MirrorDispatch> = .None
+    priv queued:Vec<MirrorDispatch>=[]
+}
+
+pub fn MirrorCommands.new() -> MirrorCommands {MirrorCommands {}}
+
+pub fn MirrorCommands.clear(mut q:MirrorCommands) {
+    if !q.presentation.authority.is_empty() {q.presentation.reset_owner("")}
+    q.generation=0
+    q.revision=0
+    q.pending=.None
+    q.queued.clear()
+    q.failed=false
+}
+
+priv fn MirrorCommands.present(q:MirrorCommands,tab:str) -> bool {
+    !tab.is_empty() && q.presentation.tabs.any {item=>item.id==tab}
+}
+
+priv fn MirrorCommands.can_dispatch(q:MirrorCommands,tab:str) -> bool {
+    !tab.is_empty() && q.presentation.resident_tabs.any {item=>item.id==tab}
+}
+
+priv fn MirrorCommands.ack(mut q:MirrorCommands,job:MirrorDispatch,accepted:bool) {
+    match job {
+        .Select(ticket)=>{let _=q.presentation.settle_activation(ticket,accepted)}
+        .Edit(ticket)=>{let _=q.presentation.settle_edit(ticket,accepted)}
+        .Direct {..}=>()
+    }
+    q.failed=!accepted
+}
+
+priv fn MirrorCommands.flush(mut q:MirrorCommands,mut c:Connection) {
+    if c.mirror.pending || q.pending.is_some() {return}
+    while q.queued.try_remove(0) is .Some(job) {
+        let wire=match job {
+            .Select(ticket)=>{
+                let .Some(intent)=q.presentation.activation_intent else {continue}
+                if intent.token!=ticket.id {continue}
+                let .Some(action)=q.presentation.take_activation_effect() else {continue}
+                "{\"kind\":\"activate-tab\",\"tabId\":${std.json.encode(action.tab_id)}}"
+            }
+            .Edit(ticket)=>{
+                let .Some(effect)=q.presentation.take_edit_effect(ticket) else {continue}
+                "{\"kind\":\"close-tab\",\"tabId\":${std.json.encode(effect.edit.tab_id)}}"
+            }
+            .Direct {tab,target,wire}=>{
+                if (!tab.is_empty() && !q.can_dispatch(tab)) || (!target.is_empty() && !q.can_dispatch(target)) {
+                    q.failed=true
+                    continue
+                }
+                wire.clone()
+            }
+        }
+        if !c.browser_request(wire) {q.ack(job,false);continue}
+        q.pending=.Some(move job)
+        return
+    }
+}
+
+/// Apply a changed owner snapshot once. Frame-only traffic never copies
+/// the tab catalog and an older command response never restores a lost tab.
+pub fn MirrorCommands.update(mut q:MirrorCommands,p:MirrorPanel,mut c:Connection) {
+    if !p.ready(c) {q.clear();return}
+    if q.generation!=p.generation {
+        q.clear()
+        q.generation=p.generation
+        q.presentation.reset_owner(c.host_id)
+    }
+    if c.mirror.revision!=q.revision {
+        let current=BrowserHostState {page:c.mirror.page.clone()}
+        let owner=q.presentation.owner_revision
+        let _=q.presentation.observe_host(owner,c.host_id,current)
+        q.revision=c.mirror.revision
+    }
+    if !c.mirror.pending && std.mem.replace(mut q.pending,.None) is .Some(job) {
+        q.ack(job,!c.mirror.failed)
+    }
+    q.flush(mut c)
+}
+
+pub fn MirrorCommands.issue(mut q:MirrorCommands,p:MirrorPanel,mut c:Connection,
+    generation:u64,action:MirrorAction) -> bool {
+    if !p.ready(c) || p.generation!=generation || q.generation!=generation ||
+        q.presentation.authority!=c.host_id || !c.permits("browser-command") || q.queued.len()>=32 {
+        return false
+    }
+    let owner=q.presentation.owner_revision
+    let job:MirrorDispatch=match action {
+        .Select(tab)=>{
+            if !q.present(tab) {return false}
+            let .Some(ticket)=q.presentation.activate(owner,c.host_id,tab) else {return false}
+            .Select(ticket)
+        }
+        .Close(tab)=>{
+            if !q.present(tab) {return false}
+            let .Some(ticket)=q.presentation.begin_edit(owner,c.host_id,browser_edit_close(tab)) else {return false}
+            .Edit(ticket)
+        }
+        .Create(url)=>{
+            let wire=if url.is_empty() {"{\"kind\":\"create-tab\"}"} else {
+                "{\"kind\":\"create-tab\",\"url\":${std.json.encode(url)}}"
+            }
+            .Direct {tab:"",target:"",wire:move wire}
+        }
+        .Navigate {tab,url}=>{
+            if !q.present(tab) || url.is_empty() {return false}
+            let wire="{\"kind\":\"navigate\",\"tabId\":${std.json.encode(tab)},\"url\":${std.json.encode(url)}}"
+            .Direct {tab:tab.clone(),target:"",wire:move wire}
+        }
+        .Move {tab,target,before}=>{
+            if tab==target || !q.present(tab) || !q.present(target) {return false}
+            let placement=if before {"before"} else {"after"}
+            let wire="{\"kind\":\"move-tab\",\"tabId\":${std.json.encode(tab)},\"targetTabId\":${std.json.encode(target)},\"position\":\"$placement\"}"
+            .Direct {tab:tab.clone(),target:target.clone(),wire:move wire}
+        }
+        .Back(tab) | .Forward(tab) | .Reload(tab)=>{
+            if !q.present(tab) {return false}
+            let kind=if action is .Back {..} {"back"} else if action is .Forward {..} {"forward"} else {"reload"}
+            let wire="{\"kind\":\"$kind\",\"tabId\":${std.json.encode(tab)}}"
+            .Direct {tab:tab.clone(),target:"",wire:move wire}
+        }
+    }
+    q.failed=false
+    q.queued.push(move job)
+    q.flush(mut c)
+    !q.failed
+}

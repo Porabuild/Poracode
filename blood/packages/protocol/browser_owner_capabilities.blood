@@ -1,0 +1,85 @@
+/// Host-declared service capabilities from `GET /api/host/describe`.
+/// Every flag fails closed to false when a host omits or cannot declare it.
+namespace protocol
+
+@derive(Copy, Eq)
+pub struct BrowserOwnerCapabilities {
+    pub ssh: bool = false
+    pub browser_panel: bool = false
+    pub chrome_bridge: bool = false
+    pub computer_use: bool = false
+    pub native_secrets: bool = false
+    pub port_forward: bool = false
+    pub auto_update: bool = false
+    pub os_notifications: bool = false
+}
+
+/// The fail-closed set: nothing is offered until a host declares it.
+pub fn browser_owner_capabilities_unknown() -> BrowserOwnerCapabilities {
+    BrowserOwnerCapabilities {}
+}
+
+pub fn browser_owner_capabilities_equal(a: BrowserOwnerCapabilities, b: BrowserOwnerCapabilities) -> bool {
+    a.ssh == b.ssh && a.browser_panel == b.browser_panel && a.chrome_bridge == b.chrome_bridge &&
+        a.computer_use == b.computer_use && a.native_secrets == b.native_secrets &&
+        a.port_forward == b.port_forward && a.auto_update == b.auto_update &&
+        a.os_notifications == b.os_notifications
+}
+
+/// Canonical wire object matching the host describe payload. Used only for
+/// cache keys and debugging; persisted documents keep the typed struct.
+pub fn browser_owner_capabilities_json(caps: BrowserOwnerCapabilities) -> str {
+    "{\"ssh\":${browser_owner_capabilities_bool(caps.ssh)},\"browserPanel\":${browser_owner_capabilities_bool(caps.browser_panel)},\"chromeBridge\":${browser_owner_capabilities_bool(caps.chrome_bridge)},\"computerUse\":${browser_owner_capabilities_bool(caps.computer_use)},\"nativeSecrets\":${browser_owner_capabilities_bool(caps.native_secrets)},\"portForward\":${browser_owner_capabilities_bool(caps.port_forward)},\"autoUpdate\":${browser_owner_capabilities_bool(caps.auto_update)},\"osNotifications\":${browser_owner_capabilities_bool(caps.os_notifications)}}"
+}
+
+priv fn browser_owner_capabilities_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+/// Strict, fail-closed parse of a `/api/host/describe` body. Missing flags
+/// default false, while an unreadable root, unknown key, duplicate key or
+/// non-boolean flag rejects the whole document as `None`.
+pub fn browser_owner_host_describe_capabilities(raw: str) -> Option<BrowserOwnerCapabilities> {
+    try {
+        let root = std.json.Cursor.new(raw)
+        if !(root.kind()? is .Object) { return .None }
+        let root_fields = root
+        let seen_root = Set.new<str>()
+        let root_count = 0u64
+        while root_fields.next_field()? is .Some(field) {
+            let key = field.key_str()?
+            if key != "capabilities" || !seen_root.insert(key) { return .None }
+            root_count += 1
+        }
+        if root_count != 1 { return .None }
+        let caps = root.field("capabilities")?
+        if !(caps.kind()? is .Object) { return .None }
+        let result = BrowserOwnerCapabilities {}
+        let seen = Set.new<str>()
+        let fields = caps
+        while fields.next_field()? is .Some(pair) {
+            let name = pair.key_str()?
+            if !seen.insert(name.clone()) { return .None }
+            if !(pair.value.kind()? is .Bool) { return .None }
+            let value = pair.value.as_bool()?
+            match name {
+                "ssh" => { result.ssh = value }
+                "browserPanel" => { result.browser_panel = value }
+                "chromeBridge" => { result.chrome_bridge = value }
+                "computerUse" => { result.computer_use = value }
+                "nativeSecrets" => { result.native_secrets = value }
+                "portForward" => { result.port_forward = value }
+                "autoUpdate" => { result.auto_update = value }
+                "osNotifications" => { result.os_notifications = value }
+                _ => { return .None }
+            }
+        }
+        .Some(result)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Describe decoder used by negotiation and cache hydration: malformed or
+/// future capability documents never surface partial flags.
+pub fn browser_owner_host_describe_or_unknown(raw: str) -> BrowserOwnerCapabilities {
+    browser_owner_host_describe_capabilities(raw) ?? BrowserOwnerCapabilities {}
+}
